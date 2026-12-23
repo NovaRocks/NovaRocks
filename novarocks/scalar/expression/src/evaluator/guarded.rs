@@ -1628,6 +1628,7 @@ pub(super) fn evaluate_tree<'a, R>(
     json_constants: &mut novarocks_functions::inlist::JsonConstantKeyCache,
     allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     dictionary: Option<DictionaryBatch<'_>>,
+    callback: Option<&novarocks_functions::LambdaBodyBatch>,
     work: &mut Work<'_, '_, R>,
 ) -> Result<TreeOutput<'a>, ExprEvaluationFailure<R>> {
     let flow = program.control_flow();
@@ -1709,18 +1710,6 @@ pub(super) fn evaluate_tree<'a, R>(
         }
         work.step()?;
     }
-    let first = Frame::new(
-        root_use,
-        root_invocation.control,
-        root_type,
-        rows,
-        Arc::clone(&domain),
-        needs_original.contains(&root_use),
-        activation,
-        Vec::new(),
-        None,
-        work,
-    )?;
     let mut driver = TreeDriver {
         program,
         root,
@@ -1735,6 +1724,76 @@ pub(super) fn evaluate_tree<'a, R>(
         root_reuse: Rc::new(RefCell::new(super::mapped::ScopedMap::new())),
         dictionary,
     };
+    if let Some(batch) = callback {
+        let root = program
+            .root(root)
+            .ok_or_else(|| invalid("missing aggregate callback root"))?;
+        let Some(FunctionArgumentType::Lambda {
+            parameter_types,
+            result_type,
+        }) = program.types().get(root.definition.index())
+        else {
+            return Err(invalid("aggregate callback is not a lambda").into());
+        };
+        let allocator = allocator.ok_or_else(|| invalid("missing aggregate callback allocator"))?;
+        batch.validate_parameters(parameter_types, selection, work.control)?;
+        let mapped = novarocks_functions::LambdaElementRowMap::try_new(
+            selection,
+            batch.parent_ordinals(),
+            work.control,
+        )?;
+        let domain = Arc::new(input_source::ActualInvocationDomain::elements(
+            &rows,
+            1,
+            allocator,
+            work.control,
+        )?);
+        let lambda = LambdaFrame {
+            definition: root.original,
+            parent: None,
+            rows: mapped,
+            batch,
+            domain: Arc::clone(&domain),
+            reuse: Rc::new(RefCell::new(super::mapped::ScopedMap::new())),
+        };
+        let body = root_invocation.arguments[0];
+        let memory = super::mapped::reserve(Some(allocator), super::mapped::bytes::<usize>(1)?)?;
+        let first = Frame::new(
+            body,
+            flow.uses()[&body].control,
+            result_type.data_type(),
+            rows,
+            domain,
+            driver.needs_original.contains(&body),
+            activation,
+            Vec::new(),
+            Some(BodyFrameMemory::new(allocator, memory, None)),
+            work,
+        )?;
+        let value = driver
+            .drive(first, Some(&lambda), None, instances, work)?
+            .into_value_mapped(selection, work)?;
+        let output = value.materialize(selection, result_type.data_type(), work)?;
+        let output = constant_projection::rebuild_lambda_body_output(
+            output.value,
+            result_type,
+            allocator,
+            work,
+        )?;
+        return Ok(TreeOutput::Value(Value::Selected(output)));
+    }
+    let first = Frame::new(
+        root_use,
+        root_invocation.control,
+        root_type,
+        rows,
+        Arc::clone(&driver.root_domain),
+        driver.needs_original.contains(&root_use),
+        activation,
+        Vec::new(),
+        None,
+        work,
+    )?;
     let value = driver.drive(first, None, None, instances, work)?;
     if let OwnedValue::Selected(array, errors) = &value
         && matches!(array.data_type(), DataType::Dictionary(..))

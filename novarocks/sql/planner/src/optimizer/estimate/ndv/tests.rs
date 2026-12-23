@@ -79,7 +79,7 @@ fn get_expr_ndv_ignores_unknown_ndv() {
             min_value: 0.0,
             max_value: 100.0,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(1.0, Confidence::Exact)
         },
     );
@@ -94,7 +94,7 @@ fn get_expr_ndv_ignores_unknown_ndv() {
             min_value: 0.0,
             max_value: 100.0,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(50.0, Confidence::Exact)
         },
     );

@@ -153,7 +153,7 @@ Worker 在 `novarocks/worker/src/coordination/` 分两级决定请求的先后�
 写者就地更新状态和发布回复，把耗时的更新应用与清理交给作业。即使 Split 还在应用，
 写者也能先处理目的端撤回。写者失效时，`supervision.rs` 保留已提交的回复，
 为该节点执行接续清理。共享控制任务损坏才触发进程停止。
-见 [ADR-0376](../../../../adr/ADR-0376-run-worker-node-executions-with-one-writer.md)。
+见 [ADR-0378](../../../../adr/ADR-0378-run-worker-node-executions-with-one-writer.md)。
 
 每个 `Accepted` 的 Task 由 `execution_job.rs` 中的一个执行作业负责到实际退出。
 `preparation.rs` 让空闲线程按全进程入队次序取工作，同一份节点执行的多个 Task 可以并行准备。

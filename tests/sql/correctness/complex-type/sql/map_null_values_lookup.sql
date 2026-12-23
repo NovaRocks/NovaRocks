@@ -73,7 +73,7 @@ INSERT INTO ${case_db}.right_vectors VALUES
 
 -- query 10
 -- @skip_result_check=true
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION join_distribution_type = 'PARTITIONED';
 
 -- query 11
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER
@@ -92,7 +92,7 @@ ORDER BY id;
 
 -- query 12
 -- @skip_result_check=true
-RESET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes;
+RESET SESSION join_distribution_type;
 
 -- query 13
 -- @skip_result_check=true

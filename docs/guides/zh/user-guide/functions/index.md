@@ -470,6 +470,7 @@
 | [`random`](math.md#random) | scalar | `tinyint` | `tinyint` |
 | [`rank`](window.md#rank) | window | — | `bigint` |
 | [`reduce`](collections.md#reduce) | scalar | `array(T), S, function(S,T,S), function(S,R)` | `R` |
+| [`reduce_agg`](aggregate.md#reduce_agg) | aggregate | `T, S, function(S,T,S), function(S,S,S)` | `S` |
 | [`regexp_count`](strings.md#regexp_count) | scalar | `varchar(x), varchar(p)` | `bigint` |
 | [`regexp_extract`](strings.md#regexp_extract) | scalar | `varchar(x), varchar(p)` | `varchar(x)` |
 | [`regexp_extract`](strings.md#regexp_extract) | scalar | `varchar(x), varchar(p), bigint` | `varchar(x)` |

@@ -132,31 +132,6 @@ fn from_session_overrides_rf_thresholds() {
 }
 
 #[test]
-#[expect(
-    clippy::field_reassign_with_default,
-    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
-)]
-fn from_session_overrides_profile_and_syncs_backend_factor() {
-    let mut settings = SessionOptimizerSettings::default();
-    settings.cbo_broadcast_backend_count = Some(16.0);
-    settings.cbo_broadcast_node_mem_budget_bytes = Some(256.0 * 1024.0 * 1024.0);
-    let opts = OptimizerOptions::from_session(&settings);
-    assert_eq!(opts.cost_options.profile.effective_backend_count, 16.0);
-    assert_eq!(opts.cost_options.backend_factor, 16.0);
-    assert_eq!(
-        opts.cost_options.profile.per_node_build_memory_budget_bytes,
-        256.0 * 1024.0 * 1024.0
-    );
-    // LAYER 2 network budget is cluster-wide, not per-backend.
-    assert_eq!(
-        opts.cost_options
-            .profile
-            .cluster_broadcast_network_budget_bytes,
-        256.0 * 1024.0 * 1024.0
-    );
-}
-
-#[test]
 fn from_session_default_keeps_ci_baseline_profile() {
     let opts = OptimizerOptions::from_session(&SessionOptimizerSettings::default());
     assert_eq!(opts.cost_options.profile.effective_backend_count, 3.0);
@@ -170,20 +145,11 @@ fn from_session_default_keeps_ci_baseline_profile() {
 )]
 fn from_session_uses_admission_snapshot_when_set_unset() {
     let mut settings = SessionOptimizerSettings::default();
-    settings.cbo_broadcast_backend_count = None;
+    settings.cost_estimation_worker_count = None;
     settings.effective_backend_count = Some(11.0);
-    let default_per_node = CostOptions::default()
-        .profile
-        .per_node_build_memory_budget_bytes;
     let opts = OptimizerOptions::from_session(&settings);
     assert_eq!(opts.cost_options.profile.effective_backend_count, 11.0);
     assert_eq!(opts.cost_options.backend_factor, 11.0);
-    assert_eq!(
-        opts.cost_options
-            .profile
-            .cluster_broadcast_network_budget_bytes,
-        default_per_node
-    );
 }
 
 #[test]
@@ -194,10 +160,51 @@ fn from_session_uses_admission_snapshot_when_set_unset() {
 fn from_session_explicit_set_overrides_admission_snapshot() {
     // SET takes precedence over the admission-frozen estimate.
     let mut settings = SessionOptimizerSettings::default();
-    settings.cbo_broadcast_backend_count = Some(7.0);
+    settings.cost_estimation_worker_count = Some(7);
     settings.effective_backend_count = Some(3.0);
     let opts = OptimizerOptions::from_session(&settings);
     assert_eq!(opts.cost_options.profile.effective_backend_count, 7.0);
+    assert_eq!(settings.effective_backend_count, Some(3.0));
+}
+
+#[test]
+fn join_preferences_reach_the_optimizer_and_separate_compilation_digests() {
+    let settings = SessionOptimizerSettings::declaration_defaults();
+    let defaults = OptimizerOptions::from_session(&settings);
+    assert_eq!(
+        defaults.cost_options.join_distribution_type,
+        JoinDistributionType::Automatic
+    );
+    assert_eq!(
+        defaults.cost_options.join_max_broadcast_table_size_bytes,
+        100 * 1024 * 1024
+    );
+    let digest = settings.stable_digest_material();
+    for override_settings in [
+        SessionOptimizerSettings {
+            join_distribution_type: Some(JoinDistributionType::Partitioned),
+            ..settings.clone()
+        },
+        SessionOptimizerSettings {
+            join_max_broadcast_table_size_bytes: Some(0),
+            ..settings.clone()
+        },
+        SessionOptimizerSettings {
+            cost_estimation_worker_count: Some(16),
+            ..settings.clone()
+        },
+    ] {
+        assert_ne!(override_settings.stable_digest_material(), digest);
+        let opts = OptimizerOptions::from_session(&override_settings);
+        assert_eq!(
+            Some(opts.cost_options.join_distribution_type),
+            override_settings.join_distribution_type
+        );
+        assert_eq!(
+            Some(opts.cost_options.join_max_broadcast_table_size_bytes),
+            override_settings.join_max_broadcast_table_size_bytes
+        );
+    }
 }
 
 #[test]
@@ -210,16 +217,6 @@ fn sqlx2_optimizer_uses_admission_frozen_query_mem_limit() {
     assert_eq!(
         opts.cost_options.profile.query_mem_limit_bytes,
         512.0 * 1024.0 * 1024.0
-    );
-    assert_eq!(
-        opts.cost_options.profile.per_node_build_memory_budget_bytes,
-        256.0 * 1024.0 * 1024.0
-    );
-    assert_eq!(
-        opts.cost_options
-            .profile
-            .cluster_broadcast_network_budget_bytes,
-        256.0 * 1024.0 * 1024.0
     );
 }
 

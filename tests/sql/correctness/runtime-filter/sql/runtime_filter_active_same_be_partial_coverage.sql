@@ -51,7 +51,7 @@ ANALYZE ${case_db}.rf_active_partial_build;
 
 SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240;
 SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION join_distribution_type = 'PARTITIONED';
 
 SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 SELECT 'partial_coverage' AS scenario, COUNT(*) AS row_count, COALESCE(SUM(p.id), 0) AS id_sum

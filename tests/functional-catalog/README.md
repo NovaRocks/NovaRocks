@@ -1356,6 +1356,7 @@ Distribution choices, reuse, and broadcast admission in optimized plans
 
 **SQL primary**
 
+- `sql-case:optimizer/broadcast_grounded_build_dist`
 - `sql-case:optimizer/broadcast_risk_backend_count_flip`
 - `sql-case:optimizer/broadcast_risk_fallback_large_build_rejected`
 - `sql-case:optimizer/broadcast_risk_fallback_large_build_rejected_dist`
@@ -1365,8 +1366,6 @@ Distribution choices, reuse, and broadcast admission in optimized plans
 - `sql-case:optimizer/broadcast_risk_single_node`
 - `sql-case:optimizer/broadcast_risk_small_build_kept`
 - `sql-case:optimizer/broadcast_risk_small_build_kept_dist`
-- `sql-case:optimizer/broadcast_risk_wide_build_uncertain_rejected`
-- `sql-case:optimizer/broadcast_risk_wide_build_uncertain_rejected_dist`
 - `sql-case:optimizer/broadcast_risk_zero_stats`
 - `sql-case:optimizer/broadcast_risk_zero_stats_dist`
 - `sql-case:optimizer/distribution_join_broadcast_gate`
@@ -1379,9 +1378,14 @@ Distribution choices, reuse, and broadcast admission in optimized plans
 - `sql-case:optimizer/g4_hash_distribution_source`
 - `sql-case:optimizer/g7_equivalence_inner_join`
 - `sql-case:optimizer/g7_equivalence_outer_join_guard`
+- `sql-case:optimizer/join_distribution_policy_dist`
 - `sql-case:optimizer/join_equivalent_partition_reuse_dist`
 - `sql-case:optimizer/join_multi_key_partition_order_dist`
 - `sql-case:optimizer/materialized_output_layout_dist`
+
+**SQL secondary**
+
+- `sql-case:session/join_distribution_session_properties`
 
 ### `optimizer.expression`
 
@@ -2005,6 +2009,7 @@ SQL session configuration and property semantics
 **SQL primary**
 
 - `sql-case:session/iceberg_read_block_session_properties`
+- `sql-case:session/join_distribution_session_properties`
 - `sql-case:session/session_admission_errors`
 - `sql-case:session/session_prepared_identity`
 - `sql-case:session/session_property_registry`

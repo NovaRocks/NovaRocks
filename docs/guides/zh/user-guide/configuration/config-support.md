@@ -811,8 +811,8 @@
 | `jmx.rmiregistry.port` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `jmx.rmiserver.hostname` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `jmx.rmiserver.port` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `join-distribution-type` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
-| `join-max-broadcast-table-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
+| `join-distribution-type` | `config.properties` | coordinator | supported |  | novarocks-server-application | Default distribution for eligible joins |
+| `join-max-broadcast-table-size` | `config.properties` | coordinator | supported |  | novarocks-server-application | Maximum estimated table size for automatic broadcast joins |
 | `jwk.http-client.authentication.enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `jwk.http-client.authentication.krb5.name-type` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `jwk.http-client.authentication.krb5.principal` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |

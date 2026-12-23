@@ -678,3 +678,53 @@ fn redacted_debug(
         .field("digest", &digest)
         .finish()
 }
+
+/// Mean payload among non-null rows. Missing file metrics stay unknown.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ColumnSizeEstimate {
+    pub null_fraction: Option<f64>,
+    pub non_null_average: Option<f64>,
+}
+
+impl StatisticsSummaryColumnType {
+    /// Normalize file bytes using the same expansion and truncation as Trino's
+    /// Iceberg statistics reader. NDV can suggest a fraction for presentation
+    /// and costing, but it cannot establish the actual number of nulls.
+    pub fn estimate_column_size(
+        self,
+        bytes: Option<u64>,
+        rows: u64,
+        nulls: Option<u64>,
+        ndv: Option<f64>,
+    ) -> ColumnSizeEstimate {
+        let rows = rows as f64;
+        if rows == 0.0 {
+            return ColumnSizeEstimate {
+                null_fraction: Some(0.0),
+                non_null_average: Some(0.0),
+            };
+        }
+        let null_fraction = nulls
+            .map(|count| count as f64 / rows)
+            .or_else(|| ndv.map(|count| ((rows - count) / rows).clamp(0.0, 0.1)));
+        let size = match self {
+            Self::Varchar => bytes.map(|b| (b as f64 * 2.7) as i64 as f64),
+            Self::Varbinary => bytes.map(|b| (b as f64 * 1.4) as i64 as f64),
+            Self::Complex => bytes.map(|b| b as f64),
+            Self::FixedBinary { width } => Some(width as f64),
+            _ => None,
+        };
+        let non_null_average = null_fraction.and_then(|fraction| {
+            let count = nulls.map_or_else(|| rows * (1.0 - fraction), |n| rows - n as f64);
+            if count == 0.0 {
+                Some(0.0)
+            } else {
+                size.map(|n| n / count)
+            }
+        });
+        ColumnSizeEstimate {
+            null_fraction,
+            non_null_average,
+        }
+    }
+}

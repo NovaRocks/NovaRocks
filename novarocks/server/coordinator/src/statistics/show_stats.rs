@@ -72,35 +72,22 @@ fn normalize_with<T, E>(
     if rows == 0 {
         return Ok(ColumnOutput::zero());
     }
+    let estimate = column.column_type.estimate_column_size(
+        column.column_size,
+        rows,
+        column.null_count,
+        column.ndv.map(|n| n as f64),
+    );
     let rows = rows as f64;
-    let mut nulls = column
-        .null_count
-        .map(|count| count as f64 / rows)
-        .unwrap_or(f64::NAN);
+    let mut nulls = estimate.null_fraction.unwrap_or(f64::NAN);
     let mut ndv = column.ndv.map(|count| count as f64).unwrap_or(f64::NAN);
-    if nulls.is_nan() && !ndv.is_nan() {
-        nulls = if ndv >= rows {
-            0.0
-        } else {
-            0.1f64.min((rows - ndv) / rows)
-        };
-    }
-    let non_nulls = rows * (1.0 - nulls);
-    let size = match column.column_type {
-        Kind::Varchar => column
-            .column_size
-            .map(|size| (size as f64 * 2.7) as i64 as f64),
-        Kind::Varbinary => column
-            .column_size
-            .map(|size| (size as f64 * 1.4) as i64 as f64),
-        Kind::FixedBinary { width } => Some(width as f64),
-        _ => None,
-    }
-    .unwrap_or(f64::NAN);
-    let average = if non_nulls == 0.0 {
-        0.0
-    } else {
-        size / non_nulls
+    // SHOW STATS exposes data size only for the supported binary and text domains.
+    let average = match column.column_type {
+        Kind::Varchar | Kind::Varbinary | Kind::FixedBinary { .. } => {
+            estimate.non_null_average.unwrap_or(f64::NAN)
+        }
+        _ if nulls == 1.0 => 0.0,
+        _ => f64::NAN,
     };
     let range = column
         .lower_bound

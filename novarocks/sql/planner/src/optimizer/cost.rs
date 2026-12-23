@@ -17,17 +17,17 @@
 
 //! Cost model for physical operators in the Cascades optimizer.
 //!
-//! Provides a single `compute_cost` function that estimates the self-cost of
-//! a physical operator (not including children).  The formulas are aligned with
-//! StarRocks conventions and the existing `optimizer/cost.rs` model.
+//! Search and extraction use per-operator CPU, memory and network estimates.
+//! Joins charge build copies. Only exchanges charge for moving their inputs.
 
 use super::memo::TotalCost;
+use super::operator::HashJoinBuildSide;
 use super::operator::{
     AggMode, JoinDistribution, Operator, PhysicalHashAggregateOp, PhysicalHashJoinOp, ScanOp,
 };
-use super::property::{DistributionSpec, PhysicalPropertySet};
+use super::options::{JoinDistributionType, SessionOptimizerSettings};
+use super::property::DistributionSpec;
 use super::scalar::{ScalarArena, ScalarId, ScalarNode};
-use crate::common::JoinKind;
 use crate::optimizer::derive::PropertyAlternativeKind;
 use crate::optimizer::statistics::{
     CostEstimate, DEFAULT_CPU_COST_WEIGHT, DEFAULT_MEMORY_COST_WEIGHT, DEFAULT_NETWORK_COST_WEIGHT,
@@ -35,18 +35,11 @@ use crate::optimizer::statistics::{
 };
 use crate::optimizer::stats_input::OptimizerStatsInput;
 
-/// Network transfer multiplier applied to data that crosses node boundaries.
-/// Single source of truth: `derive` imports this constant.
-pub(crate) const NETWORK_COST: f64 = 1.5;
 /// Fixed startup cost for distribution/exchange operators and enforcers.
 /// Exchange setup and sender synchronization are visible for tiny joins,
 /// especially in debug builds, so a pure byte cost makes small shuffles look
-/// unrealistically cheap. Single source of truth: `derive::estimate_enforcer_cost`
-/// imports this constant (and waives it for ShuffleAgg pre-aggregation shuffles).
+/// unrealistically cheap. Explicit exchanges and enforcers use the same kernel.
 pub(crate) const DISTRIBUTION_STARTUP_COST: f64 = 16.0 * 1024.0 * 1024.0;
-
-/// Penalty multiplier for cross joins (matches StarRocks `CROSS_JOIN_COST_PENALTY`).
-const CROSS_JOIN_COST_PENALTY: f64 = 10.0;
 
 /// Penalty multiplier for non-equi hash joins (has `other_condition`).
 /// Matches StarRocks optimizer's execute-cost penalty coefficient.
@@ -62,8 +55,6 @@ pub(crate) struct CostInput<'a> {
     pub op: &'a Operator,
     pub own_stats: &'a Statistics,
     pub child_stats: &'a [&'a Statistics],
-    pub child_outputs: &'a [&'a PhysicalPropertySet],
-    pub required_output: &'a PhysicalPropertySet,
     pub alt_kind: &'a PropertyAlternativeKind,
     pub scalars: Option<&'a ScalarArena>,
     pub stats_input: Option<&'a OptimizerStatsInput>,
@@ -74,7 +65,7 @@ pub(crate) struct CostInput<'a> {
 ///
 /// `own_stats`   — output statistics of the operator itself.
 /// `child_stats` — output statistics of each child, in order
-///                  (probe/left first, build/right second for joins).
+///                  (physical left, right order irrespective of build side).
 ///
 /// Returns `0.0` for logical operators (they should never be costed).
 pub(crate) fn compute_cost(
@@ -122,43 +113,20 @@ pub(crate) fn compute_cost(
 
         Operator::PhysicalProject(_) => own_stats.output_row_count * 0.01,
 
-        Operator::PhysicalHashJoin(j) => {
-            let probe_size = child_stats
-                .get(j.build_side.probe_ordinal())
-                .map(|s| s.compute_size())
-                .unwrap_or(0.0);
-            let build_size = child_stats
-                .get(j.build_side.input_ordinal())
-                .map(|s| s.compute_size())
-                .unwrap_or(0.0);
-
-            let base_cost = match j.distribution {
-                JoinDistribution::Shuffle => (build_size + probe_size) * NETWORK_COST + probe_size,
-                JoinDistribution::Broadcast => build_size * NETWORK_COST + probe_size,
-                JoinDistribution::Colocate => probe_size,
-                JoinDistribution::Singleton => probe_size,
-                JoinDistribution::Unknown => {
-                    panic!("unknown join distribution should be resolved before costing")
-                }
-            };
-
-            // Apply cross join penalty (StarRocks: getCrossJoinCostPenalty = 10).
-            let cost_after_cross = if j.join_type == JoinKind::Cross {
-                base_cost * CROSS_JOIN_COST_PENALTY
-            } else {
-                base_cost
-            };
-
-            // Apply non-equi join penalty: if the join has a residual
-            // other_condition, hash probing is less efficient (StarRocks:
-            // EXECUTE_COST_PENALTY = 100).
-            if j.condition.residual().is_some() {
-                cost_after_cross * NON_EQUI_JOIN_COST_PENALTY
-            } else {
-                cost_after_cross
-            }
+        Operator::PhysicalHashJoin(_) | Operator::PhysicalDistribution(_) => {
+            // Scalar callers use the same dimensional kernels as search.
+            let options = CostOptions::default();
+            compute_cost_estimate(&CostInput {
+                op,
+                own_stats,
+                child_stats,
+                alt_kind: &PropertyAlternativeKind::Default,
+                scalars: None,
+                stats_input: None,
+                options: &options,
+            })
+            .total_with_options(&options)
         }
-
         Operator::PhysicalNestLoopJoin(_) => {
             let left_rows = child_stats
                 .first()
@@ -209,10 +177,6 @@ pub(crate) fn compute_cost(
             input_rows * k.log2().max(1.0)
         }
 
-        Operator::PhysicalDistribution(_) => {
-            DISTRIBUTION_STARTUP_COST + own_stats.compute_size() * NETWORK_COST
-        }
-
         Operator::PhysicalLimit(_) => 0.01,
 
         Operator::PhysicalAssertOneRow(_) => 0.01,
@@ -242,50 +206,22 @@ pub(crate) fn compute_cost(
 
 /// Default per-query planning-time memory budget (StarRocks maxExecMemByte analog).
 const DEFAULT_QUERY_MEM_LIMIT_BYTES: f64 = 2.0 * 1024.0 * 1024.0 * 1024.0;
-/// Fraction of the per-query budget a single broadcast build hash table may use.
-const BUILD_HASH_TABLE_MEM_FRACTION: f64 = 0.5;
 /// CI distributed baseline backend count (1 FE + 3 BE). NOT a standalone assumption.
 const DEFAULT_EFFECTIVE_BACKEND_COUNT: f64 = 3.0;
 
-/// Cluster/resource snapshot the cost kernel uses to normalize broadcast risk
-/// into real resource units. All `f64` to match `CostOptions` (hot-path, no cast).
-/// Populated at the engine boundary from the live BE registry; the cost formulas
-/// must NEVER read a global registry directly (keeps cost free of hidden state).
+/// Admission supplies the live topology. Only the costing count may be overridden.
 #[derive(Clone, Debug)]
 pub(crate) struct ClusterResourceProfile {
-    /// Real BE count (live BE registry snapshot); clamped `>= 1.0` at use sites.
-    /// Replaces the hardcoded `backend_factor=3.0`. CI baseline = 3.
     pub effective_backend_count: f64,
-    /// LAYER 1 per-node OOM floor denominator.
-    pub per_node_build_memory_budget_bytes: f64,
-    /// Planning-time per-query memory limit (StarRocks maxExecMemByte analog).
     pub query_mem_limit_bytes: f64,
-    /// LAYER 2 cluster-wide broadcast network floor (finite default, NOT INF).
-    pub cluster_broadcast_network_budget_bytes: f64,
 }
 
 impl Default for ClusterResourceProfile {
     fn default() -> Self {
-        let backends = DEFAULT_EFFECTIVE_BACKEND_COUNT;
-        let per_node = DEFAULT_QUERY_MEM_LIMIT_BYTES * BUILD_HASH_TABLE_MEM_FRACTION;
         Self {
-            effective_backend_count: backends,
-            per_node_build_memory_budget_bytes: per_node,
+            effective_backend_count: DEFAULT_EFFECTIVE_BACKEND_COUNT,
             query_mem_limit_bytes: DEFAULT_QUERY_MEM_LIMIT_BYTES,
-            cluster_broadcast_network_budget_bytes: per_node,
         }
-    }
-}
-
-impl ClusterResourceProfile {
-    pub(crate) fn apply_query_mem_limit_bytes(&mut self, query_mem_limit_bytes: f64) {
-        let query_mem_limit_bytes =
-            normalized_positive_bytes(query_mem_limit_bytes, DEFAULT_QUERY_MEM_LIMIT_BYTES);
-        let per_node =
-            finite_non_negative_cost(query_mem_limit_bytes * BUILD_HASH_TABLE_MEM_FRACTION);
-        self.query_mem_limit_bytes = query_mem_limit_bytes;
-        self.per_node_build_memory_budget_bytes = per_node;
-        self.cluster_broadcast_network_budget_bytes = per_node;
     }
 }
 
@@ -295,15 +231,12 @@ pub(crate) struct CostOptions {
     pub memory_weight: f64,
     pub network_weight: f64,
     pub backend_factor: f64,
-    /// Cluster/resource snapshot used by broadcast feasibility and hash-join
-    /// costing. `backend_factor` remains a cached projection for older callers.
+    pub join_distribution_type: JoinDistributionType,
+    pub join_max_broadcast_table_size_bytes: u64,
     pub profile: ClusterResourceProfile,
     pub hash_table_per_row_overhead_bytes: f64,
     pub hash_table_load_factor: f64,
-    pub risk_multiplier_fallback: f64,
-    pub risk_multiplier_estimated: f64,
-    pub risk_multiplier_exact: f64,
-    pub risk_multiplier_measured: f64,
+
     pub predicate_cost_factor: f64,
     pub projection_cost_factor: f64,
     pub hash_cost_factor: f64,
@@ -319,14 +252,14 @@ impl Default for CostOptions {
             cpu_weight: DEFAULT_CPU_COST_WEIGHT,
             memory_weight: DEFAULT_MEMORY_COST_WEIGHT,
             network_weight: DEFAULT_NETWORK_COST_WEIGHT,
-            backend_factor: 3.0,
+            backend_factor: DEFAULT_EFFECTIVE_BACKEND_COUNT,
+            join_distribution_type: JoinDistributionType::Automatic,
+            join_max_broadcast_table_size_bytes:
+                SessionOptimizerSettings::DEFAULT_JOIN_MAX_BROADCAST_TABLE_SIZE_BYTES,
             profile: ClusterResourceProfile::default(),
             hash_table_per_row_overhead_bytes: 16.0,
             hash_table_load_factor: 0.75,
-            risk_multiplier_fallback: 4.0,
-            risk_multiplier_estimated: 2.0,
-            risk_multiplier_exact: 1.0,
-            risk_multiplier_measured: 1.0,
+
             predicate_cost_factor: 0.02,
             projection_cost_factor: 0.01,
             hash_cost_factor: 1.0,
@@ -347,10 +280,6 @@ impl CostOptions {
         profile.effective_backend_count = backends;
         profile.query_mem_limit_bytes =
             normalized_positive_bytes(profile.query_mem_limit_bytes, DEFAULT_QUERY_MEM_LIMIT_BYTES);
-        profile.per_node_build_memory_budget_bytes =
-            finite_non_negative_cost(profile.per_node_build_memory_budget_bytes);
-        profile.cluster_broadcast_network_budget_bytes =
-            finite_non_negative_cost(profile.per_node_build_memory_budget_bytes);
         self.backend_factor = backends;
         self.profile = profile;
     }
@@ -392,59 +321,15 @@ fn cost_row_count(stats: &Statistics) -> f64 {
 }
 
 fn cost_row_width(stats: &Statistics) -> f64 {
-    if stats.column_statistics.is_empty() {
-        return DEFAULT_ROW_WIDTH;
-    }
-
-    let mut total = 0.0;
-    for column in stats.column_statistics.values() {
-        let width = column.average_row_size;
-        let contribution = if width.is_finite() {
-            if width > 0.0 {
-                finite_non_negative_cost(width)
-            } else {
-                DEFAULT_ROW_WIDTH
-            }
-        } else if width.is_infinite() && width.is_sign_positive() {
-            return MAX_FINITE_COST;
-        } else {
-            DEFAULT_ROW_WIDTH
-        };
-
-        total = finite_non_negative_cost(total + contribution);
-        if total >= MAX_FINITE_COST {
-            return MAX_FINITE_COST;
-        }
-    }
-    total
+    stats.avg_row_size()
 }
 
 fn safe_compute_size(stats: &Statistics) -> f64 {
     finite_non_negative_cost(cost_row_count(stats) * cost_row_width(stats))
 }
 
-/// Degenerate "build size unknown" detector. Triggers on the magnitude axis
-/// (non-finite/<=0/overflow) AND on NovaRocks' real fabricated-default
-/// fingerprint (Fallback confidence + empty column_statistics), because the
-/// fallback constructors and CTE/scan missing-stats paths replace truly unknown
-/// tables with a finite default magnitude + Fallback confidence. Without the
-/// fingerprint arm the magnitude-only check is dead code. Trino: unknown ->
-/// partitioned.
-pub(crate) fn build_size_is_uninformative(build_stats: &Statistics) -> bool {
-    let rows = build_stats.output_row_count;
-    if !rows.is_finite() || rows <= 0.0 || safe_compute_size(build_stats) >= MAX_FINITE_COST {
-        return true;
-    }
-    build_stats.row_count_confidence == crate::optimizer::statistics::Confidence::Fallback
-        && build_stats.column_statistics.is_empty()
-}
-
-/// Estimated per-node memory of the broadcast build hash table. This feeds the
-/// LAYER 1 floor and the hash-join memory dimension; network terms use raw
-/// build bytes.
-/// `payload / load_factor + rows * per_row_overhead`. The per-row term (16B =
-/// 4x Vec<u32> in JoinHashTable) is what makes a narrow build correctly
-/// expensive, dissolving the old narrow-build exception.
+/// Payload at the configured load factor plus the per-row indexing overhead
+/// of one hash table. The exchange transfers only the payload.
 pub(crate) fn estimated_build_hash_table_bytes(
     build_stats: &Statistics,
     options: &CostOptions,
@@ -460,210 +345,45 @@ pub(crate) fn estimated_build_hash_table_bytes(
     finite_non_negative_cost(payload / load_factor + rows * per_row)
 }
 
-/// Dimensionless inflation factor applied to the estimated build hash-table
-/// bytes BEFORE the LAYER 1 feasibility check. Feasibility-only — it does NOT
-/// enter LAYER 2 cost (that would double-count and degrade into a soft gate).
-/// Anchored at Exact=1.0, monotone non-increasing as confidence rises.
-pub(crate) fn confidence_risk_multiplier(
-    confidence: crate::optimizer::statistics::Confidence,
-    options: &CostOptions,
-) -> f64 {
-    use crate::optimizer::statistics::Confidence;
-    let multiplier = match confidence {
-        Confidence::Fallback => options.risk_multiplier_fallback,
-        Confidence::Estimated => options.risk_multiplier_estimated,
-        Confidence::Exact => options.risk_multiplier_exact,
-        Confidence::Measured => options.risk_multiplier_measured,
-    };
-    if multiplier.is_finite() && multiplier > 0.0 {
-        multiplier
-    } else {
-        1.0
-    }
-}
-
-#[allow(dead_code)] // BC-1 Phase 1 staged until search.rs consumes broadcast feasibility.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum BroadcastRejectReason {
-    /// `risk_adj_build_bytes` exceeds the per-node memory budget (LAYER 1).
-    PerNodeMemory,
-    /// `risk_adj_fanout_bytes` exceeds the cluster network budget (LAYER 2).
-    ClusterNetwork,
-    /// Build size unknown (fabricated default stats) -> partitioned.
-    UninformativeSize,
+pub(crate) enum BroadcastBasis {
+    Eligible,
+    Forced,
+    Required,
 }
 
-#[allow(dead_code)] // BC-1 Phase 1 staged until search.rs consumes broadcast feasibility.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct BroadcastFeasibility {
-    pub(crate) feasible: bool,
-    pub(crate) build_bytes: f64,
-    pub(crate) hash_table_bytes: f64,
-    pub(crate) effective_backend_count: f64,
-    pub(crate) risk_multiplier: f64,
-    pub(crate) risk_adj_build_bytes: f64,
-    pub(crate) risk_adj_fanout_bytes: f64,
-    pub(crate) reject_reason: Option<BroadcastRejectReason>,
-}
-
-/// LAYER 1 hard feasibility floor. Per-node memory floor NEVER divides by the
-/// backend count (broadcast materializes the full build on every node) plus a
-/// cluster network fanout floor. Confidence enters only here, never in cost.
-#[allow(dead_code)] // BC-1 Phase 1 staged until search.rs consumes broadcast feasibility.
-pub(crate) fn broadcast_is_feasible(
-    _probe_stats: &Statistics,
-    build_stats: &Statistics,
-    options: &CostOptions,
-) -> BroadcastFeasibility {
-    let backends = normalized_effective_backend_count(options.profile.effective_backend_count);
-    let raw = safe_compute_size(build_stats);
-    let risk_mult = confidence_risk_multiplier(build_stats.row_count_confidence, options);
-    let ht_bytes = estimated_build_hash_table_bytes(build_stats, options);
-
-    if build_size_is_uninformative(build_stats) {
-        return BroadcastFeasibility {
-            feasible: false,
-            build_bytes: raw,
-            hash_table_bytes: ht_bytes,
-            effective_backend_count: backends,
-            risk_multiplier: risk_mult,
-            risk_adj_build_bytes: finite_non_negative_cost(ht_bytes * risk_mult),
-            risk_adj_fanout_bytes: finite_non_negative_cost(raw * backends * risk_mult),
-            reject_reason: Some(BroadcastRejectReason::UninformativeSize),
-        };
-    }
-
-    // LAYER 1 (per-node memory): NO backend divisor — full build per node.
-    let risk_adj_build_bytes = finite_non_negative_cost(ht_bytes * risk_mult);
-    // LAYER 2 (cluster network): charge raw bytes * backend count * risk against
-    // a fixed cluster-wide budget. The budget intentionally does not scale with
-    // backend count; otherwise fanout cancels out and the network floor is dead.
-    let risk_adj_fanout_bytes = finite_non_negative_cost(raw * backends * risk_mult);
-
-    let mem_ok = risk_adj_build_bytes <= options.profile.per_node_build_memory_budget_bytes;
-    let net_ok = risk_adj_fanout_bytes <= options.profile.cluster_broadcast_network_budget_bytes;
-
-    let reject_reason = if !mem_ok {
-        Some(BroadcastRejectReason::PerNodeMemory)
-    } else if !net_ok {
-        Some(BroadcastRejectReason::ClusterNetwork)
-    } else {
-        None
-    };
-
-    BroadcastFeasibility {
-        feasible: mem_ok && net_ok,
-        build_bytes: raw,
-        hash_table_bytes: ht_bytes,
-        effective_backend_count: backends,
-        risk_multiplier: risk_mult,
-        risk_adj_build_bytes,
-        risk_adj_fanout_bytes,
-        reject_reason,
-    }
-}
-
-/// EXPLAIN-facing broadcast decision. Single source of truth: produced only by
-/// `broadcast_decision`. None for non-hash-join / non-broadcast / no-build nodes.
-#[allow(dead_code)] // BC-1 Phase 2 staged until distributed_build consumes broadcast decisions.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct BroadcastDecision {
-    pub feasible: bool,
-    pub forced: bool,
+    pub policy: JoinDistributionType,
+    pub basis: BroadcastBasis,
+    pub build_side: HashJoinBuildSide,
     pub build_bytes: f64,
-    pub hash_table_bytes: f64,
-    pub effective_backend_count: f64,
-    pub risk_adj_fanout_bytes: f64,
-    pub per_node_budget_bytes: f64,
-    pub cluster_network_budget_bytes: f64,
-    pub risk_multiplier: f64,
-    pub reject_reason: Option<BroadcastRejectReason>,
+    pub grounded_bytes: Option<f64>,
+    pub limit_bytes: u64,
+    pub costing_workers: u32,
 }
 
-/// Produce the broadcast decision for EXPLAIN. Only fires for a hash join with
-/// a build child under the BroadcastJoin alternative (or Default+Broadcast).
-#[allow(dead_code)] // BC-1 Phase 2 staged until distributed_build consumes broadcast decisions.
-pub(crate) fn broadcast_decision(input: &CostInput<'_>) -> Option<BroadcastDecision> {
-    let join = match input.op {
-        Operator::PhysicalHashJoin(join) => join,
-        _ => return None,
-    };
-    let is_broadcast = match input.alt_kind {
-        PropertyAlternativeKind::BroadcastJoin => true,
-        PropertyAlternativeKind::ShuffleJoin | PropertyAlternativeKind::SingletonJoin => false,
-        PropertyAlternativeKind::Default => {
-            matches!(join.distribution, JoinDistribution::Broadcast)
+pub(crate) fn grounded_bytes(stats: &Statistics) -> Option<f64> {
+    let bytes = stats.grounded_rows.value()? * stats.avg_row_size();
+    (bytes.is_finite() && bytes < MAX_FINITE_COST).then_some(bytes)
+}
+
+impl BroadcastDecision {
+    pub(crate) fn new(
+        basis: BroadcastBasis,
+        build_side: HashJoinBuildSide,
+        build: &Statistics,
+        options: &CostOptions,
+    ) -> Self {
+        Self {
+            policy: options.join_distribution_type,
+            basis,
+            build_side,
+            build_bytes: safe_compute_size(build),
+            grounded_bytes: grounded_bytes(build),
+            limit_bytes: options.join_max_broadcast_table_size_bytes,
+            costing_workers: options.backend_factor as u32,
         }
-    };
-    if !is_broadcast {
-        return None;
-    }
-
-    let build_stats = input
-        .child_stats
-        .get(join.build_side.input_ordinal())
-        .copied()?;
-    let probe_stats = input
-        .child_stats
-        .get(join.build_side.probe_ordinal())
-        .copied()
-        .unwrap_or(build_stats);
-    let feas = broadcast_is_feasible(probe_stats, build_stats, input.options);
-    let forced = broadcast_decision_is_forced(join, input);
-
-    Some(BroadcastDecision {
-        feasible: feas.feasible,
-        forced,
-        build_bytes: feas.build_bytes,
-        hash_table_bytes: feas.hash_table_bytes,
-        effective_backend_count: feas.effective_backend_count,
-        risk_adj_fanout_bytes: feas.risk_adj_fanout_bytes,
-        per_node_budget_bytes: input.options.profile.per_node_build_memory_budget_bytes,
-        cluster_network_budget_bytes: input.options.profile.cluster_broadcast_network_budget_bytes,
-        risk_multiplier: feas.risk_multiplier,
-        reject_reason: feas.reject_reason,
-    })
-}
-
-fn broadcast_decision_is_forced(join: &PhysicalHashJoinOp, input: &CostInput<'_>) -> bool {
-    if matches!(
-        join.join_type,
-        JoinKind::NullAwareLeftAnti | JoinKind::LeftMark { .. }
-    ) {
-        return true;
-    }
-    let Some(scalars) = input.scalars else {
-        return false;
-    };
-    let mut unresolved = join.clone();
-    unresolved.distribution = JoinDistribution::Unknown;
-    let unresolved_op = Operator::PhysicalHashJoin(unresolved);
-    let alternatives = super::derive::derive_required_alternatives(
-        &unresolved_op,
-        scalars,
-        input.required_output,
-        input.child_stats.len(),
-    );
-    feasibility_is_advisory_only(&unresolved_op, &alternatives)
-}
-
-/// True when broadcast feasibility is advisory only for this operator: broadcast
-/// is the only correct distribution, so an infeasible verdict must not prune
-/// the alternative.
-#[allow(dead_code)] // BC-1 Phase 1 staged until search.rs consumes advisory feasibility.
-pub(crate) fn feasibility_is_advisory_only(
-    op: &Operator,
-    alternatives: &[super::derive::ChildRequirementAlternative],
-) -> bool {
-    match op {
-        Operator::PhysicalHashJoin(join) => {
-            join.join_type == JoinKind::NullAwareLeftAnti
-                || (!alternatives.is_empty()
-                    && alternatives
-                        .iter()
-                        .all(|alt| alt.kind == PropertyAlternativeKind::BroadcastJoin))
-        }
-        _ => false,
     }
 }
 
@@ -703,7 +423,7 @@ fn table_column_width(table_stats: &TableStatistics, column_name: &str) -> f64 {
     table_stats
         .column_stats
         .get(&column_name.to_ascii_lowercase())
-        .map(|stat| stat.average_row_size)
+        .map(|stat| stat.row_size())
         .filter(|width| width.is_finite() && *width > 0.0)
         .map(finite_non_negative_cost)
         .unwrap_or(DEFAULT_ROW_WIDTH)
@@ -717,7 +437,7 @@ fn scan_bound_table_statistics(
     stats_input?
         .query_stats()
         .get(stats_ref)
-        .and_then(TableStatistics::try_from_base_stats_with_confidence)
+        .and_then(|base| TableStatistics::try_from_base_stats_with_confidence(base, &scan.columns))
         .map(|(stats, _)| stats)
 }
 
@@ -892,13 +612,6 @@ fn scalar_list_complexity(arena: Option<&ScalarArena>, exprs: &[ScalarId]) -> f6
         .max(1.0)
 }
 
-fn child_output_is_hash_partitioned(output: Option<&&PhysicalPropertySet>) -> bool {
-    matches!(
-        output.map(|properties| &properties.distribution),
-        Some(DistributionSpec::HashPartitioned { .. })
-    )
-}
-
 fn estimate_hash_join_cost(input: &CostInput<'_>, join: &PhysicalHashJoinOp) -> CostEstimate {
     let probe_stats = input
         .child_stats
@@ -910,8 +623,6 @@ fn estimate_hash_join_cost(input: &CostInput<'_>, join: &PhysicalHashJoinOp) -> 
         .copied();
     let probe_rows = probe_stats.map(cost_row_count).unwrap_or(1.0);
     let build_rows = build_stats.map(cost_row_count).unwrap_or(1.0);
-    let probe_size = probe_stats.map(safe_compute_size).unwrap_or(0.0);
-    let build_size = build_stats.map(safe_compute_size).unwrap_or(0.0);
     let output_size = safe_compute_size(input.own_stats);
     let key_factor = (join.condition.keys().len() as f64).max(1.0);
 
@@ -928,62 +639,25 @@ fn estimate_hash_join_cost(input: &CostInput<'_>, join: &PhysicalHashJoinOp) -> 
             }
         },
     };
-    let is_shuffle = match input.alt_kind {
-        PropertyAlternativeKind::ShuffleJoin => true,
-        PropertyAlternativeKind::BroadcastJoin | PropertyAlternativeKind::SingletonJoin => false,
-        PropertyAlternativeKind::Default => match join.distribution {
-            JoinDistribution::Shuffle => true,
-            JoinDistribution::Broadcast
-            | JoinDistribution::Colocate
-            | JoinDistribution::Singleton => false,
-            JoinDistribution::Unknown => {
-                panic!("unknown join distribution should be resolved before costing")
-            }
-        },
-    };
-
-    let mut cpu_cost = finite_non_negative_cost(
-        (probe_rows + build_rows) * key_factor * input.options.hash_cost_factor + output_size,
-    );
-    let backends =
-        normalized_effective_backend_count(input.options.profile.effective_backend_count);
-    let build_hash =
-        estimated_build_hash_table_bytes(build_stats.unwrap_or(input.own_stats), input.options);
-    let fanout = (backends - 1.0).max(0.0);
-    let mut memory_cost = if is_broadcast {
-        finite_non_negative_cost(build_hash * backends)
-    } else if is_shuffle {
-        finite_non_negative_cost(build_hash / backends)
+    let copies = if is_broadcast {
+        input.options.backend_factor
     } else {
-        build_hash
+        1.0
     };
-    let network_cost = if is_broadcast {
-        finite_non_negative_cost(build_size * fanout)
-    } else if is_shuffle {
-        if backends <= 1.0
-            || (child_output_is_hash_partitioned(input.child_outputs.first())
-                && child_output_is_hash_partitioned(input.child_outputs.get(1)))
-        {
-            0.0
-        } else {
-            finite_non_negative_cost(probe_size + build_size)
-        }
+    let key_cpu = key_factor * input.options.hash_cost_factor;
+    let base = (probe_rows + build_rows) * key_cpu + output_size;
+    // Residuals are evaluated per match on the probe path, once across the cluster.
+    let residual = if join.condition.residual().is_some() {
+        (NON_EQUI_JOIN_COST_PENALTY - 1.0) * base
     } else {
         0.0
     };
-
-    if join.join_type == JoinKind::Cross {
-        cpu_cost = finite_non_negative_cost(cpu_cost * CROSS_JOIN_COST_PENALTY);
-        memory_cost = finite_non_negative_cost(memory_cost * CROSS_JOIN_COST_PENALTY);
-    }
-    if join.condition.residual().is_some() {
-        cpu_cost = finite_non_negative_cost(cpu_cost * NON_EQUI_JOIN_COST_PENALTY);
-    }
-
+    let hash =
+        estimated_build_hash_table_bytes(build_stats.unwrap_or(input.own_stats), input.options);
     CostEstimate {
-        cpu_cost,
-        memory_cost,
-        network_cost,
+        cpu_cost: finite_non_negative_cost(base + (copies - 1.0) * build_rows * key_cpu + residual),
+        memory_cost: finite_non_negative_cost(hash * copies),
+        network_cost: 0.0,
     }
 }
 
@@ -1033,6 +707,7 @@ fn estimate_aggregate_cost(input: &CostInput<'_>, agg: &PhysicalHashAggregateOp)
 }
 
 pub(crate) fn estimate_distribution_cost_estimate(
+    target: &DistributionSpec,
     stats: &Statistics,
     options: &CostOptions,
 ) -> CostEstimate {
@@ -1040,7 +715,13 @@ pub(crate) fn estimate_distribution_cost_estimate(
     CostEstimate {
         cpu_cost: finite_non_negative_cost(options.exchange_startup_cost),
         memory_cost: finite_non_negative_cost(size * 0.05),
-        network_cost: size,
+        network_cost: finite_non_negative_cost(
+            size * if matches!(target, DistributionSpec::Broadcast) {
+                options.backend_factor
+            } else {
+                1.0
+            },
+        ),
     }
 }
 
@@ -1135,20 +816,11 @@ pub(crate) fn compute_cost_estimate(input: &CostInput<'_>) -> CostEstimate {
         Operator::PhysicalHashJoin(join) => estimate_hash_join_cost(input, join),
         Operator::PhysicalNestLoopJoin(_) => estimate_nested_loop_join_cost(input),
         Operator::PhysicalHashAggregate(agg) => estimate_aggregate_cost(input, agg),
-        Operator::PhysicalDistribution(_) => {
-            estimate_distribution_cost_estimate(input.own_stats, input.options)
+        Operator::PhysicalDistribution(exchange) => {
+            estimate_distribution_cost_estimate(&exchange.spec, input.own_stats, input.options)
         }
         _ => {
-            // Keep the generic fallback independent from the public cost entrypoint.
-            // Task 4 can then rebuild that entrypoint on CostInput without recursion.
-            let legacy_cost = compute_legacy_cost_with_properties(
-                input.op,
-                input.own_stats,
-                input.child_stats,
-                input.child_outputs,
-                input.alt_kind,
-                input.options,
-            );
+            let legacy_cost = compute_cost(input.op, input.own_stats, input.child_stats);
             let cpu_weight =
                 if input.options.cpu_weight.is_finite() && input.options.cpu_weight > 0.0 {
                     input.options.cpu_weight.min(MAX_FINITE_COST)
@@ -1171,69 +843,6 @@ pub(crate) fn compute_cost_estimate(input: &CostInput<'_>) -> CostEstimate {
             }
         }
     }
-}
-
-#[allow(
-    dead_code,
-    reason = "Retained for staged SQL planner migration consumers and test helpers."
-)]
-pub(crate) fn compute_cost_from_input(input: &CostInput<'_>) -> TotalCost {
-    compute_cost_estimate(input).total_with_options(input.options)
-}
-
-fn compute_legacy_cost_with_properties(
-    op: &Operator,
-    own_stats: &Statistics,
-    child_stats: &[&Statistics],
-    child_outputs: &[&PhysicalPropertySet],
-    alt_kind: &PropertyAlternativeKind,
-    options: &CostOptions,
-) -> TotalCost {
-    match op {
-        Operator::PhysicalHashJoin(join) => {
-            let required_output = PhysicalPropertySet::any();
-            let input = CostInput {
-                op,
-                own_stats,
-                child_stats,
-                child_outputs,
-                required_output: &required_output,
-                alt_kind,
-                scalars: None,
-                stats_input: None,
-                options,
-            };
-            estimate_hash_join_cost(&input, join).total_with_options(options)
-        }
-        _ => compute_cost(op, own_stats, child_stats),
-    }
-}
-
-#[allow(
-    dead_code,
-    reason = "Retained for staged SQL planner migration consumers and test helpers."
-)]
-pub(crate) fn compute_cost_with_properties(
-    op: &Operator,
-    own_stats: &Statistics,
-    child_stats: &[&Statistics],
-    child_outputs: &[&PhysicalPropertySet],
-    alt_kind: &PropertyAlternativeKind,
-    options: &CostOptions,
-) -> TotalCost {
-    let required_output = PhysicalPropertySet::any();
-    let input = CostInput {
-        op,
-        own_stats,
-        child_stats,
-        child_outputs,
-        required_output: &required_output,
-        alt_kind,
-        scalars: None,
-        stats_input: None,
-        options,
-    };
-    compute_cost_from_input(&input)
 }
 
 #[cfg(test)]

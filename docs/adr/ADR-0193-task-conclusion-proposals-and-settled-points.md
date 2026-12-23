@@ -9,9 +9,9 @@ partially-supersedes-scope:
   ADR-0187: "Only rule 5's implicit synchronous receipt contract in runtime/completion caching and notification; the single Task acceptance owner, refinement rules and every other rule remain effective."
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0376
+  - id: ADR-0378
     scope: "Replace settlement barriers and causal handoff with ordered proposals and stop acknowledgement. Keep the single decision owner, original failure and refinement before sealing."
-    link: "ADR-0376-run-worker-node-executions-with-one-writer.md"
+    link: "ADR-0378-run-worker-node-executions-with-one-writer.md"
   - id: ADR-0211
     scope: "Synchronous Worker implementation and inline settlement/notification choices, and settlement registration without an admitted single-use role capability; proposal handoff, causal order, adjudication, latest-at-retirement reads and original-source rules remain active"
     link: "ADR-0211-deterministic-control-runtime-and-task-ownership.md"

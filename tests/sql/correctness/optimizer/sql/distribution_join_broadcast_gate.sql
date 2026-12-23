@@ -28,7 +28,7 @@ INSERT INTO ${case_db}.oq8_build_big
     SELECT generate_series, generate_series FROM TABLE(sequence(1, 1000)) AS generate_series(generate_series);
 ANALYZE ${case_db}.oq8_probe_big;
 ANALYZE ${case_db}.oq8_build_big;
-SET SESSION novarocks_cbo_broadcast_backend_count = 7;
+SET SESSION cost_estimation_worker_count = 7;
 -- @explain_contains=bcast_verdict=feasible
 -- @explain_contains=HASH JOIN (BROADCAST
 SELECT COUNT(*) AS cnt
@@ -44,7 +44,7 @@ SELECT COUNT(*) AS cnt
 FROM ${case_db}.oq8_probe_big p
 INNER JOIN ${case_db}.oq8_build_big b ON p.k = b.k;
 
-SET SESSION novarocks_cbo_broadcast_backend_count = 3;
+SET SESSION cost_estimation_worker_count = 3;
 -- @explain_contains=bcast_verdict=feasible
 -- @explain_contains=HASH JOIN (BROADCAST
 SELECT COUNT(*) AS cnt

@@ -116,7 +116,7 @@ impl novarocks_execution_types::failure::FailureProjection for ProtocolOwnerFail
 }
 
 impl NodeTask {
-    // Design: ADR-0376 (docs/adr/ADR-0376-run-worker-node-executions-with-one-writer.md)
+    // Design: ADR-0378 (docs/adr/ADR-0378-run-worker-node-executions-with-one-writer.md)
     async fn take_over(&mut self) {
         self.core.take();
         self.inbox.close();

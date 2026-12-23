@@ -708,6 +708,7 @@ mod tests {
             children: vec![],
             output_columns: vec![column],
             stats: crate::planner::physical::PhysicalPlanStats {
+                row_layout: Vec::new(),
                 output_row_count: 0.0,
                 row_count_confidence: crate::planner::physical::PlannerConfidence::Exact,
                 column_statistics: Default::default(),

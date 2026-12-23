@@ -123,6 +123,13 @@ fn memo_window_over_broadcast_join(keys: &[u32]) -> (Memo, GroupId, GroupId) {
         children: vec![],
     });
 
+    super::set_group_logical_stats_for_test(
+        &mut memo,
+        g_small,
+        1.,
+        9.,
+        crate::optimizer::statistics::Confidence::Exact,
+    );
     let shuffle_join = Operator::PhysicalHashJoin(PhysicalHashJoinOp {
         join_type: JoinKind::Inner,
         build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
@@ -290,11 +297,10 @@ fn broadcast_preserves_the_equivalent_probe_key_and_only_three_shuffles_are_char
     props
         .equivalence_classes
         .merge_pair(ColumnId(10), ColumnId(20));
-    let mut options = CostOptions::default();
-    options.apply_profile(crate::optimizer::cost::ClusterResourceProfile {
-        per_node_build_memory_budget_bytes: 16384.,
+    let options = CostOptions {
+        join_max_broadcast_table_size_bytes: 16384,
         ..Default::default()
-    });
+    };
     let mut ctx = SearchContext::new_with_options_for_test(super::empty_stats_input(), options);
     let any = PhysicalPropertySet::any();
     ctx.optimize_group(&memo, root, &any).unwrap();

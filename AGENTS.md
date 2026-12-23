@@ -279,6 +279,8 @@ SQL client
   Logical/physical optimization: `rewrite/rules/**` and `cascades_rules/**` for
   rules, `cost.rs` and `estimate/**` for cost and statistics, `options.rs` for
   session-level rule disabling.
+  哈希连接先由 `search/distribution.rs` 按逻辑输入组对决定可用分布。自动广播用有据大小，
+  `cost.rs` 按估算大小给 Exchange 计传输、给 Join 计构建副本，见 [ADR-0377](docs/adr/ADR-0377-qualify-broadcast-by-grounded-build-size.md)。
 
 - `novarocks/sql/planner/src/planner/**`
   Builds logical plans, materializes optimizer output into planner physical IR,
@@ -656,7 +658,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   在 `preparation.rs` 排队，等待写者许可，接收 Driver 组停止，退休资源并移除接收端。
   `shared.rs` 的 `FilterSenders` 在实际数据运行时登记发送作业，节点释放时收取。
   作业由 `novarocks/coordination/runtime/src/scope.rs` 登记并观察真实退出。
-  见 [ADR-0376](docs/adr/ADR-0376-run-worker-node-executions-with-one-writer.md)。
+  见 [ADR-0378](docs/adr/ADR-0378-run-worker-node-executions-with-one-writer.md)。
 
 - `novarocks/worker/src/host.rs` 的 `TaskPreparationView`、`TaskScanSourceIssuer`
   与 `PreparationControlLoan` 从原 Task 提供控制访问及 scan 工作的作用域。
@@ -724,7 +726,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `InstalledNodeExecution` 持同节点按 QueryId 共享的 `QueryContext` 和本次尝试的首因槽。
   Task 准备打开原 `MemoryTrackingContext`，沿 Execution `runtime/task/resources.rs` 的真实资源退出
   释放 Task 引用。结果别名按实际寿命持有原内存上下文。`active_tasks` 只作诊断，
-  节点资源退休见 `coordination/writer/effects.rs`，实际退出还要等作业返回。见 ADR-0318、ADR-0376。
+  节点资源退休见 `coordination/writer/effects.rs`，实际退出还要等作业返回。见 ADR-0318、ADR-0378。
 
 - `novarocks/rpc/worker/src/{exchange_transmitter.rs,runtime_filter_transport.rs}` 与
   `novarocks/execution/kernel/src/runtime/execution_services.rs`
@@ -944,7 +946,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    owns process-wide routing and drain. Each node execution has one writer in
    `coordination/writer.rs`. It decides requests and reports in queue order.
    `coordination/supervision.rs` preserves published decisions and collects the
-   original jobs if the writer fails. See ADR-0376.
+   original jobs if the writer fails. See ADR-0378.
    A Task conclusion is first-wins with one refinement: an originating failure
    may replace the derived `Aborted(PeerTaskFailed)` placeholder exactly once.
    Worker 按实际可用准备线程推进已接管的任务，接管、安装和实际退出分别取证。
@@ -1484,7 +1486,7 @@ the guide differ.
 
 ## 9. Suggested Starting Points for Typical Changes
 
-- **工作签发、退出与启动入口** 见 ADR-0218 和 ADR-0376。
+- **工作签发、退出与启动入口** 见 ADR-0218 和 ADR-0378。
   先看 `novarocks/worker/src/coordination/{ports,execution_job,shared}.rs`、
   `novarocks/worker/src/host.rs` 和
   `novarocks/execution/worker/src/worker_task_execution/execution_host/execution_job.rs`。
@@ -1600,7 +1602,7 @@ the guide differ.
   FE 从 `novarocks/server/coordinator/src/coordination/writer/run.rs` 看单段执行的主循环，
   从 `coordination/supervision.rs` 看失效收尾，从 `coordination/running.rs` 看停机如何等待原任务退出。
   `query_execution/backend_execution_adapter.rs` 绑定原图，`task_execution/send/` 和
-  `task_execution/closing/` 负责真实发送及逐节点关闭。BE 侧看 ADR-0376、
+  `task_execution/closing/` 负责真实发送及逐节点关闭。BE 侧看 ADR-0378、
   `novarocks/worker/src/coordination/**`、`novarocks/coordination/worker-decisions/src/**`、
   `novarocks/rpc/worker/src/task_protocol.rs` 与 `novarocks/execution/kernel/src/runtime/task/**`。
   保持 Installed/normal-close 的准确 edge-open 门与各域 Apply/Idempotent/Older/Conflict。

@@ -222,7 +222,8 @@ fn values_constants_read_actual_signedness_float_width_scale_and_largeint_domain
             derive(&expr, &memo, &Control::default())
                 .unwrap()
                 .column_statistics
-                .is_empty()
+                .values()
+                .all(|stat| stat.ndv_value().is_none() && stat.grounded.bounds.is_none())
         );
     }
 }

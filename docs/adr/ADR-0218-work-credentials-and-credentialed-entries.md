@@ -5,9 +5,9 @@ domain: [pipeline-execution, distributed-query-lifecycle, crate-boundary]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0376, ADR-0320, ADR-0340, ADR-0370]
+partially-superseded-by: [ADR-0378, ADR-0320, ADR-0340, ADR-0370]
 partially-superseded-by-scope:
-  ADR-0376: "Replace Worker control work credentials and reserved reporting positions with supervised jobs. Keep launch restrictions, original custody through exit and unrelated work credentials."
+  ADR-0378: "Replace Worker control work credentials and reserved reporting positions with supervised jobs. Keep launch restrictions, original custody through exit and unrelated work credentials."
   ADR-0370: "Only the transition to common runtime supervision for FE work in rule 7. Keep Worker credentials, launch restrictions and physical exit requirements."
   ADR-0340: "Rule 6 permits transfer of join responsibility and isolates lost exit evidence by query. Preserve work credentials and physical retirement."
   ADR-0320: "Connector background file reads as Task exit descendants."

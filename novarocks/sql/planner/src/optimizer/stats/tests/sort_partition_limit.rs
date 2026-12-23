@@ -38,7 +38,7 @@ fn col_stat_with_ndv(ndv: f64) -> ColumnStatistic {
         min_value: 0.0,
         max_value: ndv,
         nulls_fraction: 0.0,
-        average_row_size: 8.0,
+        width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
         ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
     }
 }

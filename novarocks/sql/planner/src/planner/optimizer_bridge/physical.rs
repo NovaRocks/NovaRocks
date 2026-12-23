@@ -26,7 +26,7 @@ use crate::optimizer::operator::{Operator, PhysicalDistributionOp};
 use crate::optimizer::optimized_tree::{JoinExecutionDistribution, OptimizedOperatorNode};
 use crate::optimizer::property::DistributionSpec;
 use crate::optimizer::scalar::ScalarArena;
-use crate::optimizer::statistics::{ColumnStatistic, Confidence, DistinctValueCount};
+use crate::optimizer::statistics::{ColumnStatistic, Confidence};
 use crate::planner::payload::*;
 use crate::planner::physical::{
     AggMode, AggregateOutputLayout, HashSource, JoinDistribution, JoinExecutionMode,
@@ -53,7 +53,7 @@ fn content_demand_exceeds_artifact_budget(weighted: &OptimizedOperatorNode, ordi
     let Some((distinct, _)) = statistics.ndv.trusted_value() else {
         return false;
     };
-    let width = statistics.average_row_size;
+    let width = statistics.row_size();
     statistics.confidence > Confidence::Fallback
         && width.is_finite()
         && width > 0.0
@@ -972,18 +972,16 @@ fn planner_column_statistic(stat: &ColumnStatistic) -> PlannerColumnStatistic {
         min_value: stat.min_value,
         max_value: stat.max_value,
         nulls_fraction: stat.nulls_fraction,
-        average_row_size: stat.average_row_size,
+        average_row_size: stat.row_size(),
         reported_width_source: stat.reported_width_source,
-        ndv: match &stat.ndv {
-            DistinctValueCount::Known { value, .. } => Some(*value),
-            DistinctValueCount::Unknown { .. } => None,
-        },
+        ndv: stat.ndv_value(),
         confidence: planner_confidence(stat.confidence),
     }
 }
 
 fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
     PhysicalPlanStats {
+        row_layout: node.stats.row_layout.clone(),
         output_row_count: node.stats.output_row_count,
         row_count_confidence: planner_confidence(node.stats.row_count_confidence),
         column_statistics: node
@@ -1006,19 +1004,20 @@ fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
             .broadcast_decision
             .as_ref()
             .map(|decision| PlannerBroadcastDecision {
-                feasible: decision.feasible,
-                forced: decision.forced,
+                verdict: match decision.basis {
+                    crate::optimizer::cost::BroadcastBasis::Eligible => "feasible",
+                    crate::optimizer::cost::BroadcastBasis::Forced => "forced",
+                    crate::optimizer::cost::BroadcastBasis::Required => "required",
+                },
+                policy: decision.policy.as_str(),
+                build_side: match decision.build_side {
+                    crate::optimizer::operator::HashJoinBuildSide::Left => "left",
+                    crate::optimizer::operator::HashJoinBuildSide::Right => "right",
+                },
                 build_bytes: decision.build_bytes,
-                hash_table_bytes: decision.hash_table_bytes,
-                effective_backend_count: decision.effective_backend_count,
-                risk_adj_fanout_bytes: decision.risk_adj_fanout_bytes,
-                per_node_budget_bytes: decision.per_node_budget_bytes,
-                cluster_network_budget_bytes: decision.cluster_network_budget_bytes,
-                risk_multiplier: decision.risk_multiplier,
-                reject_reason: decision
-                    .reject_reason
-                    .as_ref()
-                    .map(|reason| format!("{reason:?}")),
+                grounded_bytes: decision.grounded_bytes,
+                limit_bytes: decision.limit_bytes,
+                costing_workers: decision.costing_workers,
             }),
     }
 }

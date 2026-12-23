@@ -1012,7 +1012,7 @@ mod expected_error_code_result_classification_tests {
 
     #[test]
     fn typed_query_stats_assertion_is_enforced_before_skipped_record_comparison() {
-        let json = r#"{"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","forced":false,"backends":3,"risk_multiplier":2,"per_node_budget_bytes":268435456,"cluster_network_budget_bytes":268435456},"payload":{"kind":"exact","bytes":80},"hash_table":{"kind":"exact","build_rows":10,"load_factor":0.75,"per_row_overhead_bytes":16}}"#;
+        let json = r#"{"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","policy":"AUTOMATIC","build_side":"right","build_bytes":90,"grounded_bytes":90,"limit_bytes":104857600,"costing_workers":3}}"#;
         let step = SqlStep {
             query_number: 1,
             sql: "EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'  SELECT 1".to_string(),
@@ -1024,22 +1024,19 @@ mod expected_error_code_result_classification_tests {
                 ..Default::default()
             },
         };
-        let hash = 80.0_f64 / 0.75 + 10.0 * 16.0;
         let mut execution = QueryExecution {
             shell_result: None,
             result_statements: Vec::new(),
             typed_results: Vec::new(),
             header: vec!["EXPLAIN".to_string()],
             rows: vec![],
-            text_output: format!(
-                "7:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible bcast[verdict=feasible, forced=false, build_bytes=80, hash_table_bytes={hash}, backends=3, fanout_bytes=480, per_node_budget_bytes=268435456, risk_multiplier=2]"
-            ),
+            text_output: "7:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible bcast[verdict=feasible, policy=AUTOMATIC, build_side=right, build_bytes=90, grounded_bytes=90, limit_bytes=104857600, costing_workers=3]".to_string(),
             elapsed: std::time::Duration::ZERO,
         };
         assert!(verify_text_assertions(&step, &execution).0);
         execution.text_output = execution
             .text_output
-            .replace("fanout_bytes=480", "fanout_bytes=240");
+            .replace("grounded_bytes=90", "grounded_bytes=89");
         assert!(!verify_text_assertions(&step, &execution).0);
         assert!(step_allows_missing_expected_result(&step));
     }

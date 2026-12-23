@@ -449,7 +449,7 @@ fn borrowed_stats_and_name_indexes_keep_first_node_and_last_value_semantics() {
         PlanAnnotation {
             subject: node_subject,
             key: "optimizer.statistics".into(),
-            value: "rows=1.6, conf=high".into(),
+            value: "rows=1.6, conf=high, cpu=42, memory=16, network=0".into(),
         },
         PlanAnnotation {
             subject: node_subject,
@@ -489,7 +489,7 @@ fn borrowed_stats_and_name_indexes_keep_first_node_and_last_value_semantics() {
         .unwrap()
         .last()
         .unwrap(),
-        "0:VALUES (1 rows) stats={rows=2 conf=high}"
+        "0:VALUES (1 rows) stats={rows=2 conf=high cpu=42 memory=16 network=0}"
     );
     for (input, expected) in [
         ("-1", "?"),

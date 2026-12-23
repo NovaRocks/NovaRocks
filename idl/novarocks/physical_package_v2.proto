@@ -626,6 +626,7 @@ message RootScope {
   oneof kind {
     uint32 port = 1;
     novarocks.physical_control_v2.Empty all_ports = 2;
+    uint32 aggregate_callback = 3;
   }
 }
 message RootOrdinals { repeated uint32 ordinals = 1; }

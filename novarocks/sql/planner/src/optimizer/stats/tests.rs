@@ -127,7 +127,7 @@ fn make_table_stats(
                 min_value: 0.0,
                 max_value: row_count as f64,
                 nulls_fraction: 0.01,
-                average_row_size: 8.0,
+                width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
                 ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
             },
         );
@@ -178,7 +178,7 @@ fn base_stats_from_table_statistics(stats: &TableStatistics) -> BaseTableStatist
                             StatsSource::TestFixture,
                         ),
                         average_row_size: StatValue::known(
-                            stat.average_row_size,
+                            stat.row_size(),
                             stat.confidence,
                             StatsSource::TestFixture,
                         ),
@@ -413,7 +413,7 @@ fn scan_with_table_stats_marks_real_stats_exact_and_missing_columns_fallback() {
             min_value: 0.0,
             max_value: 100_000.0,
             nulls_fraction: 0.01,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(5.0, Confidence::Estimated)
         },
     );
@@ -708,7 +708,7 @@ fn aggregate_stats_are_independent_of_split_stage_metadata() {
             min_value: 0.0,
             max_value: 10_000.0,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(100.0, Confidence::Exact)
         },
     );
@@ -843,7 +843,7 @@ fn set_op_column_stat(
         min_value,
         max_value,
         nulls_fraction,
-        average_row_size,
+        width: ColumnWidth::fixture(average_row_size),
         ..ColumnStatistic::for_test_with_ndv(ndv, confidence)
     }
 }
@@ -935,8 +935,8 @@ fn logical_union_all_saturates_rows_and_caps_merged_column_ndv() {
     let col = stat_by_name(&stats.column_statistics, "k");
     assert_eq!(col.min_value, -10.0);
     assert_eq!(col.max_value, 20.0);
-    assert_eq!(col.nulls_fraction, 0.20);
-    assert_eq!(col.average_row_size, 16.0);
+    assert_eq!(col.nulls_fraction, 0.15);
+    assert_eq!(col.row_size(), 16.0);
     assert_eq!(col.ndv_or_legacy_unknown_sentinel_for_test(), MAX_ROW_COUNT);
     assert_eq!(col.confidence, Confidence::Estimated);
 }
@@ -977,8 +977,8 @@ fn logical_union_distinct_applies_correlation_and_merges_column_ranges() {
     let col = stat_by_name(&stats.column_statistics, "k");
     assert_eq!(col.min_value, -5.0);
     assert_eq!(col.max_value, 50.0);
-    assert_eq!(col.nulls_fraction, 0.15);
-    assert_eq!(col.average_row_size, 12.0);
+    assert_eq!(col.nulls_fraction, 0.115);
+    assert_eq!(col.row_size(), 12.0);
     assert_eq!(col.ndv_or_legacy_unknown_sentinel_for_test(), 130.0);
     assert_eq!(col.confidence, Confidence::Estimated);
 }
@@ -1054,7 +1054,7 @@ fn logical_intersect_halves_min_rows_and_uses_min_column_ndv() {
     assert_eq!(col.min_value, -20.0);
     assert_eq!(col.max_value, 100.0);
     assert_eq!(col.nulls_fraction, 0.25);
-    assert_eq!(col.average_row_size, 16.0);
+    assert_eq!(col.row_size(), 16.0);
     assert_eq!(col.ndv_or_legacy_unknown_sentinel_for_test(), 30.0);
     assert_eq!(col.confidence, Confidence::Estimated);
 }
@@ -1095,17 +1095,22 @@ fn logical_except_halves_first_rows_and_merges_column_stats_with_min_ndv() {
     assert_eq!(col.min_value, -10.0);
     assert_eq!(col.max_value, 100.0);
     assert_eq!(col.nulls_fraction, 0.20);
-    assert_eq!(col.average_row_size, 16.0);
+    assert_eq!(col.row_size(), 16.0);
     assert_eq!(col.ndv_or_legacy_unknown_sentinel_for_test(), 30.0);
     assert_eq!(col.confidence, Confidence::Estimated);
 }
 
 fn aggregate_child_stat(ndv: f64) -> ColumnStatistic {
     ColumnStatistic {
+        grounded: GroundedColumn {
+            ndv: Some(ndv),
+            nulls: Some(0.),
+            bounds: None,
+        },
         min_value: 0.0,
         max_value: 1_000_000.0,
         nulls_fraction: 0.0,
-        average_row_size: 8.0,
+        width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
         ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
     }
 }
@@ -1215,6 +1220,7 @@ fn logical_aggregate_stats_use_damped_group_ndv_and_child_confidence() {
 
     let exact_stats = derive_statistics(&exact_agg, &memo, &empty_stats_input());
     assert_row_count_close(exact_stats.output_row_count, expected);
+    assert_eq!(exact_stats.grounded_rows, GroundedRows::Known(1_000_000.));
     assert_eq!(exact_stats.row_count_confidence, Confidence::Estimated);
 
     let fallback_stats = derive_statistics(&fallback_agg, &memo, &empty_stats_input());
@@ -1260,6 +1266,7 @@ fn physical_hash_aggregate_stats_use_damped_group_ndv_and_child_confidence() {
 
     let exact_stats = derive_statistics(&exact_agg, &memo, &empty_stats_input());
     assert_row_count_close(exact_stats.output_row_count, expected);
+    assert_eq!(exact_stats.grounded_rows, GroundedRows::Known(1_000_000.));
     assert_eq!(exact_stats.row_count_confidence, Confidence::Estimated);
 
     let fallback_stats = derive_statistics(&fallback_agg, &memo, &empty_stats_input());
@@ -1357,12 +1364,22 @@ fn aggregate_stats_empty_group_by_keeps_scalar_behavior() {
     let logical_stats = derive_statistics(&logical, &memo, &empty_stats_input());
     assert_eq!(logical_stats.output_row_count, 1.0);
     assert_eq!(logical_stats.row_count_confidence, Confidence::Estimated);
-    assert!(logical_stats.column_statistics.is_empty());
+    assert_eq!(logical_stats.row_layout, vec![ColumnId::new_for_test(4)]);
+    assert!(
+        logical_stats.column_statistics[&ColumnId::new_for_test(4)]
+            .ndv_value()
+            .is_none()
+    );
 
     let physical_stats = derive_statistics(&physical, &memo, &empty_stats_input());
     assert_eq!(physical_stats.output_row_count, 1.0);
     assert_eq!(physical_stats.row_count_confidence, Confidence::Estimated);
-    assert!(physical_stats.column_statistics.is_empty());
+    assert_eq!(physical_stats.row_layout, vec![ColumnId::new_for_test(4)]);
+    assert!(
+        physical_stats.column_statistics[&ColumnId::new_for_test(4)]
+            .ndv_value()
+            .is_none()
+    );
 }
 
 #[test]
@@ -1416,7 +1433,7 @@ fn derive_statistics_is_child_sensitive_across_groups() {
                 min_value: 0.0,
                 max_value: rows,
                 nulls_fraction: 0.0,
-                average_row_size: 8.0,
+                width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
                 ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
             },
         );
@@ -1551,10 +1568,14 @@ fn nested_expr(expr: TypedExpr) -> TypedExpr {
 
 fn filter_ndv_child_stat(ndv: f64) -> ColumnStatistic {
     ColumnStatistic {
+        grounded: GroundedColumn {
+            ndv: (ndv == 1000.).then_some(ndv),
+            ..Default::default()
+        },
         min_value: 7.0,
         max_value: 77.0,
         nulls_fraction: 0.0,
-        average_row_size: 8.0,
+        width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
         ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
     }
 }
@@ -1592,6 +1613,7 @@ fn assert_filter_caps_payload_ndv(stats: Statistics) {
     assert_eq!(stats.row_count_confidence, Confidence::Estimated);
     let payload = stat_by_name(&stats.column_statistics, "payload");
     assert_eq!(payload.ndv_or_legacy_unknown_sentinel_for_test(), 100.0);
+    assert_eq!(payload.grounded.ndv, Some(1000.));
     assert_eq!(payload.min_value, 7.0);
     assert_eq!(payload.max_value, 77.0);
 }
@@ -1708,7 +1730,7 @@ fn physical_hash_join_stats_use_shared_cardinality_estimator() {
             min_value: 0.0,
             max_value: 1_000.0,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
         }
     }
@@ -1810,7 +1832,7 @@ fn physical_hash_join_caps_output_ndv_and_merges_key_equivalence() {
             min_value: 0.0,
             max_value: 1_000.0,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
         }
     }
@@ -1905,7 +1927,7 @@ fn logical_join_stats_use_shared_cardinality_estimator_for_condition() {
             min_value: 0.0,
             max_value: 1_000.0,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
         }
     }
@@ -1977,7 +1999,7 @@ fn logical_join_condition_merges_key_equivalence_and_caps_payload_ndv() {
             min_value: 0.0,
             max_value: 1_000.0,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
         }
     }
@@ -2063,7 +2085,7 @@ fn logical_join_applies_only_residual_non_equi_selectivity() {
             min_value: 0.0,
             max_value: 1_000.0,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
         }
     }
@@ -2142,7 +2164,9 @@ fn selected_comparison_keeps_scan_selectivity_and_unknown_join_residual() {
         ColumnStatistic::for_test_with_ndv(20.0, Confidence::Exact),
     )]);
     assert_eq!(
-        estimate_selectivity_scalar(&arena, predicate, &known, &mut work).unwrap(),
+        estimate_selectivity_scalar(&arena, predicate, &known, &mut work)
+            .unwrap()
+            .cost,
         0.05
     );
     let unknown = HashMap::from([(test_col_id("l_filter"), ColumnStatistic::unknown())]);
@@ -2172,7 +2196,7 @@ fn logical_join_reversed_condition_merges_key_equivalence() {
             min_value: 0.0,
             max_value: 1_000.0,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
         }
     }
@@ -2239,7 +2263,7 @@ fn logical_join_nested_and_condition_merges_multiple_key_pairs() {
             min_value: 0.0,
             max_value: 1_000.0,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
         }
     }
@@ -2348,7 +2372,7 @@ fn logical_join_unknown_key_ndv_does_not_collapse_real_side_to_one() {
         min_value: 0.0,
         max_value: 1_000.0,
         nulls_fraction: 0.0,
-        average_row_size: 8.0,
+        width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
         ..ColumnStatistic::for_test_with_ndv(100.0, Confidence::Exact)
     };
 
@@ -2411,7 +2435,7 @@ fn p4_self_join_same_name_columns_keep_distinct_statistics() {
             min_value: 0.0,
             max_value: 1_000.0,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
         }
     }
@@ -2488,7 +2512,7 @@ fn physical_nest_loop_join_stats_use_shared_cardinality_estimator_for_non_equi_s
             min_value: 0.0,
             max_value: 1_000.0,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
         }
     }
@@ -2555,7 +2579,7 @@ fn physical_nest_loop_right_anti_keeps_only_right_side_stats() {
             min_value: 0.0,
             max_value: 1_000.0,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
             ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
         }
     }
@@ -2656,7 +2680,7 @@ fn window_stats_preserve_child_columns_and_mark_window_outputs_fallback() {
                 min_value: 1.0,
                 max_value: 10.0,
                 nulls_fraction: 0.0,
-                average_row_size: 8.0,
+                width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
                 ..ColumnStatistic::for_test_with_ndv(10.0, Confidence::Exact)
             },
         );
@@ -3567,7 +3591,7 @@ fn col_stat(min: f64, max: f64, ndv: f64) -> ColumnStatistic {
         min_value: min,
         max_value: max,
         nulls_fraction: 0.0,
-        average_row_size: 8.0,
+        width: crate::optimizer::statistics::ColumnWidth::fixture(8.0),
         ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
     }
 }
@@ -4051,3 +4075,5 @@ mod join_widening;
 mod selectivity_constant;
 mod sort_partition_limit;
 mod values_constant;
+
+mod grounded;

@@ -244,11 +244,87 @@ FROM (SELECT g,x,CAST(g AS NUMBER) AS n, JSON '1' AS j,
       FROM ${case_db}.filter_two_phase) t GROUP BY g;
 
 -- query 24
+-- @explain_contains=HASH AGGREGATE (LOCAL,
+-- @explain_contains=HASH EXCHANGE
+-- @explain_contains=HASH AGGREGATE (GLOBAL,
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+-- Every partition contributes to group 7 and has a selected row.
+SELECT g, reduce_agg(x, 0, (s,v) -> s+v*v, (a,b) -> a+b ORDER BY x DESC)
+           FILTER (WHERE keep_row) AS squares,
+       reduce_agg(x, 0, (s,v) -> s+v, (a,b) -> a+b) AS total,
+       reduce_agg(x, FALSE, (s,v) -> s OR v>105, (a,b) -> a OR b) AS seen,
+       reduce_agg(x, 0, (s,v) -> s+v, (a,b) -> a+b) FILTER (WHERE x<0) AS absent
+FROM ${case_db}.filter_two_phase GROUP BY g;
+
+-- query 25
+-- @explain_contains=HASH AGGREGATE (SINGLE,
+WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule'
+SELECT g, reduce_agg(x, 0, (s,v) -> s+v*v, (a,b) -> a+b) FILTER (WHERE keep_row) AS squares
+FROM ${case_db}.filter_two_phase GROUP BY g;
+
+-- query 26
+SELECT g, count(DISTINCT part_id) AS parts, reduce_agg(x,0,(s,v)->s+v,(a,b)->a+b) AS total
+FROM ${case_db}.filter_two_phase GROUP BY g;
+
+-- query 27
+-- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
+-- Only combining two nonempty contributions can reach this failure.
+SELECT g, reduce_agg(x,0,(s,v)->s+v,(a,b)->a/(b-b)) FROM ${case_db}.filter_two_phase GROUP BY g;
+
+-- query 28
+SELECT reduce_agg(x,0,(s,v)->s+v*v,(a,b)->a+b) AS squares,
+       reduce_agg(x,CAST(NULL AS INTEGER),(s,v)->s+v,(a,b)->a+b) AS absent,
+       reduce_agg(x,CAST(0 AS DECIMAL(18,0)),(s,v)->s,(a,b)->a) AS short_state,
+       reduce_agg(x,0,(s,v)->s+v,(a,b)->a+CAST(b AS BIGINT)) AS wide
+FROM (VALUES 2,NULL,3) t(x);
+
+-- query 29
+SELECT reduce_agg(x,CAST('' AS VARCHAR),(s,v)->CAST(v AS VARCHAR),(a,b)->a) AS text_state,
+       reduce_agg(x,0,(s,v)->s+v,(a,b)->a/0) AS singleton
+FROM (VALUES 1) t(x);
+
+-- query 30
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT reduce_agg(x,CAST(0 AS DECIMAL(19,0)),(s,v)->s,(a,b)->a) FROM (VALUES 1,2) t(x);
+
+-- query 31
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT reduce_agg(x,CAST(ARRAY[] AS ARRAY(INTEGER)),(s,v)->s,(a,b)->a) FROM (VALUES 1) t(x);
+
+-- query 32
+-- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+SELECT reduce_agg(x,0,(s,v)->CAST(NULL AS INTEGER),(a,b)->a+b) FROM (VALUES 1) t(x);
+
+-- query 33
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT reduce_agg(DISTINCT x,0,(s,v)->s+v,(a,b)->a+b) FROM (VALUES 1) t(x);
+
+-- query 34
+-- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+SELECT reduce_agg(x,0,(s,v)->s+v+y,(a,b)->a+b) FROM (VALUES (1,2),(3,4)) t(x,y);
+
+-- query 35
+-- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
+SELECT reduce_agg(x,0,(s,v)->s+1/v,(a,b)->a+b) FROM (VALUES 0) t(x);
+
+-- query 36
+SELECT reduce_agg(x,0,(s,v)->s+v,(a,b)->a+b) AS empty_state
+FROM ${case_db}.filter_two_phase WHERE x<0;
+
+-- query 37
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+SELECT reduce_agg(x,0,(s,v)->NULL,(a,b)->a+b) FROM (VALUES 1,2) t(x);
+
+-- query 38
+-- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+SELECT reduce_agg(x,DECIMAL '1',(s,v)->s+v,(a,b)->a) FROM (VALUES 1,2) t(x);
+
+-- query 39
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.filter_two_phase;
 
--- query 25
+-- query 40
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.approx_distinct_vectors (
     part_id INTEGER, g INTEGER, x BIGINT
@@ -257,7 +333,7 @@ INSERT INTO ${case_db}.approx_distinct_vectors
 SELECT CAST((x - 1) % 6 AS INTEGER), 7, x
 FROM TABLE(sequence(1, 8192)) AS vector(x);
 
--- query 26
+-- query 41
 -- @explain_contains=HASH AGGREGATE (LOCAL,
 -- @explain_contains=HASH AGGREGATE (GLOBAL,
 -- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
@@ -271,7 +347,7 @@ SELECT g, approx_distinct(IF(x <= 4, x), 2.6E-1) AS crossing_low,
        approx_distinct(x, 4.0625E-3) AS crossing_high
 FROM ${case_db}.approx_distinct_vectors GROUP BY g;
 
--- query 27
+-- query 42
 -- @explain_contains=HASH AGGREGATE (SINGLE,
 -- @explain_not_contains=HASH AGGREGATE (LOCAL,
 WITH SESSION novarocks_disable_optimizer_rules = 'SplitAggregateRule', novarocks_pipeline_dop = 1
@@ -285,7 +361,7 @@ SELECT g, approx_distinct(IF(x <= 4, x), 2.6E-1) AS crossing_low,
        approx_distinct(x, 4.0625E-3) AS crossing_high
 FROM ${case_db}.approx_distinct_vectors GROUP BY g;
 
--- query 28
+-- query 43
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.approx_distinct_vectors;

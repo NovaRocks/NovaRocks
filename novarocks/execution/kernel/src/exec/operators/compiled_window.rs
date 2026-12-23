@@ -144,6 +144,7 @@ fn arrow_failure(
 /// One call's exact prepared kernel, its explicit frame and its roots.
 #[derive(Clone)]
 struct CallPlan {
+    callbacks: Vec<ProgramRootRef>,
     kernel: Arc<dyn PreparedWindowKernel>,
     frame: WindowFrame,
     /// Offset of this call's argument roots in the operator's root list.
@@ -274,6 +275,7 @@ impl WindowOperatorFactory {
             sites.extend_from_slice(&function.args);
             sites.extend_from_slice(&function.function_order_by);
             calls.push(CallPlan {
+                callbacks: function.callbacks.clone(),
                 kernel,
                 frame,
                 first_root,
@@ -989,10 +991,9 @@ impl WindowOperator {
                         &self.control,
                     )?;
                     calls.try_push(
-                        prepare_owned_call(
-                            &call.kernel,
-                            call_ordinal,
-                            ordinal,
+                        call.prepare_owned_call(
+                            &self.program,
+                            WindowInvocationContext::partition(call_ordinal, ordinal),
                             *part,
                             logical,
                             order,
@@ -1574,10 +1575,9 @@ impl WindowOperator {
                     end: rows,
                 };
                 partitions.try_push(
-                    prepare_owned_call(
-                        &call.kernel,
-                        call_ordinal,
-                        self.partition_ordinal,
+                    call.prepare_owned_call(
+                        &self.program,
+                        WindowInvocationContext::partition(call_ordinal, self.partition_ordinal),
                         range,
                         logical,
                         order,
@@ -1796,33 +1796,44 @@ fn evaluate_call(
     })
 }
 
-fn prepare_owned_call(
-    kernel: &Arc<dyn PreparedWindowKernel>,
-    call: usize,
-    ordinal: usize,
-    range: WindowRowRange,
-    logical: &[EvaluatedArgument<'_>],
-    order: &[EvaluatedArgument<'_>],
-    peers: &[WindowRowRange],
-    frames: &[WindowRowRange],
-    host: Arc<dyn AggregateStateAllocator>,
-    control: &RuntimeKernelControl,
-) -> ExecutionResult<PreparedPartitionCall> {
-    let rows = range.end - range.start;
-    let full = FullPartitionWindowInput::try_new(kernel.contract(), rows, logical, order, control)?;
-    let input = WindowPartitionInput::try_new(full, peers, frames, control)?;
-    let continuation = WindowEvaluationPartition::begin_owned_evaluated(
-        Arc::clone(kernel),
-        input,
-        WindowInvocationContext::partition(call, ordinal),
-        host,
-        control,
-    )?;
-    Ok(PreparedPartitionCall {
-        range,
-        ordinal,
-        continuation: Some(continuation),
-    })
+impl CallPlan {
+    fn prepare_owned_call(
+        &self,
+        program: &Arc<LocalProgram>,
+        context: WindowInvocationContext,
+        range: WindowRowRange,
+        logical: &[EvaluatedArgument<'_>],
+        order: &[EvaluatedArgument<'_>],
+        peers: &[WindowRowRange],
+        frames: &[WindowRowRange],
+        host: Arc<dyn AggregateStateAllocator>,
+        control: &RuntimeKernelControl,
+    ) -> ExecutionResult<PreparedPartitionCall> {
+        let kernel = &self.kernel;
+        let rows = range.end - range.start;
+        let full =
+            FullPartitionWindowInput::try_new(kernel.contract(), rows, logical, order, control)?;
+        let input = WindowPartitionInput::try_new(full, peers, frames, control)?;
+        let continuation = super::aggregate_callbacks::with_callbacks(
+            program,
+            &self.callbacks,
+            control,
+            |control| {
+                Ok(WindowEvaluationPartition::begin_owned_evaluated(
+                    Arc::clone(kernel),
+                    input,
+                    context,
+                    host,
+                    control,
+                )?)
+            },
+        )?;
+        Ok(PreparedPartitionCall {
+            range,
+            ordinal: context.partition_ordinal().expect("owned partition call"),
+            continuation: Some(continuation),
+        })
+    }
 }
 
 // Count the ONE original Display without allocating or rendering a second

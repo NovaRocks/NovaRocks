@@ -297,7 +297,7 @@ impl NodeTask {
             tokio::task::yield_now().await;
         }
     }
-    // Design: ADR-0376 (docs/adr/ADR-0376-run-worker-node-executions-with-one-writer.md)
+    // Design: ADR-0378 (docs/adr/ADR-0378-run-worker-node-executions-with-one-writer.md)
     pub(super) fn turn(&mut self) -> Result<(), CoreError> {
         while let Some(exit) = self.business.try_next() {
             self.exits.push_back(exit)

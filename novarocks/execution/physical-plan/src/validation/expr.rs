@@ -183,18 +183,28 @@ pub(crate) fn validate_aggregate_arguments(
             }
         }
         AggregatePhase::Intermediate | AggregatePhase::Final => {
-            if args.len() != 1 || !order_by.is_empty() {
+            let callbacks = binding.callbacks();
+            if args.len() != 1 + callbacks.len() || !order_by.is_empty() {
                 errors.push(ValidationError::new(
                     path,
                     "state-consuming aggregate phase requires exactly one state input",
                 ));
-            } else if let (Some(argument), Some(state)) = (
+                return;
+            }
+            validate_function_arguments(
+                fragment,
+                node,
+                &binding.function.function_id,
+                callbacks,
+                &args[1..],
+                path,
+                errors,
+            );
+            if let (Some(argument), Some(state)) = (
                 fragment.root_expression(node, args[0]),
                 binding.intermediate_type(),
-            ) && (!super::value_bindings_match_ignoring_root_nullability(
-                &argument.ty,
-                state,
-            ) || (state.nullable() && !argument.ty.nullable()))
+            ) && (!super::value_bindings_match_ignoring_root_nullability(&argument.ty, state)
+                || (state.nullable() && !argument.ty.nullable()))
             {
                 // The carrier the state travelled in may admit null the
                 // phase before it never wrote -- a state crossing an

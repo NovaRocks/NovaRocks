@@ -10,9 +10,9 @@ supersedes-files:
   - ADR-0158-task-creation-is-frozen-once-and-replayed-by-identity.md
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0376
+  - id: ADR-0378
     scope: "Replace Worker handoff refusal and serial preparation within a node execution. Keep pure local programs, exact identity, separate acceptance and installation, observation and real exit."
-    link: "ADR-0376-run-worker-node-executions-with-one-writer.md"
+    link: "ADR-0378-run-worker-node-executions-with-one-writer.md"
   - id: ADR-0350
     scope: "Rules 3, 5, 10 and 12 on participation setup, tickets, normal close and retirement evidence. Accepted before installation, domain ordering and actual exit remain active."
     link: "ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md"

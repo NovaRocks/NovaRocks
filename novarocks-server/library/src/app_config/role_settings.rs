@@ -1049,8 +1049,18 @@ fn apply_query_history(
 pub(crate) fn apply_query_settings(
     input: &mut RoleDirectory,
     settings: &mut QuerySettings,
-) -> Result<novarocks_query::sql::session::registry::SessionPropertyBaseline> {
+) -> Result<Option<novarocks_query::sql::session::registry::SessionPropertyBaseline>> {
     use novarocks_scalar_types::TimeZoneKey;
+
+    // Bind the FE-only keys on both roles so workers reject them at their
+    // source before resolving any deployment references.
+    let distribution = public_declaration("join-distribution-type");
+    let size = public_declaration("join-max-broadcast-table-size");
+    let configured_distribution = input.take_public(distribution)?;
+    let configured_size = input.take_public(size)?;
+    if input.role() == ClusterRole::Worker {
+        return Ok(None);
+    }
 
     let zone = match input.lookup_env("TZ") {
         Some(value) => value.into_string().ok(),
@@ -1181,14 +1191,44 @@ pub(crate) fn apply_query_settings(
         true
     };
 
-    Ok(
+    let mut baseline =
         SessionPropertyBaseline::new(max_run_time, max_depth, enable_dynamic_filtering)?
             .with_default_visibility(
                 take_visibility(timeout.as_ref()),
                 take_visibility(recursion.as_ref()),
                 take_visibility(dynamic_filtering.as_ref()),
-            ),
-    )
+            );
+
+    if let Some(value) = configured_distribution {
+        let mode = value
+            .as_str()
+            .parse::<novarocks_sql::compiler::JoinDistributionType>()
+            .map_err(|reason| invalid(input, &value, reason))?;
+        baseline = baseline.with_join_distribution_type(mode, take_visibility(Some(&value)));
+        public_record(
+            input,
+            distribution.key,
+            &value,
+            mode.as_str(),
+            distribution.description,
+        );
+    } else {
+        public_default(
+            input,
+            distribution.key,
+            "AUTOMATIC",
+            distribution.description,
+        );
+    }
+    if let Some(value) = configured_size {
+        baseline = baseline
+            .with_join_max_broadcast_table_size(value.as_str(), take_visibility(Some(&value)))
+            .map_err(|_| invalid(input, &value, "Expected an absolute Airlift data size"))?;
+        public_record(input, size.key, &value, value.as_str(), size.description);
+    } else {
+        public_default(input, size.key, "100MB", size.description);
+    }
+    Ok(Some(baseline))
 }
 
 #[cfg(test)]

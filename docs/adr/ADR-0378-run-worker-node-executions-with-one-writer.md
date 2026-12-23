@@ -1,5 +1,5 @@
 ---
-id: ADR-0376
+id: ADR-0378
 title: "Run each Worker node execution with one writer and each Task with one execution job"
 domain: [distributed-query-lifecycle, backend-architecture, pipeline-execution]
 status: active

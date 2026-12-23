@@ -41,6 +41,7 @@ use sha2::{Digest, Sha256};
 mod failure_projection;
 
 mod aggregate_call;
+pub mod aggregate_callback;
 mod aggregate_erasure;
 pub mod aggregate_format;
 mod aggregate_helper_memory;

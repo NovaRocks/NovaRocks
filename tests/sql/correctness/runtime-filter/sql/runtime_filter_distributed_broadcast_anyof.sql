@@ -45,7 +45,7 @@ ANALYZE ${case_db}.rf_dist_broadcast_build;
 
 SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240;
 SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 10737418240;
+SET SESSION join_distribution_type = 'BROADCAST';
 
 SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown';
 SELECT 'broadcast_anyof' AS scenario, COUNT(*) AS row_count, COALESCE(SUM(p.id), 0) AS id_sum

@@ -285,6 +285,34 @@ pub(crate) struct ScanOp {
     pub mv_rewritten_from: Option<MvRewriteSelection>,
 }
 
+impl ScanOp {
+    pub(crate) fn output_columns(&self) -> Result<Vec<OutputColumn>, String> {
+        let Some(required_columns) = &self.required_columns else {
+            return Ok(self.columns.clone());
+        };
+        let mut output = Vec::with_capacity(required_columns.len());
+        for (ordinal, required) in required_columns.iter().enumerate() {
+            let mut matches = self
+                .columns
+                .iter()
+                .filter(|column| column.column_id == *required);
+            let column = matches.next().ok_or_else(|| {
+            format!(
+                "optimizer extraction scan required-column occurrence {ordinal} ColumnId({}) has no exact source occurrence",
+                required.0
+            )
+        })?;
+            if matches.next().is_some() {
+                return Err(format!(
+                    "optimizer extraction scan required-column occurrence {ordinal} ColumnId({}) is ambiguous",
+                    required.0
+                ));
+            }
+            output.push(column.clone());
+        }
+        Ok(output)
+    }
+}
 #[derive(Clone, Debug)]
 pub(crate) struct FilterOp {
     pub predicate: ScalarId,

@@ -18,6 +18,7 @@
 //! The FE's typed deployment input for new sessions and RESET.
 use super::super::ClusterMemoryLimits;
 use super::*;
+use novarocks_sql::compiler::{JoinDistributionType, SessionOptimizerSettings};
 
 #[derive(Clone, Debug)]
 pub struct SessionPropertyBaseline {
@@ -28,6 +29,11 @@ pub struct SessionPropertyBaseline {
     pub(super) query_max_run_time_display: String,
     pub(super) max_recursion_depth: i32,
     pub(super) enable_dynamic_filtering: bool,
+    pub(super) join_distribution_type: JoinDistributionType,
+    pub(super) join_distribution_type_visibility: SessionPropertyDefaultVisibility,
+    pub(super) join_max_broadcast_table_size_bytes: u64,
+    pub(super) join_max_broadcast_table_size_display: String,
+    pub(super) join_max_broadcast_table_size_visibility: SessionPropertyDefaultVisibility,
     pub(super) query_max_run_time_visibility: SessionPropertyDefaultVisibility,
     pub(super) max_recursion_depth_visibility: SessionPropertyDefaultVisibility,
     pub(super) enable_dynamic_filtering_visibility: SessionPropertyDefaultVisibility,
@@ -69,10 +75,37 @@ impl SessionPropertyBaseline {
             query_max_run_time_display: query_max_run_time.canonical_text(),
             max_recursion_depth,
             enable_dynamic_filtering,
+            join_distribution_type: JoinDistributionType::default(),
+            join_distribution_type_visibility: SessionPropertyDefaultVisibility::Public,
+            join_max_broadcast_table_size_bytes:
+                SessionOptimizerSettings::DEFAULT_JOIN_MAX_BROADCAST_TABLE_SIZE_BYTES,
+            join_max_broadcast_table_size_display: "100MB".into(),
+            join_max_broadcast_table_size_visibility: SessionPropertyDefaultVisibility::Public,
             query_max_run_time_visibility: SessionPropertyDefaultVisibility::Public,
             max_recursion_depth_visibility: SessionPropertyDefaultVisibility::Public,
             enable_dynamic_filtering_visibility: SessionPropertyDefaultVisibility::Public,
         })
+    }
+
+    pub fn with_join_distribution_type(
+        mut self,
+        mode: JoinDistributionType,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Self {
+        self.join_distribution_type = mode;
+        self.join_distribution_type_visibility = visibility;
+        self
+    }
+
+    pub fn with_join_max_broadcast_table_size(
+        mut self,
+        size: &str,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Result<Self, novarocks_config_value::DataSizeParseFailure> {
+        self.join_max_broadcast_table_size_bytes = parse_data_size(size)?;
+        self.join_max_broadcast_table_size_display = size.to_owned();
+        self.join_max_broadcast_table_size_visibility = visibility;
+        Ok(self)
     }
 
     pub fn with_cluster_memory(
@@ -105,6 +138,9 @@ impl SessionPropertyBaseline {
             .execution_settings
             .set_query_max_run_time(self.query_max_run_time);
         state.optimizer_settings.enable_global_runtime_filter = Some(self.enable_dynamic_filtering);
+        state.optimizer_settings.join_distribution_type = Some(self.join_distribution_type);
+        state.optimizer_settings.join_max_broadcast_table_size_bytes =
+            Some(self.join_max_broadcast_table_size_bytes);
         state.sql_semantics = state
             .sql_semantics
             .clone()

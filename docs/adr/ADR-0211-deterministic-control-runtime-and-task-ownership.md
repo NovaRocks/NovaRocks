@@ -4,7 +4,7 @@ title: "Deterministic control runtime separates task decisions, work custody and
 domain: [distributed-query-lifecycle, pipeline-execution, backend-architecture]
 status: superseded
 supersedes: []
-superseded-by: ADR-0376
+superseded-by: ADR-0378
 partially-superseded-by:
   - id: ADR-0370
     scope: "Only the plan to run FE logical executions on the common control runtime. Worker scheduling, settlement and custody remain unchanged."

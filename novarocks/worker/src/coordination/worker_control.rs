@@ -115,7 +115,7 @@ async fn collect<K: Send + 'static>(mut jobs: OutstandingJobs<K, ()>) {
         }
     }
 }
-// Design: ADR-0376 (docs/adr/ADR-0376-run-worker-node-executions-with-one-writer.md)
+// Design: ADR-0378 (docs/adr/ADR-0378-run-worker-node-executions-with-one-writer.md)
 impl Worker {
     async fn run(mut self) {
         let activity = self.services.execution.ports.local_activity();

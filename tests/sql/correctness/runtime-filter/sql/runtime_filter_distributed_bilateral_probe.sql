@@ -21,10 +21,8 @@
 --    join reuses t1's partition, so its comparison now uses t1.k. The
 --    filter built on t3.k must reach both equivalent scans, independently
 --    of the lower join's own filter built on t2.k.
--- 2. Force PARTITIONED (Shuffle) joins for both t1-t2 and J_ab-t3 via
---    cbo_broadcast_node_mem_budget_bytes = 0, with every join key equal to
---    the shuffle key (k), so probes must cross real HASH_PARTITIONED
---    exchanges to reach either scan.
+-- 2. Force both joins to partition on k so probes must cross real
+--    HASH_PARTITIONED exchanges to reach either scan.
 -- 3. Pin the join order to the literal left-deep shape written below by
 --    disabling JoinAssociativity/JoinCommutativity (both legs, identically):
 --    for a 3-relation chain the DP/greedy multi-join-reorder pass is a no-op
@@ -84,7 +82,7 @@ ANALYZE ${case_db}.rf_dist_bi_t3;
 -- (both legs) to pin the join order to the literal left-deep chain written.
 SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240;
 SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION join_distribution_type = 'PARTITIONED';
 SET SESSION novarocks_cbo_enable_dp_join_reorder = false;
 SET SESSION novarocks_cbo_enable_greedy_join_reorder = false;
 

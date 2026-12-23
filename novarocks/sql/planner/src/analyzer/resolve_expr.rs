@@ -2184,13 +2184,26 @@ impl<'a> super::AnalyzerContext<'a> {
             return self.analyze_collection_lambda(func, name, collection, &lambdas, scope);
         }
 
-        let mut args_typed = Vec::with_capacity(effective_arg_exprs.len());
-        let mut arg_types = Vec::with_capacity(effective_arg_exprs.len());
-        for arg in effective_arg_exprs {
-            let typed = self.analyze_expr(arg, scope)?;
-            arg_types.push(typed.value_type.data_type().clone());
-            args_typed.push(typed);
-        }
+        let mut args_typed =
+            if name == "reduce_agg" && is_aggregate_function(self.function_catalog, &name) {
+                let arguments = self.reduce_arguments(effective_arg_exprs, scope, func.span)?;
+                if is_distinct {
+                    return Err(AnalyzeError::type_mismatch(
+                        "DISTINCT requires comparable arguments, but functions are not comparable",
+                        func.span,
+                    ));
+                }
+                arguments
+            } else {
+                effective_arg_exprs
+                    .iter()
+                    .map(|arg| self.analyze_expr(arg, scope))
+                    .collect::<Result<Vec<_>, _>>()?
+            };
+        let mut arg_types = args_typed
+            .iter()
+            .map(|arg| arg.value_type.data_type().clone())
+            .collect::<Vec<_>>();
 
         if is_distinct
             && args_typed
@@ -2707,6 +2720,89 @@ impl<'a> super::AnalyzerContext<'a> {
                 binding: bound.binding,
             },
         })
+    }
+
+    fn reduce_arguments(
+        &self,
+        args: &[&ast::Expr],
+        scope: &AnalyzerScope,
+        span: Span,
+    ) -> Result<Vec<TypedExpr>, AnalyzeError> {
+        use super::helpers::with_nullability;
+        use novarocks_functions::aggregate_callback::ReduceState;
+        use novarocks_scalar_types::{FunctionParameterTypes, FunctionValueType};
+        let mismatch =
+            || AnalyzeError::unknown_function("No matching signature for reduce_agg", span);
+        let [
+            input,
+            initial,
+            ast::Expr::Lambda(update),
+            ast::Expr::Lambda(combine),
+        ] = args
+        else {
+            return Err(mismatch());
+        };
+        let input = self.analyze_expr(input, scope)?;
+        let initial = self.analyze_expr(initial, scope)?;
+        let bind =
+            |lambda: &ast::LambdaExpr, state: &FunctionValueType, rhs: &FunctionValueType| {
+                if lambda.arguments.len() != 2 {
+                    return Err(mismatch());
+                }
+                let nullable = ReduceState::for_type(state) == Some(ReduceState::Slice);
+                let types = FunctionParameterTypes::from_pure_boxed(Box::new([
+                    with_nullability(state.clone(), nullable),
+                    with_nullability(rhs.clone(), false),
+                ]));
+                let (params, body) = scope.bind_lambda(lambda, &types, self)?;
+                if any_expression(&body, &|child| {
+                    matches!(child.kind, ExprKind::ColumnRef { .. })
+                }) {
+                    return Err(AnalyzeError::internal(
+                        "reduce_agg callback references an unavailable input column",
+                    ));
+                }
+                Ok(TypedExpr {
+                    value_type: body.value_type.clone(),
+                    kind: ExprKind::LambdaFunction {
+                        params,
+                        body: ast::AstBox::new(body),
+                    },
+                })
+            };
+        // The state variable is constrained by both callback results.
+        // A wider result changes the formal parameters of both bodies.
+        let mut state = initial.value_type.clone();
+        // Trino 484 SignatureBinder.SOLVE_ITERATION_LIMIT. Decimal arithmetic
+        // can keep widening the return type on every pass.
+        const SOLVE_ITERATION_LIMIT: usize = 4;
+        for _ in 0..SOLVE_ITERATION_LIMIT {
+            self.check_control()?;
+            let update = bind(update, &state, &input.value_type)?;
+            let next = self.require_common_trino_type(&state, &update.value_type, span)?;
+            let combine = bind(combine, &next, &next)?;
+            let next = self.require_common_trino_type(&next, &combine.value_type, span)?;
+            if !next.same_value_domain(&state) {
+                state = next;
+                continue;
+            }
+            if !update.value_type.same_value_domain(&state)
+                || !combine.value_type.same_value_domain(&state)
+            {
+                return Err(mismatch());
+            }
+            if ReduceState::for_type(&state).is_none() {
+                return Err(AnalyzeError::unsupported_expression(
+                    "State type not supported for reduce_agg",
+                    span,
+                ));
+            }
+            let initial = self.coerce_common_value(initial, &state, span)?;
+            return Ok(vec![input, initial, update, combine]);
+        }
+        Err(AnalyzeError::internal(
+            "reduce_agg state type did not converge",
+        ))
     }
 
     fn analyze_collection_lambda(
