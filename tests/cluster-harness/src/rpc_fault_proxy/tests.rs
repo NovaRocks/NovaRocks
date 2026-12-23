@@ -252,6 +252,14 @@ fn response_pause_and_drop_can_be_changed_on_live_connections() {
     control.set_mode(ProxyDirection::UpstreamToClient, ProxyMode::Drop);
     wait_until(|| control.active_connections() == 0);
     assert_eq!(client.read(&mut bytes).unwrap(), 0);
+    assert_eq!(control.rejected_connections(), 0);
+    let mut rejected = TcpStream::connect(proxy.address()).unwrap();
+    rejected
+        .set_read_timeout(Some(Duration::from_secs(2)))
+        .unwrap();
+    let _rejected_upstream = listener.accept().unwrap();
+    assert_eq!(rejected.read(&mut bytes).unwrap(), 0);
+    assert_eq!(control.rejected_connections(), 1);
     control.set_mode(ProxyDirection::UpstreamToClient, ProxyMode::Forward);
     let mut replacement = TcpStream::connect(proxy.address()).unwrap();
     replacement

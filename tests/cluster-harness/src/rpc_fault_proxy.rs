@@ -41,6 +41,7 @@ struct ProxyState {
     stopped: AtomicBool,
     upstream: Mutex<BTreeMap<SocketAddr, Arc<Traffic>>>,
     next_connection: AtomicU64,
+    rejected_connections: AtomicU64,
     modes: Mutex<[ProxyMode; 2]>,
     connection_generation: AtomicU64,
     active_connections: AtomicU64,
@@ -139,6 +140,12 @@ impl RpcFaultProxyControl {
         assert!(Arc::ptr_eq(&self.state.budget, &other.state.budget));
         self.paired_state = Some(other.state);
         self
+    }
+
+    /// New connections rejected by Drop on this listener, excluding
+    /// connections that had already started forwarding before the fault.
+    pub fn rejected_connections(&self) -> u64 {
+        self.state.rejected_connections.load(Ordering::Relaxed)
     }
 
     /// Pause/resume is serialized with nonblocking socket I/O. Drop rejects
@@ -251,6 +258,7 @@ impl RpcFaultProxy {
             stopped: AtomicBool::new(false),
             upstream: Mutex::new(BTreeMap::new()),
             next_connection: AtomicU64::new(1),
+            rejected_connections: AtomicU64::new(0),
             modes: Mutex::new([ProxyMode::Forward; 2]),
             connection_generation: AtomicU64::new(0),
             active_connections: AtomicU64::new(0),
@@ -511,6 +519,7 @@ fn proxy_connection(
         .set_nonblocking(true)
         .context("set proxy upstream nonblocking")?;
     let socket = UpstreamGuard::install(&state, &server)?;
+    let mut first_poll = true;
     let mut request = DirectionPump::default();
     let mut response = DirectionPump::default();
     while !state.stopped.load(Ordering::Acquire)
@@ -518,6 +527,10 @@ fn proxy_connection(
     {
         let progressed = {
             let modes = state.modes.lock().expect("proxy mode lock");
+            if first_poll && modes.contains(&ProxyMode::Drop) {
+                state.rejected_connections.fetch_add(1, Ordering::Relaxed);
+            }
+            first_poll = false;
             let request_progress = request.advance(
                 &mut client,
                 &mut server,
