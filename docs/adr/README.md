@@ -358,6 +358,7 @@ code-anchors:
 - ADR-0131 — Server 为何从 role-local resource 组装 provider binding（superseded → ADR-0132）
 ### distributed-query-lifecycle
 
+- [ADR-0373](ADR-0373-cover-worker-task-control-metadata-with-process-headroom.md) — Worker 为 Task 续接和重放保留哪些控制记录，如何区分控制元数据与执行数据（active，仅替代 ADR-0315 的控制记录内存归属）
 - [ADR-0369](ADR-0369-authorize-view-bodies-in-their-execution-context.md) — 嵌套视图如何逐层检查受托权限、求表函数参数并在 Iceberg REST 上转让所有者（active，补充 ADR-0362，保留物化视图限制）
 - [ADR-0362](ADR-0362-authorize-original-operations-with-role-local-policies.md) — 原语句、元数据和查询控制如何使用可刷新的系统与实例策略（active，部分替代 ADR-0102、0334、0335，保留原取消、认证、登记与结算）
 - [ADR-0370](ADR-0370-run-each-logical-execution-with-one-writer.md) — FE 如何用一个写者按接收次序推进每段执行，并在同一任务中监督失败收尾（active，部分替代 ADR-0237 第 5 至 9 条的宿主机制及 ADR-0211、工作凭证 ADR-0218、ADR-0230 的 FE 运行时安排，沿用 ADR-0230 裁决 3 的接收次序）
@@ -403,7 +404,7 @@ code-anchors:
 - [ADR-0175](ADR-0175-iceberg-rest-session-authority-and-mutation-evidence.md) — Iceberg REST 为何每个 generation 只有一份会话、认证头只由角色本地 owner 写、BE 按冻结路由上下文取得，并把 NovaRocks 发出的每个变更请求归为可归属的证据（active；部分替代 ADR-0151 的取得路径含义与 ADR-0174 的 REST 补丁清单、临时结果收窄和 SDK 认证妥协；「core 中只为 REST 服务的补丁仍在」这一妥协由 ADR-0176 部分替代，会话建立、SDK facade、派发后期限与 FE stage 结果投影由 ADR-0179 替代；请求属性保留量与确定拒绝集由 ADR-0224 部分替代，认证、路由、其余状态码与脱敏规则仍有效）
 
 - [ADR-0161](ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md) — 纯本地程序为何分离 Task 接管、安装、覆盖观察与实际收敛（active，参与建立和关闭由 ADR-0350 部分替代，保留接管与安装的区别、域顺序和实际退出，第 9 条的换轮许可由 ADR-0329 部分替代，读取封口与逻辑业务结论边界由 ADR-0198 扩为通用计算就绪及独立语句结果，覆盖观察与累计围栏的表示由 [ADR-0315](ADR-0315-resume-task-observation-by-source-revision.md) 部分替代，准确身份、Accepted/Installed、接管与 Quiesce 同序及实际收敛保留）（ADR-0335 部分替代，保留安装、生命周期与边关闭）
-- [ADR-0315](ADR-0315-resume-task-observation-by-source-revision.md) — Task 状态怎样按源修订号续接、Quiesce 怎样用有序事实推出成员，以及 Apply 怎样在应用前核对回执容量（active，围栏与成员推断由 ADR-0350 部分替代，保留代次、书签及回执容量检查，部分替代 ADR-0161 的观察与围栏表示）（ADR-0347 增补节点进展，保留原修订续接和回执容量核对）
+- [ADR-0315](ADR-0315-resume-task-observation-by-source-revision.md) — Task 状态按源修订号续接，按代维护书签，应用前核对回执容量（active，部分替代 ADR-0161，节点进展见 ADR-0347，围栏与成员推断见 ADR-0350，控制记录内存归属由 [ADR-0373](ADR-0373-cover-worker-task-control-metadata-with-process-headroom.md) 替代）
 
 #### 历史
 
@@ -516,7 +517,7 @@ code-anchors:
 - ADR-0145 — 查询语义为何先于 per-attempt execution access 冻结，重试为何不得重新规划或携带秘密（active）
 
 - [ADR-0161](ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md) — 纯本地程序为何分离 Task 接管、安装、覆盖观察与实际收敛（active，参与建立和关闭由 ADR-0350 部分替代，保留接管与安装的区别、域顺序和实际退出，第 9 条的换轮许可由 ADR-0329 部分替代，读取封口与逻辑业务结论边界由 ADR-0198 扩为通用计算就绪及独立语句结果，覆盖观察与累计围栏的表示由 [ADR-0315](ADR-0315-resume-task-observation-by-source-revision.md) 部分替代，准确身份、Accepted/Installed、接管与 Quiesce 同序及实际收敛保留）（ADR-0335 部分替代，保留安装、生命周期与边关闭）
-- [ADR-0315](ADR-0315-resume-task-observation-by-source-revision.md) — Task 状态怎样按源修订号续接、Quiesce 怎样用有序事实推出成员，以及 Apply 怎样在应用前核对回执容量（active，围栏与成员推断由 ADR-0350 部分替代，保留代次、书签及回执容量检查，部分替代 ADR-0161 的观察与围栏表示）（ADR-0347 增补节点进展，保留原修订续接和回执容量核对）
+- [ADR-0315](ADR-0315-resume-task-observation-by-source-revision.md) — Task 状态按源修订号续接，按代维护书签，应用前核对回执容量（active，部分替代 ADR-0161，节点进展见 ADR-0347，围栏与成员推断见 ADR-0350，控制记录内存归属由 [ADR-0373](ADR-0373-cover-worker-task-control-metadata-with-process-headroom.md) 替代）
 
 - ADR-0176 — 递归执行语义为何与准确布局、实际编码、来源字段及独立构造责任分离（active）
 
@@ -789,6 +790,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 ### memory-governance
 
+- [ADR-0373](ADR-0373-cover-worker-task-control-metadata-with-process-headroom.md) — Worker 如何用进程预留覆盖 Task 控制元数据，池外开销怎样影响有效容量（active，仅替代 ADR-0315 的控制记录内存归属）
 - [ADR-0370](ADR-0370-batch-operator-output-under-finite-demand.md) — 局部算子如何按有限需求交付、在复制前选段并保持原错误与范围交接（active，部分替代 ADR-0313 规则 9 的前缀交付）
 - [ADR-0366](ADR-0366-settle-retained-storage-from-public-capacities.md) — 资源估计为何只用公开请求，交付时如何结算留存差额，依赖身份由谁管理（active，部分替代 ADR-0342、ADR-0190、ADR-0170）
 - [ADR-0365](ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md) — 本地交换、远端输出和 Root 如何按留存字节暂停新输入，确认和池恢复各自唤醒什么工作（active）

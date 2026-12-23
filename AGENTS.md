@@ -951,6 +951,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    Worker 按实际可用准备线程推进已接管的任务，接管、安装和实际退出分别取证。
    `NodeExecutionCore` 区分有效订阅、断流后访问和本地放弃。终态保留不因读取和重放续期。
    每个节点执行一条当前代次的覆盖流，沿已应用的源修订号续接。见 ADR-0315。
+   Task 控制记录、观察事实、修订号索引与待发变更由 Worker 进程预留覆盖。执行数据和输出缓冲沿原归属记账。
+   见 [ADR-0373](docs/adr/ADR-0373-cover-worker-task-control-metadata-with-process-headroom.md)。
 5. Release 和 Abort 在节点执行封闭时确认。最终计数由原 Task 实际停止后发布。
    关闭已确认且计数齐备时，有需求的运行时过滤器信息按节点执行共用一次
    `GetFinalNodeExecutionInfo` 短读。详见 [ADR-0350](docs/adr/ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md)。
