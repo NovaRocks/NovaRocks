@@ -130,7 +130,8 @@ pub(crate) fn confirm_reset(
         return Ok(());
     };
     ensure!(!target.is_empty(), "reset has no checked exclusive fixture");
-    let value = json!({"exclusive":target,"members":bindings});
+    let exclusive: Value = serde_json::from_str(target)?;
+    let value = json!({"exclusive":exclusive,"members":bindings});
     if preflight {
         serde_json::to_writer(fs::File::create_new(path)?, &value)?;
     } else {
@@ -157,6 +158,7 @@ pub(crate) fn fingerprint(value: &impl serde::Serialize) -> Result<String> {
 pub(crate) fn effective_batch(
     config: &Value,
     projected: &BTreeMap<String, String>,
+    external_fixture: bool,
 ) -> Result<String> {
     let endpoints = projected
         .iter()
@@ -171,12 +173,50 @@ pub(crate) fn effective_batch(
                 || name.as_str() == "NOVAROCKS_STARTUP_TIMEOUT_SECS"
         })
         .collect::<BTreeMap<_, _>>();
+    // A proven external fixture allocates its own listener on each launch.
+    let mut cli = config["cli"].clone();
+    if external_fixture && let Some(args) = cli.as_object_mut() {
+        args.remove("trino_port");
+    }
     fingerprint(&(
         &config["source_hashes"]["harness"],
+        &config["role_environment"],
         &config["cluster_values"],
         &config["client_capabilities"],
-        &config["cli"],
+        cli,
         client,
         endpoints,
     ))
+}
+
+/// Select configured values before allocating per-run schemas and proxy ports.
+pub(crate) fn member_config(
+    batch: &str,
+    values: &std::collections::HashMap<String, String>,
+    suite: &crate::SuiteConfig,
+    case: &Value,
+) -> Result<String> {
+    static PLACEHOLDER: std::sync::LazyLock<regex::bytes::Regex> =
+        std::sync::LazyLock::new(|| regex::bytes::Regex::new(r"\$\{([A-Za-z0-9_.-]+)\}").unwrap());
+    let mut used = BTreeMap::new();
+    for path in [
+        suite.init_sql.as_deref(),
+        suite.cleanup_sql.as_deref(),
+        case["source"].as_str().map(Path::new),
+        case["expected"]
+            .as_str()
+            .map(Path::new)
+            .filter(|_| !case["expected_sha256"].is_null()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for capture in PLACEHOLDER.captures_iter(&fs::read(path)?) {
+            let key = std::str::from_utf8(&capture[1])?;
+            if let Some((name, value)) = values.get_key_value(key) {
+                used.insert(name, value);
+            }
+        }
+    }
+    fingerprint(&(batch, used))
 }

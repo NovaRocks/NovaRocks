@@ -205,13 +205,15 @@ impl ResultsWriter {
             source_hashes.insert("runner", self.track_file(path)?);
             capture_environment_references(&reference, &fs::read(path)?, &mut env);
         }
+        let mut role_env = BTreeMap::new();
         if cli.cluster_mode == crate::ClusterMode::CrossProcess && !cli.dry_run {
             let template = crate::cluster::resolve_role_template(root)?;
             source_hashes.insert(
                 "harness",
                 self.track_input(&template, InputKind::RoleTemplate)?,
             );
-            capture_template_environment(&template, &reference, &mut env)?;
+            capture_template_environment(&template, &reference, &mut role_env)?;
+            env.extend(role_env.clone());
         }
         for name in [
             "NOVAROCKS_SQL_TEST_HOST",
@@ -260,7 +262,7 @@ impl ResultsWriter {
         let corpus_path = root.join("tests/sql/correctness/corpus.toml");
         let corpus_session = crate::config::load_corpus_session(root)?;
         source_hashes.insert("corpus_session", self.track_file(&corpus_path)?);
-        let value = json!({"schema":1,"source_hashes":source_hashes,"configured_values":configured_values,"cluster_values":cluster_values,"environment":env,
+        let value = json!({"schema":1,"source_hashes":source_hashes,"configured_values":configured_values,"cluster_values":cluster_values,"environment":env,"role_environment":role_env,
             "client_capabilities":novarocks_test_trino_client::CLIENT_CAPABILITIES,
             "corpus_session":corpus_session,
             "cli":{"host":cli.host,"trino_port":cli.trino_port,"user":cli.user,

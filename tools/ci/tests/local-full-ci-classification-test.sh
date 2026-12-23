@@ -19,6 +19,13 @@
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 source "$REPO_ROOT/tools/ci/local-full-ci.sh" --source-only
+if [ "${1:-}" = --candidate-sql ]; then
+  cd "$REPO_ROOT"
+  export NOVA_CI_ARTIFACT_RECEIPT="$(cd "$2" && pwd -P)/artifacts.json"
+  runner="$(ci_bound_binary novarocks-sql-test)"
+  server="$(ci_bound_binary novarocks)"
+  exec python3 -B "$SCRIPT_DIR/tests/candidate-sql.py" "$NOVA_CI_ARTIFACT_RECEIPT" "$runner" "$server"
+fi
 test_root="$(mktemp -d)"
 test_root="$(cd "$test_root" && pwd -P)"
 trap 'rm -rf "$test_root"' EXIT

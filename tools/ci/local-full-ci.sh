@@ -123,7 +123,7 @@ Options:
   --scope default|full  Run regular regression (default) or include explicit SQL, Loom and Miri.
   --sql-config PATH     With --scope full, consume prepared inputs and authorize
                         this run's selected HMS receipt. No provisioning.
-                        Full exits nonzero until explicit SQL and System coverage is connected.
+                        Full exits nonzero until explicit System coverage is connected.
   --cargo-only          Run engineering checks, regular Workspace and declarations only.
   --collect-all         Continue after ordinary blocking failures with confirmed cleanup.
   --all-discovered      Run every correctness suite through typed runner discovery.
@@ -1074,7 +1074,7 @@ MATERIALS
       code=0
       {
         python3 -B "$dispatch" bind "$CI_RUN_DIR" "$suite" "$SQL_CONFIG_EXPLICIT" "${runner_command[@]}" &&
-          ci_preflight_exclusive_reset "$reset" "$REPO_ROOT" "${runner_command[@]}"
+          ci_preflight_exclusive_reset "$reset" "$REPO_ROOT" "$CI_RUN_DIR/sql/$suite.reset.json" "${runner_command[@]}"
       } >"$preparation" 2>&1 || code=$?
       if [ "$code" -ne 0 ]; then
         ci_mark_failure sql-preparation "$preparation"

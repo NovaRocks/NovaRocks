@@ -19,6 +19,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -83,7 +84,14 @@ def fixture(kind, exclusive, args):
     inputs = [compose.read_text(), compose_env.read_text()]
     if kind == 'reset':
         match('exclusive Compose file', compose.resolve(), HERE / 'compose-exclusive.yml')
-        match('exclusive Compose environment', compose_env.resolve(), HERE / 'runtime/local/compose-exclusive.env')
+        # Resolve the exact --env-file and the operator's port overrides with
+        # the fixture owner's projection. Do not render files during preflight.
+        generator = runpy.run_path(str(HERE / 'generate-config.py'))
+        _, owner, _ = generator['fixture_inputs'](compose_env.parent, HERE, '', exclusive=True, render=False)
+        match('exclusive Compose environment', compose_env.resolve(), Path(owner[FILES[0]]).resolve())
+        for key in STORE + REST:
+            projected = key.replace('REST_', 'REST_STOCK_') if key in REST[:2] else key
+            match(key, env[projected], owner[key])
     if kind == 'hms':
         helper = runpy.run_path(str(HERE.parents[1] / 'tests/sql/fixtures/iceberg-hms/fixture.py'))
         receipt, namespace, sibling = args
@@ -118,7 +126,8 @@ def fixture(kind, exclusive, args):
             expected = env[key.replace('REST_', 'REST_STOCK_')] if exclusive and key in REST[:2] else env[key]
             match(key, values[key], expected)
         if kind == 'reset':
-            return fingerprint(inputs, [values[key] for key in REST + STORE])
+            return json.dumps(dict(compose_env=str(compose_env.resolve()),
+                                   digest=fingerprint(inputs, [values[key] for key in REST + STORE])))
         defaults = file('NOVAROCKS_SPARK_DEFAULTS').read_text()
         extras = values.get('NOVAROCKS_SPARK_EXTRA_DEFAULTS', '')
         if extras:
@@ -140,6 +149,8 @@ def main(args):
         if not info:
             raise FileNotFoundError('selected Trino image is absent locally')
         trino_run.image_command(info)
+        if not re.fullmatch(r'sha256:[0-9a-f]{64}', info.get('Id', '')):
+            raise Mismatch('Trino inspect did not return an immutable image ID')
         return info['Id']
     return fixture(kind, rest[0] == 'exclusive', rest[1:])
 

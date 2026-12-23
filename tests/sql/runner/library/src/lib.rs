@@ -7658,8 +7658,12 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 .context("selected batch omitted its checked fixture endpoints")?;
                 let mut subprocess_environment =
                     run_inputs::environment(fixture_endpoints, &mut runner_config);
-                let effective_batch =
-                    run_inputs::effective_batch(&effective, &subprocess_environment)?;
+                let configured = runner_config.values.clone();
+                let effective_batch = run_inputs::effective_batch(
+                    &effective,
+                    &subprocess_environment,
+                    cli.external_fixture_proof.is_some(),
+                )?;
                 subprocess_environment.insert("NOVA_SQL_RUN_ID".into(), run_id.clone());
                 let batch_hms = hms_input.as_ref().filter(|_| {
                     batch
@@ -8118,8 +8122,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         }
                         if let Some(parsed) = input.cases.iter().find(|parsed| parsed.case_id == id)
                         {
+                            let member_config = run_inputs::member_config(
+                                &effective_batch,
+                                &configured,
+                                &effective,
+                                case,
+                            )?;
                             case["comparison"] =
-                                results_record::comparison(case, parsed, &cli, &effective_batch)?;
+                                results_record::comparison(case, parsed, &cli, &member_config)?;
                         }
                     }
                     fact["verify_enabled"] = serde_json::json!(input.verify_enabled);
