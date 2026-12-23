@@ -53,7 +53,8 @@ docker/fixture-inputs/provision.sh --consumer python:trino-client --platform lin
 SQL runner 按 `[reference_inputs]` 读取选中的结果文件。TOML 路径可相对配置文件。
 System 可选择环境变量 `NOVA_REFERENCE_TRINO_JDBC_RESULT`、
 `NOVA_REFERENCE_TRINO_HELM_RESULT`、`NOVA_REFERENCE_TRINO_PYTHON_RESULT`。
-参照镜像按声明别名运行并使用 `--pull never`。
+System 预检仅查询已供应的本地镜像。启动按已核对的镜像 ID 使用 `--pull never`，现场引用变化会阻止原调用。LDAP 消费者使用 `NOVA_AUTH_LDAP_RESULT`。只用 JWT keys 的场景无需 LDAP。Python DB-API 使用独立的 Linux AMD64 Trino 虚拟环境回执，沿原路径运行解释器并以 `-I -B` 核对 CPython 主次版本、SOABI、平台、包版本和导入。OSS SDK 回执不能代替它。
+本地仓库只需对应的普通或 MV REST 镜像。完整私有 Compose 还需 Spark、MinIO 和 mc。真实列举按运行中镜像 ID 分别核实 ARM64 和 AMD64。
 
 ```toml
 [reference_inputs]
