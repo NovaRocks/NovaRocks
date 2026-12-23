@@ -439,7 +439,6 @@ fn cancellation_stops_an_issued_relay_before_local_exit() {
     .unwrap();
     f.send(LogicalInput::AttemptPort(Box::new(AttemptToLogical {
         activation: activation(1),
-        action: AttemptActionId::new(std::num::NonZeroU64::new(100).unwrap()),
         body: AttemptToLogicalBody::RootStatus(Box::new(
             novarocks_coordination_types::AttemptRootProjection {
                 status,

@@ -62,7 +62,7 @@ impl Drop for RetainedHandoffCase {
 struct HandoffCase {
     fixture: Option<crate::fixtures::CoordinatorFixture>,
     logical: Option<ActualLogicalCase>,
-    process: Arc<crate::control_runtime::CoordinatorAttemptRuntime>,
+    process: Arc<crate::coordination::install::Process>,
     clock: Arc<crate::task_execution::clock::ManualClock>,
     workload: Option<WorkloadControl>,
     supervisor: Option<LogicalExecutionSupervisor>,
@@ -74,10 +74,9 @@ struct HandoffCase {
     receiving: Option<ExecutionOutputObligation>,
     ready: Option<ReadyProfileComputation>,
     observer: Option<ProfileDiagnosticObserver>,
-    installed: Option<Arc<crate::task_execution::host::install::InstalledAttemptHost>>,
+    installed: Option<Arc<crate::task_execution::activation::ActivationSlot>>,
     data: CoordinatorDataRuntime,
     peer: Option<Loopback>,
-    history: novarocks_control_runtime::history::HistoryCapture,
     gate: Arc<OriginalHandoffBindingGate>,
     mailbox: Weak<Mailbox>,
     source_exited: bool,
@@ -90,7 +89,6 @@ impl HandoffCase {
         let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let peer = Loopback::start().await;
         let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
-        let history = novarocks_control_runtime::history::HistoryCapture::new(65_536);
         let PreparedOriginalRecipeProcess {
             mut fixture,
             process,
@@ -99,12 +97,10 @@ impl HandoffCase {
             supervisor,
             client,
             capacity,
-            handle,
             descriptor,
         } = prepare_original_recipe_process_with_budgets(
             &data,
             descriptor,
-            history.clone(),
             None,
             Duration::from_secs(1),
             Duration::from_secs(5),
@@ -128,7 +124,6 @@ impl HandoffCase {
                 process: &process,
                 data: &data,
                 clock: &clock,
-                handle,
                 descriptor,
                 client,
             },
@@ -175,7 +170,6 @@ impl HandoffCase {
             installed: None,
             data,
             peer: Some(peer),
-            history,
             gate,
             mailbox,
             source_exited: false,
@@ -185,11 +179,11 @@ impl HandoffCase {
         let gate = self.gate.clone();
         let weak = self.mailbox.clone();
         let probe = self.logical.as_ref().unwrap().probe.clone();
-        let activation = self.fixture.as_mut().unwrap().activate_attempt(
-            self.logical.as_ref().unwrap(),
-            (),
-            false,
-        );
+        let activation = self
+            .fixture
+            .as_mut()
+            .unwrap()
+            .activate_attempt(self.logical.as_ref().unwrap());
         tokio::pin!(activation);
         let until = Instant::now() + Duration::from_secs(5);
         let stage = loop {
@@ -246,7 +240,10 @@ impl HandoffCase {
         self.installed = Some(activation.await);
         (stage, cell)
     }
-    fn configure_original_root(&self, hold_end: bool) {
+    fn configure_original_root(
+        &self,
+        hold_end: bool,
+    ) -> crate::rpc::task_transport::tests::SingleRootReleaseGuard {
         let logical = self.logical.as_ref().unwrap();
         let root = logical.probe.root.lock().unwrap().unwrap();
         let graph = logical
@@ -276,20 +273,14 @@ impl HandoffCase {
         if hold_end {
             self.peer.as_ref().unwrap().defer_empty_root_end().unwrap();
         }
-        logical.probe.release_activation();
-    }
-    async fn round(&mut self) -> bool {
-        let progress = self
-            .fixture
-            .as_mut()
+        let release = self
+            .peer
+            .as_ref()
             .unwrap()
-            .progress(
-                crate::fixtures::ProgressSelection::All,
-                crate::fixtures::ProgressBudget::default(),
-            )
-            .await;
-        tokio::task::yield_now().await;
-        progress.actors == 0 && progress.hosts == 0
+            .hold_single_root_release_for_final_ack()
+            .unwrap();
+        logical.probe.release_activation();
+        release
     }
     async fn wait_claimed_and_actual_read(&mut self, cell: &Cell) {
         let until = Instant::now() + Duration::from_secs(5);
@@ -308,7 +299,7 @@ impl HandoffCase {
                 Instant::now() < until,
                 "same consumer did not claim and enter its original Root RPC"
             );
-            self.round().await;
+            tokio::task::yield_now().await;
         }
         assert!(
             futures::poll!(
@@ -326,15 +317,7 @@ impl HandoffCase {
             self.peer.as_ref().unwrap().single_root_result_progress(),
             (false, 0)
         );
-        assert!(
-            !*self
-                .installed
-                .as_ref()
-                .unwrap()
-                .fixture_exit
-                .observe_actual_exit()
-                .borrow()
-        );
+        assert!(!self.installed.as_ref().unwrap().exit.confirmed());
     }
     async fn wait_ready(&mut self) -> ComputationReadyToken {
         let until = Instant::now() + Duration::from_secs(5);
@@ -354,7 +337,7 @@ impl HandoffCase {
                 Instant::now() < until,
                 "same actual Profile consumer did not reach Ready"
             );
-            self.round().await;
+            tokio::task::yield_now().await;
         };
         let token = *original.ready_token().unwrap();
         if let Some(exit) = original.take_exit_observer() {
@@ -422,106 +405,32 @@ impl HandoffCase {
                 assert!(Arc::ptr_eq(&snapshot, &same));
                 break;
             }
-            if Instant::now() >= until {
-                use novarocks_coordination_types::MonotonicClock;
-                let logical = self.logical.as_ref().unwrap();
-                let bound = logical.binding.bound().unwrap();
-                let installed = self.installed.as_ref().unwrap();
-                let peer = self.peer.as_ref().unwrap();
-                eprintln!(
-                    "original handoff diagnostics wait expired: token={token:?}, clock={:?}, indexed_deadline={:?}, lp={:?}, ap={:?}, subscription={:?}, actual_ap_exit={}, peer_root_progress={:?}, peer_release={}, registered_convergence={:?}, original_failure={}, unresolved_work={:?}",
-                    self.clock.now(),
-                    self.process.actor_runtime().next_deadline(),
-                    bound.runtime.snapshot(bound.registration.actor()),
-                    bound.runtime.snapshot(installed.fixture_sources.0),
-                    bound.runtime.snapshot(installed.fixture_sources.1),
-                    *installed.fixture_exit.observe_actual_exit().borrow(),
-                    peer.single_root_result_progress(),
-                    peer.single_root_release_observed(),
-                    logical.binding.original_convergence_for_fixture(token),
-                    logical.binding.original_failure_for_fixture(),
-                    self.process.ledger().unresolved_work(),
-                );
-            }
             assert!(
                 Instant::now() < until,
                 "same Source observer did not publish its original cut"
             );
-            // Drain ready actor and host work before advancing synthetic time,
-            // as in drive_original_profile_source_with_trace.
-            let idle = self.round().await;
-            let now = novarocks_coordination_types::MonotonicClock::now(self.clock.as_ref());
-            if idle
-                && now < token.diagnostic_deadline()
-                && self
-                    .fixture
-                    .as_ref()
-                    .unwrap()
-                    .runtime()
-                    .next_deadline()
-                    .is_some_and(|at| {
-                        Duration::from_nanos(at.0) == token.diagnostic_deadline().since_origin()
-                    })
-            {
-                // Only the SAME accepted token's already indexed deadline
-                // advances this manual clock. The next ordinary round runs
-                // the real timer wheel; no synthetic Timer input is injected.
-                self.clock
-                    .advance(token.diagnostic_deadline().since_origin() - now.since_origin());
-            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+            self.clock.advance(Duration::from_millis(1));
         }
         token
     }
     async fn finish_source_keep_ready(&mut self) {
         drop(self.receiving.take());
         let until = Instant::now() + Duration::from_secs(5);
-        let receipt = loop {
-            let polled = futures::poll!(std::future::poll_fn(|cx| self
-                .logical
-                .as_mut()
-                .unwrap()
-                .exit
-                .as_mut()
-                .unwrap()
-                .poll_exit(cx)));
-            if let Poll::Ready(receipt) = polled {
-                break receipt.unwrap();
-            }
-            use novarocks_coordination_types::MonotonicClock;
-            let runtime = self.fixture.as_ref().unwrap().runtime();
-            assert!(
-                Instant::now() < until,
-                "same handoff QA source did not actually exit: clock={:?}, indexed_deadline={:?}, released={}, unresolved_work={:?}",
-                self.clock.now(),
-                runtime.next_deadline(),
-                self.peer.as_ref().unwrap().single_root_release_observed(),
-                self.process.ledger().unresolved_work(),
-            );
-            // The loopback RPC still uses real time. Do not fast-forward
-            // past the release before the peer has actually received it.
-            if self.round().await
-                && self.peer.as_ref().unwrap().single_root_release_observed()
-                && let Some(at) = self.fixture.as_ref().unwrap().runtime().next_deadline()
-                && let Some(delta) =
-                    Duration::from_nanos(at.0).checked_sub(self.clock.now().since_origin())
-                && !delta.is_zero()
-            {
-                self.clock.advance(delta);
-            }
-        };
+        let exit = self.logical.as_mut().unwrap().exit.as_mut().unwrap();
+        let receipt = crate::fixtures::drive_until_with_original_clock(
+            std::future::poll_fn(|cx| exit.poll_exit(cx)),
+            until,
+            Some(&self.clock),
+        )
+        .await
+        .expect("original handoff exit")
+        .unwrap();
         assert!(matches!(
             receipt.view().runtime_actor_result(),
             Some(novarocks_query::api::logical_runtime::LogicalExit::Completed)
         ));
-        assert!(
-            *self
-                .installed
-                .as_ref()
-                .unwrap()
-                .fixture_exit
-                .observe_actual_exit()
-                .borrow()
-        );
+        assert!(self.installed.as_ref().unwrap().exit.confirmed());
         assert_eq!(
             self.peer.as_ref().unwrap().single_root_result_progress(),
             (true, 1)
@@ -548,11 +457,10 @@ impl HandoffCase {
                     result.unwrap();
                     break;
                 }
-                self.round().await;
+                tokio::task::yield_now().await;
             }
         }
         drop(supervisor);
-        self.process.close_original_host_registration_for_fixture();
         self.fixture.as_mut().unwrap().finish().await;
         drop(self.fixture.take());
         self.business.take().unwrap().release();
@@ -574,10 +482,7 @@ impl HandoffCase {
             .await
             .unwrap();
         assert!(self.peer.take().unwrap().settle().await);
-        assert!(self.process.original_registries_empty_for_fixture());
-        crate::fixtures::history::CapturedHistory::drain(&self.history, 65_536)
-            .check_completed_runtime(self.process.actor_runtime(), self.process.ledger())
-            .unwrap();
+        assert!(self.process.running.remaining().is_empty());
     }
 }
 
@@ -594,7 +499,7 @@ pub(super) async fn staged_original_bundle() {
         "same reference directory remains after original offers moves"
     );
     let (stage, cell) = original.staged_then_original_bind().await;
-    original.configure_original_root(false);
+    let _release = original.configure_original_root(false);
     let ready = original.wait_ready().await;
     assert_eq!(ready.activation(), stage.activation);
     assert_eq!(ready.root(), stage.root);
@@ -648,7 +553,7 @@ pub(super) async fn claimed_original_bundle() {
     let mut retained = HandoffCase::install_retained((offers, claims)).await;
     let original = retained.0.as_mut().unwrap();
     let (stage, cell) = original.staged_then_original_bind().await;
-    original.configure_original_root(true);
+    let _release = original.configure_original_root(true);
     original.wait_claimed_and_actual_read(&cell).await;
     let key = ClaimKey {
         activation: stage.activation,
@@ -701,15 +606,7 @@ pub(super) async fn claimed_original_bundle() {
             .unwrap()
             .single_root_first_result_waiting()
     );
-    assert!(
-        !*original
-            .installed
-            .as_ref()
-            .unwrap()
-            .fixture_exit
-            .observe_actual_exit()
-            .borrow()
-    );
+    assert!(!original.installed.as_ref().unwrap().exit.confirmed());
     original
         .peer
         .as_ref()

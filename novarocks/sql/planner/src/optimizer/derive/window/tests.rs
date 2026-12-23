@@ -110,7 +110,7 @@ fn output_properties_window_propagates_partition_distribution() {
         ),
         function_order_by: vec![],
         aggregate_binding: None,
-        partition_by: vec![col_c0.clone()],
+        partition_by: vec![col_c0.clone(), test_col(ColumnId(3), "n")],
         order_by: vec![],
         window_frame: None,
         ignore_nulls: false,
@@ -121,7 +121,11 @@ fn output_properties_window_propagates_partition_distribution() {
     };
     let mut scalars = ScalarArena::new();
     let op = window_op(&mut scalars, vec![window_expr]);
-    let props = op.derive_output(&scalars, &[]);
+    let input = PhysicalPropertySet {
+        distribution: DistributionSpec::shuffle_agg([ColumnId(2)]),
+        ordering: OrderingSpec::Any,
+    };
+    let props = op.derive_output(&scalars, &[&input]);
     match &props.distribution {
         DistributionSpec::HashPartitioned { cols, source } => {
             assert_eq!(*source, HashSource::ShuffleAgg);
@@ -155,7 +159,7 @@ fn output_properties_window_without_partition_by_is_gather() {
     };
     let mut scalars = ScalarArena::new();
     let op = window_op(&mut scalars, vec![window_expr]);
-    let props = op.derive_output(&scalars, &[]);
+    let props = op.derive_output(&scalars, &[&PhysicalPropertySet::gather()]);
     assert_eq!(props.distribution, DistributionSpec::Gather);
 }
 
@@ -203,7 +207,7 @@ fn output_properties_disjoint_partition_windows_gather() {
         ],
     );
 
-    let props = op.derive_output(&scalars, &[]);
+    let props = op.derive_output(&scalars, &[&PhysicalPropertySet::gather()]);
 
     assert_eq!(props.distribution, DistributionSpec::Gather);
 }
@@ -357,7 +361,7 @@ fn output_properties_mixed_partition_and_global_window_gathers() {
     let mut scalars = ScalarArena::new();
     let op = window_op(&mut scalars, vec![partitioned, global]);
 
-    let props = op.derive_output(&scalars, &[]);
+    let props = op.derive_output(&scalars, &[&PhysicalPropertySet::gather()]);
 
     assert_eq!(props.distribution, DistributionSpec::Gather);
 }

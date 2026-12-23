@@ -960,7 +960,7 @@ fn role_deadlines_are_effective_and_the_deployment_covers_replay() {
                 },
             );
             if custom {
-                fe.write("novarocks.properties","novarocks.runtime.task-operation-create-wait-cap-ms=2000\nnovarocks.runtime.task-operation-update-wait-cap-ms=1000\nnovarocks.runtime.task-dispatch-control-permits=7\n");
+                fe.write("novarocks.properties","novarocks.runtime.task-operation-create-wait-cap-ms=2000\nnovarocks.runtime.task-operation-update-wait-cap-ms=1000\n");
             }
             let ResolvedServerLaunch::Fe(f) = fe.prepare_launch(preview).unwrap() else {
                 panic!("expected FE")
@@ -985,9 +985,6 @@ fn role_deadlines_are_effective_and_the_deployment_covers_replay() {
                 }
             );
             assert!(e.checked_add(r).unwrap() < a && a < h);
-            if custom {
-                assert_eq!(f.task_dispatch_control_permits, 7);
-            }
         }
     }
 }

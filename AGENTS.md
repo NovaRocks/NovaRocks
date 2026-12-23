@@ -196,20 +196,19 @@ SQL client
 
 - `novarocks/server/coordinator/src/**`
   FE application composition、SQL admission、catalog projection、RPC adapter 与领域 publication。
-  `novarocks/coordination/logical-execution/src/**` 拥有纯逻辑执行政策：单次启动授权、失败裁决、可见性、
-  计算就绪与结论；`novarocks/coordination/attempt/src/**` 拥有纯 attempt 协议决定。
-  `novarocks/query/statements/src/coordination/executor/**` 执行已决定的动作并回报原事实，
-  `runtime_registry.rs` 保原注册与退出，`original_exit.rs` 将单项失败交给原语句。监督根在原准备后安装，
-  单个角色错误或 panic 不影响其他执行，监督根自身 panic 走进程停止入口。
-  FA 的 `control_runtime/logical/**` 与 `task_execution/host/**` 保同原预付端口、I/O、回执、
-  工作报告与受控析构，不能代做失败裁决或领域完整性决定。两个核心按显式时间、种子和被动输入运行，
-  不持 Session 或资源 owner。见 [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md)。
+  `novarocks/query/statements/src/coordination/supervisor.rs` 的语句监督根负责准备和安装，
+  `runtime_registry.rs` 保管原登记与退出，`original_exit.rs` 把失败交给原语句。
+  共享监督根自身 panic 走进程停止入口。
+  `novarocks/server/coordinator/src/coordination/` 在 FE 协调运行时上为每段逻辑执行启动一个 Tokio 任务。
+  内层写者独占两个纯核心，外层监督保管同一份状态和作业。写者失效后，外层只为这一段执行收尾。
+  `task_execution/` 实现发送、订阅、关闭等动作，语句侧 `coordination/executor/` 执行消费和治理等动作。
+  两个核心按显式时间和被动输入作决定，不持 Session 或资源。见 [ADR-0370](docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)。
   Long-lived Catalog
   generation ownership remains in `novarocks/catalog/service/src/**`.
   FE 不开本地数据库。开发目录发布、进程状态和湖上恢复见 [ADR-0343](docs/adr/ADR-0343-keep-catalog-publication-local-and-recover-mvs-from-iceberg.md)。
 
 - `novarocks-server/library/src/roles/{coordinator,worker}.rs` 与 `supervisor/final_stop.rs`
-  分别推进角色排空并独立监督最终截止点。FE 的 HTTP、产品服务与 Host 共用清理余额。
+  分别推进角色排空并独立监督最终截止点。FE 的 HTTP、产品服务与执行任务共用剩余清理时间。
   BE 先等待尚未分离的本地工作，再关闭监听和清退协议记录。运行期共享损坏走
   `novarocks/failure/process-stop/src/lib.rs`。参见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
 
@@ -233,19 +232,21 @@ SQL client
   `novarocks/rpc/coordinator/src/data_runtime/dial.rs` 按池槽登记独立限时首拨，
   `transport/dial.rs` 按用途选择运行时，FE 的 DialOwner 收取原作业。
   生命周期控制和长订阅的调用与连接驱动在协调运行时，普通发送、短观察和 Root 数据在数据运行时。
-  attempt 宿主在交出作业前登记创建头和原 Release，失效后由
-  `task_execution/host/failure_supervisor.rs` 按节点独立推进关闭和失败交付。见 [ADR-0360](docs/adr/ADR-0360-own-rpc-dials-in-the-pool-and-clean-up-dispatched-nodes.md)。
+  FE 写者在交出发送作业前把创建头派发和选定的关闭操作记入
+  `novarocks/server/coordinator/src/task_execution/closing/roster.rs`。写者失效时，
+  `coordination/supervision/takeover.rs` 按节点接续关闭，保留原操作号和已生效的较早期限。
+  语句先到期时，`QueryReaper` 接手等待，关闭重试仍在协调运行时上推进。
+  见 [ADR-0360](docs/adr/ADR-0360-own-rpc-dials-in-the-pool-and-clean-up-dispatched-nodes.md)。
   BE 的 `worker_announce.rs` 逐目的地监督公告。查询回收的轮询和析构仍在原数据运行时。
   进程按各角色剩余期限保管两类运行时，见 [ADR-0355](docs/adr/ADR-0355-supervise-role-coordination-separately-from-query-execution.md)。
 
 - `novarocks/coordination/types/src/**`
-  仅共享 FE owner 之间的准确身份、时间、最终端口消息与被动失败事实；无 Tokio、领域载荷、
-  Session、closure、资源 owner 或恢复算法。单次启动与原轮失败裁决在 `logical-execution`，
-  Query Application 负责原身份/准备与监督执行器，FA 的宿主持原载体和真实退出；writer/统计
-  完成证明仍属 Frontend 领域。共用 `control-runtime` 只核来源、原 Work/票据、失败保管与退休，
-  不识别 FE 负面业务内容；失败清理时刻由宿主一次冻结，已有远端期限只缩短。
-  见 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 与
-  [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md)；源码结构与局部测试不证明整族分布式或最终全工作区验证完成。
+  共享 FE 的准确身份、时间、被动消息和失败事实，不引入 Tokio、Session、领域载荷或资源管理。
+  `novarocks/coordination/logical-execution/src/` 决定单次启动、失败、可见性、计算就绪与结论。
+  `novarocks/coordination/attempt/src/` 推进 Task 与 NodeExecution 协议。
+  写入与统计的完整性、发布和最终确认仍由各自的领域负责。
+  见 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 和
+  [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md) 的纯核心分工。
 
 ### 4.2 SQL Frontend: Parse, Plan, Admit
 
@@ -321,7 +322,7 @@ SQL client
   publication 与 residual 继续保管同原 Session，空表无统计产物时不发布 Puffin。
   ANALYZE 按要求清单的原序号交付。写入共用聚合通道时，每个目标按本目标的有序列表选取最终列，
   Root 记录携带目标和目标内序号。FE 从原清单恢复产物身份，见
-  [ADR-0370](docs/adr/ADR-0370-deliver-statistics-in-manifest-order.md)。
+  [ADR-0372](docs/adr/ADR-0372-deliver-statistics-in-manifest-order.md)。
   scoped CPU 作者在 `query_execution/internal_result_cpu/scoped_statistics.rs`，准备访问保管在
   `query_execution/statistics/preparation.rs`。普通业务拒绝、actual quiescence 与 raw health 分别保留，
   不能用其中一项代替另一项；这些源码入口不证明整族或分布式验收完成。
@@ -602,6 +603,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs`
   从 `LocalProgram` 和本 Task 准确绑定的能力建立 pipeline；`builder.rs` 拥有共享图值。
+  `build_node` 沿本地流式输入传递有限需求。算子私有的 `exec/operators/output_batch.rs` 保存已判定前缀和待交段，
+  放大输出在复制前选段。见 [ADR-0370](docs/adr/ADR-0370-batch-operator-output-under-finite-demand.md)。
   单父树沿受保护的 `build_node` 装配。最终图决定 driver 总数，按实际数量准备唤醒队列与批次槽位。
   `GlobalDriverExecutor::submit_owned` 将原 Box 整批交给 FIFO。见 [ADR-0361](docs/adr/ADR-0361-assemble-local-pipelines-and-transfer-prepared-drivers.md)。
   `binding.rs` 定义 `ExchangeBindings`、`ScanBindings`，writer bindings 在 `runtime/task`。
@@ -894,29 +897,32 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 多段语句保留先前效果。MV 刷新遇到短缺失败后，显式新提交仍须核验原 Pending。
 见 [ADR-0329](docs/adr/ADR-0329-start-each-logical-execution-at-most-once.md)。
 
-1. Query Application 的 `coordination/supervisor.rs` 保留原 query 身份来源与安装前准备；
-   `novarocks/coordination/logical-execution/src/core.rs` 决定 activation、授权与原轮结论，FA installer
-   从同一 reservation 续接原凭据。`query_execution/backend_execution_adapter.rs` 从准确 backend
-   snapshot 冻结 Task graph；`novarocks/server/coordinator/src/task_execution/graph.rs` mints a `TaskIdentity`
+1. `novarocks/query/statements/src/coordination/supervisor.rs` 在原 query 下完成准备。
+   FE 的 `novarocks/server/coordinator/src/coordination/install.rs` 安装执行任务。
+   写者在注册表提交后启动逻辑核心。激活作业在数据运行时构造 attempt 核心和发送材料，
+   将材料存入 `task_execution/activation.rs` 的 `ActivationSlot` 后通知写者。
+   `query_execution/backend_execution_adapter.rs` 按原 Backend 快照冻结 Task 图。
+   `novarocks/server/coordinator/src/task_execution/graph.rs` mints a `TaskIdentity`
    ({QueryExecutionId, StageId, TaskId, WorkerProcessId}) per placement and a
    `NodeExecutionRef` ({QueryExecutionId, CoordinatorProcessId, WorkerProcessId})
    per participating Worker process. A node execution exists only where the scheduler placed
    a task, so the number of node executions is a property of the plan and the
    splits, never of the cluster size.
-   `coordination/schedule.rs` 消费显式 Singleton/ScanWork/Spread/FollowSources policy，
+   `novarocks/query/statements/src/coordination/schedule.rs` 消费显式 Singleton/ScanWork/Spread/FollowSources policy，
    独立决定 source、各 writer route 和 finish 的实例集合；driver DOP 使用同一 query options
    冻结的域。manifest 从同一准确 placement 分别冻结 writer 与按种类的 summary-source Task 集合；
    各集合均属于原 Task graph，同一 Task 可承担多个种类，完成义务不能互相替代或跨 attempt 拼接。
-2. 纯逻辑核心决定原轮失败、结果可见性与计算就绪，纯 attempt 核心推进 Task/NodeExecution 协议；
-   Query Application 的监督执行器和注册表保同原 Backend/Relay/Consumer/Governance 与退出。
-   Frontend Action 仍编排 prepare、领域 publication 和必要 finalize，FA 宿主只绑定原端口、
-   工作、回执与实际析构。稳定 Source 在启动前接过同 Root 责任和访问能力，借用取消不丢原件；
-   Ready、正常启动观察返回、原 F/captures 退出、Unknown 处置分别取证，机械 Closed 不当失败。
-   Stop/Cleanup 经端口交给 attempt 由它自己停止 Scope；子 Scope 只表达所有权与退休顺序。
-   ADR-0198 的就绪/publication 分离继续适用，三层分工见 ADR-0237；局部验证不证明整族分布式验证通过。
+2. FE 的 `coordination/writer.rs` 按批应用事实，再结清作业退出。`writer/cores.rs` 在同一步把
+   一个核心的输出交给另一个。封口和 Root 终态控制与状态帧按接收次序处理。
+   `task_execution/subscription/read_record.rs` 在读到帧时占位，解码后填回。
+   每代订阅一次只读一帧，写者应用后归还许可。未填的占位不挡取消、发送回报和注册表询问。
+   写者按输出次序就地执行短动作，等待和慢析构交给登记在 `JobScope` 中的作业。
+   停止业务时撤回未开始的业务发送，关闭操作有独立的作业作用域。失效时从消费端的交付记录
+   判断末页是否已交出、Internal Ready 是否已被接受。交付后不重发。语句仍按首因和成功封定结算。
+   Frontend Action 编排准备、领域发布和必要的最终确认。稳定 Source 在启动前接过原 Root 责任和访问能力。
+   取消等待保留原件，计算就绪、启动观察结束、实际退出和未知结果分别处理。
+   分工见 ADR-0198 和 [ADR-0370](docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)。
    `novarocks/coordination/attempt/src/core.rs` drives creation headers and Task creation through Apply.
-   The Frontend host dispatches the original effects through the shared runtime,
-   pays each send generation, and retains the actual work and results through exit.
    Each operation gets one verdict per domain -- Apply / Idempotent / Older /
    Conflict -- and a domain never rolls back, which is why replaying the exact
    request is the prescribed recovery for an unknown outcome and a conflicting
@@ -1222,14 +1228,15 @@ IDE 测试按钮与私有 target 配置、清理责任见 [测试治理](docs/gu
 - `cargo build`
 - 全局基线只放宽 Databend 与 RisingWave 共同放宽的项：`Cargo.toml` 的 `[workspace.lints.clippy] result_large_err = "allow"`，根 `clippy.toml` 的 `too-many-arguments-threshold = 10`；`large_enum_variant` 与 `type_complexity` 保持默认。新增局部例外使用带理由的 `#[expect(lint, reason = "...")]`，不新增 `#[allow]`。升级 `rust-toolchain.toml` 时，负责修复新诊断，或按相同对齐规则调整并写明理由。
 - 根 `clippy.toml` 默认禁止裸启动 API，是禁用清单的唯一出处；新增共享 crate 没有近邻
-  配置时自动受其约束。查询工作须走带原义务或 Worker 签发令牌的入口。
+  配置时自动受其约束。BE 查询工作走带原义务或 Worker 签发令牌的入口。
+  FE 每段逻辑执行的作业由 `coordination/jobs/scopes.rs` 登记和收取，见 ADR-0370。
   服务 carrier 与已有凭证的私有提交点仅在最小位置写
   `#[expect(clippy::disallowed_methods, reason = "...")]`（类型禁令用对应 lint），
   不用共享 crate 全局 allow 绕过；例外必须说明真实 join/退出或服务移交边界。见 ADR-0218。
 - Clippy 只读取离 crate 最近的一份 `clippy.toml`，不合并；修改根禁令时核对
   `rpc-trust`、`control-runtime-core`、`worker-decisions` 的现有近邻限制并同步根清单，
   保留各自额外 API 限制。已核实的 FE 专用 crate 和测试基础设施以自身配置明确豁免；
-  任何新增 BE production 消费或共享职责都须重新审查，FE 接入共同监督后逐项收回。
+  新增 BE 生产消费者或承担共享职责时，按实际依赖重新审查豁免和启动入口。
   `allow-invalid` 不证明某第三方方法已被匹配；第三方内部启动的范围和已知限制见 ADR-0218。
 - 改动 crate 依赖时参考 [Connector 与公共编解码](docs/guides/zh/developer-guide/development/spi-boundary.md) 与 [Memory](docs/guides/zh/developer-guide/development/memory-boundary.md) 边界指南；依赖方向由 crate 结构与 review 维持，CI 不做依赖边界检查。
 - 按影响面执行 nextest；独立 Cargo doctest，局部调试可用 `cargo test -p <owner>`
@@ -1375,7 +1382,7 @@ unless you edited them.
 | `novarocks/sql/parser/**` (Trino syntax, AST, printer) | `-p novarocks-sql-parser` |
 | `novarocks/execution/kernel/**` (operators, expressions, pipeline, exchange, runtime filter) | `-p novarocks-execution` |
 | `novarocks/scalar/expression/**` (pure unit compilation) | `-p novarocks-expression`，并按实际调用接缝选择 LocalCompiler、Execution 或 FE 必需常量 owner |
-| `novarocks/coordination/logical-execution/**` | `-p novarocks-logical-execution`; port or host changes also cover their actual AP/QA/FA consumers |
+| `novarocks/coordination/logical-execution/**`, `novarocks/coordination/attempt/**` | 选对应的 `-p novarocks-logical-execution` 或 `-p novarocks-attempt`。改动两核心交接或写者时覆盖两个核心及 `-p novarocks-query -p novarocks-coordinator` |
 | `novarocks/server/coordinator/**`, `novarocks/query/statements/**`, `novarocks/catalog/service/**` | that crate, plus `-p novarocks-worker -p novarocks-worker-server -p novarocks-worker-execution -p novarocks-worker-rpc -p novarocks-coordinator-rpc -p novarocks-rpc-transport -p novarocks-node-management` when the change crosses the FE/BE boundary |
 | `novarocks/worker/**`, `novarocks/{server,execution,rpc}/worker/**` | `-p novarocks-worker -p novarocks-worker-server -p novarocks-worker-execution -p novarocks-worker-rpc -p novarocks-coordinator-rpc -p novarocks-rpc-transport -p novarocks-node-management` |
 | `novarocks/connector/<name>/**` | that connector crate, plus `-p novarocks-fs` when authorized object-store access changes |
@@ -1587,18 +1594,17 @@ the guide differ.
 - **Distributed task execution**: 先读
   `novarocks/coordination/logical-execution/src/**` 的单次授权和失败裁决、
   `novarocks/coordination/attempt/src/**` 的单次协议与 `novarocks/coordination/types/src/**` 的被动消息；
-  QA 的 `novarocks/query/statements/src/coordination/{supervisor,runtime_registry}.rs` 与
-  `coordination/executor/**` 只准备、安装、监督执行并保原注册/退出。FA 的
-  `novarocks/server/coordinator/src/control_runtime/logical/**`、
-  `novarocks/server/coordinator/src/task_execution/host/port/**` 和
-  `novarocks/server/coordinator/src/query_execution/backend_execution_adapter.rs` 持原链接、
-  端口与受控 I/O/析构。随后看 `novarocks/worker/src/control_runtime/**`、
+  `novarocks/query/statements/src/coordination/{supervisor,runtime_registry}.rs` 负责准备、登记和观察退出。
+  FE 从 `novarocks/server/coordinator/src/coordination/writer/run.rs` 看单段执行的主循环，
+  从 `coordination/supervision.rs` 看失效收尾，从 `coordination/running.rs` 看停机如何等待原任务退出。
+  `query_execution/backend_execution_adapter.rs` 绑定原图，`task_execution/send/` 和
+  `task_execution/closing/` 负责真实发送及逐节点关闭。BE 侧看 `novarocks/worker/src/control_runtime/**`、
   `novarocks/control-runtime/src/**`、`novarocks/control-runtime-core/src/**`、
   `novarocks/rpc/worker/src/task_protocol.rs` 与 `novarocks/execution/kernel/src/runtime/task/**`。
-  保持 Installed/normal-close 的准确 edge-open 门与各域 Apply/Idempotent/Older/Conflict；
-  不能恢复桥、第二 owner 或 standalone direct-call。共享运行时不承载领域决定，宿主 failure cut
-  冻结一次且不续远端预算；见 ADR-0198、ADR-0335 与
-  [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md)。
+  保持 Installed/normal-close 的准确 edge-open 门与各域 Apply/Idempotent/Older/Conflict。
+  每段执行只允许一个写者。写者失效后，监督层不得再读失败核心或重置远端清理预算。
+  分布式部署与 all-in-one 使用同一条 RPC 路径。见 ADR-0198、ADR-0335 和
+  [ADR-0370](docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)。
 
 - **Connector behavior**：读取 `novarocks/connector/**` 与 `novarocks/storage/fs/**`。
   sealed manifest 注册 Iceberg 与 Paimon，Paimon 能力已暂停；

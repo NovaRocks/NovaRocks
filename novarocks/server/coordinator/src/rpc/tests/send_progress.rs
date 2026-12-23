@@ -3,7 +3,7 @@
 //! The fixture driver and the loopback peer keep polling even when the FE data
 //! worker is parked. Use a separate runtime for the role's control traffic.
 
-use super::{ActorSendMode, run_actor_send, run_actor_send_on};
+use super::{SendMode, run_send, run_send_on};
 use crate::rpc::transport::ApplyEvent;
 use novarocks_coordination_runtime::{CoordinationRuntime, TransportExecutor};
 use novarocks_execution_types::OperationOutcome;
@@ -40,8 +40,8 @@ fn control_and_failure_cleanup_reply_before_data_resumes_on_cold_and_warm_connec
             control: coordination.executor().transport(),
             warm,
         };
-        driver.block_on(run_actor_send_on(
-            ActorSendMode::Send,
+        driver.block_on(run_send_on(
+            SendMode::Send,
             Some(OperationOutcome::Accepted),
             Some(&placement),
         ));
@@ -60,6 +60,6 @@ async fn withdrawal_before_and_after_the_send_gate_observes_materialization_and_
         ApplyEvent::Ready,
         ApplyEvent::Materialize,
     ] {
-        run_actor_send(ActorSendMode::WithdrawAt(stage), None).await;
+        run_send(SendMode::WithdrawAt(stage), None).await;
     }
 }

@@ -18,28 +18,12 @@
 //! Compiled TableFunction: every input row is one parent of one exact table
 //! call, and the output is the relation it produces joined to that parent.
 //!
-//! The kernel is the program's prepared table cursor at its `Table` call site,
-//! never a function looked up by name. Each input batch is one invocation over
-//! all its rows: its parameters are the frozen parameter channels of the
-//! argument Project that feeds this node, which already evaluated every
-//! argument root through compiled instances. The host drives the cursor with
-//! an explicit full step grant -- a page of up to one chunk of rows, every
-//! parent's completion and every parent's error -- so a step that still asks
-//! for capacity can never make progress and is refused instead of retried.
-//!
-//! The host owns what the kernel does not: it rejects a row or a completion
-//! for a parent that already completed, and an end before every parent
-//! completed; a parent row error is a required error and fails the operator;
-//! LEFT OUTER emits one NULL-extended row for each parent that completed
-//! without a row. Output rows follow parent order, a parent's rows in the
-//! order the kernel produced them, so the operator preserves its input's
-//! order and every pass-through ordering. Rows stay on their driver.
-//!
-//! The invocation currently retains its relation and parent-order selection.
-//! Output arrays are gathered one page per driver step. The function's grant
-//! bounds each kernel page, not the expansion of a whole input batch; memory
-//! admission and incremental invocation remain obligations of the MEM work.
+//! The argument Project supplies one dense column per parameter. Each
+//! invocation owns its lengths and position until the last parent is drained.
+//! The host selects a page in parent order, including empty LEFT parents,
+//! before expanding the relation and gathering the repeated outer columns.
 
+use crate::exec::chunk::output_batch::{OutputExtent, output_row_bytes};
 use crate::exec::fragment::error::{
     FragmentBindingErrorKind as PlanBindingKind, program_binding_failure,
 };
@@ -49,14 +33,10 @@ mod failure;
 use failure::{CompiledTableFailure, CompiledTableFailureKind};
 use std::sync::Arc;
 
-use arrow::array::{Array, ArrayRef, UInt64Array, new_empty_array};
-use arrow::compute::{concat, take};
+use arrow::array::UInt64Array;
+use arrow::compute::take;
 use arrow::datatypes::SchemaRef;
-use arrow::record_batch::RecordBatch;
-use novarocks_functions::{
-    EvaluatedArgument, PreparedTableKernel, SelectedTableInput, Selection, TableCursorStep,
-    TableEvaluationCursor, TablePageCapacity, TableStepCapacity,
-};
+use novarocks_functions::{ExpansionRange, PreparedTableKernel, TableExpansion};
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     LocalProgram, ProgramCallSite, ProgramNodeId, ProgramNodeKind, ProgramStateTemplate,
@@ -99,7 +79,6 @@ pub struct TableFunctionOperatorFactory {
     left_outer: bool,
     output_layout: novarocks_local_program::StaticLayout,
     error: Arc<RuntimeErrorState>,
-    batch_rows: std::num::NonZeroU32,
 }
 
 impl TableFunctionOperatorFactory {
@@ -107,7 +86,6 @@ impl TableFunctionOperatorFactory {
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
         error: Arc<RuntimeErrorState>,
-        batch_rows: std::num::NonZeroU32,
     ) -> ExecutionResult<Self> {
         let at = node.index();
         let nodes = program.graph().nodes();
@@ -144,10 +122,10 @@ impl TableFunctionOperatorFactory {
                 "with optional function results is not executable yet".to_string(),
             ));
         }
-        let Some(ProgramStateTemplate::TableCursor { kernel, .. }) =
+        let Some(ProgramStateTemplate::TableExpansion { kernel, .. }) =
             program.state_template(ProgramCallSite::Table { node })
         else {
-            return Err(invalid("has no prepared table cursor".to_string()));
+            return Err(invalid("has no prepared table expansion".to_string()));
         };
         let kernel = Arc::clone(kernel);
         let contract = Arc::clone(kernel.contract());
@@ -266,7 +244,6 @@ impl TableFunctionOperatorFactory {
             left_outer: *is_left_join,
             output_layout,
             error,
-            batch_rows,
         })
     }
 }
@@ -290,8 +267,7 @@ impl OperatorFactory for TableFunctionOperatorFactory {
             output: None,
             construction: None,
             control: RuntimeKernelControl::new(Arc::clone(&self.error)),
-            cursor: None,
-            batch_rows: self.batch_rows,
+            progress: None,
             failed: false,
         }))
     }
@@ -310,29 +286,18 @@ struct TableFunctionOperator {
     output: Option<ChunkSchemaRef>,
     construction: Option<Arc<dyn InputConstructionFactory>>,
     control: RuntimeKernelControl,
-    cursor: Option<OutputCursor>,
-    batch_rows: std::num::NonZeroU32,
+    progress: Option<ExpansionProgress>,
     failed: bool,
 }
 
-/// The rows one invocation produced, in arrival order, with their parents.
-struct Produced {
-    /// Each produced row's parent ordinal.
-    parents: Vec<usize>,
-    /// Every produced relation column, concatenated in arrival order.
-    columns: Vec<ArrayRef>,
-    /// Rows produced for each parent.
-    counts: Vec<usize>,
-}
-
-/// One invocation's relation and its parent-order selection. Output arrays are
-/// gathered only when the driver makes a free output edge available.
-struct OutputCursor {
+/// Ranges selected so far survive a work-page yield without copying data.
+struct ExpansionProgress {
     input: Chunk,
-    columns: Vec<ArrayRef>,
-    parent_rows: Vec<u64>,
-    result_rows: Vec<Option<u64>>,
+    expansion: TableExpansion,
+    parent: usize,
     offset: usize,
+    ranges: Vec<ExpansionRange>,
+    extent: OutputExtent,
 }
 
 impl TableFunctionOperator {
@@ -356,164 +321,62 @@ impl TableFunctionOperator {
         .into()
     }
 
-    /// Run one exact invocation over every row of `batch` to its end.
-    fn invoke(&self, batch: &RecordBatch, page_rows: usize) -> ExecutionResult<Produced> {
-        let parents = batch.num_rows();
-        let contract = self.kernel.contract();
-        let arguments = self
-            .params
-            .iter()
-            .map(|ordinal| EvaluatedArgument::Column(batch.column(*ordinal)))
-            .collect::<Vec<_>>();
-        let selection = Selection::all(parents);
-        let input =
-            SelectedTableInput::try_new(contract.as_ref(), selection, &arguments, &self.control)?;
-        let mut cursor =
-            TableEvaluationCursor::begin(Arc::clone(&self.kernel), input, &self.control)?;
-        // The full grant: one chunk of rows, and every parent's completion
-        // and error. Each channel needs at most one fact to make progress.
-        let capacity = TableStepCapacity {
-            page: TablePageCapacity {
-                rows: page_rows,
-                completions: parents,
-            },
-            parent_errors: parents,
-        };
-        let mut completed = vec![false; parents];
-        let mut counts = vec![0usize; parents];
-        let mut produced = Vec::new();
-        let mut pages = Vec::new();
-        loop {
-            let page = match cursor.next(capacity, &self.control)? {
-                TableCursorStep::Page(page) => page,
-                TableCursorStep::CapacityRequired(required) => {
-                    return Err(self.failure(CompiledTableFailureKind::Capacity {
-                        required,
-                        granted: capacity,
-                    }));
-                }
-            };
-            // A parent's row error is a required error of this operator.
-            if let Some(error) = page.parent_errors.first() {
-                let row = selection.row(error.selected_ordinal()).ok_or_else(|| {
-                    self.failure(CompiledTableFailureKind::ParentErrorOrdinal {
-                        ordinal: error.selected_ordinal(),
-                    })
-                })?;
-                return Err(self.failure(CompiledTableFailureKind::ParentData {
-                    row,
-                    cause: error.clone(),
-                }));
+    fn advance(
+        &self,
+        progress: &mut ExpansionProgress,
+        ctx: &mut DriverStep<'_>,
+    ) -> ExecutionResult<Option<Chunk>> {
+        let pages = ctx.pages();
+        while let Some(&length) = progress.expansion.lengths().get(progress.parent) {
+            if ctx.step_work().take(pages.rows(), 1) == 0 {
+                return Ok(None);
             }
-            for &parent in page.parent_ordinals.iter() {
-                if completed[parent] {
-                    return Err(
-                        self.failure(CompiledTableFailureKind::RowAfterCompletion { parent })
-                    );
+            let remaining = length.max(usize::from(self.left_outer)) - progress.offset;
+            if remaining > 0 {
+                let mut bytes = 0u128;
+                for producer in self.producers.iter() {
+                    if let Producer::Outer(input) = producer {
+                        let column = &progress.input.columns()[*input];
+                        bytes = bytes.saturating_add(output_row_bytes(
+                            column,
+                            self.input_schema.field(*input).data_type(),
+                            progress.parent,
+                            &self.control,
+                        )?);
+                    }
                 }
-                counts[parent] = counts[parent].checked_add(1).ok_or_else(|| {
-                    self.failure(CompiledTableFailureKind::OutputExtent {
-                        prefix: counts[parent],
-                        additional: 1,
-                    })
-                })?;
-                produced.push(parent);
-            }
-            for &parent in page.completed_parents.iter() {
-                if std::mem::replace(&mut completed[parent], true) {
-                    return Err(
-                        self.failure(CompiledTableFailureKind::DuplicateCompletion { parent })
-                    );
+                let len = progress
+                    .extent
+                    .push_repeated(bytes, remaining, pages.output_policy());
+                if len > 0 {
+                    progress.ranges.push(ExpansionRange {
+                        parent: progress.parent,
+                        start: progress.offset,
+                        len,
+                    });
+                    progress.offset += len;
+                }
+                if len < remaining {
+                    break;
                 }
             }
-            if !page.parent_ordinals.is_empty() {
-                pages.push(page.columns);
-            }
-            if page.eof {
+            progress.parent += 1;
+            progress.offset = 0;
+            if progress.extent.rows == pages.rows() {
                 break;
             }
         }
-        if let Some(first) = completed.iter().position(|done| !done) {
-            return Err(self.failure(CompiledTableFailureKind::IncompleteParents { first }));
+        let rows = progress.extent.rows;
+        if rows == 0 {
+            return Ok(None);
         }
-        cursor.finish(&self.control)?;
-        drop(cursor);
-        let mut columns = Vec::with_capacity(contract.result_types().len());
-        for (index, result) in contract.result_types().iter().enumerate() {
-            let column = if pages.is_empty() {
-                new_empty_array(result.data_type())
-            } else {
-                let parts = pages
-                    .iter()
-                    .map(|page| page[index].as_ref())
-                    .collect::<Vec<&dyn Array>>();
-                concat(&parts).map_err(|error| {
-                    self.failure(CompiledTableFailureKind::Arrow {
-                        result: Some(index),
-                        cause: error,
-                    })
-                })?
-            };
-            columns.push(column);
+        let relation = progress.expansion.expand(&progress.ranges, &self.control)?;
+        let mut parents = Vec::with_capacity(rows);
+        for range in progress.ranges.drain(..) {
+            parents.extend(std::iter::repeat_n(range.parent as u64, range.len));
         }
-        Ok(Produced {
-            parents: produced,
-            columns,
-            counts,
-        })
-    }
-
-    /// Freeze parent order once; no output chunks are materialized here.
-    fn ordered_output(&self, input: Chunk, produced: Produced) -> ExecutionResult<OutputCursor> {
-        let parents = input.len();
-        // Rows of each parent: its produced rows, or one NULL-extended row for
-        // a LEFT OUTER parent that completed without one.
-        let mut starts = Vec::with_capacity(parents + 1);
-        let mut total = 0usize;
-        for &count in &produced.counts {
-            starts.push(total);
-            let rows = if count == 0 && self.left_outer {
-                1
-            } else {
-                count
-            };
-            total = total.checked_add(rows).ok_or_else(|| {
-                self.failure(CompiledTableFailureKind::OutputExtent {
-                    prefix: total,
-                    additional: rows,
-                })
-            })?;
-        }
-        starts.push(total);
-        let mut parent_rows = vec![0u64; total];
-        let mut result_rows: Vec<Option<u64>> = vec![None; total];
-        let mut next = starts.clone();
-        for (row, &parent) in produced.parents.iter().enumerate() {
-            let at = next[parent];
-            next[parent] += 1;
-            parent_rows[at] = parent as u64;
-            result_rows[at] = Some(row as u64);
-        }
-        for parent in 0..parents {
-            if next[parent] < starts[parent + 1] {
-                // The NULL-extended row of an empty LEFT OUTER parent.
-                parent_rows[next[parent]] = parent as u64;
-                next[parent] += 1;
-            }
-        }
-        Ok(OutputCursor {
-            input,
-            columns: produced.columns,
-            parent_rows,
-            result_rows,
-            offset: 0,
-        })
-    }
-
-    fn output_page(&self, cursor: &OutputCursor, rows: usize) -> ExecutionResult<Chunk> {
-        let end = cursor.offset + rows;
-        let outer = UInt64Array::from(cursor.parent_rows[cursor.offset..end].to_vec());
-        let results = UInt64Array::from(cursor.result_rows[cursor.offset..end].to_vec());
+        progress.extent = OutputExtent::default();
+        let outer = UInt64Array::from(parents);
         let output = self.prepared_output()?;
         let factory = self
             .construction
@@ -531,27 +394,28 @@ impl TableFunctionOperator {
         for producer in self.producers.iter() {
             let column = match producer {
                 Producer::Outer(input) => {
-                    take(cursor.input.columns()[*input].as_ref(), &outer, None)
+                    take(progress.input.columns()[*input].as_ref(), &outer, None).map_err(
+                        |cause| {
+                            self.failure(CompiledTableFailureKind::Arrow {
+                                outer: *input,
+                                cause,
+                            })
+                        },
+                    )?
                 }
-                Producer::Result(index) => take(cursor.columns[*index].as_ref(), &results, None),
-            }
-            .map_err(|error| {
-                self.failure(CompiledTableFailureKind::Arrow {
-                    result: None,
-                    cause: error,
-                })
-            })?;
+                Producer::Result(index) => Arc::clone(&relation[*index]),
+            };
             columns.push(column);
         }
         // Arrow gather may reuse nested input backing. The output must retain
-        // its original finite storage responsibility after this cursor exits.
-        let storage = cursor
+        // its original finite storage responsibility after the invocation ends.
+        let storage = progress
             .input
             .source_storage_lifetime_observed::<ConstructionFailure>(
                 owner.storage_lifetime(),
                 |layout| owner.request(layout),
             )?;
-        Ok(Chunk::try_new_typed_with_columns_owned_observed::<
+        Ok(Some(Chunk::try_new_typed_with_columns_owned_observed::<
             ConstructionFailure,
             _,
         >(
@@ -560,7 +424,7 @@ impl TableFunctionOperator {
             rows,
             storage,
             |step| owner.observe(0, &[], step),
-        )?)
+        )?))
     }
 }
 
@@ -602,7 +466,7 @@ impl OperatorLifecycle for TableFunctionOperator {
         Ok(())
     }
     fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.cursor = None;
+        self.progress = None;
         Ok(())
     }
     fn close(&mut self) -> ExecutionResult<()> {
@@ -610,7 +474,7 @@ impl OperatorLifecycle for TableFunctionOperator {
     }
     fn cancel(&mut self) {
         self.failed = true;
-        self.cursor = None;
+        self.progress = None;
     }
 }
 
@@ -641,54 +505,45 @@ impl TransformKernel for TableFunctionOperator {
                 return Err(self.failure(CompiledTableFailureKind::InputValueBindings));
             }
         }
-        let chunk_rows = self.batch_rows.get() as usize;
-        let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
-        let result = self
-            .invoke(chunk.record_batch(), chunk_rows)
-            .and_then(|produced| self.ordered_output(chunk, produced));
-        match result {
-            Ok(cursor) => {
-                let next = if cursor.parent_rows.is_empty() {
-                    NextStep::NeedInput
-                } else {
-                    self.cursor = Some(cursor);
-                    NextStep::Runnable
-                };
-                Ok(StepResult::new(None, next, rows))
-            }
-            Err(cause) => {
-                self.failed = true;
-                self.cursor = None;
-                Err(cause)
-            }
-        }
+        let arguments = self
+            .params
+            .iter()
+            .map(|input| Arc::clone(&chunk.columns()[*input]))
+            .collect();
+        let expansion = TableExpansion::begin(
+            Arc::clone(&self.kernel),
+            chunk.len(),
+            arguments,
+            &self.control,
+        )
+        .inspect_err(|_| self.failed = true)?;
+        let rows = chunk.len() as u64;
+        self.progress = Some(ExpansionProgress {
+            input: chunk,
+            expansion,
+            parent: 0,
+            offset: 0,
+            ranges: Vec::new(),
+            extent: OutputExtent::default(),
+        });
+        Ok(StepResult::new(None, NextStep::Runnable, rows))
     }
-    fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+
+    fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         self.alive()?;
-        let Some(cursor) = self.cursor.as_ref() else {
+        let Some(mut progress) = self.progress.take() else {
             return Ok(StepResult::new(None, NextStep::NeedInput, 0));
         };
-        let rows = (self.batch_rows.get() as usize).min(cursor.parent_rows.len() - cursor.offset);
-        let output = match self.output_page(cursor, rows) {
-            Ok(output) => output,
-            Err(cause) => {
-                self.failed = true;
-                self.cursor = None;
-                return Err(cause);
-            }
-        };
-        let cursor = self
-            .cursor
-            .as_mut()
-            .expect("output cursor remains installed");
-        cursor.offset += rows;
-        let next = if cursor.offset == cursor.parent_rows.len() {
-            self.cursor = None;
+        let output = self
+            .advance(&mut progress, ctx)
+            .inspect_err(|_| self.failed = true)?;
+        let next = if progress.parent == progress.expansion.lengths().len() {
             NextStep::NeedInput
         } else {
+            self.progress = Some(progress);
             NextStep::Runnable
         };
-        Ok(StepResult::new(Some(output), next, 0))
+        Ok(StepResult::new(output, next, 0))
     }
     fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         self.alive()?;

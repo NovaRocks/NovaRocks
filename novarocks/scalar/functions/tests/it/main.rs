@@ -28,6 +28,7 @@ mod row_adapter;
 mod scalar_rows;
 mod selected_copy;
 mod source_custody;
+mod table_expansion;
 mod time_text_cast;
 
 #[cfg(novarocks_dev_controls)]

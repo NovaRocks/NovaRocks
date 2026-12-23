@@ -79,6 +79,19 @@ fn corrupt() -> ! {
 }
 
 impl QueryReaper {
+    #[cfg(test)]
+    pub(crate) fn retained_count(&self) -> usize {
+        self.retained.originals.lock().len()
+    }
+    #[cfg(test)]
+    pub(crate) fn cleanup_finished(&self) -> bool {
+        self.retained
+            .receipts
+            .lock()
+            .iter()
+            .any(|(_, _, result)| *result == "logical_cleanup_finished")
+    }
+
     pub(crate) fn new(
         runtime: CoordinatorDataRuntime,
         termination: Termination,

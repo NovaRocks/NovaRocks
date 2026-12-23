@@ -371,11 +371,6 @@ impl RpcBoundedRootReadPort {
         );
     }
 
-    #[cfg(test)]
-    pub(crate) fn is_sealed_for_fixture(&self) -> bool {
-        self.sealed.load(std::sync::atomic::Ordering::Acquire)
-    }
-
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn with_root_observer(
         mut self,

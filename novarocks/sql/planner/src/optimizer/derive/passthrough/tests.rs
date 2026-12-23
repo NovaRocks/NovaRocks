@@ -277,3 +277,23 @@ fn repeat_output_does_not_inherit_child_hash_distribution() {
 
     assert_eq!(out, PhysicalPropertySet::any());
 }
+
+#[test]
+fn projection_preserves_repeated_partition_positions_through_alias() {
+    let mut scalars = ScalarArena::new();
+    let project = ProjectOp {
+        items: vec![identity_item(&mut scalars, ColumnId(1), ColumnId(9))],
+        output_qualifier: None,
+    };
+    let repeated = |id| PhysicalPropertySet {
+        distribution: DistributionSpec::HashPartitioned {
+            cols: vec![ColumnId(id); 2],
+            source: crate::optimizer::property::HashSource::ShuffleJoin,
+        },
+        ordering: OrderingSpec::Any,
+    };
+    assert_eq!(
+        project.derive_output(&scalars, &[&repeated(1)]),
+        repeated(9)
+    );
+}

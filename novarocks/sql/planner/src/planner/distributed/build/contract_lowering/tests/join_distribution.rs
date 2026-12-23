@@ -528,3 +528,52 @@ fn projected_key_cannot_reacquire_a_filter_during_lowering() {
     let completed = finish_for_test(&plan).unwrap();
     assert!(completed.runtime_filters().is_empty());
 }
+
+#[test]
+fn partitioned_subtrees_share_the_destination_fragment_space_without_new_exchanges() {
+    let input = |id, name| {
+        let key = column(id, name, DataType::Int64, false);
+        redistribute(
+            values(vec![key.clone()], vec![vec![literal_int(1)]]),
+            RedistributeMode::Hash {
+                cols: vec![key.column_id],
+                source: crate::planner::physical::HashSource::ShuffleJoin,
+            },
+        )
+    };
+    let join = |left: PhysicalPlanNode, right: PhysicalPlanNode| {
+        let output = [left.output_columns.clone(), right.output_columns.clone()].concat();
+        hash_join(
+            crate::common::JoinKind::Inner,
+            PhysicalHashJoinBuildSide::Right,
+            SqlJoinDistribution::Shuffle,
+            Some(JoinExecutionMode::Partitioned),
+            left,
+            right,
+            output,
+        )
+    };
+    let left = join(input(1, "ak"), input(2, "bk"));
+    let right = join(input(3, "ck"), input(4, "dk"));
+    let plan = finish_for_test(&join(left, right)).unwrap();
+    let fragment = &plan.fragments()[&ROOT_FRAGMENT_ID];
+    let top = &fragment.nodes()[&fragment.root()];
+    let Distribution::Hash { scheme, .. } = &top.required_inputs[0].distribution else {
+        panic!("expected a hash partition")
+    };
+    for (id, required) in top.inputs.iter().zip(&top.required_inputs) {
+        let child = &fragment.nodes()[id];
+        assert!(matches!(
+            child.kind,
+            NodeKind::HashJoin {
+                distribution: ContractJoinDistribution::Partitioned,
+                ..
+            }
+        ));
+        assert_eq!(required.distribution, child.output_properties.distribution);
+        assert!(
+            matches!(&required.distribution,Distribution::Hash {scheme:actual,..} if actual==scheme)
+        );
+    }
+    assert_eq!(plan.edges().len(), 4);
+}

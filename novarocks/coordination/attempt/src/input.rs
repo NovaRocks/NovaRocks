@@ -202,8 +202,8 @@ pub struct ReadStateSnapshot {
     pub received_through_snapshot: ReceptionCoverage,
 }
 
-/// Actual execution times, reported through one prepaid per-generation phase
-/// source. Same-generation merging keeps the first start and successful open.
+/// Opening times reported by the original subscription reader. Updates
+/// within one generation keep the first start and successful open.
 /// Late phase delivery cannot reopen a generation whose stream already closed.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SubscriptionPhaseSnapshot {
@@ -246,10 +246,7 @@ pub enum WithdrawalOutcome {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PublicationApplied {
     Counter,
-    RootStatus,
-    SealResult,
     ProtocolBatch { published: bool },
-    FinalTaskInfo,
     TaskSummary,
     Diagnostics,
     DevRootObservation,
@@ -368,38 +365,15 @@ pub struct MembershipView {
     pub processes: std::collections::BTreeMap<NodeExecutionRef, MembershipObservation>,
 }
 
-/// Passive identities copied from the original mailbox claim and source cut.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AttemptSourceId(pub NonZeroU64);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AttemptInputId(pub NonZeroU64);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AttemptSourceCut {
-    pub source: AttemptSourceId,
-    /// None means this source was empty at the original cut.
-    pub tail: Option<AttemptInputId>,
-}
-
-/// Original mailbox identities and pre-pop facts for this same claim.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AttemptInputClaim {
-    pub source: AttemptSourceId,
-    pub input: AttemptInputId,
-    pub backend_cut: Option<AttemptSourceCut>,
-    pub selected_cut: Option<AttemptSourceCut>,
-}
-
 #[derive(Clone, Debug)]
 #[expect(
     clippy::large_enum_variant,
-    reason = "the original prepaid input retains the complete bounded executor fact inline without another allocation"
+    reason = "the writer passes the complete executor fact directly to the core without a second allocation"
 )]
 pub enum AttemptInput {
-    /// The original paid first step installs the initial Backend preference.
+    /// Bind the protocol before activation work is launched.
     Bootstrap,
-    /// The original drive is bound and all permanent Sources are installed.
+    /// Activation has made the original inputs available.
     StartProtocol,
     Executor(ExecutorFact),
     Port(LogicalToAttempt),
@@ -421,7 +395,7 @@ pub enum UpdateAdmission {
 #[derive(Clone, Debug)]
 #[expect(
     clippy::large_enum_variant,
-    reason = "the prepaid executor fact carries the original typed refusal inline without a second allocation"
+    reason = "the executor fact carries the original typed refusal inline without a second allocation"
 )]
 pub enum DynamicFilterRead {
     Empty,

@@ -220,6 +220,14 @@ impl OwnedCanonicalColumn {
     pub(super) fn len(&self) -> usize {
         self.locations.len()
     }
+    pub(super) fn encoded_len(&self, row: usize) -> ExecutionResult<usize> {
+        let location = self.locations[row];
+        Ok(self.pages[location.page]
+            .values()?
+            .value(location.row)
+            .len())
+    }
+
     pub(super) fn append_reads<'a>(
         &'a self,
         requests: &[super::read::ReadRequest],

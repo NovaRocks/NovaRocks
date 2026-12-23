@@ -26,8 +26,6 @@ novarocks-http-security.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-expression.workspace = true
 novarocks-logical-execution.workspace = true
-novarocks-control-runtime.workspace = true
-novarocks-control-runtime-core.workspace = true
 novarocks-attempt.workspace = true
 novarocks-local-compiler.workspace = true
 novarocks-local-program.workspace = true
@@ -115,7 +113,6 @@ url.workspace = true
 [package.metadata.novarocks.test]
 ignored = [
     { filter = "test(=query_execution::internal_consumer::attempt_handoff::tests::loom_claim_and_retirement_move_the_original_payload_exactly_once)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
-    { filter = "test(=task_execution::host::transport::tests::refusal::loom_ready_withdrawal_and_late_original_report_retirement)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
 ]
 runtime-inputs = []
 env-inputs = []

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Compare candidate costs before join order selection.
+//! Compare candidate costs and row multisets before join order selection.
 
 use super::*;
 use crate::analysis::{BinOp, ExprKind, TypedExpr};
@@ -376,7 +376,11 @@ fn transitive_path_graph(n: usize, arena: &mut ScalarArena) -> MultiJoinGraph {
             )
         })
         .collect();
-    graph.equi_classes = vec![EquiClass::new(columns, reps)];
+    graph.equi_classes = vec![EquiClass {
+        columns,
+        reps,
+        has_multi_column_atom: false,
+    }];
     graph
 }
 
@@ -448,13 +452,14 @@ fn three_atom_transitive(arena: &mut ScalarArena, with_class: bool) -> MultiJoin
         (pred(arena, eq(col_ref(1), col_ref(2))), 0b110),
     ];
     let equi_classes = if with_class {
-        vec![EquiClass::new(
-            vec![
+        vec![EquiClass {
+            has_multi_column_atom: false,
+            columns: vec![
                 ColumnId::new_for_test(1),
                 ColumnId::new_for_test(2),
                 ColumnId::new_for_test(3),
             ],
-            vec![
+            reps: vec![
                 (
                     0,
                     intern_typed(
@@ -483,7 +488,7 @@ fn three_atom_transitive(arena: &mut ScalarArena, with_class: bool) -> MultiJoin
                     .unwrap(),
                 ),
             ],
-        )]
+        }]
     } else {
         vec![]
     };
@@ -614,5 +619,230 @@ fn transitive_class_synthesis_is_bounded() {
         .unwrap()
         .is_some(),
         "DP completes for k=12 class"
+    );
+}
+
+type Row = std::collections::BTreeMap<ColumnId, Option<i64>>;
+
+fn product(left: &[Row], right: &[Row]) -> Vec<Row> {
+    left.iter()
+        .flat_map(|l| {
+            right.iter().map(move |r| {
+                let mut row = l.clone();
+                row.extend(r.iter().map(|(&id, &value)| (id, value)));
+                row
+            })
+        })
+        .collect()
+}
+
+// A join only retains TRUE. In a conjunction, FALSE and UNKNOWN both
+// disqualify the row, including when a NULL occurs in a synthesized edge.
+fn matches_row(arena: &ScalarArena, expr: ScalarId, row: &Row) -> bool {
+    if let ScalarNode::BooleanConnective {
+        op: crate::common::BooleanOp::And,
+        left,
+        right,
+    } = arena.node(expr)
+    {
+        return matches_row(arena, *left, row) && matches_row(arena, *right, row);
+    }
+    let (op, [left, right]) =
+        crate::common::binary_operator::scalar_comparison(arena, expr).unwrap();
+    let value = |id| row[&column_of(arena, id).unwrap()];
+    match (op, value(left), value(right)) {
+        (_, None, _) | (_, _, None) => false,
+        (BinOp::Eq, Some(a), Some(b)) => a == b,
+        (BinOp::Lt, Some(a), Some(b)) => a < b,
+        _ => panic!("unexpected candidate comparison: {op:?}"),
+    }
+}
+
+fn execute_tree(tree: &JoinTree, arena: &ScalarArena, inputs: &[Vec<Row>]) -> Vec<Row> {
+    match tree {
+        JoinTree::Leaf(group) => inputs[*group].clone(),
+        JoinTree::Join { left, right, op } => {
+            let mut rows = product(
+                &execute_tree(left, arena, inputs),
+                &execute_tree(right, arena, inputs),
+            );
+            if let Some(condition) = op.condition {
+                rows.retain(|row| matches_row(arena, condition, row));
+            }
+            rows
+        }
+    }
+}
+
+fn check_candidates(inputs: &[Vec<Row>], joins: &[&[(u32, BinOp, u32)]], expected_rows: usize) {
+    use super::super::flatten_join_chain;
+    use crate::optimizer::memo::{LogicalProperties, MExpr, Memo};
+    use crate::optimizer::operator::{Operator, ValuesOp};
+    use crate::optimizer::stats::copy_in_join_tree;
+    use crate::optimizer::stats_input::OptimizerStatsInput;
+    let control = crate::optimizer::test_optimizer_control();
+    let mut memo = Memo::new();
+    let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true);
+    for (index, rows) in inputs.iter().enumerate() {
+        let columns = rows[0]
+            .keys()
+            .map(|&column_id| crate::common::OutputColumn {
+                column_id,
+                name: format!("c{}", column_id.0),
+                value_type: ty.clone(),
+                is_internal: false,
+            })
+            .collect::<Vec<_>>();
+        let group = memo.new_group(MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::LogicalValues(ValuesOp {
+                rows: vec![],
+                columns: columns.clone(),
+            }),
+            children: vec![],
+        });
+        assert_eq!(group, index);
+        memo.groups[group].logical_props = Some(LogicalProperties::new(columns, rows.len() as f64));
+    }
+    // Apply all original predicates only after taking the full Cartesian
+    // product. Neither the flattened edges nor the root classes are the oracle.
+    let mut expected = inputs
+        .iter()
+        .fold(vec![Row::new()], |acc, rows| product(&acc, rows));
+    let mut tree = JoinTree::Leaf(0);
+    for (i, &conditions) in joins.iter().enumerate() {
+        let mut parts = Vec::new();
+        for &(left, op, right) in conditions {
+            let [l, r] = [left, right].map(|id| {
+                memo.scalars
+                    .intern(ScalarNode::ColumnRef(ColumnId(id)), ty.clone())
+            });
+            let condition = memo.scalars.test_intern_operator(
+                op,
+                l,
+                r,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+            );
+            expected.retain(|row| matches_row(&memo.scalars, condition, row));
+            parts.push(condition);
+        }
+        let condition = (!parts.is_empty())
+            .then(|| combine_and_scalar(&mut memo.scalars, parts, control).unwrap());
+        tree = JoinTree::Join {
+            left: Box::new(tree),
+            right: Box::new(JoinTree::Leaf(i + 1)),
+            op: LogicalJoinOp {
+                naa_author: None,
+                join_type: if condition.is_some() {
+                    JoinKind::Inner
+                } else {
+                    JoinKind::Cross
+                },
+                condition,
+            },
+        };
+    }
+    assert_eq!(expected.len(), expected_rows);
+    expected.sort();
+    let root = copy_in_join_tree(
+        &mut memo,
+        &tree,
+        &OptimizerStatsInput::from_test_table_statistics(&HashMap::new()),
+        control,
+    )
+    .unwrap();
+    if joins.iter().any(|predicates| predicates.is_empty()) {
+        let classes = &memo.groups[root]
+            .logical_props
+            .as_ref()
+            .unwrap()
+            .equivalence_classes;
+        let class = classes.class_containing(ColumnId(1)).unwrap();
+        assert!(class.contains(ColumnId(4)));
+        for id in [2, 3] {
+            assert!(classes.class_containing(ColumnId(id)).is_none());
+        }
+    }
+    let graph = flatten_join_chain(&mut memo, root, control)
+        .unwrap()
+        .unwrap();
+    let functions = sql_catalog![Value];
+    let arena = &mut memo.scalars;
+    let left = left_deep(functions, &graph, arena, control)
+        .unwrap()
+        .unwrap();
+    let dynamic = dp(functions, &graph, arena, control).unwrap().unwrap();
+    let greedy = greedy_topk(
+        functions,
+        &graph,
+        ReorderCaps::default().topk,
+        arena,
+        control,
+    )
+    .unwrap();
+    assert!(!greedy.is_empty());
+    for candidate in [left, dynamic].into_iter().chain(greedy) {
+        let mut actual = execute_tree(&candidate, arena, inputs);
+        actual.sort();
+        assert_eq!(actual, expected, "candidate {candidate:?}");
+    }
+}
+
+fn rows<const N: usize>(columns: [u32; N], values: &[[Option<i64>; N]]) -> Vec<Row> {
+    values
+        .iter()
+        .map(|row| columns.map(ColumnId).into_iter().zip(*row).collect())
+        .collect()
+}
+
+#[test]
+fn every_candidate_checks_all_columns_of_an_atom_and_the_residual() {
+    use BinOp::{Eq, Lt};
+    let one = Some(1);
+    let two = Some(2);
+    let inputs = [
+        rows(
+            [1, 2, 3],
+            &[
+                [one, one, one],
+                [one, two, one],
+                [two, one, one],
+                [one, one, two],
+                [one, one, None],
+                [None, one, one],
+            ],
+        ),
+        rows([4], &[[one], [one], [two], [None]]),
+        // A is the largest and C the smallest, so left-deep joins A and C
+        // on a purely transitive edge before either original pair.
+        rows([5, 6], &[[one, two], [one, one], [one, None]]),
+    ];
+    for pair in [[(1, Eq, 4), (2, Eq, 4)], [(2, Eq, 4), (1, Eq, 4)]] {
+        let tail = [(4, Eq, 5), (4, Lt, 6)];
+        check_candidates(&inputs, &[&pair, &tail], 6);
+        check_candidates(&inputs, &[&[pair[0], pair[1], (3, Eq, 4)], &tail], 2);
+    }
+}
+
+#[test]
+fn every_candidate_keeps_both_equalities_below_a_cross_join() {
+    use BinOp::Eq;
+    let one = Some(1);
+    let two = Some(2);
+    check_candidates(
+        &[
+            rows([1], &[[one]]),
+            rows([2, 3], &[[one, two], [two, one], [one, one], [one, None]]),
+            rows([4], &[[one]]),
+            rows([5], &[[one]]),
+            rows([6], &[[one]]),
+        ],
+        &[
+            &[(1, Eq, 2), (1, Eq, 3)],
+            &[],
+            &[(4, Eq, 5)],
+            &[(5, Eq, 6), (1, Eq, 6)],
+        ],
+        1,
     );
 }

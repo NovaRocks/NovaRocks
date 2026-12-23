@@ -57,10 +57,7 @@ pub(crate) struct Winner {
     pub(crate) total_cost: TotalCost,
     /// If present, the winner needs an enforcer on top of the physical expr.
     pub(crate) enforcer: Option<EnforcerInfo>,
-    /// The actual physical-property set this winner delivers. For an
-    /// enforcer winner, this equals the required properties (because the
-    /// enforcer was selected to bridge `provided -> required`). Otherwise
-    /// it equals the natural output of the chosen physical expression.
+    /// The delivered layout. A sort enforcer changes only the ordering.
     pub(crate) output: PhysicalPropertySet,
     pub(crate) alt_kind: PropertyAlternativeKind,
     pub(crate) child_props: Vec<PhysicalPropertySet>,
@@ -435,7 +432,7 @@ impl<'a> SearchContext<'a> {
 
                 // Bridge provided → required via enforcer if needed.
                 let (actual_output, enforcer_info, candidate_materialized_enforcer_estimate) =
-                    if provided.satisfies(required) {
+                    if provided.satisfies_in_group(required, group.logical_props.as_ref()) {
                         (provided, None, None)
                     } else {
                         let enforcers = super::derive::needed_enforcers(required, &provided);
@@ -470,8 +467,12 @@ impl<'a> SearchContext<'a> {
                         // extract.rs currently materializes only this first one.
                         // The frozen explain self-cost must describe the exported
                         // enforcer node rather than the full conceptual chain.
+                        let mut output = required.clone();
+                        if matches!(kind, EnforcerKind::Sort(_)) {
+                            output.distribution = provided.distribution.clone();
+                        }
                         (
-                            required.clone(),
+                            output,
                             Some(EnforcerInfo {
                                 kind,
                                 child_props: provided,

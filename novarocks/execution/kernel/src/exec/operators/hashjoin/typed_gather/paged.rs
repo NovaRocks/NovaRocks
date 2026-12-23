@@ -19,6 +19,7 @@
 //! sources; all value copying stays with the existing selected-copy author.
 
 use super::*;
+use crate::exec::chunk::output_batch::{OutputExtent, fixed_width, output_row_bytes};
 use crate::exec::{
     chunk::{ChunkSchema, ChunkSchemaRef, ChunkSlotSchema},
     operators::hashjoin::{
@@ -26,6 +27,8 @@ use crate::exec::{
         join_completion::{funded_shared, funded_vec},
     },
 };
+use crate::runtime::task::ExecutionResult;
+use novarocks_connector_api::connector::ScanOutputPolicy;
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::InputColumnProjection;
 use novarocks_functions::{KernelEvaluationControl, selected_copy};
@@ -53,6 +56,7 @@ pub(crate) enum CanonicalJoinOutput {
     ProbeMark,
 }
 pub(crate) struct PagedJoinGather {
+    fixed_bytes: Option<u128>,
     schema: ChunkSchemaRef,
     columns: Vec<Column>,
     _storage: ValueTypeStorageLifetime,
@@ -253,7 +257,89 @@ fn null_source(
     Ok(result)
 }
 
+fn fixed_output_bytes(schema: &ChunkSchema) -> ExecutionResult<Option<u128>> {
+    let mut bytes = 0;
+    for target in schema.slots() {
+        let Some(width) = fixed_width(target.data_type())? else {
+            return Ok(None);
+        };
+        bytes += width as u128;
+    }
+    Ok(Some(bytes))
+}
+
 impl PagedJoinGather {
+    /// Read offsets from the same physical columns used by the gather. Null
+    /// extension has no variable payload. Repeated pairs pay on each copy.
+    pub(crate) fn pair_bytes(
+        &self,
+        probe: Option<&Chunk>,
+        build: &BuildRows,
+        pair: JoinPairRow,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<u128> {
+        if let Some(bytes) = self.fixed_bytes {
+            return Ok(bytes);
+        }
+        let mut bytes = 0;
+        let mut page = None;
+        for (column, slot) in self.columns.iter().zip(self.schema.slots()) {
+            let target = slot.data_type();
+            if let Some(width) = fixed_width(target)? {
+                bytes += width as u128;
+                continue;
+            }
+            match *column {
+                Column::Probe(index) => {
+                    if let Some(row) = pair.probe {
+                        let source = probe
+                            .ok_or_else(|| gather_contract("missing join probe for pair sizing"))?;
+                        bytes += output_row_bytes(&source.columns()[index], target, row, control)?;
+                    }
+                }
+                Column::Build(index) => {
+                    if let Some(id) = pair.build {
+                        if page.is_none() {
+                            let address = build.locate(id)?;
+                            page = Some((
+                                build.page(address.run(), address.page())?,
+                                address.row_in_page(),
+                            ));
+                        }
+                        let (page, row) = page.as_ref().expect("located build row");
+                        let payload = page.payload().ok_or_else(|| {
+                            gather_contract("selected join build page has no payload")
+                        })?;
+                        bytes +=
+                            output_row_bytes(payload.column(index)?.array, target, *row, control)?;
+                    }
+                }
+                Column::Mark => unreachable!("mark is fixed-width Boolean"),
+            }
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn prefix_rows(
+        &self,
+        probe: Option<&Chunk>,
+        build: &BuildRows,
+        rows: &[JoinPairRow],
+        policy: ScanOutputPolicy,
+        control: &dyn KernelEvaluationControl,
+    ) -> ExecutionResult<usize> {
+        let mut extent = OutputExtent::default();
+        if let Some(width) = self.fixed_bytes {
+            return Ok(extent.push_repeated(width, rows.len(), policy));
+        }
+        for &row in rows {
+            if !extent.try_push(self.pair_bytes(probe, build, row, control)?, policy) {
+                break;
+            }
+        }
+        Ok(extent.rows)
+    }
+
     pub(crate) fn new_canonical(
         schema: ChunkSchemaRef,
         probe: &ChunkSchema,
@@ -313,6 +399,7 @@ impl PagedJoinGather {
             columns.push(column);
         }
         Ok(Self {
+            fixed_bytes: fixed_output_bytes(&schema)?,
             schema,
             columns,
             _storage: owner.storage_lifetime(),
@@ -349,6 +436,7 @@ impl PagedJoinGather {
             columns.push(column);
         }
         Ok(Self {
+            fixed_bytes: fixed_output_bytes(&schema)?,
             schema,
             columns,
             _storage: owner.storage_lifetime(),
@@ -581,6 +669,10 @@ impl PagedJoinGather {
 }
 
 impl ProjectedJoinGather {
+    pub(crate) fn projection_gather(&self) -> &PagedJoinGather {
+        &self.gather
+    }
+
     pub(crate) fn new(
         declared: ChunkSchemaRef,
         probe: &ChunkSchema,
@@ -652,5 +744,4 @@ impl ProjectedJoinGather {
 }
 
 #[cfg(test)]
-#[path = "paged_tests.rs"]
 mod tests;

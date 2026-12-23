@@ -321,3 +321,22 @@ fn original_deadline_before_registration_creates_no_obligation() {
     assert!(executor.cleanup_inventory().is_none());
     finish(&executor);
 }
+
+#[test]
+fn every_governance_action_completes_on_the_writer() {
+    let control = control();
+    let owner = executor(&control);
+    let activation = activation();
+    for action in [
+        GovernanceEffect::RegisterObligation { activation },
+        GovernanceEffect::RequestClientCancellation,
+        GovernanceEffect::RequestShutdownCancellation,
+        GovernanceEffect::ResolveObligation { activation },
+        GovernanceEffect::EndRemoteTracking { activation },
+        GovernanceEffect::ReleaseExecutionStage,
+        GovernanceEffect::CompleteWorkOwner,
+    ] {
+        assert!(matches!(owner.start(action), ExecutorStep::Done(_)));
+    }
+    assert!(!owner.stage_held());
+}

@@ -51,9 +51,13 @@ implementation-status: implemented
 provenance:
   - "discussion: 2026-10-22 and 2026-10-23 unified logical execution, publication custody and bounded settlement"
   - "discussion: 2026-10-25 actual resource owners, cancellable backpressure and payload lifetime"
+related:
+  - "ADR-0370-run-each-logical-execution-with-one-writer.md"
 code-anchors:
-  - "novarocks/query-application/src/coordination/ (logical execution owner and supervisor; migration anchor)"
-  - "novarocks/frontend-application/src/task_execution/ (native attempt facts and convergence; migration anchor)"
+  - "novarocks/query/statements/src/coordination/supervisor.rs (run_logical_role)"
+  - "novarocks/server/coordinator/src/coordination/writer/run.rs (run)"
+  - "novarocks/server/coordinator/src/task_execution/activation.rs (ActivationSlot)"
+  - "novarocks/server/coordinator/src/coordination/supervision.rs (recover)"
   - "novarocks/frontend-application/src/query/statement_action.rs (registered statement action and result custody; migration anchor)"
   - "novarocks/frontend-application/src/query/read_action.rs (Client read statement action and streaming handoff; migration anchor)"
   - "novarocks/frontend-application/src/query/statement_computation.rs (shared Root/Stage admission, internal readiness and actual Native tail; migration anchor)"
@@ -75,7 +79,7 @@ code-anchors:
   - "novarocks/table-maintenance/src/gc_observation.rs (same maturity algorithm with an explicit original execution context)"
   - "novarocks/frontend-application/src/query/mv_action.rs (registered multi-step MV action; migration anchor)"
   - "novarocks/frontend-application/src/query/mv_read_action.rs (SHOW and EXPLAIN original read Action and local result custody)"
-  - "novarocks/query-application/src/coordination/runtime_registry/health.rs (same original health packet, cause and after-lock notification)"
+  - "novarocks/query/statements/src/coordination/runtime_registry.rs (LogicalExecutionRuntimeRegistry)"
   - "novarocks/mv-application/src/service.rs (single business operations owner separate from background lifecycle)"
   - "novarocks/mv-application/src/process_runtime.rs (async background events and original borrowed joins)"
   - "novarocks/frontend-application/src/mv/service/background_original.rs (same scheduler Source and Management Root)"
@@ -119,7 +123,7 @@ MV 的数据、控制与只读语句使用同 Root 的 Action；原准备 CPU、
 | 责任 | 唯一 owner | 不拥有的权力 |
 |---|---|---|
 | 语句或 job | Frontend / 相应产品应用的受监督业务任务 | 不重建分布式恢复算法，不从末步错误推断整句外部效果 |
-| 一次逻辑执行 | Query Application 的 actor / supervisor | 不解释 writer、统计、MV 载荷，不决定 Provider 提交或 GC |
+| 一次逻辑执行 | Query Application 的 actor / supervisor（[现行 FE 写者与监督层](ADR-0370-run-each-logical-execution-with-one-writer.md)） | 不解释 writer、统计、MV 载荷，不决定 Provider 提交或 GC |
 | 一次 Native attempt | Frontend Task 驱动；Worker 分别拥有 BE 本地事实 | 不把协议终态、context release 或诊断齐备当作语句成功 |
 | 领域完成与 publication | 对应业务 owner 和 Provider | 不复制第二份提交 journal，不以 deadline 伪造未提交或已退出 |
 | 容量与保管 | 实际 holder 及其进程监督者，Workload Control 提供治理 | 观察者没有容量，输出或响应终态不自动释放仍被持有的对象 |

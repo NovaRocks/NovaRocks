@@ -32,8 +32,13 @@ use crate::exec::pipeline::operator::OperatorLifecycle;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::output_batch::BatchedOutput;
+use crate::exec::pipeline::{
+    driver_step::DriverStep,
+    operator::{ConstructionFailure, InputConstructionFactory},
+    shape::TransformInputEnd,
+};
 use arrow::array::{Array, ArrayRef, BooleanArray};
-use arrow::compute::filter_record_batch;
 use arrow::record_batch::RecordBatch;
 use novarocks_functions::{KernelDiagnostic, KernelEvaluationControl, KernelFailure, Selection};
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, ProgramRootRef};
@@ -130,16 +135,18 @@ impl RuntimeKernelControl {
     ) {
         self.construction = Some(factory);
     }
+    pub(crate) fn construction_factory(&self) -> ExecutionResult<&dyn InputConstructionFactory> {
+        self.construction
+            .as_deref()
+            .ok_or_else(|| ConstructionFailure::MissingOwner.into())
+    }
     pub(crate) fn construction_owner(
         &self,
         schema: &ChunkSchema,
     ) -> ExecutionResult<Box<dyn crate::exec::pipeline::operator::InputConstructionOwner>> {
-        use crate::exec::pipeline::operator::ConstructionFailure;
-        let factory = self
-            .construction
-            .as_ref()
-            .ok_or(ConstructionFailure::MissingOwner)?;
-        Ok(factory.begin_typed_construction(schema)?)
+        Ok(self
+            .construction_factory()?
+            .begin_typed_construction(schema)?)
     }
     pub(crate) fn query_memory(&self) -> Option<&crate::runtime::query_memory::QueryMemoryBinding> {
         self.query_memory.as_ref()
@@ -1158,6 +1165,7 @@ impl TransformKernel for ProjectOperator {
 /// input port and keep only rows whose complete predicate is TRUE.
 #[derive(Clone)]
 pub struct FilterOperatorFactory {
+    prompt: bool,
     name: String,
     roots: Vec<(
         Arc<novarocks_expression::CompiledExprSet>,
@@ -1206,6 +1214,7 @@ impl FilterOperatorFactory {
         }
         Ok(Self {
             name: format!("{label} (node={})", node.index()),
+            prompt: false,
             roots,
             node,
             error,
@@ -1215,6 +1224,8 @@ impl FilterOperatorFactory {
 /// One synchronous predicate body. Pipeline buffering and source polling
 /// stay in their respective shells; both consume the same conjunction state.
 pub(crate) struct CompiledFilterBody {
+    #[cfg(test)]
+    evaluations: usize,
     roots: Vec<(
         Arc<novarocks_expression::CompiledExprSet>,
         novarocks_expression_types::RootOrdinal,
@@ -1228,6 +1239,10 @@ impl CompiledFilterBody {
         input: EvaluationInput<'_>,
         control: &RuntimeKernelControl,
     ) -> ExecutionResult<BooleanArray> {
+        #[cfg(test)]
+        {
+            self.evaluations += 1;
+        }
         if self.instance.is_none() {
             self.instance = Some(
                 novarocks_expression::CompiledFilterConjunctionInstance::try_new_with_allocator(
@@ -1265,8 +1280,24 @@ impl CompiledFilterBody {
     }
 }
 impl FilterOperatorFactory {
+    pub(crate) fn with_prompt(mut self, prompt: bool) -> Self {
+        self.prompt = prompt;
+        self
+    }
+    fn create_kernel(&self) -> FilterOperator {
+        FilterOperator {
+            name: self.name.clone(),
+            body: self.create_body(),
+            output: BatchedOutput::new(self.prompt),
+            mask: None,
+            control: RuntimeKernelControl::new(Arc::clone(&self.error))
+                .at_expression_node(self.node),
+        }
+    }
     pub(crate) fn create_body(&self) -> CompiledFilterBody {
         CompiledFilterBody {
+            #[cfg(test)]
+            evaluations: 0,
             roots: self.roots.clone(),
             node: self.node,
             instance: None,
@@ -1278,57 +1309,109 @@ impl OperatorFactory for FilterOperatorFactory {
         &self.name
     }
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(FilterOperator {
-            name: self.name.clone(),
-            body: self.create_body(),
-            control: RuntimeKernelControl::new(Arc::clone(&self.error))
-                .at_expression_node(self.node),
-        }))
+        Box::new(Transform::hydrating(self.create_kernel()))
     }
 }
-#[derive(Debug)]
-struct CompiledFilterArrowFailure(arrow::error::ArrowError);
-
-impl std::fmt::Display for CompiledFilterArrowFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "filter kernel: {}", self.0)
-    }
-}
-
-impl std::error::Error for CompiledFilterArrowFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.0)
-    }
-}
-
-impl novarocks_failure_types::FailureProjection for CompiledFilterArrowFailure {
-    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        novarocks_failure_types::FailureFact::new(
-            novarocks_failure_types::FailureClass::Invariant,
-            crate::runtime::task::ExecutionReason::FilterArrow.reason(),
-        )
-    }
+struct FilterMask {
+    input: Chunk,
+    truth: BooleanArray,
+    next: usize,
 }
 
 struct FilterOperator {
+    output: BatchedOutput,
+    mask: Option<FilterMask>,
     name: String,
     body: CompiledFilterBody,
     control: RuntimeKernelControl,
 }
-impl OperatorLifecycle for FilterOperator {
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+impl FilterOperator {
+    fn release(&mut self) {
         self.body.instance = None;
+        self.mask = None;
+        self.output.clear();
+    }
+
+    fn advance(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+        let pages = ctx.pages();
+        let mut visited = 0;
+        if !self.output.has_pending()
+            && let Some(mask) = &mut self.mask
+        {
+            let start = mask.next;
+            visited = ctx.step_work().take(pages.rows(), mask.input.len() - start);
+            mask.next += visited;
+            let truth = mask.truth.slice(start, visited);
+            let truth = crate::exec::chunk::normalize_filter_mask_observed(&truth, || Ok(()))?;
+            let count = truth.true_count();
+            if count != 0 {
+                // Selection indices are local to this work page. The predicate
+                // was already evaluated over the entire original input.
+                let input = if visited == mask.input.len() {
+                    mask.input.clone()
+                } else {
+                    let owner = self
+                        .control
+                        .construction_factory()?
+                        .begin_input_construction(&mask.input)?;
+                    mask.input.slice_typed_observed::<ConstructionFailure, _>(
+                        start,
+                        visited,
+                        owner.storage_lifetime(),
+                        |step| owner.observe(0, &[], step),
+                    )?
+                };
+                // A short, all-true suffix of a sparse mask is still a
+                // selection. A work-page boundary must not seal its prefix.
+                let selected = if count == mask.input.len() || count == pages.rows() {
+                    None
+                } else {
+                    let mut rows = Vec::new();
+                    rows.try_reserve_exact(count)
+                        .map_err(|_| KernelFailure::ResourceExhausted)?;
+                    rows.extend(truth.values().set_indices().map(|i| i as u32));
+                    Some(rows)
+                };
+                self.output.queue(input, selected);
+            }
+            if mask.next == mask.input.len() {
+                self.mask = None;
+            }
+        }
+        let mut output = self.output.append(pages, &self.control)?;
+        let next = if self.output.has_pending() || self.mask.is_some() {
+            NextStep::Runnable
+        } else {
+            if output.is_none() {
+                output = self.output.after_evaluation(&self.control)?;
+            }
+            NextStep::NeedInput
+        };
+        Ok(StepResult::new(output, next, visited as u64))
+    }
+}
+
+impl OperatorLifecycle for FilterOperator {
+    fn creates_typed_storage(&self) -> bool {
+        true
+    }
+    fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
+        self.control.bind_construction_factory(factory);
+    }
+
+    fn begin_exit(&mut self) -> ExecutionResult<()> {
+        self.release();
         Ok(())
     }
     fn close(&mut self) -> ExecutionResult<()> {
-        self.body.instance = None;
+        self.release();
         Ok(())
     }
     fn cancel(&mut self) {
-        self.body.instance = None;
+        self.release();
     }
     fn on_driver_failure(&mut self) {
-        self.body.instance = None;
+        self.release();
     }
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.control.bind_runtime_memory(state);
@@ -1354,30 +1437,43 @@ fn checked_string_dictionary_carrier(carrier: &arrow::datatypes::DataType) -> bo
         if key.as_ref() == &DataType::Int32
             && matches!(value.as_ref(), DataType::Utf8 | DataType::LargeUtf8))
 }
-impl crate::exec::pipeline::shape::TransformKernel for FilterOperator {
-    fn end_input(
-        &mut self,
-        _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
-    ) -> ExecutionResult<crate::exec::pipeline::shape::TransformInputEnd> {
+impl TransformKernel for FilterOperator {
+    fn end_input(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<TransformInputEnd> {
         self.body.instance = None;
-        Ok(crate::exec::pipeline::shape::TransformInputEnd::Finished)
+        Ok(if self.output.is_empty() {
+            TransformInputEnd::Finished
+        } else {
+            TransformInputEnd::NeedsOutputStep
+        })
     }
 
     fn apply(
         &mut self,
-        _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
+        ctx: &mut DriverStep<'_>,
         chunk: crate::exec::pipeline::input::PreparedInput,
-    ) -> ExecutionResult<crate::exec::pipeline::step::StepResult> {
-        let chunk = chunk.into_uncovered_chunk()?;
-        let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
+    ) -> ExecutionResult<StepResult> {
+        let input = chunk.into_uncovered_chunk()?;
         let truth = self
             .body
-            .evaluate(chunk_evaluation_input(&chunk, &self.control), &self.control)?;
-        let mask = crate::exec::chunk::normalize_filter_mask_observed(&truth, || Ok(()))?;
-        let batch = filter_record_batch(chunk.record_batch(), &mask)
-            .map_err(|error| ExecutionFailure::from_domain(CompiledFilterArrowFailure(error)))?;
-        let output = Chunk::try_new_with_chunk_schema(batch, chunk.chunk_schema_ref())?;
-        Ok(StepResult::new(Some(output), NextStep::NeedInput, rows))
+            .evaluate(chunk_evaluation_input(&input, &self.control), &self.control)?;
+        self.mask = Some(FilterMask {
+            input,
+            truth,
+            next: 0,
+        });
+        self.advance(ctx)
+    }
+
+    fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+        self.advance(ctx)
+    }
+
+    fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+        Ok(StepResult::new(
+            self.output.flush(&self.control)?,
+            NextStep::Finished,
+            0,
+        ))
     }
 }
 

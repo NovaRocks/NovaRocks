@@ -140,10 +140,6 @@ impl LogicalExecutionCore {
                     }
                 }
             }
-            RelayRequest::DeliveryFailed(failure) => {
-                self.accept_attempt_failure(activation, failure)?;
-                self.relay_reply(waiter, RelayResponse::Applied);
-            }
             RelayRequest::RootWithdrawn { root } => {
                 if !current || concluded {
                     self.relay_reply(waiter, RelayResponse::Rejected(self.request_error()));
@@ -200,14 +196,6 @@ impl LogicalExecutionCore {
                         self.end_waiter = Some(waiter);
                     }
                 }
-            }
-            RelayRequest::Stopped {
-                all_deliveries_settled,
-            } => {
-                self.attempt_mut(activation)?
-                    .convergence
-                    .observe_relay_stopped(all_deliveries_settled);
-                self.relay_reply(waiter, RelayResponse::Applied);
             }
         }
         Ok(())
@@ -495,15 +483,17 @@ impl LogicalExecutionCore {
         if !pending {
             return;
         }
-        let token = self.issue_request();
         let attempt = &mut self.attempt;
-        let Some(request) = attempt.root.as_mut().unwrap().next_request(token) else {
+        let Some(request) = attempt.root.as_mut().unwrap().next_request() else {
             return;
         };
         let activation = attempt.activation;
-        let body=match request.kind {
-            RootControlKind::TerminalDemand=>novarocks_coordination_types::logical_port::LogicalToAttemptBody::TerminalControlDemand{token:request.token,root:request.root},
-            RootControlKind::Seal=>novarocks_coordination_types::logical_port::LogicalToAttemptBody::SealRequest{token:request.token},
+        use novarocks_coordination_types::logical_port::LogicalToAttemptBody;
+        let body = match request.kind {
+            RootControlKind::TerminalDemand => {
+                LogicalToAttemptBody::TerminalControlDemand { root: request.root }
+            }
+            RootControlKind::Seal => LogicalToAttemptBody::SealRequest,
         };
         self.attempt_reply(activation, body);
     }

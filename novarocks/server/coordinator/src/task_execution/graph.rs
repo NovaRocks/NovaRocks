@@ -196,23 +196,15 @@ impl TaskNode {
     pub const fn task_key(&self) -> UniqueId {
         self.task_key
     }
-
-    /// The plan nodes of this task that accept split assignments.
-    #[cfg(test)]
-    pub fn split_plan_nodes(&self) -> &[PlanNodeId] {
-        &self.split_plan_nodes
-    }
 }
 
-/// One stage: the complete, frozen task set of one fragment.
+/// One stage in the frozen fragment graph.
 #[cfg(test)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StageNode {
     stage: novarocks_execution_types::StageRef,
     #[cfg(test)]
     fragment_id: FragmentId,
-    #[cfg(test)]
-    tasks: Vec<TaskId>,
 }
 
 #[cfg(test)]
@@ -224,11 +216,6 @@ impl StageNode {
     #[cfg(test)]
     pub const fn fragment_id(&self) -> FragmentId {
         self.fragment_id
-    }
-
-    #[cfg(test)]
-    pub fn tasks(&self) -> &[TaskId] {
-        &self.tasks
     }
 }
 
@@ -248,11 +235,6 @@ pub struct EdgeNode {
 impl EdgeNode {
     pub const fn edge_id(&self) -> ExchangeEdgeId {
         self.edge_id
-    }
-
-    #[cfg(test)]
-    pub const fn producer_stage(&self) -> StageId {
-        self.producer_stage
     }
 
     pub const fn consumer_stage(&self) -> StageId {
@@ -832,13 +814,6 @@ pub(crate) fn build_task_graph_from_manifest(
                     stage: novarocks_execution_types::StageRef::new(manifest.execution(), stage_id),
                     #[cfg(test)]
                     fragment_id: stage_fragments[&stage_id],
-                    #[cfg(test)]
-                    tasks: tasks
-                        .iter()
-                        .filter_map(|(&task_id, task)| {
-                            (task.stage_id() == stage_id).then_some(task_id)
-                        })
-                        .collect(),
                 },
             )
         })

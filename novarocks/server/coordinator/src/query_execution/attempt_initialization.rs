@@ -1402,6 +1402,26 @@ pub(crate) struct AttemptReady {
 }
 
 impl AttemptReady {
+    #[cfg(test)]
+    pub(crate) fn with_open_sources(
+        execution_id: QueryExecutionId,
+        plan: RoundSplitAssignmentPlan,
+    ) -> Self {
+        Self {
+            execution_id,
+            artifacts: None,
+            schedule: None,
+            feedback: Arc::new(
+                RuntimeFilterFeedbackState::new(execution_id, Default::default()).unwrap(),
+            ),
+            split_assignment_plan: Some(plan),
+            closed_split_remainder: None,
+            credential_leases: None,
+            close_job: None,
+            close_outcome: None,
+        }
+    }
+
     pub(crate) fn take_preparation_parts(
         &mut self,
     ) -> (
@@ -1422,18 +1442,6 @@ impl AttemptReady {
 
     pub(crate) fn split_plan_mut(&mut self) -> &mut Option<RoundSplitAssignmentPlan> {
         &mut self.split_assignment_plan
-    }
-
-    /// The original nonempty plan must already belong to the split Source;
-    /// an empty plan must have finished its original close job. This only
-    /// checks ownership geometry and never certifies actual Source exit.
-    pub(crate) fn can_transfer_remainder(&self) -> bool {
-        self.artifacts.is_none()
-            && self.schedule.is_none()
-            && self.credential_leases.is_none()
-            && self.split_assignment_plan.is_none()
-            && self.close_job.is_none()
-            && self.close_outcome.is_none()
     }
 
     /// Close the SAME empty/no-source plan while this object still lives in

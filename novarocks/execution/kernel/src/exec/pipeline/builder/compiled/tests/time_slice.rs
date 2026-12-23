@@ -53,6 +53,16 @@ fn prepare_delivery(
     runtime: &Arc<ExecutionRuntime>,
     sink: RecordingSink,
 ) -> PreparedPipelineExecution {
+    prepare_delivery_with_profile(program, policy, runtime, sink, None)
+}
+
+fn prepare_delivery_with_profile(
+    program: Arc<LocalProgram>,
+    policy: ScanOutputPolicy,
+    runtime: &Arc<ExecutionRuntime>,
+    sink: RecordingSink,
+    profiler: Option<crate::runtime::profile::Profiler>,
+) -> PreparedPipelineExecution {
     let state = Arc::new(
         RuntimeState::for_local_execution(None, None, None, None, Some(runtime.clone()))
             .with_test_query_memory(),
@@ -67,7 +77,7 @@ fn prepare_delivery(
         ScanBindings::default(),
         CompiledWriterBindings::default(),
         None,
-        None,
+        profiler,
         1,
         policy,
         state,
@@ -82,6 +92,16 @@ fn collect_compiled_batches(
     output_policy: ScanOutputPolicy,
     scans: ScanBindings,
     slice: Duration,
+) -> ExecutionResult<DeliveredBatches> {
+    collect_profiled_batches(program, output_policy, scans, slice, None)
+}
+
+pub(super) fn collect_profiled_batches(
+    program: &Arc<LocalProgram>,
+    output_policy: ScanOutputPolicy,
+    scans: ScanBindings,
+    slice: Duration,
+    profiler: Option<crate::runtime::profile::Profiler>,
 ) -> ExecutionResult<DeliveredBatches> {
     let runtime = test_execution_runtime_with_slice(slice);
     let result: ExecutionResult<DeliveredBatches> = (|| {
@@ -103,7 +123,7 @@ fn collect_compiled_batches(
             scans,
             CompiledWriterBindings::default(),
             None,
-            None,
+            profiler,
             1,
             output_policy,
             state,
@@ -220,14 +240,13 @@ fn compiled_grouped_count_keeps_outputs_at_zero_and_large_slices() {
         max_rows: NonZeroU32::new(3).unwrap(),
         ..ENGINE_OUTPUT_POLICY
     };
-    // The fixture introduces increasing keys, then NULL twice. The
-    // complete aggregate emits groups in creation order in a 4,096-row
-    // batch and a short tail, regardless of the three-row Work page.
-    let group = |key| vec![Some(key), Some(1 + key % 3)];
-    let first = (0..4_096).map(group).collect::<Vec<_>>();
-    let mut tail = (4_096..4_109).map(group).collect::<Vec<_>>();
-    tail.push(vec![None, Some(2)]);
-    assert_eq!(run_both_slices(&program, policy), [first, tail]);
+    let mut rows = (0..4_109)
+        .map(|key| vec![Some(key), Some(1 + key % 3)])
+        .collect::<Vec<_>>();
+    rows.push(vec![None, Some(2)]);
+    let expected = rows.chunks(3).map(<[_]>::to_vec).collect::<Vec<_>>();
+    assert_eq!(expected.len(), 1_370);
+    assert_eq!(run_both_slices(&program, policy), expected);
 }
 
 #[test]

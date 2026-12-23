@@ -536,22 +536,18 @@ pub fn project_attempt_message(
         }
         In::DiagnosticsPublished => lp::AttemptToLogicalBody::DiagnosticsPublished,
         In::RootStatus(original) => lp::AttemptToLogicalBody::RootStatus(original.clone()),
-        In::SealResult { token, result } => lp::AttemptToLogicalBody::SealResult {
-            token: *token,
+        In::SealResult { result } => lp::AttemptToLogicalBody::SealResult {
             result: match result {
                 Ok(original) => Ok(original.clone()),
                 Err(original) => Err(failure(original)?),
             },
         },
-        In::TerminalControlResult { token, result } => {
-            lp::AttemptToLogicalBody::TerminalControlResult {
-                token: *token,
-                result: match result {
-                    Ok(()) => Ok(()),
-                    Err(original) => Err(failure(original)?),
-                },
-            }
-        }
+        In::TerminalControlResult { result } => lp::AttemptToLogicalBody::TerminalControlResult {
+            result: match result {
+                Ok(()) => Ok(()),
+                Err(original) => Err(failure(original)?),
+            },
+        },
         In::AttemptTerminal(original) => {
             lp::AttemptToLogicalBody::AttemptTerminal(match original {
                 Terminal::Completed => lp::AttemptTerminal::Completed,
@@ -565,15 +561,6 @@ pub fn project_attempt_message(
                 },
             })
         }
-        In::AttemptLost {
-            failure: original,
-            unknown_node_executions,
-            unresolved_actions,
-        } => lp::AttemptToLogicalBody::AttemptLost {
-            failure: failure(original)?,
-            unknown_node_executions: unknown_node_executions.clone(),
-            unresolved_actions: unresolved_actions.clone(),
-        },
         In::ConvergenceProgress {
             local_exited,
             closure,
@@ -586,7 +573,6 @@ pub fn project_attempt_message(
     };
     Ok(lp::AttemptToLogical {
         activation: message.activation,
-        action: message.action,
         body,
     })
 }

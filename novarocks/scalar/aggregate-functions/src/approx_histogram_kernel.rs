@@ -223,9 +223,19 @@ impl PreparedAggregateKernel for ApproxHistogramKernel {
         })
     }
 
-    fn retained_bytes(&self, _: &Self::State) -> usize {
-        // All state allocations are already charged by the actual host.
-        0
+    fn retained_bytes(&self, state: &Self::State) -> usize {
+        let payload = match &state.value {
+            State::Frequency(core) => core.retained_bytes(),
+            State::Percentile(value) => {
+                let targets = match &value.targets {
+                    Some(Targets::Array(values)) => values.capacity() * size_of::<f64>(),
+                    _ => 0,
+                };
+                targets + value.digest.retained_bytes()
+            }
+            State::Failed => 0,
+        };
+        state.allocator.metadata_bytes() + payload
     }
 
     fn prepare_update<'a>(
@@ -596,11 +606,11 @@ fn emit_frequencies<'s>(
         work.step()?;
         let mut sorted = aggregate_vec_with_capacity(
             &state.allocator,
-            state.counts.len(),
+            state.entries().len(),
             "reserve approx_most_frequent emission ranks",
             work,
         )?;
-        for entry in &state.counts {
+        for entry in state.entries() {
             work.step()?;
             sorted.push(entry);
         }

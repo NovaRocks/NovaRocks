@@ -28,7 +28,7 @@
 //! complete or it does not exist. On abort the buffered fragments are released
 //! immediately rather than held until the driver is dropped.
 //!
-//! Design: ADR-0370 (docs/adr/ADR-0370-deliver-statistics-in-manifest-order.md)
+//! Design: ADR-0372 (docs/adr/ADR-0372-deliver-statistics-in-manifest-order.md)
 
 pub(crate) mod logical_input;
 

@@ -269,7 +269,9 @@ pub fn shared_limit_drivers_for_test(
     limit.prepare().unwrap();
     let mut filter = FilterOperatorFactory::try_new(program.clone(), node, state.error_state())
         .unwrap()
+        .with_prompt(true)
         .create(2, 1);
+    filter.set_construction_factory(construction.clone());
     filter.bind_runtime_state(&state).unwrap();
 
     let source = Arc::new(SourceOwner::default());

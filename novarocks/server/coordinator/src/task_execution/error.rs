@@ -27,6 +27,10 @@ use std::fmt;
 #[cfg(test)]
 use std::time::Duration;
 
+use crate::task_execution::intent::attempt_receipt::failure_site;
+use novarocks_attempt::failure::{
+    AttemptFailure, HostFailureKind, HostFailureRef, HostProjectedFailure,
+};
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::task_execution::{DescriptorError, RequestError};
 #[cfg(test)]
@@ -119,6 +123,21 @@ impl From<RequestError> for TaskExecutionError {
     fn from(error: RequestError) -> Self {
         Self::Request(error)
     }
+}
+
+/// The original TaskExecutionError remains in its canonical host record.
+/// Projection uses its existing typed author, preserving the original site.
+pub(crate) fn project_task_error(
+    original: HostFailureRef,
+    error: &TaskExecutionError,
+) -> AttemptFailure {
+    let input = error.preparation_input();
+    AttemptFailure::Host(HostProjectedFailure {
+        original,
+        kind: HostFailureKind::Execution,
+        class: input.attempt_class(),
+        site: failure_site(input.site()),
+    })
 }
 
 impl TaskExecutionError {

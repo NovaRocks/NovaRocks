@@ -596,7 +596,7 @@ impl PartialEq for WriterMultiplexSchema {
 impl Eq for WriterMultiplexSchema {}
 
 /// The fixed write result prefix and one optional Binary column per manifest position.
-/// Design: ADR-0370 (statistics delivery in manifest order).
+/// Design: ADR-0372 (statistics delivery in manifest order).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RootWriteResultSchema {
     statistics_columns: usize,

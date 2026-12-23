@@ -27,19 +27,16 @@
 //! They do not grant capacity or access and do not retain a foreign destructor.
 //!
 //! All times use the original process monotonic timeline. Root controls share
-//! the observation source FIFO; a pending seal is reconsidered after each
-//! observation, before applying the next. Read-state confirmation is prepaid
-//! independently of that ingress and describes one consistent snapshot.
-//!
-//! Effect completion records host handoff. Actual work/capture exit is a
-//! separate input authored from the original ExitCustody report.
+//! the observation FIFO. A pending seal is reconsidered after each
+//! observation, before applying the next. Read-state confirmation describes
+//! one consistent snapshot independently of that ingress.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::disallowed_methods, clippy::disallowed_types)]
 
 pub mod config;
 mod core;
-pub use core::{AttemptStep, Core, InputSelection};
+pub use core::{AttemptStep, Core};
 pub mod effect;
 pub mod failure;
 pub mod ids;
@@ -56,12 +53,6 @@ pub trait AttemptCore: Sized {
         start: start::AttemptStart,
         price: dispatch::TaskPricing,
     ) -> Result<Self, failure::AttemptFailure>;
-    fn handle(
-        &mut self,
-        now: novarocks_coordination_types::MonotonicInstant,
-        claim: input::AttemptInputClaim,
-        input: input::AttemptInput,
-    ) -> Result<AttemptStep, error::TaskExecutionError>;
     fn next_deadline(&self) -> Option<novarocks_coordination_types::MonotonicInstant>;
 }
 

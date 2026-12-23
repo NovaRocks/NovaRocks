@@ -6,6 +6,9 @@ status: superseded
 supersedes: []
 superseded-by: ADR-0335
 partially-superseded-by:
+  - id: ADR-0370
+    scope: "Replace shared runtime hosting of FE attempts. Carry forward the receive order in decision 3 without the prepaid slots. ADR-0335 still supersedes the historical admission model."
+    link: "ADR-0370-run-each-logical-execution-with-one-writer.md"
   - id: ADR-0328
     scope: "FE prepayment per control or observation send. Ordinary admission, attempt decisions and custody through actual exit remain active."
     link: "ADR-0328-isolate-frontend-control-sends-and-observation-connections.md"
@@ -24,14 +27,14 @@ provenance:
   - "TST-G9b2 approved FE attempt core design, revision 11"
   - "TST-G9b2 revision 11 erratum, admission per physical send generation"
 code-anchors:
-  - "novarocks/attempt-protocol/src/core.rs (attempt decision owner)"
-  - "novarocks/frontend-application/src/control_runtime/actor.rs (FrontendActor runtime adapter)"
-  - "novarocks/frontend-application/src/query_execution/native_execution_adapter.rs (original logical drive and attempt installation)"
-  - "novarocks/frontend-application/src/task_execution/host/transport/effect_source.rs (attempt effects and retirement)"
+  - "novarocks/coordination/attempt/src/core.rs (Core)"
+  - "novarocks/server/coordinator/src/coordination/writer.rs (Writer::step)"
+  - "novarocks/server/coordinator/src/task_execution/activation.rs (ActivationSlot)"
+  - "novarocks/server/coordinator/src/task_execution/send/job.rs (SendJob::run)"
   - "novarocks/control-runtime-core/src/capacity.rs (keyed quota and exact refusal target)"
   - "novarocks/control-runtime/src/capacity_notification.rs (capacity registrants and release notifications)"
   - "novarocks/frontend-application/src/native/transport_capacity.rs (process and target transport windows)"
-  - "novarocks/frontend-application/src/task_execution/host/observations.rs (ordered observations and root control)"
+  - "novarocks/server/coordinator/src/task_execution/subscription/read_record.rs (Reception::root_control, Reception::end_poll)"
 ---
 
 ## 问题

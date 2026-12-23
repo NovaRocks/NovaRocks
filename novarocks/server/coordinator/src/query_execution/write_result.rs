@@ -24,7 +24,7 @@
 //! Resolve each (target, ordinal) against the manifest frozen for the
 //! computation. Only complete streams with EOF can produce a prepared set.
 //!
-//! Design: ADR-0370 (docs/adr/ADR-0370-deliver-statistics-in-manifest-order.md)
+//! Design: ADR-0372 (docs/adr/ADR-0372-deliver-statistics-in-manifest-order.md)
 
 use crate::query_execution::internal_result_cpu::InternalResultRetention;
 use crate::query_execution::root_record_assembly::{

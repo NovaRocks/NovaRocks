@@ -81,3 +81,185 @@ fn mixed_join_keys_keep_both_input_positions_and_only_public_outputs() {
         assert_eq!(plan.result_port().unwrap().fields.len(), 4);
     }
 }
+
+use novarocks_physical_plan::{AnnotationSubject, FragmentId, PhysicalPlan, ValueId};
+use novarocks_sql::compiler::{SessionOptimizerSettings, SqlAuthoredPhysicalPlan};
+use novarocks_sql_testkit::try_sql_source_with_optimizer_in;
+
+pub(super) fn partitioned_query(sql: &str, columns: &[&str]) -> SqlAuthoredPhysicalPlan {
+    let settings = SessionOptimizerSettings {
+        disabled_rules: ["MultiJoinReorder", "JoinCommutativity", "JoinAssociativity"]
+            .map(String::from)
+            .to_vec(),
+        cbo_broadcast_node_mem_budget_bytes: Some(0.),
+        enable_materialized_view_rewrite: Some(false),
+        enable_common_subexpr_reuse: Some(false),
+        ..Default::default()
+    };
+    let fields = columns
+        .iter()
+        .map(|&name| Field::new(name, DataType::Int64, false))
+        .collect::<Vec<_>>();
+    try_sql_source_with_optimizer_in(
+        installed![Value, Aggregate, Window, Collection],
+        sql,
+        &fields,
+        Default::default(),
+        settings,
+    )
+    .unwrap_or_else(|err| panic!("{sql}: {err:?}"))
+}
+
+// Each fixture names its columns distinctly across tables. Look up names only
+// after resolving the physical value in its own fragment.
+fn name(plan: &PhysicalPlan, fragment: FragmentId, value: ValueId) -> &str {
+    let label = plan
+        .annotations()
+        .iter()
+        .find(|a| {
+            a.subject == AnnotationSubject::Value(fragment, value)
+                && a.key.as_ref() == "sql.display_name"
+        })
+        .expect("named key")
+        .value
+        .as_ref();
+    label.rsplit('.').next().unwrap()
+}
+
+pub(super) fn hash_edges(plan: &PhysicalPlan) -> Vec<Vec<&str>> {
+    let mut layouts = plan
+        .edges()
+        .values()
+        .filter_map(|edge| {
+            let Distribution::Hash { keys, .. } = &edge.partitioning.source else {
+                return None;
+            };
+            Some(
+                keys.iter()
+                    .map(|&key| name(plan, edge.source.fragment, key))
+                    .collect(),
+            )
+        })
+        .collect::<Vec<Vec<_>>>();
+    layouts.sort();
+    layouts
+}
+
+fn assert_join_layout(
+    sql: &str,
+    columns: &[&str],
+    mut expected: Vec<Vec<&str>>,
+    comparison: &[(&str, &str)],
+) {
+    let compiled = partitioned_query(sql, columns);
+    let plan = compiled.plan();
+    expected.sort();
+    assert_eq!(hash_edges(plan), expected, "{sql}");
+    let mut joins = Vec::new();
+    for fragment in plan.fragments().values() {
+        for node in fragment.nodes().values() {
+            if let NodeKind::HashJoin {
+                distribution,
+                condition,
+                ..
+            } = &node.kind
+            {
+                assert_eq!(*distribution, JoinDistribution::Partitioned);
+                let operand = |root| {
+                    name(
+                        plan,
+                        fragment.id(),
+                        expression_value(fragment, node.id, root).unwrap(),
+                    )
+                };
+                joins.push(
+                    condition
+                        .keys()
+                        .iter()
+                        .map(|key| (operand(key.left), operand(key.right)))
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+    }
+    assert!(
+        joins.iter().any(|keys| keys == comparison),
+        "{sql}: {joins:?}"
+    );
+}
+
+#[test]
+fn upper_join_uses_actual_probe_keys_from_one_or_both_lower_joins() {
+    assert_join_layout(
+        "SELECT a.ak,b.bk,c.ck FROM a JOIN b ON a.ak=b.bk JOIN c ON b.bk=c.ck",
+        &["ak", "bk", "ck"],
+        vec![vec!["ak"], vec!["bk"], vec!["ck"]],
+        &[("ak", "ck")],
+    );
+    assert_join_layout(
+        "SELECT a.ak,b.bk,c.ck,d.dk FROM (a JOIN b ON a.ak=b.bk) JOIN (c JOIN d ON c.ck=d.dk) ON b.bk=d.dk",
+        &["ak", "bk", "ck", "dk"],
+        vec![vec!["ak"], vec!["bk"], vec!["ck"], vec!["dk"]],
+        &[("ak", "ck")],
+    );
+}
+
+#[test]
+fn composite_join_reorders_both_inputs_and_preserves_distinct_key_positions() {
+    for (k, t) in [("a.ak", "a.at2"), ("b.bk", "b.bt")] {
+        assert_join_layout(
+            &format!(
+                "SELECT a.ak,a.at2,b.bk,b.bt,c.ck,c.ct FROM a JOIN b ON a.ak=b.bk AND a.at2=b.bt JOIN c ON {t}=c.ct AND {k}=c.ck"
+            ),
+            &["ak", "at2", "bk", "bt", "ck", "ct"],
+            vec![vec!["at2", "ak"], vec!["bt", "bk"], vec!["ct", "ck"]],
+            &[("at2", "ct"), ("ak", "ck")],
+        );
+    }
+    for (predicate, left, right) in [
+        ("a.ak=c.x AND b.bk=c.y", vec!["ak", "bk"], vec!["x", "y"]),
+        ("b.bk=c.y AND a.ak=c.x", vec!["bk", "ak"], vec!["y", "x"]),
+    ] {
+        let pairs = left
+            .iter()
+            .copied()
+            .zip(right.iter().copied())
+            .collect::<Vec<_>>();
+        assert_join_layout(
+            &format!("SELECT a.ak,b.bk,c.x,c.y FROM a JOIN b ON a.ak=b.bk JOIN c ON {predicate}"),
+            &["ak", "bk", "x", "y"],
+            vec![vec!["ak"], vec!["bk"], left, right],
+            &pairs,
+        );
+    }
+}
+
+#[test]
+fn window_keeps_single_key_until_composite_join_requests_both() {
+    let sql = "SELECT w.ak,w.t,w.rn,c.ck FROM (
+        SELECT a.ak,a.t,row_number() OVER (PARTITION BY a.ak,a.t ORDER BY b.bk) AS rn
+        FROM a JOIN b ON a.ak=b.bk
+    ) w JOIN c ON w.ak=c.ck AND w.t=c.ct";
+    let compiled = partitioned_query(sql, &["ak", "t", "bk", "ck", "ct"]);
+    let plan = compiled.plan();
+    assert_eq!(
+        hash_edges(plan),
+        [vec!["ak"], vec!["ak", "t"], vec!["bk"], vec!["ck", "ct"]]
+    );
+    let fragment = plan
+        .fragments()
+        .values()
+        .find(|f| {
+            f.nodes()
+                .values()
+                .any(|n| matches!(n.kind, NodeKind::Window(_)))
+        })
+        .unwrap();
+    assert!(
+        fragment
+            .nodes()
+            .values()
+            .any(|n| matches!(n.kind, NodeKind::HashJoin { .. }))
+    );
+    assert!(plan.edges().values().any(|edge|edge.source.fragment == fragment.id() && matches!(&edge.partitioning.source,Distribution::Hash{keys,..} if keys.len()==2)));
+}

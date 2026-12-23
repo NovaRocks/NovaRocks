@@ -24,7 +24,7 @@ pub use source::{
     sql_source_in, sql_source_with_declared_fields_in, sql_source_with_folding_and_semantics_in,
     sql_source_with_folding_in, sql_source_with_semantics_in,
     sql_source_with_single_field_and_core_residuals_in, sql_source_with_single_field_in,
-    try_sql_source_with_declared_fields_in,
+    try_sql_source_with_declared_fields_in, try_sql_source_with_optimizer_in,
 };
 pub use support::{parse_query, sql_fixture_constant_policy};
 

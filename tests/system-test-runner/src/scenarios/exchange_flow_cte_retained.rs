@@ -25,6 +25,7 @@ use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY;
+use novarocks_execution_types::{StageId, TaskId, TaskIdentity};
 use novarocks_observation_markers::{
     EXCHANGE_CTE_RETAINED, EXCHANGE_MULTICAST_DRIVER_ENQUEUED, EXCHANGE_QUERY_MEMORY_REFUSED,
     EXCHANGE_SNAPSHOT, ObservationAction, QUERY_MEMORY_RELEASED, TASK_PREPARED_DOP,
@@ -956,11 +957,12 @@ fn branch_end_receipts(
             } else {
                 continue;
             };
-            // Source completion names the protocol Task, not the local driver key.
-            let key = novarocks_execution_types::TaskIdentity::new(
+            // The receiver reports the full Task identity. The local preparation
+            // key alone does not identify its query or Worker process.
+            let key = TaskIdentity::new(
                 stream.source().task().query_execution_id(),
-                novarocks_execution_types::StageId::new(stage)?,
-                novarocks_execution_types::TaskId::new(scalar(line, "task")?)?,
+                StageId::new(stage)?,
+                TaskId::new(scalar(line, "task")?)?,
                 scalar(line, "backend")?,
             );
             tasks.insert(key.to_string(), scalar(line, "dop")?);

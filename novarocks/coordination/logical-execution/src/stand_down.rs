@@ -17,7 +17,6 @@
 
 //! Header dispatch and cleanup share one record per original node execution.
 //! Closure acknowledges that no new work can enter. Local exit is observed separately.
-use crate::input::RegistryNodeExecutionConvergence;
 use novarocks_coordination_types::AttemptIssueSettlement as Dispatch;
 use novarocks_coordination_types::{
     ABORT_RETRY_BACKOFF, AttemptActionId, AttemptActivationIdentity, MonotonicInstant,
@@ -32,6 +31,14 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
 };
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NodeExecutionConvergence {
+    NeverEstablished,
+    ClosureAcknowledged,
+    WorkerProcessReplaced,
+    RemoteTrackingEnded,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NodeExecutionStandDownCause {
@@ -188,12 +195,11 @@ struct Header {
     unresolved: BTreeMap<AttemptActionId, Dispatch>,
     acknowledged: Option<AttemptActionId>,
     withdrawn: bool,
-    lost: bool,
 }
 
 impl Header {
     fn possible(&self) -> bool {
-        self.acknowledged.is_some() || self.lost || !self.unresolved.is_empty()
+        self.acknowledged.is_some() || !self.unresolved.is_empty()
     }
     fn ready(&self) -> bool {
         self.acknowledged.is_some() || self.withdrawn
@@ -253,7 +259,7 @@ struct Record {
     retry_at: Option<MonotonicInstant>,
     backoff: std::time::Duration,
     worker_branch: Option<WorkerBranch>,
-    registry_fenced: bool,
+    convergence_observed: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -323,7 +329,7 @@ impl NodeExecutionStandDownLedger {
                             retry_at: None,
                             backoff: ABORT_RETRY_BACKOFF,
                             worker_branch: None,
-                            registry_fenced: false,
+                            convergence_observed: false,
                         },
                     )
                 })
@@ -347,7 +353,7 @@ impl NodeExecutionStandDownLedger {
         self.mode = Some(mode);
         self.remote_deadline = Some(remote_deadline);
         for (&p, record) in &mut self.records {
-            if record.header.possible() && !record.registry_fenced {
+            if record.header.possible() && !record.convergence_observed {
                 record.closure = NodeExecutionClosureState::AbortPending;
                 self.positive_count -= 1;
                 self.tracking_count -= 1;
@@ -394,22 +400,13 @@ impl NodeExecutionStandDownLedger {
         self.refresh(p)
     }
 
-    pub fn mark_lost(&mut self, p: NodeExecutionRef) -> Result<(), NodeExecutionStandDownError> {
-        self.records
-            .get_mut(&p)
-            .ok_or(NodeExecutionStandDownError::UnknownNodeExecution)?
-            .header
-            .lost = true;
-        self.refresh(p)
-    }
-
     fn refresh(&mut self, p: NodeExecutionRef) -> Result<(), NodeExecutionStandDownError> {
         if self.mode.is_none() {
             return Ok(());
         }
         let old = self.record_flags(p)?;
         let r = self.records.get_mut(&p).unwrap();
-        if !r.registry_fenced && r.identity.is_none() {
+        if !r.convergence_observed && r.identity.is_none() {
             r.closure = if r.header.possible() {
                 NodeExecutionClosureState::AbortPending
             } else {
@@ -504,7 +501,7 @@ impl NodeExecutionStandDownLedger {
         }
         let old = self.record_flags(p)?;
         let record = self.records.get_mut(&p).unwrap();
-        if record.registry_fenced {
+        if record.convergence_observed {
             return Ok(());
         }
         let current = record.current_action == Some(action);
@@ -560,13 +557,13 @@ impl NodeExecutionStandDownLedger {
         Ok(())
     }
 
-    pub fn validate_registry(
+    pub fn validate_convergence(
         &self,
         now: MonotonicInstant,
         p: NodeExecutionRef,
-        fact: RegistryNodeExecutionConvergence,
+        fact: NodeExecutionConvergence,
     ) -> Result<(), NodeExecutionStandDownError> {
-        if fact == RegistryNodeExecutionConvergence::RemoteTrackingEnded
+        if fact == NodeExecutionConvergence::RemoteTrackingEnded
             && self.remote_deadline.is_none_or(|at| now < at)
         {
             return Err(NodeExecutionStandDownError::WrongState);
@@ -575,60 +572,41 @@ impl NodeExecutionStandDownLedger {
             .records
             .get(&p)
             .ok_or(NodeExecutionStandDownError::UnknownNodeExecution)?;
-        if fact == RegistryNodeExecutionConvergence::NeverEstablished && record.header.possible() {
+        if fact == NodeExecutionConvergence::NeverEstablished && record.header.possible() {
             return Err(NodeExecutionStandDownError::ClosureRegression);
         }
         Ok(())
     }
 
-    pub(crate) fn observe_supervisor(
-        &mut self,
-        p: NodeExecutionRef,
-        closure: WorkerClosure,
-    ) -> Result<(), NodeExecutionStandDownError> {
-        let old = self.record_flags(p)?;
-        let record = self.records.get_mut(&p).unwrap();
-        if record.registry_fenced {
-            return Ok(());
-        }
-        let (next, branch) = worker_transition(record, closure)?;
-        record.closure = next;
-        record.worker_branch = branch;
-        record.registry_fenced = true;
-        record.retry_at = None;
-        self.reindex(p, Some(old));
-        Ok(())
-    }
-
-    pub fn observe_registry(
+    pub fn observe_convergence(
         &mut self,
         now: MonotonicInstant,
         p: NodeExecutionRef,
-        fact: RegistryNodeExecutionConvergence,
+        fact: NodeExecutionConvergence,
     ) -> Result<(), NodeExecutionStandDownError> {
-        self.validate_registry(now, p, fact)?;
+        self.validate_convergence(now, p, fact)?;
         let old = self.record_flags(p)?;
         let record = self.records.get_mut(&p).unwrap();
-        if fact == RegistryNodeExecutionConvergence::RemoteTrackingEnded
+        if fact == NodeExecutionConvergence::RemoteTrackingEnded
             && record.closure.closure_confirmed()
         {
             return Ok(());
         }
         record.closure = match fact {
-            RegistryNodeExecutionConvergence::NeverEstablished => {
+            NodeExecutionConvergence::NeverEstablished => {
                 NodeExecutionClosureState::NoRemoteResponsibility
             }
-            RegistryNodeExecutionConvergence::ClosureAcknowledged => {
+            NodeExecutionConvergence::ClosureAcknowledged => {
                 NodeExecutionClosureState::ClosureAcknowledged
             }
-            RegistryNodeExecutionConvergence::WorkerProcessReplaced => {
+            NodeExecutionConvergence::WorkerProcessReplaced => {
                 NodeExecutionClosureState::WorkerProcessReplaced
             }
-            RegistryNodeExecutionConvergence::RemoteTrackingEnded => {
+            NodeExecutionConvergence::RemoteTrackingEnded => {
                 NodeExecutionClosureState::RemoteTrackingEnded
             }
         };
-        record.registry_fenced = true;
+        record.convergence_observed = true;
         record.retry_at = None;
         self.reindex(p, Some(old));
         Ok(())

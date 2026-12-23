@@ -195,7 +195,7 @@ impl Drop for OriginalPreUnionRelease {
 struct ActualWriteRun {
     fixture: Option<crate::fixtures::CoordinatorFixture>,
     logical: Option<crate::fixtures::recipe::ActualLogicalCase>,
-    process: Arc<crate::control_runtime::CoordinatorAttemptRuntime>,
+    process: Arc<crate::coordination::install::Process>,
     clock: Arc<crate::task_execution::clock::ManualClock>,
     typed: Option<TypedWriteCustody>,
     workload: Option<novarocks_workload_control::WorkloadControl>,
@@ -213,11 +213,10 @@ struct ActualWriteRun {
     receiving: Option<novarocks_query::api::ExecutionOutputObligation>,
     ready: Option<ReadyWriteComputation>,
     token: Option<novarocks_query::api::ComputationReadyToken>,
-    installed: Option<Arc<crate::task_execution::host::install::InstalledAttemptHost>>,
+    installed: Option<Arc<crate::task_execution::activation::ActivationSlot>>,
     cpu_owner: InternalResultCpuOwner,
     data: CoordinatorDataRuntime,
     peer: Option<crate::rpc::task_transport::tests::Loopback>,
-    history: novarocks_control_runtime::history::HistoryCapture,
     session_fixture: Option<crate::query_execution::write_session::tests::Fixture>,
     session: Option<Arc<ConnectorWriteSession>>,
     credentials: Option<Arc<InitialComputationCredentials>>,
@@ -241,14 +240,6 @@ enum OriginalWriteReceipt {
 }
 impl ActualWriteRun {
     async fn round(&mut self) {
-        self.fixture
-            .as_mut()
-            .unwrap()
-            .progress(
-                crate::fixtures::ProgressSelection::All,
-                crate::fixtures::ProgressBudget::default(),
-            )
-            .await;
         if self.result.is_none() {
             let ready = self.logical.as_mut().unwrap().ready.as_mut().unwrap();
             if let Poll::Ready(result) = futures::poll!(ready.as_mut()) {
@@ -367,7 +358,7 @@ impl ActualWriteRun {
             self.fixture
                 .as_mut()
                 .unwrap()
-                .activate_attempt(self.logical.as_ref().unwrap(), (), false)
+                .activate_attempt(self.logical.as_ref().unwrap())
                 .await,
         );
         let logical = self.logical.as_ref().unwrap();
@@ -421,6 +412,7 @@ impl ActualWriteRun {
             .unwrap();
         peer.defer_three_task_terminals().unwrap();
         peer.defer_encoded_root_result().unwrap();
+        let _release = peer.hold_single_root_release_for_final_ack().unwrap();
         logical.probe.release_activation();
         self.wait_receipt(OriginalWriteReceipt::Receiving).await;
         self.wait_receipt(OriginalWriteReceipt::Started(all.clone()))
@@ -461,18 +453,13 @@ impl ActualWriteRun {
         }
         assert!(
             self.result.is_none(),
-            "the same registered consumer waits before original input: original_error={:?}, unexpected_ready={}, peer_progress={:?}, p1={:?}, native={}, protocol_progress={:?}, peer_operations={:?}",
+            "the same registered consumer waits before original input: original_error={:?}, unexpected_ready={}, peer_progress={:?}, p1={:?}, protocol_progress={:?}, peer_operations={:?}",
             self.result
                 .as_ref()
                 .and_then(|original| original.as_ref().err()),
             matches!(&self.result, Some(Ok(_))),
             self.peer.as_ref().unwrap().single_root_result_progress(),
             self.capacity.snapshot().held_positions,
-            self.logical
-                .as_ref()
-                .unwrap()
-                .binding
-                .original_failure_for_fixture(),
             self.logical
                 .as_ref()
                 .unwrap()
@@ -1008,7 +995,7 @@ impl ActualWriteRun {
                     Instant::now() < cpu_until,
                     "same original write CPU did not exit"
                 );
-                self.drive_retirement_round().await;
+                tokio::task::yield_now().await;
             }
         }
         tokio::time::timeout(
@@ -1033,109 +1020,22 @@ impl ActualWriteRun {
             if let Poll::Ready(receipt) = exited {
                 break receipt.unwrap();
             }
-            if Instant::now() >= until {
-                let lp = self
-                    .logical
-                    .as_ref()
-                    .unwrap()
-                    .binding
-                    .bound()
-                    .unwrap()
-                    .registration
-                    .actor();
-                let ap = self.installed.as_ref().unwrap().fixture_sources.0;
-                let inputs = self.process.actor_runtime().input_inventory(ap, None, 32);
-                let standings = self
-                    .process
-                    .actor_runtime()
-                    .standing_input_inventory(ap, None, 512)
-                    .map(|rows| {
-                        rows.into_iter()
-                            .filter(|role| role.in_flight.is_some())
-                            .collect::<Vec<_>>()
-                    });
-                eprintln!(
-                    "original write exit custody: ap_inputs={inputs:?}, ap_roles={standings:?}, ap_batches={:?}, lp_inputs={:?}, unresolved_work={:?}",
-                    self.process.actor_runtime().committed_batches(ap, None, 32),
-                    self.process.actor_runtime().input_inventory(lp, None, 32),
-                    self.process.ledger().unresolved_work()
-                );
-                if let Ok(inputs) = inputs {
-                    for input in inputs {
-                        eprintln!(
-                            "original write input retirement: input={input:?}, preflight={:?}, header_authors={:?}, effects={:?}",
-                            self.process
-                                .actor_runtime()
-                                .input_retirement_status(ap, input.input),
-                            self.process
-                                .actor_runtime()
-                                .input_header_authors(ap, input.input, 32),
-                            self.process
-                                .actor_runtime()
-                                .committed_effects(ap, input.input)
-                        );
-                    }
-                }
-                panic!(
-                    "original write QA exit did not arrive: now={:?}, next={:?}, lp={:?}, ap={:?}, abort={}, release={}, ap_exit={}, native={}",
-                    novarocks_coordination_types::MonotonicClock::now(self.clock.as_ref()),
-                    self.process.actor_runtime().next_deadline(),
-                    self.process.actor_runtime().snapshot(lp),
-                    self.process.actor_runtime().snapshot(ap),
-                    self.peer.as_ref().unwrap().single_root_abort_observed(),
-                    self.peer.as_ref().unwrap().single_root_release_observed(),
-                    *self
-                        .installed
-                        .as_ref()
-                        .unwrap()
-                        .fixture_exit
-                        .observe_actual_exit()
-                        .borrow(),
-                    self.logical
-                        .as_ref()
-                        .unwrap()
-                        .binding
-                        .original_failure_for_fixture()
-                );
-            }
-            let actual = self.drive_retirement_round().await;
-            let ap = self.installed.as_ref().unwrap().fixture_sources.0;
-            // Arrival/CPU/Ready paths retain their original clock. Only this
-            // failed computation's actual cleanup may select an indexed timer,
-            // after the SAME healthy AP has issued its real Abort RPC.
-            if self.token.is_none()
-                && Instant::now() < until
-                && actual.actors == 0
-                && actual.hosts == 0
-                && self.peer.as_ref().unwrap().single_root_abort_observed()
-                && self
-                    .process
-                    .actor_runtime()
-                    .snapshot(ap)
-                    .is_ok_and(|original| !original.failed)
-                && let Some(next) = self.process.actor_runtime().next_deadline()
-            {
-                let now = novarocks_coordination_types::MonotonicClock::now(self.clock.as_ref())
-                    .since_origin();
-                let deadline = Duration::from_nanos(next.0);
-                if deadline > now {
-                    self.clock.advance(deadline - now);
-                }
+            assert!(
+                Instant::now() < until,
+                "original write resources did not exit"
+            );
+            if self.token.is_none() && self.peer.as_ref().unwrap().single_root_abort_observed() {
+                self.clock.advance(Duration::from_millis(10));
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            } else {
+                tokio::task::yield_now().await;
             }
         };
         assert!(matches!(
             receipt.view().runtime_actor_result(),
             Some(novarocks_query::api::logical_runtime::LogicalExit::Completed)
         ));
-        assert!(
-            *self
-                .installed
-                .as_ref()
-                .unwrap()
-                .fixture_exit
-                .observe_actual_exit()
-                .borrow()
-        );
+        assert!(self.installed.as_ref().unwrap().exit.confirmed());
         if self.token.is_some() {
             assert_eq!(
                 self.peer.as_ref().unwrap().single_root_result_progress(),
@@ -1183,11 +1083,10 @@ impl ActualWriteRun {
                     result.unwrap();
                     break;
                 }
-                self.drive_retirement_round().await;
+                tokio::task::yield_now().await;
             }
         }
         drop(supervisor);
-        self.process.close_original_host_registration_for_fixture();
         self.fixture.as_mut().unwrap().finish().await;
         drop(self.fixture.take());
         let TypedWriteCustody { root, .. } = self.typed.take().unwrap();
@@ -1213,23 +1112,7 @@ impl ActualWriteRun {
             .await
             .unwrap();
         assert!(self.peer.take().unwrap().settle().await);
-        assert!(self.process.original_registries_empty_for_fixture());
-        crate::fixtures::history::CapturedHistory::drain(&self.history, 65_536)
-            .check_completed_runtime(self.process.actor_runtime(), self.process.ledger())
-            .unwrap();
-    }
-    async fn drive_retirement_round(&mut self) -> crate::fixtures::ProgressObservation {
-        let actual = self
-            .fixture
-            .as_mut()
-            .unwrap()
-            .progress(
-                crate::fixtures::ProgressSelection::All,
-                crate::fixtures::ProgressBudget::default(),
-            )
-            .await;
-        tokio::task::yield_now().await;
-        actual
+        assert!(self.process.running.remaining().is_empty());
     }
 }
 
@@ -1256,7 +1139,6 @@ async fn run_arrival_order_with_summary_source(
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let peer = crate::rpc::task_transport::tests::Loopback::start().await;
     let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
-    let history = novarocks_control_runtime::history::HistoryCapture::new(65_536);
     let PreparedOriginalRecipeProcess {
         mut fixture,
         process,
@@ -1265,12 +1147,10 @@ async fn run_arrival_order_with_summary_source(
         supervisor,
         client,
         capacity,
-        handle,
         descriptor,
     } = prepare_original_recipe_process_with_budgets(
         &data,
         descriptor,
-        history.clone(),
         Some(&mut cpu_owner),
         Duration::from_secs(1),
         Duration::from_secs(5),
@@ -1371,7 +1251,6 @@ async fn run_arrival_order_with_summary_source(
             process: &process,
             data: &data,
             clock: &clock,
-            handle,
             descriptor,
             client,
         },
@@ -1408,7 +1287,6 @@ async fn run_arrival_order_with_summary_source(
         cpu_owner,
         data,
         peer: Some(peer),
-        history,
         session_fixture: Some(session_fixture),
         session: Some(session),
         credentials: Some(credentials),

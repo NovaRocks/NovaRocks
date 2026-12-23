@@ -308,6 +308,27 @@ impl KeyTail {
         }
         checkpoint()
     }
+    pub(super) fn payload_bytes(&self, row: usize) -> ExecutionResult<u128> {
+        if let Some(snapshot) = self.snapshot.get() {
+            return snapshot.payload_bytes(row);
+        }
+        let guard = self.writer.lock().map_err(|_| invalid())?;
+        let Some(writer) = guard.as_ref() else {
+            return self.snapshot.get().ok_or_else(invalid)?.payload_bytes(row);
+        };
+        let mut bytes = 0;
+        for column in &writer.columns {
+            bytes += match &column.view {
+                Some(view) => view
+                    .view_value(row)
+                    .map_err(ExecutionFailure::from_domain)?
+                    .map_or(0, <[u8]>::len),
+                None => column.width,
+            } as u128;
+        }
+        Ok(bytes)
+    }
+
     pub(super) fn read(
         &self,
         spec: &KeySpec,

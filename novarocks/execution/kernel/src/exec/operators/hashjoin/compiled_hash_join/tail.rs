@@ -28,6 +28,7 @@ use super::super::{
 use super::*;
 use super::{frame::CompiledJoinFrame, phased_probe::PairPage};
 use crate::exec::pipeline::shape::{ControlStep, Source, SourceKernel};
+use crate::exec::{chunk::output_batch::OutputExtent, operators::output_batch::BatchedOutput};
 use novarocks_functions::KernelEvaluationControl;
 
 pub(crate) struct JoinTailSourceOperatorFactory {
@@ -77,6 +78,7 @@ impl OperatorFactory for JoinTailSourceOperatorFactory {
             frame: None,
             prepared: None,
             obligation: None,
+            output: BatchedOutput::default(),
             position: 0,
             done: false,
             prepare_failure: invalid,
@@ -98,6 +100,7 @@ struct JoinTailSourceOperator {
     frame: Option<Arc<JoinBuildFrame>>,
     prepared: Option<TailPreparation>,
     obligation: Option<TailObligation<FinalizedBuild>>,
+    output: BatchedOutput,
     position: usize,
     done: bool,
     prepare_failure: Option<ExecutionFailure>,
@@ -111,7 +114,16 @@ impl JoinTailSourceOperator {
             .as_ref()
             .ok_or_else(|| ConstructionFailure::MissingOwner.into())
     }
+    fn ready_to_settle(&self) -> bool {
+        self.output.is_empty()
+            && self
+                .obligation
+                .as_ref()
+                .is_some_and(|range| self.position == range.rows().end)
+    }
+
     fn fail(&mut self, cause: ExecutionFailure) -> ExecutionFailure {
+        self.output.clear();
         let cause = self.control.project_required_failure(cause);
         let cause = self
             .frame
@@ -124,6 +136,7 @@ impl JoinTailSourceOperator {
         cause
     }
     fn exit(&mut self) -> ExecutionResult<()> {
+        self.output.clear();
         if let Some(cause) = self.error.error() {
             self.fail(cause);
             return Ok(());
@@ -319,20 +332,13 @@ impl SourceKernel for JoinTailSourceOperator {
             self.done = true;
             return Ok(SourceDrain::Finished);
         }
-        Ok(
-            if cancelled
-                || self
-                    .obligation
-                    .as_ref()
-                    .is_some_and(|lease| self.position == lease.rows().end)
-            {
-                SourceDrain::Settle
-            } else if self.obligation.is_some() {
-                SourceDrain::Ready
-            } else {
-                SourceDrain::Intake
-            },
-        )
+        Ok(if cancelled || self.ready_to_settle() {
+            SourceDrain::Settle
+        } else if self.obligation.is_some() {
+            SourceDrain::Ready
+        } else {
+            SourceDrain::Intake
+        })
     }
 
     fn poll_output(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
@@ -349,14 +355,11 @@ impl SourceKernel for JoinTailSourceOperator {
                     lease.withdraw_after_demand_released()?;
                 }
                 self.obligation = None;
+                self.output.clear();
                 self.done = true;
                 return Ok(StepResult::new(None, NextStep::Finished, 0));
             }
-            if self
-                .obligation
-                .as_ref()
-                .is_some_and(|lease| self.position == lease.rows().end)
-            {
+            if self.ready_to_settle() {
                 // Re-entry proves the last returned page transferred. Completing
                 // in its producing call could expose EOS before that page.
                 self.obligation
@@ -414,43 +417,58 @@ impl SourceKernel for JoinTailSourceOperator {
                 }
             }
             let lease = self.obligation.as_ref().expect("claimed original range");
+            if self.output.has_pending() {
+                let output = self.output.append(ctx.pages(), &self.control)?;
+                return Ok(StepResult::new(output, NextStep::Runnable, 0));
+            }
+            if self.position == lease.rows().end {
+                return Ok(StepResult::new(
+                    self.output.flush(&self.control)?,
+                    NextStep::Runnable,
+                    0,
+                ));
+            }
             let data = lease.artifact();
             let bits = data.matches.as_ref().ok_or_else(|| {
                 build_contract("tail publication has no original fixed match bitmap")
             })?;
-            let remaining = lease.rows().end - self.position;
-            let visits = ctx.step_work().take(page_rows, remaining);
-            let mut pair_page = PairPage::new(work.owner);
-            for _ in 0..visits {
+            let mut extent = OutputExtent::default();
+            let mut pairs = PairPage::new(work.owner);
+            let policy = ctx.pages().output_policy();
+            while self.position < lease.rows().end && ctx.step_work().take(page_rows, 1) != 0 {
                 self.control.checkpoint(0)?;
-                let row = self.position;
-                self.position += 1;
-                if bits.is_marked(row)? == prep.matched {
-                    pair_page.push(JoinPairRow {
+                if bits.is_marked(self.position)? == prep.matched {
+                    let pair = JoinPairRow {
                         probe: None,
-                        build: Some(data.rows.row(row)?),
-                    })?;
+                        build: Some(data.rows.row(self.position)?),
+                    };
+                    let bytes = prep
+                        .gather
+                        .pair_bytes(None, &data.rows, pair, &self.control)?;
+                    if !extent.try_push(bytes, policy) {
+                        break;
+                    }
+                    pairs.push(pair)?;
                 }
+                self.position += 1;
             }
-            let pairs = pair_page.rows();
-            let output = if pairs.is_empty() {
-                None
-            } else {
-                Some(
-                    prep.gather
-                        .gather(
-                            None,
-                            &data.rows,
-                            pairs,
-                            owner.as_ref(),
-                            &work.host,
-                            &self.control,
-                        )
-                        .map_err(JoinGatherError::into_execution)?
-                        .into_chunk(owner.as_ref())
-                        .map_err(JoinGatherError::into_execution)?,
-                )
-            };
+            if !pairs.rows().is_empty() {
+                let chunk = prep
+                    .gather
+                    .gather(
+                        None,
+                        &data.rows,
+                        pairs.rows(),
+                        owner.as_ref(),
+                        &work.host,
+                        &self.control,
+                    )
+                    .map_err(JoinGatherError::into_execution)?
+                    .into_chunk(owner.as_ref())
+                    .map_err(JoinGatherError::into_execution)?;
+                self.output.queue(chunk, None);
+            }
+            let output = self.output.append(ctx.pages(), &self.control)?;
             Ok(StepResult::new(output, NextStep::Runnable, 0))
         })();
         result.map_err(|cause| {

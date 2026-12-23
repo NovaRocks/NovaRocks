@@ -25,7 +25,7 @@ use super::*;
 use crate::exec::pipeline::test_driver::TestDriver;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
-use arrow::array::{BinaryArray, ListArray};
+use arrow::array::ListArray;
 use novarocks_functions::AggregateStateMemoryPolicy;
 
 const N_ROWS: &[(Option<i64>, Option<i128>)] = &[
@@ -73,7 +73,7 @@ pub(super) fn n_fixture(limit: usize) -> Fixture {
     fixture_with_calls(&[int64(true)], &rows, &[(0, true, true)], limit, true)
 }
 type NOutput = (Option<i64>, Option<Vec<i128>>, Option<Vec<i128>>);
-fn n_oracle(limit: usize) -> Vec<NOutput> {
+pub(super) fn n_oracle(limit: usize) -> Vec<NOutput> {
     let mut groups = BTreeMap::<Option<i64>, Vec<i128>>::new();
     for &(key, value) in N_ROWS {
         let values = groups.entry(key).or_default();
@@ -92,7 +92,7 @@ fn n_oracle(limit: usize) -> Vec<NOutput> {
         })
         .collect()
 }
-fn n_results(chunks: &[Chunk]) -> Vec<NOutput> {
+pub(super) fn n_results(chunks: &[Chunk]) -> Vec<NOutput> {
     let mut result = Vec::new();
     for chunk in chunks {
         let keys = chunk
@@ -222,70 +222,6 @@ fn compiled_grouped_topn_largeint_n_states_evict_and_finalize_all_retained_contr
         assert_eq!(tracker.current(), 0);
         assert_eq!(final_tracker.current(), 0);
     }
-}
-
-#[test]
-fn compiled_grouped_topn_actual_n_intermediate_buffer_keeps_original_stock_until_last_alias() {
-    let f = n_fixture(3);
-    let tracker = LayoutProbe::new("grouped-n-intermediate-alias");
-    let mut operator = populated_n_consumer(&f, tracker.clone());
-    let output = drain(&mut operator);
-    let populated = output
-        .iter()
-        .find(|chunk| !chunk.record_batch().column(0).is_null(0))
-        .unwrap();
-    let states = populated
-        .record_batch()
-        .column(1)
-        .as_any()
-        .downcast_ref::<BinaryArray>()
-        .unwrap();
-    let alias = states.to_data().buffers()[1].clone();
-    drop(output);
-    drop(operator);
-    drop(f);
-    assert!(
-        tracker.current() > 0,
-        "actual Intermediate payload still owns its original custody"
-    );
-    std::thread::spawn(move || drop(alias)).join().unwrap();
-    assert_eq!(tracker.current(), 0);
-}
-
-#[test]
-fn compiled_grouped_topn_actual_n_final_child_keeps_original_stock_until_last_alias() {
-    let f = n_fixture(3);
-    let grouped_tracker = LayoutProbe::new("grouped-before-n-final-alias");
-    let mut operator = populated_n_consumer(&f, grouped_tracker.clone());
-    let intermediate = drain(&mut operator);
-    let final_tracker = LayoutProbe::new("n-final-child-alias");
-    let output = final_chunks_tracked(&f, intermediate, final_tracker.clone());
-    assert_eq!(n_results(&output), n_oracle(3));
-    let lists = output
-        .iter()
-        .map(|chunk| {
-            chunk
-                .record_batch()
-                .column(1)
-                .as_any()
-                .downcast_ref::<ListArray>()
-                .unwrap()
-        })
-        .find(|lists| !lists.values().is_empty())
-        .unwrap();
-    let child = lists.values().clone();
-    let alias = child.to_data().buffers()[0].clone();
-    drop(child);
-    drop(output);
-    drop(operator);
-    drop(f);
-    assert_eq!(grouped_tracker.current(), 0);
-    assert!(
-        final_tracker.current() > 0,
-        "actual Final child still owns its original custody"
-    );
-    std::thread::spawn(move || drop(alias)).join().unwrap();
-    assert_eq!(final_tracker.current(), 0);
 }
 
 #[test]

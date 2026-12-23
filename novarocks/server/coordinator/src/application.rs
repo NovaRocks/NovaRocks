@@ -59,10 +59,7 @@ use novarocks_execution_types::QueryProcessNamespace;
 use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
 
 use crate::catalog_prune::{CatalogPruneConfig, CoordinatorCatalogPruneService};
-use crate::control_runtime::{
-    CoordinatorAttemptRuntime, CoordinatorControlRuntime, CoordinatorControlRuntimeConfig,
-    CoordinatorShutdownError, membership::MembershipShutdownError,
-};
+use crate::coordination::install::Process as ExecutionProcess;
 use crate::query_execution::backend_execution_adapter::{
     CoordinatorBackendLogicalExecutionLauncher, CoordinatorBackendLogicalExecutionRuntime,
     CoordinatorLogicalExecutionBackendPort,
@@ -71,6 +68,7 @@ use crate::query_execution::lifecycle_diagnostics::{
     CoordinatorLifecycleDiagnostics, QueryLifecycleConvergenceReader,
 };
 use crate::query_execution::logical_execution::LogicalExecutionLauncher;
+use crate::query_reaper::QueryReaper;
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
 use crate::topology::{ClusterWorkerOpenConfig, CoordinatorNodeManager};
 use crate::workload_lifecycle::{
@@ -135,7 +133,6 @@ impl fmt::Debug for RootObservationIoSource {
 pub struct CoordinatorApplicationError {
     kind: CoordinatorApplicationErrorKind,
     message: String,
-    original_membership_exit: Option<Arc<MembershipShutdownError>>,
 
     #[cfg(novarocks_dev_controls)]
     root_observation_io: Option<Box<RootObservationIoSource>>,
@@ -146,20 +143,13 @@ impl CoordinatorApplicationError {
         Self {
             kind,
             message: error.to_string(),
-            original_membership_exit: None,
 
             #[cfg(novarocks_dev_controls)]
             root_observation_io: None,
         }
     }
 
-    fn preserve_original_cleanup(&mut self, cleanup: &Self) {
-        if self.original_membership_exit.is_none() {
-            self.original_membership_exit = cleanup.original_membership_exit.clone();
-        }
-    }
     pub fn with_application_cleanup(mut self, cleanup: Self) -> Self {
-        self.preserve_original_cleanup(&cleanup);
         self.message
             .push_str(&format!("; cleanup failed: {cleanup}"));
         self
@@ -178,7 +168,6 @@ impl CoordinatorApplicationError {
     }
     #[cfg(novarocks_dev_controls)]
     pub fn with_role_cleanup(mut self, cleanup: Self) -> Self {
-        self.preserve_original_cleanup(&cleanup);
         self.message
             .push_str(&format!("; cleanup failed: {cleanup}"));
         #[cfg(novarocks_dev_controls)]
@@ -211,9 +200,6 @@ impl fmt::Display for CoordinatorApplicationError {
 
 impl std::error::Error for CoordinatorApplicationError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        if let Some(cause) = &self.original_membership_exit {
-            return Some(cause.as_ref());
-        }
         #[cfg(novarocks_dev_controls)]
         if let Some(error) = &self.root_observation_io {
             return Some(&error.0);
@@ -692,8 +678,7 @@ pub struct CoordinatorApplicationHost {
     execution_role: novarocks_cluster_types::ClusterRole,
     coordination: novarocks_coordination_runtime::CoordinationExecutor,
     data_runtime: CoordinatorDataRuntime,
-    control_runtime: Option<CoordinatorControlRuntime>,
-    control_membership_failure: Option<Arc<MembershipShutdownError>>,
+    executions: Option<Arc<ExecutionProcess>>,
     topology: Option<Arc<CoordinatorNodeManager>>,
     optimizer_query_mem_limit_bytes: u64,
     statement_clock: StatementClock,
@@ -1339,8 +1324,7 @@ impl CoordinatorApplicationHost {
             execution_role,
             coordination,
             data_runtime,
-            control_runtime: None,
-            control_membership_failure: None,
+            executions: None,
             topology: None,
             optimizer_query_mem_limit_bytes: execution.optimizer_query_mem_limit_bytes(),
             statement_clock: execution.statement_clock.clone(),
@@ -1522,31 +1506,16 @@ impl CoordinatorApplicationHost {
         }
         host.catalog_role_runtime_mut().prune = Some(catalog_prune);
 
-        let process_observation =
-            Arc::clone(host.topology()) as novarocks_query::api::WorkerProcessObservationService;
-        let pollers = NonZeroUsize::new(host.data_runtime.handle().metrics().num_workers())
-            .expect("the role data runtime has at least one worker");
-        match CoordinatorControlRuntime::start(
-            CoordinatorControlRuntimeConfig {
-                termination: host.termination.clone(),
-                pollers,
-                clock: Arc::clone(&host.execution_runtime_owner.clock),
-                history: None,
-            },
-            &host.data_runtime,
-            &host.coordination,
-            process_observation,
-        ) {
-            Ok(runtime) => host.control_runtime = Some(runtime),
-            Err(error) => {
-                return Err(host
-                    .cleanup_open_error(CoordinatorApplicationError::new(
-                        CoordinatorApplicationErrorKind::CoordinatorOpen,
-                        format!("start coordinator control runtime: {error:?}"),
-                    ))
-                    .await);
-            }
-        }
+        host.executions = Some(Arc::new(ExecutionProcess {
+            reaper: Arc::new(QueryReaper::new(
+                host.data_runtime.clone(),
+                host.termination.clone(),
+                &host.coordination,
+            )),
+            running: Default::default(),
+            coordination: host.coordination.clone(),
+            clock: host.execution_runtime_owner.clock.clone(),
+        }));
         Ok(())
     }
 
@@ -1663,10 +1632,6 @@ impl CoordinatorApplicationHost {
             .as_ref()
             .is_some_and(|manager| !manager.running())
             || self
-                .control_runtime
-                .as_ref()
-                .is_some_and(CoordinatorControlRuntime::membership_has_exited)
-            || self
                 .execution_runtime_owner
                 .deadline_supervisor
                 .has_exited()
@@ -1701,7 +1666,7 @@ impl CoordinatorApplicationHost {
         let topology = self
             .topology
             .as_ref()
-            .filter(|_| self.control_runtime.is_some())
+            .filter(|_| self.executions.is_some())
             .ok_or_else(|| {
                 CoordinatorApplicationError::server(
                     "cluster memory requires an open topology and control runtime",
@@ -1734,7 +1699,7 @@ impl CoordinatorApplicationHost {
         let owner = Arc::new(novarocks_query::query_control::QueryApplicationControl::default());
         self.install_statement_control(
             novarocks_query::session_control::QueryControlService::new(owner)
-                .with_reclaimer(self.attempt_runtime().reclaimer.clone()),
+                .with_reclaimer(self.execution_process().reaper.clone()),
         )
         .expect("install the original test statement-control owner");
     }
@@ -1756,16 +1721,6 @@ impl CoordinatorApplicationHost {
             self.execution_runtime_owner.close_admission();
             return Err(CoordinatorApplicationError::server(
                 "cluster memory manager exited before readiness",
-            ));
-        }
-        if self
-            .control_runtime
-            .as_ref()
-            .is_some_and(CoordinatorControlRuntime::membership_has_exited)
-        {
-            self.execution_runtime_owner.close_admission();
-            return Err(CoordinatorApplicationError::server(
-                "coordinator control membership observer exited before readiness",
             ));
         }
         self.execution_runtime_owner.mark_ready().map_err(|error| {
@@ -1916,11 +1871,28 @@ impl CoordinatorApplicationHost {
     ) -> std::time::Instant {
         stop.begin_final(novarocks_node_management::role_stop::FinalStop { deadline, failure })
     }
-    pub(crate) fn attempt_runtime(&self) -> Arc<CoordinatorAttemptRuntime> {
-        self.control_runtime
+    pub(crate) fn execution_process(&self) -> Arc<ExecutionProcess> {
+        self.executions
             .as_ref()
-            .expect("coordinator control runtime is installed before host open returns")
-            .attempts()
+            .expect("execution supervisor is installed before host open returns")
+            .clone()
+    }
+
+    fn backend_runtime(&self) -> CoordinatorBackendLogicalExecutionRuntime {
+        let topology = Arc::clone(self.topology());
+        let config = self.query_runtime;
+        CoordinatorBackendLogicalExecutionRuntime::new(
+            Arc::clone(&topology) as novarocks_query::api::WorkerTopologyService,
+            topology as novarocks_query::api::WorkerProcessObservationService,
+            self.data_runtime.clone(),
+            self.execution_process(),
+            config.runtime_filter_worker_count,
+            config.task_update_retry_policy,
+            config.split_initial_wait_cap,
+            config.coordination_budgets,
+            self.execution_runtime_owner.lifecycle_diagnostics(),
+            Arc::clone(&self.execution_runtime_owner.clock),
+        )
     }
 
     /// Materializes the read launcher while Server constructs its
@@ -1928,20 +1900,7 @@ impl CoordinatorApplicationHost {
     /// lifecycle state; it only joins the Host-owned execution runtime with
     /// the role's fixed topology and data-plane capabilities.
     pub(crate) fn build_logical_execution_launcher(&self) -> Arc<dyn LogicalExecutionLauncher> {
-        let topology = Arc::clone(self.topology());
-        let config = self.query_runtime;
-        let backend_runtime = CoordinatorBackendLogicalExecutionRuntime::new(
-            Arc::clone(&topology) as novarocks_query::api::WorkerTopologyService,
-            topology as novarocks_query::api::WorkerProcessObservationService,
-            self.data_runtime.clone(),
-            self.attempt_runtime(),
-            config.runtime_filter_worker_count,
-            config.task_update_retry_policy,
-            config.split_initial_wait_cap,
-            config.coordination_budgets,
-            self.execution_runtime_owner.lifecycle_diagnostics(),
-            Arc::clone(&self.execution_runtime_owner.clock),
-        );
+        let backend_runtime = self.backend_runtime();
         #[cfg(novarocks_dev_controls)]
         let backend_runtime = match &self.test_session {
             Some(session) => backend_runtime.with_test_controls(
@@ -2031,10 +1990,7 @@ impl CoordinatorApplicationHost {
             }
         };
         resources.map_err(|error| {
-            let mut result =
-                CoordinatorApplicationError::new(CoordinatorApplicationErrorKind::Shutdown, error);
-            result.original_membership_exit = self.control_membership_failure.clone();
-            result
+            CoordinatorApplicationError::new(CoordinatorApplicationErrorKind::Shutdown, error)
         })
     }
 
@@ -2042,8 +1998,9 @@ impl CoordinatorApplicationHost {
     /// has exhausted its bounded convergence attempts and committed to exit.
     pub fn abandon_for_process_exit(&mut self) {
         self.mark_serving_stopping();
-        if let Some(runtime) = self.control_runtime.take() {
-            runtime.retain_until_process_exit();
+        if let Some(executions) = self.executions.take() {
+            executions.running.close();
+            std::mem::forget(executions);
         }
         if let Some(topology) = self.topology.as_ref() {
             topology.request_stop(Instant::now());
@@ -2079,8 +2036,8 @@ impl CoordinatorApplicationHost {
             }
             self.memory_manager = None;
         }
-        if let Some(runtime) = &self.control_runtime {
-            runtime.close_registration();
+        if let Some(executions) = &self.executions {
+            executions.running.close_registration();
         }
         trace_shutdown_stage("workload_join_started");
         let shutdown = self.execution_runtime_owner.drain_workload_until(deadline);
@@ -2099,29 +2056,25 @@ impl CoordinatorApplicationHost {
                 primary_error = Some(error);
             }
         }
-        if let Some(runtime) = &mut self.control_runtime {
+        if let Some(executions) = &self.executions {
             trace_shutdown_stage("coordinator_control_join_started");
-            match runtime.shutdown_until(deadline).await {
-                Ok(()) => {}
-                Err(CoordinatorShutdownError::Pending(snapshot)) => {
-                    let error =
-                        format!("coordinator control runtime shutdown pending: {snapshot:?}");
-                    return Err(match primary_error {
-                        Some(primary) => format!("{primary}; cleanup failed: {error}"),
-                        None => error,
-                    });
-                }
-                Err(CoordinatorShutdownError::Membership(error)) => {
-                    let detail = error.to_string();
-                    self.control_membership_failure = Some(Arc::new(error));
-                    if let Some(primary) = primary_error.as_mut() {
-                        primary.push_str(&format!("; cleanup failed: {detail}"));
-                    } else {
-                        primary_error = Some(detail);
-                    }
-                }
+            let remaining = executions.running.shutdown_until(deadline).await;
+            let pending = if !remaining.is_empty() {
+                Some(format!(
+                    "coordinator execution tasks pending: {remaining:?}"
+                ))
+            } else if !executions.reaper.shutdown_until(deadline).await {
+                Some("coordinator query reaper shutdown pending".to_owned())
+            } else {
+                None
+            };
+            if let Some(error) = pending {
+                return Err(match primary_error {
+                    Some(primary) => format!("{primary}; cleanup failed: {error}"),
+                    None => error,
+                });
             }
-            self.control_runtime.take();
+            self.executions.take();
             trace_shutdown_stage("coordinator_control_join_returned");
         }
         trace_shutdown_stage("heartbeat_join_started");

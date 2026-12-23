@@ -202,6 +202,16 @@ fn prepare_aggregate(
 }
 
 fn run_build(handle: &PreparedAggregateHandle, values: &[ArrayRef], rows: usize) -> ArrayRef {
+    build_state(handle, values, rows)
+        .emit_evaluation(&[0], 1, &Control)
+        .unwrap()
+}
+
+fn build_state(
+    handle: &PreparedAggregateHandle,
+    values: &[ArrayRef],
+    rows: usize,
+) -> AggregateStateColumn {
     let mut states = AggregateStateColumn::try_new(
         handle.clone(),
         Arc::new(CountingAllocator::new(usize::MAX)),
@@ -226,7 +236,7 @@ fn run_build(handle: &PreparedAggregateHandle, values: &[ArrayRef], rows: usize)
         .unwrap()
         .run(&Control)
         .unwrap();
-    states.emit_evaluation(&[0], 1, &Control).unwrap()
+    states
 }
 
 fn run_merge(handle: &PreparedAggregateHandle, partial: &ArrayRef) -> ArrayRef {
@@ -1137,7 +1147,11 @@ fn mv_extrema_complete_builder_keeps_byte_view_witness_and_empty_shape() {
         Some("a"),
         Some(high),
     ])) as ArrayRef;
-    let output = run_build(&handle, &[values], 4);
+    let states = build_state(&handle, &[values], 4);
+    assert!(
+        states.group_state_bytes(0).unwrap() >= (handle.state_layout().size() + high.len()) as u128
+    );
+    let output = states.emit_evaluation(&[0], 1, &Control).unwrap();
     let row = output.as_any().downcast_ref::<StructArray>().unwrap();
     assert_eq!(
         row.column(0)
@@ -1237,6 +1251,9 @@ fn mv_trino_hll_selected_state_matches_ordinary_across_exchange_and_cold_finaliz
     let input = Arc::new(Int64Array::from_iter(
         [None].into_iter().chain((1..=8192).map(Some)),
     )) as ArrayRef;
+    let empty = build_state(&single, &[input.slice(0, 0)], 0);
+    let full = build_state(&single, std::slice::from_ref(&input), input.len());
+    assert!(full.group_state_bytes(0).unwrap() > empty.group_state_bytes(0).unwrap());
     for (offset, size) in [(0, 0), (0, 1), (0, 4096), (4096, 4097)] {
         let slice = input.slice(offset, size);
         let expected = run_build(&ordinary, std::slice::from_ref(&slice), size);

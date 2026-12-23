@@ -341,11 +341,6 @@ impl SingleRootIoGate {
     }
 }
 
-struct SingleRootIoGates {
-    first_subscription_selected: bool,
-    first_subscription: Arc<SingleRootIoGate>,
-}
-
 pub(crate) struct SingleRootReleaseGuard(Arc<SingleRootIoGate>);
 
 impl Drop for SingleRootReleaseGuard {
@@ -380,7 +375,8 @@ struct SingleRootLifecycle {
         std::collections::BTreeMap<TaskIdentity, three_task_recipe::ScriptedExchangeUpdates>,
     other_tasks: std::collections::BTreeMap<TaskIdentity, three_task_recipe::OtherTaskSlot>,
     final_info: std::collections::BTreeMap<TaskIdentity, SingleRootFinalInfo>,
-    io_gates: Option<SingleRootIoGates>,
+    snapshot: Option<Arc<SingleRootIoGate>>,
+    scans: Arc<[novarocks_execution_types::SplitProgress]>,
     root_data_gate: Option<Arc<SingleRootIoGate>>,
     root_end_gate: Option<Arc<SingleRootIoGate>>,
     release_gate: Option<Arc<SingleRootIoGate>>,
@@ -403,7 +399,6 @@ struct SingleRootLifecycle {
     released: bool,
     abort_cause: Option<AbortCause>,
     close_finished_tasks_on_abort: bool,
-    defer_release_until_abort: bool,
 }
 
 impl SingleRootLifecycle {
@@ -449,6 +444,7 @@ impl SingleRootLifecycle {
             TaskOutputFacts::default(),
         )
         .expect("the fixed peer started its one installed root")
+        .with_split_progress(self.scans.clone())
     }
 
     fn finished_status(&self) -> TaskStatus {
@@ -460,6 +456,7 @@ impl SingleRootLifecycle {
             TaskOutputFacts::new(true),
         )
         .expect("the fixed peer finished its one installed root")
+        .with_split_progress(self.scans.clone())
     }
 
     fn current_status(&self) -> TaskStatus {
@@ -555,7 +552,6 @@ struct PeerState {
     single_root: Option<SingleRootLifecycle>,
     node_execution_only: Option<node_execution_recipe::NodeExecutionOnly>,
     applied: Vec<proto::ApplyTaskOperationsRequest>,
-    single_root_abort_refusals: Vec<(TaskOperationId, tonic::Code)>,
     control_requests: usize,
     heartbeat: Option<HeartbeatFixture>,
     heartbeats: Vec<proto::HeartbeatRequest>,
@@ -811,10 +807,7 @@ impl TaskWirePeer {
         let mut state = self.state.lock().expect("peer state");
         state.applied.push(request.clone());
         let PeerState {
-            single_root,
-            held,
-            single_root_abort_refusals,
-            ..
+            single_root, held, ..
         } = &mut *state;
         let script = single_root
             .as_mut()
@@ -859,7 +852,9 @@ impl TaskWirePeer {
                             let status = if script.created {
                                 script.current_status()
                             } else {
-                                TaskStatus::created(script.root).with_installed()
+                                TaskStatus::created(script.root)
+                                    .with_installed()
+                                    .with_split_progress(script.scans.clone())
                             };
                             finish = !script.created;
                             if finish {
@@ -891,36 +886,26 @@ impl TaskWirePeer {
                 }
                 D::ReleaseNodeExecution(original) => {
                     script.require_node_execution(original.node_execution())?;
-                    if script.defer_release_until_abort && script.abort_cause.is_none() {
-                        return Err(Status::unavailable("original Release reply is unavailable"));
-                    } else {
-                        release = !script.released && script.abort_cause.is_none();
-                        if !release {
-                            outcome = OperationOutcome::NodeExecutionTerminalReceipt;
-                        }
-                        script.released |= release;
-                        let mut receipt = encode_node_execution_ack(&NodeExecutionReceipt::new(
-                            original.node_execution(),
-                            if outcome == OperationOutcome::Accepted {
-                                NodeExecutionState::Releasing
-                            } else {
-                                NodeExecutionState::TerminalRetained
-                            },
-                        ))
-                        .expect("the original single-root release encodes");
-                        receipt.termination_cause =
-                            script.abort_cause.map(codec::encode_abort_cause_field);
-                        Some(proto::task_operation_verdict::Ack::NodeExecution(receipt))
+                    release = !script.released && script.abort_cause.is_none();
+                    if !release {
+                        outcome = OperationOutcome::NodeExecutionTerminalReceipt;
                     }
+                    script.released |= release;
+                    let mut receipt = encode_node_execution_ack(&NodeExecutionReceipt::new(
+                        original.node_execution(),
+                        if outcome == OperationOutcome::Accepted {
+                            NodeExecutionState::Releasing
+                        } else {
+                            NodeExecutionState::TerminalRetained
+                        },
+                    ))
+                    .expect("the original single-root release encodes");
+                    receipt.termination_cause =
+                        script.abort_cause.map(codec::encode_abort_cause_field);
+                    Some(proto::task_operation_verdict::Ack::NodeExecution(receipt))
                 }
                 D::AbortNodeExecution(abort) => {
-                    if let Err(error) = script.require_node_execution(abort.node_execution()) {
-                        // Preserve the actual refusal code of this same RPC;
-                        // this is not a Worker acknowledgement or close fact.
-                        single_root_abort_refusals
-                            .push((abort.envelope().operation_id(), error.code()));
-                        return Err(error);
-                    }
+                    script.require_node_execution(abort.node_execution())?;
                     if !script.released && script.abort_cause.is_none() {
                         script.abort_cause = Some(abort.cause());
                     } else {
@@ -1041,7 +1026,6 @@ impl TaskWirePeer {
     fn subscribe_single_root(
         &self,
         request: proto::SubscribeTaskStatusRequest,
-        close_after_initial: bool,
     ) -> Result<Response<StatusStream>, Status> {
         let three_tasks = self
             .state
@@ -1051,7 +1035,7 @@ impl TaskWirePeer {
             .as_ref()
             .is_some_and(|script| !script.other_tasks.is_empty());
         if three_tasks {
-            return self.subscribe_three_task_root(request, close_after_initial);
+            return self.subscribe_three_task_root(request);
         }
         let decoded = decode_revision_status_subscription(
             &request,
@@ -1075,12 +1059,6 @@ impl TaskWirePeer {
             ));
         }
         held.clear();
-        if close_after_initial {
-            // Header and Create are acknowledged together. Break this stream
-            // before its first frame so only the next generation can prove
-            // catch-up, including statuses published before the first open.
-            return Ok(Response::new(ReceiverStream::new(receiver)));
-        }
         script.generation = Some(decoded.generation);
         if script
             .status_revision
@@ -1176,18 +1154,6 @@ impl TaskWirePeer {
 
     fn close_held_subscriptions(&self) {
         self.state.lock().expect("peer state").held.clear();
-    }
-
-    async fn send_held_event(&self, event: proto::TaskStatusStreamEvent) {
-        let sender = self
-            .state
-            .lock()
-            .expect("peer state")
-            .held
-            .last()
-            .expect("one held subscription")
-            .clone();
-        sender.send(Ok(event)).await.expect("held stream is open");
     }
 }
 
@@ -1318,26 +1284,20 @@ impl WorkerService for TaskWirePeer {
             return self.subscribe_node_execution_only(request.into_inner());
         }
         let (scripted, first_response) = {
-            let mut state = self.state.lock().expect("peer state");
-            let script = state.single_root.as_mut();
-            let configured = script.is_some();
-            let first = script
-                .and_then(|script| script.io_gates.as_mut())
-                .filter(|gates| !gates.first_subscription_selected)
-                .map(|gates| {
-                    gates.first_subscription_selected = true;
-                    Arc::clone(&gates.first_subscription)
-                });
-            (configured, first)
+            let state = self.state.lock().expect("peer state");
+            let script = state.single_root.as_ref();
+            (
+                script.is_some(),
+                script.and_then(|script| script.snapshot.clone()),
+            )
         };
-        let first_eof = first_response.is_some();
         if let Some(gate) = first_response {
             // Actual request arrival is observable, but response headers and
             // the original catch-up stream are held until explicit release.
             gate.wait().await;
         }
         if scripted {
-            return self.subscribe_single_root(request.into_inner(), first_eof);
+            return self.subscribe_single_root(request.into_inner());
         }
         let answer = {
             let mut state = self.state.lock().expect("peer state");
@@ -1914,7 +1874,8 @@ impl Loopback {
             root_data_gate: None,
             root_end_gate: None,
             release_gate: None,
-            io_gates: None,
+            snapshot: None,
+            scans: Arc::default(),
             root,
             kind,
             result,
@@ -1934,7 +1895,6 @@ impl Loopback {
             released: false,
             abort_cause: None,
             close_finished_tasks_on_abort: false,
-            defer_release_until_abort: false,
         });
     }
 
@@ -2008,22 +1968,6 @@ impl Loopback {
             ));
         }
         script.close_finished_tasks_on_abort = true;
-        Ok(())
-    }
-
-    /// Simulate a lost Release while the original failure path dispatches Abort.
-    pub(crate) fn defer_single_root_release_until_abort(&self) -> Result<(), Status> {
-        let mut state = self.peer.state.lock().expect("peer state");
-        let script = state
-            .single_root
-            .as_mut()
-            .ok_or_else(|| Status::failed_precondition("declare original Root first"))?;
-        if script.created || script.defer_release_until_abort {
-            return Err(Status::failed_precondition(
-                "original Release fence freezes before Create",
-            ));
-        }
-        script.defer_release_until_abort = true;
         Ok(())
     }
 
@@ -2128,48 +2072,35 @@ impl Loopback {
             .is_some_and(|gate| gate.waiting())
     }
 
-    /// Hold the original response after header acceptance, then end it before catch-up.
-    pub(crate) fn enable_single_root_eof_before_first_catch_up(
-        &self,
-        root: TaskIdentity,
-        kind: novarocks_result_types::RootOutputKind,
-    ) {
-        self.enable_single_root_lifecycle(root, kind);
-        self.peer
-            .state
-            .lock()
-            .expect("peer state")
-            .single_root
-            .as_mut()
-            .expect("the exact single-root script was configured")
-            .io_gates = Some(SingleRootIoGates {
-            first_subscription_selected: false,
-            first_subscription: Arc::new(SingleRootIoGate::new()),
-        });
+    pub(crate) fn initial_snapshot_ready(&self) -> bool {
+        let state = self.peer.state.lock().unwrap();
+        let script = state.single_root.as_ref().unwrap();
+        script.created && script.snapshot.as_ref().unwrap().waiting()
     }
 
-    pub(crate) fn single_root_first_subscription_waiting(&self) -> bool {
-        self.peer
-            .state
-            .lock()
-            .expect("peer state")
-            .single_root
-            .as_ref()
-            .and_then(|script| script.io_gates.as_ref())
-            .is_some_and(|gates| gates.first_subscription.waiting())
+    pub(crate) fn hold_initial_scan_snapshot(
+        &self,
+        scans: Arc<[novarocks_execution_types::SplitProgress]>,
+    ) {
+        let mut state = self.peer.state.lock().unwrap();
+        let script = state.single_root.as_mut().unwrap();
+        assert!(!script.created && script.snapshot.is_none());
+        script.scans = scans;
+        script.snapshot = Some(Arc::new(SingleRootIoGate::new()));
     }
 
     pub(crate) fn release_single_root_first_subscription(&self) {
         let gate = {
-            let state = self.peer.state.lock().expect("peer state");
-            Arc::clone(
-                &state
-                    .single_root
-                    .as_ref()
-                    .and_then(|script| script.io_gates.as_ref())
-                    .expect("release only the configured fixed test gate")
-                    .first_subscription,
-            )
+            self.peer
+                .state
+                .lock()
+                .unwrap()
+                .single_root
+                .as_ref()
+                .unwrap()
+                .snapshot
+                .clone()
+                .unwrap()
         };
         gate.release();
     }
@@ -2251,23 +2182,6 @@ impl Loopback {
     pub(crate) fn open_covered_subscriptions(&self) -> usize {
         self.peer.open_held_subscriptions()
     }
-    pub(crate) async fn publish_held_covered_event(&self, event: proto::TaskStatusStreamEvent) {
-        self.peer.send_held_event(event).await;
-    }
-
-    /// Send on the same held response channel, selected by physical open order.
-    pub(crate) fn publish_covered_batch(
-        &self,
-        index: usize,
-        events: Vec<proto::TaskStatusStreamEvent>,
-    ) {
-        let tx = self.peer.state.lock().unwrap().held[index].clone();
-        for event in events {
-            tx.try_send(Ok(event))
-                .expect("original peer stream capacity");
-        }
-    }
-
     pub(crate) fn expect_control_probes(
         &self,
         runtime: &CoordinatorDataRuntime,
@@ -2312,15 +2226,6 @@ impl Loopback {
     pub(crate) fn applied_requests(&self) -> Vec<proto::ApplyTaskOperationsRequest> {
         self.peer.applied()
     }
-    pub(crate) fn single_root_abort_refusals(&self) -> Vec<(TaskOperationId, tonic::Code)> {
-        self.peer
-            .state
-            .lock()
-            .expect("peer state")
-            .single_root_abort_refusals
-            .clone()
-    }
-
     pub(in crate::rpc) async fn probe_ordinary_submission(
         &self,
         runtime: &CoordinatorDataRuntime,
@@ -2357,6 +2262,10 @@ impl Loopback {
             Some(OperationOutcome::ResourceExhausted)
         );
         assert!(!items[0].reply_contract_violation);
+    }
+
+    pub(crate) fn expect_duplicate_receipts(&self) {
+        self.peer.expect_apply(ApplyAnswer::DamagedDuplicate);
     }
 
     pub(crate) fn expect_transport_unknown(&self) {

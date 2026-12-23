@@ -67,8 +67,6 @@ struct State {
     runtime_installed: bool,
     failure: Option<Box<dyn std::any::Any + Send>>,
     backend_body_cleanup_panic: Option<Box<dyn std::any::Any + Send>>,
-    run_panic: Option<Box<dyn std::any::Any + Send>>,
-    run_cleanup_panic: Option<Box<dyn std::any::Any + Send>>,
     owner_failure: Option<QueryExecutionError>,
     consumer_failed: bool,
     backend_dormant_failed: bool,
@@ -137,8 +135,6 @@ impl OriginalLogicalExit {
                 runtime_installed: false,
                 failure: None,
                 backend_body_cleanup_panic: None,
-                run_panic: None,
-                run_cleanup_panic: None,
                 owner_failure: None,
                 consumer_failed: false,
                 backend_dormant_failed: false,
@@ -538,23 +534,6 @@ impl OriginalLogicalExit {
         }
     }
 
-    /// Intake only: no foreign Drop, formatting, notification or authority.
-    /// A run failure does not deny a later positive close of the same Active.
-    pub(super) fn retain_run_panic_silent(
-        &self,
-        incoming: &mut Option<Box<dyn std::any::Any + Send>>,
-        cleanup: bool,
-    ) {
-        let mut state = self.lock();
-        let destination = if cleanup {
-            &mut state.run_cleanup_panic
-        } else {
-            &mut state.run_panic
-        };
-        if destination.is_none() {
-            *destination = incoming.take();
-        }
-    }
     pub(super) fn consumer_failed(&self, slot: Box<dyn Send>, error: QueryExecutionError) {
         {
             let mut state = self.lock();
@@ -582,11 +561,6 @@ impl OriginalLogicalExit {
     pub(super) fn owner_failure(&self) -> Option<QueryExecutionError> {
         self.lock().owner_failure.clone()
     }
-    #[cfg(test)]
-    pub(super) fn run_failed(&self) -> bool {
-        let state = self.lock();
-        state.run_panic.is_some() || state.run_cleanup_panic.is_some()
-    }
     pub(super) fn has_unhandled_failure(&self) -> bool {
         if self
             .background
@@ -599,8 +573,6 @@ impl OriginalLogicalExit {
         s.role_failed
             || s.failure.is_some()
             || s.backend_body_cleanup_panic.is_some()
-            || s.run_panic.is_some()
-            || s.run_cleanup_panic.is_some()
             || s.consumer_failed
     }
     pub(super) fn retire_background_after_bank_exit_silent(&self, packet: &RoleResult) {
@@ -635,8 +607,6 @@ impl OriginalLogicalExit {
             || s.owner_failure.is_some()
             || s.failure.is_some()
             || s.backend_body_cleanup_panic.is_some()
-            || s.run_panic.is_some()
-            || s.run_cleanup_panic.is_some()
             || s.consumer_failed
             || s.runtime
                 .as_ref()
@@ -843,14 +813,6 @@ impl LogicalExecutionExitView<'_> {
     /// Health fact only; each raw consumer cause stays in its original attempt slot.
     pub fn internal_consumer_failed(&self) -> bool {
         self.state.consumer_failed
-    }
-    /// Raw run causes stay in this Source independently of a positive Active
-    /// close. These borrows never transfer the original payload or its charge.
-    pub fn backend_run_panic(&self) -> Option<&(dyn std::any::Any + Send)> {
-        self.state.run_panic.as_deref()
-    }
-    pub fn backend_run_cleanup_panic(&self) -> Option<&(dyn std::any::Any + Send)> {
-        self.state.run_cleanup_panic.as_deref()
     }
     /// A diagnostic failure fact, never an actual-exit receipt. Raw causes
     /// remain in the original RPC body beside the dormant owner.

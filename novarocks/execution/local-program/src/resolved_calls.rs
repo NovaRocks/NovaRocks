@@ -79,7 +79,7 @@ pub enum ProgramStateTemplate<'a> {
         call: u32,
         kernel: &'a Arc<dyn PreparedWindowKernel>,
     },
-    TableCursor {
+    TableExpansion {
         node: ProgramNodeId,
         kernel: &'a Arc<dyn PreparedTableKernel>,
     },
@@ -119,7 +119,7 @@ impl ProgramResolvedCall {
                 ProgramStateTemplate::WindowPartition { node, call, kernel }
             }
             (PreparedPureKernel::Table(kernel), CheckedScope::Table { node }) => {
-                ProgramStateTemplate::TableCursor { node, kernel }
+                ProgramStateTemplate::TableExpansion { node, kernel }
             }
             _ => unreachable!("checked factory pairs each site with its actual lifecycle"),
         }

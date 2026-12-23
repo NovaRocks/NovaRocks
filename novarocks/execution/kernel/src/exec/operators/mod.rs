@@ -74,6 +74,7 @@ pub(crate) mod logical_change_summary;
 mod noop_sink;
 #[cfg(test)]
 mod opaque_memory_host_tests;
+mod output_batch;
 pub(crate) mod position_shard;
 mod project_processor;
 mod repeat_processor;

@@ -22,7 +22,7 @@ use novarocks_coordination_types::{
 };
 use novarocks_execution_types::OperationOutcome;
 use novarocks_logical_execution::{CoreFault, facts::NodeExecutionClosureState};
-use std::{num::NonZeroU64, sync::Arc};
+use std::sync::Arc;
 
 fn stream() -> AttemptFixture {
     AttemptFixture::new(LogicalOutputMode::ResultStream)
@@ -31,7 +31,7 @@ fn root_issue(r: &mut AttemptFixture) -> Issued {
     let p = participant(1, 1);
     r.issue(activation(1), p, 61)
 }
-fn end_and_seal_request(r: &mut AttemptFixture) -> AttemptRequestToken {
+fn end_and_seal_request(r: &mut AttemptFixture) {
     r.f.finished_root();
     r.relay(
         activation(1),
@@ -62,22 +62,20 @@ fn end_and_seal_request(r: &mut AttemptFixture) -> AttemptRequestToken {
     let seal = r.f.take(|b| {
         matches!(
             b, LogicalEffectBody::AttemptPort(p)
-                if matches!(p.body, LogicalToAttemptBody::SealRequest { .. })
+                if matches!(p.body, LogicalToAttemptBody::SealRequest)
         )
     });
     let LogicalEffectBody::AttemptPort(seal) = seal.body else {
         unreachable!()
     };
-    let LogicalToAttemptBody::SealRequest { token } = seal.body else {
+    let LogicalToAttemptBody::SealRequest = seal.body else {
         unreachable!()
     };
-    token
 }
-fn seal_peer(r: &mut AttemptFixture, token: AttemptRequestToken) {
+fn seal_peer(r: &mut AttemptFixture) {
     r.send_port(
         activation(1),
         AttemptToLogicalBody::SealResult {
-            token,
             result: Ok(Arc::from([ResultNodeExecutionWithdrawal::new(
                 activation(1),
                 root(1),
@@ -138,8 +136,8 @@ fn exact_seal_withdrawal_keeps_uncontacted_unsent_and_unknown_original_responsib
             .unwrap();
             Some(issue)
         };
-        let seal = end_and_seal_request(&mut r);
-        seal_peer(&mut r, seal);
+        end_and_seal_request(&mut r);
+        seal_peer(&mut r);
         assert_eq!(r.f.core.facts().conclusion(), None);
         no_end(&r);
         r.settle(
@@ -199,11 +197,10 @@ fn eof_and_success_seal_still_wait_for_the_original_required_header_receipt() {
         AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
     )
     .unwrap();
-    let token = end_and_seal_request(&mut r);
+    end_and_seal_request(&mut r);
     r.send_port(
         activation(1),
         AttemptToLogicalBody::SealResult {
-            token,
             result: Ok(Arc::from([])),
         },
     );
@@ -228,8 +225,8 @@ fn late_refusal_for_withdrawn_peer_cannot_hide_an_original_protocol_fault() {
             AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
         )
         .unwrap();
-        let seal = end_and_seal_request(&mut r);
-        seal_peer(&mut r, seal);
+        end_and_seal_request(&mut r);
+        seal_peer(&mut r);
         r.settle(peer, AttemptIssueSettlement::PreWorkerRejected)
             .unwrap();
         if fail {
@@ -262,7 +259,7 @@ fn root_foreign_and_stale_seal_withdrawals_are_core_faults_without_success_autho
             AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
         )
         .unwrap();
-        let token = end_and_seal_request(&mut r);
+        end_and_seal_request(&mut r);
         let bad = match mode {
             0 => ResultNodeExecutionWithdrawal::new(activation(1), root(1), participant(1, 1)),
             1 => ResultNodeExecutionWithdrawal::new(activation(1), root(1), participant(1, 99)),
@@ -282,9 +279,7 @@ fn root_foreign_and_stale_seal_withdrawals_are_core_faults_without_success_autho
             r.f.now,
             LogicalInput::AttemptPort(Box::new(AttemptToLogical {
                 activation: activation(1),
-                action: AttemptActionId::new(NonZeroU64::new(9000).unwrap()),
                 body: AttemptToLogicalBody::SealResult {
-                    token,
                     result: Ok(Arc::from([bad])),
                 },
             })),
@@ -419,17 +414,16 @@ fn supervision_failure_after_committed_success_keeps_the_original_queued_end_obl
             delivered_through: None,
         },
     );
-    let seal=r.f.take(|b|matches!(b,LogicalEffectBody::AttemptPort(message)if matches!(message.body,LogicalToAttemptBody::SealRequest{..})));
+    let seal=r.f.take(|b|matches!(b,LogicalEffectBody::AttemptPort(message)if matches!(message.body,LogicalToAttemptBody::SealRequest)));
     let LogicalEffectBody::AttemptPort(message) = seal.body else {
         unreachable!()
     };
-    let LogicalToAttemptBody::SealRequest { token } = message.body else {
+    let LogicalToAttemptBody::SealRequest = message.body else {
         unreachable!()
     };
     r.send_port(
         activation(1),
         AttemptToLogicalBody::SealResult {
-            token,
             result: Ok(Arc::from([])),
         },
     );

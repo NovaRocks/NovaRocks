@@ -1,0 +1,117 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::*;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn shutdown_waits_for_the_original_read_seal_after_a_writer_failure() {
+    let mut rig = Rig::new().await;
+    let mut c = rig.start(None).await;
+    let gate = Arc::new(crate::fixtures::recipe::ReadCloseGate::default());
+    let _release = gate.release_guard();
+    *c.logical.probe.read_close_gate.lock().unwrap() = Some(gate.clone());
+    rig.worker(&c);
+    let slot = c.slot().slot.clone();
+    slot.probe.statement_until.set(Instant::now()).unwrap();
+    let supervision = c
+        .logical
+        .exit
+        .as_ref()
+        .unwrap()
+        .owner_failure_observation()
+        .unwrap();
+    let waiting = crate::statistics::attempt_executor::StatisticsLateSupervisionProbes::arm(
+        supervision.clone(),
+    )
+    .await;
+    let _ = c.outcome(&[Fault::Seal]).await;
+    tokio::time::timeout(WAIT, async {
+        while !gate.entered() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(
+        rig.process.running.shutdown_until(Instant::now()).await,
+        [c.slot().activation.execution()]
+    );
+    tokio::time::timeout(WAIT, slot.probe.detached.notified())
+        .await
+        .unwrap();
+    assert!(!rig.process.reaper.cleanup_finished());
+    waiting
+        .release_and_check(&supervision.failure().unwrap().unwrap())
+        .await;
+    gate.release();
+    rig.finish(c, false).await;
+    assert_eq!(gate.calls(), 1);
+    tokio::time::timeout(WAIT, async {
+        while !rig.process.reaper.cleanup_finished() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    rig.drain(false).await;
+}
+
+#[tokio::test]
+async fn takeover_settles_an_original_receipt_at_its_arrival_even_after_the_cut_is_shortened() {
+    use crate::task_execution::{
+        clock::ManualClock,
+        closing::resend::{NodeResult, run},
+        send::{
+            report::SendFailures,
+            tests::{action, closing_ack, env, roster, shutdown},
+        },
+    };
+    use novarocks_coordination_types::MonotonicInstant;
+    let mut runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+    let mut peer = Loopback::start().await;
+    let ms = |n| MonotonicInstant::from_origin(Duration::from_millis(n));
+    let target = *crate::task_execution::tests::start()
+        .plan
+        .headers
+        .keys()
+        .next()
+        .unwrap();
+    for time in [99, 100, 101] {
+        let clock = Arc::new(ManualClock::new());
+        let mut roster = roster(target, clock.clone());
+        let id = novarocks_execution_types::testkit::task_operation_id();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let (mut state, publish) =
+            closing_ack(target, id, action(1), ms(200), &mut roster, move |report| {
+                tx.send(report).unwrap()
+            });
+        clock.advance(Duration::from_millis(time));
+        publish();
+        clock.advance(Duration::from_millis(102 - time));
+        roster.tighten(ms(100));
+        let cleanup = roster.transfer().pop().unwrap();
+        let mut waiting = Box::pin(run(cleanup, env(&peer, target, &runtime)));
+        if time == 99 {
+            assert!(futures::poll!(waiting.as_mut()).is_pending());
+        }
+        let _ = state.settle(rx.try_recv().unwrap(), &mut SendFailures::default());
+        let result = waiting.await;
+        assert_eq!(matches!(result, NodeResult::Confirmed(_)), time == 99);
+    }
+    assert_eq!(peer.control_requests(), 0);
+    shutdown(&mut peer, &mut runtime).await;
+}
