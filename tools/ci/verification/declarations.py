@@ -64,6 +64,28 @@ def sql_scope(document):
     return result
 
 
+def system_scope(document):
+    """Keep registration order and native conditions, independent of default batches."""
+    if document.get('schema') != 1 or not document.get('scenarios'):
+        raise ValueError('empty or unsupported native System declarations')
+    seen = set()
+    for row in document['scenarios']:
+        unit, name = row['id'], row['name']
+        if not name or unit != f'system-scenario:{name}' or unit in seen:
+            raise ValueError(f'duplicate or invalid System member {unit}')
+        seen.add(unit)
+        reason = row['paused_reason']
+        if (any(type(row[key]) is not bool for key in ('default', 'explicit', 'paused'))
+                or row['default'] != (not row['explicit'] and not row['paused'])
+                or row['paused'] != (reason is not None)
+                or reason is not None and (not isinstance(reason, str) or not reason.strip())):
+            raise ValueError(f'invalid System category for {unit}')
+        if (not isinstance(row['launch_profile'], str) or not row['launch_profile']
+                or not isinstance(row['declaration'], dict) or not row['owned_inputs']):
+            raise ValueError(f'missing System conditions for {unit}')
+    return document['scenarios']
+
+
 def native_stage_mode(stage):
     """The native declaration owns extra cfg/tool modes, not stage-name parsing."""
     mode = stage.get("mode", "default")

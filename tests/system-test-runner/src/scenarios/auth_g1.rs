@@ -125,7 +125,7 @@ fn helper(
         ensure!(image.version == "484");
         command
             .arg(cx.trino_port().to_string())
-            .arg(image.image_id.as_ref().unwrap_or(&image.alias))
+            .arg(image.bound_id()?)
             .arg(&jar.path);
     }
     command.observe_group_exit_until(deadline);
@@ -174,6 +174,7 @@ impl Scenario for G1 {
     fn declaration(&self) -> ScenarioDeclaration {
         let mut d = ScenarioDeclaration::container(file!())
             .with_workers(3)
+            .with_programs(&["python3", "openssl"])
             .with_heavy(EXPLICIT_DISTRIBUTED)
             .with_observation(ScenarioObservation::Prelaunch(
                 "Process-bound renewal pause after one accepted worker announcement",

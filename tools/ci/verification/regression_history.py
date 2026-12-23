@@ -26,7 +26,6 @@ import re
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 from xml.etree import ElementTree
 
 from . import materials, regression_report as report
@@ -195,14 +194,27 @@ def native_results(root, run, call, paths, inventory, wanted):
             results[unit] = (obs.result, conditions, complete, obs.detail.get('batch'), reason)
         return results
     if inv['kind'] == 'system-scenario':
-        units = [materials.UnitKey.parse(unit) for unit in inv['units']]
-        evidence = materials._read_system_evidence(paths['evidence'], paths['effective_launch_config'], inv, units)
-        cleanup = materials.system_cleanup(materials.read_json(paths['teardown']),
-                    [materials.read_monitor_cleanup(path) for key, path in paths.items() if key.startswith('monitor-')])
-        result = {'passed': 'pass', 'failed': 'fail'}[evidence['outcome']]
-        obs = SimpleNamespace(detail={'evidence': evidence})
-        return {str(unit): (result, report.system_conditions(run['members'][str(unit)], inventory['files'], obs, inv),
-                            cleanup == 'ok' and call['exit'] == 0, None, None) for unit in units}
+        # Resolve every original reference against this copy, even if the
+        # absolute path recorded on the build host still exists.
+        relative = Path(call['refs']['system_invocation'])
+        original = Path(inv['materials']['system_invocation'])
+        original_root = original.parents[len(relative.parts) - 1]
+        if original_root / relative != original or not original_root.is_absolute():
+            raise ValueError('unbound System invocation')
+        observations, errors = materials.read_functional_system(
+            paths['invocation'], inv, original_root=original_root)
+        records = {row['unit']: row for row in inventory['members']}
+        results = {}
+        for obs in observations:
+            unit = str(obs.unit)
+            conditions = report.system_conditions(records[unit], inventory['files'], obs, inv)
+            complete = (not errors and obs.record_complete and obs.terminated
+                        and obs.cleanup == 'ok' and obs.applicability == 'canonical')
+            reason = None
+            if obs.result == 'fail' and not report.system_assertion_only(obs.detail.get('failure_sources', [])):
+                reason = 'mixed or unconfirmed System failure'
+            results[unit] = (obs.result, conditions, complete, None, reason)
+        return results
     if inv['kind'] == 'stage' and inv['name'] in ('workspace nextest and doctests', 'embedded Loom'):
         index = materials.read_json(paths['index'], 2)
         if (index['run_id'] != run['run_id'] or index['attempt_id'] != run['attempt_id']
@@ -243,6 +255,9 @@ def rejection(unit, obs, expected, call, native, stable):
         return reason
     if not obs.get('terminated') or obs.get('result') not in ('pass', 'fail'):
         return 'no terminal execution'
+    if unit.startswith('system-scenario:') and not (
+            complete and call.get('complete') and not call.get('issues')):
+        return 'incomplete System result or unresolved cleanup'
     if unit.startswith('sql-case:') and result == 'fail' and not (
             complete and call.get('complete') and not call.get('issues')):
         return 'incomplete SQL failure or unresolved cleanup'

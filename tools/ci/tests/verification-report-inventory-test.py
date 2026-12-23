@@ -85,11 +85,12 @@ class InventoryTests(unittest.TestCase):
         self.observer.source = {'dirty': False}
         self.observer.save('system', {'scenarios': [
             dict(id=name, default=not reason, explicit=False, paused_reason=reason,
-                 launch_profile='functional', owned_inputs=[{'path': 'shared'}])
+                 launch_profile='functional', declaration={'fixture': name}, owned_inputs=[{'path': 'shared'}])
             for name, reason in [('a', None), ('b', 'paused')]]})
         saved = json.loads((self.output / 'system.json').read_text())
         self.assertEqual(len(saved['files']), 1)
         self.assertEqual(saved['members'][1]['paused'], 'paused')
+        self.assertNotEqual(saved['members'][0]['requirements'], saved['members'][1]['requirements'])
 
     def test_integration_target_includes_its_assertion_modules(self):
         path = self.root / 'it-123'

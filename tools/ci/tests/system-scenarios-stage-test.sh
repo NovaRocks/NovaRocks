@@ -71,12 +71,37 @@ fi
 mode="${1:-}"; shift || true
 case "$mode" in
   --list-default) [ -z "${FAKE_EMPTY_REGISTRY:-}" ] || exit 0; [ -z "${FAKE_REGISTRY_FAILURE:-}" ] || exit 19; printf 'alpha/one\nbeta/two\n'; exit ;;
-  --list-declarations)
-    python3 - "${@:2}" <<'DECLARATIONS'
-import json,sys
-print(json.dumps({"schema":1,"scenarios":[{"name":name,"declaration":{"impact":{"paths":[]},"env_inputs":[],"initial_state":"isolated","basis":"fixture","heavy":None}} for name in sys.argv[1:]]}))
+  --list-declarations|--binary)
+    if [ "$mode" = --list-declarations ] || [[ "$*" == *--check-run-inputs* ]]; then
+      python3 - "$mode" "$@" <<'DECLARATIONS'
+import json, os, sys
+args = sys.argv[1:]
+names = [args[i+1] for i, arg in enumerate(args) if arg == '--only']
+if not names:
+    names = ['alpha/one','beta/two','gamma/three','delta/paused']
+units = ['system-scenario:' + name for name in names]
+rows, groups = [], {}
+for unit, name in zip(units, names):
+    profile = 'performance' if name == 'beta/two' else 'fault-scenario'
+    groups.setdefault(profile, []).append(unit)
+    rows.append(dict(id=unit, name=name, paused=name == 'delta/paused', default=name in ('alpha/one','beta/two'),
+                     launch_profile=profile, declaration=dict(env_inputs=[], heavy=None)))
+selection=dict(empty=[], paused=[], features=[], explicit_members=units, members=[dict(id=u) for u in units])
+if '--check-run-inputs' in args:
+    with open(os.environ['FAKE_SCENARIO_CALLS'] + '.checks', 'a') as f:
+        print(*names, file=f)
+    if os.getenv('FAKE_MISSING_INPUT'):
+        print(json.dumps(dict(selection=selection, issue=dict(unit=units[-1], input='missing'))))
+        sys.exit(1)
+    print(json.dumps(dict(selection=selection, bindings={u:dict(name=n) for u,n in zip(units,names)})))
+else:
+    batches = [dict(launch_profile=p, members=members) for p,members in groups.items()]
+    if os.getenv('FAKE_BAD_PROFILE'):
+        batches[0]['launch_profile']='other'
+    print(json.dumps(dict(schema=1, scenarios=rows, selection=selection, batch_requirements=batches)))
 DECLARATIONS
-    exit ;;
+      exit
+    fi ;;
 esac
 set -- "$mode" "$@"
 while [ "$#" -gt 0 ]; do
@@ -92,12 +117,28 @@ while [ "$#" -gt 0 ]; do
 done
 [ -n "${server:-}" ] && [ -d "${template:-}" ] || exit 4
 python3 - "$artifact_root/${scenario//\//-}" "${FAKE_SCENARIO_CLEANUP:-ok}" "$scenario" "${FAKE_COLLECTION_EVIDENCE:-}" "${FAKE_SCENARIO_FAILURE:-}" "$template" "$cluster_size" <<'TEARDOWN'
-import hashlib,json,sys
+import hashlib,json,sys,os
 from pathlib import Path
 root=Path(sys.argv[1]);root.mkdir(parents=True,exist_ok=True)
+name = sys.argv[3]
+unit = 'system-scenario:' + name
+owner = Path(os.environ['NOVAROCKS_TEST_RUN_ROOT'])
+profile = 'performance' if name == 'beta/two' else 'fault-scenario'
+status = 'failed' if name == sys.argv[5] else 'passed'
+bindings = json.loads(Path(os.environ['NOVA_SYSTEM_INPUT_BINDINGS']).read_text())
+assert bindings == {unit:dict(name=name)}
+run = {k:os.environ['NOVA_VERIFY_' + k.upper()] for k in ('run_id','attempt_id','invocation_id')}
+failures = [dict(source=src, phase='body') for src in os.getenv('FAKE_SOURCES','assertion').split(',')] if status=='failed' else []
+row = dict(id=unit, name=name, state='finished', dispatch=status, inputs=bindings[unit], failures=failures,
+           deadline_reached=False, artifact_root=root.name, fixture_registrations=[],
+           evidence=root.name+'/scenario-evidence.json', teardown=root.name+'/scenario-teardown.json')
+(root.parent/'system-invocation.json').write_text(json.dumps(dict(schema=1, verification_run=run,
+    status=status, failure_phase='scenario' if status=='failed' else None, members=[row],
+    batches=[dict(launch_profile=profile,members=[unit])],process_owner_root=str(owner),
+    process_exit=str(owner/'executor.json'),process_cleanup=str(owner/'cleanup-summary.json'))))
 if sys.argv[2]!='missing':
     resource=[] if sys.argv[2] in ('ok','mismatch') else [{"state":sys.argv[2]}]
-    (root/'scenario-teardown.json').write_text(json.dumps({"schema":1,"fixture":{"launch_config":"ok","teardown":{"status":"ok"},"resources":resource},"cluster":{"launch":"ok","shutdown":"ok","partial_cleanup":None}}))
+    (root/'scenario-teardown.json').write_text(json.dumps({"schema":1,"scenario":name,"fixture":{"launch_config":"ok","teardown":{"status":"ok"},"resources":resource},"cluster":{"launch":"ok","shutdown":"ok","partial_cleanup":None}}))
 cluster_size = int(sys.argv[7])
 roles = [
     {'role': role, 'backend_index': index,
@@ -105,7 +146,7 @@ roles = [
     for role, index in [('coordinator', None)] + [('worker', i) for i in range(cluster_size)]
 ]
 config = {'schema_version': 4, 'semantics': {
-    'launch_profile': 'fault-scenario', 'cluster_size': cluster_size, 'roles': roles}}
+    'launch_profile': profile, 'cluster_size': cluster_size, 'roles': roles}}
 raw = json.dumps(config).encode()
 digest = hashlib.sha256(raw).hexdigest()
 (root/'scenario-effective-launch-config.json').write_bytes(raw)
@@ -114,7 +155,7 @@ digest = hashlib.sha256(raw).hexdigest()
     'outcome': 'failed' if sys.argv[3] == sys.argv[5] else 'passed',
     'role_template_dir': str(Path(sys.argv[6]).resolve()),
     'role_template_sha256': 'd1c31bf0e1fe83e4d60b08866a9f1acd39e70940e0f6199616c489f81ffcfab3',
-    'launch_profile': 'fault-scenario', 'cluster_size': cluster_size,
+    'launch_profile': profile, 'cluster_size': cluster_size,
     'effective_launch_config_sha256': digest, 'effective_launch_config_semantics_sha256': digest,
     'effective_launch_config': config,
 }))
@@ -175,6 +216,7 @@ STAGE
   [ "$(cat "$CI_RUN_DIR/system/selected.txt")" = $'alpha/one\nbeta/two' ]
   : >"$FAKE_SCENARIO_CALLS"
   SYSTEM_SCENARIO_SELECTION="$CI_RUN_DIR/system/selected.txt"
+  CI_SCOPE=partial
   run_system_scenarios_stage
   [ "$(cat "$FAKE_SCENARIO_CALLS")" = $'alpha/one\nbeta/two' ]
   python3 - "$runner" "$binary" "$CI_RUN_DIR" <<'ARGUMENTS'
@@ -186,7 +228,10 @@ scenes = [json.loads(path.read_text()) for path in (output/'invocations').glob('
 scenes = [scene for scene in scenes if scene['kind'] == 'system-scenario']
 assert len(scenes) == 2
 for scene in scenes:
-    args = scene['argv']
+    args = scene['native_argv']
+    assert scene['argv'][2:4] == ['functional-side','--output']
+    assert scene['argv'][6:] == args
+    assert scene['wrapper_exit'] == scene['exit']['code'] == 0
     assert args[:3] == [runner, '--binary', server]
     assert args.count('--binary') == 1
     assert args[3] == '--role-template-dir'
@@ -198,6 +243,8 @@ ARGUMENTS
 )
 [ "$(grep -c '^build ' "$FAKE_CARGO_CALLS")" = 1 ]
 
+CI_RUN_DIR="$tmpdir/failure"; mkdir -p "$CI_RUN_DIR"
+CI_SUMMARY="$CI_RUN_DIR/summary.md"; ci_init_summary_state
 export FAKE_SCENARIO_FAILURE=beta/two
 code=0
 ci_run_system_scenarios "$runner" "$binary" "$tmpdir/base" "$CI_RUN_DIR/failure" 3 30 "$tmpdir/default" || code=$?
@@ -348,4 +395,80 @@ ci_run_system_scenarios "$runner" "$binary" "$tmpdir/base" "$CI_RUN_DIR/artifact
 [ "$code" = 23 ] && [ "$(cat "$FAKE_SCENARIO_CALLS")" = alpha/one ]
 unset FAKE_COLLECTION_EVIDENCE FAKE_SCENARIO_FAILURE FAKE_SCENARIO_EXIT
 
+# Complete scopes use the unfiltered declaration. Native preflight batches
+# follow A,B,A grouping while actual invocations retain registration order.
+"$runner" --list-declarations >"$tmpdir/registry"
+for CI_SCOPE in default full; do
+  for policy in fail-fast collect-all; do
+    CI_RUN_DIR="$tmpdir/$CI_SCOPE-$policy"; mkdir -p "$CI_RUN_DIR"
+    CI_SUMMARY="$CI_RUN_DIR/summary.md"; ci_init_summary_state
+    : >"$FAKE_SCENARIO_CALLS"; : >"$FAKE_SCENARIO_CALLS.checks"
+    python3 - "$tmpdir/registry" "$CI_RUN_DIR/declarations.json" <<'SCOPE'
+import json, sys
+with open(sys.argv[2], 'w') as output:
+    json.dump(dict(ok=True,system_scope=json.load(open(sys.argv[1]))['scenarios']), output)
+SCOPE
+    ci_select_system_scenarios "$runner" "$CI_RUN_DIR/selected"
+    ci_run_system_scenarios "$runner" "$binary" "$tmpdir/base" "$CI_RUN_DIR/artifacts" 3 30 "$CI_RUN_DIR/selected" "$policy"
+    expected=$'alpha/one\nbeta/two'
+    if [ "$CI_SCOPE" = full ]; then expected+=$'\ngamma/three'; fi
+    [ "$(cat "$FAKE_SCENARIO_CALLS")" = "$expected" ]
+    [ "$(cat "$FAKE_SCENARIO_CALLS.checks")" = "${expected//$'\n'/ }" ]
+    python3 - "$CI_RUN_DIR" "$CI_SCOPE" <<'CHECK'
+import json, sys
+from pathlib import Path
+root = Path(sys.argv[1])
+plan = json.loads((root/'system/dispatch.json').read_text())
+expected = ['system-scenario:alpha/one','system-scenario:beta/two']
+if sys.argv[2] == 'full':
+    expected.append('system-scenario:gamma/three')
+assert plan['units'] == expected
+assert [b['members'] for b in plan['batch_requirements']] == [expected[::2], expected[1::2]]
+assert [c['units'] for c in plan['calls']] == [[unit] for unit in expected]
+for call in plan['calls']:
+    invocation = json.loads((root/'invocations'/(call['invocation_id']+'.json')).read_text())
+    journal = json.loads(Path(invocation['materials']['system_invocation']).read_text())
+    assert invocation['units'] == call['units']
+    assert journal['verification_run'] == {k:invocation[k] for k in ('run_id','attempt_id','invocation_id')}
+    assert journal['members'][0]['inputs']['name'] == invocation['name']
+CHECK
+  done
+done
+
+for mode in duplicate omitted reordered profile missing; do
+  CI_RUN_DIR="$tmpdir/preflight-$mode"; mkdir -p "$CI_RUN_DIR"
+  CI_SUMMARY="$CI_RUN_DIR/summary.md"; ci_init_summary_state
+  cp "$tmpdir/full-fail-fast/declarations.json" "$CI_RUN_DIR/declarations.json"
+  ci_select_system_scenarios "$runner" "$CI_RUN_DIR/selected"
+  : >"$FAKE_SCENARIO_CALLS"; : >"$FAKE_SCENARIO_CALLS.checks"
+  case "$mode" in
+    duplicate) echo 'alpha/one' >>"$CI_RUN_DIR/selected" ;;
+    omitted) cp "$tmpdir/default" "$CI_RUN_DIR/selected" ;;
+    reordered) printf 'alpha/one\ngamma/three\nbeta/two\n' >"$CI_RUN_DIR/selected" ;;
+    profile) export FAKE_BAD_PROFILE=1 ;;
+    missing) export FAKE_MISSING_INPUT=1 ;;
+  esac
+  code=0
+  ci_run_system_scenarios "$runner" "$binary" "$tmpdir/base" "$CI_RUN_DIR/artifacts" 3 30 "$CI_RUN_DIR/selected" collect-all || code=$?
+  [ "$code" != 0 ] && [ "$CI_SYSTEM_COLLECTION_COMPLETE" = false ]
+  [ ! -s "$FAKE_SCENARIO_CALLS" ]
+  if [ "$mode" = missing ]; then
+    grep -q 'system-scenario:gamma/three' "$CI_RUN_DIR/system/input-issues.json"
+  else
+    [ ! -s "$FAKE_SCENARIO_CALLS.checks" ]
+  fi
+  unset FAKE_BAD_PROFILE FAKE_MISSING_INPUT
+done
+
+CI_SCOPE=partial
+export FAKE_SCENARIO_FAILURE=alpha/one FAKE_SCENARIO_EXIT=1 FAKE_SOURCES=assertion,service
+CI_RUN_DIR="$tmpdir/mixed"; mkdir -p "$CI_RUN_DIR"
+CI_SUMMARY="$CI_RUN_DIR/summary.md"; ci_init_summary_state
+: >"$FAKE_SCENARIO_CALLS"
+code=0
+ci_run_system_scenarios "$runner" "$binary" "$tmpdir/base" "$CI_RUN_DIR/artifacts" 3 30 "$tmpdir/default" collect-all || code=$?
+[ "$code" = 1 ] && [ "$CI_SYSTEM_COLLECTION_COMPLETE" = false ]
+[ "$(cat "$FAKE_SCENARIO_CALLS")" = alpha/one ]
+grep -q 'System service failure' "$CI_RUN_DIR/collection/system/alpha-one.json"
+unset FAKE_SCENARIO_FAILURE FAKE_SCENARIO_EXIT FAKE_SOURCES
 echo 'system-scenarios-stage-test: PASS'

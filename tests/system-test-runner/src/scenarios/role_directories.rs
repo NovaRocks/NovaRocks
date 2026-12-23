@@ -79,6 +79,7 @@ impl Scenario for RoleDirectories {
 
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = role_declaration(ScenarioDeclaration::container(file!()))
+            .with_programs(&["python3"])
             .with_references(ROLE_DIRECTORIES_REFERENCES);
         declaration.owned_inputs.extend([
             OwnedInput {
@@ -103,7 +104,8 @@ impl Scenario for RoleDirectories {
     }
 
     fn check_static_run_inputs(&self, _: usize) -> Result<()> {
-        read_role_publication()?;
+        read_role_publication()
+            .context("published role directories and optional read-only mount")?;
         Ok(())
     }
 
@@ -206,7 +208,7 @@ impl Scenario for RoleDirectories {
                 "--name",
                 &name,
                 "--image",
-                &image.alias,
+                image.bound_id()?,
                 "--migrated-role-manifest",
                 path_text(&stock_manifest)?,
             ],
@@ -216,10 +218,7 @@ impl Scenario for RoleDirectories {
         ensure!(
             stock["started"] == true
                 && stock["image_id"].as_str().is_some_and(valid_image_id)
-                && image
-                    .image_id
-                    .as_ref()
-                    .is_none_or(|expected| stock["image_id"] == expected.as_str()),
+                && stock["image_id"] == image.bound_id()?,
             "stock cluster receipt is incomplete"
         );
         stock_inputs.verify_receipt(&stock_manifest, &stock)?;

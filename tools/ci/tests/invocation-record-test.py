@@ -124,6 +124,25 @@ class Records(unittest.TestCase):
         value=json.loads(record.finish(second,-15).read_text())
         self.assertEqual(value['exit'],{'code':-15,'signal_inferred':'SIGTERM'})
 
+    def test_system_supervision_and_native_conditions_precede_spawn(self):
+        unit = 'system-scenario:fixture'
+        command = ['/runner', '--only', 'fixture']
+        wrapper = ['python3', 'test-run.py', 'functional-side', '--output', 'owner', '--', *command]
+        materials = dict(process_exit='owner/executor.json', process_cleanup='owner/cleanup-summary.json')
+        spec = dict(native_command=command, declaration=dict(env_inputs=[]), env_inputs_by_owner={unit: []},
+                    batch_requirements=[dict(launch_profile='performance', members=[unit])])
+        path = record.start(self.root, self.root, 'system-scenario', 'fixture', [unit],
+                            wrapper, spec, materials=materials)
+        started = json.loads(path.read_text())
+        self.assertEqual(started['argv'], wrapper)
+        self.assertEqual(started['native_argv'], command)
+        self.assertEqual(started['declaration'], spec['declaration'])
+        self.assertEqual(started['batch_requirements'], spec['batch_requirements'])
+        self.assertEqual(started['materials'], materials)
+        final = json.loads(record.finish(path, 0, materials=materials, wrapper_code=2).read_text())
+        self.assertEqual(final['exit']['code'], 0)
+        self.assertEqual(final['wrapper_exit'], 2)
+
     def test_spawn_failure_has_no_native_exit(self):
         path=record.start(self.root,self.root,'system-scenario','fixture',[],['missing'])
         error={'type':'FileNotFoundError','message':'missing executor'}

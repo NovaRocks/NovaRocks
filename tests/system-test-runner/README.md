@@ -56,7 +56,7 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 `coordinator-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog-state/dev-memory-restart` 验证普通 FE 重启后开发目录消失，同名重建使用新 reader version 且读回原数据。`membership/catalog-manifest-pages` 检查实际控制端点的清单分页、旧 BE 身份请求的拒绝及 FE 重启后的清单重建。`connector/static-catalog-placement` 检查按角色目录放置、分区写入及无匹配时零派发。`connector/role-local-rest-identity` 记录公开的角色请求计数，覆盖 1FE+3BE 中不同本机身份和真实 STS 写入与读回。
 
-`catalog/real-rest-listing` 在首轮扫描等待时验证注册、前台分页请求和 SQL 计数，核对 CASCADE 在首个变更前取得两份无续页的完整清单。保持等待直到原 FE 正常退出，再确认观察器静默和独立余量。冻结 producer 配方使用 Linux arm64 的 REST 容器镜像，NovaRocks 角色可原生运行在 macOS arm64。CFG-3c 的静态 listing 对照使用独立 READY 数据，保留在原验证材料中。
+`catalog/real-rest-listing` 支持原生 `linux/arm64` 和 `linux/amd64` REST 容器。前台分页、计数和 CASCADE 完成后，原 FE 仍在等待首轮扫描，独立读取余下的 31,744 个对象。功能证据写出后再排空 FE、确认真实退出和观察器静默，最后回收私有环境。两平台各自核验，详见[列举协议](fixtures/mem-1-m07/README.md)。
 
 认证专项在同一开发构建上用 `--cluster-size 3 --timeout-secs 900`，先执行 `--check-run-inputs`。通过 `docker/fixture-inputs/provision.sh --consumer image:ldap --result "$NOVA_AUTH_LDAP_RESULT"` 准备独立镜像回执，另为 JDBC 提供 Trino 484 镜像和 `NOVA_REFERENCE_TRINO_JDBC_RESULT`。每次运行创建独占临时角色目录、证书与凭据，用开发会话控制提前唤醒真实刷新任务。正式构建的 15 分钟周期另行验收。
 
@@ -84,7 +84,9 @@ Slot 指标中的 `in_use` 含已授予未送达的位置，不等于 payload �
 
 `--list-declarations` 无需启动 fixture 或集群。schema 1 的注册集合保留 default、explicit、paused/paused_reason、环境输入、重项依据及主次功能，并在各成员下列出 `owned_inputs`。专有场景定义文件是 `member`，含多场景、公共逻辑或注册的定义模块是 `container`。用途由定义处声明。纯注册表与纯 helper 不授予成员归属。
 
-`--check-run-inputs` 对整次选中的活动批次执行只读检查。普通执行先完成同样的检查，再写一份 `system-invocation.json`，随后才取得参照构件、准备 fixture 和启动场景。空侧和只读检查不写调用记录。预检允许 Trino 镜像、JDBC JAR 和 Helm 派生目录处于冷缓存，正式运行经共用 resolver 取得准确引用。场景共享原调用预算，各自保留原 timeout、断言和真实退出。
+`--check-run-inputs` 在启动前按所选活动实例核对程序、已供应的业务输入和参照，输出一个含 selection 与 bindings 或 issue 的 JSON。空侧和只读检查均不写调用记录。预检不拉取镜像、不创建环境。缺项时查看 unit 和 input，按[准备说明](../../docker/fixture-inputs/README.md)补齐相应回执。健康场景要求四份实际角色目录均只读，缺省发布目录与 `NOVA_CFG3D_NOVAROCKS_ROLE_MOUNT` 替代挂载都要核对。准备方维护和回收挂载。
+
+手动默认或全量先检查整组选集。全量按注册顺序包含全部未暂停实例，逐项使用 `functional-side` 监督。调用前写入 `native_argv`、外层命令和三个验证 ID。子进程只读取本次 `NOVA_SYSTEM_INPUT_BINDINGS` 指明的成员引用，若现场已变化则停止。开发验证仍按 profile 在一次原生调用内分批。各入口保留原 timeout。检查 `system-invocation.json` 的成员状态、输入及失败来源，再分别核对进程监督目录中的 `executor.json`、`cleanup-summary.json` 和场景收尾。退出 1 无法区分断言、驱动、服务和清理问题。首次清理失败即使随后回收成功仍保留。
 
 每个场景在 cluster shutdown 和 fixture teardown 后另写 schema 1 `scenario-teardown.json`，无论断言通过还是失败；`scenario-evidence.json` schema 6 记录角色模板路径和摘要。`scenario-effective-launch-config.json` 保留完整有效配置附件，每个角色在启动前由 Server 的 `--print-config --format json` 生成脱敏的准备结果。收束材料分别给出 fixture launch_config、teardown 状态/错误、外部 resources，cluster launch、shutdown、error 和 partial_cleanup。部分 cluster 启动失败会注明由 monitor 补证，不能由一次总退出码推断清理。缺记录或缺必需 monitor/资源终态一律未知。`tools/ci` 调用 owner 在执行前后写 invocation 和范围身份，关联这两份材料；直接 CLI 的本地输出仍需完整材料才能组合。
 

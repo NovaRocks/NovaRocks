@@ -30,27 +30,14 @@ use super::super::iceberg_delete_applicability::{CATALOG, with_cleanup};
 
 /// Validate fixed native tool paths without starting the writer or its runtime.
 pub(super) fn check_writer_commands() -> Result<()> {
-    let search_path = std::env::var_os("PATH").context("manifest reference needs PATH")?;
-    let directories = std::env::split_paths(&search_path).collect::<Vec<_>>();
-    let search = |command: &str| {
-        directories
-            .iter()
-            .any(|base| executable(&base.join(command)))
-    };
-    for command in ["python3", "mvn"] {
+    // Maven uses JAVA_HOME when present. The writer separately launches
+    // "java" on PATH, checked by the scenario's host program declaration.
+    if let Some(home) = std::env::var_os("JAVA_HOME").filter(|home| !home.is_empty()) {
         ensure!(
-            search(command),
-            "manifest reference needs {command} on PATH"
+            executable(&Path::new(&home).join("bin/java")),
+            "manifest Maven needs an executable JAVA_HOME/bin/java"
         );
     }
-    let java = std::env::var_os("JAVA_HOME").filter(|home| !home.is_empty());
-    ensure!(
-        match java {
-            Some(home) => executable(&Path::new(&home).join("bin/java")),
-            None => search("java"),
-        },
-        "manifest reference needs Java on PATH or under JAVA_HOME/bin"
-    );
     Ok(())
 }
 
@@ -158,7 +145,7 @@ impl ReferenceRun {
             .arg(&self.root)
             .args([
                 "--image",
-                &self.image.alias,
+                self.image.bound_id()?,
                 "--name",
                 &self.name,
                 "--namespace",

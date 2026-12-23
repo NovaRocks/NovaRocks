@@ -52,6 +52,7 @@ impl Scenario for QueryTool {
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::member(file!())
             .with_workers(WORKERS)
+            .with_programs(&["python3"])
             .with_environment(&[TOOL_RECEIPT])
             .with_heavy(super::declarations::EXPLICIT_DISTRIBUTED);
         declaration.owned_inputs.push(OwnedInput {
@@ -69,8 +70,37 @@ impl Scenario for QueryTool {
             profile == LaunchProfile::FaultScenario,
             "Trino query tool requires the ordinary fault-scenario launch profile"
         );
-        receipt()?;
         Ok(())
+    }
+    fn bind_run_inputs(
+        &self,
+        _: &mut dyn FnMut(&str) -> Result<(String, String)>,
+    ) -> Result<Value> {
+        // Same versioned receipt and executable as trino_query.bound_tool.
+        use sha2::{Digest, Sha256};
+        let receipt: Value = serde_json::from_slice(&fs::read(receipt()?)?)?;
+        ensure!(receipt["schema"] == 1, "unsupported program receipt schema");
+        let path = PathBuf::from(
+            receipt["programs"]["novarocks-trino-query"]["path"]
+                .as_str()
+                .context("missing novarocks-trino-query path")?,
+        );
+        ensure!(
+            path.is_absolute() && path.is_file(),
+            "invalid novarocks-trino-query path"
+        );
+        let path = path.canonicalize()?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            ensure!(
+                path.metadata()?.permissions().mode() & 0o111 != 0,
+                "novarocks-trino-query is not executable"
+            );
+        }
+        let mut hash = Sha256::new();
+        std::io::copy(&mut fs::File::open(&path)?, &mut hash)?;
+        Ok(json!({"query_tool":{"path":path, "sha256":format!("{:x}", hash.finalize())}}))
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(

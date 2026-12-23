@@ -95,3 +95,35 @@ fn backend_evidence_requires_live_work_and_observations_for_all_three_backends()
     competing["coordinator_active"]["background"] = json!(1);
     assert!(!original_be_work(&competing, true));
 }
+
+#[test]
+fn client_failure_before_begin_is_not_overwritten_by_observer_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("handoff");
+    let error = supervise(
+        &root,
+        || -> Result<()> {
+            Err(Source::Preparation
+                .at("client")
+                .attach(anyhow::anyhow!("missing input")))
+        },
+        |exited| {
+            wait_json::<Value>(
+                &root,
+                "begin",
+                Instant::now() + Duration::from_secs(3),
+                exited,
+            )
+            .map(drop)
+        },
+    )
+    .unwrap_err();
+    assert_eq!(
+        failures::causes(&error),
+        vec![Source::Preparation.at("client")]
+    );
+    let status: Value =
+        serde_json::from_slice(&fs::read(root.join("observer.json")).unwrap()).unwrap();
+    assert_eq!(status["status"], "client-exited-before-begin");
+    assert!(root.join("abort.json").exists());
+}

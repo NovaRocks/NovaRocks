@@ -140,6 +140,24 @@ class Run(unittest.TestCase):
         unit=UnitKey(kind,native)
         return Scope(str(unit), (unit,), initial_state='isolated', selected=selected, tier=tier)
 
+    def test_wrapper_exit_never_supplies_a_missing_native_wait(self):
+        native = ['/runner', '--only', 'test']
+        for index, changes in enumerate([dict(wait_status=None), dict(returncode=0), dict(finished_at=''),
+                                         dict(argv=['/other'])]):
+            root = self.base / f'run-{index}'
+            owner = root / 'owner'
+            put(owner/'executor.json', dict(dict(argv=native, returncode=1, wait_status=256,
+                                                 finished_at='now'), **changes))
+            with mock.patch.object(run.subprocess, 'run', return_value=mock.Mock(returncode=1)):
+                code, path = run.recorded_invocation(root, self.repo, 'system-scenario', 'test',
+                    ['system-scenario:test'], native, {}, {}, owner=owner)
+            self.assertEqual(code, 1)
+            receipt = json.loads(path.read_text())
+            self.assertIsNone(receipt['exit']['code'])
+            self.assertEqual(receipt['wrapper_exit'], 1)
+            self.assertEqual(receipt['execution']['error']['type'], 'UnknownNativeExit')
+            self.assertEqual(receipt['cleanup']['summary'], 'unknown')
+
     def test_exclusive_attempts_and_native_preparation_has_no_positional_filter(self):
         self.assertNotEqual(run.exclusive(self.base),run.exclusive(self.base))
         with mock.patch.object(run.subprocess,'run',return_value=subprocess.CompletedProcess([],0)) as command:

@@ -60,6 +60,8 @@ def functional(domain, data):
                    inputs=[item['path'] for item in entry['owned_inputs']])
         if domain == 'system':
             row['launch_profile'] = entry['launch_profile']
+            if 'declaration' in entry:
+                row['requirements'] = fingerprint(entry['declaration'])
         else:
             row['requirements'] = fingerprint(entry['conditions'])
             row['groups'] = entry.get('selection_groups', [])
