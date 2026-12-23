@@ -1378,7 +1378,7 @@ fn compact_scan_predicates_keep_ordinal_type_and_state_independently() {
         Kind::All(Default::default()),
         Kind::None(Default::default()),
         Kind::Columns(w::ScanColumnBindings {
-            entries: vec![column.clone()],
+            entries: vec![column],
         }),
     ] {
         packet.scans[0].facts.as_mut().unwrap().unenforced =
@@ -1395,18 +1395,18 @@ fn compact_scan_predicates_keep_ordinal_type_and_state_independently() {
         vec![
             w::ScanColumnBinding {
                 column_ordinal: 1,
-                ..column.clone()
+                ..column
             },
-            column.clone(),
+            column,
         ],
-        vec![column.clone(), column.clone()],
+        vec![column, column],
         vec![w::ScanColumnBinding {
             column_ordinal: 2,
-            ..column.clone()
+            ..column
         }],
         vec![w::ScanColumnBinding {
             value_type: None,
-            ..column.clone()
+            ..column
         }],
         vec![w::ScanColumnBinding {
             value_type: Some(codec::encode_value_type(c::ConnectorValueType::Boolean)),
