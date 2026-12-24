@@ -3016,6 +3016,9 @@ pub(crate) mod tests {
         /// The binding set of every compiled task's session request, in
         /// request order.
         compiled_filter_bindings: Mutex<Vec<BTreeSet<u32>>>,
+        /// Refuse the next session request. A Root session is already open
+        /// then, and no driver batch exists yet.
+        refuse_filter_session: AtomicBool,
         dynamic_filters_delivered: AtomicUsize,
         /// Every task this host offered as the node execution's feedback carrier.
         ///
@@ -3043,6 +3046,7 @@ pub(crate) mod tests {
                 query_options_fingerprint: Mutex::new(query_options_fingerprint(wire)),
                 filter_sessions_requested: AtomicUsize::new(0),
                 compiled_filter_bindings: Mutex::new(Vec::new()),
+                refuse_filter_session: AtomicBool::new(false),
                 dynamic_filters_delivered: AtomicUsize::new(0),
                 feedback_carriers: Mutex::new(Vec::new()),
                 #[cfg(novarocks_dev_controls)]
@@ -3143,6 +3147,13 @@ pub(crate) mod tests {
                 .lock()
                 .expect("stub compiled filter bindings")
                 .push(bindings.clone());
+            if self.refuse_filter_session.swap(false, Ordering::AcqRel) {
+                return Err(
+                    novarocks_worker::RuntimeFilterContractError::invalid_contract(
+                        "injected refusal before the driver batch is built".to_string(),
+                    ),
+                );
+            }
             // No participant is installed in this stub, so it answers exactly
             // as the real host answers a node execution that installed none.
             if bindings.is_empty() {
@@ -5362,6 +5373,18 @@ pub(crate) mod tests {
             open = gate.changed.wait(open).unwrap();
         }
     }
+    struct GatedRollback {
+        gate: Option<Arc<PausedRootWorker>>,
+        inner: Box<dyn novarocks_worker::PreparationRollback>,
+    }
+    impl novarocks_worker::PreparationRollback for GatedRollback {
+        fn poll_rollback(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+            if let Some(gate) = self.gate.take() {
+                wait_callback_gate(&gate);
+            }
+            self.inner.poll_rollback(cx)
+        }
+    }
     struct Counted {
         inner: Arc<dyn PreparedTask>,
         owner: Arc<CountingHost>,
@@ -5379,14 +5402,14 @@ pub(crate) mod tests {
         fn endpoints(&self) -> Arc<dyn novarocks_worker::TaskEndpoints> {
             self.inner.endpoints()
         }
-        fn start(&self) {
+        fn start(&self) -> novarocks_worker::StartOutcome {
             if let Some(gate) = self.owner.commit_pause.lock().unwrap().clone() {
                 wait_callback_gate(&gate);
             }
             self.inner.start()
         }
-        fn recover_activation(&self) {
-            self.inner.recover_activation()
+        fn poll_unstarted(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+            self.inner.poll_unstarted(cx)
         }
         fn finish_without_start(&self) {
             self.inner.finish_without_start()
@@ -5455,6 +5478,8 @@ pub(crate) mod tests {
                                 "injected refusal after Receiver preparation",
                             )));
                         }
+                    } else {
+                        *owner.submit_refusal.lock().unwrap() = Some(read);
                     }
                     Ok(())
                 })),
@@ -5463,11 +5488,11 @@ pub(crate) mod tests {
                 Ok(inner) => Ok(Arc::new(Counted { inner, owner: self })),
                 Err(mut error) => {
                     if let Some(gate) = self.remove_pause.lock().unwrap().clone()
-                        && let Some(cleanup) = error.cleanup.take()
+                        && let Some(inner) = error.rollback.take()
                     {
-                        error.cleanup = Some(Box::new(move || {
-                            wait_callback_gate(&gate);
-                            cleanup()
+                        error.rollback = Some(Box::new(GatedRollback {
+                            gate: Some(gate),
+                            inner,
                         }));
                     }
                     Err(error)
@@ -6042,9 +6067,25 @@ pub(crate) mod tests {
 
     #[test]
     fn preparation_rollback_waits_for_the_real_rpc_root_cleanup_job() {
-        let fixture = OwnerFixture::new(91_210);
+        rollback_waits_for_the_root_job(91_210, |fixture| {
+            fixture.host.reject_submit.store(true, Ordering::Release)
+        });
+    }
+
+    #[test]
+    fn a_preparation_refused_before_its_batch_exists_waits_for_its_root_job() {
+        rollback_waits_for_the_root_job(91_211, |fixture| {
+            fixture
+                .facts
+                .refuse_filter_session
+                .store(true, Ordering::Release)
+        });
+    }
+
+    fn rollback_waits_for_the_root_job(query: i64, refuse: impl FnOnce(&OwnerFixture)) {
+        let fixture = OwnerFixture::new(query);
         let pause = RootWorkerPause::new(&fixture.host.inner.root_producer_pool);
-        fixture.host.reject_submit.store(true, Ordering::Release);
+        refuse(&fixture);
         let root = fixture.identity(1);
         let descriptor = consistent_descriptor(root);
         let receipt = fixture.create(

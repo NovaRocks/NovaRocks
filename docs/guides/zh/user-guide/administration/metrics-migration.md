@@ -205,6 +205,9 @@ min_over_time(novarocks_detached_work_current[5m]) > 0
 4. 在途量不回落时对照 worker 的 `novarocks_memory_pool_accounted_bytes` 和 `novarocks_memory_pool_residual_bytes`。仍被工作引用的内存归原查询，最后一个 Scope 持有者退出后，剩余分配才转入 residual。二者不能相加。若工作和资源持续积累并影响服务，保存日志与指标，按[启停顺序](lifecycle.md#启停顺序)在维护窗口重启受影响进程。
 5. 在途量为零但查询无进展时，确认是否已进入终止阶段，再检查结果背压、准入队列、执行资源占用和共享线程栈。单次同步阻塞可能连计时调度都无法执行，零值不能单独证实或排除它。
 
+6. 对端 worker 失联本身不会让本机的 `task` 一直停留在分离状态。发送方停止时只等本机调用结束。若 `task` 持续非零，检查本机仍在执行的写入中止、扫描关闭或同步阻塞。
+7. WARN `operator exit failed` 表示算子清理出错，记录中有 `task`、`operator`、`hook` 和 `error`。清理出错的算子按已退出处理，不再计入在途量。尚无结论的 Task 会因此失败，已有结论保持不变。
+
 后台实例可以用下面的命令从日志筛选本次分离与迟到退出。将路径和 ID 换成目标角色实际使用的值。
 
 ```bash

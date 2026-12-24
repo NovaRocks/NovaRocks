@@ -304,12 +304,6 @@ impl PositionShardOperator {
             .ok_or(ConstructionFailure::MissingOwner.into())
     }
 
-    fn clear(&mut self) {
-        self.collecting = None;
-        self.current = None;
-        self.draining = None;
-    }
-
     fn collect(&mut self, chunk: Chunk, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         let [files, positions, specs, partitions] = chunk.columns() else {
             return Err(invalid("Position contribution width differs"));
@@ -523,20 +517,6 @@ impl OperatorLifecycle for PositionShardOperator {
             false,
         );
         Ok(())
-    }
-
-    fn cancel(&mut self) {
-        self.clear();
-    }
-    fn on_driver_failure(&mut self) {
-        self.clear();
-    }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.clear();
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
     }
 }
 

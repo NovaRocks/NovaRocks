@@ -169,7 +169,7 @@ impl rf::RuntimeFilterSession for MixedSession {
 
 #[test]
 fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_gate_and_limit_order() {
-    let mut fixture = super::super::super::ordered_fixture();
+    let mut fixture = ordered::ordered_fixture();
     let (program, scan, membership) =
         crate::exec::pipeline::builder::ordered_scan_with_numeric_membership_fixture(
             &fixture.program,
@@ -260,6 +260,8 @@ fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_gate_
         _factory: factory,
         operator: OperatorInstance::new(0, operator, runtime_error),
         turn,
+        exit: ExitProbe::new(),
+        exiting: false,
     };
     case.push_original();
     let ticket = case.source.pages.exit.hold();
@@ -360,13 +362,8 @@ fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_gate_
     );
     assert!(case.source.pages.exit.is_requested());
     assert!(case.operator.is_finished());
-    assert!(matches!(
-        case.operator.pending_finish(),
-        Some(FinishWatch::Notify(_))
-    ));
-    ticket.request_stop();
-    case.poll_exit();
-    assert!(case.operator.pending_finish().is_none());
+    case.begin_exit(ExitReason::Finished);
+    case.exit_waits_for(ticket);
     assert!(case.source.pages.exit.is_exited());
     let data = output.columns()[1].to_data();
     let last = data.buffers()[0].clone();

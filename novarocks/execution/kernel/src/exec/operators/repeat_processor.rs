@@ -516,21 +516,6 @@ impl OperatorLifecycle for RepeatFixtureKernel {
     fn name(&self) -> &str {
         &self.name
     }
-
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.input = None;
-        self.emit_empty_once = false;
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.input = None;
-        self.emit_empty_once = false;
-        Ok(())
-    }
-    fn cancel(&mut self) {
-        self.input = None;
-        self.emit_empty_once = false;
-    }
 }
 #[cfg(test)]
 impl InputEncodingPolicy for RepeatFixtureKernel {}

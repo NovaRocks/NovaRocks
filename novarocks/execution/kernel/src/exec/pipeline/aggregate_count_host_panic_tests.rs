@@ -208,7 +208,7 @@ fn original_count_overflow_real_driver_owner_stops_without_replay_and_releases_b
         fragment,
         Duration::from_millis(10),
     );
-    assert!(executor.submit(vec![task]));
+    executor.submit_all(vec![task]);
     let error = completion
         .wait_timeout(
             Duration::from_secs(5),

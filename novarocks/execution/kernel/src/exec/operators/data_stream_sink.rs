@@ -27,9 +27,7 @@
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
-#[cfg(test)]
-use crate::exec::pipeline::operator::ExitProgress;
-use crate::exec::pipeline::operator::OperatorLifecycle;
+use crate::exec::pipeline::operator::{ExitReason, OperatorLifecycle};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -217,6 +215,7 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock};
+use std::task::{Context, Poll};
 
 mod output_groups;
 use crate::exec::chunk::output_batch::{OutputBatchBuilder, OutputBatchRows};
@@ -225,7 +224,8 @@ use crate::exec::pipeline::schedule::observer::Observable;
 use crate::exec::pipeline::{
     driver_step::DriverStep,
     input::PreparedInput,
-    operator::{ExitObservation, FinishWatch, InputEncodingPolicy, Operator},
+    operator::{InputEncodingPolicy, Operator},
+    operator_exit::ExitWait,
     shape::{ControlStep, SinkKernel, SinkStep, Transform},
     step::{NextStep, WaitFact, WaitReason},
 };
@@ -2208,6 +2208,7 @@ impl OperatorFactory for DataStreamSinkOperatorFactory {
             next_tail: 0,
             finished: AtomicBool::new(false),
             aborting: AtomicBool::new(false),
+            exit_wait: ExitWait::default(),
             finishing: AtomicBool::new(false),
             finish_counted: AtomicBool::new(false),
             finish_completed_set: AtomicBool::new(false),
@@ -2292,6 +2293,7 @@ struct DataStreamSinkOperator {
     next_tail: usize,
     finished: AtomicBool,
     aborting: AtomicBool,
+    exit_wait: ExitWait,
     finishing: AtomicBool,
     /// Whether this driver's own finish has already been counted against the
     /// sink's driver set.
@@ -2530,49 +2532,50 @@ impl OperatorLifecycle for DataStreamSinkOperator {
         Ok(())
     }
 
-    #[cfg(test)]
-    fn pending_finish(&self) -> Option<crate::exec::pipeline::operator::FinishWatch> {
-        (!self.send_group.is_idle()).then(|| {
-            crate::exec::pipeline::operator::FinishWatch::Notify(Arc::clone(&self.send_observable))
-        })
-    }
-
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
         #[cfg(novarocks_dev_controls)]
         self.emit_writer_diagnostic("sink_begin_exit");
         self.exiting = true;
-        if !self.finishing.load(Ordering::Acquire) && !self.aborting.load(Ordering::Acquire) {
-            self.cancel();
+        if reason != ExitReason::Finished || !self.finishing.load(Ordering::Acquire) {
+            self.stop_sending();
         }
         Ok(())
     }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
-    }
-    fn observe_exit(&mut self) -> ExitObservation {
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
         #[cfg(novarocks_dev_controls)]
-        self.emit_writer_diagnostic("sink_observe_exit");
-        if (self.exiting || self.aborting.load(Ordering::Acquire)) && !self.send_group.is_idle() {
-            if tracing::enabled!(tracing::Level::DEBUG) {
-                let task = self
-                    .error_state
-                    .as_ref()
-                    .and_then(|state| state.task_identity());
-                // Sample only the original frozen sender roster. Busy locks
-                // mean unavailable, never an empty group or an exit proof.
-                let sender_state = self.send_group.try_diagnostic_state();
-                tracing::debug!(?task, task_key = ?self.task_key,
-                    driver_id = self.driver_id, dest_node = self.input.dest_node_id,
-                    exiting = self.exiting, aborting = self.aborting.load(Ordering::Acquire),
-                    finishing = self.finishing.load(Ordering::Acquire), ?sender_state,
-                    "DataStreamSink exit remains pending on its original sender group");
-            }
-            ExitObservation::pending(FinishWatch::Notify(self.send_observable.clone()))
-        } else {
-            ExitObservation::exited()
+        self.emit_writer_diagnostic("sink_poll_exit");
+        // A normal end still waits for the peer to take the tail. A Task stop
+        // ends that wait, and only local calls remain.
+        if self
+            .error_state
+            .as_ref()
+            .is_some_and(|control| control.error().is_some())
+        {
+            self.stop_sending();
         }
+        let exit = self
+            .exit_wait
+            .poll(&self.send_observable, cx, || Ok(self.send_group.is_idle()));
+        if exit.is_pending() && tracing::enabled!(tracing::Level::DEBUG) {
+            let task = self
+                .error_state
+                .as_ref()
+                .and_then(|state| state.task_identity());
+            // Sample only the original frozen sender roster. Busy locks
+            // mean unavailable, never an empty group.
+            let sender_state = self.send_group.try_diagnostic_state();
+            tracing::debug!(?task, task_key = ?self.task_key,
+                driver_id = self.driver_id, dest_node = self.input.dest_node_id,
+                aborting = self.aborting.load(Ordering::Acquire),
+                finishing = self.finishing.load(Ordering::Acquire), ?sender_state,
+                "DataStreamSink exit waits for its sender group");
+        }
+        exit
     }
-    fn cancel(&mut self) {
+}
+
+impl DataStreamSinkOperator {
+    fn stop_sending(&mut self) {
         #[cfg(novarocks_dev_controls)]
         self.emit_writer_diagnostic("sink_cancel_enter");
         if self.aborting.swap(true, Ordering::AcqRel) {
@@ -2591,9 +2594,7 @@ impl OperatorLifecycle for DataStreamSinkOperator {
         self.emit_writer_diagnostic("sink_cancel_after_stop");
         self.send_observable.defer_notify().arm();
     }
-}
 
-impl DataStreamSinkOperator {
     #[cfg(novarocks_dev_controls)]
     fn emit_writer_diagnostic(&self, event: &str) {
         if let Some(scope) = &self.writer_diagnostics {
@@ -3647,7 +3648,7 @@ impl SinkKernel for DataStreamSinkOperator {
                 .enumerate()
                 .all(|(index, _)| self.destination_withdrawn(index))
         {
-            self.cancel();
+            self.stop_sending();
             if self.multicast_branch
                 && let Some(profile) = self.profiles.as_ref()
                 && !self

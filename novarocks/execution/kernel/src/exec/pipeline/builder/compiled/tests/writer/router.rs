@@ -743,7 +743,6 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
         actual_width + 1,
         "every real computing driver and exactly one summary driver share this batch"
     );
-    assert_eq!(prepared.submitted_driver_count(), 0);
     let running = prepared.start();
     assert_eq!(running.submitted_driver_count(), actual_width + 1);
     running

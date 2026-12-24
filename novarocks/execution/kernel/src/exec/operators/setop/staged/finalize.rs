@@ -31,10 +31,8 @@ use crate::{
         },
         pipeline::{
             driver_step::{DriverStep, PublicationMemory, StepWork, WorkPages},
-            operator::{
-                ExitFailure, ExitObservation, FinishWatch, InputConstructionFactory, Operator,
-                OperatorLifecycle,
-            },
+            operator::{ExitReason, InputConstructionFactory, Operator, OperatorLifecycle},
+            operator_exit::ExitWait,
             operator_factory::OperatorFactory,
             shape::{ControlStep, Source, SourceKernel},
             step::{NextStep, StepResult},
@@ -57,7 +55,11 @@ use crate::{
     },
 };
 use novarocks_scalar_types::ValueTypeStorageLifetime;
-use std::{num::NonZeroUsize, sync::Arc};
+use std::{
+    num::NonZeroUsize,
+    sync::Arc,
+    task::{Context, Poll},
+};
 
 pub(crate) struct SetOpFinalizeOperatorFactory {
     name: String,
@@ -95,8 +97,7 @@ impl OperatorFactory for SetOpFinalizeOperatorFactory {
             prepare_failure: position.err(),
             ports: OperatorPorts::new(self.declaration.clone(), self.error.clone()),
             worker: None,
-            exit_wait: false,
-            exit_failure: None,
+            exit_wait: ExitWait::default(),
             key_count: None,
         }))
     }
@@ -107,8 +108,7 @@ struct SetOpFinalizeOperator {
     ports: OperatorPorts,
     prepare_failure: Option<ExecutionFailure>,
     worker: Option<FinalizeWorker>,
-    exit_wait: bool,
-    exit_failure: Option<ExecutionFailure>,
+    exit_wait: ExitWait,
     key_count: Option<CounterRef>,
 }
 
@@ -120,6 +120,7 @@ impl SetOpFinalizeOperator {
         }
     }
 
+    /// `false` means that a sibling is still withdrawing the shared build.
     fn cleanup(&mut self) -> ExecutionResult<bool> {
         let Some(worker) = self.worker.as_mut() else {
             return Ok(true);
@@ -183,43 +184,21 @@ impl OperatorLifecycle for SetOpFinalizeOperator {
         self.worker = Some(FinalizeWorker::new(&work));
         Ok(())
     }
-    fn cancel(&mut self) {
-        if let Some(cause) = self.ports.error.error() {
-            self.retain_failure(cause);
-        }
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
+        self.cleanup()
+            .map(drop)
+            .map_err(|cause| self.retain_failure(cause))
     }
-    fn on_driver_failure(&mut self) {
-        self.cancel();
-    }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.exit_wait = !self.cleanup().map_err(|cause| self.retain_failure(cause))?;
-        Ok(())
-    }
-    fn observe_exit(&mut self) -> ExitObservation {
-        if self.exit_wait {
-            match self.cleanup() {
-                Ok(exited) => self.exit_wait = !exited,
-                Err(cause) => {
-                    self.exit_failure = Some(self.retain_failure(cause));
-                    self.worker = None;
-                    self.exit_wait = false;
-                }
-            }
-        }
-        let mut observation = if self.exit_wait {
-            ExitObservation::pending(FinishWatch::Notify(
-                self.ports
-                    .observable()
-                    .expect("pending original set operation frame"),
-            ))
-        } else {
-            ExitObservation::exited()
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        let Some(changed) = self.ports.observable() else {
+            return Poll::Ready(Ok(()));
         };
-        observation.failure = self.exit_failure.take().map(ExitFailure::Required);
-        observation
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
+        let mut wait = std::mem::take(&mut self.exit_wait);
+        let exit = wait.poll(&changed, cx, || {
+            self.cleanup().map_err(|cause| self.retain_failure(cause))
+        });
+        self.exit_wait = wait;
+        exit
     }
 }
 

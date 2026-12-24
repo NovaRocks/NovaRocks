@@ -127,6 +127,7 @@ impl PreparedTaskConclusion {
                 evidence: self.reported_evidence,
                 source: None,
                 diagnostic,
+                cleanup: false,
             },
             self.origin,
         )

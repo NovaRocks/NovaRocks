@@ -26,7 +26,8 @@ use crate::{
         pipeline::{
             driver_step::DriverStep,
             operator::{
-                ConstructionFailure, InputConstructionFactory, Operator, OperatorLifecycle,
+                ConstructionFailure, ExitReason, InputConstructionFactory, Operator,
+                OperatorLifecycle,
             },
             operator_factory::OperatorFactory,
             shape::{ControlStep, Source, SourceKernel},
@@ -180,19 +181,8 @@ impl OperatorLifecycle for SetOpTailOperator {
     fn activate(&mut self, _: &RuntimeState) -> ExecutionResult<()> {
         self.ports.activate()
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
         self.exit()
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.exit()
-    }
-    fn cancel(&mut self) {
-        if let Some(cause) = self.ports.error.error() {
-            self.fail(cause);
-        }
-    }
-    fn on_driver_failure(&mut self) {
-        self.cancel();
     }
 }
 

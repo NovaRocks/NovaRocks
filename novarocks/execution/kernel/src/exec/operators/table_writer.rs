@@ -33,7 +33,6 @@
 //!
 //! Design: ADR-0136 (docs/adr/ADR-0136-ordinary-aggregate-statistics-dataflow.md)
 
-use crate::exec::pipeline::operator::OperatorLifecycle;
 #[cfg(test)]
 use crate::exec::pipeline::shape::TransformStart;
 use crate::exec::pipeline::writer_failure::WriterFailure;
@@ -106,6 +105,7 @@ use std::collections::VecDeque;
 use std::mem::size_of;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::task::{Context, Poll, ready};
 
 use arrow::array::{
     Array, ArrayRef, BinaryArray, BinaryBuilder, Int8Array, Int32Array, Int64Array, new_null_array,
@@ -136,7 +136,9 @@ use crate::exec::node::table_writer::{
 };
 use crate::exec::operators::blocked_duration::BlockedDuration;
 use crate::exec::pipeline::async_writer::{AsyncWriterOwner, AsyncWriterQueueConfig};
-use crate::exec::pipeline::operator::{FinishWatch, InputEncodingPolicy, Operator};
+use crate::exec::pipeline::operator::{
+    ExitReason, InputEncodingPolicy, Operator, OperatorLifecycle,
+};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::exec::pipeline::{
@@ -735,86 +737,24 @@ impl OperatorLifecycle for TableWriterOperator {
         result
     }
 
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
         // An early downstream finish may end the driver while this receiver
-        // still owns an open actor. Start that exit before observing its join.
-        if !matches!(self.state, TableWriterState::Finished) {
-            self.stop_writer(false);
+        // still owns an open actor.
+        if self.state != TableWriterState::Finished {
+            self.stop_writer();
         }
-        if let Some(partial) = self.partial_aggregate.as_mut() {
-            partial.begin_exit()?;
-        }
-        Ok(())
-    }
-    fn observe_exit(&mut self) -> crate::exec::pipeline::operator::ExitObservation {
-        use crate::exec::pipeline::operator::ExitObservation;
-        let observing_exit = match self.state {
-            TableWriterState::Draining => {
-                self.writer_finish_requested
-                    && self.partial_child_finished()
-                    && !self.partial_output_available()
-            }
-            TableWriterState::Aborting | TableWriterState::Failed | TableWriterState::Finished => {
-                true
-            }
-            // The actor is serving this computation, not exiting. The step
-            // protocol advances it; it must not park active input dataflow.
-            TableWriterState::Open | TableWriterState::Producing => false,
-        };
-        if observing_exit {
-            self.writer.observe_actor_exit()
-        } else {
-            ExitObservation::exited()
-        }
-    }
-    fn visit_exits(
-        &mut self,
-        visit: &mut dyn FnMut(crate::exec::pipeline::operator::ExitObservation),
-    ) {
-        visit(self.observe_exit());
-        if let Some(partial) = self.partial_aggregate.as_mut() {
-            partial.visit_exits(visit);
-        }
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
         self.finish_blocked_intervals();
-        self.sync_metrics();
+        self.partial_aggregate
+            .as_mut()
+            .map_or(Ok(()), |partial| partial.begin_exit(reason))
+    }
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
         if let Some(partial) = self.partial_aggregate.as_mut() {
-            partial.close()?;
+            ready!(partial.poll_exit(cx));
         }
-        Ok(())
-    }
-
-    fn cancel(&mut self) {
-        self.stop_writer(false);
-    }
-    fn on_driver_failure(&mut self) {
-        self.stop_writer(true);
-    }
-
-    fn pending_finish(&self) -> Option<FinishWatch> {
-        let pending = match self.state {
-            TableWriterState::Draining => {
-                self.writer_finish_requested
-                    && self.partial_child_finished()
-                    && !self.partial_output_available()
-                    && (!self.writer.is_done() || !self.writer.actor_exited())
-            }
-            TableWriterState::Aborting => !self.writer.is_done() || !self.writer.actor_exited(),
-            TableWriterState::Failed | TableWriterState::Finished => !self.writer.actor_exited(),
-            TableWriterState::Open | TableWriterState::Producing => false,
-        };
-        if !pending {
-            None
-        } else if self.writer.is_done() && !self.writer.actor_exited() {
-            // Terminal publication can precede the executor wrapper's exit,
-            // which has no completion observable of its own.
-            Some(FinishWatch::RecheckAfter(std::time::Duration::from_millis(
-                1,
-            )))
-        } else {
-            Some(FinishWatch::Notify(Arc::clone(&self.readiness_observable)))
-        }
+        let exit = ready!(self.writer.poll_exit(cx));
+        self.sync_metrics();
+        Poll::Ready(exit)
     }
 }
 
@@ -1162,7 +1102,7 @@ impl TableWriterOperator {
 }
 
 impl TableWriterOperator {
-    fn stop_writer(&mut self, failed: bool) {
+    fn stop_writer(&mut self) {
         if matches!(
             self.state,
             TableWriterState::Finished | TableWriterState::Aborting
@@ -1172,23 +1112,11 @@ impl TableWriterOperator {
         self.state = TableWriterState::Aborting;
         self.input = None;
         self.pending_append = None;
-        let child = self.partial_aggregate.as_mut().map(|partial| {
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                if failed {
-                    partial.on_driver_failure();
-                } else {
-                    partial.cancel();
-                }
-            }))
-        });
         self.writer.request_abort();
         self.aggregate_output = None;
         self.writer_completion = None;
         self.finish_blocked_intervals();
         self.sync_metrics();
-        if let Some(Err(payload)) = child {
-            std::panic::resume_unwind(payload);
-        }
     }
 
     #[cfg(test)]
@@ -1213,14 +1141,6 @@ impl TableWriterOperator {
             .as_ref()
             .is_none_or(ChildStep::is_complete)
     }
-    fn partial_output_available(&self) -> bool {
-        self.aggregate_output.is_some()
-            || self
-                .partial_aggregate
-                .as_ref()
-                .is_some_and(ChildStep::runnable)
-    }
-
     fn has_remaining_output(&self) -> bool {
         !self.emitted_row_count
             || self
@@ -1458,7 +1378,7 @@ impl TableWriterOperator {
     }
 
     fn fail_attempt(&mut self) {
-        self.stop_writer(true);
+        self.stop_writer();
     }
 
     fn finish_blocked_intervals(&self) {

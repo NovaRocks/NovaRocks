@@ -173,9 +173,6 @@ pub enum ExchangeCallOutcome {
 
 #[derive(Clone, Debug)]
 pub enum ExchangeDemandCallOutcome {
-    /// The destination lifecycle owner fenced this exact route. This is not
-    /// SenderStopped, Consumed or proof that local request captures exited.
-    RouteRetired(ExchangeStreamIdentity),
     Observed(
         std::num::NonZeroUsize,
         Vec<(
@@ -233,6 +230,15 @@ impl ExchangeCallActivity {
         }
     }
 
+    /// Report that cleaning up one call failed.
+    pub fn report_cleanup(&self, cause: super::TaskIoError) {
+        if let Some(binding) = &self.task_memory {
+            binding
+                .control
+                .report_cleanup(&crate::runtime::task::ExecutionFailure::from_domain(cause));
+        }
+    }
+
     pub fn report_memory_limit(&self) {
         if let Some(binding) = &self.task_memory
             && let Err(cause) = binding.context.check_limit()
@@ -258,12 +264,10 @@ impl ExchangeCallActivity {
     #[cfg(any(test, novarocks_dev_controls))]
     pub fn for_test_with_task_memory(
         context: novarocks_memory::MemoryTrackingContext,
+        control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
         on_exit: impl FnOnce() + Send + 'static,
     ) -> Self {
-        Self::new(None, on_exit).with_task_memory(Some(&ExchangeCallMemory {
-            context,
-            control: Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
-        }))
+        Self::new(None, on_exit).with_task_memory(Some(&ExchangeCallMemory { context, control }))
     }
 }
 

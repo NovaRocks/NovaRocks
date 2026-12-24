@@ -28,7 +28,9 @@ use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::task::Waker;
 use std::thread::{self, JoinHandle};
 
-use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
+use novarocks_execution::runtime::execution_health::{
+    ExecutionExitOrigin, ExecutionExitStage, ExecutionHealth,
+};
 use novarocks_execution_types::failure::FailureProjection;
 use novarocks_memory::LaneShards;
 
@@ -265,7 +267,13 @@ impl RootProducerExitObservation {
     }
     fn report(&self, kind: RootProducerPoolFailure) {
         if let Some(origin) = self.origin() {
-            self.0.health.report_unresolved(origin, kind.failure_fact());
+            let stage = match kind {
+                RootProducerPoolFailure::Turn => ExecutionExitStage::Execution,
+                _ => ExecutionExitStage::Cleanup,
+            };
+            self.0
+                .health
+                .report_unresolved(origin, stage, kind.failure_fact());
         }
     }
     fn metadata_fault(&self, cell: usize, payload: Option<PanicPayload>) {
@@ -1201,8 +1209,11 @@ fn settle_exit(
                 slot.running = false;
             }
             if let Some(origin) = origin {
-                core.health
-                    .report_unresolved(origin, RootProducerPoolFailure::Metadata.failure_fact());
+                core.health.report_unresolved(
+                    origin,
+                    ExecutionExitStage::Cleanup,
+                    RootProducerPoolFailure::Metadata.failure_fact(),
+                );
             }
             if let Err(secondary) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
                 core.state.lock().expect("root producer pool lock").slots[ticket.index]

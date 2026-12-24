@@ -28,6 +28,7 @@ use std::sync::Weak;
 use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::Poll;
 
 #[cfg(novarocks_dev_controls)]
 use novarocks_execution::runtime::exchange::TestEventObserver;
@@ -590,7 +591,6 @@ pub struct RpcRootResultSession {
     _registration: RootProducerRegistration,
     _wake_subscription: ObserverSubscription,
     exit: RootProducerExitObservation,
-    exit_observable: Arc<Observable>,
 }
 
 // The pool owns this work independently of the externally retained facade.
@@ -692,24 +692,12 @@ impl RpcRootPreparation {
     pub(crate) fn request_rollback(&self) {
         let _ = self.wake.request_cancel();
     }
-    pub(crate) fn poll_exit(&self) -> RootWorkExitProgress {
-        let pool = match self
-            .observation
-            .poll(RootExitOwner::Preparation, &self.readiness)
-        {
-            Ok(status) => status,
-            Err(_) => return RootWorkExitProgress::Unresolved,
-        };
-        let pool = match pool {
-            RootProducerExitStatus::Pending => RootWorkExitProgress::Pending,
-            RootProducerExitStatus::NoJobInstalled | RootProducerExitStatus::Exited => {
-                RootWorkExitProgress::Exited
-            }
-            RootProducerExitStatus::Unresolved => RootWorkExitProgress::Unresolved,
-        };
-        join_root_exit_progress(
-            pool,
-            self.authority.poll_preparation_input_exit(&self.readiness),
+    pub(crate) fn poll_exit(&self) -> Poll<()> {
+        poll_root_exit(
+            self.observation
+                .poll(RootExitOwner::Preparation, &self.readiness),
+            &self.authority,
+            |authority| authority.poll_preparation_input_exit(&self.readiness),
         )
     }
     pub(crate) fn adopt_runtime(&self) {
@@ -800,13 +788,6 @@ impl RpcRootResultSession {
                 };
                 preparation.install_root(child).map_err(io_error)?;
             }
-            let exit_observable = Arc::new(
-                Observable::try_bounded_retained(
-                    1,
-                    Arc::clone(&metadata) as Arc<dyn std::any::Any + Send + Sync>,
-                )
-                .map_err(io_error)?,
-            );
             let shared = Arc::new(RootSessionState {
                 node,
                 channel,
@@ -885,7 +866,6 @@ impl RpcRootResultSession {
                 _registration: registration,
                 _wake_subscription: subscription,
                 exit,
-                exit_observable,
             }))
         };
         match origin {
@@ -1532,19 +1512,12 @@ impl RootResultSession for RpcRootResultSession {
             published
         }
     }
-    fn producer_exit_observable(&self) -> Arc<Observable> {
-        self.exit_observable.clone()
-    }
-    fn poll_producer_exit(&self, waker: &std::task::Waker) -> RootWorkExitProgress {
-        let pool = match self.exit.poll(RootExitOwner::Runtime, waker) {
-            Ok(RootProducerExitStatus::Exited) => RootWorkExitProgress::Exited,
-            Ok(RootProducerExitStatus::Pending) => RootWorkExitProgress::Pending,
-            Ok(RootProducerExitStatus::Unresolved | RootProducerExitStatus::NoJobInstalled)
-            | Err(_) => RootWorkExitProgress::Unresolved,
-        };
-        // Pool completion can precede an independent issuer notification tail.
-        // Register both actual owners, including after the pool already exited.
-        join_root_exit_progress(pool, self.shared.authority.poll_input_exit(waker))
+    fn poll_producer_exit(&self, waker: &std::task::Waker) -> Poll<()> {
+        poll_root_exit(
+            self.exit.poll(RootExitOwner::Runtime, waker),
+            &self.shared.authority,
+            |authority| authority.poll_input_exit(waker),
+        )
     }
     fn abort(&self, reason: ResultAbort) {
         self.shared.request_abort(reason);
@@ -1952,6 +1925,23 @@ fn join_root_exit_progress(
         }
         _ => RootWorkExitProgress::Pending,
     }
+}
+
+/// The job's own state decides. A failed registration does not end a running
+/// job, and a failed notification is over.
+fn poll_root_exit<E>(
+    job: Result<RootProducerExitStatus, E>,
+    authority: &RootInputAuthority,
+    poll_input: impl FnOnce(&RootInputAuthority) -> RootWorkExitProgress,
+) -> Poll<()> {
+    if matches!(job, Ok(RootProducerExitStatus::Pending) | Err(_)) {
+        return Poll::Pending;
+    }
+    // A failed cleanup keeps the input position, and nobody is left to return it.
+    if poll_input(authority) == RootWorkExitProgress::Pending && authority.notification_running() {
+        return Poll::Pending;
+    }
+    Poll::Ready(())
 }
 fn io_error<E>(source: E) -> TaskIoError
 where

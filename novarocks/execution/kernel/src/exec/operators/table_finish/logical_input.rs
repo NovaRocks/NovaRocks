@@ -23,7 +23,7 @@ use crate::exec::operators::logical_change_summary::{
     SourceBoundSummaryInput, SummaryCoverage, SummaryFailure, SummaryRead, summary_failure,
 };
 use crate::exec::operators::setop::union_all_shared::UnionAllSharedState;
-use crate::exec::pipeline::operator::{ConstructionFailure, DriverBlockDeadline};
+use crate::exec::pipeline::operator::{ConstructionFailure, DriverBlockDeadline, ExitReason};
 use crate::exec::pipeline::{
     input::{RawInput, derived_raw_input},
     shape::{ReceiverPreparation, ReceiverSlot, SourceDrain},
@@ -32,6 +32,7 @@ use crate::exec::pipeline::{
 use crate::runtime::observable::ObserverSubscription;
 use novarocks_result_types::{PerKind, SummaryKind, SummaryValue};
 use std::sync::Mutex;
+use std::task::{Context, Poll};
 
 pub(crate) struct LogicalTableFinishOperatorFactory {
     core: TableFinishOperatorFactory,
@@ -630,32 +631,19 @@ impl OperatorLifecycle for LogicalTableFinishOperator {
         self.core.activate(state)?;
         self.writer.activate(state)
     }
-    fn cancel(&mut self) {
-        self.writer.cancel();
-        self.core.cancel();
-        self.receiver.discard();
-        self.writer_pending = None;
-    }
-    fn on_driver_failure(&mut self) {
-        self.cancel();
-    }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        let writer = self.writer.begin_exit();
-        let core = self.core.begin_exit();
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+        let writer = self.writer.begin_exit(reason);
+        let core = self.core.begin_exit(reason);
         self.receiver.discard();
         self.writer_pending = None;
         writer.and(core)
     }
-    fn visit_exits(
-        &mut self,
-        visit: &mut dyn FnMut(crate::exec::pipeline::operator::ExitObservation),
-    ) {
-        self.writer.visit_exits(visit);
-        self.core.visit_exits(visit);
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        let writer = self.writer.close();
-        let core = self.core.close();
-        writer.and(core)
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        let writer = self.writer.poll_exit(cx);
+        let core = self.core.poll_exit(cx);
+        if writer.is_pending() {
+            return Poll::Pending;
+        }
+        core
     }
 }

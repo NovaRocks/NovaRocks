@@ -24,7 +24,8 @@ use super::super::demand_test_support::{Collector, Pages, SourceOwner, integer, 
 use super::super::*;
 use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
 use crate::exec::operators::LimitOperatorFactory;
-use crate::exec::pipeline::operator::OperatorLifecycle;
+use crate::exec::pipeline::operator::{ExitReason, OperatorLifecycle};
+use crate::exec::pipeline::operator_exit::{ExitWait, test_support::poll_driver_exit};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::shape::{ControlStep, Source, Transform};
 use crate::exec::pipeline::step::{StepResult, WaitReason};
@@ -137,10 +138,9 @@ fn limit_retires_undemanded_input_but_drains_its_last_output_before_eos_and_actu
             0,
             "EOS cannot overtake that output"
         );
-        assert_eq!(owner.exits_started.load(Ordering::Acquire), 1);
         assert_eq!(
-            owner.cancels.load(Ordering::Acquire),
-            0,
+            *owner.exits.lock().unwrap(),
+            [ExitReason::DemandEnded],
             "normal withdrawal is not Task cancellation"
         );
         open.store(true, Ordering::Release);
@@ -148,22 +148,24 @@ fn limit_retires_undemanded_input_but_drains_its_last_output_before_eos_and_actu
         driver.set_ready();
         assert_eq!(
             driver.process(Duration::from_secs(1)),
-            DriverState::PendingFinish
+            DriverState::Finished
         );
         assert_eq!(*values.lock().unwrap(), vec![7]);
         assert_eq!(finishes.load(Ordering::Acquire), 1);
+        assert!(poll_driver_exit(&mut driver).is_pending());
+        let (wake, observed) = driver.exit_wait();
         owner.exited.store(true, Ordering::Release);
         owner.event.notify_observers();
-        let terminal = driver.process(Duration::from_secs(1));
-        match &late_failure {
-            None => assert_eq!(terminal, DriverState::Finished),
-            Some(expected) => match terminal {
-                DriverState::Failed(actual) => assert!(actual.same_occurrence(expected)),
-                other => panic!("the actual final owner failure precedes success: {other:?}"),
-            },
-        }
+        assert_ne!(wake.generation(), observed);
+        assert!(poll_driver_exit(&mut driver).is_ready());
+        let control = driver.runtime_state.error_state();
+        assert!(control.error().is_none(), "a late exit error is cleanup");
         assert_eq!(
-            owner.exits_started.load(Ordering::Acquire),
+            control.local_cleanup_count(),
+            u64::from(late_failure.is_some())
+        );
+        assert_eq!(
+            owner.exits.lock().unwrap().len(),
             1,
             "exit starts once across all driver revisits"
         );
@@ -191,8 +193,8 @@ fn zero_limit_driver_retires_its_direct_source_before_any_pull() {
             DriverState::Finished
         );
         assert_eq!(owner.polls.load(Ordering::Acquire), expected_pulls);
-        assert_eq!(owner.exits_started.load(Ordering::Acquire), 1);
-        assert_eq!(owner.cancels.load(Ordering::Acquire), 0);
+        assert!(poll_driver_exit(&mut driver).is_ready());
+        assert_eq!(owner.exits.lock().unwrap().len(), 1);
         assert_eq!(*values.lock().unwrap(), expected_values);
     }
 }
@@ -232,19 +234,19 @@ fn shared_limit_wakes_a_parked_sibling_without_requesting_another_input() {
     parked.set_ready();
     assert_eq!(
         parked.process(Duration::from_secs(1)),
-        DriverState::PendingFinish
-    );
-    assert_eq!(parked_owner.polls.load(Ordering::Acquire), polls_on_park);
-    assert_eq!(parked_owner.exits_started.load(Ordering::Acquire), 1);
-    assert_eq!(parked_owner.cancels.load(Ordering::Acquire), 0);
-    assert_eq!(*values.lock().unwrap(), vec![11, 7]);
-
-    parked_owner.exited.store(true, Ordering::Release);
-    parked_owner.event.notify_observers();
-    assert_eq!(
-        parked.process(Duration::from_secs(1)),
         DriverState::Finished
     );
+    assert_eq!(parked_owner.polls.load(Ordering::Acquire), polls_on_park);
+    assert_eq!(
+        *parked_owner.exits.lock().unwrap(),
+        [ExitReason::DemandEnded]
+    );
+    assert_eq!(*values.lock().unwrap(), vec![11, 7]);
+
+    assert!(poll_driver_exit(&mut parked).is_pending());
+    parked_owner.exited.store(true, Ordering::Release);
+    parked_owner.event.notify_observers();
+    assert!(poll_driver_exit(&mut parked).is_ready());
     assert_eq!(parked_owner.polls.load(Ordering::Acquire), polls_on_park);
 }
 
@@ -273,28 +275,24 @@ fn shared_limit_keeps_the_original_error_from_an_already_admitted_pull() {
         Err(failure)
     }));
     let mut second = limit_driver(&factory, 1, pages, values.clone(), state);
-    assert_eq!(
-        second.process(Duration::from_secs(1)),
-        DriverState::PendingFinish
-    );
-    assert_eq!(second_owner.polls.load(Ordering::Acquire), 1);
-    assert_eq!(*values.lock().unwrap(), vec![7]);
-
-    second_owner.exited.store(true, Ordering::Release);
-    second_owner.event.notify_observers();
     match second.process(Duration::from_secs(1)) {
         DriverState::Failed(actual) => assert!(actual.same_occurrence(&original)),
         other => panic!("admitted pull failure must survive shared exhaustion: {other:?}"),
     }
+    assert_eq!(*values.lock().unwrap(), vec![7]);
+
+    second_owner.exited.store(true, Ordering::Release);
+    assert!(poll_driver_exit(&mut second).is_ready());
     assert_eq!(second_owner.polls.load(Ordering::Acquire), 1);
 }
 
 struct Withdraw {
-    // Demand withdrawal ends data work; the independently observed control
-    // owner stays live until it has reported its possible late failure.
+    // Demand withdrawal ends data work; the operator stays until its own
+    // local work has ended and its possible late failure is reported.
     exited: Arc<AtomicBool>,
     closed: Arc<AtomicBool>,
     event: Arc<Observable>,
+    exit: ExitWait,
     retired: bool,
     late_failure: Arc<Mutex<Option<ExecutionFailure>>>,
 }
@@ -302,13 +300,18 @@ impl OperatorLifecycle for Withdraw {
     fn name(&self) -> &str {
         "DEMAND_WITHDRAWAL"
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+        assert_eq!(reason, ExitReason::DemandEnded);
         self.retired = true;
         Ok(())
     }
-    fn pending_finish(&self) -> Option<crate::exec::pipeline::operator::FinishWatch> {
-        (!self.exited.load(Ordering::Acquire))
-            .then(|| crate::exec::pipeline::operator::FinishWatch::Notify(self.event.clone()))
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        let exited = &self.exited;
+        std::task::ready!(
+            self.exit
+                .poll(&self.event, cx, || Ok(exited.load(Ordering::Acquire)))
+        )?;
+        Poll::Ready(self.late_failure.lock().unwrap().take().map_or(Ok(()), Err))
     }
 }
 impl StepOperator for Withdraw {
@@ -319,12 +322,8 @@ impl StepOperator for Withdraw {
         Some(self.event.clone())
     }
     fn poll_control(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<ControlStep> {
-        if let Some(failure) = self.late_failure.lock().unwrap().clone() {
-            return Err(failure);
-        }
-        Ok(if self.retired {
-            ControlStep::Runnable
-        } else if self.closed.load(Ordering::Acquire) {
+        assert!(!self.retired, "a leaving operator takes no control step");
+        Ok(if self.closed.load(Ordering::Acquire) {
             ControlStep::Withdrawn
         } else {
             ControlStep::Active
@@ -370,10 +369,10 @@ fn intermediate_control_withdrawal_retires_raw_custody_without_spending_a_data_t
             exited: withdrawal_exited.clone(),
             closed: closed.clone(),
             event: event.clone(),
+            exit: ExitWait::default(),
             retired: false,
-            late_failure: Arc::new(Mutex::new(None)),
+            late_failure: Arc::new(Mutex::new(late_failure.clone())),
         };
-        let control_failure = receiver.late_failure.clone();
         let finishes = Arc::new(AtomicUsize::new(0));
         let collector = Transform::hydrating(Collector {
             open: Arc::new(AtomicBool::new(true)),
@@ -405,8 +404,7 @@ fn intermediate_control_withdrawal_retires_raw_custody_without_spending_a_data_t
         );
         assert_eq!(tracker.current(), 0);
         assert_eq!(owner.polls.load(Ordering::Acquire), 1);
-        assert_eq!(owner.exits_started.load(Ordering::Acquire), 1);
-        assert_eq!(owner.cancels.load(Ordering::Acquire), 0);
+        assert_eq!(*owner.exits.lock().unwrap(), [ExitReason::DemandEnded]);
         assert_eq!(
             finishes.load(Ordering::Acquire),
             0,
@@ -414,30 +412,22 @@ fn intermediate_control_withdrawal_retires_raw_custody_without_spending_a_data_t
         );
         assert_eq!(
             driver.process(Duration::from_secs(1)),
-            DriverState::PendingFinish
+            DriverState::Finished
         );
         assert_eq!(finishes.load(Ordering::Acquire), 1);
-        if let Some(failure) = &late_failure {
-            *control_failure.lock().unwrap() = Some(failure.clone());
-            event.notify_observers();
-            assert_eq!(
-                driver.process(Duration::from_secs(1)),
-                DriverState::PendingFinish
-            );
-        }
+        assert!(poll_driver_exit(&mut driver).is_pending());
         withdrawal_exited.store(true, Ordering::Release);
         event.notify_observers();
         owner.exited.store(true, Ordering::Release);
         owner.event.notify_observers();
-        let terminal = driver.process(Duration::from_secs(1));
-        match late_failure {
-            None => assert_eq!(terminal, DriverState::Finished),
-            Some(expected) => match terminal {
-                DriverState::Failed(actual) => assert!(actual.same_occurrence(&expected)),
-                other => panic!("retired owner control failure must precede success: {other:?}"),
-            },
-        }
-        assert_eq!(owner.exits_started.load(Ordering::Acquire), 1);
+        assert!(poll_driver_exit(&mut driver).is_ready());
+        let control = driver.runtime_state.error_state();
+        assert!(control.error().is_none(), "a late exit error is cleanup");
+        assert_eq!(
+            control.local_cleanup_count(),
+            u64::from(late_failure.is_some())
+        );
+        assert_eq!(owner.exits.lock().unwrap().len(), 1);
     }
 }
 

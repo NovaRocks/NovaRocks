@@ -43,7 +43,9 @@ impl PreparedTaskExecution {
     fn launch(self, initial: Option<super::super::ExecutionFailure>) -> TestExecution {
         let (tx, stopped) = oneshot::channel();
         let mut job = self.into_execution_job(tx);
-        job.start(initial);
+        if job.start(initial) == StartOutcome::Unstarted {
+            futures::executor::block_on(std::future::poll_fn(|cx| job.poll_unstarted(cx)));
+        }
         TestExecution { job, stopped }
     }
 }

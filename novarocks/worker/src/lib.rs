@@ -48,9 +48,11 @@ pub mod connector_batch_transform;
 pub mod connector_write_runtime;
 mod convergence;
 mod coordination;
+#[cfg(novarocks_dev_controls)]
+pub use coordination::ports::ThreadExitWake;
 pub use coordination::ports::{
-    ExecutionOutcome, PreparationFailure, PreparationWork, PreparedTask, StoppedExecution,
-    TaskEndpoints, TaskPreparer,
+    ExecutionOutcome, PreparationFailure, PreparationRollback, PreparationWork, PreparedTask,
+    StartOutcome, StoppedExecution, TaskEndpoints, TaskPreparer,
 };
 #[cfg(novarocks_dev_controls)]
 pub use coordination::publication::TaskStatusRead;

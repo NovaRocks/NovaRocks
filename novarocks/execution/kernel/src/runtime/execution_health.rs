@@ -63,17 +63,29 @@ impl fmt::Display for ExecutionExitOrigin {
     }
 }
 
+/// What the fault stopped. A failed execution may replace a derived peer
+/// abort. A failed cleanup never decides the Task.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExecutionExitStage {
+    Execution,
+    Cleanup,
+}
+
 /// Neutral facts only. Copying this record cannot prolong an originating
 /// failure graph or any execution owner, and grants no Task conclusion.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExecutionExitFault {
     origin: ExecutionExitOrigin,
+    stage: ExecutionExitStage,
     fact: FailureFact,
 }
 
 impl ExecutionExitFault {
     pub const fn origin(self) -> ExecutionExitOrigin {
         self.origin
+    }
+    pub const fn stage(self) -> ExecutionExitStage {
+        self.stage
     }
     pub const fn fact(self) -> FailureFact {
         self.fact
@@ -84,8 +96,9 @@ impl fmt::Display for ExecutionExitFault {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
-            "unresolved execution exit: origin={} class={:?} evidence={:?} reason={} row={:?} resource={:?} representation={:?}",
+            "unresolved execution exit: origin={} stage={:?} class={:?} evidence={:?} reason={} row={:?} resource={:?} representation={:?}",
             self.origin,
+            self.stage,
             self.fact.class(),
             self.fact.evidence(),
             self.fact.reason(),
@@ -161,8 +174,17 @@ impl ExecutionHealth {
         })
     }
 
-    pub fn report_unresolved(&self, origin: ExecutionExitOrigin, fact: FailureFact) {
-        let fault = ExecutionExitFault { origin, fact };
+    pub fn report_unresolved(
+        &self,
+        origin: ExecutionExitOrigin,
+        stage: ExecutionExitStage,
+        fact: FailureFact,
+    ) {
+        let fault = ExecutionExitFault {
+            origin,
+            stage,
+            fact,
+        };
         if let Some(local) = &self.local {
             let _ = local.set(fault);
             return;

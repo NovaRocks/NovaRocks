@@ -193,7 +193,7 @@ impl TaskContext {
 
     pub(crate) fn set_final_status(&self, err: impl Into<ExecutionFailure>) {
         self.runtime_state.error_state().set_error(err.into());
-        // Stop subscriptions own eventual wakeup, including PendingFinish.
+        // Stop subscriptions own eventual wakeup, including that of a leaving driver.
         // This fanout is only a hint: adjudication may follow this call, or
         // the owner may have set stop while a publication fence delays notice.
         self.event_scheduler.enqueue_all_blocked();

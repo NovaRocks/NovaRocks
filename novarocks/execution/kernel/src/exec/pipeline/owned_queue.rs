@@ -188,10 +188,6 @@ impl<T> Drop for OwnedPermit<T> {
 }
 
 impl<T> Receiver<T> {
-    pub(crate) fn close(&mut self) {
-        self.0.state.lock().unwrap().accepting = false;
-    }
-
     pub(crate) fn try_recv(&mut self) -> Result<T, error::TryRecvError> {
         let mut state = self.0.state.lock().unwrap();
         if let Some(value) = state.values.pop_front() {
@@ -322,16 +318,15 @@ mod tests {
     }
 
     #[test]
-    fn receiver_close_wins_before_original_publication_callback() {
-        let (sender, mut receiver) = channel(1);
+    fn a_dropped_receiver_wins_before_original_publication_callback() {
+        let (sender, receiver) = channel(1);
         sender.prepare(None).unwrap();
         let permit = sender.clone().try_reserve_owned().ok().unwrap();
-        receiver.close();
+        drop(receiver);
         assert_eq!(
             permit.publish(7, || panic!("closed queue attempted publication")),
             Ok::<_, ()>(false)
         );
-        assert_eq!(receiver.try_recv(), Err(error::TryRecvError::Disconnected));
         assert_eq!(sender.capacity(), 1);
     }
 }

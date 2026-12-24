@@ -41,6 +41,7 @@ use crate::exec::chunk::ChunkSchema;
 use crate::exec::node::table_write_relation::WriterMultiplexRelationSchema;
 use crate::exec::pipeline::driver::{Driver, DriverState};
 use crate::exec::pipeline::global_driver_executor::{DriverGroupCompletion, DriverRunner};
+use crate::exec::pipeline::operator_exit::test_support::{ExitProbe, poll_driver_exit};
 use crate::exec::pipeline::task_context::TaskContext;
 use novarocks_connector_api::connector::write_stack::ConnectorWriterHandle;
 
@@ -257,24 +258,23 @@ fn next_running_output(operator: &mut dyn Operator, state: &RuntimeState) -> Ste
     }
     panic!("finite partial fixture must emit its next prefix");
 }
-fn exits_ready(operator: &mut dyn Operator) -> bool {
-    let mut ready = true;
-    operator.visit_exits(&mut |exit| {
-        assert!(
-            exit.failure.is_none(),
-            "writer owner has no unconsumed required failure"
-        );
-        assert!(
-            exit.unresolved_exit.is_none(),
-            "writer owner has no unknown exit incident"
-        );
-        match exit.progress {
-            crate::exec::pipeline::operator::ExitProgress::Pending(_)
-            | crate::exec::pipeline::operator::ExitProgress::Unresolved(_) => ready = false,
-            crate::exec::pipeline::operator::ExitProgress::Exited => {}
+/// Advances a begun exit only when its own waker asks for it.
+fn wait_for_exit(operator: &mut dyn Operator) -> ExecutionResult<()> {
+    let probe = ExitProbe::new();
+    loop {
+        let wakes = probe.wakes();
+        match probe.poll(operator) {
+            Poll::Ready(result) => return result,
+            Poll::Pending => assert!(
+                poll_until(|| probe.wakes() > wakes, Duration::from_secs(5)),
+                "a waiting exit must be woken"
+            ),
         }
-    });
-    ready
+    }
+}
+fn leave(operator: &mut dyn Operator, reason: ExitReason) -> ExecutionResult<()> {
+    operator.begin_exit(reason)?;
+    wait_for_exit(operator)
 }
 
 struct OneChunkSource {
@@ -297,16 +297,11 @@ struct CollectSink {
 struct ProjectedInputObserver {
     value_slot: SlotId,
     values: Arc<std::sync::Mutex<Vec<i64>>>,
-    cancelled: bool,
 }
 
 impl OperatorLifecycle for ProjectedInputObserver {
     fn name(&self) -> &str {
         "projected_input_observer"
-    }
-
-    fn cancel(&mut self) {
-        self.cancelled = true;
     }
 }
 
@@ -357,7 +352,6 @@ struct StreamingPartial {
     outputs: VecDeque<Chunk>,
     accepted_rows: Arc<AtomicUsize>,
     finishing: bool,
-    cancelled: bool,
     observable: Arc<Observable>,
 }
 
@@ -368,7 +362,6 @@ impl StreamingPartial {
             outputs: VecDeque::new(),
             accepted_rows,
             finishing: false,
-            cancelled: false,
             observable: Arc::new(Observable::new()),
         }
     }
@@ -394,12 +387,6 @@ impl StreamingPartial {
 impl OperatorLifecycle for StreamingPartial {
     fn name(&self) -> &str {
         "streaming_partial"
-    }
-
-    fn cancel(&mut self) {
-        self.cancelled = true;
-        self.outputs.clear();
-        self.observable.defer_notify().arm();
     }
 }
 
@@ -439,14 +426,10 @@ impl TransformKernel for StreamingPartial {
 struct TypedFailurePartial {
     error: ExecutionFailure,
     operation: crate::runtime::task::PipelineOperation,
-    cancelled: bool,
 }
 impl OperatorLifecycle for TypedFailurePartial {
     fn name(&self) -> &str {
         "TypedFailurePartial"
-    }
-    fn cancel(&mut self) {
-        self.cancelled = true;
     }
 }
 impl InputEncodingPolicy for TypedFailurePartial {}
@@ -499,7 +482,6 @@ fn typed_failure_composite_writer_preserves_partial_cause_and_aborts_actual_writ
                     TypedFailurePartial {
                         error: original.clone(),
                         operation,
-                        cancelled: false,
                     },
                 )));
 
@@ -513,22 +495,21 @@ fn typed_failure_composite_writer_preserves_partial_cause_and_aborts_actual_writ
             ));
             let error = failure(&mut operator, &state, operation);
             assert_eq!(error, original);
+            // The failed step itself stops the writer, before any exit.
             assert!(poll_until(
-                || operator.pending_finish().is_none(),
+                || stats.aborted.load(Ordering::Relaxed) == 1,
                 Duration::from_secs(5)
             ));
+            leave(&mut operator, ExitReason::Failed).unwrap();
             assert_eq!(stats.aborted.load(Ordering::Relaxed), 1);
             assert_eq!(stats.finished.load(Ordering::Relaxed), 0);
-            operator.close().unwrap();
         }
     }
 }
 
 struct OneShotPartial {
     output_on_push: Option<Chunk>,
-    output: Option<Chunk>,
     finishing: bool,
-    cancelled: bool,
     observable: Arc<Observable>,
 }
 
@@ -536,9 +517,7 @@ impl OneShotPartial {
     fn new(output: Chunk) -> Self {
         Self {
             output_on_push: Some(output),
-            output: None,
             finishing: false,
-            cancelled: false,
             observable: Arc::new(Observable::new()),
         }
     }
@@ -547,12 +526,6 @@ impl OneShotPartial {
 impl OperatorLifecycle for OneShotPartial {
     fn name(&self) -> &str {
         "one_shot_partial"
-    }
-
-    fn cancel(&mut self) {
-        self.cancelled = true;
-        self.output = None;
-        self.observable.defer_notify().arm();
     }
 }
 
@@ -1659,11 +1632,7 @@ fn prepared_writer_does_not_open_connector_until_activation() {
         || stats.opened.load(Ordering::Acquire) == 1,
         Duration::from_secs(5)
     ));
-    operator.cancel();
-    assert!(poll_until(
-        || operator.pending_finish().is_none(),
-        Duration::from_secs(5)
-    ));
+    leave(operator.as_mut(), ExitReason::Canceled).unwrap();
 }
 
 #[test]
@@ -1677,14 +1646,17 @@ fn prepared_writer_abort_does_not_wait_for_an_unstarted_actor() {
     install_construction(operator.as_mut(), &state);
     operator.prepare().expect("prepare writer");
     operator.bind_runtime_state(&state).expect("bind writer");
-    operator.cancel();
+    operator.begin_exit(ExitReason::Canceled).unwrap();
 
     assert_eq!(stats.opened.load(Ordering::Acquire), 0);
     assert!(matches!(
         operator.drive_for_test(&state).unwrap().next,
         NextStep::Finished
     ));
-    assert!(operator.pending_finish().is_none());
+    assert!(matches!(
+        ExitProbe::new().poll(operator.as_mut()),
+        Poll::Ready(Ok(()))
+    ));
 }
 
 #[test]
@@ -1761,7 +1733,6 @@ fn connector_writer_and_partial_aggregate_share_the_projected_target_page() {
             ProjectedInputObserver {
                 value_slot: projection_layout.slots()[0],
                 values: Arc::clone(&observed),
-                cancelled: false,
             },
         )));
 
@@ -2063,7 +2034,12 @@ fn streaming_partial_outputs_block_input_then_resume_and_continue_while_draining
         .finish_for_test(&state)
         .expect("signal EOS once with accepted work outstanding");
     assert!(
-        operator.pending_finish().is_none(),
+        !operator
+            .kernel_for_test()
+            .partial_aggregate
+            .as_ref()
+            .unwrap()
+            .is_complete(),
         "partial continuation remains dataflow work"
     );
     let mut outputs = vec![first.output.unwrap(), second.output.unwrap()];
@@ -2190,11 +2166,7 @@ fn drive_large_partial(refuse: bool) {
         let partial = partial.as_any().downcast_ref::<BinaryArray>().unwrap();
         assert_eq!(partial.value(0), value);
         drop(output);
-        operator.cancel();
-        assert!(poll_until(
-            || exits_ready(&mut operator),
-            Duration::from_secs(5)
-        ));
+        leave(&mut operator, ExitReason::Canceled).unwrap();
         drop(operator);
         assert_eq!(memory.current(), 0);
         return;
@@ -2223,10 +2195,7 @@ fn drive_large_partial(refuse: bool) {
         || stats.aborted.load(Ordering::Relaxed) == 1,
         Duration::from_secs(5)
     ));
-    assert!(poll_until(
-        || exits_ready(&mut operator),
-        Duration::from_secs(5)
-    ));
+    leave(&mut operator, ExitReason::Failed).unwrap();
     drop(operator);
     assert_eq!(memory.current(), 0);
 }
@@ -2397,11 +2366,7 @@ fn assert_sparse_packer_splits_1024_channels(
     assert_eq!(operator.kernel_for_test().partial_channels, CHANNELS);
     assert_eq!(next_channel, CHANNELS);
     assert!(matches!(next, NextStep::NeedInput));
-    operator.cancel();
-    assert!(poll_until(
-        || exits_ready(&mut operator),
-        Duration::from_secs(5)
-    ));
+    leave(&mut operator, ExitReason::Canceled).unwrap();
     output_batches
 }
 
@@ -2517,14 +2482,13 @@ fn cancelling_one_driver_aborts_only_its_own_writer() {
         Duration::from_secs(5)
     ));
 
-    first.cancel();
+    first.begin_exit(ExitReason::Canceled).unwrap();
     assert!(poll_until(
         || stats.aborted.load(Ordering::Relaxed) == 1,
         Duration::from_secs(5)
     ));
     assert_eq!(stats.aborted.load(Ordering::Relaxed), 1);
-    // A second cancel of the same driver is idempotent.
-    first.cancel();
+    wait_for_exit(first.as_mut()).unwrap();
     assert_eq!(stats.aborted.load(Ordering::Relaxed), 1);
 
     // The other driver is untouched and still finishes normally.
@@ -2651,26 +2615,7 @@ fn writer_finish_error_without_a_result_drives_draining_to_terminal_failure() {
         error.detail().contains("finish connector writer"),
         "{error}"
     );
-    operator.on_driver_failure();
-    assert!(
-        poll_until(
-            || {
-                let mut pending = false;
-                operator.visit_exits(&mut |exit| {
-                    if matches!(
-                        exit.report_to(&state.error_state()),
-                        crate::exec::pipeline::operator::ExitProgress::Pending(_)
-                            | crate::exec::pipeline::operator::ExitProgress::Unresolved(_)
-                    ) {
-                        pending = true;
-                    }
-                });
-                !pending
-            },
-            Duration::from_secs(5)
-        ),
-        "actual actor join completes"
-    );
+    leave(&mut operator, ExitReason::Failed).unwrap();
     assert_eq!(aborted.load(Ordering::Relaxed), 1);
 }
 
@@ -2735,6 +2680,10 @@ fn driver_resumes_after_mandatory_writer_finish_to_deliver_its_output() {
         );
         std::thread::yield_now();
     }
+    assert!(poll_until(
+        || poll_driver_exit(&mut driver).is_ready(),
+        Duration::from_secs(5)
+    ));
     assert_eq!(stats.finish_started.load(Ordering::Acquire), 1);
     assert_eq!(stats.appended_rows.load(Ordering::Acquire), 3);
     let chunks = collected.lock().expect("collected chunks");
@@ -2743,6 +2692,42 @@ fn driver_resumes_after_mandatory_writer_finish_to_deliver_its_output() {
     assert_eq!(columns.row_counts.value(0), 3);
     assert_eq!(stats.finished.load(Ordering::Relaxed), 1);
     assert_eq!(stats.aborted.load(Ordering::Relaxed), 0);
+}
+
+#[test]
+fn writer_waits_for_its_seal_as_a_running_step_and_is_woken_by_it() {
+    let stats = Arc::new(WriteExecutionStats::default());
+    let finish_gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let mut execution = TestWriteExecution::new(Arc::clone(&stats));
+    execution.finish_gate = Some(finish_gate.clone());
+    let state = test_runtime_state();
+    let factory = writer_factory(&writer_fixture(Arc::new(execution)), &state);
+    let mut operator = factory.create(1, 0);
+    bind(&mut operator, &state);
+    complete_input(operator.as_mut(), &state, input_chunk(vec![1, 2])).expect("append");
+    operator.finish_for_test(&state).expect("signal EOS");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let wait = loop {
+        let step = operator.drive_for_test(&state).expect("drain");
+        assert!(step.output.is_none(), "nothing is produced before the seal");
+        if let NextStep::Wait(wait) = step.next
+            && stats.finish_started.load(Ordering::Acquire) == 1
+            && !wait.is_ready()
+        {
+            break wait;
+        }
+        assert!(Instant::now() < deadline, "writer finish was not entered");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    finish_gate.add_permits(1);
+    assert!(poll_until(|| wait.is_ready(), Duration::from_secs(5)));
+    let outputs = wait_for_output(&mut operator, &state).expect("sealed output");
+    let columns = TableWriteRelationColumns::try_from_relation(&outputs[0]).expect("columns");
+    assert_eq!(columns.row_counts.value(0), 2);
+    leave(operator.as_mut(), ExitReason::Finished).unwrap();
+    assert_eq!(stats.finished.load(Ordering::Acquire), 1);
+    assert_eq!(stats.aborted.load(Ordering::Acquire), 0);
 }
 
 #[test]
@@ -3000,17 +2985,18 @@ fn fragment_cancel_waits_for_writer_abort_and_releases_queued_memory() {
             .unwrap_err()
             .same_occurrence(&submitted_failure)
     );
-    let task = DriverRunner::new(
+    let mut task = DriverRunner::new(
         driver,
         Arc::clone(&completion),
         fragment,
         Duration::from_millis(10),
     );
-    let mut task = task
-        .finish_due_to_abort()
-        .expect("driver must remain pending while writer abort is in flight");
+    let probe = ExitProbe::new();
+    assert!(
+        task.exit_step(&mut probe.context()).is_pending(),
+        "driver must remain pending while writer abort is in flight"
+    );
     assert!(!abort_started.load(Ordering::Acquire));
-    assert!(task.has_pending_finish());
     assert!(memory.current() > 0, "in-flight append retains its input");
     assert!(
         queued_input.current() > 0,
@@ -3034,13 +3020,12 @@ fn fragment_cancel_waits_for_writer_abort_and_releases_queued_memory() {
         0,
         "cancel must release queued Arrow input"
     );
+    assert!(task.exit_step(&mut probe.context()).is_pending());
+    let wakes = probe.wakes();
     abort_gate.notify_one();
-    assert!(poll_until(
-        || !task.has_pending_finish(),
-        Duration::from_secs(5)
-    ));
+    assert!(poll_until(|| probe.wakes() > wakes, Duration::from_secs(5)));
     assert!(
-        task.finish_due_to_abort().is_none(),
+        task.exit_step(&mut probe.context()).is_ready(),
         "driver must become terminal after the writer actor joins"
     );
     let error = rx
@@ -3093,23 +3078,10 @@ fn required_partial_withdrawal_is_an_invariant_failure_and_aborts_its_actor() {
         matches!(failure.cause(),ExecutionFailureCause::Writer(cause) if cause.cause()==&WriterFailure::PartialDemandClosed)
     );
     assert!(state.error().unwrap().same_occurrence(&failure));
-    operator.on_driver_failure();
-    assert!(poll_until(
-        || {
-            let mut pending = false;
-            operator.visit_exits(&mut |exit| match exit.report_to(&state.error_state()) {
-                crate::exec::pipeline::operator::ExitProgress::Pending(_)
-                | crate::exec::pipeline::operator::ExitProgress::Unresolved(_) => pending = true,
-                crate::exec::pipeline::operator::ExitProgress::Exited => {}
-            });
-            !pending
-        },
-        Duration::from_secs(5)
-    ));
+    leave(&mut operator, ExitReason::Failed).unwrap();
     assert_eq!(stats.aborted.load(Ordering::Acquire), 1);
     assert_eq!(stats.finished.load(Ordering::Acquire), 0);
     assert_eq!(stats.appended_rows.load(Ordering::Acquire), 0);
-    operator.close().unwrap();
 }
 
 #[test]
@@ -3238,7 +3210,12 @@ fn writer_holds_append_until_child_accepts_and_finish_until_child_completes() {
     );
     assert!(!operator.kernel_for_test().writer_finish_requested);
     assert!(
-        operator.pending_finish().is_none(),
+        !operator
+            .kernel_for_test()
+            .partial_aggregate
+            .as_ref()
+            .unwrap()
+            .is_complete(),
         "mandatory child work must remain dataflow-drivable"
     );
     assert_eq!(child.finishes.load(Ordering::Acquire), 1);
@@ -3270,20 +3247,7 @@ fn writer_holds_append_until_child_accepts_and_finish_until_child_completes() {
     assert_eq!(stats.finished.load(Ordering::Acquire), 1);
     assert_eq!(stats.aborted.load(Ordering::Acquire), 0);
     assert_eq!(child.seals.load(Ordering::Acquire), 1);
-    operator.begin_exit().unwrap();
-    assert!(poll_until(
-        || {
-            let mut pending = false;
-            operator.visit_exits(&mut |exit| match exit.report_to(&state.error_state()) {
-                crate::exec::pipeline::operator::ExitProgress::Pending(_)
-                | crate::exec::pipeline::operator::ExitProgress::Unresolved(_) => pending = true,
-                crate::exec::pipeline::operator::ExitProgress::Exited => {}
-            });
-            !pending
-        },
-        Duration::from_secs(5)
-    ));
-    operator.close().unwrap();
+    leave(&mut operator, ExitReason::Finished).unwrap();
     drop(outputs);
     drop(operator);
     assert_eq!(memory.current(), 0);
@@ -3291,7 +3255,7 @@ fn writer_holds_append_until_child_accepts_and_finish_until_child_completes() {
 }
 
 #[test]
-fn terminal_writer_keeps_pending_finish_until_actor_handle_exits() {
+fn a_finished_writer_leaves_only_after_its_actor_returns() {
     let stats = Arc::new(WriteExecutionStats::default());
     let execution = Arc::new(TestWriteExecution::new(stats));
     let runtime_state = test_runtime_state();
@@ -3324,22 +3288,126 @@ fn terminal_writer_keeps_pending_finish_until_actor_handle_exits() {
             NextStep::Finished
         ));
     });
+    writer.begin_exit(ExitReason::Finished).unwrap();
+    let probe = ExitProbe::new();
     assert!(
-        writer.pending_finish().is_some(),
+        probe.poll(&mut writer).is_pending(),
         "live actor prevents actual stop"
     );
     gate.add_permits(1);
+    assert!(poll_until(|| probe.wakes() > 0, Duration::from_secs(5)));
+    assert!(matches!(probe.poll(&mut writer), Poll::Ready(Ok(()))));
+}
+
+#[test]
+fn a_cancelled_exit_waits_for_the_actor_and_returns_its_abort_error_once() {
+    use crate::runtime::task::{ExecutionFailureCause, connector_failure::ConnectorOperation};
+    struct RefusingAbort {
+        catalog_handle: CatalogHandle,
+        opened: Arc<AtomicBool>,
+        started: Arc<AtomicBool>,
+        gate: Arc<Notify>,
+    }
+    struct RefusingAbortWriter {
+        started: Arc<AtomicBool>,
+        gate: Arc<Notify>,
+    }
+    #[async_trait::async_trait]
+    impl ConnectorWriteExecution for RefusingAbort {
+        fn catalog_handle(&self) -> &CatalogHandle {
+            &self.catalog_handle
+        }
+        async fn open_writer(
+            &self,
+            _: ConnectorOpenWriterRequest,
+        ) -> Result<Box<dyn ConnectorBatchWriter>, ConnectorError> {
+            self.opened.store(true, Ordering::Release);
+            Ok(Box::new(RefusingAbortWriter {
+                started: self.started.clone(),
+                gate: self.gate.clone(),
+            }))
+        }
+    }
+    #[async_trait::async_trait]
+    impl ConnectorBatchWriter for RefusingAbortWriter {
+        async fn append(&mut self, _: RecordBatch) -> Result<(), ConnectorError> {
+            Ok(())
+        }
+        async fn finish(&mut self) -> Result<Vec<ConnectorCommitFragment>, ConnectorError> {
+            panic!("a cancelled writer must not finish")
+        }
+        async fn abort(&mut self) -> Result<(), ConnectorError> {
+            self.started.store(true, Ordering::Release);
+            self.gate.notified().await;
+            Err(ConnectorError::new(
+                ConnectorErrorKind::PermissionDenied,
+                "abort refused",
+            ))
+        }
+    }
+
+    let opened = Arc::new(AtomicBool::new(false));
+    let started = Arc::new(AtomicBool::new(false));
+    let gate = Arc::new(Notify::new());
+    let execution = Arc::new(RefusingAbort {
+        catalog_handle: catalog_handle(),
+        opened: opened.clone(),
+        started: started.clone(),
+        gate: gate.clone(),
+    });
+    let state = test_runtime_state();
+    let mut operator = writer_factory(&writer_fixture(execution), &state).create(1, 0);
+    bind(&mut operator, &state);
     assert!(poll_until(
-        || matches!(
-            writer
-                .kernel_for_test_mut()
-                .writer
-                .observe_actor_exit()
-                .progress,
-            crate::exec::pipeline::operator::ExitProgress::Exited
-        ),
+        || opened.load(Ordering::Acquire),
         Duration::from_secs(5)
     ));
+    operator.begin_exit(ExitReason::Canceled).unwrap();
+    assert!(poll_until(
+        || started.load(Ordering::Acquire),
+        Duration::from_secs(5)
+    ));
+    let probe = ExitProbe::new();
+    assert!(
+        probe.poll(operator.as_mut()).is_pending(),
+        "the connector's abort is still running"
+    );
+    let wakes = probe.wakes();
+
+    gate.notify_one();
+    assert!(poll_until(|| probe.wakes() > wakes, Duration::from_secs(5)));
+    let Poll::Ready(Err(failure)) = probe.poll(operator.as_mut()) else {
+        panic!("the exit returns the abort error");
+    };
+    let ExecutionFailureCause::Connector(source) = failure.cause() else {
+        panic!("an abort error keeps its connector cause: {failure:?}");
+    };
+    assert_eq!(source.operation(), ConnectorOperation::AbortWriter);
+    assert_eq!(source.cause().kind(), ConnectorErrorKind::PermissionDenied);
+    assert!(matches!(probe.poll(operator.as_mut()), Poll::Ready(Ok(()))));
+    assert!(state.error().is_none(), "an abort error is only cleanup");
+}
+
+#[test]
+fn a_finished_writer_is_not_aborted_whatever_ends_its_driver() {
+    for reason in [
+        ExitReason::Finished,
+        ExitReason::DemandEnded,
+        ExitReason::Canceled,
+        ExitReason::Failed,
+    ] {
+        let stats = Arc::new(WriteExecutionStats::default());
+        let execution = Arc::new(TestWriteExecution::new(stats.clone()));
+        let state = test_runtime_state();
+        let mut operator = writer_factory(&writer_fixture(execution), &state).create(1, 0);
+        bind(&mut operator, &state);
+        complete_input(operator.as_mut(), &state, input_chunk(vec![1])).expect("append");
+        operator.finish_for_test(&state).expect("signal EOS");
+        wait_for_output(&mut operator, &state).expect("sealed output");
+        leave(operator.as_mut(), reason).unwrap();
+        assert_eq!(stats.finished.load(Ordering::Acquire), 1, "{reason:?}");
+        assert_eq!(stats.aborted.load(Ordering::Acquire), 0, "{reason:?}");
+    }
 }
 
 #[test]

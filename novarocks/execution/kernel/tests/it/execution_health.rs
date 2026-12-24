@@ -63,17 +63,27 @@ fn local_execution_keeps_its_first_neutral_fault() {
         live: Some(1),
         committed: Some(1),
     });
-    health.report_unresolved(ExecutionExitOrigin::Local, first);
+    health.report_unresolved(
+        ExecutionExitOrigin::Local,
+        ExecutionExitStage::Cleanup,
+        first,
+    );
     let original = health.failure().unwrap();
     assert_eq!(original.origin(), ExecutionExitOrigin::Local);
+    assert_eq!(original.stage(), ExecutionExitStage::Cleanup);
     assert_eq!(original.fact(), first);
     assert!(!health.is_healthy());
-    health.report_unresolved(ExecutionExitOrigin::Local, fact(65001));
+    health.report_unresolved(
+        ExecutionExitOrigin::Local,
+        ExecutionExitStage::Cleanup,
+        fact(65001),
+    );
     health.report_unresolved(
         ExecutionExitOrigin::Task {
             identity: identity(),
             phase: TaskFailurePhase::Preparation,
         },
+        ExecutionExitStage::Cleanup,
         fact(65002),
     );
     assert_eq!(health.failure(), Some(original));
@@ -100,7 +110,7 @@ fn concurrent_reporters_observe_one_actual_winner_without_overwrite() {
             let start = Arc::clone(&start);
             std::thread::spawn(move || {
                 start.wait();
-                health.report_unresolved(origin, fact);
+                health.report_unresolved(origin, ExecutionExitStage::Cleanup, fact);
                 health.failure().expect("one reporter has published")
             })
         })
@@ -162,6 +172,7 @@ fn task_origin_fact_does_not_retain_the_actual_execution_source() {
             identity: task,
             phase: TaskFailurePhase::Execution,
         },
+        ExecutionExitStage::Cleanup,
         projected,
     );
     let copy = health.failure().unwrap();
@@ -212,8 +223,16 @@ fn worker_routes_facts_only_to_the_original_weak_task_registration() {
     let weak = Arc::downgrade(&notice);
     let registration = worker.register_task(task, weak.clone()).unwrap();
     assert!(worker.register_task(task, weak.clone()).is_none());
-    worker.report_unresolved(ExecutionExitOrigin::TaskWithoutPhase(other), fact(65005));
-    worker.report_unresolved(ExecutionExitOrigin::TaskWithoutPhase(task), fact(65004));
+    worker.report_unresolved(
+        ExecutionExitOrigin::TaskWithoutPhase(other),
+        ExecutionExitStage::Cleanup,
+        fact(65005),
+    );
+    worker.report_unresolved(
+        ExecutionExitOrigin::TaskWithoutPhase(task),
+        ExecutionExitStage::Cleanup,
+        fact(65004),
+    );
     assert!(worker.failure().is_none());
     assert_eq!(notice.0.load(Ordering::Acquire), 1);
     drop(notice);
@@ -222,9 +241,17 @@ fn worker_routes_facts_only_to_the_original_weak_task_registration() {
     let next = Arc::downgrade(&successor);
     let next_registration = worker.register_task(task, next).unwrap();
     drop(registration);
-    worker.report_unresolved(ExecutionExitOrigin::TaskWithoutPhase(task), fact(65004));
+    worker.report_unresolved(
+        ExecutionExitOrigin::TaskWithoutPhase(task),
+        ExecutionExitStage::Cleanup,
+        fact(65004),
+    );
     assert_eq!(successor.0.load(Ordering::Acquire), 1);
     drop(next_registration);
-    worker.report_unresolved(ExecutionExitOrigin::TaskWithoutPhase(task), fact(65005));
+    worker.report_unresolved(
+        ExecutionExitOrigin::TaskWithoutPhase(task),
+        ExecutionExitStage::Cleanup,
+        fact(65005),
+    );
     assert_eq!(successor.0.load(Ordering::Acquire), 1);
 }

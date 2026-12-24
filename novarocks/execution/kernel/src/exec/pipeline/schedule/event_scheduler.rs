@@ -20,8 +20,7 @@
 //! - Associates dependency events with blocked driver keys and wake-up queues.
 //! - Coalesces notifications and returns blocked tasks to worker threads.
 //! - Filters stale observable identity/generation events without polling operators.
-//! - Holds drivers in `PendingFinish` until a finish watch fires or a requested
-//!   recheck is due.
+//! - Holds leaving drivers until one of their operators or a Task stop wakes them.
 //!
 //! Key exported interfaces:
 //! - Types: `DriverKey`, `EventScheduler`.
@@ -41,7 +40,7 @@ use std::thread;
 use std::time::Instant;
 
 use crate::exec::pipeline::dependency::DependencyHandle;
-use crate::exec::pipeline::global_driver_executor::{DriverRunner, DriverRunners, ExecutorShared};
+use crate::exec::pipeline::global_driver_executor::{DriverRunner, ExecutorShared, Runners};
 use crate::exec::pipeline::operator::{BlockedReason, DriverBlockDeadline};
 use crate::exec::pipeline::schedule::observer::{Observable, PipelineObserver};
 use crate::runtime::dispatch_metrics::{
@@ -52,10 +51,9 @@ use crate::runtime::query_options::InstalledQueryDeadline;
 use tracing::debug;
 
 const EVENT_SCHEDULER_LOG_EVERY: u64 = 1024;
-/// Deadline token of a pending-finish recheck. Operator block deadlines carry
-/// their operator's token; this one belongs to the driver.
-const PENDING_FINISH_RECHECK_TOKEN: u64 = u64::MAX;
-const QUERY_DEADLINE_RECHECK_TOKEN: u64 = u64::MAX - 1;
+/// Operator block deadlines carry their operator's token; this one belongs to
+/// the query.
+const QUERY_DEADLINE_RECHECK_TOKEN: u64 = u64::MAX;
 static EVENT_SCHEDULER_MISSING_OBS_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
 static EVENT_SCHEDULER_BLOCKED_ADD_LOG_COUNT: AtomicU64 = AtomicU64::new(0);
 
@@ -408,7 +406,7 @@ impl EventDispatcherState {
             .collect()
     }
 
-    fn close_and_drain(&self) -> DriverRunners {
+    fn close_and_drain(&self) -> Runners {
         if self.shutdown.swap(true, Ordering::AcqRel) {
             return Vec::new();
         }
@@ -442,7 +440,7 @@ pub(crate) struct EventDispatcherCloser {
 impl EventDispatcherCloser {
     /// Closes the dispatcher, joins its thread and returns drivers that were
     /// still parked on it.
-    pub(crate) fn close_and_join(self) -> DriverRunners {
+    pub(crate) fn close_and_join(self) -> Runners {
         let tasks = self.state.close_and_drain();
         let _ = self.thread.join();
         tasks
@@ -504,7 +502,7 @@ impl EventDispatcher {
     }
 
     #[cfg(test)]
-    pub(crate) fn close_and_drain(&self) -> DriverRunners {
+    pub(crate) fn close_and_drain(&self) -> Runners {
         self.state.close_and_drain()
     }
 
@@ -712,7 +710,7 @@ impl EventScheduler {
         let _ = self.shutdown_and_take_blocked();
     }
 
-    pub(crate) fn shutdown_and_take_blocked(&self) -> DriverRunners {
+    pub(crate) fn shutdown_and_take_blocked(&self) -> Runners {
         let mut blocked_guard = self.blocked.lock().expect("event scheduler blocked lock");
         let mut queue_guard = self
             .reschedule_queue
@@ -898,95 +896,45 @@ impl EventScheduler {
             .is_some_and(|shared| shared.admission_closed.load(Ordering::Acquire))
     }
 
-    /// Parks a driver whose asynchronous owners still hold finish work until
-    /// one of their finish watches fires or a requested recheck is due.
-    ///
-    /// The pending question is asked here, on the worker, before any
-    /// scheduler lock is taken. A driver whose work ended meanwhile goes
-    /// straight back to a worker to complete.
-    pub(crate) fn add_pending_finish(
-        self: &Arc<Self>,
-        slot: &mut Option<Box<DriverRunner>>,
-    ) -> Result<bool, crate::runtime::observable::ObservableCapacityError> {
-        let task = slot.as_mut().expect("original pending-finish slot");
-        let Some(wait) = task.refresh_pending_finish_wait()? else {
-            // No foreign observation follows this check before the pure move.
-            let Some(shared) = self.shared.get() else {
-                return Ok(false);
-            };
-            let mut queue = shared.queue.lock().expect("global executor queue lock");
-            let mut task = slot.take().expect("one ready handoff");
-            task.set_ready();
-            shared.reserve_queue(&mut queue, 1);
-            ExecutorShared::push_ready(&mut queue, task, ReadyEnqueueCause::Notify);
-            shared.cv.notify_one();
-            return Ok(true);
-        };
+    /// Parks a driver that only waits for its operators to leave. Their exit
+    /// wakes and the Task's stop both advance the one observed generation, so
+    /// a completion racing with this call is caught by the recheck below.
+    pub(crate) fn park_exit(self: &Arc<Self>, task: Box<DriverRunner>) {
+        let (wake, generation) = task.exit_wait();
         let key = DriverKey::new(task.task_key(), task.driver_id());
         let block_epoch = self
             .next_block_epoch
             .fetch_add(1, Ordering::AcqRel)
             .wrapping_add(1);
-        self.register_finish_observer(task, Arc::clone(&wait.observable))?;
-        let terminal = if task.operator_terminal_signal_delivered() {
-            None
-        } else {
-            task.blocked_terminal_snapshot()
-                .filter(|(terminal, _)| !Arc::ptr_eq(terminal, &wait.observable))
-        };
-        if let Some((terminal, _)) = terminal.as_ref() {
-            self.register_readiness_observer(task, Arc::clone(terminal));
-        }
+        self.register_readiness_observer(&task, Arc::clone(&wake));
         let wake_now = {
             let mut blocked = self.blocked.lock().expect("event scheduler blocked lock");
-            if self.shutdown.load(Ordering::Acquire) || blocked.contains_key(&key) {
-                return Ok(false);
-            }
-            // Every preceding call only borrowed the original slot. The map
-            // becomes its unique owner at this one pure move.
-            let task = slot.take().expect("one blocked handoff");
+            debug_assert!(
+                !self.shutdown.load(Ordering::Acquire),
+                "a Task scheduler outlives its drivers"
+            );
             blocked.insert(
                 key,
                 BlockedDriver {
                     task,
-                    observable: Some((Arc::downgrade(&wait.observable), wait.generation)),
-                    terminal: terminal
-                        .as_ref()
-                        .map(|(terminal, generation)| (Arc::downgrade(terminal), *generation)),
+                    observable: Some((Arc::downgrade(&wake), generation)),
+                    terminal: None,
                     block_epoch,
                 },
             );
             let entry = blocked.get(&key).expect("blocked task was just inserted");
             entry.task.set_in_blocked(true);
-            // A driver whose operators have not heard of an abort yet needs a
-            // turn to deliver it. One that already did only waits for its
-            // owners: another abort turn would change nothing.
-            let wake_now = (entry.task.should_abort_immediately() || self.executor_closing())
-                && !entry.task.operator_terminal_signal_delivered();
-            self.install_earliest_deadline(
-                key,
-                entry,
-                wait.recheck_at
-                    .map(|at| DriverBlockDeadline::new(at, PENDING_FINISH_RECHECK_TOKEN)),
-            );
-            wake_now
+            self.install_earliest_deadline(key, entry, None);
+            // A driver that already left under a stopped Task only waits for
+            // its operators: executor shutdown has nothing to tell it.
+            (entry.task.should_abort_immediately() || self.executor_closing())
+                && !entry.task.exit_saw_stop()
         };
         if wake_now {
             self.enqueue(key);
         } else {
-            // A finish published between the question and parking.
-            self.enqueue_observable(
-                key,
-                &Arc::downgrade(&wait.observable),
-                wait.observable.generation(),
-            );
-            // Both watches can fire before the task enters the blocked map.
-            // Rechecking their generations closes both registration races.
-            if let Some((terminal, _)) = terminal.as_ref() {
-                self.enqueue_observable(key, &Arc::downgrade(terminal), terminal.generation());
-            }
+            self.enqueue_observable(key, &Arc::downgrade(&wake), wake.generation());
         }
-        Ok(true)
     }
 
     fn park_blocked(
@@ -1184,26 +1132,6 @@ impl EventScheduler {
         Ok(())
     }
 
-    /// Watches a driver's finish observable while it waits in `PendingFinish`.
-    /// Registration is once per driver and observable identity.
-    fn register_finish_observer(
-        self: &Arc<Self>,
-        task: &DriverRunner,
-        observable: Arc<Observable>,
-    ) -> Result<(), crate::runtime::observable::ObservableCapacityError> {
-        if !task.try_mark_finish_observer_registered(&observable) {
-            return Ok(());
-        }
-        let observer = Arc::new(PipelineObserver::new(
-            Arc::downgrade(self),
-            Arc::downgrade(&observable),
-            DriverKey::new(task.task_key(), task.driver_id()),
-            task.driver_id(),
-            task.task_key(),
-        ));
-        self.try_add_observer(observable, observer, ObserverKind::Finish)
-    }
-
     /// Data and stop events can share one driver-owned endpoint. Register
     /// once per endpoint even when the reported blocked reason changes.
     fn register_readiness_observer(
@@ -1221,35 +1149,13 @@ impl EventScheduler {
             task.driver_id(),
             task.task_key(),
         ));
-        self.add_observer(observable, observer, ObserverKind::Readiness);
+        self.add_observer(observable, observer);
     }
 
-    fn add_observer(
-        &self,
-        observable: Arc<Observable>,
-        observer: Arc<PipelineObserver>,
-        kind: ObserverKind,
-    ) {
-        self.try_add_observer(observable, observer, kind)
+    fn add_observer(&self, observable: Arc<Observable>, observer: Arc<PipelineObserver>) {
+        observable
+            .try_add_observer(Arc::new(move || observer.readiness_trigger()))
             .expect("observable registration capacity");
-    }
-    fn try_add_observer(
-        &self,
-        observable: Arc<Observable>,
-        observer: Arc<PipelineObserver>,
-        kind: ObserverKind,
-    ) -> Result<(), crate::runtime::observable::ObservableCapacityError> {
-        let callback: Arc<dyn Fn() + Send + Sync + 'static> = match kind {
-            ObserverKind::Readiness => {
-                let observer = Arc::clone(&observer);
-                Arc::new(move || observer.readiness_trigger())
-            }
-            ObserverKind::Finish => {
-                let observer = Arc::clone(&observer);
-                Arc::new(move || observer.finish_trigger())
-            }
-        };
-        observable.try_add_observer(callback)
     }
 
     fn notify_dispatcher(&self) {
@@ -1457,11 +1363,6 @@ impl EventScheduler {
         ExecutorShared::push_ready(&mut queue, task, cause);
         shared.cv.notify_one();
     }
-}
-
-enum ObserverKind {
-    Readiness,
-    Finish,
 }
 
 #[cfg(test)]

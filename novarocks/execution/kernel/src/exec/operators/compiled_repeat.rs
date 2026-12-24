@@ -265,17 +265,6 @@ impl OperatorLifecycle for RepeatOperator {
     fn name(&self) -> &str {
         &self.name
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.input = None;
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.input = None;
-        Ok(())
-    }
-    fn cancel(&mut self) {
-        self.input = None;
-    }
 }
 impl InputEncodingPolicy for RepeatOperator {}
 impl TransformKernel for RepeatOperator {

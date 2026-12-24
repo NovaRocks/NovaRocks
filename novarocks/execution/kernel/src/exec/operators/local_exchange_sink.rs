@@ -28,7 +28,7 @@
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
 use crate::exec::operators::local_exchange::LocalExchange;
-use crate::exec::pipeline::operator::OperatorLifecycle;
+use crate::exec::pipeline::operator::{ExitReason, OperatorLifecycle};
 use crate::exec::pipeline::{
     driver_step::DriverStep,
     input::PreparedInput,
@@ -118,15 +118,9 @@ impl OperatorLifecycle for LocalExchangeSinkOperator {
         &self.name
     }
 
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
         self.finish_producer();
         Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
-    }
-    fn cancel(&mut self) {
-        self.finish_producer();
     }
 }
 impl InputEncodingPolicy for LocalExchangeSinkOperator {

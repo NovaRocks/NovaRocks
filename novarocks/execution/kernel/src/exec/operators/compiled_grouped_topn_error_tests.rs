@@ -22,7 +22,9 @@
 //! resource behavior, with no timing, performance gate or product controller.
 
 use super::*;
-use crate::exec::pipeline::test_driver::TestDriver;
+use crate::exec::pipeline::{
+    operator::ExitReason, operator_exit::test_support::exit_now, test_driver::TestDriver,
+};
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 
@@ -242,8 +244,7 @@ fn compiled_grouped_topn_second_call_merge_data_survives_state_drop_and_keeps_fi
         first
     );
     assert_eq!(calls.signal_eos().unwrap_err(), first);
-    calls.operator_mut().cancel();
-    calls.operator_mut().close().unwrap();
+    exit_now(calls.operator_mut(), ExitReason::Failed).unwrap();
     drop(calls);
     drop(operator);
     drop(factory);
