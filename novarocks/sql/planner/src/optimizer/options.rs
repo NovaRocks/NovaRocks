@@ -55,6 +55,38 @@ impl std::str::FromStr for JoinDistributionType {
     }
 }
 
+/// User preference for changing the written order of joins.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum JoinReorderingStrategy {
+    None,
+    EliminateCrossJoins,
+    #[default]
+    Automatic,
+}
+
+impl JoinReorderingStrategy {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "NONE",
+            Self::EliminateCrossJoins => "ELIMINATE_CROSS_JOINS",
+            Self::Automatic => "AUTOMATIC",
+        }
+    }
+}
+
+impl std::str::FromStr for JoinReorderingStrategy {
+    type Err = &'static str;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.to_uppercase().as_str() {
+            "NONE" => Ok(Self::None),
+            "ELIMINATE_CROSS_JOINS" => Ok(Self::EliminateCrossJoins),
+            "AUTOMATIC" => Ok(Self::Automatic),
+            _ => Err("Expected NONE, ELIMINATE_CROSS_JOINS, or AUTOMATIC"),
+        }
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionOptimizerSettings {
     pub enable_ukfk_opt: bool,
@@ -101,6 +133,10 @@ pub struct SessionOptimizerSettings {
     /// Session override for `cbo_max_reorder_node` (None = default 50).
     pub max_reorder_node: Option<usize>,
     pub join_distribution_type: Option<JoinDistributionType>,
+    /// `None` means the default (`AUTOMATIC`).
+    pub join_reordering_strategy: Option<JoinReorderingStrategy>,
+    /// Maximum number of joins reordered as one group. `None` means the default.
+    pub max_reordered_joins: Option<usize>,
     /// Limit on the estimated size of one build copy for automatic broadcasts.
     pub join_max_broadcast_table_size_bytes: Option<u64>,
     /// Costing only. The real worker count stays frozen separately at admission.
@@ -121,6 +157,9 @@ pub struct SessionOptimizerSettings {
 
 impl SessionOptimizerSettings {
     pub const DEFAULT_JOIN_MAX_BROADCAST_TABLE_SIZE_BYTES: u64 = 100 << 20;
+    pub const DEFAULT_MAX_REORDERED_JOINS: usize = 8;
+    /// Trino 484's domain. At most 63 inputs keep one join set in a `u64`.
+    pub const MAX_REORDERED_JOINS_RANGE: std::ops::RangeInclusive<usize> = 2..=62;
 
     /// Declaration metadata from the original optimizer defaults. This is not
     /// a session initializer: live topology and resource overrides stay absent.
@@ -143,6 +182,8 @@ impl SessionOptimizerSettings {
             max_reorder_node_use_greedy: Some(original.reorder.max_reorder_node_use_greedy),
             max_reorder_node: Some(original.reorder.max_reorder_node),
             join_distribution_type: Some(original.cost_options.join_distribution_type),
+            join_reordering_strategy: Some(original.join_reordering_strategy),
+            max_reordered_joins: Some(original.max_reordered_joins),
             join_max_broadcast_table_size_bytes: Some(
                 original.cost_options.join_max_broadcast_table_size_bytes,
             ),
@@ -160,7 +201,7 @@ impl SessionOptimizerSettings {
         disabled_rules.sort();
         disabled_rules.dedup();
         format!(
-            "ukfk={};rewrite_prune={};cbo_prune={};update_prune={};elim_agg={};rules={:?};cse={:?};rf_max={:?};rf_min={:?};probe_min={:?};probe_sel={:?};global_rf={:?};mv={:?};static_pd={:?};dp={:?};greedy={:?};exhaustive={:?};dp_n={:?};greedy_n={:?};max_n={:?};join_distribution={:?};broadcast_bytes={:?};cost_workers={:?};effective_n={:?};query_mem={:?};cross_rf={:?}",
+            "ukfk={};rewrite_prune={};cbo_prune={};update_prune={};elim_agg={};rules={:?};cse={:?};rf_max={:?};rf_min={:?};probe_min={:?};probe_sel={:?};global_rf={:?};mv={:?};static_pd={:?};dp={:?};greedy={:?};exhaustive={:?};dp_n={:?};greedy_n={:?};max_n={:?};join_distribution={:?};join_reordering={:?};reordered_joins={:?};broadcast_bytes={:?};cost_workers={:?};effective_n={:?};query_mem={:?};cross_rf={:?}",
             self.enable_ukfk_opt,
             self.enable_query_rewrite_table_prune,
             self.enable_cbo_table_prune,
@@ -182,6 +223,8 @@ impl SessionOptimizerSettings {
             self.max_reorder_node_use_greedy,
             self.max_reorder_node,
             self.join_distribution_type.map(JoinDistributionType::as_str),
+            self.join_reordering_strategy.map(JoinReorderingStrategy::as_str),
+            self.max_reordered_joins,
             self.join_max_broadcast_table_size_bytes,
             self.cost_estimation_worker_count,
             self.effective_backend_count.map(f64::to_bits),
@@ -277,6 +320,10 @@ pub(crate) struct OptimizerOptions {
     /// match StarRocks; overridable via the `cbo_enable_dp/greedy_join_reorder`
     /// and `cbo_max_reorder_node*` session variables.
     pub reorder: ReorderOptions,
+    /// How far the optimizer may change the written join order.
+    pub join_reordering_strategy: JoinReorderingStrategy,
+    /// Maximum number of joins reordered as one group.
+    pub max_reordered_joins: usize,
     /// Physical operator cost-model options, including session resource-profile overrides.
     pub cost_options: CostOptions,
 }
@@ -295,6 +342,8 @@ impl OptimizerOptions {
             rf_max_count: 1024,
             allow_cross_exchange_rf: true,
             reorder: ReorderOptions::default(),
+            join_reordering_strategy: JoinReorderingStrategy::default(),
+            max_reordered_joins: SessionOptimizerSettings::DEFAULT_MAX_REORDERED_JOINS,
             cost_options: CostOptions::default(),
         }
     }
@@ -347,6 +396,12 @@ impl OptimizerOptions {
         }
         if let Some(v) = settings.max_reorder_node {
             opts.reorder.max_reorder_node = v;
+        }
+        if let Some(strategy) = settings.join_reordering_strategy {
+            opts.join_reordering_strategy = strategy;
+        }
+        if let Some(joins) = settings.max_reordered_joins {
+            opts.max_reordered_joins = joins;
         }
         if let Some(mode) = settings.join_distribution_type {
             opts.cost_options.join_distribution_type = mode;
