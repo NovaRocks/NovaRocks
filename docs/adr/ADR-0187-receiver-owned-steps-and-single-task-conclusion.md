@@ -53,7 +53,7 @@ code-anchors:
 | PipelineDriver / StepContext | 跨轮次状态归原 driver；一次工作仅短借控制和同一轮额度 | 私有 factory/profile 不进入按下标查找表；不跨返回或 await 保存借用 |
 | FailureProjection / FailureFact | 各领域投影自身原因到中立事实，包装仅转发 | 不带通用 retryable、SQL errno，不能用 Display 重新分类 |
 | TaskConclusionPort / accepted receipt | Worker 同一事务接受从 Accepted 起的原失败、取消、abort 和成功 seal | runtime、completion、Native 和 FE 不能再独立 first-wins |
-| OperatorOwner | 必需 finalization 的失败与附加 cleanup 分别报告。`poll_exit` 返回即算子退出，见 [ADR-0385](ADR-0385-runners-own-operator-exit-and-stop-waits-only-for-local-work.md) | 超时、协议终态或尚未返回的关闭不证明算子已退出 |
+| OperatorOwner | 必需 finalization 的失败与附加 cleanup 分别报告。`poll_exit` 返回即算子退出，见 [ADR-0387](ADR-0387-runners-own-operator-exit-and-stop-waits-only-for-local-work.md) | 超时、协议终态或尚未返回的关闭不证明算子已退出 |
 | ExecutionFailureInput | Query Application 消费原 fact、准确 site 与有界安全诊断 | 原 Rust source graph 不跨 wire；位置不是新的 Task 结论 |
 
 生产静态计划只走 [compiled v2 包路径](ADR-0185-compiled-packages-are-the-sole-static-plan-path.md)。这里的步骤与失败合同接在该唯一路径；残留的测试 evaluator 不能成为 v1 构造或解码后门。

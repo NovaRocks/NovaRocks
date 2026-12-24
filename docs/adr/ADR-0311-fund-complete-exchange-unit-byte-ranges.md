@@ -5,9 +5,9 @@ domain: [pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0337, ADR-0385]
+partially-superseded-by: [ADR-0337, ADR-0387]
 partially-superseded-by-scope:
-  ADR-0385: "Rule 3 for a stopped sender. It drops retained units without custody or route-stop evidence. Normal completion still needs custody."
+  ADR-0387: "Rule 3 for a stopped sender. It drops retained units without custody or route-stop evidence. Normal completion still needs custody."
 partially-supersedes:
   - "ADR-0209 rule 1 (per-Unit position grants)"
   - "ADR-0306-exchange-consumers-publish-ordered-input-prefixes rules 3 and 4 (all-stream handoff ordering and layout-based read-ahead)"
