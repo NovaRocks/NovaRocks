@@ -229,9 +229,9 @@ fn timestamp_constants_use_the_instant_or_local_wall_clock() {
 fn nanosecond_bounds_use_local_microseconds_without_scaling_other_metrics() {
     use crate::planning::dml::evidence_to_base_statistics;
     use novarocks_connector_types::{
-        StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence,
-        StatisticsEvidenceRevision, StatisticsMetricObservation, StatisticsMetricSource,
-        StatisticsMetricState, StatisticsNumericNature, StatisticsRowCoverage,
+        StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision,
+        StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
+        StatisticsNumericNature, StatisticsRowCoverage,
     };
 
     let ts = temporal(
@@ -245,7 +245,6 @@ fn nanosecond_bounds_use_local_microseconds_without_scaling_other_metrics() {
             queried.clone(),
             StatisticsMetricSource::CurrentManifest,
             StatisticsNumericNature::Exact,
-            StatisticsBasisRelation::Identical,
         ))
     };
     let evidence = StatisticsEvidence::try_new(
@@ -287,7 +286,6 @@ fn nanosecond_bounds_use_local_microseconds_without_scaling_other_metrics() {
                     queried,
                     StatisticsMetricSource::ConnectorArtifact,
                     StatisticsNumericNature::TwoSidedApproximate,
-                    StatisticsBasisRelation::Identical,
                 )),
             ),
         ]),

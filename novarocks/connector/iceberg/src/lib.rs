@@ -106,7 +106,6 @@ pub mod schema_mapping;
 mod snapshot_history;
 mod source_type;
 mod statistics_ancestry;
-pub mod statistics_basis;
 pub mod statistics_codec;
 pub mod stats_assembler;
 pub mod stats_loader;

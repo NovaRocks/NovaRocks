@@ -48,8 +48,8 @@ use crate::compiler::SessionOptimizerSettings;
 use crate::optimizer::statistics::Confidence;
 use crate::optimizer::stats_input::StatsSource;
 use novarocks_connector_types::{
-    StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision,
-    StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
+    StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric,
+    StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
     StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage,
 };
 
@@ -1380,14 +1380,12 @@ fn observed(
     value: StatisticsMetricValue,
     basis: StatisticsDataVersion,
     nature: StatisticsNumericNature,
-    relation: StatisticsBasisRelation,
 ) -> StatisticsMetricState {
     StatisticsMetricState::Available(StatisticsMetricObservation::new(
         value,
         basis,
         StatisticsMetricSource::CurrentManifest,
         nature,
-        relation,
     ))
 }
 
@@ -1401,9 +1399,8 @@ fn column(name: &str) -> novarocks_catalog_types::schema::ColumnDef {
     }
 }
 
-/// One answer can mix an exact count, a directional bound, and a value
-/// measured on an older basis. None of them may change how the others are
-/// admitted or labelled, and the whole answer must survive.
+/// One answer can mix an exact count and a directional bound. Neither may change
+/// how the other is admitted or labelled, and the whole answer must survive.
 #[test]
 fn a_mixed_answer_is_admitted_per_metric_without_cross_contamination() {
     let queried = version(b"data-v1");
@@ -1418,7 +1415,6 @@ fn a_mixed_answer_is_admitted_per_metric_without_cross_contamination() {
                     StatisticsMetricValue::U64(100),
                     queried.clone(),
                     StatisticsNumericNature::Exact,
-                    StatisticsBasisRelation::Identical,
                 ),
             ),
             (
@@ -1429,18 +1425,6 @@ fn a_mixed_answer_is_admitted_per_metric_without_cross_contamination() {
                     StatisticsMetricValue::F64(9.0),
                     queried.clone(),
                     StatisticsNumericNature::UpperBound,
-                    StatisticsBasisRelation::Identical,
-                ),
-            ),
-            (
-                StatisticsMetric::Minimum {
-                    column: std::sync::Arc::from("k"),
-                },
-                observed(
-                    StatisticsMetricValue::F64(1.0),
-                    version(b"data-v0"),
-                    StatisticsNumericNature::Exact,
-                    StatisticsBasisRelation::BasisIsSuperset,
                 ),
             ),
         ]),
@@ -1455,12 +1439,9 @@ fn a_mixed_answer_is_admitted_per_metric_without_cross_contamination() {
     assert_eq!(statistics.source, StatsSource::IcebergManifest);
 
     let k = statistics.columns.get("k").expect("column statistics");
-    // ...the bound beside it is admitted but not called exact...
+    // ...and the bound beside it is admitted but not called exact.
     assert_eq!(k.max_value.known_value(), Some(&9.0));
     assert_eq!(k.max_value.confidence(), Confidence::Estimated);
-    // ...and the one measured on another basis is skipped, without
-    // taking the rest of the answer down with it.
-    assert_eq!(k.min_value.known_value(), None);
 }
 
 /// A distinct count is the one statistic Puffin actually owns, and it is
@@ -1481,7 +1462,6 @@ fn an_approximate_distinct_count_reaches_the_optimizer_as_estimated() {
                 StatisticsMetricValue::F64(42.0),
                 queried,
                 StatisticsNumericNature::TwoSidedApproximate,
-                StatisticsBasisRelation::Identical,
             ),
         )]),
     )
@@ -1493,13 +1473,12 @@ fn an_approximate_distinct_count_reaches_the_optimizer_as_estimated() {
     assert_eq!(k.ndv.confidence(), Confidence::Estimated);
 }
 
-/// A sketch measured on rows the query will not read is not evidence about
-/// this query, however recent it is.
+/// Row-level DML and appends leave the nearest sketch on an older snapshot. It is
+/// still the best distinct count there is, so it is used, never as exact.
 #[test]
-fn a_distinct_count_measured_on_other_rows_is_not_admitted() {
-    let queried = version(b"data-v1");
+fn a_distinct_count_from_an_older_snapshot_is_admitted_as_estimated() {
     let evidence = StatisticsEvidence::try_new(
-        queried,
+        version(b"data-v1"),
         StatisticsEvidenceRevision::new(bytes::Bytes::from_static(b"rev-1")),
         StatisticsRowCoverage::AllVisibleRows,
         std::collections::BTreeMap::from([(
@@ -1510,35 +1489,6 @@ fn a_distinct_count_measured_on_other_rows_is_not_admitted() {
                 StatisticsMetricValue::F64(42.0),
                 version(b"data-v0"),
                 StatisticsNumericNature::TwoSidedApproximate,
-                StatisticsBasisRelation::BasisIsSubset,
-            ),
-        )]),
-    )
-    .expect("evidence");
-
-    let statistics = evidence_to_base_statistics(&evidence, &[column("k")]);
-    let k = statistics.columns.get("k").expect("column statistics");
-    assert_eq!(k.ndv.known_value(), None);
-}
-
-/// A compaction changes the snapshot without changing the rows, so its
-/// statistics still describe what the query will read.
-#[test]
-fn a_distinct_count_from_a_rewrite_only_ancestor_is_admitted() {
-    let queried = version(b"data-v1");
-    let evidence = StatisticsEvidence::try_new(
-        queried,
-        StatisticsEvidenceRevision::new(bytes::Bytes::from_static(b"rev-1")),
-        StatisticsRowCoverage::AllVisibleRows,
-        std::collections::BTreeMap::from([(
-            StatisticsMetric::ThetaNdv {
-                column: std::sync::Arc::from("k"),
-            },
-            observed(
-                StatisticsMetricValue::F64(42.0),
-                version(b"data-v0"),
-                StatisticsNumericNature::TwoSidedApproximate,
-                StatisticsBasisRelation::Identical,
             ),
         )]),
     )
@@ -1548,6 +1498,59 @@ fn a_distinct_count_from_a_rewrite_only_ancestor_is_admitted() {
     let k = statistics.columns.get("k").expect("column statistics");
     assert_eq!(k.ndv.known_value(), Some(&42.0));
     assert_eq!(k.ndv.confidence(), Confidence::Estimated);
+}
+
+/// An older distinct count is grounded evidence for the optimizer, however many
+/// rows were added since. Automatic broadcast relies on grounded values alone.
+#[test]
+fn an_older_distinct_count_is_grounded_beside_a_much_larger_current_row_count() {
+    let queried = version(b"data-v1");
+    let evidence = StatisticsEvidence::try_new(
+        queried.clone(),
+        StatisticsEvidenceRevision::new(bytes::Bytes::from_static(b"rev-1")),
+        StatisticsRowCoverage::AllVisibleRows,
+        std::collections::BTreeMap::from([
+            (
+                StatisticsMetric::RowCount,
+                observed(
+                    StatisticsMetricValue::U64(1_000_000_000),
+                    queried,
+                    StatisticsNumericNature::Exact,
+                ),
+            ),
+            (
+                StatisticsMetric::ThetaNdv {
+                    column: std::sync::Arc::from("k"),
+                },
+                observed(
+                    StatisticsMetricValue::F64(100.0),
+                    version(b"data-v0"),
+                    StatisticsNumericNature::TwoSidedApproximate,
+                ),
+            ),
+        ]),
+    )
+    .expect("evidence");
+
+    let base = evidence_to_base_statistics(&evidence, &[column("k")]);
+    let output = crate::analysis::OutputColumn {
+        column_id: crate::column_id::ColumnId(1),
+        name: "k".into(),
+        value_type: novarocks_scalar_types::FunctionValueType::new(
+            arrow::datatypes::DataType::Int64,
+            true,
+        ),
+        is_internal: false,
+    };
+    let (table, confidence) =
+        crate::optimizer::statistics::TableStatistics::try_from_base_stats_with_confidence(
+            &base,
+            &[output],
+        )
+        .expect("a known row count");
+    assert_eq!(table.row_count, 1_000_000_000);
+    assert_eq!(confidence, Confidence::Exact);
+    assert_eq!(table.column_stats["k"].grounded.ndv, Some(100.0));
 }
 
 /// The old whole-evidence gate dropped every metric as soon as delete files
@@ -1565,7 +1568,6 @@ fn an_inexact_answer_is_no_longer_discarded_wholesale() {
                 StatisticsMetricValue::U64(100),
                 queried,
                 StatisticsNumericNature::UpperBound,
-                StatisticsBasisRelation::Identical,
             ),
         )]),
     )
@@ -1592,7 +1594,6 @@ fn integer_bounds_are_not_silently_rounded_at_the_optimizer_boundary() {
                 StatisticsMetricValue::I64(unsafe_integer),
                 queried,
                 StatisticsNumericNature::Exact,
-                StatisticsBasisRelation::Identical,
             ),
         )]),
     )

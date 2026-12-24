@@ -17,8 +17,8 @@
 
 use bytes::Bytes;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, StatisticsBasisRelation, StatisticsDataVersion,
-    StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
+    ConnectorError, ConnectorErrorKind, StatisticsDataVersion, StatisticsEvidence,
+    StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
     StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,
     StatisticsRowCoverage,
 };
@@ -42,14 +42,12 @@ fn theta() -> StatisticsMetric {
 fn observation(
     basis: StatisticsDataVersion,
     nature: StatisticsNumericNature,
-    relation: StatisticsBasisRelation,
 ) -> StatisticsMetricObservation {
     StatisticsMetricObservation::new(
         StatisticsMetricValue::F64(7.0),
         basis,
         StatisticsMetricSource::ConnectorArtifact,
         nature,
-        relation,
     )
 }
 
@@ -78,7 +76,6 @@ fn no_connector_can_present_a_theta_sketch_as_an_exact_value() {
                     data_version(b"data-v1"),
                     source.clone(),
                     nature,
-                    StatisticsBasisRelation::Identical,
                 )),
             )]))
         };
@@ -101,56 +98,6 @@ fn no_connector_can_present_a_theta_sketch_as_an_exact_value() {
 }
 
 #[test]
-fn a_metric_measured_on_the_queried_version_cannot_claim_different_rows() {
-    let same_basis_claiming_divergence = evidence(BTreeMap::from([(
-        StatisticsMetric::RowCount,
-        StatisticsMetricState::Available(observation(
-            data_version(b"data-v1"),
-            StatisticsNumericNature::Exact,
-            StatisticsBasisRelation::BasisIsSuperset,
-        )),
-    )]));
-    assert!(same_basis_claiming_divergence.is_err());
-
-    evidence(BTreeMap::from([(
-        StatisticsMetric::RowCount,
-        StatisticsMetricState::Available(observation(
-            data_version(b"data-v0"),
-            StatisticsNumericNature::Exact,
-            StatisticsBasisRelation::BasisIsSuperset,
-        )),
-    )]))
-    .expect("an older basis paired with a non-identical relation is the normal ancestor case");
-}
-
-/// A compaction writes new files over the same logical rows. Such a basis is
-/// an older version whose row set is nonetheless identical, so the model has
-/// to be able to say both things at once — tying `Identical` to version
-/// equality would make this case inexpressible.
-#[test]
-fn an_older_basis_may_still_hold_the_same_rows() {
-    let rewritten = evidence(BTreeMap::from([(
-        theta(),
-        StatisticsMetricState::Available(observation(
-            data_version(b"data-v0"),
-            StatisticsNumericNature::TwoSidedApproximate,
-            StatisticsBasisRelation::Identical,
-        )),
-    )]))
-    .expect("a rewrite-only ancestor basis is identical in rows, not in version");
-
-    let Some(StatisticsMetricState::Available(observation)) = rewritten.metrics().get(&theta())
-    else {
-        panic!("metric must be available");
-    };
-    assert_ne!(observation.basis_version(), rewritten.data_version());
-    assert!(
-        observation.describes_queried_rows(),
-        "an identical row set is admissible however old the snapshot is"
-    );
-}
-
-#[test]
 fn one_evidence_carries_exact_bounded_and_ancestor_metrics_without_cross_contamination() {
     let evidence = evidence(BTreeMap::from([
         (
@@ -158,7 +105,6 @@ fn one_evidence_carries_exact_bounded_and_ancestor_metrics_without_cross_contami
             StatisticsMetricState::Available(observation(
                 data_version(b"data-v1"),
                 StatisticsNumericNature::Exact,
-                StatisticsBasisRelation::Identical,
             )),
         ),
         (
@@ -168,7 +114,6 @@ fn one_evidence_carries_exact_bounded_and_ancestor_metrics_without_cross_contami
             StatisticsMetricState::Available(observation(
                 data_version(b"data-v1"),
                 StatisticsNumericNature::UpperBound,
-                StatisticsBasisRelation::Identical,
             )),
         ),
         (
@@ -176,7 +121,6 @@ fn one_evidence_carries_exact_bounded_and_ancestor_metrics_without_cross_contami
             StatisticsMetricState::Available(observation(
                 data_version(b"data-v0"),
                 StatisticsNumericNature::TwoSidedApproximate,
-                StatisticsBasisRelation::BasisIsSuperset,
             )),
         ),
     ]))
@@ -205,38 +149,4 @@ fn one_evidence_carries_exact_bounded_and_ancestor_metrics_without_cross_contami
         evidence.row_coverage(),
         StatisticsRowCoverage::AllVisibleRows
     );
-}
-
-#[test]
-fn only_the_basis_decides_admission_never_the_numeric_nature() {
-    let queried = data_version(b"data-v1");
-
-    for nature in [
-        StatisticsNumericNature::Exact,
-        StatisticsNumericNature::UpperBound,
-        StatisticsNumericNature::LowerBound,
-        StatisticsNumericNature::TwoSidedApproximate,
-    ] {
-        assert!(
-            observation(queried.clone(), nature, StatisticsBasisRelation::Identical)
-                .describes_queried_rows(),
-            "{nature:?} measured on the queried version still describes it"
-        );
-    }
-
-    for relation in [
-        StatisticsBasisRelation::BasisIsSubset,
-        StatisticsBasisRelation::BasisIsSuperset,
-        StatisticsBasisRelation::Incomparable,
-    ] {
-        assert!(
-            !observation(
-                data_version(b"data-v0"),
-                StatisticsNumericNature::Exact,
-                relation
-            )
-            .describes_queried_rows(),
-            "an exact value on a {relation:?} basis still describes other rows"
-        );
-    }
 }

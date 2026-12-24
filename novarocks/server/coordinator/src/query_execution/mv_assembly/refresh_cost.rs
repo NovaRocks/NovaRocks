@@ -412,7 +412,6 @@ fn manifest_count(
     upper_bound: bool,
 ) -> Result<(u64, bool), String> {
     if let Some(StatisticsMetricState::Available(observed)) = evidence.metrics().get(metric)
-        && observed.describes_queried_rows()
         && observed.basis_version() == evidence.data_version()
         && observed.source() == &StatisticsMetricSource::CurrentManifest
         && let StatisticsMetricValue::U64(count) = observed.value()

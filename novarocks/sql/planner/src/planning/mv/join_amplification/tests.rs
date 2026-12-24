@@ -20,7 +20,7 @@ use std::sync::Arc;
 use arrow::datatypes::{DataType, Field};
 use bytes::Bytes;
 use novarocks_connector_types::{
-    StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsMetric,
+    StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsMetric,
     StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
     StatisticsMetricValue, StatisticsNumericNature,
 };
@@ -31,30 +31,29 @@ use crate::compiler::{
     SqlImvQualifiedFieldFacts, SqlMvRelationOccurrenceId,
 };
 
+fn version(token: &'static [u8]) -> StatisticsDataVersion {
+    StatisticsDataVersion::new(Bytes::from_static(token))
+}
+
+/// `distinct` is the key's NDV and the version it was measured on.
 fn evidence(
-    version: &'static [u8],
+    queried: &'static [u8],
     rows: u64,
     key: &str,
-    distinct: Option<(f64, StatisticsBasisRelation)>,
+    distinct: Option<(f64, StatisticsDataVersion)>,
 ) -> StatisticsEvidence {
-    let version = StatisticsDataVersion::new(Bytes::from_static(version));
+    let queried = version(queried);
     let count = StatisticsMetricObservation::new(
         StatisticsMetricValue::U64(rows),
-        version.clone(),
+        queried.clone(),
         StatisticsMetricSource::CurrentManifest,
         StatisticsNumericNature::Exact,
-        StatisticsBasisRelation::Identical,
     );
     let mut metrics = std::collections::BTreeMap::from([(
         StatisticsMetric::RowCount,
         StatisticsMetricState::Available(count),
     )]);
-    if let Some((value, relation)) = distinct {
-        let basis = if relation == StatisticsBasisRelation::Identical {
-            version.clone()
-        } else {
-            StatisticsDataVersion::new(Bytes::from_static(b"unrelated"))
-        };
+    if let Some((value, basis)) = distinct {
         metrics.insert(
             StatisticsMetric::ThetaNdv {
                 column: Arc::from(key),
@@ -64,12 +63,11 @@ fn evidence(
                 basis,
                 StatisticsMetricSource::ConnectorArtifact,
                 StatisticsNumericNature::TwoSidedApproximate,
-                relation,
             )),
         );
     }
     StatisticsEvidence::try_new(
-        version,
+        queried,
         StatisticsEvidenceRevision::new(Bytes::from_static(b"original-revision")),
         StatisticsRowCoverage::AllVisibleRows,
         metrics,
@@ -109,17 +107,12 @@ fn estimate(
 
 #[test]
 fn content_join_uses_the_original_delta_counts_and_the_correct_unchanged_endpoint() {
-    let left = evidence(
-        b"L@To",
-        100,
-        "left_key",
-        Some((7.0, StatisticsBasisRelation::Identical)),
-    );
+    let left = evidence(b"L@To", 100, "left_key", Some((7.0, version(b"L@To"))));
     let right = evidence(
         b"R@From",
         1000,
         "right_key_at_from",
-        Some((100.0, StatisticsBasisRelation::Identical)),
+        Some((100.0, version(b"R@From"))),
     );
     assert_eq!(estimate(&left, &right, 10, 0), Some(10.0));
     assert_eq!(estimate(&left, &right, 0, 20), Some(5.0));
@@ -127,24 +120,29 @@ fn content_join_uses_the_original_delta_counts_and_the_correct_unchanged_endpoin
 }
 
 #[test]
-fn content_join_refuses_missing_or_stale_ndv_and_keeps_original_empty_row_evidence() {
-    let left = evidence(
-        b"L@To",
-        100,
-        "left_key",
-        Some((7.0, StatisticsBasisRelation::Identical)),
-    );
+fn content_join_refuses_missing_ndv_and_keeps_original_empty_row_evidence() {
+    let left = evidence(b"L@To", 100, "left_key", Some((7.0, version(b"L@To"))));
     let right_missing = evidence(b"R@From", 1000, "right_key_at_from", None);
-    let stale = evidence(
+    assert_eq!(estimate(&left, &right_missing, 10, 20), None);
+    let empty = evidence(b"R@From", 0, "right_key_at_from", None);
+    assert_eq!(estimate(&left, &empty, 10, 0), Some(1.0));
+}
+
+#[test]
+fn content_join_accepts_ndv_measured_on_an_older_version() {
+    let left = evidence(b"L@To", 100, "left_key", Some((7.0, version(b"L@To"))));
+    let right = evidence(
         b"R@From",
         1000,
         "right_key_at_from",
-        Some((100.0, StatisticsBasisRelation::BasisIsSubset)),
+        Some((100.0, version(b"R@Older"))),
     );
-    assert_eq!(estimate(&left, &right_missing, 10, 20), None);
-    assert_eq!(estimate(&left, &stale, 10, 20), None);
-    let empty = evidence(b"R@From", 0, "right_key_at_from", None);
-    assert_eq!(estimate(&left, &empty, 10, 0), Some(1.0));
+    // Left delta: 10 * 1000 / max(7, 100) = 100 rows, 10 per event.
+    assert_eq!(estimate(&left, &right, 10, 0), Some(10.0));
+    // Right delta: its 20 rows cap the NDV at 20, so 100 * 20 / max(7, 20) = 100
+    // rows, 5 per event.
+    assert_eq!(estimate(&left, &right, 0, 20), Some(5.0));
+    assert_eq!(estimate(&left, &right, 10, 20), Some(10.0));
 }
 
 #[test]

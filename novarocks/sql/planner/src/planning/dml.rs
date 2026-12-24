@@ -163,11 +163,11 @@ fn match_failure(
 
 /// Maps one connector answer into optimizer input, metric by metric.
 ///
-/// Nothing here can discard the whole answer. Each metric is admitted only if
-/// it describes the queried version's rows, and its numeric nature becomes a
-/// confidence rather than a veto: a value that bounds the truth, or estimates
-/// it in both directions, is still better input than the missing-stats
-/// fallback. What it must never do is claim to be exact.
+/// Nothing here can discard the whole answer. Every available metric is
+/// admitted, and its numeric nature becomes a confidence rather than a veto: a
+/// value that bounds the truth, or estimates it in both directions, is still
+/// better input than the missing-stats fallback. What it must never do is claim
+/// to be exact.
 pub(super) fn evidence_to_base_statistics(
     evidence: &novarocks_connector_types::StatisticsEvidence,
     columns: &[novarocks_catalog_types::schema::ColumnDef],
@@ -192,9 +192,8 @@ pub(super) fn evidence_to_base_statistics(
         }
     }
 
-    /// Only a value that is exact on a basis identical to the queried version
-    /// earns `Exact`. Bounds and sketch estimates are real but inexact, which
-    /// is precisely what `Estimated` means here.
+    /// Only an exact value earns `Exact`. Bounds and sketch estimates are real
+    /// but inexact, which is precisely what `Estimated` means here.
     fn metric_confidence(observation: &StatisticsMetricObservation) -> Confidence {
         match observation.numeric_nature() {
             StatisticsNumericNature::Exact => Confidence::Exact,
@@ -204,15 +203,10 @@ pub(super) fn evidence_to_base_statistics(
         }
     }
 
-    // Admission is per metric: a value measured on another basis describes
-    // other rows, so it is skipped without touching its neighbours.
+    // Admission is per metric, so a missing one never affects its neighbours.
     let admitted = |metric: StatisticsMetric| -> Option<&StatisticsMetricObservation> {
         match evidence.metrics().get(&metric) {
-            Some(StatisticsMetricState::Available(observation))
-                if observation.describes_queried_rows() =>
-            {
-                Some(observation)
-            }
+            Some(StatisticsMetricState::Available(observation)) => Some(observation),
             _ => None,
         }
     };
@@ -302,9 +296,9 @@ pub(super) fn evidence_to_base_statistics(
                 }),
                 // A Theta NDV is approximate by construction, which is what
                 // `Estimated` is for — it is not a reason to withhold the only
-                // distinct-count evidence the table has. Admission still runs
-                // first, so a value whose basis rows differ from the queried
-                // ones never arrives here.
+                // distinct-count evidence the table has. It may come from an
+                // older snapshot than the queried one; an outdated count still
+                // estimates better than none.
                 ndv: column_stat(StatisticsMetric::ThetaNdv {
                     column: std::sync::Arc::clone(&key),
                 }),

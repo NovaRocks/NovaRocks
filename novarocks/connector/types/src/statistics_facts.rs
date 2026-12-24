@@ -188,8 +188,8 @@ pub enum StatisticsMetricSource {
 }
 
 /// Per-metric fact: how the value relates to the true value **on its own
-/// basis**. It says nothing about how that basis relates to the queried
-/// version; that is `StatisticsBasisRelation`.
+/// basis**. It says nothing about whether that basis is the queried version;
+/// `StatisticsMetricObservation::basis_version` names it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StatisticsNumericNature {
     Exact,
@@ -198,19 +198,6 @@ pub enum StatisticsNumericNature {
     /// Estimated in both directions. Sketch-derived values such as Theta NDV
     /// are always this, even when their basis is the queried version.
     TwoSidedApproximate,
-}
-
-/// Per-metric fact: how the metric's basis row set relates to the row set of
-/// the queried version. It says nothing about whether the value is accurate on
-/// that basis; that is `StatisticsNumericNature`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum StatisticsBasisRelation {
-    Identical,
-    BasisIsSubset,
-    BasisIsSuperset,
-    /// The connector could not prove any of the above. Connectors must return
-    /// this rather than guessing.
-    Incomparable,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -239,7 +226,7 @@ pub enum StatisticsMetricValue {
     Bytes(Bytes),
 }
 
-/// One provided metric value together with the three per-metric facts that
+/// One provided metric value together with the per-metric facts that
 /// describe it. Keeping them on the value rather than on the whole evidence is
 /// what lets one answer carry an exact current row count, a directional bound,
 /// and an approximate ancestor NDV without any of them polluting the others.
@@ -249,7 +236,6 @@ pub struct StatisticsMetricObservation {
     basis_version: StatisticsDataVersion,
     source: StatisticsMetricSource,
     numeric_nature: StatisticsNumericNature,
-    basis_relation: StatisticsBasisRelation,
     interval: Option<StatisticsInterval>,
 }
 
@@ -259,14 +245,12 @@ impl StatisticsMetricObservation {
         basis_version: StatisticsDataVersion,
         source: StatisticsMetricSource,
         numeric_nature: StatisticsNumericNature,
-        basis_relation: StatisticsBasisRelation,
     ) -> Self {
         Self {
             value,
             basis_version,
             source,
             numeric_nature,
-            basis_relation,
             interval: None,
         }
     }
@@ -290,27 +274,8 @@ impl StatisticsMetricObservation {
     pub const fn numeric_nature(&self) -> StatisticsNumericNature {
         self.numeric_nature
     }
-    pub const fn basis_relation(&self) -> StatisticsBasisRelation {
-        self.basis_relation
-    }
     pub const fn interval(&self) -> Option<StatisticsInterval> {
         self.interval
-    }
-
-    /// Whether this value describes the row set the caller is asking about.
-    ///
-    /// This is the admission question for a consumer, and `Identical` is
-    /// exactly the claim it needs: the basis holds the same rows. That can be
-    /// true of a *different* snapshot — a compaction rewrites files without
-    /// changing which rows exist — so this deliberately does not also require
-    /// the basis version to match. Requiring it would re-tie "same version" to
-    /// "same rows", which is the conflation this model exists to remove.
-    ///
-    /// Numeric nature is likewise not part of it: a bound or a sketch estimate
-    /// still describes the right rows, and how far to trust it is a separate,
-    /// consumer-owned confidence decision.
-    pub fn describes_queried_rows(&self) -> bool {
-        self.basis_relation == StatisticsBasisRelation::Identical
     }
 }
 
@@ -398,18 +363,6 @@ impl StatisticsEvidence {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
                     "Theta NDV is a two-sided estimate and cannot be reported as an exact or one-sided value",
-                ));
-            }
-            // A value measured on the queried version itself cannot claim its
-            // rows differ from that version's. The converse does not hold: a
-            // compaction produces a new snapshot over the same logical rows, so
-            // an older basis may legitimately be `Identical`.
-            if *observation.basis_version() == self.data_version
-                && observation.basis_relation() != StatisticsBasisRelation::Identical
-            {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    "statistics metric measured on the queried version cannot claim a different row set",
                 ));
             }
         }
