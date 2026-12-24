@@ -230,7 +230,7 @@ impl ExchangeCallActivity {
         }
     }
 
-    /// A cleanup error never submits a Task conclusion.
+    /// Report that cleaning up one call failed.
     pub fn report_cleanup(&self, cause: super::TaskIoError) {
         if let Some(binding) = &self.task_memory {
             binding

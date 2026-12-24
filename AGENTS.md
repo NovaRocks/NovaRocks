@@ -611,15 +611,15 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   从 `LocalProgram` 和本 Task 准确绑定的能力建立 pipeline；`builder.rs` 拥有共享图值。
   `build_node` 沿本地流式输入传递有限需求。算子私有的 `exec/operators/output_batch.rs` 保存已判定前缀和待交段，
   放大输出在复制前选段。见 [ADR-0370](docs/adr/ADR-0370-batch-operator-output-under-finite-demand.md)。
-  单父树沿受保护的 `build_node` 装配。最终图决定 driver 总数，按实际数量准备唤醒队列与批次槽位。
-  `GlobalDriverExecutor::submit_owned` 将原 Box 整批交给 FIFO。见 [ADR-0361](docs/adr/ADR-0361-assemble-local-pipelines-and-transfer-prepared-drivers.md)。
+  单父树沿受保护的 `build_node` 装配。最终图决定 driver 总数，按实际数量准备唤醒队列与 Runner 批。
+  `GlobalDriverExecutor::submit` 接手整批，或把整批原样退回给执行作业。见 [ADR-0361](docs/adr/ADR-0361-assemble-local-pipelines-and-transfer-prepared-drivers.md)。
   `binding.rs` 定义 `ExchangeBindings`、`ScanBindings`，writer bindings 在 `runtime/task`。
 
 - `novarocks/execution/kernel/src/exec/shared_stage/**` 提供共享阶段件，`novarocks/execution/kernel/src/exec/operators/setop/staged/**` 拥有 DISTINCT 集合运算的构建、探测与导出。见 [ADR-0243](docs/adr/ADR-0243-set-operation-shared-stages-and-exactly-once-placement.md)。
 
 - `novarocks/execution/kernel/src/exec/pipeline/executor.rs`
   生产入口 `prepare_compiled_program_with_sink_materializer` 先建立计算图，再按实际 root DOP
-  绑定 sink。change-stream 的独立 summary pipeline 加入同一 DriverBatch/DriverGroupCompletion，
+  绑定 sink。change-stream 的独立 summary pipeline 加入同一 Runner 批和 DriverGroupCompletion，
   不等待 Task terminal，也不从请求 profile 猜贡献者数量。program 与 Task 能力分别传入，
   不能重建已删除的 construction plan bridge。
 
@@ -627,7 +627,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   Router 按原 static branch 绑定 connector route；fragment 级 summary 声明独立保留种类、作者与分支。
   全局分支顺序为原 sink 分支后接声明的 summary；表达式 root 保留原 branch 身份。
   作者在 driver 创建前冻结贡献单位，末尾 Source 创建核对全部单位已领取；各 summary pipeline
-  加入同一 DriverBatch。Router 出具 WriteCounts，ContentApply 节点出具 DeleteVerification。
+  加入同一 Runner 批。Router 出具 WriteCounts，ContentApply 节点出具 DeleteVerification。
   writer 以相同 canonical typed key 分别消费 InstanceV1 与 DriverV1 hash 域；条件断言仅对
   WhenTrue 行判重，FALSE/NULL 绕过 key。逻辑 finish 以 Source 公平消费有界 writer-results、
   各种类准确 source-bound summary 和原核心续体，不为同一 summary receiver 构建第二个 Source。
@@ -658,8 +658,15 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/execution/kernel/src/exec/pipeline/global_driver_executor.rs`
   Global driver scheduling executor.
 
+- `novarocks/execution/kernel/src/exec/pipeline/operator_exit.rs`
+  算子只经 `Operator::begin_exit(reason)` 和 `Operator::poll_exit(cx)` 退出，返回即结束。
+  `DriverRunner::exit_step` 按 source 到 sink 启动并轮询退出，等待者用 `ExitWait` 先登记唤醒再检查。
+  每个算子的首个清理错误上报一次，其余写日志。清理错误只决定尚无结论的 Task。
+  见 [ADR-0383](docs/adr/ADR-0383-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)。
+
 - `novarocks/worker/src/coordination/execution_job.rs` 的原执行作业持有 Task，
   在 `preparation.rs` 排队，等待写者许可，接收 Driver 组停止，退休资源并移除接收端。
+  准备失败、启动前停止或提交被拒绝时，它推进没有启动的 Runner 退出，见 ADR-0383。
   `shared.rs` 的 `FilterSenders` 在实际数据运行时登记发送作业，节点释放时收取。
   作业由 `novarocks/coordination/runtime/src/scope.rs` 登记并观察真实退出。
   见 [ADR-0378](docs/adr/ADR-0378-run-worker-node-executions-with-one-writer.md)。
@@ -677,7 +684,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/execution/kernel/src/exec/operators/scan/stream_source.rs`
   一个 scan Driver 直接 poll 同一条 Connector 流，每步最多消费一个输入块。
-  宿主按轮次提供不透明的 `ConnectorTurn`，close 观察原 owner 的实际退出。
+  宿主按轮次提供不透明的 `ConnectorTurn`，close 返回即读取已退出。
   Driver 在有可执行的下一步时按时间片让出，真实等待保留原事件与代次。
   见 [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0159](docs/adr/ADR-0159-driver-polled-connector-scan-streams.md)。
 
@@ -701,6 +708,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `exchange_edge.rs` 拥有 Installed/正常撤回门。逐流发送方以累计信用选完整 Unit 批次；
   `exchange_retained_payload.rs` 按原分配身份计量整个 Task 的待接管留存。原 Bytes 别名仍保管
   Work，直到实际退出。独立 End 经 Register，非空末批可附同一 End。
+  `ExchangeStreamSender::stop` 丢弃未接管的数据，最多通知对端一次，只等本机调用结束，见 ADR-0383。
   `exchange_receiver.rs` 是应用接收 port，另有 `result.rs` 与 `commit.rs`。
 
 - `novarocks/execution/kernel/src/exec/operators/exchange_source.rs`
@@ -891,7 +899,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    demand withdrawal to authorize success or normal retirement. Pre-success
    validation, settled conclusion and the retirement re-read remain distinct.
 5. On cancellation, `exchange::cancel_task` / `cancel_exchange_key` clear
-   exchange keys and wake blocked waiters.
+   exchange keys and wake blocked waiters. A stopped sender waits only for its
+   own local calls. A lost peer cannot keep the Task running (ADR-0383).
 
 ### 5.3 Distributed Task Execution Path
 
@@ -1505,6 +1514,7 @@ the guide differ.
   `novarocks/worker/src/host.rs` 和
   `novarocks/execution/worker/src/worker_task_execution/execution_host/execution_job.rs`。
   Task 实际资源退出见 Execution `runtime/task/resources.rs`；
+  算子退出和未启动 Runner 的收尾见 [ADR-0383](docs/adr/ADR-0383-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)；
   sink、RF、exchange 与 scan 分别沿自身受控入口和原 join owner。
   裸启动禁令查根 `clippy.toml`，近邻配置不合并；先确认实际 owner 与生命周期，
   不把协议 terminal、取消请求、guard 计数或源码形状当退出证明。
@@ -1637,7 +1647,7 @@ the guide differ.
   `novarocks/worker/src/connector_scan_source/stream.rs` 在同一流内管理 split 领取、
   后继预备及退出。 `novarocks/execution/kernel/src/exec/operators/scan/stream_source.rs`
   使用宿主观察区分协作与外部等待。每个 scan Driver poll 一条流，fan-out 由 builder
-  在 scan 分支内装配，原 close 观察真正退出。
+  在 scan 分支内装配，close 返回即退出。
   见 [ADR-0313](docs/adr/ADR-0313-driver-owns-time-slices-and-bounded-work-pages.md) 与 [ADR-0159](docs/adr/ADR-0159-driver-polled-connector-scan-streams.md)。
 - **FE/BE interface behavior**: inspect `novarocks/server/coordinator/src/**`,
   `novarocks/query/statements/src/**`, `novarocks/worker/src/**`,
