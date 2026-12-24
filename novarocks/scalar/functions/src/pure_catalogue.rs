@@ -272,6 +272,36 @@ impl<'a> PureOverloadDeclaration<'a> {
     pub const fn effects(&self) -> &FunctionEffectDeclaration {
         self.effects
     }
+    /// Bind only the preimage registered by this selected implementation.
+    /// Non-scalar lifecycles and scalar authors without a hook offer no range.
+    pub fn bind_preimage(
+        &self,
+        selected: &FunctionBindingSelection,
+        argument: usize,
+        constants: &[preimage::Constant<'_>],
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Option<preimage::BoundPreimage>, FunctionBindingError> {
+        work.step()?;
+        if selected.overload != self.implementation().overload {
+            return Err(FunctionBindingError::InvalidBinding(
+                "preimage lookup differs from the selected overload".into(),
+            ));
+        }
+        if self.profile().binding_declaration().kind() != FunctionKind::Scalar {
+            return Ok(None);
+        }
+        let Some(hook) = self.profile().preimage_hook(&selected.overload, work)? else {
+            return Ok(None);
+        };
+        work.flush()?;
+        self.admit_selected_profile_observed(
+            selected,
+            selected.argument_types.len(),
+            work.control(),
+        )?;
+        hook(preimage::Binding::new(selected, argument, constants, work)?)
+    }
+
     /// Borrow original selected argument demand from the same installed owner.
     /// Only ScalarInvocationV1 can introduce original demand-zero; metadata and
     /// other ABIs retain their exact original base. No input value is evaluated.
@@ -496,6 +526,15 @@ pub trait PureFunctionMetadataOwner:
 {
     fn binding_declaration(&self) -> &FunctionBindingDeclaration;
     fn implementation_declarations(&self) -> &[PureImplementationDeclaration];
+
+    /// Optional planning behavior of the installed implementation.
+    fn preimage_hook(
+        &self,
+        _overload: &FunctionOverloadId,
+        _work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Option<preimage::PreimageHook>, FunctionBindingError> {
+        Ok(None)
+    }
 
     /// Conservative intrinsic row-error facts for a previously bound signature.
     /// The default leaves constant- and environment-sensitive refinements scoped.

@@ -78,6 +78,7 @@ fn overload<S>(
         implementation_id: implementation_id.clone(),
         result_type,
         static_row_error: None,
+        preimage: None,
         refine_effects: None,
         implementation: ScalarImplementation::Row(body),
     }

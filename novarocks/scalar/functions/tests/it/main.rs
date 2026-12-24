@@ -23,6 +23,7 @@ mod comparison;
 mod hll_interop;
 mod inlist;
 mod kernel_control;
+mod preimage;
 mod registration;
 mod row_adapter;
 mod scalar_rows;

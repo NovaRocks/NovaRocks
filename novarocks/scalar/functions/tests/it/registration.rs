@@ -162,6 +162,7 @@ fn overload(signature: Signature, implementation: ScalarImplementation) -> Scala
         implementation_id: PureImplementationId::try_new(implementation_id).unwrap(),
         result_type: None,
         static_row_error: None,
+        preimage: None,
         refine_effects: None,
     }
 }
@@ -225,6 +226,118 @@ fn certify_pair(case: &CallCase<'_>, expected: &FunctionOverloadId) -> PreparedC
         .prepare_frozen(&bound, fresh.call_contract().effects(), &Control)
         .unwrap();
     PreparedCallPair::try_new(bound, fresh, frozen).unwrap()
+}
+
+#[test]
+fn preimage_is_bound_to_one_installed_overload_and_its_selected_types() {
+    use novarocks_functions::preimage::{Exactness, Projection, Range, Ranges, Value};
+    use std::ops::Bound::Unbounded;
+
+    let mut supported = batch_overload(fixed(TypeSpec::Int64, TypeSpec::Int64));
+    supported.preimage = Some(|binding| {
+        let input = binding.input.clone();
+        // This batch author returns 42. Only implement preimages of single
+        // points, with a conservative answer for the matching point.
+        Ok(Some(binding.bind(false, move |ranges, work| {
+            let [point] = ranges.ranges() else {
+                return Ok(None);
+            };
+            let Some(value) = point.single_value() else {
+                return Ok(None);
+            };
+            let (intervals, exactness) = if value == Value::BigInt(42) {
+                (
+                    vec![Range {
+                        low: Unbounded,
+                        high: Unbounded,
+                    }],
+                    Exactness::Conservative,
+                )
+            } else {
+                (vec![], Exactness::Exact)
+            };
+            Ok(Some(Projection {
+                ranges: Ranges::new(input.clone(), intervals, work)?,
+                exactness,
+            }))
+        })))
+    });
+    let unsupported = batch_overload(fixed(TypeSpec::Date, TypeSpec::Int64));
+    let metadata = bound([("test", part(vec![supported, unsupported]))]);
+    let catalog = installed(&metadata);
+    let lookup = |ty| {
+        let args = [argument(FunctionValueType::new(ty, true))];
+        let selected = CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &args)
+            .bind(&Control)
+            .unwrap();
+        let declaration = catalog
+            .installed_overload_observed(
+                &selected.function_id,
+                FunctionKind::Scalar,
+                &selected.selected.overload,
+                &Control,
+            )
+            .unwrap();
+        (declaration, selected)
+    };
+    let mut work =
+        CompileCheckpoints::try_new(&Control, CompilePhase::FunctionSpecialization).unwrap();
+    let (registered, bigint) = lookup(DataType::Int64);
+    let (unregistered, date) = lookup(DataType::Date32);
+    assert!(
+        unregistered
+            .bind_preimage(&date.selected, 0, &[], &mut work)
+            .unwrap()
+            .is_none()
+    );
+    assert!(matches!(
+        registered.bind_preimage(&date.selected, 0, &[], &mut work),
+        Err(FunctionBindingError::InvalidBinding(_))
+    ));
+    assert!(matches!(
+        registered.bind_preimage(&bigint.selected, 1, &[], &mut work),
+        Err(FunctionBindingError::InvalidBinding(_))
+    ));
+    let bound = registered
+        .bind_preimage(&bigint.selected, 0, &[], &mut work)
+        .unwrap()
+        .unwrap();
+    assert!(!bound.total());
+    for n in [41, 42] {
+        let ranges = Ranges::new(
+            result(&bigint).clone(),
+            vec![Range::point(Value::BigInt(n))],
+            &mut work,
+        )
+        .unwrap();
+        let projection = bound.project(&ranges, &mut work).unwrap().unwrap();
+        if n == 41 {
+            assert!(projection.ranges.is_empty());
+            assert_eq!(projection.exactness, Exactness::Exact);
+        } else {
+            assert_eq!(
+                projection.ranges.ranges(),
+                &[Range {
+                    low: Unbounded,
+                    high: Unbounded
+                }]
+            );
+            assert_eq!(projection.exactness, Exactness::Conservative);
+        }
+    }
+    let unsupported = Ranges::new(result(&bigint).clone(), vec![], &mut work).unwrap();
+    assert!(bound.project(&unsupported, &mut work).unwrap().is_none());
+    let wrong_type = Ranges::new(
+        FunctionValueType::new(DataType::Date32, true),
+        vec![],
+        &mut work,
+    )
+    .unwrap();
+    assert!(matches!(
+        bound.project(&wrong_type, &mut work),
+        Err(FunctionBindingError::InvalidBinding(_))
+    ));
+    work.finish().unwrap();
 }
 
 fn without_row_error(
@@ -1633,6 +1746,7 @@ fn exact_metadata_with(
                 implementation_id: PureImplementationId::try_new("test/exact-batch/v1").unwrap(),
                 result_type: None,
                 static_row_error: None,
+                preimage: None,
                 refine_effects: None,
             }
         })
@@ -2960,6 +3074,7 @@ fn row_field_signature_uses_the_original_constant_at_every_binding() {
                     effects: effects(),
                     result_type: None,
                     static_row_error: None,
+                    preimage: None,
                     refine_effects: None,
                     dependencies: vec![],
                     may_raise_invocation_data: false,

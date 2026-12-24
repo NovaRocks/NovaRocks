@@ -193,6 +193,7 @@ pub fn identity_scalar(
                     })
                 }),
                 static_row_error: None,
+                preimage: None,
                 refine_effects: None,
                 implementation: ScalarImplementation::Row(RowKernelFactory::new(Identity)),
             }],
@@ -288,6 +289,7 @@ pub fn text_identity_definition() -> crate::FunctionDefinition {
                     })
                 }),
                 static_row_error: None,
+                preimage: None,
                 refine_effects: None,
                 implementation: ScalarImplementation::Row(RowKernelFactory::new(Identity)),
             }],

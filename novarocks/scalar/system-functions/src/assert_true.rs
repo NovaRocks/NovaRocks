@@ -64,6 +64,7 @@ pub(super) fn register(
         may_raise_invocation_data: false,
         result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: false })),
         static_row_error: None,
+        preimage: None,
         refine_effects: None,
         implementation,
     };

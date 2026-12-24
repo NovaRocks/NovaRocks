@@ -521,6 +521,7 @@ impl ScalarFixture {
             may_raise_invocation_data: false,
             result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true })),
             static_row_error: None,
+            preimage: None,
             refine_effects: None,
             implementation: batch(move |_, _, _, _| {
                 Ok(Scalar {

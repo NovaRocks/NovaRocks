@@ -130,6 +130,7 @@ impl FunctionBundleContributor for ConversionFunctions {
                     } else {
                         None
                     },
+                    preimage: None,
                     refine_effects: if decimal {
                         Some(largeint::refine_decimal)
                     } else {

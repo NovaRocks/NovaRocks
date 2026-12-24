@@ -49,6 +49,7 @@ pub(super) fn contribute(
             implementation_id: PureImplementationId::try_new("builtin.scalar/typeof/selected-v1")?,
             result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: false })),
             static_row_error: None,
+            preimage: None,
             refine_effects: None,
             implementation: ScalarImplementation::Row(RowKernelFactory::new(TypeOf)),
         }],

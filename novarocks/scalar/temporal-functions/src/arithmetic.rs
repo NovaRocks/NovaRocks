@@ -192,6 +192,7 @@ impl Operator {
             implementation_id: self.implementation.clone(),
             result_type: Some(result),
             static_row_error: None,
+            preimage: None,
             refine_effects: None,
             implementation: ScalarImplementation::Row(RowKernelFactory::new(body(self.operation))),
         });
