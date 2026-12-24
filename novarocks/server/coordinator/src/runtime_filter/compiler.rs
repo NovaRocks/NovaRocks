@@ -1823,6 +1823,56 @@ mod tests {
         assert_eq!(first.core_channels[1].producers[0].expected_tasks.len(), 2);
     }
 
+    #[test]
+    fn each_channel_deploys_its_own_byte_budgets() {
+        let budgets = [(7, (64, 128)), (13, (32, 256))];
+        let mut channels = BTreeMap::new();
+        let mut bindings = BTreeMap::new();
+        let mut instances = Instances::new();
+        for (id, (max_contribution_bytes, max_artifact_bytes)) in budgets {
+            let mut channel = broadcast_channel(id);
+            channel.policy = filter::RuntimeFilterPolicyRequirement {
+                max_contribution_bytes,
+                max_artifact_bytes,
+            };
+            channels.insert(id, channel);
+            for (binding_id, producer) in [(id * 10, true), (id * 10 + 1, false)] {
+                bindings.insert(binding_id, binding(id, binding_id, producer));
+                instances.insert(
+                    (id, binding_id, 1),
+                    BTreeSet::from([UniqueId::new(binding_id.into(), 1)]),
+                );
+            }
+        }
+        let grouped = bindings_by_channel(&bindings);
+        validate_channel_bindings(&channels, &grouped).unwrap();
+        let roles = build_roles(&channels, &grouped, &instances).unwrap();
+        let install = participant_install(
+            1,
+            &channels,
+            &bindings,
+            &instances,
+            &[(7, &roles[&7]), (13, &roles[&13])],
+            &topology(1),
+            &BTreeMap::new(),
+        )
+        .unwrap();
+        assert_eq!(
+            install
+                .core_channels
+                .iter()
+                .map(|channel| {
+                    let policy = channel.policy.unwrap();
+                    (
+                        channel.channel_id,
+                        (policy.max_contribution_bytes, policy.max_artifact_bytes),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            budgets
+        );
+    }
+
     #[derive(Clone, Copy, Debug)]
     enum Source {
         PartitionedJoin,
@@ -2238,6 +2288,13 @@ mod tests {
         let view = RuntimeFilterDeploymentFactsView::new(&facts, &schedule);
         let topology = topology(3);
         let channels = materialize_channels(view).unwrap();
+        assert!(channels.values().all(|channel| {
+            channel.policy
+                == filter::RuntimeFilterPolicyRequirement {
+                    max_contribution_bytes: 1024,
+                    max_artifact_bytes: 1024,
+                }
+        }));
         let (bindings, instances) = materialize_bindings(view, &channels, &topology).unwrap();
         let grouped = bindings_by_channel(&bindings);
         validate_channel_bindings(&channels, &grouped).unwrap();
