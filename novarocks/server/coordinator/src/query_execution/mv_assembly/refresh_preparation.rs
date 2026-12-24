@@ -22,6 +22,7 @@
 //! target schema and contract persistence; refresh execution is gated later.
 
 pub(crate) mod async_original;
+mod definition_access;
 pub(crate) mod io_gate;
 pub(crate) mod turn_custody;
 

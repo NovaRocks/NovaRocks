@@ -19,6 +19,7 @@ use super::*;
 use novarocks_connector_api::connector::{ConnectorTableMetadata, KeyedDocumentView};
 use novarocks_connector_types::ConnectorCurrentView;
 use novarocks_failure_types::connector_reason::CatalogDdlFailure;
+use novarocks_sql::analyze_error::AnalyzeError;
 
 pub(super) struct CommentStorageObservation {
     view: ConnectorCurrentView,
@@ -29,6 +30,47 @@ pub(super) struct CommentStorageObservation {
 pub(super) struct Rename {
     old: ConnectorCurrentView,
     new: novarocks_connector_types::ConnectorViewIdentity,
+}
+
+fn analyzed(error: AnalyzeError) -> MvConnectorFailure {
+    MvConnectorFailure::new(MvConnectorFailureKind::InvalidRequest, error.to_string())
+        .with_analyze_error(Some(error))
+}
+
+/// Check the transfer as the statement user, against the observed object.
+async fn check_transfer(
+    policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
+    context: &ConnectorRequestContext,
+    view: &novarocks_connector_types::ConnectorViewIdentity,
+    owner: &str,
+    span: novarocks_sql_parser::Span,
+) -> Result<(), MvConnectorFailure> {
+    use novarocks_access_control::{CatalogAction, TableName};
+    use novarocks_scalar_types::CompileControlError;
+    use novarocks_sql::compiler::SqlCompileError;
+
+    let access = crate::query_execution::completion_facts::caller_access(context, policy)
+        .map_err(|error| invalid(error.to_string()))?;
+    crate::query_execution::completion_facts::wait_for_access(
+        context.stop(),
+        span,
+        access.check_catalog(
+            view.catalog_name.as_str(),
+            CatalogAction::SetMaterializedViewAuthorization {
+                view: TableName::new(view.namespace.as_ref(), view.view.as_ref()),
+                user: owner.to_owned(),
+            },
+        ),
+    )
+    .await
+    .map_err(|error| match error {
+        SqlCompileError::Analyze(error) => analyzed(error),
+        SqlCompileError::Cancelled => {
+            MvConnectorFailure::new(MvConnectorFailureKind::Unavailable, error.to_string())
+                .with_compile_control(Some(CompileControlError::Cancelled))
+        }
+        error => MvConnectorFailure::new(MvConnectorFailureKind::Unavailable, error.to_string()),
+    })
 }
 
 impl ControlSource {
@@ -270,12 +312,20 @@ impl ControlSource {
                 };
                 let suggestion = object.map_or_else(String::new, |object| {
                     let command = object.to_ascii_uppercase();
-                    let hint = if rename {
-                        format!("ALTER {command} {qualified} RENAME TO ...")
-                    } else {
-                        format!("COMMENT ON {command} {qualified} IS ...")
+                    let hint = match action {
+                        PublicMvDdl::Rename { .. } => {
+                            format!(" Did you mean ALTER {command} {qualified} RENAME TO ...?")
+                        }
+                        // Tables do not support ownership transfer.
+                        PublicMvDdl::SetOwner { .. } if object == "table" => String::new(),
+                        PublicMvDdl::SetOwner { .. } => format!(
+                            " Did you mean ALTER {command} {qualified} SET AUTHORIZATION ...?"
+                        ),
+                        PublicMvDdl::Comment { .. } | PublicMvDdl::CommentColumn { .. } => {
+                            format!(" Did you mean COMMENT ON {command} {qualified} IS ...?")
+                        }
                     };
-                    format!(", but a {object} with that name exists. Did you mean {hint}?")
+                    format!(", but a {object} with that name exists.{hint}")
                 });
                 return Err(ddl_failure(CatalogDdlFailure::RelationNotFound(format!(
                     "{kind} '{qualified}' does not exist{suggestion}"
@@ -447,6 +497,16 @@ impl ControlSource {
                     expected_uuid,
                     column: column.clone(),
                     comment: value.clone(),
+                }
+            }
+            PublicMvDdl::SetOwner { owner, span } => {
+                let owner = owner.clone().map_err(|error| analyzed(*error))?;
+                let policy = body.input.ports.connector_control_host().access_control();
+                check_transfer(policy, &context, &view, &owner, *span).await?;
+                ConnectorMaterializedViewMutation::SetOwner {
+                    view,
+                    expected_uuid,
+                    owner,
                 }
             }
         };

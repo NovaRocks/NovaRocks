@@ -521,11 +521,15 @@ impl CoordinatorCatalogFacts {
                 .map_err(in_definition)?;
         }
         let captured = preparation.capture(&[]).map_err(in_definition)?;
+        // This only decides whether the stored data still matches the current
+        // definition. The caller's own access to the materialized view is
+        // checked by the query, so the definition's access records are unused.
         let analysis = match analyze_mv_select_with_captured_catalog(
             catalog,
             &captured,
             database,
             &query,
+            novarocks_sql::compiler::CheckSubject::Statement,
             functions.catalog.as_ref(),
             self.owners.required_constants.sealed_functions(),
             functions.policy,

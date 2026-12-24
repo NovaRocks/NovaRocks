@@ -448,6 +448,7 @@ fn preparation_plan(
         Prep::Call(_) => CommandPlan::local(Call, UndeterminedCall),
         Prep::KillQuery(_) => CommandPlan::local(Call, Empty),
         Prep::SetViewAuthorization(_) => local(SetViewAuthorization),
+        Prep::SetMaterializedViewAuthorization(_) => local(SetMaterializedViewAuthorization),
         Prep::CreateView(_) => local(CreateView),
         Prep::DropView(_) => local(DropView),
         Prep::ShowCreateView(_) => CommandPlan::local(ShowCreateView, ResultSet),
@@ -1022,6 +1023,15 @@ impl CoordinatorQuerySession {
                     .command_executor
                     .mv_call
                     .prepare_trino_mv_comment(node, &input.request, &input.command)
+                    .map_err(product_command_service_error);
+                return self.run_trino_action(statement, action).await;
+            }
+            Prep::SetMaterializedViewAuthorization(node) => {
+                let action = self
+                    .service
+                    .command_executor
+                    .mv_call
+                    .prepare_trino_mv_authorization(node, &input.request, &input.command)
                     .map_err(product_command_service_error);
                 return self.run_trino_action(statement, action).await;
             }

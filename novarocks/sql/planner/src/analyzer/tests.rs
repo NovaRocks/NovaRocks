@@ -5085,6 +5085,7 @@ fn mv_definition_effects_include_derived_metadata_view_bodies() {
             &query,
             &catalog,
             "default",
+            crate::compiler::CheckSubject::Statement,
             sql_catalog![Numeric, Value, Aggregate],
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),

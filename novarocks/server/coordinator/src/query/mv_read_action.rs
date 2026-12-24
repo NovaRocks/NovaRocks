@@ -670,4 +670,4 @@ impl GovernedStatementResidual for Residual {
 
 #[cfg(test)]
 #[path = "mv_read_action/tests.rs"]
-mod tests;
+pub(crate) mod tests;

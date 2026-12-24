@@ -220,6 +220,66 @@ impl MvCommandExecutor {
         )
     }
 
+    pub(crate) fn prepare_trino_mv_authorization(
+        &self,
+        node: novarocks_sql_parser::ast::TrinoSetAuthorization,
+        context: &RequestContext,
+        command_context: &CommandContext,
+    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
+    {
+        use crate::query::mv_action::{MvCommandRequest, MvControlRequest, PublicMvDdl};
+        use novarocks_sql::analyze_error::AnalyzeError;
+        use novarocks_sql_parser::ast::StatementPrincipalKind;
+        let (_, target) = trino::resolve_trino_target(
+            &node.source,
+            context.session().current_catalog(),
+            context.session().current_database(),
+        )
+        .map_err(crate::query::procedure_command_error)?;
+        // A system table is never a materialized view. The shared preparation
+        // would report it as read-only instead of missing.
+        if novarocks_sql::system_table::is_system_table_name(&target.catalog, &target.namespace) {
+            let missing = novarocks_connector_types::ConnectorError::from_domain(
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+                novarocks_failure_types::connector_reason::CatalogDdlFailure::RelationNotFound(
+                    format!(
+                        "Materialized view '{}.{}.{}' does not exist",
+                        target.catalog, target.namespace, target.table
+                    ),
+                ),
+            )
+            .with_public_failure_detail();
+            return Err(CommandError::from_failure_cause(
+                crate::mv::domain::application::connector_failure_cause(missing),
+            ));
+        }
+        let principal = node.principal;
+        let owner = if principal.kind == StatementPrincipalKind::Role {
+            Err(Box::new(AnalyzeError::unsupported_query_shape(
+                "Materialized view authorization cannot be set to a role",
+                principal.name.span,
+            )))
+        } else if principal.name.value.trim().is_empty() {
+            Err(Box::new(AnalyzeError::invalid_argument(
+                "Materialized view owner must not be blank",
+                principal.name.span,
+            )))
+        } else {
+            Ok(Arc::from(principal.name.value))
+        };
+        self.prepare_command_request(
+            MvCommandRequest::Control(MvControlRequest::PublicView {
+                target: sql_mv_target(target),
+                action: PublicMvDdl::SetOwner {
+                    owner,
+                    span: node.span,
+                },
+            }),
+            context,
+            command_context,
+        )
+    }
+
     pub(crate) fn prepare_trino_drop(
         &self,
         drop: novarocks_sql_parser::ast::TrinoDropMaterializedView,

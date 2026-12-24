@@ -481,6 +481,7 @@ mod tests {
                 sealed_functions: installation.clone(),
                 constant_policy: crate::constant::test_constant_policy(),
                 control: SqlCompileControl::unbounded(),
+                subject: crate::compiler::CheckSubject::Statement,
             });
         assert!(actual.is_ok());
         // The same value-only provider cannot supply an unrequested namespace.

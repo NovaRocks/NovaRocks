@@ -264,6 +264,8 @@ pub enum ConnectorMaterializedViewMutation {
         definition: ConnectorViewDefinition,
         storage_table: super::ConnectorStorageTableIdentifier,
         properties: Vec<(Arc<str>, Arc<str>)>,
+        /// The user whose privileges refresh the definition.
+        owner: Arc<str>,
         policy: CreatePolicy,
     },
     Replace {
@@ -272,6 +274,12 @@ pub enum ConnectorMaterializedViewMutation {
         definition: ConnectorViewDefinition,
         storage_table: super::ConnectorStorageTableIdentifier,
         properties: Vec<(Arc<str>, Arc<str>)>,
+        owner: Arc<str>,
+    },
+    SetOwner {
+        view: ConnectorViewIdentity,
+        expected_uuid: [u8; 16],
+        owner: Arc<str>,
     },
     PatchProperties {
         view: ConnectorViewIdentity,
@@ -307,6 +315,7 @@ impl ConnectorMaterializedViewMutation {
         match self {
             Self::Create { view, .. }
             | Self::Replace { view, .. }
+            | Self::SetOwner { view, .. }
             | Self::PatchProperties { view, .. }
             | Self::SetColumnComment { view, .. }
             | Self::Drop { view, .. }
@@ -319,6 +328,7 @@ impl ConnectorMaterializedViewMutation {
         match self {
             Self::Create { .. } => None,
             Self::Replace { expected_uuid, .. }
+            | Self::SetOwner { expected_uuid, .. }
             | Self::PatchProperties { expected_uuid, .. }
             | Self::SetColumnComment { expected_uuid, .. }
             | Self::Drop { expected_uuid, .. }
@@ -331,6 +341,7 @@ impl ConnectorMaterializedViewMutation {
         match self {
             Self::Create { .. } => "create-materialized-view",
             Self::Replace { .. } => "replace-materialized-view",
+            Self::SetOwner { .. } => "set-materialized-view-owner",
             Self::PatchProperties { .. } => "patch-materialized-view-properties",
             Self::SetColumnComment { .. } => "comment-materialized-view-column",
             Self::Drop { .. } => "drop-materialized-view",

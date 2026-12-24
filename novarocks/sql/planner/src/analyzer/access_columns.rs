@@ -166,6 +166,8 @@ pub(crate) struct AccessColumns {
     generated_targets: Vec<usize>,
     views: Vec<ViewFrame>,
     ordinary_table: bool,
+    /// The identity in effect outside every view body.
+    root: CheckContext,
 }
 
 impl AccessColumns {
@@ -177,6 +179,18 @@ impl AccessColumns {
 
     pub(crate) fn reads_ordinary_table(&self) -> bool {
         self.ordinary_table
+    }
+
+    /// Records outside view bodies carry `subject`. They are not delegated:
+    /// the subject reads its own query.
+    pub(super) fn starting_as(subject: CheckSubject) -> Self {
+        Self {
+            root: CheckContext {
+                subject,
+                delegated: false,
+            },
+            ..Self::default()
+        }
     }
 
     pub(super) fn bind<'a>(
@@ -217,8 +231,8 @@ impl AccessColumns {
     pub(super) fn context(&self) -> CheckContext {
         self.views
             .last()
-            .map(|frame| frame.context.clone())
-            .unwrap_or_default()
+            .map_or(&self.root, |frame| &frame.context)
+            .clone()
     }
 
     pub(super) fn argument_settings(&self) -> Option<&SqlSemanticSettings> {
