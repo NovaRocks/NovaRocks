@@ -434,10 +434,7 @@ impl RoleAuthentication {
                 check(&effective, SystemAction::ReadSystemInformation).await?
             }
             IdentityUse::ManagementWrite => {
-                if !secure || !matches!(method, Method::Password | Method::Jwt) {
-                    return Err(Error::PermissionDenied);
-                }
-                check(&effective, SystemAction::WriteSystemInformation).await?;
+                check(&effective, SystemAction::WriteSystemInformation).await?
             }
         }
         let groups = effective.groups().to_vec();
@@ -466,10 +463,7 @@ impl Authenticator for RoleAuthentication {
         purpose: IdentityUse,
     ) -> Result<RequestIdentity, Error> {
         let config = &self.config;
-        if purpose == IdentityUse::ManagementWrite && !secure {
-            return Err(Error::PermissionDenied);
-        }
-        if purpose == IdentityUse::ManagementRead
+        if purpose != IdentityUse::Statement
             && (!secure || config.fixed_https)
             && let Some(user) = &config.fixed
         {

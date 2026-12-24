@@ -217,13 +217,7 @@ async fn abort(
     );
 }
 
-async fn run_root(
-    data: &mut Peer,
-    node_execution: &protocol::NodeExecutionRef,
-    task: TaskIdentity,
-) {
-    use protocol::TaskOperationOutcome::{Accepted, Idempotent};
-
+fn root_task(node_execution: &protocol::NodeExecutionRef, task: TaskIdentity) -> Operation {
     let body = Body::bounded_root(
         novarocks_result_types::FrozenRootOutput::CountOnly,
         &[4, 5, 6],
@@ -234,30 +228,57 @@ async fn run_root(
         pipeline_dop: 1,
         topology: Some(Default::default()),
     };
-    let create = Operation::CreateTask(protocol::CreateTaskRequest {
+    Operation::CreateTask(protocol::CreateTaskRequest {
         fragment_package: body.package,
         deployment: deployment.encode_to_vec().into(),
-    });
-    let mut expected = Accepted;
+    })
+}
+
+/// Replays the original creation until its reported status is conclusive.
+async fn await_root_status(
+    data: &mut Peer,
+    create: &Operation,
+    task: TaskIdentity,
+    mut expected: protocol::TaskOperationOutcome,
+    mut concluded: impl FnMut(&protocol::TaskStatus) -> bool,
+) {
     loop {
         let Ack::CreateTask(task_ack) = apply(data, create.clone(), expected).await else {
             panic!("missing task ack")
         };
         let status = task_ack.current_status.unwrap();
         assert_eq!(status.identity, Some(encode_task_identity(task)));
-        match status.state() {
-            protocol::TaskState::Finished => {
-                assert_eq!(status.installed, Some(true));
-                return;
-            }
-            protocol::TaskState::Planned
-            | protocol::TaskState::Running
-            | protocol::TaskState::Flushing => (),
-            _ => panic!("unexpected task status {status:?}"),
+        if concluded(&status) {
+            return;
         }
-        expected = Idempotent;
+        expected = protocol::TaskOperationOutcome::Idempotent;
         tokio::task::yield_now().await;
     }
+}
+
+fn is_live(status: &protocol::TaskStatus) -> bool {
+    matches!(
+        status.state(),
+        protocol::TaskState::Planned | protocol::TaskState::Running | protocol::TaskState::Flushing
+    )
+}
+
+async fn run_root(
+    data: &mut Peer,
+    node_execution: &protocol::NodeExecutionRef,
+    task: TaskIdentity,
+) {
+    let create = root_task(node_execution, task);
+    let accepted = protocol::TaskOperationOutcome::Accepted;
+    await_root_status(data, &create, task, accepted, |status| {
+        if is_live(status) {
+            return false;
+        }
+        assert_eq!(status.state(), protocol::TaskState::Finished, "{status:?}");
+        assert_eq!(status.installed, Some(true));
+        true
+    })
+    .await;
 }
 
 async fn while_memory_response_is_blocked(
@@ -690,6 +711,92 @@ async fn real_control_reads_allow_abort_receipts_and_installed_root_progress() {
     let exit = host.shutdown();
     match result {
         Ok(completed) => completed.expect("bounded control and task progress"),
+        Err(panic) => std::panic::resume_unwind(panic),
+    }
+    exit.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::await_holding_lock,
+    reason = "Serialize real Worker hosts and listeners through shutdown."
+)]
+async fn an_announced_shutdown_keeps_process_memory_protection() {
+    use novarocks_worker::ProcessMemoryOutcome;
+    use protocol::TaskOperationOutcome::{Accepted, Idempotent};
+
+    const HELD: u64 = 16 << 20;
+    let _live_host = LIVE_HOST_TEST.lock().unwrap();
+    let layout =
+        novarocks_memory::protection::WorkerMemoryLayout::new(10 << 30, Some(0), Some(10 << 30))
+            .unwrap();
+    let manager =
+        Arc::new(novarocks_memory::LocalMemoryManager::from_worker_layout(layout).unwrap());
+    let (host, http_port) = prepare_memory_worker(|config| {
+        config.catalog_deployment = Some(super::super::BackendCatalogDeployment::Static(vec![]));
+        config.local_memory = manager.clone();
+        config.process_memory.memory_pool = Some(manager.clone());
+        super::allow_management_writes(config);
+    });
+    let process = host.process_descriptor().process_id();
+    let worker = host.worker_node.task_control();
+    let test = async {
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+        let trust = test_backend_rpc_trust();
+        trust
+            .bind_process_identity(RpcProcessIdentity::Coordinator(coordinator))
+            .unwrap();
+        let mut data = Peer::new(InterceptedService::new(
+            connect_live_channel(host.connectable_rpc_endpoint().port()).await,
+            trust.client_interceptor(),
+        ));
+        let query = QueryId::new(41, 43);
+        let execution = QueryExecutionId::new(query, AttemptId::new(1).unwrap()).unwrap();
+        let node_execution =
+            encode_node_execution_ref(NodeExecutionRef::new(execution, coordinator, process));
+        establish(&mut data, &node_execution).await;
+        // The accepted Task waits in the preparation queue, so it stays live.
+        worker.pause_preparation(true);
+        let task = TaskIdentity::new(
+            execution,
+            StageId::new(7).unwrap(),
+            TaskId::new(1).unwrap(),
+            process,
+        );
+        let create = root_task(&node_execution, task);
+        await_root_status(&mut data, &create, task, Accepted, |status| {
+            assert!(is_live(status), "{status:?}");
+            true
+        })
+        .await;
+
+        let announced = super::announce_shutdown(http_port).unwrap();
+        assert!(announced.starts_with("HTTP/1.1 200"), "{announced}");
+
+        let mut growth = reserve(&manager, ExternalRef::new(41, 43), HELD);
+        let held = growth.run(|| vec![0_u8; HELD as usize]).unwrap();
+        let limit = layout.process_bound_bytes();
+        let protection =
+            worker.protect_process_memory(process, &manager, limit, limit + HELD, || true);
+        assert_eq!(protection.outcome, ProcessMemoryOutcome::Submitted);
+        assert_eq!(protection.selected.expect("selected Task").task, task);
+        await_root_status(&mut data, &create, task, Idempotent, |status| {
+            if is_live(status) {
+                return false;
+            }
+            assert_eq!(status.state(), protocol::TaskState::Failed, "{status:?}");
+            true
+        })
+        .await;
+        drop((held, growth));
+        worker.pause_preparation(false);
+    };
+    let result = std::panic::AssertUnwindSafe(tokio::time::timeout(Duration::from_secs(20), test))
+        .catch_unwind()
+        .await;
+    let exit = host.shutdown();
+    match result {
+        Ok(completed) => completed.expect("bounded protection of a live Task"),
         Err(panic) => std::panic::resume_unwind(panic),
     }
     exit.unwrap();

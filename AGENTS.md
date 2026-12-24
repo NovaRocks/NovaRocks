@@ -210,7 +210,9 @@ SQL client
 - `novarocks-server/library/src/roles/{coordinator,worker}.rs` 与 `supervisor/final_stop.rs`
   分别推进角色排空并独立监督最终截止点。FE 的 HTTP、产品服务与执行任务共用剩余清理时间。
   BE 先等待尚未分离的本地工作，再关闭监听和清退协议记录。运行期共享损坏走
-  `novarocks/failure/process-stop/src/lib.rs`。参见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
+  `novarocks/failure/process-stop/src/lib.rs`。远程下线先由 `novarocks/worker/src/drain.rs` 公布 `ShuttingDown`，
+  `roles/worker/graceful_shutdown.rs` 等本地工作退出后才请求同一停机，等待期间继续接收已放置的工作，
+  见 [ADR-0381](docs/adr/ADR-0381-announce-worker-shutdown-before-draining.md)。停机期限参见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
 
 - `novarocks/worker/src/**` 保管 Task 和 NodeExecution 的接管、重放、读授权与退出。
   `novarocks/execution/worker/src/**` 安装共享材料，编译并绑定 Task，向注入的对等端口发送。

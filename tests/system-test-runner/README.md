@@ -116,6 +116,9 @@ Slot 指标中的 `in_use` 含已授予未送达的位置，不等于 payload �
 `membership/self-registration` 核对三个独立 BE 的进程身份、FE 与 SQL 节点版本和主 Server 自报。
 `membership/drain-and-replacement` 观察可调度 BE 从三个降到零，用同一程序在原地址重启一台
 BE，再核对新进程、集群就绪与分布式 SQL。版本不符的放置判断由 FE 拓扑测试覆盖。
+`membership/remote-shutdown` 用 Trino chart 的请求让一台 BE 平滑下线，核对它离开放置、在途查询逐行完整、
+退出晚于查询结束。`membership/remote-shutdown-identity` 核对三种认证方式下谁能触发下线，
+`membership/remote-shutdown-signal` 核对下线途中的 SIGTERM 立即停机，以及默认策略拒绝请求。
 `exchange/unit-replay` 继续检查原生 BE 数据面的未知路由拒绝和有序重放。
 
 Most scenarios build their Iceberg warehouse on the local filesystem under

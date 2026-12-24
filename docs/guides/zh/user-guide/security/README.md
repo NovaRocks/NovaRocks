@@ -28,7 +28,7 @@ under the License.
 | 请求 | 身份来源 | 排查位置 |
 |---|---|---|
 | FE 的 SQL 提交和后续请求 | 主监听的客户端认证，回环示例允许 `X-Trino-User` 自报 | 用相同客户端查询 `SELECT current_user, current_groups()`。检查 HTTPS 与认证方法的搭配 |
-| 管理读取和 `/metrics` | 各角色主监听的认证或显式的管理身份 | 核对实际连接的角色和 `management.user`，按同一协议重试 |
+| 管理读取、`/metrics` 和 worker 下线 | 各角色主监听的认证或显式的管理身份 | 核对实际连接的角色和 `management.user`，按同一协议重试 |
 | BE 公告与内部 RPC | 节点共享密钥派生的部署信任，按部署选择 TLS | 核对环境、密钥来源、时间、证书和 Control 地址，见[内部通信](internal-communication.md) |
 | REST Catalog 与对象存储 | 每个角色自己的外部服务凭据及存储授权 | 对照[数据源配置](../configuration/catalogs.md)与[存储访问](../storage/README.md)，分开检查元数据和文件读取 |
 
@@ -61,7 +61,7 @@ SELECT current_user, current_groups();
 | 现象 | 验证步骤 |
 |---|---|
 | 探针成功，SQL 失败 | 检查请求实际走 HTTP 还是 HTTPS，有没有在续页请求上沿用身份。用[取页示例](../clients/http.md)对照 |
-| 管理读取成功，SQL 请求缺少身份 | 检查 `management.user`，用真实 SQL 用户重新发起查询。管理读的固定身份只作用于相应接口 |
+| 管理读取成功，SQL 请求缺少身份 | 检查 `management.user`，用真实 SQL 用户重新发起查询。固定管理身份只作用于管理接口 |
 | 能列出表，读列失败 | 分别查角色访问 Catalog 与对象存储的权限。核对实际参与的 BE，检查该表的存储端点和路径 |
 | 更换内部密钥后 BE 消失 | 核对各角色进程取得的密钥版本、节点时间、公告地址和 TLS 设置，按[内部密钥轮换](internal-communication.md#安装迁移与轮换)处理 |
 
@@ -100,7 +100,9 @@ file.group-file=/etc/novarocks/groups.txt
 file.refresh-period=5s
 ```
 
-`/v1/info` 和 FE 健康探针公开。管理读按本角色的认证方法取用户。配置 `management.user` 后，HTTP 管理读优先用固定身份。HTTPS 还须 `management.user.https-enabled=true`。固定用户不授予 SQL 权限。开发诊断只在明确授权的本地测试会话中经私有 Unix socket 提供。
+`/v1/info` 和 FE 健康探针公开。管理请求按本角色的认证方法取用户，读取和[远程下线 worker](../administration/lifecycle.md#平滑下线一台-worker) 使用同一套规则。配置 `management.user` 后，HTTP 管理请求优先用固定身份。HTTPS 还须 `management.user.https-enabled=true`。固定用户不授予 SQL 权限，下线另需写权限。
+
+允许 HTTP 自报时，能访问 worker 端口、又知道有写权限的用户名的人都能让它下线。给 `management.user` 授予写权限后，HTTP 请求不填用户名也能下线。因此应限制 worker HTTP 端口的网络访问，不要给 `management.user` 写权限。开发诊断只在明确授权的本地测试会话中经私有 Unix socket 提供。
 
 ### LDAP 登录
 

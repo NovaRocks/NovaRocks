@@ -49,7 +49,7 @@ done
 | FE 指标、成员，BE2 指标 | 401 | 200 | 默认需要身份，alice 可以读取 |
 | BE1 指标 | 200 | 403 | 固定管理身份是 monitor，显式请求的 alice 与之不一致 |
 
-`management.user.https-enabled=true` 让该固定身份也用于 HTTPS 管理读。它不会让调用者以该用户执行 SQL。用 [CLI](../clients/cli.md) 分别指定 `--user alice` 和 `--user monitor`，连接 FE 执行同一条查询。
+`management.user.https-enabled=true` 让该固定身份也用于 HTTPS 管理请求。它不会让调用者以该用户执行 SQL。用 [CLI](../clients/cli.md) 分别指定 `--user alice` 和 `--user monitor`，连接 FE 执行同一条查询。
 
 ```sql
 SELECT current_user, current_groups();
@@ -83,7 +83,7 @@ security.refresh-period=1m
 
 默认策略拒绝冒充。允许代他人执行时，分别核对主体设置用户名、映射用户到原用户、原用户到有效用户的权限。查询归属和组取有效用户。POST 先检查身份，首次领取时检查 EXECUTE，拒绝也会留下查询历史。查看他人详情和清单需要 VIEW，按 ID 取消需要 KILL。SQL 调用 `kill_query` 还须能执行本句和调用过程。需要监视其他用户查询的网关账号应获 VIEW。
 
-系统文件中省略 `queries` 默认允许查询操作，省略 `system_information` 默认拒绝管理读。以下是这两段的示例，监控用户可读管理数据及他人查询，alice 可执行自己的语句。固定管理身份同样需要 read。系统 read-only 会拒绝管理读，公开探针和节点公告沿用各自通道。
+系统文件中省略 `queries` 默认允许查询操作，省略 `system_information` 默认拒绝管理读。以下是这两段的示例，监控用户可读管理数据及他人查询，alice 可执行自己的语句。固定管理身份同样需要 read。[远程下线 worker](../administration/lifecycle.md#平滑下线一台-worker) 需要这台 worker 的规则文件授予 `write`，它与 `read` 互不包含。规则按首条匹配生效，同一用户两种都要用时写成 `"allow":["read","write"]`。系统 read-only 会拒绝管理读和下线请求，公开探针和节点公告沿用各自通道。
 
 ```json
 {
