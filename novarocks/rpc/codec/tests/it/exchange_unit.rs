@@ -229,7 +229,6 @@ fn close_requires_observed_end_and_contiguous_custody() {
             custody_through: u64::MAX,
             credit_end_offset: u64::MAX,
             observed_end_sequence: Some(sequence(u64::MAX)),
-            sender_stopped: true,
             receiver_closed: Some(ExchangeUnitCloseDisposition::Consumed {
                 final_sequence: sequence(u64::MAX),
             }),
@@ -284,7 +283,10 @@ fn demand_batches_accept_more_than_a_publication_page_and_preserve_identity_chec
         .map(|index| DecodedExchangeDemandEntry {
             stream: stream(pair, u32::try_from(index).unwrap()),
             operation: if index == 0 {
-                ExchangeDemandOperation::StopSender
+                ExchangeDemandOperation::TerminalEnd(ExchangeEnd {
+                    sequence: sequence(1),
+                    end_offset: 0,
+                })
             } else {
                 ExchangeDemandOperation::Backlog(backlog(1, 0))
             },

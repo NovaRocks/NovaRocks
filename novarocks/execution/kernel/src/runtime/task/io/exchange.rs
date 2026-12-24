@@ -18,7 +18,7 @@ pub struct ExchangeNormalCloseAccepted {
 pub trait ExchangeSendTestHold: Send {
     fn run(
         self: Box<Self>,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: super::exchange_unit::ExchangeCallActivity,
         release: Box<dyn FnOnce(Result<(), novarocks_failure_types::FailureFact>) + Send>,
     );
@@ -69,7 +69,7 @@ pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
     fn deliver_unit(
         &self,
         frame: super::exchange_unit::ExchangeUnitFrame,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: super::exchange_unit::ExchangeCallActivity,
         done: super::exchange_unit::ExchangeDeliveryCallback,
     );
@@ -80,14 +80,10 @@ pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
         &self,
         destination: RuntimeEndpoint,
         entries: Vec<super::exchange_unit::ExchangeDemandEntry>,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: super::exchange_unit::ExchangeDemandCallback,
     );
-    /// Tell a contacted peer once that this stream stopped, so that it can
-    /// return the stream's window early. The call returns without waiting. The
-    /// transport bounds the attempt, never repeats it and only logs its result.
-    fn notify_sender_stopped(&self, destination: &RuntimeEndpoint, stream: ExchangeStreamIdentity);
     fn watch_unit_facts(
         &self,
         destination: RuntimeEndpoint,
@@ -362,7 +358,7 @@ pub(crate) mod test_support {
         fn deliver_unit(
             &self,
             frame: ExchangeUnitFrame,
-            _stop: tokio_util::sync::CancellationToken,
+            _stop: novarocks_resource_api::stop::StopToken,
             activity: ExchangeCallActivity,
             done: ExchangeDeliveryCallback,
         ) {
@@ -379,7 +375,7 @@ pub(crate) mod test_support {
             &self,
             _destination: RuntimeEndpoint,
             entries: Vec<ExchangeDemandEntry>,
-            _stop: tokio_util::sync::CancellationToken,
+            _stop: novarocks_resource_api::stop::StopToken,
             activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
             done: ExchangeDemandCallback,
         ) {
@@ -399,15 +395,6 @@ pub(crate) mod test_support {
                 results,
             ));
             drop(activity);
-        }
-        fn notify_sender_stopped(&self, _: &RuntimeEndpoint, stream: ExchangeStreamIdentity) {
-            let _ = self.port.register_unit_demand(
-                Self::key(stream),
-                ExchangeDemandEntry {
-                    stream,
-                    operation: ExchangeDemandOperation::StopSender,
-                },
-            );
         }
         fn watch_unit_facts(
             &self,
@@ -469,7 +456,7 @@ pub(crate) mod test_support {
         fn deliver_unit(
             &self,
             _: ExchangeUnitFrame,
-            _: tokio_util::sync::CancellationToken,
+            _: novarocks_resource_api::stop::StopToken,
             _: ExchangeCallActivity,
             _: ExchangeDeliveryCallback,
         ) {
@@ -479,14 +466,11 @@ pub(crate) mod test_support {
             &self,
             _: RuntimeEndpoint,
             _: Vec<ExchangeDemandEntry>,
-            _: tokio_util::sync::CancellationToken,
+            _: novarocks_resource_api::stop::StopToken,
             _: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
             _: ExchangeDemandCallback,
         ) {
             panic!("result-only fixture attempted demand registration")
-        }
-        fn notify_sender_stopped(&self, _: &RuntimeEndpoint, _: ExchangeStreamIdentity) {
-            panic!("result-only fixture attempted a stop notice")
         }
         fn watch_unit_facts(
             &self,

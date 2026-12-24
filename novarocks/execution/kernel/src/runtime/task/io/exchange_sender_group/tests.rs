@@ -31,8 +31,8 @@ use super::*;
 use crate::runtime::endpoint::RuntimeEndpoint;
 use crate::task_execution::domain::ExchangeEdgeId;
 use novarocks_cluster_types::UniqueId;
+use novarocks_resource_api::stop::StopToken;
 use std::sync::atomic::AtomicBool;
-use tokio_util::sync::CancellationToken;
 
 #[test]
 fn busy_diagnostic_sampling_does_not_wait_or_report_an_empty_group() {
@@ -141,7 +141,7 @@ impl ExchangeFrameTransmitter for HoldingTransport {
     fn deliver_unit(
         &self,
         _: ExchangeUnitFrame,
-        _: CancellationToken,
+        _: StopToken,
         _: ExchangeCallActivity,
         _: ExchangeDeliveryCallback,
     ) {
@@ -151,13 +151,12 @@ impl ExchangeFrameTransmitter for HoldingTransport {
         &self,
         _: RuntimeEndpoint,
         _: Vec<ExchangeDemandEntry>,
-        _: CancellationToken,
+        _: StopToken,
         activity: ExchangeCallActivity,
         done: ExchangeDemandCallback,
     ) {
         self.demands.lock().unwrap().push((activity, done));
     }
-    fn notify_sender_stopped(&self, _: &RuntimeEndpoint, _: ExchangeStreamIdentity) {}
     fn watch_unit_facts(
         &self,
         _: RuntimeEndpoint,

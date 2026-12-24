@@ -428,15 +428,12 @@ impl ExecutionExchangeRegistry {
             )),
             _ => None,
         };
-        if !matches!(entry.operation, ExchangeDemandOperation::StopSender) {
-            owner.check_ingress()?;
-        }
+        owner.check_ingress()?;
         let result = match entry.operation {
             ExchangeDemandOperation::Register(backlog) => {
                 owner.slots.register_backlog(entry.stream, backlog)
             }
             ExchangeDemandOperation::TerminalEnd(end) => owner.slots.observe_end(entry.stream, end),
-            ExchangeDemandOperation::StopSender => owner.slots.stop_sender(entry.stream),
         };
         let facts = match result {
             Err(ExchangeFailure::Execution(failure)) => {
@@ -452,7 +449,6 @@ impl ExecutionExchangeRegistry {
                 .credit_end_offset
                 .checked_sub(start)
                 .is_some_and(|credit| credit >= bytes)
-            && !facts.sender_stopped
             && facts.receiver_closed.is_none()
         {
             _receiver.observe_unit(

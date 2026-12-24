@@ -46,11 +46,11 @@ use novarocks_execution_types::ordered_retained_stream::exchange::{
 use novarocks_memory::attribution::future::AttributedFuture;
 use novarocks_memory::lane::LaneShards;
 use novarocks_proto::novarocks as wire;
+use novarocks_resource_api::stop::StopSource;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::exchange_unit_codec::{self as codec, ExchangeProcessPair};
 use prost::Message;
 use tokio::sync::Notify;
-use tokio_util::sync::CancellationToken;
 use tonic::{Code, Status};
 
 use crate::WorkerDataRuntime;
@@ -91,7 +91,6 @@ fn merge_facts(
         custody_through: old.custody_through.max(new.custody_through),
         credit_end_offset: old.credit_end_offset.max(new.credit_end_offset),
         observed_end_sequence: old.observed_end_sequence.or(new.observed_end_sequence),
-        sender_stopped: old.sender_stopped || new.sender_stopped,
         receiver_closed: old.receiver_closed.or(new.receiver_closed),
     };
     if merged
@@ -499,12 +498,12 @@ struct ClientPeer {
     revision: AtomicU64,
     generation: AtomicU64,
     changed: Notify,
-    stop: CancellationToken,
+    stop: StopSource,
 }
 
 impl ClientPeer {
     fn apply(&self, generation: NonZeroU64, states: Vec<codec::DecodedExchangeStreamState>) {
-        if self.stop.is_cancelled() || self.generation.load(Ordering::Acquire) != generation.get() {
+        if self.stop.is_stopped() || self.generation.load(Ordering::Acquire) != generation.get() {
             return;
         }
         let mut wakes = Vec::new();
@@ -532,8 +531,7 @@ impl ClientPeer {
             }
         }
         for (wake, notice) in wakes {
-            if self.stop.is_cancelled()
-                || self.generation.load(Ordering::Acquire) != generation.get()
+            if self.stop.is_stopped() || self.generation.load(Ordering::Acquire) != generation.get()
             {
                 break;
             }
@@ -556,8 +554,7 @@ impl ClientPeer {
             .map(|(_, watcher)| Arc::clone(&watcher.wake))
             .collect::<Vec<_>>();
         for wake in wakes {
-            if self.stop.is_cancelled()
-                || self.generation.load(Ordering::Acquire) != generation.get()
+            if self.stop.is_stopped() || self.generation.load(Ordering::Acquire) != generation.get()
             {
                 break;
             }
@@ -582,7 +579,7 @@ impl ClientPeer {
                 .collect::<Vec<_>>()
         };
         for wake in wakes {
-            if self.stop.is_cancelled() {
+            if self.stop.is_stopped() {
                 break;
             }
             wake(ExchangeGrantNotice::Refused(fact));
@@ -656,7 +653,7 @@ impl ExchangeGrantClients {
                     revision: AtomicU64::new(0),
                     generation: AtomicU64::new(0),
                     changed: Notify::new(),
-                    stop: CancellationToken::new(),
+                    stop: StopSource::new(),
                 });
                 peers.insert(pair.receiver, Arc::clone(&peer));
                 peer
@@ -722,7 +719,7 @@ impl ExchangeGrantClients {
             watches.entries.is_empty()
         };
         if empty {
-            peer.stop.cancel();
+            peer.stop.request_stop();
             peers.remove(&receiver);
         }
         drop(peers);
@@ -738,7 +735,7 @@ impl Drop for ExchangeGrantClients {
             .expect("exchange grant client peers")
             .values()
         {
-            peer.stop.cancel();
+            peer.stop.request_stop();
         }
     }
 }
@@ -746,7 +743,7 @@ impl Drop for ExchangeGrantClients {
 async fn reconnect_delay(peer: &ClientPeer) -> bool {
     tokio::select! {
         biased;
-        _ = peer.stop.cancelled() => false,
+        _ = peer.stop.view().stopped() => false,
         _ = tokio::time::sleep(RECONNECT_BACKOFF) => true,
     }
 }
@@ -757,7 +754,7 @@ async fn run_client(
     generations: Arc<AtomicU64>,
     peer: Arc<ClientPeer>,
 ) {
-    while !peer.stop.is_cancelled() {
+    while !peer.stop.is_stopped() {
         crate::metrics::exchange_grant_event("rebuild");
         let generation = match generations.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
             old.checked_add(1)
@@ -781,7 +778,7 @@ async fn run_client(
         );
         let request = codec::encode_grant_subscription(subscription);
         let mut stream = match client
-            .subscribe_exchange_grants_async(request, timeout, peer.stop.clone())
+            .subscribe_exchange_grants_async(request, timeout, peer.stop.view())
             .await
         {
             Ok(stream) => stream,
@@ -804,7 +801,7 @@ async fn run_client(
             }
             let message = tokio::select! {
                 biased;
-                _ = peer.stop.cancelled() => return,
+                _ = peer.stop.view().stopped() => return,
                 _ = peer.changed.notified() => { continue; }
                 message = stream.message() => message,
             };

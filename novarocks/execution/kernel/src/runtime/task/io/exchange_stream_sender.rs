@@ -41,7 +41,7 @@ use novarocks_execution_types::ordered_retained_stream::{
     PublishedStreamRange, RetainedStreamSnapshot, StreamError,
 };
 use novarocks_execution_types::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
-use tokio_util::sync::CancellationToken;
+use novarocks_resource_api::stop::StopSource;
 
 use crate::runtime::endpoint::RuntimeEndpoint;
 use crate::runtime::observable::Observable;
@@ -420,7 +420,6 @@ pub struct ExchangeStreamSenderSnapshot {
 #[derive(Clone, Copy)]
 pub(crate) struct ExchangeStreamSenderDiagnosticSnapshot {
     pub(crate) sender: ExchangeStreamSenderSnapshot,
-    pub(crate) peer_contact_started: bool,
     pub(crate) demand_active: bool,
     pub(crate) demand_retry_waiting: bool,
 }
@@ -429,7 +428,6 @@ impl fmt::Debug for ExchangeStreamSenderDiagnosticSnapshot {
         formatter
             .debug_struct("ExchangeStreamSenderDiagnosticSnapshot")
             .field("sender", &self.sender)
-            .field("peer_contact_started", &self.peer_contact_started)
             .field("demand_active", &self.demand_active)
             .field("demand_retry_waiting", &self.demand_retry_waiting)
             .finish()
@@ -499,12 +497,6 @@ struct SenderState {
     refreshing: bool,
     refresh_again: bool,
     cleanup_started: bool,
-    // Monotonic call-publication fact, independent of current activity. Set
-    // under this lock before any demand, subscription or delivery can escape.
-    peer_contact_started: bool,
-    // The peer already reported this exact stream or route stopped, so a stop
-    // notice would tell it nothing.
-    peer_stopped: bool,
     #[cfg(novarocks_dev_controls)]
     test_send: TestSend,
 }
@@ -612,7 +604,7 @@ pub struct ExchangeStreamSender {
     transmitter: Arc<dyn ExchangeFrameTransmitter>,
     scheduler: Arc<ExchangeUnitSendScheduler>,
     observable: Arc<Observable>,
-    cancellation: CancellationToken,
+    stop: StopSource,
     state: Mutex<SenderState>,
     observation: Option<novarocks_memory::lane::LaneShards>,
     task_memory: Option<ExchangeCallMemory>,
@@ -687,7 +679,7 @@ impl ExchangeStreamSender {
             transmitter,
             scheduler,
             observable,
-            cancellation: CancellationToken::new(),
+            stop: StopSource::new(),
             observation,
             task_memory,
             state: Mutex::new(SenderState {
@@ -717,8 +709,6 @@ impl ExchangeStreamSender {
                 refreshing: false,
                 refresh_again: false,
                 cleanup_started: false,
-                peer_contact_started: false,
-                peer_stopped: false,
                 #[cfg(novarocks_dev_controls)]
                 test_send: TestSend::Unchecked,
             }),
@@ -778,7 +768,6 @@ impl ExchangeStreamSender {
                 active_control_calls: state.active_control_calls,
                 watching: state.watching,
             },
-            peer_contact_started: state.peer_contact_started,
             demand_active: state.demand_active,
             demand_retry_waiting: state.demand_retry_waiting,
         })
@@ -921,7 +910,7 @@ impl ExchangeStreamSender {
     }
 
     fn terminate(self: &Arc<Self>, status: ExchangeStreamSenderStatus) {
-        let (retired, notice) = {
+        let retired = {
             let mut state = self.state.lock().expect("exchange stream sender lock");
             if !matches!(state.status, ExchangeStreamSenderStatus::Failed(_))
                 && (matches!(status, ExchangeStreamSenderStatus::Failed(_))
@@ -936,27 +925,17 @@ impl ExchangeStreamSender {
             }
             state.cleanup_started = true;
             state.watching = false;
-            (
-                state.forget_retention(),
-                state.peer_contact_started && !state.peer_stopped,
-            )
+            state.forget_retention()
         };
         drop(retired);
-        self.cancellation.cancel();
+        self.stop.request_stop();
         self.transmitter.forget_unit_facts(self.config.stream);
-        if notice {
-            // The peer only returns this stream's window early. Losing the
-            // notice is harmless, so this stream never learns its outcome.
-            self.transmitter
-                .notify_sender_stopped(&self.config.destination, self.config.stream);
-        }
         self.notify();
     }
 
     fn observe_failure_stop(self: &Arc<Self>) {
         let retired = {
             let mut state = self.state.lock().expect("exchange stream sender lock");
-            state.peer_stopped = true;
             if matches!(
                 state.status,
                 ExchangeStreamSenderStatus::Open | ExchangeStreamSenderStatus::CustodyComplete
@@ -1076,7 +1055,6 @@ impl ExchangeStreamSender {
             return Ok(None);
         }
         let custody_through = self.validate_facts_locked(state, facts)?;
-        state.peer_stopped |= facts.sender_stopped || facts.receiver_closed.is_some();
         if matches!(
             state.status,
             ExchangeStreamSenderStatus::Open | ExchangeStreamSenderStatus::CustodyComplete
@@ -1095,9 +1073,7 @@ impl ExchangeStreamSender {
             state.replay_due.retain(|sequence| *sequence > custody);
             state.credit_end_offset = state.credit_end_offset.max(facts.credit_end_offset);
             state.end_observed |= facts.observed_end_sequence.is_some();
-            if facts.sender_stopped {
-                state.status = ExchangeStreamSenderStatus::Stopped;
-            } else if facts.receiver_closed == Some(ExchangeUnitCloseDisposition::Withdrawn) {
+            if facts.receiver_closed == Some(ExchangeUnitCloseDisposition::Withdrawn) {
                 state.status = ExchangeStreamSenderStatus::Withdrawn;
             } else if state.end.is_some_and(|end| end.sequence.get() <= custody)
                 && state.status == ExchangeStreamSenderStatus::Open
@@ -1265,7 +1241,6 @@ impl ExchangeStreamSender {
             .active_control_calls
             .checked_add(1)
             .expect("exchange control activity count exhausted");
-        state.peer_contact_started = true;
         Ok(Some(operation))
     }
 
@@ -1294,7 +1269,6 @@ impl ExchangeStreamSender {
                 let forget = terminal && state.watching;
                 if watch {
                     state.watching = true;
-                    state.peer_contact_started = true;
                 }
                 if forget {
                     state.watching = false;
@@ -1325,7 +1299,7 @@ impl ExchangeStreamSender {
                             stream: self.config.stream,
                             operation,
                         }],
-                        self.cancellation.clone(),
+                        self.stop.view(),
                         self.control_activity(),
                         Box::new(move |outcome| sender.demand_outcome(end, outcome)),
                     );
@@ -1444,7 +1418,7 @@ impl ExchangeStreamSender {
         self.report_test_sealed_backlog(sealed_backlog);
         let sender = Arc::downgrade(self);
         hold.run(
-            self.cancellation.clone(),
+            self.stop.view(),
             self.retry_activity(),
             Box::new(move |result| {
                 if let Some(sender) = sender.upgrade() {
@@ -1491,7 +1465,6 @@ impl ExchangeStreamSender {
                     Ok(facts) => {
                         if sent_end.is_some_and(|end| {
                             facts.observed_end_sequence != Some(end.sequence)
-                                && !facts.sender_stopped
                                 && facts.receiver_closed.is_none()
                         }) {
                             self.fail(contract_failure());
@@ -1668,7 +1641,6 @@ impl ExchangeStreamSender {
                 identity,
             },
         );
-        state.peer_contact_started = true;
         for unit in &receiver.units {
             state.replay_due.remove(&unit.range.sequence.get());
         }
@@ -1756,7 +1728,7 @@ impl ExchangeStreamSender {
         let sender = Arc::clone(self);
         self.transmitter.deliver_unit(
             frame,
-            self.cancellation.clone(),
+            self.stop.view(),
             activity,
             Box::new(move |outcome| sender.call_outcome(range, had_end, announced, outcome)),
         );
@@ -1872,9 +1844,9 @@ mod tests;
 impl Drop for ExchangeStreamSender {
     fn drop(&mut self) {
         // Actual RPC callbacks retain the sender through their bounded work.
-        // At the final owner exit only local capabilities are revoked: no stop
-        // notice, receiver-close fact or reclamation proof is authored.
-        self.cancellation.cancel();
+        // At the final owner exit only local capabilities are revoked: no
+        // receiver-close fact or reclamation proof is authored.
+        self.stop.request_stop();
         self.transmitter.forget_unit_facts(self.config.stream);
     }
 }

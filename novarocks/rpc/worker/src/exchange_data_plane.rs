@@ -315,9 +315,6 @@ impl RpcExchangeDataPlane {
                         operation: match entry.operation {
                             codec::ExchangeDemandOperation::Backlog(backlog) => ExchangeDemandOperation::Register(backlog),
                             codec::ExchangeDemandOperation::TerminalEnd(end) => ExchangeDemandOperation::TerminalEnd(end),
-                            codec::ExchangeDemandOperation::StopSender => {
-                                ExchangeDemandOperation::StopSender
-                            }
                         },
                     },
                 )?;

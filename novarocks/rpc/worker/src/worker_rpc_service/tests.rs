@@ -30,8 +30,8 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
     use novarocks_execution::runtime::task::io::ExchangeReceiverPort;
     use novarocks_execution_types::ExchangeDeliveryRequirement;
     use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeAdmissionVerdict;
+    use novarocks_resource_api::stop::StopSource;
     use novarocks_rpc_codec::{FieldPath, exchange_unit_codec as codec};
-    use tokio_util::sync::CancellationToken;
 
     use crate::exchange_grant_subscription::tests::{
         backlog, delivery, facts, real_unit_receiver_fixture, real_unit_schema, single_batch,
@@ -167,7 +167,7 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
             .subscribe_exchange_grants_async(
                 codec::encode_grant_subscription(subscription),
                 Duration::from_secs(2),
-                CancellationToken::new(),
+                StopSource::new().view(),
             )
             .await
             .unwrap();
@@ -197,7 +197,7 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
                 .register_exchange_demand_async(
                     demand.clone(),
                     Duration::from_secs(2),
-                    CancellationToken::new(),
+                    StopSource::new().view(),
                 )
                 .await
                 .unwrap();
@@ -224,7 +224,7 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
             .deliver_exchange_unit_async(
                 request.clone(),
                 Duration::from_secs(2),
-                CancellationToken::new(),
+                StopSource::new().view(),
             )
             .await
             .unwrap_err();
@@ -246,7 +246,7 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
         job.await.unwrap().unwrap();
 
         let reply = client
-            .deliver_exchange_unit_async(request, Duration::from_secs(2), CancellationToken::new())
+            .deliver_exchange_unit_async(request, Duration::from_secs(2), StopSource::new().view())
             .await
             .unwrap();
         assert_eq!(

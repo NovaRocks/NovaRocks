@@ -664,7 +664,7 @@ impl ExchangeFrameTransmitter for RecordingTransmitter {
     fn deliver_unit(
         &self,
         frame: crate::runtime::task::io::exchange_unit::ExchangeUnitFrame,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: crate::runtime::task::io::exchange_unit::ExchangeDeliveryCallback,
     ) {
@@ -700,19 +700,12 @@ impl ExchangeFrameTransmitter for RecordingTransmitter {
         &self,
         destination: RuntimeEndpoint,
         entries: Vec<crate::runtime::task::io::exchange_unit::ExchangeDemandEntry>,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: crate::runtime::task::io::exchange_unit::ExchangeDemandCallback,
     ) {
         self.unit
             .register_unit_demands(destination, entries, stop, activity, done)
-    }
-    fn notify_sender_stopped(
-        &self,
-        destination: &RuntimeEndpoint,
-        stream: novarocks_execution_types::ExchangeStreamIdentity,
-    ) {
-        self.unit.notify_sender_stopped(destination, stream)
     }
     fn watch_unit_facts(
         &self,

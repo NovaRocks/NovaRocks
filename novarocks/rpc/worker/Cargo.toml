@@ -14,6 +14,7 @@ novarocks-rpc-transport.workspace = true
 futures.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-transport-io.workspace = true
+novarocks-resource-api.workspace = true
 novarocks-result-types.workspace = true
 novarocks-scalar-types.workspace = true
 novarocks-rpc-trust.workspace = true
@@ -38,7 +39,6 @@ prost.workspace = true
 once_cell.workspace = true
 prometheus.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-tokio-util = { workspace = true, features = ["rt"] }
 tokio-stream.workspace = true
 tonic = { workspace = true, features = ["transport"] }
 tower = { workspace = true, features = ["util"] }

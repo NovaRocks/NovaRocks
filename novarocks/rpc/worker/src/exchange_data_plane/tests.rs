@@ -148,7 +148,12 @@ fn failed_installed_route_projects_only_correlated_stop_observations() {
             head_wire_bytes: 1,
             following_wire_lengths: Vec::new(),
         }),
-        codec::ExchangeDemandOperation::StopSender,
+        codec::ExchangeDemandOperation::TerminalEnd(
+            novarocks_execution_types::ordered_retained_stream::exchange::ExchangeEnd {
+                sequence: ExchangeUnitSequence::FIRST,
+                end_offset: 0,
+            },
+        ),
     ] {
         let request = codec::encode_demand_request(
             &[codec::DecodedExchangeDemandEntry { stream, operation }],

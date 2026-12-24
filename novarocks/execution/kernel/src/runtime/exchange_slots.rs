@@ -267,7 +267,7 @@ impl Stream {
     }
 
     fn head(&self) -> Option<ExchangeUnitRange> {
-        if self.facts.sender_stopped || self.facts.receiver_closed.is_some() {
+        if self.facts.receiver_closed.is_some() {
             return None;
         }
         self.advertised.front().copied().filter(|range| {
@@ -1077,7 +1077,7 @@ impl ExchangeSlotInstance {
                 .streams
                 .get_mut(&stream)
                 .ok_or(ExchangeSlotError::UnknownStream(stream))?;
-            if !closed && !flow.facts.sender_stopped && flow.facts.receiver_closed.is_none() {
+            if !closed && flow.facts.receiver_closed.is_none() {
                 flow.register(&backlog, self.instance.max_unit_bytes)
                     .map_err(ExchangeSlotError::from)?;
             }
@@ -1099,7 +1099,7 @@ impl ExchangeSlotInstance {
             .get_mut(&stream)
             .ok_or(ExchangeSlotError::UnknownStream(stream))?;
         let original = flow.facts;
-        if !closed && !flow.facts.sender_stopped {
+        if !closed {
             flow.publish_end(end).map_err(ExchangeSlotError::from)?;
         }
         let facts = flow.facts;
@@ -1108,35 +1108,6 @@ impl ExchangeSlotInstance {
         if facts != original {
             self.publish(stream, facts);
         }
-        Ok(facts)
-    }
-
-    pub(super) fn stop_sender(
-        &self,
-        stream: ExchangeStreamIdentity,
-    ) -> Result<ExchangeStreamFacts, ExchangeFailure> {
-        let mut state = self.state();
-        let flow = state
-            .streams
-            .get_mut(&stream)
-            .ok_or(ExchangeSlotError::UnknownStream(stream))?;
-        flow.facts.sender_stopped = true;
-        let facts = flow.facts;
-        flow.advertised.clear();
-        let mut released = 0;
-        flow.units.retain(|unit| {
-            if matches!(unit.phase, UnitPhase::Reserved) {
-                released += unit.range.wire_bytes;
-                false
-            } else {
-                true
-            }
-        });
-        state.granted_bytes -= released;
-        state.refresh_stream(stream);
-        drop(state);
-        self.publish(stream, facts);
-        self.refill()?;
         Ok(facts)
     }
 
@@ -1173,10 +1144,7 @@ impl ExchangeSlotInstance {
             if flow.end.is_some_and(|end| range.sequence >= end.sequence) {
                 return Err(ExchangeSlotError::Receipt(ExchangeReceiptError::EndConflict).into());
             }
-            if closed
-                || flow.facts.sender_stopped
-                || range.sequence.get() <= flow.facts.custody_through
-            {
+            if closed || range.sequence.get() <= flow.facts.custody_through {
                 self.core.replayed_items.fetch_add(1, Ordering::Relaxed);
                 return Ok(ExchangeAdmissionVerdict::Idempotent);
             }

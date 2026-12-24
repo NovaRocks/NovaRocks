@@ -262,7 +262,7 @@ fn byte_credit_is_bounded_by_exact_unit_edges_and_claimed_bytes_are_reusable() {
 }
 
 #[test]
-fn queued_large_head_blocks_small_grants_until_claim_or_original_stop() {
+fn queued_large_head_blocks_small_grants_until_claim() {
     for order in [
         ExchangeInputOrder::Unordered,
         ExchangeInputOrder::OrderedPerStream,
@@ -278,7 +278,9 @@ fn queued_large_head_blocks_small_grants_until_claim_or_original_stop() {
         assert_eq!(f.owner.facts(f.a).unwrap().credit_end_offset, 40);
         assert_eq!(f.snapshot().granted_not_received_bytes, 40);
         assert_eq!(f.owner.facts(f.b).unwrap().credit_end_offset, 6);
-        f.owner.stop_sender(f.a).unwrap();
+        f.deliver(f.a, 1, 0, 40);
+        let large = f.owner.claim(1, Some(f.a.source())).unwrap().unwrap();
+        assert_eq!(large.sequence, sequence(1));
         assert_eq!(f.snapshot().granted_not_received_bytes, 2);
         assert_eq!(f.owner.facts(f.b).unwrap().credit_end_offset, 8);
     }
@@ -367,9 +369,8 @@ fn two_units_use_the_same_receive_window_with_or_without_pool_pressure() {
         assert_eq!(f.snapshot().credit_publications, 1);
         assert_eq!(f.snapshot().floor_grants, 1);
         assert_eq!(scope.accounted_bytes(), bytes as i64);
-        f.owner.stop_sender(f.a).unwrap();
-        assert_eq!(f.snapshot().granted_not_received_bytes, 0);
         f.owner.retire(false);
+        assert_eq!(f.snapshot().granted_not_received_bytes, 0);
     }
     drop(pressure);
     assert_eq!(scope.accounted_bytes(), 0);
@@ -538,49 +539,6 @@ fn record_allocation_refusal_allows_a_shorter_contiguous_prefix() {
 }
 
 #[test]
-fn sender_stop_during_record_storage_refusal_yields_to_a_sibling() {
-    let f = Fixture::new(16, ExchangeInputOrder::Unordered);
-    let demand = ExchangeBacklog {
-        next_sequence: sequence(1),
-        start_offset: 0,
-        pending_wire_bytes: 4,
-        head_wire_bytes: 4,
-        following_wire_lengths: Vec::new(),
-    };
-    for stream in [f.a, f.b] {
-        f.owner
-            .state()
-            .streams
-            .get_mut(&stream)
-            .unwrap()
-            .register(&demand, 1024)
-            .unwrap();
-    }
-    let stopped = f.a.min(f.b);
-    let sibling = f.a.max(f.b);
-    let progress = f
-        .owner
-        .refill_with(RefillCaller::DataClaim, |_| {
-            f.owner.stop_sender(stopped).unwrap();
-            Err(
-                ExchangeSlotError::Receipt(ExchangeReceiptError::RecordStorageAllocation {
-                    bytes: 1,
-                })
-                .into(),
-            )
-        })
-        .unwrap();
-    assert!(progress == RefillProgress::EndDataStep);
-    assert!(matches!(
-        f.owner.state().refill_continuation,
-        Some(RefillContinuation::Recheck)
-    ));
-    f.owner.claim_for_data_step(1, None, true).unwrap();
-    assert_eq!(f.owner.facts(stopped).unwrap().credit_end_offset, 0);
-    assert_eq!(f.owner.facts(sibling).unwrap().credit_end_offset, 4);
-}
-
-#[test]
 fn a_required_grant_defers_record_allocation_retry_after_a_handoff() {
     let f = Fixture::new(16, ExchangeInputOrder::OrderedPerStream);
     f.backlog(f.a, 1, 0, 3, &[3]);
@@ -707,7 +665,7 @@ fn one_window_per_task_and_node_keeps_sibling_streams_and_queries_independent() 
         other.backlog(other.a, 1, 0, 16, &[16]).credit_end_offset,
         16
     );
-    d8.owner.stop_sender(d8.b).unwrap();
+    d8.owner.retire(false);
     assert_eq!(d7.end(d7.a, 2, 16).custody_through, 0);
     d7.deliver(d7.a, 1, 0, 16);
     let first = d7.owner.claim(1, Some(d7.a.source())).unwrap().unwrap();
