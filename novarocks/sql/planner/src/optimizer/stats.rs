@@ -1211,7 +1211,7 @@ fn copy_in_join_tree_observed(
             if let Some(&existing) = memo.join_group_index.get(&key) {
                 return Ok(existing);
             }
-            let id = super::next_expr_id_observed(memo, work)?;
+            let id = memo.next_expr_id();
             let group_id = memo.new_group(MExpr {
                 id,
                 op: operator,

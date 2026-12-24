@@ -211,13 +211,194 @@ fn implement_applies_allocating_rule_once_per_logical_expression() {
     assert_eq!(memo.groups.len(), 3);
 }
 
+/// Rule name and the children of the expression it was applied to.
+type Application = (&'static str, Vec<usize>);
+
+/// Records the child of every limit it is applied to, and allocates a group
+/// each time so that a repeated application would keep `implement` running.
+struct RecordingLimitRule {
+    name: &'static str,
+    applied: Arc<std::sync::Mutex<Vec<Application>>>,
+}
+
+impl Rule for RecordingLimitRule {
+    fn name(&self) -> &str {
+        self.name
+    }
+
+    fn rule_type(&self) -> RuleType {
+        RuleType::Implementation
+    }
+
+    fn matches(&self, op: &Operator) -> bool {
+        matches!(op, Operator::LogicalLimit(_))
+    }
+
+    fn apply(
+        &self,
+        expr: &MExpr,
+        memo: &mut Memo,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
+    ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
+        self.applied
+            .lock()
+            .unwrap()
+            .push((self.name, expr.children.clone()));
+        let Operator::LogicalLimit(limit) = &expr.op else {
+            unreachable!("matched a limit")
+        };
+        let limit = limit.clone();
+        let child = logical_values_group(memo);
+        Ok(vec![NewExpr {
+            op: Operator::PhysicalLimit(limit),
+            children: vec![child],
+        }])
+    }
+}
+
+#[test]
+fn implement_applies_every_rule_to_every_expression_once() {
+    let mut memo = Memo::new();
+    let child_a = logical_values_group(&mut memo);
+    let child_b = logical_values_group(&mut memo);
+    let root = memo.new_group(logical_limit(child_a));
+    memo.push_alternative(root, logical_limit(child_b));
+    let applied = Arc::default();
+    let rules = ["first", "second"].map(|name| {
+        Box::new(RecordingLimitRule {
+            name,
+            applied: Arc::clone(&applied),
+        }) as Box<dyn Rule>
+    });
+    let options = options::OptimizerOptions::default_settings();
+
+    implement(&mut memo, &rules, &options, test_optimizer_control()).unwrap();
+
+    assert_eq!(
+        *applied.lock().unwrap(),
+        vec![
+            ("first", vec![child_a]),
+            ("second", vec![child_a]),
+            ("first", vec![child_b]),
+            ("second", vec![child_b]),
+        ]
+    );
+}
+
+/// Gives a single-input union group an equivalent limit member.
+struct UnionToLimit;
+
+impl Rule for UnionToLimit {
+    fn name(&self) -> &str {
+        "UnionToLimit"
+    }
+
+    fn rule_type(&self) -> RuleType {
+        RuleType::Transformation
+    }
+
+    fn matches(&self, op: &Operator) -> bool {
+        matches!(op, Operator::LogicalUnion(_))
+    }
+
+    fn apply(
+        &self,
+        expr: &MExpr,
+        _memo: &mut Memo,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
+    ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
+        Ok(vec![NewExpr {
+            op: logical_limit(expr.children[0]).op,
+            children: expr.children.clone(),
+        }])
+    }
+}
+
+/// Fires only on a limit whose child group holds another limit.
+struct MergeNestedLimit;
+
+impl Rule for MergeNestedLimit {
+    fn name(&self) -> &str {
+        "MergeNestedLimit"
+    }
+
+    fn rule_type(&self) -> RuleType {
+        RuleType::Transformation
+    }
+
+    fn matches(&self, op: &Operator) -> bool {
+        matches!(op, Operator::LogicalLimit(limit) if limit.limit == Some(1))
+    }
+
+    fn pattern(&self) -> crate::optimizer::pattern::Pattern {
+        use crate::optimizer::pattern::{OpKind, Pattern};
+        Pattern::Op {
+            kind: OpKind::Limit,
+            children: vec![Pattern::Op {
+                kind: OpKind::Limit,
+                children: vec![Pattern::Leaf],
+            }],
+        }
+    }
+
+    fn apply(
+        &self,
+        expr: &MExpr,
+        _memo: &mut Memo,
+        _control: &dyn novarocks_scalar_types::PureCompileControl,
+    ) -> Result<Vec<NewExpr>, crate::compiler::SqlCompileError> {
+        Ok(vec![NewExpr {
+            op: Operator::LogicalLimit(LimitOp {
+                limit: Some(7),
+                offset: None,
+            }),
+            children: expr.children.clone(),
+        }])
+    }
+}
+
+/// The parent is visited before its child here, so the child gains the
+/// matching member only after the parent's first unsuccessful match.
+#[test]
+fn explore_rematches_a_parent_after_its_child_group_gains_an_expression() {
+    let mut memo = Memo::new();
+    let leaf = logical_values_group(&mut memo);
+    let child = 2;
+    let parent = memo.new_group(logical_limit(child));
+    let union = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::LogicalUnion(crate::optimizer::operator::UnionOp {
+            all: true,
+            output_columns: vec![],
+            child_output_columns: vec![vec![]],
+        }),
+        children: vec![leaf],
+    });
+    assert_eq!(union, child);
+    let rules: [Box<dyn Rule>; 2] = [Box::new(MergeNestedLimit), Box::new(UnionToLimit)];
+    let options = options::OptimizerOptions::default_settings();
+
+    explore(&mut memo, &rules, &options, test_optimizer_control()).unwrap();
+
+    assert_eq!(memo.groups[child].logical_exprs.len(), 2);
+    let limits: Vec<_> = memo.groups[parent]
+        .logical_exprs
+        .iter()
+        .map(|expr| match &expr.op {
+            Operator::LogicalLimit(limit) => limit.limit,
+            other => panic!("unexpected parent member {other:?}"),
+        })
+        .collect();
+    assert_eq!(limits, vec![Some(1), Some(7)]);
+}
+
 #[test]
 fn implement_preserves_child_distinct_physical_alternatives() {
     let mut memo = Memo::new();
     let child_a = logical_values_group(&mut memo);
     let child_b = logical_values_group(&mut memo);
     let root = memo.new_group(logical_limit(child_a));
-    memo.add_expr_to_group(root, logical_limit(child_b));
+    memo.push_alternative(root, logical_limit(child_b));
     let rule: Box<dyn Rule> = Box::new(LimitToPhysicalWithOriginalChildren);
     let options = options::OptimizerOptions::default_settings();
 

@@ -48,13 +48,11 @@
 //!   (with no interior nodes) — this is the default-shim path; only an `Op`
 //!   root enumerates structure.
 //!
-//! ## `op_equal` and group-mint interleaving (I2 invariant)
+//! ## Expression dedup and group-mint interleaving (I2 invariant)
 //!
-//! `op_equal` (used by Cascades dedup / plan output) compares `&Operator`
-//! values via their `Debug` representation. It never sees `MExpr.id` — the
-//! binder's group-mint interleaving (which perturbs ids) therefore cannot
-//! affect golden outputs or dedup decisions. This is structurally guaranteed:
-//! `op_equal` takes `&Operator`, not `&MExpr`.
+//! `Memo::add_expr_to_group` compares the operator and the child groups. It
+//! never compares `MExpr.id`, so the binder's group-mint interleaving (which
+//! perturbs ids) cannot affect dedup decisions or golden outputs.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

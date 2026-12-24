@@ -118,7 +118,7 @@ fn statistics_control_observes_real_members_and_preserves_canonical_ties() {
     let mut memo = Memo::new();
     let root = memo.new_group(values(0, 5));
     for id in 1..320 {
-        memo.add_expr_to_group(root, values(id, id + 9));
+        memo.push_alternative(root, values(id, id + 9));
     }
     assert_eq!(memo.groups[root].logical_exprs.len(), 320);
     for error in [

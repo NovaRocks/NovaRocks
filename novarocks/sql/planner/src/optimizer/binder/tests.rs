@@ -167,7 +167,7 @@ fn leaf_does_not_multiply_over_child_alternatives() {
         }),
         children: vec![],
     };
-    memo.add_expr_to_group(a, alt);
+    memo.push_alternative(a, alt);
 
     let root_expr = mk_join_mexpr(&mut memo, vec![a, b]);
     let root_group = memo.new_group(root_expr);
@@ -194,7 +194,7 @@ fn interior_op_enumerates_alternatives_in_insertion_order() {
     // Inner group: first alternative [a,b], then [b,a].
     let inner = mk_join_group(&mut memo, vec![a, b]);
     let inner_alt = mk_join_mexpr(&mut memo, vec![b, a]);
-    memo.add_expr_to_group(inner, inner_alt);
+    memo.push_alternative(inner, inner_alt);
 
     let root_expr = mk_join_mexpr(&mut memo, vec![inner, c]);
     let root_group = memo.new_group(root_expr);
@@ -382,7 +382,7 @@ fn cartesian_fixture(left_count: usize, right_count: usize) -> (Memo, GroupId, P
             vec![b, a]
         };
         let alternative = mk_join_mexpr(&mut memo, children);
-        memo.add_expr_to_group(left, alternative);
+        memo.push_alternative(left, alternative);
     }
     for index in 1..right_count {
         let children = if index % 2 == 0 {
@@ -391,7 +391,7 @@ fn cartesian_fixture(left_count: usize, right_count: usize) -> (Memo, GroupId, P
             vec![d, c]
         };
         let alternative = mk_join_mexpr(&mut memo, children);
-        memo.add_expr_to_group(right, alternative);
+        memo.push_alternative(right, alternative);
     }
     let root = mk_join_group(&mut memo, vec![left, right]);
     let interior = Pattern::Op {
@@ -613,7 +613,7 @@ fn three_child_cartesian_prefix_is_right_fast_after_each_intermediate_cap() {
         let third = mk_join_group(&mut memo, third_inputs.clone());
         for _ in 1..third_count {
             let alternative = mk_join_mexpr(&mut memo, third_inputs.clone());
-            memo.add_expr_to_group(third, alternative);
+            memo.push_alternative(third, alternative);
         }
         let root = mk_union_group(&mut memo, vec![children[0], children[1], third]);
         let join_pattern = Pattern::Op {

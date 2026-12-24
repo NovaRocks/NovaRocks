@@ -3734,7 +3734,7 @@ fn pick_representative_argmax_picks_higher_source_confidence_not_first() {
     // the pick is argmax and not `first()`.
     let mut memo = Memo::new();
     let group = memo.new_group(scan_mexpr("no_stats", "a"));
-    memo.add_expr_to_group(group, scan_mexpr("with_stats", "a"));
+    memo.push_alternative(group, scan_mexpr("with_stats", "a"));
 
     // Sanity: confirm the two members really do derive different confidence.
     let m0 = memo.groups[group].logical_exprs[0].clone();
@@ -3803,7 +3803,7 @@ fn pick_representative_all_equal_degenerates_to_first() {
     // was picked.
     let mut memo = Memo::new();
     let group = memo.new_group(scan_mexpr("eq_tbl", "a"));
-    memo.add_expr_to_group(group, scan_mexpr("eq_tbl", "b"));
+    memo.push_alternative(group, scan_mexpr("eq_tbl", "b"));
 
     let (chosen, _) = pick_group_representative(
         &memo,
@@ -3836,7 +3836,7 @@ fn pick_representative_member_consistency_props_match_argmax_member() {
     // Index 0 = Fallback (first()); index 1 = Exact (argmax winner).
     let mut memo = Memo::new();
     let group = memo.new_group(scan_mexpr("unregistered_tbl", "a"));
-    memo.add_expr_to_group(group, scan_mexpr("consistent_tbl", "a"));
+    memo.push_alternative(group, scan_mexpr("consistent_tbl", "a"));
 
     derive_group_statistics_for(
         &mut memo,
@@ -3948,7 +3948,7 @@ fn pick_representative_ffewerconj_prefers_fewer_join_conjuncts() {
         children: vec![left, right],
     });
     let id1 = memo.next_expr_id();
-    memo.add_expr_to_group(
+    memo.push_alternative(
         group,
         MExpr {
             id: id1,
@@ -4034,7 +4034,7 @@ fn eager_rederive_picks_late_higher_confidence_member() {
     // ── Step 3: append a strictly-higher-key member (Exact). ──────────
     // This simulates a future producer (e.g. MV-rewrite) adding a member
     // with a higher source_confidence AFTER the group was already derived.
-    memo.add_expr_to_group(group, scan_mexpr("registered_tbl", "a"));
+    memo.push_alternative(group, scan_mexpr("registered_tbl", "a"));
 
     // ── Step 4: hazard — bulk pass SKIPS the group. ───────────────────
     // The guard sees `logical_props.is_some()` and does not re-run argmax.
