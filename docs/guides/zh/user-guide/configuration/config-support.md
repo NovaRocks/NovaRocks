@@ -1085,9 +1085,9 @@
 | `optimizer.iterative-rule-based-column-pruning` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `optimizer.join-multi-clause-independence-factor` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
 | `optimizer.join-partitioned-build-min-row-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
-| `optimizer.join-reordering-strategy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
+| `optimizer.join-reordering-strategy` | `config.properties` | coordinator | supported |  | novarocks-server-application | Default strategy for reordering joins |
 | `optimizer.mark-distinct-strategy` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `optimizer.max-reordered-joins` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
+| `optimizer.max-reordered-joins` | `config.properties` | coordinator | supported |  | novarocks-server-application | Maximum number of joins reordered as one group |
 | `optimizer.merge-project-with-values` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
 | `optimizer.min-input-rows-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
 | `optimizer.min-input-size-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Optimizer property requires a per-key impact decision |
