@@ -109,20 +109,7 @@ impl Stream for PageStream {
     }
 }
 impl ScanChunkStream for PageStream {
-    fn take_exit_observation(
-        self: Pin<&mut Self>,
-        _failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
-    ) -> ExecutionResult<crate::exec::node::scan::ScanExitObservation> {
-        Ok(crate::exec::node::scan::ScanExitObservation {
-            // Pages retains the real queue of chunks; its body must also drop.
-            body_proof: crate::exec::node::scan::ScanExitBodyProof::CloseBodyRequired,
-            actual_exit: self.pages.exit.observe(),
-        })
-    }
-    fn close(
-        self: Pin<Box<Self>>,
-        _failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
-    ) -> BoxFuture<'static, ExecutionResult<()>> {
+    fn close(self: Pin<Box<Self>>) -> BoxFuture<'static, ExecutionResult<()>> {
         self.pages.closes.fetch_add(1, Ordering::SeqCst);
         self.pages.exit.request_stop();
         let exit = self.pages.exit.observe();
@@ -143,6 +130,7 @@ impl ScanStreamSource for Source {
         turn: ConnectorTurn,
         _: Option<crate::runtime::profile::RuntimeProfile>,
         construction: Arc<dyn InputConstructionFactory>,
+        _: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
     ) -> ExecutionResult<ScanOutputStream> {
         assert!(
             Arc::ptr_eq(&construction, &self.construction),

@@ -3408,19 +3408,12 @@ mod tests {
         fn wait_drained(
             &self,
         ) -> std::pin::Pin<
-            Box<
-                dyn std::future::Future<
-                        Output = crate::connector::read_stack::ConnectorPreparationExit,
-                    > + Send
-                    + '_,
-            >,
+            Box<dyn std::future::Future<Output = Result<(), ConnectorError>> + Send + '_>,
         > {
             Box::pin(futures::future::poll_fn(move |cx| {
                 self.changed.register(cx.waker());
                 if self.is_drained() {
-                    std::task::Poll::Ready(
-                        crate::connector::read_stack::ConnectorPreparationExit::Exited,
-                    )
+                    std::task::Poll::Ready(Ok(()))
                 } else {
                     std::task::Poll::Pending
                 }

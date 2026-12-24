@@ -537,7 +537,6 @@ struct ScanHolderExitState {
     armed: AtomicBool,
     end_of_stream: bool,
     data_waker: std::sync::Mutex<Option<std::task::Waker>>,
-    exit_waker: std::sync::Mutex<Option<std::task::Waker>>,
     drop_entered: mpsc::Sender<()>,
     drop_release: std::sync::Mutex<mpsc::Receiver<()>>,
 }
@@ -545,8 +544,7 @@ impl ScanHolderExitState {
     fn close(&self) {
         self.closed.store(true, Ordering::Release);
         let data = self.data_waker.lock().unwrap().take();
-        let exit = self.exit_waker.lock().unwrap().take();
-        for waker in [data, exit].into_iter().flatten() {
+        if let Some(waker) = data {
             waker.wake();
         }
     }
@@ -616,6 +614,7 @@ impl crate::exec::node::scan::ScanStreamSource for ScanHolderStreamSource {
         _: novarocks_connector_api::connector::read_stack::ConnectorTurn,
         _: Option<crate::runtime::profile::RuntimeProfile>,
         _: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
+        _: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
     ) -> ExecutionResult<crate::exec::node::scan::ScanOutputStream> {
         self.0.claims.fetch_add(1, Ordering::SeqCst);
         Ok(Box::pin(ScanHolderMetadataStream(self.0.clone())))
@@ -641,27 +640,8 @@ impl futures::Stream for ScanHolderMetadataStream {
     }
 }
 impl crate::exec::node::scan::ScanChunkStream for ScanHolderMetadataStream {
-    fn take_exit_observation(
-        self: std::pin::Pin<&mut Self>,
-        _: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
-    ) -> ExecutionResult<crate::exec::node::scan::ScanExitObservation> {
-        let state = self.0.clone();
-        Ok(crate::exec::node::scan::ScanExitObservation {
-            body_proof: crate::exec::node::scan::ScanExitBodyProof::Included,
-            actual_exit: Box::pin(futures::future::poll_fn(move |cx| {
-                let mut waker = state.exit_waker.lock().unwrap();
-                *waker = Some(cx.waker().clone());
-                if state.closed.load(Ordering::Acquire) {
-                    std::task::Poll::Ready(crate::exec::node::scan::ScanExitProof::Exited)
-                } else {
-                    std::task::Poll::Pending
-                }
-            })),
-        })
-    }
     fn close(
         self: std::pin::Pin<Box<Self>>,
-        _: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
     ) -> futures::future::BoxFuture<'static, ExecutionResult<()>> {
         self.0.close();
         Box::pin(async { Ok(()) })
@@ -687,7 +667,6 @@ fn scan_holder_fixture(end_of_stream: bool) -> ScanHolderFixture {
         armed: AtomicBool::new(false),
         end_of_stream,
         data_waker: std::sync::Mutex::new(None),
-        exit_waker: std::sync::Mutex::new(None),
         drop_entered: entered_send,
         drop_release: std::sync::Mutex::new(release_recv),
     });

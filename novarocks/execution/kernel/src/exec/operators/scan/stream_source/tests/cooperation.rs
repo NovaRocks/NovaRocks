@@ -82,7 +82,6 @@ fn cancel_a_cooperating_scan_joins_the_original_stream_close_without_delivery() 
         source,
         values,
     } = pipeline();
-    control.requires_close_body.store(true, Ordering::Release);
     control.push(one_row(89));
     let (stop_sent, stop_received) = mpsc::channel();
     let release_close = control.exit.hold();

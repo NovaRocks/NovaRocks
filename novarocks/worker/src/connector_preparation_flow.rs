@@ -25,9 +25,9 @@ use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex, Weak, mpsc};
 use std::time::Instant;
 
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorPreparationControl, ConnectorPreparationExit,
-};
+use futures::FutureExt;
+use novarocks_connector_api::connector::read_stack::ConnectorPreparationControl;
+use novarocks_connector_types::ConnectorError;
 use novarocks_memory::LaneShards;
 
 use crate::ScanPreparationConfig;
@@ -158,6 +158,8 @@ struct FlowState {
     next_control_id: u64,
     controls: BTreeMap<u64, Arc<dyn ConnectorPreparationControl>>,
     retired: BTreeSet<u64>,
+    /// Exit errors of retired candidates that already left `controls`.
+    exit_errors: Vec<ConnectorError>,
 }
 
 impl StreamPreparationFlow {
@@ -183,12 +185,13 @@ impl StreamPreparationFlow {
                 next_control_id: 0,
                 controls: BTreeMap::new(),
                 retired: BTreeSet::new(),
+                exit_errors: Vec::new(),
             }),
         })
     }
 
     /// Registers a candidate's control. A flow that already stopped stops
-    /// the candidate at once; its drain is observed by [`Self::observe_exit`].
+    /// the candidate at once; its drain is observed by [`Self::drain`].
     pub(super) fn register(&self, control: Arc<dyn ConnectorPreparationControl>) -> u64 {
         let id = {
             let mut state = self.state.lock().expect("connector preparation flow lock");
@@ -251,15 +254,21 @@ impl StreamPreparationFlow {
         };
         let drained = retired
             .into_iter()
-            .filter_map(|(id, control)| control.is_drained().then_some(id))
+            .filter(|(_, control)| control.is_drained())
+            // A drained candidate answers at once.
+            .filter_map(|(id, control)| {
+                let outcome = control.wait_drained().now_or_never();
+                outcome.map(|outcome| (id, outcome))
+            })
             .collect::<Vec<_>>();
         let retired = {
             let mut state = self.state.lock().expect("connector preparation flow lock");
             let mut retired = Vec::new();
-            for id in drained {
+            for (id, outcome) in drained {
                 state.retired.remove(&id);
                 if let Some(control) = state.controls.remove(&id) {
                     retired.push(control);
+                    state.exit_errors.extend(outcome.err());
                 }
                 state.control_epoch = state.control_epoch.wrapping_add(1);
             }
@@ -428,7 +437,7 @@ impl StreamPreparationFlow {
     }
 
     /// Stops every candidate, now and whatever registers later, without
-    /// waiting: [`Self::observe_exit`] observes their exit.
+    /// waiting: [`Self::drain`] observes their exit.
     pub(super) fn stop(&self) {
         let controls = {
             let mut state = self.state.lock().expect("connector preparation flow lock");
@@ -443,11 +452,13 @@ impl StreamPreparationFlow {
         self.changed.notify_waiters();
     }
 
-    /// Observe the original dynamic set. An active empty snapshot never proves
-    /// future work exited. Every epoch change rebuilds cancellation-safe waits.
-    pub(super) fn observe_exit(
+    /// Wait until the flow stopped and every candidate drained, and return
+    /// every exit error, those of already retired candidates first. A
+    /// candidate may still register while this waits, so every epoch change
+    /// rebuilds cancellation-safe waits.
+    pub(super) fn drain(
         self: &Arc<Self>,
-    ) -> impl std::future::Future<Output = ConnectorPreparationExit> + Send + 'static {
+    ) -> impl std::future::Future<Output = Vec<ConnectorError>> + Send + 'static {
         let original = self.clone();
         async move {
             loop {
@@ -475,9 +486,11 @@ impl StreamPreparationFlow {
                 tokio::pin!(joined);
                 tokio::select! {
                     outcomes = &mut joined => {
-                        if original.state.lock().expect("connector preparation flow lock").control_epoch != epoch { continue; }
-                        return outcomes.into_iter().find(|outcome| matches!(outcome, ConnectorPreparationExit::Unresolved(_)))
-                            .unwrap_or(ConnectorPreparationExit::Exited);
+                        let mut state = original.state.lock().expect("connector preparation flow lock");
+                        if state.control_epoch != epoch { continue; }
+                        let mut errors = std::mem::take(&mut state.exit_errors);
+                        errors.extend(outcomes.into_iter().filter_map(Result::err));
+                        return errors;
                     }
                     _ = &mut changed => {},
                 }
@@ -529,330 +542,4 @@ impl StreamPreparationFlow {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::future::Future;
-    use std::pin::Pin;
-    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::time::Duration;
-
-    use super::*;
-
-    #[derive(Default)]
-    struct ProbeControl {
-        pauses: AtomicUsize,
-        resumes: AtomicUsize,
-        reclaims: AtomicUsize,
-        stops: AtomicUsize,
-        drained: AtomicBool,
-        changed: tokio::sync::Notify,
-    }
-
-    impl ConnectorPreparationControl for ProbeControl {
-        fn request_pause(&self) {
-            self.pauses.fetch_add(1, Ordering::AcqRel);
-        }
-        fn request_resume(&self) {
-            self.resumes.fetch_add(1, Ordering::AcqRel);
-        }
-        fn request_reclaim(&self) {
-            self.reclaims.fetch_add(1, Ordering::AcqRel);
-        }
-        fn request_stop(&self) {
-            self.stops.fetch_add(1, Ordering::AcqRel);
-            self.drained.store(true, Ordering::Release);
-            self.changed.notify_waiters();
-        }
-        fn retained_input_bytes(&self) -> u64 {
-            8
-        }
-        fn is_drained(&self) -> bool {
-            self.drained.load(Ordering::Acquire)
-        }
-        fn wait_drained(
-            &self,
-        ) -> Pin<Box<dyn Future<Output = ConnectorPreparationExit> + Send + '_>> {
-            Box::pin(async move {
-                loop {
-                    let changed = self.changed.notified();
-                    tokio::pin!(changed);
-                    changed.as_mut().enable();
-                    if self.drained.load(Ordering::Acquire) {
-                        return ConnectorPreparationExit::Exited;
-                    }
-                    changed.await;
-                }
-            })
-        }
-    }
-
-    fn test_timer() -> Arc<ScanPreparationTimer> {
-        static MEMORY: std::sync::OnceLock<novarocks_memory::LocalMemoryManager> =
-            std::sync::OnceLock::new();
-        let memory =
-            MEMORY.get_or_init(|| novarocks_memory::LocalMemoryManager::for_coordinator(64 << 20));
-        ScanPreparationTimer::new(memory.create_service_observation())
-    }
-
-    fn config() -> ScanPreparationConfig {
-        ScanPreparationConfig::try_new(
-            64,
-            2,
-            Duration::from_secs(60),
-            Duration::from_millis(300),
-            Duration::from_millis(100),
-        )
-        .expect("valid test preparation configuration")
-    }
-
-    #[test]
-    fn short_pause_retains_input_and_resume_keeps_generation() {
-        let flow = StreamPreparationFlow::new(config(), test_timer());
-        let control = Arc::new(ProbeControl::default());
-        flow.register(control.clone());
-        flow.on_backpressure(true);
-        let epoch = flow.state.lock().expect("flow").pause_epoch;
-        flow.on_backpressure(true);
-        assert_eq!(flow.state.lock().expect("flow").pause_epoch, epoch);
-        assert!(!flow.may_prepare());
-        flow.on_backpressure(false);
-        flow.expire_pause(epoch, Instant::now() + Duration::from_secs(61));
-        assert!(flow.may_prepare());
-        assert_eq!(flow.retained_input_bytes(), 8);
-        assert_eq!(control.pauses.load(Ordering::Acquire), 1);
-        assert_eq!(control.resumes.load(Ordering::Acquire), 2);
-        assert_eq!(control.reclaims.load(Ordering::Acquire), 0);
-    }
-
-    #[test]
-    fn long_pause_reclaims_once_and_requires_bucketed_consumption_and_drain() {
-        let flow = StreamPreparationFlow::new(config(), test_timer());
-        let control = Arc::new(ProbeControl::default());
-        flow.register(control.clone());
-        flow.on_backpressure(true);
-        let (epoch, since) = {
-            let state = flow.state.lock().expect("flow");
-            (state.pause_epoch, state.paused_since.expect("paused"))
-        };
-        flow.expire_pause(epoch, since + Duration::from_secs(60));
-        flow.expire_pause(epoch, since + Duration::from_secs(61));
-        assert_eq!(control.reclaims.load(Ordering::Acquire), 1);
-        flow.on_backpressure(false);
-        assert_eq!(control.resumes.load(Ordering::Acquire), 1);
-        let started = flow
-            .state
-            .lock()
-            .expect("flow")
-            .recovery_started
-            .expect("recovery");
-        for ms in [10, 110, 210, 310] {
-            flow.record_consumption(started + Duration::from_millis(ms));
-        }
-        assert!(!flow.may_prepare(), "retiring input has not drained");
-        control.drained.store(true, Ordering::Release);
-        assert!(flow.may_prepare());
-        assert_eq!(control.resumes.load(Ordering::Acquire), 2);
-    }
-
-    #[test]
-    fn missing_progress_bucket_resets_rearm_observation() {
-        let flow = StreamPreparationFlow::new(config(), test_timer());
-        flow.on_backpressure(true);
-        let (epoch, since) = {
-            let state = flow.state.lock().expect("flow");
-            (state.pause_epoch, state.paused_since.expect("paused"))
-        };
-        flow.expire_pause(epoch, since + Duration::from_secs(60));
-        flow.on_backpressure(false);
-        let started = flow
-            .state
-            .lock()
-            .expect("flow")
-            .recovery_started
-            .expect("recovery");
-        for ms in [10, 210, 310] {
-            flow.record_consumption(started + Duration::from_millis(ms));
-        }
-        assert!(!flow.may_prepare());
-        flow.record_consumption(started + Duration::from_millis(410));
-        assert!(flow.may_prepare());
-    }
-
-    #[test]
-    fn repeated_one_slot_pause_consumption_rearms_after_long_reclaim() {
-        let flow = StreamPreparationFlow::new(config(), test_timer());
-        flow.on_backpressure(true);
-        let (epoch, since) = {
-            let state = flow.state.lock().expect("flow");
-            (state.pause_epoch, state.paused_since.expect("paused"))
-        };
-        flow.expire_pause(epoch, since + Duration::from_secs(60));
-        flow.on_backpressure(false);
-        let started = flow
-            .state
-            .lock()
-            .expect("flow")
-            .recovery_started
-            .expect("recovery");
-        for ms in [10, 110, 210, 310] {
-            flow.on_backpressure(true);
-            flow.record_consumption(started + Duration::from_millis(ms));
-            flow.on_backpressure(false);
-        }
-        assert!(flow.may_prepare());
-    }
-
-    #[test]
-    fn resume_after_timer_delay_still_reclaims_long_pause() {
-        let flow = StreamPreparationFlow::new(config(), test_timer());
-        let control = Arc::new(ProbeControl::default());
-        flow.register(control.clone());
-        flow.on_backpressure(true);
-        flow.state.lock().expect("flow").paused_since =
-            Some(Instant::now() - Duration::from_secs(61));
-        flow.on_backpressure(false);
-        assert_eq!(control.reclaims.load(Ordering::Acquire), 1);
-        assert!(!flow.may_prepare());
-    }
-
-    #[test]
-    fn promoted_operation_keeps_b_and_n_until_actual_drain() {
-        let flow = StreamPreparationFlow::new(config(), test_timer());
-        let control = Arc::new(ProbeControl::default());
-        let id = flow.register(control.clone());
-        flow.retire(id);
-        assert_eq!(flow.retired_count(), 1);
-        assert_eq!(flow.retained_input_bytes(), 8);
-        control.drained.store(true, Ordering::Release);
-        assert_eq!(flow.retired_count(), 0);
-        assert_eq!(flow.retained_input_bytes(), 0);
-    }
-    // This owner deliberately separates stop metadata from its real backing's
-    // destruction; no fixture stop flag is treated as a physical exit receipt.
-    struct GatedExitControl {
-        stops: AtomicUsize,
-        polls: AtomicUsize,
-        backing: Mutex<Option<Arc<Vec<u8>>>>,
-        outcome: Mutex<Option<ConnectorPreparationExit>>,
-        changed: tokio::sync::Notify,
-    }
-    impl GatedExitControl {
-        fn new() -> (Arc<Self>, std::sync::Weak<Vec<u8>>) {
-            let backing = Arc::new(vec![7_u8; 8]);
-            let weak = Arc::downgrade(&backing);
-            (
-                Arc::new(Self {
-                    stops: AtomicUsize::new(0),
-                    polls: AtomicUsize::new(0),
-                    backing: Mutex::new(Some(backing)),
-                    outcome: Mutex::new(None),
-                    changed: tokio::sync::Notify::new(),
-                }),
-                weak,
-            )
-        }
-        fn finish(&self) {
-            let backing = self.backing.lock().unwrap().take();
-            drop(backing);
-            *self.outcome.lock().unwrap() = Some(ConnectorPreparationExit::Exited);
-            self.changed.notify_waiters();
-        }
-        fn unknown(&self, cause: novarocks_connector_types::ConnectorError) {
-            *self.outcome.lock().unwrap() = Some(ConnectorPreparationExit::Unresolved(cause));
-            self.changed.notify_waiters();
-        }
-    }
-    impl ConnectorPreparationControl for GatedExitControl {
-        fn request_pause(&self) {}
-        fn request_resume(&self) {}
-        fn request_reclaim(&self) {}
-        fn request_stop(&self) {
-            self.stops.fetch_add(1, Ordering::SeqCst);
-        }
-        fn retained_input_bytes(&self) -> u64 {
-            self.backing
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map_or(0, |v| v.len() as u64)
-        }
-        fn is_drained(&self) -> bool {
-            matches!(
-                &*self.outcome.lock().unwrap(),
-                Some(ConnectorPreparationExit::Exited)
-            )
-        }
-        fn wait_drained(
-            &self,
-        ) -> Pin<Box<dyn Future<Output = ConnectorPreparationExit> + Send + '_>> {
-            Box::pin(async move {
-                loop {
-                    let notified = self.changed.notified();
-                    tokio::pin!(notified);
-                    notified.as_mut().enable();
-                    self.polls.fetch_add(1, Ordering::SeqCst);
-                    if let Some(outcome) = self.outcome.lock().unwrap().clone() {
-                        return outcome;
-                    }
-                    notified.await;
-                }
-            })
-        }
-    }
-    #[tokio::test]
-    async fn active_empty_exit_observer_waits_for_close_and_late_registered_real_backing() {
-        let flow = StreamPreparationFlow::new(config(), test_timer());
-        let mut observer = Box::pin(flow.observe_exit());
-        assert!(
-            futures::poll!(observer.as_mut()).is_pending(),
-            "an active empty set is not a whole-scope proof"
-        );
-        let (control, backing) = GatedExitControl::new();
-        flow.register(control.clone());
-        flow.stop();
-        let after_stop = futures::poll!(observer.as_mut()).is_pending();
-        let owned_before_exit = backing.upgrade().is_some();
-        let stop_calls = control.stops.load(Ordering::SeqCst);
-        control.finish();
-        let outcome = tokio::time::timeout(Duration::from_secs(1), observer)
-            .await
-            .expect("actual backing exit");
-        assert!(after_stop && owned_before_exit);
-        assert_eq!(stop_calls, 1);
-        assert!(matches!(outcome, ConnectorPreparationExit::Exited));
-        assert!(backing.upgrade().is_none());
-    }
-    #[tokio::test]
-    async fn unknown_child_never_short_circuits_healthy_sibling_or_new_closed_epoch() {
-        let flow = StreamPreparationFlow::new(config(), test_timer());
-        let (unknown, unknown_backing) = GatedExitControl::new();
-        let (healthy, healthy_backing) = GatedExitControl::new();
-        flow.register(unknown.clone());
-        flow.register(healthy.clone());
-        let cause = novarocks_connector_types::ConnectorError::new(
-            novarocks_connector_types::ConnectorErrorKind::Internal,
-            "original gated preparation cleanup remains unresolved",
-        );
-        unknown.unknown(cause.clone());
-        flow.stop();
-        let mut observer = Box::pin(flow.observe_exit());
-        let first_pending = futures::poll!(observer.as_mut()).is_pending();
-        let healthy_polled = healthy.polls.load(Ordering::SeqCst);
-        let (late, late_backing) = GatedExitControl::new();
-        flow.register(late.clone());
-        healthy.finish();
-        let new_epoch_pending = futures::poll!(observer.as_mut()).is_pending();
-        let late_polled = late.polls.load(Ordering::SeqCst);
-        late.finish();
-        let outcome = tokio::time::timeout(Duration::from_secs(1), observer)
-            .await
-            .expect("all known siblings progressed");
-        assert!(first_pending && new_epoch_pending);
-        assert!(healthy_polled > 0 && late_polled > 0);
-        assert!(healthy_backing.upgrade().is_none() && late_backing.upgrade().is_none());
-        assert!(unknown_backing.upgrade().is_some());
-        assert!(
-            matches!(outcome, ConnectorPreparationExit::Unresolved(observed) if observed == cause)
-        );
-        assert_eq!(late.stops.load(Ordering::SeqCst), 1);
-    }
-}
+mod tests;

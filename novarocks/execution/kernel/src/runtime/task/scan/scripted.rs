@@ -102,6 +102,7 @@ impl ScanStreamSource for FixtureStreamSource {
         _turn: ConnectorTurn,
         _profile: Option<RuntimeProfile>,
         _construction: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
+        _failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
     ) -> crate::runtime::task::ExecutionResult<ScanOutputStream> {
         self.claims.fetch_add(1, Ordering::AcqRel);
         let chunks = self
@@ -150,21 +151,8 @@ impl Stream for FixtureStream {
 }
 
 impl ScanChunkStream for FixtureStream {
-    fn take_exit_observation(
-        self: Pin<&mut Self>,
-        _failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
-    ) -> crate::runtime::task::ExecutionResult<crate::exec::node::scan::ScanExitObservation> {
-        Ok(crate::exec::node::scan::ScanExitObservation {
-            // This source has no asynchronous operation. Its remaining chunks
-            // are real body ownership, so successful close destruction is
-            // separately required; an immediate observer alone proves nothing.
-            body_proof: crate::exec::node::scan::ScanExitBodyProof::CloseBodyRequired,
-            actual_exit: Box::pin(async { crate::exec::node::scan::ScanExitProof::Exited }),
-        })
-    }
     fn close(
         self: Pin<Box<Self>>,
-        _failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
     ) -> BoxFuture<'static, crate::runtime::task::ExecutionResult<()>> {
         self.closes.fetch_add(1, Ordering::AcqRel);
         Box::pin(async { Ok(()) })

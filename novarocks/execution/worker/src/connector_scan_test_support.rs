@@ -565,7 +565,6 @@ mod tests {
     use std::pin::Pin;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant, SystemTime};
-    use tokio_stream::Stream;
 
     use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_api::connector::read_stack::{
@@ -659,6 +658,8 @@ mod tests {
         Supported,
         Unsupported,
         FailOn(u64),
+        /// Every read-ahead runs, then exits with this error of its split.
+        FailExit(fn(u64) -> ConnectorError),
     }
 
     #[derive(Clone)]
@@ -705,6 +706,7 @@ mod tests {
     struct ProbePreparationControl {
         retained: AtomicUsize,
         changed: tokio::sync::Notify,
+        exit: Result<(), ConnectorError>,
     }
 
     impl ConnectorPreparationControl for ProbePreparationControl {
@@ -726,20 +728,14 @@ mod tests {
         }
         fn wait_drained(
             &self,
-        ) -> Pin<
-            Box<
-                dyn Future<Output = novarocks_connector_api::connector::read_stack::ConnectorPreparationExit>
-                    + Send
-                    + '_,
-            >,
-        >{
+        ) -> Pin<Box<dyn Future<Output = Result<(), ConnectorError>> + Send + '_>> {
             Box::pin(async move {
                 loop {
                     let changed = self.changed.notified();
                     tokio::pin!(changed);
                     changed.as_mut().enable();
                     if self.is_drained() {
-                        return novarocks_connector_api::connector::read_stack::ConnectorPreparationExit::Exited;
+                        return self.exit.clone();
                     }
                     changed.await;
                 }
@@ -830,16 +826,24 @@ mod tests {
                         "scripted future preparation failure",
                     ))
                 }
-                PreparationMode::Supported | PreparationMode::FailOn(_) => Ok(
-                    ConnectorPreparationStart::Prepared(Box::new(ProbePreparedSource {
+                PreparationMode::Supported
+                | PreparationMode::FailOn(_)
+                | PreparationMode::FailExit(_) => Ok(ConnectorPreparationStart::Prepared(
+                    Box::new(ProbePreparedSource {
                         provider: self.clone(),
                         sequence_id: scheduled_split_sequence_id,
                         control: Arc::new(ProbePreparationControl {
                             retained: AtomicUsize::new(1),
                             changed: tokio::sync::Notify::new(),
+                            exit: match self.mode {
+                                PreparationMode::FailExit(exit) => {
+                                    Err(exit(scheduled_split_sequence_id))
+                                }
+                                _ => Ok(()),
+                            },
                         }),
-                    })),
-                ),
+                    }),
+                )),
             }
         }
     }
@@ -1077,8 +1081,6 @@ mod tests {
     {
         novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),novarocks_execution::runtime::layout_probe::LayoutProbe::new("typed provider stream fixture creator"),std::sync::Arc::new(novarocks_execution::runtime::runtime_state::RuntimeErrorState::default())).unwrap()
     }
-    // The test driver retains the same independent observation as production.
-    // The wrapper owns no second source receiver or artificial stop signal.
     #[derive(Default)]
     struct TestSourceReports {
         runtime: novarocks_execution::runtime::runtime_state::RuntimeErrorState,
@@ -1099,73 +1101,23 @@ mod tests {
             self.runtime.report_unresolved_exit(cause);
         }
     }
-    type ObservedTestFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
-    struct ObservedTestStream {
+    /// A claimed stream with the reporter it was given.
+    struct ObservedTestOutput {
         stream: novarocks_execution::exec::node::scan::ScanOutputStream,
-        exit: Option<ObservedTestFuture<novarocks_execution::exec::node::scan::ScanExitProof>>,
-        proof: Option<novarocks_execution::exec::node::scan::ScanExitProof>,
         failures: Arc<TestSourceReports>,
     }
-    type ObservedTestOutput = std::pin::Pin<Box<ObservedTestStream>>;
-    impl tokio_stream::Stream for ObservedTestStream {
-        type Item = novarocks_execution::runtime::task::ExecutionResult<
-            novarocks_execution::exec::chunk::Chunk,
-        >;
-        fn poll_next(
-            self: std::pin::Pin<&mut Self>,
-            cx: &mut std::task::Context<'_>,
-        ) -> std::task::Poll<Option<Self::Item>> {
-            let this = self.get_mut();
-            if let Some(exit) = &mut this.exit
-                && let std::task::Poll::Ready(proof) = exit.as_mut().poll(cx)
-            {
-                this.proof = Some(proof);
-                this.exit = None;
-            }
-            this.stream.as_mut().poll_next(cx)
-        }
-    }
     fn claim(op: &Arc<dyn ScanOp>, turn: &ConnectorTurn) -> ObservedTestOutput {
-        let mut stream = op
-            .stream_source()
-            .claim(turn.clone(), None, actual_stream_test_factory())
-            .expect("claim the scan's stream");
         let failures = Arc::new(TestSourceReports::default());
-        let observation = stream
-            .as_mut()
-            .take_exit_observation(failures.clone())
-            .expect("claim the original source observer before reading");
-        Box::pin(ObservedTestStream {
-            stream,
-            exit: Some(observation.actual_exit),
-            proof: None,
-            failures,
-        })
-    }
-    fn close_observed(
-        stream: ObservedTestOutput,
-    ) -> ObservedTestFuture<novarocks_execution::runtime::task::ExecutionResult<()>> {
-        let this = *std::pin::Pin::into_inner(stream);
-        let close = novarocks_execution::exec::node::scan::ScanChunkStream::close(
-            this.stream,
-            this.failures,
-        );
-        Box::pin(async move {
-            let exit = async move {
-                match (this.proof, this.exit) {
-                    (Some(proof), _) => proof,
-                    (None, Some(exit)) => exit.await,
-                    (None, None) => panic!("the original test observer remains owned until proof"),
-                }
-            };
-            let (result, proof) = tokio::join!(close, exit);
-            assert_eq!(
-                proof,
-                novarocks_execution::exec::node::scan::ScanExitProof::Exited,
-                "a clean fixture close requires actual source proof"
-            );
-            result
-        })
+        let stream = op
+            .stream_source()
+            .claim(
+                turn.clone(),
+                None,
+                actual_stream_test_factory(),
+                failures.clone(),
+            )
+            .expect("claim the scan's stream");
+        ObservedTestOutput { stream, failures }
     }
 
     /// Begins a fresh host turn per poll until the ready fixture returns
@@ -1181,7 +1133,7 @@ mod tests {
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         for _ in 0..1_000 {
             host.begin(Instant::now() + Duration::from_secs(3600));
-            if let std::task::Poll::Ready(item) = stream.as_mut().poll_next(&mut cx) {
+            if let std::task::Poll::Ready(item) = stream.stream.as_mut().poll_next(&mut cx) {
                 return item;
             }
         }
@@ -1240,10 +1192,15 @@ mod tests {
         )
     }
 
+    fn close_result(
+        stream: ObservedTestOutput,
+    ) -> novarocks_execution::runtime::task::ExecutionResult<()> {
+        let close = novarocks_execution::exec::node::scan::ScanChunkStream::close(stream.stream);
+        crate::execution_test_support::test_scan_stream_runtime().block_on(close)
+    }
+
     fn close_now(stream: ObservedTestOutput) {
-        crate::execution_test_support::test_scan_stream_runtime()
-            .block_on(close_observed(stream))
-            .expect("close the scan's stream and its actual source");
+        close_result(stream).expect("close the scan's stream and everything it started");
     }
 
     #[test]
@@ -1329,7 +1286,7 @@ mod tests {
         let mut cx = std::task::Context::from_waker(&waker);
         host.begin(Instant::now() + Duration::from_secs(3600));
         assert!(
-            stream.as_mut().poll_next(&mut cx).is_pending(),
+            stream.stream.as_mut().poll_next(&mut cx).is_pending(),
             "no split yet is not end of stream"
         );
         queues
@@ -1417,7 +1374,7 @@ mod tests {
         let mut cx = std::task::Context::from_waker(&waker);
         host.begin(Instant::now());
         assert!(
-            stream.as_mut().poll_next(&mut cx).is_pending(),
+            stream.stream.as_mut().poll_next(&mut cx).is_pending(),
             "an expired turn cooperates before opening the next split"
         );
         assert_eq!(host.observation().yields(), 1);
@@ -1731,6 +1688,90 @@ mod tests {
         assert!(reports.runtime.error().is_none());
     }
 
+    /// A scan that delivered its first page and reads the other splits ahead.
+    /// Each read-ahead exits with the error `exit` names for its split.
+    fn failing_read_aheads(
+        splits: u64,
+        exit: fn(u64) -> ConnectorError,
+    ) -> (ObservedTestOutput, StopSource) {
+        let queues = attempt_queues();
+        let attempt = StopSource::new();
+        let provider = PreparationProbeProvider::new(PreparationMode::FailExit(exit));
+        let source = stream_source_with(
+            provider.clone(),
+            Arc::clone(&queues),
+            request(attempt.view()),
+        );
+        let op = bind(&source);
+        queues
+            .queue(NODE)
+            .unwrap()
+            .offer_splits(NODE, (1..=splits).map(scheduled_split).collect(), true)
+            .expect("every split and the terminal marker");
+        let (mut host, turn) = ConnectorTurnControl::new();
+        host.begin(Instant::now() + Duration::from_secs(3600));
+        let mut stream = claim(&op, &turn);
+        next_item(&mut stream, &mut host)
+            .expect("first page")
+            .expect("chunk");
+        let events = provider.events();
+        assert!(
+            events.contains(&format!("prepare:{splits}")),
+            "every other split is read ahead: {events:?}"
+        );
+        (stream, attempt)
+    }
+
+    fn assert_close_error(
+        result: novarocks_execution::runtime::task::ExecutionResult<()>,
+        expected: &ConnectorError,
+    ) {
+        use novarocks_execution::runtime::task::{
+            ExecutionFailureCause, connector_failure::ConnectorOperation,
+        };
+        let error = result.expect_err("the read-ahead exit failed");
+        let ExecutionFailureCause::Connector(cause) = error.cause() else {
+            panic!("the read-ahead error remains typed");
+        };
+        assert_eq!(cause.operation(), ConnectorOperation::CloseReader);
+        assert_eq!(cause.cause(), expected);
+    }
+
+    #[test]
+    fn closing_a_scan_returns_its_read_ahead_error() {
+        let failed =
+            |_: u64| ConnectorError::new(ConnectorErrorKind::Internal, "read-ahead failed");
+        let (stream, _) = failing_read_aheads(2, failed);
+        let reports = stream.failures.clone();
+        assert_close_error(close_result(stream), &failed(2));
+        assert!(
+            reports.cleanup.lock().unwrap().is_empty(),
+            "the close returns its error and does not also report it"
+        );
+    }
+
+    #[test]
+    fn closing_a_scan_drops_only_the_cancellation_its_stop_caused() {
+        let (stream, _) =
+            failing_read_aheads(2, |_| ConnectorError::observed_cancellation("stopped"));
+        close_now(stream);
+
+        let exit = |split: u64| match split {
+            2 => ConnectorError::observed_cancellation("stopped"),
+            _ => ConnectorError::new(ConnectorErrorKind::Internal, "read-ahead failed"),
+        };
+        let (stream, _) = failing_read_aheads(3, exit);
+        assert_close_error(close_result(stream), &exit(3));
+    }
+
+    #[test]
+    fn an_original_cancellation_is_a_close_error_even_after_a_stop() {
+        let cancelled = |_: u64| ConnectorError::new(ConnectorErrorKind::Cancelled, "cancelled");
+        let (stream, attempt) = failing_read_aheads(2, cancelled);
+        attempt.request_stop();
+        assert_close_error(close_result(stream), &cancelled(2));
+    }
+
     #[test]
     fn a_scan_hands_out_its_stream_once() {
         let source = stream_source_with(
@@ -1742,9 +1783,12 @@ mod tests {
         let (mut host, turn) = ConnectorTurnControl::new();
         host.begin(Instant::now() + Duration::from_secs(3600));
         let stream = claim(&op, &turn);
-        let refused = op
-            .stream_source()
-            .claim(turn.clone(), None, actual_stream_test_factory());
+        let refused = op.stream_source().claim(
+            turn.clone(),
+            None,
+            actual_stream_test_factory(),
+            stream.failures.clone(),
+        );
         assert!(
             refused.is_err(),
             "a second claim is refused, never a second reader"

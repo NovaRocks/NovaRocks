@@ -194,7 +194,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
     };
     use novarocks_execution::connector::{SplitQueueKey, SplitQueueRegistry};
     use novarocks_execution::exec::chunk::ChunkSlotSchema;
-    use novarocks_execution::exec::node::scan::{ScanExitProof, ScanSource};
+    use novarocks_execution::exec::node::scan::ScanSource;
     use novarocks_execution::exec::pipeline::driver_step::ConnectorTurnControl;
     use novarocks_execution::runtime_filter::{
         RuntimeFilterConsumerContract, RuntimeFilterContractViolation, RuntimeFilterSessionRef,
@@ -541,24 +541,28 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
         let reports = Arc::new(RuntimeErrorState::default());
         let mut stream = op
             .stream_source()
-            .claim(turn.clone(), None, factory(&tracker, reports.clone()))
-            .unwrap();
-        let observer = stream
-            .as_mut()
-            .take_exit_observation(reports.clone())
+            .claim(
+                turn.clone(),
+                None,
+                factory(&tracker, reports.clone()),
+                reports.clone(),
+            )
             .unwrap();
         if fail_before_first_batch {
             runtime.block_on(async {
                 host.begin(Instant::now() + Duration::from_secs(3600));
                 assert!(stream.next().await.unwrap().is_err());
                 assert_readers(1, 0);
-                let mut close = stream.close(reports.clone());
+                let mut close = stream.close();
                 assert!(futures::poll!(close.as_mut()).is_pending());
                 assert_readers(1, 0);
                 release_close.send(()).unwrap();
-                let (closed, proof) = tokio::join!(close, observer.actual_exit);
-                closed.unwrap();
-                assert_eq!(proof, ScanExitProof::Exited);
+                let error = close.await.expect_err("the provider close failed");
+                let ExecutionFailureCause::Connector(cause) = error.cause() else {
+                    panic!("the original close error remains typed");
+                };
+                assert_eq!(cause.operation(), ConnectorOperation::CloseReader);
+                assert_eq!(cause.cause().kind(), ConnectorErrorKind::Internal);
                 assert_readers(1, 1);
             });
             continue;
@@ -643,9 +647,7 @@ fn first_nonempty_scan_chunk_keeps_connector_byte_carriers() {
             }
             host.begin(Instant::now() + Duration::from_secs(3600));
             assert!(stream.next().await.is_none());
-            let (closed, proof) = tokio::join!(stream.close(reports.clone()), observer.actual_exit);
-            assert_eq!(proof, ScanExitProof::Exited);
-            closed.unwrap();
+            stream.close().await.unwrap();
             assert_readers(2, 2);
         });
         assert!(reports.error().is_none());

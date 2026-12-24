@@ -31,6 +31,7 @@ use arrow::record_batch::RecordBatch;
 use futures::Stream;
 use futures::future::BoxFuture;
 use novarocks_connector_api::connector::read_stack::{ConnectorTurn, Cooperate};
+use novarocks_failure_types::FailureProjection;
 use novarocks_local_program::SlotId;
 
 use super::*;
@@ -41,7 +42,7 @@ use crate::exec::operators::{
     LocalExchangeSinkOperatorFactory, LocalExchangeSourceOperatorFactory,
 };
 use crate::exec::pipeline::driver::{Driver, DriverState};
-use crate::exec::pipeline::operator::BlockedReason;
+use crate::exec::pipeline::operator::{BlockedReason, ExitProgress};
 
 fn one_row(value: i32) -> Chunk {
     let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)]));
@@ -70,7 +71,8 @@ struct StreamControl {
     chunks: Mutex<VecDeque<Chunk>>,
     error: Mutex<Option<crate::runtime::task::ExecutionFailure>>,
     close_check: Mutex<Option<Box<dyn FnOnce() + Send>>>,
-    observation_check: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+    /// Replaces the close future that follows the scripted exit.
+    close_future: Mutex<Option<BoxFuture<'static, ExecutionResult<()>>>>,
     termination_check: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     backpressure_release_check: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     ended: AtomicBool,
@@ -82,8 +84,6 @@ struct StreamControl {
     polls: AtomicUsize,
     close_requested: AtomicBool,
     close_finished: AtomicBool,
-    /// Exercises a stream whose work body is not covered by its ledger.
-    requires_close_body: AtomicBool,
     exit: crate::exec::node::scan::TestScanExit,
     terminations: AtomicUsize,
 }
@@ -148,27 +148,7 @@ impl Stream for ScriptedStream {
 }
 
 impl ScanChunkStream for ScriptedStream {
-    fn take_exit_observation(
-        self: Pin<&mut Self>,
-        _failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
-    ) -> ExecutionResult<ScanExitObservation> {
-        let check = self.control.observation_check.lock().unwrap().take();
-        if let Some(check) = check {
-            check();
-        }
-        Ok(ScanExitObservation {
-            body_proof: if self.control.requires_close_body.load(Ordering::Acquire) {
-                ScanExitBodyProof::CloseBodyRequired
-            } else {
-                ScanExitBodyProof::Included
-            },
-            actual_exit: self.control.exit.observe(),
-        })
-    }
-    fn close(
-        self: Pin<Box<Self>>,
-        _failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
-    ) -> BoxFuture<'static, crate::runtime::task::ExecutionResult<()>> {
+    fn close(self: Pin<Box<Self>>) -> BoxFuture<'static, ExecutionResult<()>> {
         let check = self.control.close_check.lock().unwrap().take();
         if let Some(check) = check {
             check();
@@ -176,6 +156,9 @@ impl ScanChunkStream for ScriptedStream {
         self.control.close_requested.store(true, Ordering::Release);
         self.control.exit.request_stop();
         let control = self.control.clone();
+        if let Some(scripted) = control.close_future.lock().unwrap().take() {
+            return scripted;
+        }
         let exit = control.exit.observe();
         Box::pin(async move {
             exit.await;
@@ -204,6 +187,7 @@ impl ScanStreamSource for ScriptedSource {
         turn: ConnectorTurn,
         _profile: Option<crate::runtime::profile::RuntimeProfile>,
         _construction: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
+        _failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
     ) -> ExecutionResult<ScanOutputStream> {
         if self.claims.fetch_add(1, Ordering::AcqRel) > 0 {
             return Err(novarocks_functions::KernelFailure::Internal(
@@ -396,464 +380,177 @@ fn run_until_parked(driver: &mut Driver) -> DriverState {
     panic!("the driver kept asking for turns without progress");
 }
 
-#[test]
-fn an_exited_operation_scope_cannot_replace_an_unknown_reader_body() {
-    use crate::exec::pipeline::operator::ExitProgress;
-    let control = Arc::new(StreamControl::default());
-    control.requires_close_body.store(true, Ordering::Release);
-    let (mut scan, _) = stream_scan_source(&control);
-    let primed = scan.drive_for_test(&RuntimeState::default());
-    let entered = Arc::new(AtomicUsize::new(0));
-    *control.close_check.lock().unwrap() = Some(Box::new({
-        let entered = entered.clone();
-        move || {
-            entered.fetch_add(1, Ordering::AcqRel);
-            panic!("unknown reader close body");
-        }
-    }));
-    let begin = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scan.begin_exit()));
-    let first_pending = matches!(scan.observe_exit().progress, ExitProgress::Unresolved(_));
-    let second_begin = scan.begin_exit();
-    let second_pending = matches!(scan.observe_exit().progress, ExitProgress::Unresolved(_));
-    let actual_scope_exited = control.exit.is_exited();
-    let calls = entered.load(Ordering::Acquire);
-    drop(scan);
-    assert!(primed.is_ok());
-    assert!(begin.is_err());
-    assert!(second_begin.is_ok());
-    assert!(actual_scope_exited, "the real ledger is sealed and empty");
-    assert_eq!(calls, 1, "cleanup must not retry the consumed close hook");
-    assert!(
-        first_pending && second_pending,
-        "neither an error nor an exited ledger proves an unknown reader body exited"
-    );
-}
-
-#[test]
-fn a_panicked_exit_observation_is_not_repolled_or_released_as_completed() {
-    // The same future retains its real captured data after poll unwinds;
-    // a subsequent cleanup observation must not reenter foreign code.
-    let captured = Arc::new(vec![7_u8; 1024]);
-    let weak = Arc::downgrade(&captured);
-    let calls = Arc::new(AtomicUsize::new(0));
-    let poll_calls = calls.clone();
-    let mut future: Option<BoxFuture<'static, ExecutionResult<()>>> =
-        Some(Box::pin(futures::future::poll_fn(move |_| {
-            let _live_data = captured.len();
-            poll_calls.fetch_add(1, Ordering::AcqRel);
-            panic!("actual exit observer poll panic");
-            #[allow(unreachable_code)]
-            Poll::Ready(Ok(()))
-        })));
-    let mut phase = ExitFuturePhase::Pending;
-    let waker = futures::task::noop_waker();
-    let mut context = Context::from_waker(&waker);
-    let mut ready_result = None;
-    let first = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        poll_exit_observation(&mut future, &mut phase, &mut ready_result, &mut context)
-    }));
-    let retained_after_panic = weak.upgrade().is_some();
-    let second = poll_exit_observation(&mut future, &mut phase, &mut ready_result, &mut context);
-    let unresolved = phase == ExitFuturePhase::Polling;
-    let calls = calls.load(Ordering::Acquire);
-    drop(future);
-    let released_on_actual_drop = weak.upgrade().is_none();
-    assert!(first.is_err());
-    assert!(retained_after_panic);
-    assert!(second.is_none());
-    assert!(unresolved);
-    assert_eq!(calls, 1);
-    assert!(released_on_actual_drop);
-}
-
-struct SecondaryScanPayload {
-    drops: Arc<AtomicUsize>,
-    _actual_capture: Arc<Vec<u8>>,
-}
-impl Drop for SecondaryScanPayload {
-    fn drop(&mut self) {
-        self.drops.fetch_add(1, Ordering::SeqCst);
-    }
-}
-struct OriginalScanPayload {
-    drops: Arc<AtomicUsize>,
-    secondary: Option<SecondaryScanPayload>,
-}
-impl Drop for OriginalScanPayload {
-    fn drop(&mut self) {
-        self.drops.fetch_add(1, Ordering::SeqCst);
-        if let Some(secondary) = self.secondary.take() {
-            std::panic::panic_any(secondary);
-        }
-    }
-}
-fn explicit_scan_fact(code: u16) -> novarocks_failure_types::FailureFact {
+fn scan_exit_fact(code: u16) -> novarocks_failure_types::FailureFact {
     use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
     FailureFact::new(
         FailureClass::Unexpected,
         FailureReason::new(domain::EXECUTION, std::num::NonZeroU16::new(code).unwrap()),
     )
 }
-#[test]
-fn close_unwind_reports_original_health_without_selecting_a_task_failure() {
-    use crate::exec::pipeline::operator::ExitProgress;
-    let state = RuntimeState::default();
-    let failures = state.error_state();
-    let control = Arc::new(StreamControl::default());
-    let (mut scan, _, _) = observed_stream_scan_source_in(&control, &state);
-    let primed = scan.drive_for_test(&state);
-    let primary = Arc::new(AtomicUsize::new(0));
-    let payload = OriginalScanPayload {
-        drops: primary.clone(),
-        secondary: None,
+
+/// The error of a scan that exited, which its driver consumes once.
+fn exit_error(scan: &mut Box<dyn Operator>) -> ExecutionFailure {
+    let exit = scan.observe_exit();
+    assert!(matches!(exit.progress, ExitProgress::Exited), "{exit:?}");
+    assert!(exit.unresolved_exit.is_none());
+    let Some(ExitFailure::Cleanup(cause)) = exit.failure else {
+        panic!("the close error is a cleanup error: {:?}", exit.failure);
     };
-    *control.close_check.lock().unwrap() = Some(Box::new(move || std::panic::panic_any(payload)));
-    let begin = catch_unwind(AssertUnwindSafe(|| scan.begin_exit()));
-    let exit = scan.observe_exit().progress;
-    let marker = begin
-        .as_ref()
-        .err()
-        .is_some_and(|payload| is_scan_exit_unwind(payload.as_ref()));
-    assert!(primed.is_ok());
-    assert!(marker, "only the safe marker may reach the shared Driver");
-    assert_eq!(primary.load(Ordering::SeqCst), 1);
-    assert!(
-        failures.error().is_none(),
-        "health is not Task failure acceptance"
-    );
-    assert_eq!(
-        failures.local_exit_fault().unwrap().fact(),
-        explicit_scan_fact(580)
-    );
-    assert!(control.exit.is_exited());
-    assert!(
-        matches!(exit, ExitProgress::Exited),
-        "Included fixture's actual ledger and normal payload disposal are real exit proof"
-    );
-    assert_eq!(
-        control.terminations.load(Ordering::Acquire),
-        1,
-        "close panic cannot skip the independent stop hook"
-    );
+    assert!(scan.pending_finish().is_none());
+    let again = scan.observe_exit();
+    assert!(matches!(again.progress, ExitProgress::Exited));
+    assert!(again.failure.is_none(), "the error is handed over once");
+    cause
 }
+
 #[test]
-fn opaque_secondary_payload_keeps_original_scan_pending_even_with_included_scope() {
-    use crate::exec::pipeline::operator::ExitProgress;
-    let state = RuntimeState::default();
-    let failures = state.error_state();
+fn a_failed_close_is_an_exit_with_its_error() {
     let control = Arc::new(StreamControl::default());
-    let (mut scan, _, _) = observed_stream_scan_source_in(&control, &state);
-    let primed = scan.drive_for_test(&state);
-    let primary = Arc::new(AtomicUsize::new(0));
-    let secondary = Arc::new(AtomicUsize::new(0));
-    let capture = Arc::new(vec![9_u8; 512]);
-    let weak = Arc::downgrade(&capture);
-    let payload = OriginalScanPayload {
-        drops: primary.clone(),
-        secondary: Some(SecondaryScanPayload {
-            drops: secondary.clone(),
-            _actual_capture: capture,
-        }),
-    };
-    *control.close_check.lock().unwrap() = Some(Box::new(move || std::panic::panic_any(payload)));
-    let begin = catch_unwind(AssertUnwindSafe(|| scan.begin_exit()));
-    let first = scan.observe_exit().progress;
-    let second_begin = scan.begin_exit();
-    let second = scan.observe_exit().progress;
-    assert!(primed.is_ok());
-    assert!(
-        begin
-            .as_ref()
-            .err()
-            .is_some_and(|payload| is_scan_exit_unwind(payload.as_ref()))
-    );
-    assert!(second_begin.is_ok());
-    assert!(control.exit.is_exited());
-    assert!(
-        matches!(first, ExitProgress::Unresolved(_))
-            && matches!(second, ExitProgress::Unresolved(_))
-    );
-    assert_eq!(primary.load(Ordering::SeqCst), 1);
-    assert_eq!(secondary.load(Ordering::SeqCst), 0);
-    assert!(
-        weak.upgrade().is_some(),
-        "the actual opaque capture is retained by original scan custody"
-    );
-    assert_eq!(
-        failures.local_exit_fault().unwrap().fact(),
-        explicit_scan_fact(580)
-    );
-    assert!(failures.error().is_none());
-    // The production Driver keeps this Pending operator. This unit fixture
-    // has no live reader or Task grant; its bounded opaque cell is not a
-    // claim that dropping an unresolved production Driver is permitted.
-}
-#[test]
-fn observation_constructor_unwind_still_closes_and_terminates_real_stream_once() {
-    use crate::exec::pipeline::operator::ExitProgress;
-    let state = RuntimeState::default();
-    let control = Arc::new(StreamControl::default());
-    let (mut scan, _, _) = observed_stream_scan_source_in(&control, &state);
-    let calls = Arc::new(AtomicUsize::new(0));
-    *control.observation_check.lock().unwrap() = Some(Box::new({
-        let calls = calls.clone();
-        move || {
-            calls.fetch_add(1, Ordering::SeqCst);
-            std::panic::panic_any(17_u32);
-        }
+    let original: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
+    let operation = control.exit.hold();
+    let exit = control.exit.observe();
+    let close_error = original.clone();
+    *control.close_future.lock().unwrap() = Some(Box::pin(async move {
+        exit.await;
+        Err(close_error)
     }));
-    let primed = catch_unwind(AssertUnwindSafe(|| scan.drive_for_test(&state)));
-    let begin = catch_unwind(AssertUnwindSafe(|| scan.begin_exit()));
-    let first = scan.observe_exit().progress;
-    let second_begin = scan.begin_exit();
-    let second = scan.observe_exit().progress;
-    assert!(
-        primed
-            .as_ref()
-            .err()
-            .is_some_and(|payload| is_scan_exit_unwind(payload.as_ref()))
-    );
-    assert!(
-        begin.is_ok(),
-        "separate cleanup follows the captured constructor fault"
-    );
-    assert!(second_begin.is_ok());
-    assert!(control.close_requested.load(Ordering::Acquire));
+    let state = RuntimeState::default();
+    let (mut scan, _, _) = observed_stream_scan_source_in(&control, &state);
+    scan.drive_for_test(&state).expect("open the stream");
+    scan.begin_exit().expect("begin exit");
+    let pending = scan.observe_exit();
+    assert!(matches!(pending.progress, ExitProgress::Pending(_)));
+    assert!(pending.failure.is_none());
+    assert!(scan.pending_finish().is_some());
+
+    operation.request_stop();
+    assert!(exit_error(&mut scan).same_occurrence(&original));
+    assert!(state.error().is_none(), "a close error is not a read error");
+}
+
+#[test]
+fn a_close_construction_panic_is_an_exit_with_an_error_and_still_stops_the_scan() {
+    let state = RuntimeState::default();
+    let control = Arc::new(StreamControl::default());
+    let (mut scan, _, _) = observed_stream_scan_source_in(&control, &state);
+    scan.drive_for_test(&state).expect("open the stream");
+    *control.close_check.lock().unwrap() = Some(Box::new(|| panic!("close construction")));
+    scan.begin_exit().expect("the panic is the close's error");
     assert_eq!(control.terminations.load(Ordering::Acquire), 1);
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert!(
-        matches!(first, ExitProgress::Unresolved(_))
-            && matches!(second, ExitProgress::Unresolved(_))
-    );
-    assert_eq!(
-        state.error_state().local_exit_fault().unwrap().fact(),
-        explicit_scan_fact(579)
-    );
+    assert_eq!(exit_error(&mut scan).failure_fact(), scan_exit_fact(580));
+    assert!(state.error_state().local_exit_fault().is_none());
     assert!(state.error().is_none());
 }
+
+#[test]
+fn a_close_poll_panic_is_an_exit_with_an_error_and_is_not_polled_again() {
+    let state = RuntimeState::default();
+    let control = Arc::new(StreamControl::default());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let polls = calls.clone();
+    *control.close_future.lock().unwrap() = Some(Box::pin(futures::future::poll_fn(
+        move |_| -> Poll<ExecutionResult<()>> {
+            polls.fetch_add(1, Ordering::AcqRel);
+            panic!("close poll")
+        },
+    )));
+    let (mut scan, _, _) = observed_stream_scan_source_in(&control, &state);
+    scan.drive_for_test(&state).expect("open the stream");
+    scan.begin_exit().expect("begin exit");
+    assert_eq!(exit_error(&mut scan).failure_fact(), scan_exit_fact(581));
+    assert_eq!(calls.load(Ordering::Acquire), 1);
+    assert_eq!(Arc::strong_count(&calls), 1, "the close future is dropped");
+    assert!(state.error_state().local_exit_fault().is_none());
+}
+
+struct CloseDropPanic(ExecutionResult<()>);
+impl std::future::Future for CloseDropPanic {
+    type Output = ExecutionResult<()>;
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+        Poll::Ready(self.0.clone())
+    }
+}
+impl Drop for CloseDropPanic {
+    fn drop(&mut self) {
+        panic!("close destruction");
+    }
+}
+
+#[test]
+fn a_close_destruction_panic_does_not_hide_the_close_error() {
+    let original: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
+    let exit_with = |result: ExecutionResult<()>| {
+        let state = RuntimeState::default();
+        let control = Arc::new(StreamControl::default());
+        *control.close_future.lock().unwrap() = Some(Box::pin(CloseDropPanic(result)));
+        let (mut scan, _, _) = observed_stream_scan_source_in(&control, &state);
+        scan.drive_for_test(&state).expect("open the stream");
+        scan.begin_exit().expect("begin exit");
+        exit_error(&mut scan)
+    };
+    assert!(exit_with(Err(original.clone())).same_occurrence(&original));
+    assert_eq!(exit_with(Ok(())).failure_fact(), scan_exit_fact(582));
+}
+
 #[test]
 fn a_termination_unwind_does_not_retry_or_replace_the_original_execution_cause() {
-    use crate::exec::pipeline::operator::ExitProgress;
     let state = RuntimeState::default();
     let control = Arc::new(StreamControl::default());
     let (mut scan, _, _) = observed_stream_scan_source_in(&control, &state);
-    let primed = scan.drive_for_test(&state);
+    scan.drive_for_test(&state).expect("open the stream");
     let original: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
     state.error_state().set_error(original.clone());
-    *control.termination_check.lock().unwrap() = Some(Box::new(|| std::panic::panic_any(23_u32)));
-    let begin = catch_unwind(AssertUnwindSafe(|| scan.begin_exit()));
-    let first = scan.observe_exit().progress;
-    let second_begin = scan.begin_exit();
-    let second = scan.observe_exit().progress;
-    assert!(primed.is_ok());
-    assert!(
-        begin
-            .as_ref()
-            .err()
-            .is_some_and(|payload| is_scan_exit_unwind(payload.as_ref()))
-    );
-    assert!(second_begin.is_ok());
+    *control.termination_check.lock().unwrap() = Some(Box::new(|| panic!("termination")));
+    let error = scan.begin_exit().expect_err("the termination panicked");
+    assert_eq!(error.failure_fact(), scan_exit_fact(585));
+    scan.begin_exit().expect("terminated already");
     assert_eq!(control.terminations.load(Ordering::Acquire), 1);
-    assert!(
-        matches!(first, ExitProgress::Unresolved(_))
-            && matches!(second, ExitProgress::Unresolved(_))
-    );
-    assert_eq!(
-        state.error_state().local_exit_fault().unwrap().fact(),
-        explicit_scan_fact(585)
-    );
+    let exit = scan.observe_exit();
+    assert!(matches!(exit.progress, ExitProgress::Exited));
+    assert!(exit.failure.is_none(), "the close itself succeeded");
     assert!(state.error().unwrap().same_occurrence(&original));
 }
+
 #[test]
-fn a_normally_pending_exit_never_marks_runtime_health_unresolved() {
-    let failures = RuntimeErrorState::default();
-    let mut custody = ScanExitPanicCustody::default();
-    let mut future: Option<BoxFuture<'static, ExecutionResult<()>>> =
-        Some(Box::pin(futures::future::pending()));
-    let mut phase = ExitFuturePhase::Pending;
-    let mut result = None;
-    let waker = futures::task::noop_waker();
-    let mut cx = Context::from_waker(&waker);
-    for _ in 0..2 {
-        assert!(!poll_exit_component(
-            &mut future,
-            &mut phase,
-            &mut result,
-            &mut custody,
-            &failures,
-            false,
-            &mut cx
-        ));
-    }
-    assert!(phase == ExitFuturePhase::Pending);
-    assert!(failures.local_exit_fault().is_none());
-    assert!(failures.error().is_none());
-    assert!(!custody.has_unknown_payload());
-}
-#[test]
-fn observed_poll_panic_has_exact_health_and_keeps_original_future_without_reentry() {
-    let failures = RuntimeErrorState::default();
-    let mut custody = ScanExitPanicCustody::default();
-    let calls = Arc::new(AtomicUsize::new(0));
-    let capture = Arc::new(vec![5_u8; 512]);
-    let weak = Arc::downgrade(&capture);
-    let mut future: Option<BoxFuture<'static, ExecutionResult<()>>> =
-        Some(Box::pin(futures::future::poll_fn({
-            let calls = calls.clone();
-            move |_| {
-                let _actual_capture = capture.len();
-                calls.fetch_add(1, Ordering::SeqCst);
-                std::panic::panic_any(31_u32);
-                #[allow(unreachable_code)]
-                Poll::Ready(Ok(()))
-            }
-        })));
-    let mut phase = ExitFuturePhase::Pending;
-    let mut result = None;
-    let waker = futures::task::noop_waker();
-    let mut cx = Context::from_waker(&waker);
-    let first = poll_exit_component(
-        &mut future,
-        &mut phase,
-        &mut result,
-        &mut custody,
-        &failures,
-        true,
-        &mut cx,
-    );
-    let second = poll_exit_component(
-        &mut future,
-        &mut phase,
-        &mut result,
-        &mut custody,
-        &failures,
-        true,
-        &mut cx,
-    );
-    assert!(first && !second);
-    assert!(phase == ExitFuturePhase::Polling);
-    assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert!(weak.upgrade().is_some());
-    assert!(future.is_some());
-    assert_eq!(
-        failures.local_exit_fault().unwrap().fact(),
-        explicit_scan_fact(583)
-    );
-    assert!(failures.error().is_none());
-}
-struct ReadyDropPanic {
-    result: ExecutionFailure,
-    drops: Arc<AtomicUsize>,
-}
-impl std::future::Future for ReadyDropPanic {
-    type Output = ExecutionResult<()>;
-    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
-        Poll::Ready(Err(self.result.clone()))
-    }
-}
-impl Drop for ReadyDropPanic {
-    fn drop(&mut self) {
-        self.drops.fetch_add(1, Ordering::SeqCst);
-        std::panic::panic_any(41_u32);
-    }
-}
-#[test]
-fn a_ready_error_is_kept_in_original_owner_before_future_drop_can_unwind() {
-    let failures = RuntimeErrorState::default();
-    let mut custody = ScanExitPanicCustody::default();
-    let original: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
-    let drops = Arc::new(AtomicUsize::new(0));
-    let mut future: Option<BoxFuture<'static, ExecutionResult<()>>> =
-        Some(Box::pin(ReadyDropPanic {
-            result: original.clone(),
-            drops: drops.clone(),
-        }));
-    let mut phase = ExitFuturePhase::Pending;
-    let mut result = None;
-    let waker = futures::task::noop_waker();
-    let mut cx = Context::from_waker(&waker);
-    let first = poll_exit_component(
-        &mut future,
-        &mut phase,
-        &mut result,
-        &mut custody,
-        &failures,
-        false,
-        &mut cx,
-    );
-    let second = poll_exit_component(
-        &mut future,
-        &mut phase,
-        &mut result,
-        &mut custody,
-        &failures,
-        false,
-        &mut cx,
-    );
-    assert!(first && !second);
-    assert!(phase == ExitFuturePhase::Dropping);
-    assert!(future.is_none());
-    assert!(
-        result
-            .as_ref()
-            .unwrap()
-            .as_ref()
-            .unwrap_err()
-            .same_occurrence(&original)
-    );
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        failures.local_exit_fault().unwrap().fact(),
-        explicit_scan_fact(582)
-    );
-    assert!(failures.error().is_none());
+fn a_backpressure_release_panic_does_not_skip_the_termination_of_an_unclaimed_scan() {
+    let state = RuntimeState::default();
+    let control = Arc::new(StreamControl::default());
+    let (mut scan, source, _) = observed_stream_scan_source_in(&control, &state);
+    scan.on_downstream_backpressure(true);
+    *control.backpressure_release_check.lock().unwrap() =
+        Some(Box::new(|| panic!("backpressure release")));
+    scan.begin_exit().expect("the panic is reported as cleanup");
+    assert!(matches!(scan.observe_exit().progress, ExitProgress::Exited));
+    assert_eq!(source.claims.load(Ordering::Acquire), 0);
+    assert_eq!(control.terminations.load(Ordering::Acquire), 1);
+    assert!(state.error().is_none());
 }
 
 #[test]
 fn emit_then_stop_preserves_the_real_last_chunk_when_close_construction_unwinds() {
-    use crate::exec::pipeline::operator::ExitProgress;
     let state = RuntimeState::default();
     let control = Arc::new(StreamControl::default());
-    control.requires_close_body.store(true, Ordering::Release);
     control.push(one_row(73));
     let (mut scan, _, _) = observed_stream_scan_source_in_with_limit(&control, &state, Some(1));
-    *control.close_check.lock().unwrap() = Some(Box::new(|| std::panic::panic_any(71_u32)));
-    // This is the real Source adapter and EmitThenStop lane. No catch can
-    // hide loss of the local Chunk before it enters its actual StepResult.
-    let first = scan.drive_for_test(&state);
-    let step = first.expect("cleanup unwind must not escape the data author");
-    let next_is_finished = matches!(step.next, NextStep::Finished);
-    let chunk = step
-        .output
-        .expect("the required limit prefix must be delivered");
-    let delivered = value_of(&chunk);
-    let exit = scan.observe_exit().progress;
-    assert!(next_is_finished);
-    assert_eq!(delivered, 73);
-    assert_eq!(chunk.len(), 1);
+    *control.close_check.lock().unwrap() = Some(Box::new(|| panic!("close construction")));
+    let step = scan
+        .drive_for_test(&state)
+        .expect("a close panic must not escape the data author");
+    assert!(matches!(step.next, NextStep::Finished));
+    let chunk = step.output.expect("the limit prefix is delivered");
+    assert_eq!((value_of(&chunk), chunk.len()), (73, 1));
     assert_eq!(control.polls.load(Ordering::Acquire), 1);
     assert_eq!(control.terminations.load(Ordering::Acquire), 1);
-    assert!(
-        state.error().is_none(),
-        "exit health cannot replace the successful data result"
-    );
-    assert_eq!(
-        state.error_state().local_exit_fault().unwrap().fact(),
-        explicit_scan_fact(580)
-    );
-    assert!(
-        matches!(exit, ExitProgress::Unresolved(_)),
-        "the production-style unknown body still has no exit proof"
-    );
+    assert!(state.error().is_none());
+    assert_eq!(exit_error(&mut scan).failure_fact(), scan_exit_fact(580));
 }
+
 #[test]
 fn originating_read_error_is_returned_unchanged_when_close_construction_unwinds() {
-    use crate::exec::pipeline::operator::ExitProgress;
     use crate::runtime::task::connector_failure::{ConnectorCallFailure, ConnectorOperation};
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     let state = RuntimeState::default();
     let control = Arc::new(StreamControl::default());
-    control.requires_close_body.store(true, Ordering::Release);
     let original: ExecutionFailure = ConnectorCallFailure::new(
         ConnectorOperation::ReadPage,
         ConnectorError::new(
@@ -864,234 +561,46 @@ fn originating_read_error_is_returned_unchanged_when_close_construction_unwinds(
     .into();
     *control.error.lock().unwrap() = Some(original.clone());
     let (mut scan, _, _) = observed_stream_scan_source_in(&control, &state);
-    *control.close_check.lock().unwrap() = Some(Box::new(|| std::panic::panic_any(79_u32)));
-    let returned = scan.drive_for_test(&state);
-    let exit = scan.observe_exit().progress;
-    assert!(
-        returned
-            .as_ref()
-            .err()
-            .is_some_and(|cause| cause.same_occurrence(&original))
-    );
+    *control.close_check.lock().unwrap() = Some(Box::new(|| panic!("close construction")));
+    let returned = scan.drive_for_test(&state).expect_err("the read failed");
+    assert!(returned.same_occurrence(&original));
     assert!(state.error().unwrap().same_occurrence(&original));
-    assert_eq!(
-        state.error_state().local_exit_fault().unwrap().fact(),
-        explicit_scan_fact(580)
-    );
     assert_eq!(control.polls.load(Ordering::Acquire), 1);
     assert_eq!(control.terminations.load(Ordering::Acquire), 1);
-    assert!(matches!(exit, ExitProgress::Unresolved(_)));
+    assert_eq!(exit_error(&mut scan).failure_fact(), scan_exit_fact(580));
 }
 
 #[test]
-fn an_unclaimed_scan_cannot_discard_an_unknown_exit_control_payload() {
-    use crate::exec::pipeline::operator::ExitProgress;
-    let state = RuntimeState::default();
-    let control = Arc::new(StreamControl::default());
-    let (mut scan, source, _) = observed_stream_scan_source_in(&control, &state);
-    scan.on_downstream_backpressure(true);
-    let primary = Arc::new(AtomicUsize::new(0));
-    let secondary = Arc::new(AtomicUsize::new(0));
-    let capture = Arc::new(vec![3_u8; 512]);
-    let weak = Arc::downgrade(&capture);
-    let payload = OriginalScanPayload {
-        drops: primary.clone(),
-        secondary: Some(SecondaryScanPayload {
-            drops: secondary.clone(),
-            _actual_capture: capture,
-        }),
-    };
-    *control.backpressure_release_check.lock().unwrap() =
-        Some(Box::new(move || std::panic::panic_any(payload)));
-    let begin = catch_unwind(AssertUnwindSafe(|| scan.begin_exit()));
-    let first = scan.observe_exit().progress;
-    let second = scan.observe_exit().progress;
-    assert_eq!(
-        source.claims.load(Ordering::Acquire),
-        0,
-        "no reader or operation exit was invented"
-    );
-    assert!(
-        begin
-            .as_ref()
-            .err()
-            .is_some_and(|payload| is_scan_exit_unwind(payload.as_ref()))
-    );
-    assert_eq!(control.terminations.load(Ordering::Acquire), 1);
-    assert_eq!(primary.load(Ordering::SeqCst), 1);
-    assert_eq!(secondary.load(Ordering::SeqCst), 0);
-    assert!(weak.upgrade().is_some());
-    assert!(
-        matches!(first, ExitProgress::Unresolved(_))
-            && matches!(second, ExitProgress::Unresolved(_))
-    );
-    assert_eq!(
-        state.error_state().local_exit_fault().unwrap().fact(),
-        explicit_scan_fact(586)
-    );
-    assert!(state.error().is_none());
-}
-
-#[test]
-fn close_construction_panic_keeps_a_live_source_exit_pending() {
-    use crate::exec::pipeline::operator::ExitProgress;
-
-    let control = Arc::new(StreamControl::default());
-    let ticket = control.exit.hold();
-    let (release, released) = mpsc::channel::<()>();
-    let operation = std::thread::spawn(move || {
-        // Dropping the sender also releases the real operation on unwind.
-        let _ = released.recv();
-        ticket.request_stop();
-    });
-    let (mut scan, _source) = stream_scan_source(&control);
-    let primed = scan.drive_for_test(&RuntimeState::default());
-    let entered = Arc::new(AtomicBool::new(false));
-    *control.close_check.lock().unwrap() = Some(Box::new({
-        let entered = entered.clone();
-        move || {
-            entered.store(true, Ordering::Release);
-            panic!("injected close constructor panic before the exit future exists");
-        }
-    }));
-    let begin = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| scan.begin_exit()));
-    let was_pending = matches!(scan.observe_exit().progress, ExitProgress::Unresolved(_));
-    let exited_before = control.exit.is_exited();
-    let entered_before = entered.load(Ordering::Acquire);
-
-    // Release the actual operation and join it before every test oracle.
-    // The source still owns its pending close until the gate is released.
-    control.exit.request_stop();
-    drop(release);
-    let joined = operation.join();
-    drop(scan);
-
-    assert!(joined.is_ok(), "the real operation must return");
-    assert!(
-        primed.is_ok(),
-        "the production source was claimed before cleanup"
-    );
-    assert!(
-        entered_before,
-        "the existing close_check reached construction"
-    );
-    assert!(begin.is_err(), "the fixture must inject an actual panic");
-    assert!(!exited_before);
-    assert!(control.exit.is_exited());
-    assert!(
-        was_pending,
-        "a caught close-constructor panic cannot turn an outstanding operation into Ready(Ok)"
-    );
-}
-
-#[test]
-fn close_construction_panic_cannot_publish_driver_stopped_before_the_source_operation_exits() {
+fn a_close_construction_panic_stops_the_driver_with_its_original_failure() {
     use crate::exec::pipeline::global_driver_executor::{
         DriverGroupCompletion, DriverRunner, GlobalDriverExecutor,
     };
     use crate::exec::pipeline::task_context::TaskContext;
-    use crate::runtime::task::ExecutionFailure;
 
     let mut pipeline = pipeline();
     let control = pipeline.control.clone();
     let state = pipeline.state.clone();
-    let ticket = control.exit.hold();
-    let (release, released) = mpsc::channel::<()>();
-    let operation = std::thread::spawn(move || {
-        let _ = released.recv();
-        ticket.request_stop();
-    });
-    let primed = pipeline.driver.process(TURN);
-    let entered = Arc::new(AtomicBool::new(false));
-    *control.close_check.lock().unwrap() = Some(Box::new({
-        let entered = entered.clone();
-        move || {
-            entered.store(true, Ordering::Release);
-            panic!("injected driver close constructor panic");
-        }
-    }));
+    assert!(matches!(
+        pipeline.driver.process(TURN),
+        DriverState::Blocked(BlockedReason::InputEmpty)
+    ));
+    *control.close_check.lock().unwrap() = Some(Box::new(|| panic!("close construction")));
     let original: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
     state.error_state().set_error(original.clone());
     let completion = DriverGroupCompletion::new(1, state.error_state());
     let context = Arc::new(TaskContext::new(None, state.clone(), None, None, None));
-    let task = DriverRunner::new(pipeline.driver, completion.clone(), context, TURN);
-
-    // A second real DriverTask on the same one-worker queue is a barrier:
-    // its stopped notification follows the scan driver's stop/park turn.
-    // It does not manufacture completion for the scan or its operation.
-    let barrier_state = Arc::new(RuntimeState::default());
-    let barrier_completion = DriverGroupCompletion::new(1, barrier_state.error_state());
-    let barrier_context = Arc::new(TaskContext::new(
-        None,
-        barrier_state.clone(),
-        None,
-        None,
-        None,
-    ));
-    let barrier_driver = Driver::new(2, Vec::new(), None, Vec::new(), barrier_state, None);
-    let barrier_task = DriverRunner::new(
-        barrier_driver,
-        barrier_completion.clone(),
-        barrier_context,
-        TURN,
-    );
-    let (barrier_sent, barrier_received) = mpsc::channel();
-    let mut barrier_finisher: Option<
-        crate::exec::pipeline::global_driver_executor::stop_callback::Callback<
-            crate::exec::pipeline::global_driver_executor::DriverGroupStoppedFact,
-        >,
-    > = Some(Box::new(move |fact| {
-        let _ = barrier_sent.send(fact.clone());
-    }));
-    barrier_completion
-        .bind_resources_finisher(&mut barrier_finisher)
-        .expect("one original barrier resource finisher");
+    let runner = DriverRunner::new(pipeline.driver, completion.clone(), context, TURN);
     let executor = GlobalDriverExecutor::new(1);
-    let admitted = executor.submit(vec![task, barrier_task]);
-    let barrier = barrier_received.recv_timeout(Duration::from_secs(2));
-    let stopped_before = completion.stopped_fact();
-    let exited_before = control.exit.is_exited();
-    let entered_before = entered.load(Ordering::Acquire);
+    assert!(executor.submit(vec![runner]));
+    executor.shutdown().expect("the driver stops");
 
-    // No assertion is inside the engine catch or before real cleanup.
-    // Unpark and join the source operation, then join the actual executor.
-    control.exit.request_stop();
-    drop(release);
-    let joined = operation.join();
-    control.wake();
-    let shutdown = executor.shutdown();
-    let stopped_after = completion.stopped_fact();
-    let observed = state.error();
-
-    assert!(joined.is_ok());
+    assert!(completion.stopped_fact().is_some());
     assert!(
-        shutdown.is_ok(),
-        "executor must join after the real source exit: {shutdown:?}"
+        control.close_check.lock().unwrap().is_none(),
+        "the close panicked"
     );
-    assert!(admitted);
-    assert!(
-        matches!(primed, DriverState::Blocked(BlockedReason::InputEmpty)),
-        "prime the real stream before stop: {primed:?}"
-    );
-    assert!(
-        barrier.is_ok(),
-        "the independent queue barrier must really run: {barrier:?}"
-    );
-    assert!(entered_before);
-    assert!(!exited_before);
-    assert!(control.exit.is_exited());
-    assert!(
-        stopped_before.is_none(),
-        "a caught constructor panic cannot certify the live source operation exited: {stopped_before:?}"
-    );
-    assert!(
-        stopped_after.is_some(),
-        "actual source exit must eventually allow real driver completion"
-    );
-    assert!(
-        observed.unwrap().same_occurrence(&original),
-        "cleanup panic cannot replace the original work failure"
-    );
+    assert_eq!(control.terminations.load(Ordering::Acquire), 1);
+    assert!(state.error().unwrap().same_occurrence(&original));
 }
 
 #[test]
