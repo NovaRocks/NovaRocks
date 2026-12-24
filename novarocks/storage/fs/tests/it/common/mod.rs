@@ -30,7 +30,7 @@ use novarocks_fs::{
     BoundFile, FileBatch, FileBatchReader, FileBytesFuture, FileCache, FileCacheScope,
     FileCancellation, FileFormat, FileIdentity, FileIoFuture, FileIoJob, FileIoRuntime,
     FileIoSpawner, FileProjection, FileReadContext, FileReadRange, FileReadRequest, FileResult,
-    FileU64Future, FsAccessResolver, PhysicalPruning, ReaderSizing,
+    FileU64Future, FsAccessResolver, ReaderSizing,
 };
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
@@ -167,7 +167,7 @@ impl Fixture {
                 max_read_bytes: max_bytes,
             },
             predicates: Vec::new(),
-            pruning: PhysicalPruning::default(),
+            row_groups: None,
             options: Default::default(),
             cache: None,
             prepared_input: None,

@@ -40,9 +40,9 @@ use novarocks_fs::{
     FileErrorKind, FileFormat, FileIdentity, FileIoFuture, FileIoJob, FileIoRuntime, FileIoSpawner,
     FileProjection, FileRangeScope, FileRangeService, FileReadContext, FileReadRange,
     FileReadRequest, FileReaderOptions, FileResult, FsAccessResolver, MinMaxPredicateOp,
-    MinMaxPredicateValue, PhysicalPageSelection, PhysicalPruning, ReaderSizing, ScanPredicate,
-    ScanPredicateDomain, ScanPredicateSource, TokioFileIoRuntime, inspect_parquet_metadata,
-    inspect_parquet_metadata_async, open_file_reader, open_file_reader_async,
+    MinMaxPredicateValue, ReaderSizing, ScanPredicate, ScanPredicateDomain, ScanPredicateSource,
+    TokioFileIoRuntime, inspect_parquet_metadata, inspect_parquet_metadata_async, open_file_reader,
+    open_file_reader_async,
 };
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
@@ -241,7 +241,7 @@ fn request_through(
             max_read_bytes: 64 * 1024 * 1024,
         },
         predicates: Vec::new(),
-        pruning: PhysicalPruning::default(),
+        row_groups: None,
         options: FileReaderOptions::default(),
         cache: None,
         prepared_input: None,
@@ -269,6 +269,28 @@ fn service(spawner: Arc<dyn FileIoSpawner>, window: usize) -> Arc<FileRangeServi
         NonZeroUsize::new(16).unwrap(),
         spawner,
     )
+}
+
+/// The condition holds for a part of the second row group only, so its page
+/// indexes are worth loading.
+fn select_first_page_of_second_group(request: &mut FileReadRequest) {
+    request.options.enable_parquet_reader_page_index = true;
+    request.predicates.extend(
+        [
+            (MinMaxPredicateOp::Ge, 20_000),
+            (MinMaxPredicateOp::Le, 24_999),
+        ]
+        .map(|(op, value)| {
+            ScanPredicate::new(
+                "id",
+                ScanPredicateDomain::Range {
+                    op,
+                    value: MinMaxPredicateValue::Int32(value),
+                },
+                ScanPredicateSource::Static,
+            )
+        }),
+    );
 }
 
 async fn collect_awaited(reader: &mut AsyncFileBatchReader) -> FileResult<Vec<FileBatch>> {
@@ -319,11 +341,8 @@ fn awaited_reader_matches_the_blocking_reader_row_for_row() {
             },
             ScanPredicateSource::Static,
         ));
-        request.pruning.row_groups = Some(vec![0]);
-        request.pruning.pages.push(PhysicalPageSelection {
-            row_group: 0,
-            page_indices: vec![1],
-        });
+        request.row_groups = Some(vec![0]);
+        request.options.enable_parquet_reader_page_index = true;
     };
     let mut blocking = fixture.request(
         FileFormat::Parquet(novarocks_fs::ParquetInterpretationPolicy::UseArrowHint),
@@ -396,11 +415,7 @@ fn awaited_footer_and_page_indexes_read_what_the_blocking_path_reads() {
         let cache = Arc::clone(file.file_cache().unwrap());
         request.cache = Some(cache_policy(true, true));
         if page_indexes {
-            request.pruning.row_groups = Some(vec![1]);
-            request.pruning.pages.push(PhysicalPageSelection {
-                row_group: 1,
-                page_indices: vec![0],
-            });
+            select_first_page_of_second_group(&mut request);
         }
         if awaited {
             handle.block_on(async {
@@ -472,11 +487,7 @@ fn direct_open_keeps_footer_and_page_indexes_out_of_the_shared_cache() {
         Some(service(spawner.clone(), 2)),
     );
     request.cache = Some(cache_policy(true, true));
-    request.pruning.row_groups = Some(vec![1]);
-    request.pruning.pages.push(PhysicalPageSelection {
-        row_group: 1,
-        page_indices: vec![0],
-    });
+    select_first_page_of_second_group(&mut request);
     let mut blocking = open_file_reader(request.clone()).expect("blocking direct open");
     let cold = blocking.metrics_snapshot();
     assert_eq!((cold.cache_hits, cold.cache_misses), (0, 0));
@@ -526,7 +537,7 @@ fn a_decoder_request_s_ranges_run_concurrently_and_land_in_order() {
         Arc::clone(&as_spawner),
         Some(Arc::clone(&range_service)),
     );
-    request.pruning.row_groups = Some(vec![2]);
+    request.row_groups = Some(vec![2]);
     request.options.coalesce_reads = false;
 
     let reading = handle.spawn(async move {
@@ -576,7 +587,7 @@ fn a_failed_range_stops_its_sibling_and_the_error_wins() {
         Arc::clone(&as_spawner),
         Some(Arc::clone(&range_service)),
     );
-    request.pruning.row_groups = Some(vec![0]);
+    request.row_groups = Some(vec![0]);
     request.options.coalesce_reads = false;
 
     let reading = handle.spawn(async move {

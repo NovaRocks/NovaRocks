@@ -371,16 +371,31 @@ impl ParquetMetadataInspection {
         page_index_policy: PageIndexPolicy,
         context: &FileReadContext,
     ) -> FileResult<Option<ArrowReaderMetadata>> {
-        if self.access_domain != file.access_domain() || self.identity != *file.identity() {
-            return Err(FileError::invalid(
-                "Parquet inspection belongs to a different file identity or access domain",
-            ));
-        }
+        self.check_reader(file, self.policy)?;
         context.check_active()?;
         if page_index_policy == PageIndexPolicy::Skip {
             return Ok(Some(self.footer.as_ref().clone()));
         }
         Ok(self.indexed_footer.get().cloned())
+    }
+
+    /// Whether a read of `file` under `policy` may use this footer.
+    fn check_reader(
+        &self,
+        file: &BoundFile,
+        policy: ParquetInterpretationPolicy,
+    ) -> FileResult<()> {
+        if self.policy != policy {
+            return Err(FileError::invalid(
+                "Parquet inspection interpretation policy does not match reader policy",
+            ));
+        }
+        if self.access_domain != file.access_domain() || self.identity != *file.identity() {
+            return Err(FileError::invalid(
+                "Parquet inspection belongs to a different file identity or access domain",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -514,9 +529,10 @@ async fn decode_metadata(
     }
 }
 
-/// Plan the exact projected physical column or page ranges without opening a
-/// decoder or reading data pages. A later demand still asks the push decoder
-/// for its authoritative ranges; this plan is safe for bounded preparation.
+/// Plan the projected column-chunk ranges of the selected row groups from an
+/// inspected footer, without reading anything. A later demand still asks the
+/// push decoder for its authoritative ranges; this plan is safe for bounded
+/// preparation.
 pub fn plan_parquet_input_ranges(
     request: &FileReadRequest,
     inspection: &ParquetMetadataInspection,
@@ -527,70 +543,23 @@ pub fn plan_parquet_input_ranges(
         ));
     };
     request.context.check_active()?;
-    if inspection.policy != policy {
-        return Err(FileError::invalid(
-            "Parquet inspection interpretation policy does not match reader policy",
-        ));
-    }
-    let chunk_reader = BoundChunkReader::new(
-        request.file.clone(),
-        request.context.clone(),
-        None,
-        Arc::new(ReaderMetrics::default()),
-    )
-    .with_prepared_input(request.prepared_input.clone())?
-    .with_small_file_buffer(Arc::clone(&inspection.small_file));
-    let automatic_page_pruning =
-        request.options.enable_parquet_reader_page_index && !request.predicates.is_empty();
-    let page_index_policy = if request.pruning.pages.is_empty() && !automatic_page_pruning {
-        PageIndexPolicy::Skip
-    } else {
-        PageIndexPolicy::Optional
-    };
-    let metadata = inspection.metadata_for(
-        &request.file,
-        &chunk_reader,
-        page_index_policy,
-        &request.context,
-    )?;
-    let builder = ParquetPushDecoderBuilder::new_with_metadata(metadata.clone());
+    inspection.check_reader(&request.file, policy)?;
+    let builder = ParquetPushDecoderBuilder::new_with_metadata(inspection.footer.as_ref().clone());
     let projection = ProjectionMask::roots(
         builder.parquet_schema(),
         projection_roots(&builder, &request.projection)?,
     );
-    let parquet = metadata.metadata();
-    let groups = select_row_groups(
+    let parquet = inspection.footer.metadata();
+    let mut ranges = Vec::new();
+    for group in select_row_groups(
         parquet,
         request.range,
-        request.pruning.row_groups.as_deref(),
+        request.row_groups.as_deref(),
         &request.predicates,
-    );
-    let automatic = automatic_page_pruning
-        .then(|| automatic_page_ranges(parquet, &groups, &request.predicates))
-        .transpose()?;
-    let (mut selection, _) = page_selection(
-        parquet,
-        &groups,
-        &request.pruning.pages,
-        automatic.as_ref().map(|ranges| &ranges.by_row_group),
-    )?;
-    let mut ranges = Vec::new();
-    for group_index in groups {
+    ) {
         request.context.check_active()?;
-        let group = parquet.row_group(group_index);
-        let group_selection = if let Some(selection) = selection.as_mut() {
-            let row_count = usize::try_from(group.num_rows()).map_err(|_| {
-                FileError::new(
-                    FileErrorKind::Corrupt,
-                    "Parquet row-group row count is invalid",
-                )
-            })?;
-            Some(selection.split_off(row_count))
-        } else {
-            None
-        };
-        for (column_index, column) in group.columns().iter().enumerate() {
-            if !projection.leaf_included(column_index) {
+        for (leaf, column) in parquet.row_group(group).columns().iter().enumerate() {
+            if !projection.leaf_included(leaf) {
                 continue;
             }
             let (start, length) = column.byte_range();
@@ -600,44 +569,9 @@ pub fn plan_parquet_input_ranges(
                     "Parquet column byte range overflows",
                 )
             })?;
-            if length == 0 {
-                continue;
+            if start < end {
+                ranges.push(start..end);
             }
-            if let (Some(selection), Some(index)) = (
-                group_selection.as_ref(),
-                parquet
-                    .page_index()
-                    .and_then(|indexes| indexes.offset_index(group_index, column_index)),
-            ) {
-                let locations = index.page_locations();
-                if let Some(first) = locations.first() {
-                    let first_offset = u64::try_from(first.offset).map_err(|_| {
-                        FileError::new(FileErrorKind::Corrupt, "Parquet page offset is negative")
-                    })?;
-                    if first_offset < start || first_offset > end {
-                        return Err(FileError::new(
-                            FileErrorKind::Corrupt,
-                            "Parquet page offset lies outside its column chunk",
-                        ));
-                    }
-                    if first_offset > start {
-                        ranges.push(start..first_offset);
-                    }
-                    for page in selection.scan_ranges(locations) {
-                        if page.start < first_offset || page.end > end {
-                            return Err(FileError::new(
-                                FileErrorKind::Corrupt,
-                                "Parquet page byte range lies outside its column chunk",
-                            ));
-                        }
-                        if page.start < page.end {
-                            ranges.push(page);
-                        }
-                    }
-                    continue;
-                }
-            }
-            ranges.push(start..end);
         }
     }
     coalesce_ranges(
@@ -1027,10 +961,10 @@ impl ReaderOpen {
         };
         let automatic_page_pruning =
             request.options.enable_parquet_reader_page_index && !request.predicates.is_empty();
-        let page_index_policy = if request.pruning.pages.is_empty() && !automatic_page_pruning {
-            PageIndexPolicy::Skip
-        } else {
+        let page_index_policy = if automatic_page_pruning {
             PageIndexPolicy::Optional
+        } else {
+            PageIndexPolicy::Skip
         };
         Ok(Self {
             chunk_reader,
@@ -1062,7 +996,7 @@ impl ReaderOpen {
         let row_groups = select_row_groups(
             metadata.as_ref(),
             request.range,
-            request.pruning.row_groups.as_deref(),
+            request.row_groups.as_deref(),
             &request.predicates,
         );
         self.metrics
@@ -1081,7 +1015,6 @@ impl ReaderOpen {
         let (selection, positions) = page_selection(
             metadata.as_ref(),
             &row_groups,
-            &request.pruning.pages,
             automatic_ranges.as_ref().map(|ranges| &ranges.by_row_group),
         )?;
         let mut active_groups = positions
@@ -1528,18 +1461,12 @@ fn row_position_spans(
 fn page_selection(
     metadata: &ParquetMetaData,
     selected: &[usize],
-    pages: &[crate::PhysicalPageSelection],
-    automatic_ranges: Option<&HashMap<usize, Vec<std::ops::Range<usize>>>>,
+    page_ranges: Option<&HashMap<usize, Vec<std::ops::Range<usize>>>>,
 ) -> FileResult<(Option<RowSelection>, VecDeque<PositionSpan>)> {
-    if pages.is_empty() && automatic_ranges.is_none() {
+    let Some(page_ranges) = page_ranges else {
         return Ok((None, row_position_spans(metadata, selected)?));
-    }
+    };
 
-    let mut pages_by_row_group = HashMap::<usize, HashSet<usize>>::new();
-    for page in pages {
-        let entry = pages_by_row_group.entry(page.row_group).or_default();
-        entry.extend(page.page_indices.iter().copied());
-    }
     let first_rows = row_group_first_rows(metadata)?;
     let mut selected_ranges = Vec::new();
     let mut positions = VecDeque::new();
@@ -1557,34 +1484,11 @@ fn page_selection(
                 "negative or overflowing Parquet row-group row count",
             )
         })?;
-        let explicit_ranges = if let Some(selected_pages) = pages_by_row_group.get(&row_group_index)
+        for range in page_ranges
+            .get(&row_group_index)
+            .cloned()
+            .unwrap_or_else(|| vec![0..row_count])
         {
-            let Some(indexes) = metadata
-                .page_index()
-                .filter(|index| index.has_offset_indexes())
-            else {
-                return Err(FileError::unsupported(
-                    "explicit Parquet page selection requires an offset index",
-                ));
-            };
-            let page_locations = indexes
-                .offset_index(row_group_index, 0)
-                .ok_or_else(|| {
-                    FileError::unsupported(format!(
-                        "Parquet row group {row_group_index} has no offset-index column"
-                    ))
-                })?
-                .page_locations();
-            explicit_page_ranges(row_group_index, row_count, page_locations, selected_pages)?
-        } else {
-            std::iter::once(0..row_count).collect::<Vec<_>>()
-        };
-        let ranges = automatic_ranges
-            .and_then(|ranges| ranges.get(&row_group_index))
-            .map(|automatic| intersect_ranges(&explicit_ranges, automatic))
-            .unwrap_or(explicit_ranges);
-
-        for range in ranges {
             selected_ranges.push(selection_offset + range.start..selection_offset + range.end);
             positions.push_back(PositionSpan {
                 row_group: row_group_index,
@@ -1933,66 +1837,6 @@ fn row_group_first_rows(metadata: &ParquetMetaData) -> FileResult<Vec<u64>> {
             .ok_or_else(|| FileError::new(FileErrorKind::Corrupt, "Parquet row count overflow"))?;
     }
     Ok(first_rows)
-}
-
-fn explicit_page_ranges(
-    row_group_index: usize,
-    row_count: usize,
-    page_locations: &[parquet::file::page_index::offset_index::PageLocation],
-    selected_pages: &HashSet<usize>,
-) -> FileResult<Vec<std::ops::Range<usize>>> {
-    if let Some(index) = selected_pages
-        .iter()
-        .copied()
-        .find(|index| *index >= page_locations.len())
-    {
-        return Err(FileError::invalid(format!(
-            "Parquet page selection is out of bounds for row group {row_group_index}: {index}"
-        )));
-    }
-
-    let mut ranges = selected_pages
-        .iter()
-        .copied()
-        .map(|index| {
-            let start = usize::try_from(page_locations[index].first_row_index).map_err(|_| {
-                FileError::new(
-                    FileErrorKind::Corrupt,
-                    "negative Parquet page first-row index",
-                )
-            })?;
-            let end = page_locations
-                .get(index + 1)
-                .map(|page| usize::try_from(page.first_row_index))
-                .transpose()
-                .map_err(|_| {
-                    FileError::new(
-                        FileErrorKind::Corrupt,
-                        "negative Parquet page first-row index",
-                    )
-                })?
-                .unwrap_or(row_count);
-            if start > end || end > row_count {
-                return Err(FileError::new(
-                    FileErrorKind::Corrupt,
-                    "Parquet page row range exceeds its row group",
-                ));
-            }
-            Ok(start..end)
-        })
-        .collect::<FileResult<Vec<_>>>()?;
-    ranges.sort_unstable_by_key(|range| range.start);
-    let mut merged = Vec::<std::ops::Range<usize>>::new();
-    for range in ranges {
-        if let Some(previous) = merged.last_mut()
-            && previous.end == range.start
-        {
-            previous.end = range.end;
-            continue;
-        }
-        merged.push(range);
-    }
-    Ok(merged)
 }
 
 fn row_group_may_match(row_group: &RowGroupMetaData, predicates: &[ScanPredicate]) -> bool {

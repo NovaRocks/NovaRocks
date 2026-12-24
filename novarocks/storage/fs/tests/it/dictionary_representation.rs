@@ -267,7 +267,7 @@ fn split_layout_covers_the_unpruned_range_and_keeps_sizing_per_open() {
     let mut batch_rows = Vec::new();
     for group in 0..2 {
         let mut active = request.clone();
-        active.pruning.row_groups = Some(vec![group]);
+        active.row_groups = Some(vec![group]);
         let mut reader = open_file_reader_with_parquet_inspection(active, Some(&footer)).unwrap();
         batch_rows.push(reader.reader_batch_rows().unwrap());
         let batches = collect(reader.as_mut()).unwrap();

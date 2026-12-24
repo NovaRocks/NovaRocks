@@ -208,18 +208,6 @@ impl ScanPredicate {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct PhysicalPruning {
-    pub row_groups: Option<Vec<usize>>,
-    pub pages: Vec<PhysicalPageSelection>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct PhysicalPageSelection {
-    pub row_group: usize,
-    pub page_indices: Vec<usize>,
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

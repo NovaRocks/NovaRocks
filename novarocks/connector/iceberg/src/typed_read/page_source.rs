@@ -52,8 +52,8 @@ use novarocks_fs::{
     FileIdentity, FileProjection, FileReadContext, FileReadRange, FileReadRequest,
     FileReaderOptions, FsAccessHandle, MinMaxPredicateOp, MinMaxPredicateValue,
     ParquetMetadataInspection, ParquetPhysicalType, ParquetStatisticsSortOrder,
-    ParquetStatisticsValue, PhysicalPruning, PreparedFileInput, ReaderSizing, ScanPredicate,
-    ScanPredicateDomain, ScanPredicateSource, inspect_parquet_metadata, plan_parquet_input_ranges,
+    ParquetStatisticsValue, PreparedFileInput, ReaderSizing, ScanPredicate, ScanPredicateDomain,
+    ScanPredicateSource, inspect_parquet_metadata, plan_parquet_input_ranges,
 };
 
 use crate::access_binding::IcebergReadBinding;
@@ -1428,10 +1428,7 @@ pub(super) fn plan_iceberg_prepared_input(
         projection,
         sizing: budget,
         predicates: Vec::new(),
-        pruning: PhysicalPruning {
-            row_groups: row_group_ordinal.map(|ordinal| vec![ordinal as usize]),
-            pages: Vec::new(),
-        },
+        row_groups: row_group_ordinal.map(|ordinal| vec![ordinal as usize]),
         options: reader_options,
         cache,
         prepared_input: None,
@@ -2236,15 +2233,12 @@ impl IcebergParquetPageSource {
                 &self.effective_predicate,
                 self.footer.as_ref().map(|footer| footer.schema().as_ref()),
             ),
-            pruning: PhysicalPruning {
-                row_groups: row_groups.map(|ordinals| {
-                    ordinals
-                        .into_iter()
-                        .map(|ordinal| ordinal as usize)
-                        .collect()
-                }),
-                pages: Vec::new(),
-            },
+            row_groups: row_groups.map(|ordinals| {
+                ordinals
+                    .into_iter()
+                    .map(|ordinal| ordinal as usize)
+                    .collect()
+            }),
             options: self.reader_options,
             cache: self.cache.clone(),
             prepared_input: self.prepared_input.take(),

@@ -100,8 +100,8 @@ pub use physical_reader::{
     plan_parquet_input_ranges,
 };
 pub use predicate::{
-    MinMaxPredicateOp, MinMaxPredicateValue, PhysicalPageSelection, PhysicalPruning, ScanPredicate,
-    ScanPredicateDomain, ScanPredicateSource,
+    MinMaxPredicateOp, MinMaxPredicateValue, ScanPredicate, ScanPredicateDomain,
+    ScanPredicateSource,
 };
 pub use range_operation::FileRangeOperation;
 pub use range_service::{

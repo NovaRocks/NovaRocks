@@ -23,9 +23,9 @@ use bytes::BytesMut;
 use novarocks_fs::{
     CacheOptions, DataCachePolicy, FileErrorKind, FileFormat, FileProjection, FileRangeScope,
     FileRangeService, FileReadRange, FsAccessResolver, MinMaxPredicateOp, MinMaxPredicateValue,
-    ParquetInterpretationPolicy, PhysicalPageSelection, PreparedFileInput, ScanPredicate,
-    ScanPredicateDomain, ScanPredicateSource, inspect_parquet_metadata, open_file_reader,
-    open_file_reader_async, open_file_reader_with_parquet_inspection,
+    ParquetInterpretationPolicy, PreparedFileInput, ScanPredicate, ScanPredicateDomain,
+    ScanPredicateSource, inspect_parquet_metadata, open_file_reader, open_file_reader_async,
+    open_file_reader_with_parquet_inspection,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
@@ -556,45 +556,6 @@ fn parquet_predicate_binds_field_id_before_column_name() {
 }
 
 #[test]
-fn parquet_honors_explicit_page_selection_and_positions() {
-    let fixture = Fixture::parquet();
-    let mut request = fixture.request(
-        FileFormat::Parquet(novarocks_fs::ParquetInterpretationPolicy::UseArrowHint),
-        FileProjection::All,
-        1024,
-        1024 * 1024,
-    );
-    request.predicates.push(ScanPredicate::new(
-        "id",
-        ScanPredicateDomain::Range {
-            op: MinMaxPredicateOp::Ge,
-            value: MinMaxPredicateValue::Int32(2),
-        },
-        ScanPredicateSource::Static,
-    ));
-    request.pruning.row_groups = Some(vec![0]);
-    request.pruning.pages.push(PhysicalPageSelection {
-        row_group: 0,
-        page_indices: vec![1],
-    });
-    let mut reader = open_file_reader(request).expect("open reader");
-    let batches = collect(reader.as_mut()).expect("read Parquet");
-    assert_eq!(
-        batches
-            .iter()
-            .map(|batch| batch.batch.num_rows())
-            .sum::<usize>(),
-        2
-    );
-    assert_eq!(
-        batches[0].physical_row_positions.as_ref().unwrap().value(0),
-        2
-    );
-    assert_eq!(batches[0].batch.num_columns(), 2);
-    assert_eq!(reader.metrics_snapshot().delayed_materialization_ranges, 0);
-}
-
-#[test]
 fn parquet_predicate_page_index_prunes_rows_and_records_effect() {
     let fixture = Fixture::parquet();
     let mut request = fixture.request(
@@ -604,7 +565,7 @@ fn parquet_predicate_page_index_prunes_rows_and_records_effect() {
         1024 * 1024,
     );
     request.options.enable_parquet_reader_page_index = true;
-    request.pruning.row_groups = Some(vec![0]);
+    request.row_groups = Some(vec![0]);
     request.predicates.push(ScanPredicate::new(
         "id",
         ScanPredicateDomain::Range {
@@ -644,7 +605,7 @@ fn parquet_predicate_page_index_falls_back_for_incomparable_bounds() {
         1024 * 1024,
     );
     request.options.enable_parquet_reader_page_index = true;
-    request.pruning.row_groups = Some(vec![0]);
+    request.row_groups = Some(vec![0]);
     request.predicates.push(ScanPredicate::new(
         "id",
         ScanPredicateDomain::Range {
@@ -681,7 +642,7 @@ fn parquet_predicate_page_index_uses_name_when_the_requested_field_id_is_missing
         1024 * 1024,
     );
     request.options.enable_parquet_reader_page_index = true;
-    request.pruning.row_groups = Some(vec![0]);
+    request.row_groups = Some(vec![0]);
     request.predicates.push(
         ScanPredicate::new(
             "id",
@@ -731,7 +692,7 @@ fn parquet_page_index_read_loads_indexes_from_scan_local_inspection() {
         1024 * 1024,
     );
     request.options.enable_parquet_reader_page_index = true;
-    request.pruning.row_groups = Some(vec![0]);
+    request.row_groups = Some(vec![0]);
     request.predicates.push(ScanPredicate::new(
         "id",
         ScanPredicateDomain::Range {
@@ -829,7 +790,7 @@ fn assert_id_read(
         .unwrap();
     request.cache = Some(policy);
     request.options.coalesce_reads = false;
-    request.pruning.row_groups = Some(vec![0]);
+    request.row_groups = Some(vec![0]);
     let (batches, metrics) = if awaited {
         fixture.io.handle().block_on(async {
             let mut reader = open_file_reader_async(request, Some(&inspection))

@@ -30,8 +30,8 @@ use novarocks_connector_types::ConnectorRangeScope;
 use novarocks_fs::{
     CacheOptions, DataCachePolicy, FileFormat, FileProjection, FileRangeScope, FileRangeService,
     FileReadContext, FileReadRange, FileReadRequest, FileReaderOptions,
-    ParquetInterpretationPolicy, PhysicalPruning, ReaderSizing, TokioFileIoRuntime,
-    TokioFileIoSpawner, inspect_parquet_metadata_async, open_file_reader_async,
+    ParquetInterpretationPolicy, ReaderSizing, TokioFileIoRuntime, TokioFileIoSpawner,
+    inspect_parquet_metadata_async, open_file_reader_async,
 };
 use novarocks_memory::attribution::future::TaskAttributedFuture;
 use sha2::{Digest, Sha256};
@@ -143,10 +143,7 @@ fn read_id(worker: &WorkerResources, path: &str, id: u64, scan: Scan) -> u64 {
                 max_read_bytes: 1 << 20,
             },
             predicates: Vec::new(),
-            pruning: PhysicalPruning {
-                row_groups: Some(vec![0]),
-                pages: Vec::new(),
-            },
+            row_groups: Some(vec![0]),
             options: FileReaderOptions {
                 coalesce_reads: false,
                 ..Default::default()

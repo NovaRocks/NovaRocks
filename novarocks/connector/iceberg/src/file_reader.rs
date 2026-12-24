@@ -26,8 +26,8 @@ use bytes::Bytes;
 use novarocks_connector_types::ConnectorError;
 use novarocks_fs::{
     BoundFile, FileBatch, FileFormat, FileIdentity, FileProjection, FileReadContext, FileReadRange,
-    FileReadRequest, FileResult, FsAccessHandle, PhysicalPruning, ReaderSizing, ScanPredicate,
-    open_file_reader, open_file_reader_async,
+    FileReadRequest, FileResult, FsAccessHandle, ReaderSizing, ScanPredicate, open_file_reader,
+    open_file_reader_async,
 };
 
 #[path = "equality_delete.rs"]
@@ -445,7 +445,7 @@ fn whole_file_request(
         projection,
         sizing: default_parquet_reader_sizing(),
         predicates: Vec::new(),
-        pruning: PhysicalPruning::default(),
+        row_groups: None,
         options: Default::default(),
         cache: None,
         prepared_input: None,
