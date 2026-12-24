@@ -22,8 +22,8 @@ pub use retirement::WorkRetirementObserver;
 use crate::cancellation::Cancellation;
 use crate::control_storage::{CancellationStorage, SlotId};
 use crate::{
-    CancellationReason, CancellationView, LocalResourceAuthority, ResourceClass, ResourceConfig,
-    WorkError, WorkloadObservationHandle,
+    CancellationReason, CancellationView, LocalResourceAuthority, PlanningTimeLimit, ResourceClass,
+    ResourceConfig, WorkError, WorkloadObservationHandle,
     admission::{PendingAdmission, Stage},
     cancellation::{
         CancellationRequestOutcome, CancellationSuccessSealOutcome, DeadlineBinding, WorkDeadline,
@@ -1345,6 +1345,39 @@ impl WorkCancellationRequester {
                 WorkCancellationRequestOutcome::SuccessSealed
             }
         })
+    }
+
+    /// Start one planning segment of the original Root. Its limit ends the
+    /// whole statement, and every descendant observes it immediately. The
+    /// process deadline driver wakes work that waits without checking.
+    pub fn begin_planning(&self, limit: PlanningTimeLimit) -> Result<(), WorkError> {
+        self.inner.update_facts(|state| {
+            let node = state.nodes.get(&self.id).ok_or(WorkError::Released)?;
+            state
+                .cancellations
+                .cell(node.cancellation)
+                .begin_planning(limit)
+        })
+    }
+
+    /// End the planning segment. A limit that has been reached stays decisive
+    /// even when planning completed, and is returned like any other reason.
+    pub fn finish_planning(&self) -> Result<(), WorkError> {
+        let reason = {
+            let state = self.inner.state.lock().unwrap();
+            let node = state.nodes.get(&self.id).ok_or(WorkError::Released)?;
+            state
+                .cancellations
+                .cell(node.cancellation)
+                .finish_planning()
+        };
+        match reason {
+            None => Ok(()),
+            Some(reason) => {
+                self.request(reason.clone())?;
+                Err(WorkError::Cancelled(reason))
+            }
+        }
     }
 
     /// Request cancellation for this work and its descendants. Repeated or

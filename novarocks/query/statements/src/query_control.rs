@@ -179,6 +179,11 @@ fn workload_cancellation_reason(reason: &QueryCancellationReason) -> Cancellatio
         QueryCancellationReason::ClientCancelRequested => CancellationReason::ClientCancelRequested,
         QueryCancellationReason::ClientDisconnected => CancellationReason::ClientDisconnected,
         QueryCancellationReason::DeadlineExceeded { .. } => CancellationReason::DeadlineExceeded,
+        QueryCancellationReason::PlanningTimeExceeded { limit } => {
+            CancellationReason::PlanningTimeExceeded {
+                limit: limit.clone(),
+            }
+        }
         QueryCancellationReason::CoordinatorDrainDeadlineExceeded { .. } => {
             CancellationReason::CoordinatorDrainDeadlineExceeded
         }
@@ -214,6 +219,9 @@ fn query_cancellation_reason(
             }
             _ => QueryCancellationReason::DeadlineExceeded { timeout_ms: 0 },
         },
+        CancellationReason::PlanningTimeExceeded { limit } => {
+            QueryCancellationReason::PlanningTimeExceeded { limit }
+        }
         CancellationReason::CoordinatorDrainDeadlineExceeded => match requested {
             QueryCancellationReason::CoordinatorDrainDeadlineExceeded { timeout_ms } => {
                 QueryCancellationReason::CoordinatorDrainDeadlineExceeded {

@@ -843,6 +843,7 @@ fn cancellation_code(reason: &QueryCancellationReason) -> Code {
         QueryCancellationReason::ExplicitKill { .. }
         | QueryCancellationReason::ExplicitKillConnection { .. } => Code::AdministrativelyKilled,
         QueryCancellationReason::DeadlineExceeded { .. }
+        | QueryCancellationReason::PlanningTimeExceeded { .. }
         | QueryCancellationReason::CoordinatorDrainDeadlineExceeded { .. } => {
             Code::ExceededTimeLimit
         }

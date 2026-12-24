@@ -72,7 +72,7 @@ pub use admission::{
     QueryAdmission, ResourceGroup, ResultQueryAdmission, Stage, StagePermit, StatementAdmission,
     StatementClaim, StatementPlace, StatementResultBytes,
 };
-pub use cancellation::{CancellationReason, CancellationView};
+pub use cancellation::{CancellationReason, CancellationView, PlanningTimeLimit};
 pub use observation::{
     Obligation, ObligationEndSnapshot, ObligationKey, ObligationKind, ObligationSnapshot,
     OwnerState, RootLifecycleSnapshot, ScopeSnapshot, UsageObservation, WorkClassTotals,

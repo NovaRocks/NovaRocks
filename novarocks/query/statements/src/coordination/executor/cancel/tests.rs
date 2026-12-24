@@ -142,6 +142,15 @@ fn cancellation_projection_preserves_all_reason_categories() {
         (R::ClientDisconnected, L::ClientDisconnected),
         (R::DeadlineExceeded, L::DeadlineExceeded),
         (
+            R::PlanningTimeExceeded {
+                limit: novarocks_workload_control::PlanningTimeLimit::new(
+                    std::time::Duration::from_millis(1),
+                    "1.00ms",
+                ),
+            },
+            L::DeadlineExceeded,
+        ),
+        (
             R::CoordinatorDrainDeadlineExceeded,
             L::CoordinatorDrainDeadlineExceeded,
         ),

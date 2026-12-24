@@ -1070,6 +1070,7 @@ fn start_cancellation_error(reason: CancellationReason) -> QueryExecutionError {
 fn cancellation_error(reason: CancellationReason, detail: &'static str) -> QueryExecutionError {
     let reason = match reason {
         CancellationReason::ClusterMemory(_)
+        | CancellationReason::PlanningTimeExceeded { .. }
         | CancellationReason::CoordinatorDrainDeadlineExceeded => {
             return QueryExecutionError::from_execution(
                 crate::session_outcome::governed_cancellation_failure_input(reason),

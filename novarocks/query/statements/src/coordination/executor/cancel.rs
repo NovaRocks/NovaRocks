@@ -80,7 +80,11 @@ pub(super) fn project_reason(reason: CancellationReason) -> LogicalCancellationR
     use CancellationReason as R;
     match reason {
         R::ClusterMemory(reason) => LogicalCancellationReason::ClusterMemory(reason),
-        R::DeadlineExceeded => LogicalCancellationReason::DeadlineExceeded,
+        // The original statement reports which limit was reached. The logical
+        // execution only needs to stop as it does for the statement deadline.
+        R::DeadlineExceeded | R::PlanningTimeExceeded { .. } => {
+            LogicalCancellationReason::DeadlineExceeded
+        }
         R::CoordinatorDrainDeadlineExceeded => {
             LogicalCancellationReason::CoordinatorDrainDeadlineExceeded
         }

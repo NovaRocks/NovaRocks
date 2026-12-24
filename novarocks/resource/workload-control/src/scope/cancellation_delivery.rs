@@ -250,7 +250,7 @@ impl DeadlineExpiryHandle {
                         if cell.check_reason().is_some() {
                             Some(now)
                         } else {
-                            cell.deadline()
+                            cell.next_deadline()
                         }
                     }
                     Notification::Idle => None,
