@@ -19,35 +19,7 @@
 use super::*;
 use crate::common::BinOp;
 use crate::optimizer::join_graph::fixtures::{join, *};
-use crate::optimizer::options::SessionOptimizerSettings;
-use crate::optimizer::rewrite::context::unbounded_rewrite_test_control;
 use crate::optimizer::rewrite::rules::utils::collect_output_ids_opt;
-use std::cell::RefCell;
-use std::rc::Rc;
-
-fn run_with(
-    arena: &mut ScalarArena,
-    plan: OptExpr,
-    strategy: JoinReorderingStrategy,
-) -> (OptExpr, bool) {
-    let shared = Rc::new(RefCell::new(std::mem::replace(arena, ScalarArena::new())));
-    let mut ctx = RewriteContext::for_query_with_settings(
-        SessionOptimizerSettings {
-            join_reordering_strategy: Some(strategy),
-            ..Default::default()
-        },
-        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        unbounded_rewrite_test_control(),
-    );
-    ctx.set_scalar_arena(Rc::clone(&shared));
-    ctx.set_function_catalog(catalog());
-    let result =
-        crate::optimizer::rewrite::tree::rewrite_with_rule(plan, &EliminateCrossJoins, &mut ctx)
-            .unwrap();
-    drop(ctx);
-    *arena = Rc::into_inner(shared).unwrap().into_inner();
-    result
-}
 
 /// Rewrite, then check that the output columns stay and a second run is idle.
 fn rewritten(arena: &mut ScalarArena, plan: OptExpr) -> OptExpr {

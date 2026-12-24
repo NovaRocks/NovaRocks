@@ -19,7 +19,9 @@
 //! The evaluator knows nothing about equivalence classes or subsets, so its
 //! result is an independent check of a rewritten or enumerated join.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::rc::Rc;
 
 use arrow::datatypes::DataType;
 use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
@@ -29,6 +31,9 @@ use crate::common::{BinOp, BooleanOp, JoinKind, LiteralValue, OutputColumn};
 use crate::optimizer::memo::{GroupId, MExpr, Memo};
 use crate::optimizer::operator::{FilterOp, LogicalJoinOp, Operator, ScanOp};
 use crate::optimizer::opt_expr::OptExpr;
+use crate::optimizer::options::{JoinReorderingStrategy, SessionOptimizerSettings};
+use crate::optimizer::rewrite::context::{RewriteContext, unbounded_rewrite_test_control};
+use crate::optimizer::rewrite::rules::eliminate_cross_joins::EliminateCrossJoins;
 use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode};
 use crate::optimizer::scalar_expr::{column_id, combine_conjuncts};
 use crate::planner::table::TableDef;
@@ -370,4 +375,29 @@ pub(crate) fn random_below_one(arena: &mut ScalarArena) -> ScalarId {
         FunctionValueType::new(DataType::Float64, false),
     );
     compare(arena, BinOp::Lt, random, one)
+}
+
+/// Run `EliminateCrossJoins` alone, and say whether it changed the plan.
+pub(crate) fn run_with(
+    arena: &mut ScalarArena,
+    plan: OptExpr,
+    strategy: JoinReorderingStrategy,
+) -> (OptExpr, bool) {
+    let shared = Rc::new(RefCell::new(std::mem::replace(arena, ScalarArena::new())));
+    let mut ctx = RewriteContext::for_query_with_settings(
+        SessionOptimizerSettings {
+            join_reordering_strategy: Some(strategy),
+            ..Default::default()
+        },
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+        unbounded_rewrite_test_control(),
+    );
+    ctx.set_scalar_arena(Rc::clone(&shared));
+    ctx.set_function_catalog(catalog());
+    let result =
+        crate::optimizer::rewrite::tree::rewrite_with_rule(plan, &EliminateCrossJoins, &mut ctx)
+            .unwrap();
+    drop(ctx);
+    *arena = Rc::into_inner(shared).unwrap().into_inner();
+    result
 }

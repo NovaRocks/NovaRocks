@@ -24,8 +24,10 @@
 // Design: ADR-0381 (docs/adr/ADR-0381-estimate-filters-from-their-original-input.md)
 mod filter;
 mod join;
+mod subset;
 
 pub(crate) use join::{JoinInput, estimate_join};
+pub(crate) use subset::SubsetEstimate;
 
 use crate::compiler::SqlCompileError;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
