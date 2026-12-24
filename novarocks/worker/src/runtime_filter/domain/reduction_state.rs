@@ -53,6 +53,8 @@ pub enum BackendReductionStateError {
 struct StreamReplay {
     highest: Option<ProducerSequence>,
     digest: Option<[u8; 32]>,
+    /// Batches accepted once each. Replayed and rejected batches do not count.
+    accepted: u64,
 }
 
 impl StreamReplay {
@@ -64,6 +66,7 @@ impl StreamReplay {
         let Some(highest) = self.highest else {
             self.highest = Some(sequence);
             self.digest = Some(digest);
+            self.accepted += 1;
             return Ok(None);
         };
         if sequence < highest {
@@ -78,6 +81,7 @@ impl StreamReplay {
         }
         self.highest = Some(sequence);
         self.digest = Some(digest);
+        self.accepted += 1;
         Ok(None)
     }
 }
@@ -171,6 +175,10 @@ impl BackendReductionState {
         self.membership = None;
         self.bounded_membership = Some(bounded);
         Ok(())
+    }
+
+    pub(super) fn accepted_batches(&self, stream: &BackendProducerStreamIdentity) -> u64 {
+        self.streams.get(stream).map_or(0, |replay| replay.accepted)
     }
 
     pub(super) const fn is_bounded_membership(&self) -> bool {
