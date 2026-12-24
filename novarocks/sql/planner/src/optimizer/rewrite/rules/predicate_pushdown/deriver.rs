@@ -1169,7 +1169,7 @@ fn is_literal(arena: &ScalarArena, expr: ScalarId) -> bool {
         )
 }
 
-fn binary_bool(
+pub(crate) fn binary_bool(
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     left: ScalarId,

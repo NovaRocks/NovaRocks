@@ -22,6 +22,7 @@ use crate::optimizer::rewrite::rule::LogicalRewriteRule;
 pub(crate) mod aggregate_pushdown;
 pub(crate) mod column_pruning;
 pub(crate) mod derive_join_not_null;
+pub(crate) mod eliminate_cross_joins;
 pub(crate) mod fold_constant;
 pub(crate) mod predicate_pushdown;
 pub(crate) mod ranking_window_predicate_pushdown;
@@ -77,6 +78,7 @@ pub(crate) fn all_query_rewrite_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
     all.extend(column_pruning_rules());
     all.extend(aggregate_pushdown::aggregate_pushdown_rules());
     all.push(Box::new(derive_join_not_null::DeriveJoinNotNullPredicate));
+    all.push(Box::new(eliminate_cross_joins::EliminateCrossJoins));
     all
 }
 
@@ -94,6 +96,7 @@ mod tests {
             vec![
                 "AggregatePushdown",
                 "DeriveJoinNotNullPredicate",
+                "EliminateCrossJoins",
                 "EliminateUniqueAggregate",
                 "FoldConstant",
                 "JoinPredicateMoveAround",

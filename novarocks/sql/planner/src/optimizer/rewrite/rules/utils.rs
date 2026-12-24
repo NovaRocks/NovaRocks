@@ -275,7 +275,7 @@ pub(crate) fn join_equi_keys_opt(
 
 fn null_rejecting_columns(arena: &ScalarArena, predicate: ScalarId) -> Option<[ScalarId; 2]> {
     let [left, right] =
-        crate::optimizer::cascades_rules::implement::strict_comparison_operands(arena, predicate)?;
+        crate::optimizer::hash_join_key::strict_comparison_operands(arena, predicate)?;
     use crate::compiler::selected_scalar_call::{comparison_target, comparison_type};
     let left_type = arena.value_type(left);
     let right_type = arena.value_type(right);
