@@ -3,12 +3,11 @@
 Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
-    producer binding 1, fragment = 1, node = 5, expr = (b.k)
-    consumer binding 1, fragment = 2, node = 9, expr = (a.k), activation = BlockingSnapshot
+    producer binding 1, fragment = 1, node = 6, expr = (s.s)
+    consumer binding 1, fragment = 2, node = 9, expr = (b.k), activation = BlockingSnapshot
   dynamic filter channel 2
-    producer binding 2, fragment = 1, node = 4, expr = (s.s)
-    consumer binding 2, fragment = 2, node = 9, expr = (a.k), activation = BlockingSnapshot
-    consumer binding 2, fragment = 3, node = 10, expr = (b.k), activation = BlockingSnapshot
+    producer binding 2, fragment = 1, node = 4, expr = (b.k)
+    consumer binding 2, fragment = 4, node = 11, expr = (a.k), activation = BlockingSnapshot
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -28,26 +27,12 @@ PLAN FRAGMENT 1
     partition by: [a.k ASC NULLS FIRST]
     order by: [a.v ASC NULLS FIRST]
     3:SORT BY [a.k ASC NULLS FIRST, a.v ASC NULLS FIRST] stats={rows=1}
-      4:HASH JOIN (PARTITIONED, INNER, eq: [a.k = s.s]) stats={rows=1}
-        5:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k]) stats={rows=2}
-          6:HASH EXCHANGE stats={rows=2}
+      4:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k]) stats={rows=1}
+        5:HASH EXCHANGE stats={rows=2}
+        6:HASH JOIN (PARTITIONED, INNER, eq: [b.k = s.s]) stats={rows=1}
           7:HASH EXCHANGE stats={rows=2}
-        8:HASH EXCHANGE stats={rows=1}
+          8:HASH EXCHANGE stats={rows=1}
 PLAN FRAGMENT 2
-  OUTPUT EXPRS: *
-  STAGE PLACEMENT: scan-work
-  DRIVER DOMAIN: min=1, max=5, power-of-two=false
-  PARTITION: UNPARTITIONED
-  STREAM DATA SINK
-    EXCHANGE ID: 6
-    PARTITION: HASH_PARTITIONED (a.k)
-9:SCAN ${case_db}.g3_bj_left (alias=a) stats={rows=2}
-     TABLE: ${case_db}.g3_bj_left
-     connector-filter scan=cr0 disposition=pruning-only
-       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-     columns: k, v, _file, _pos, _spec_id, _partition
-     predicates: a.k IS NOT NULL
-PLAN FRAGMENT 3
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
@@ -55,13 +40,13 @@ PLAN FRAGMENT 3
   STREAM DATA SINK
     EXCHANGE ID: 7
     PARTITION: HASH_PARTITIONED (b.k)
-10:SCAN ${case_db}.g3_bj_right (alias=b) stats={rows=2}
+9:SCAN ${case_db}.g3_bj_right (alias=b) stats={rows=2}
      TABLE: ${case_db}.g3_bj_right
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: k, w, _file, _pos, _spec_id, _partition
      predicates: b.k IS NOT NULL
-PLAN FRAGMENT 4
+PLAN FRAGMENT 3
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
@@ -69,9 +54,23 @@ PLAN FRAGMENT 4
   STREAM DATA SINK
     EXCHANGE ID: 8
     PARTITION: HASH_PARTITIONED (s.s)
-11:SCAN ${case_db}.g3_bj_small (alias=s) stats={rows=1}
+10:SCAN ${case_db}.g3_bj_small (alias=s) stats={rows=1}
      TABLE: ${case_db}.g3_bj_small
      connector-filter scan=cr2 disposition=pruning-only
        connector-constraint occurrence=0 column=s ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
      columns: s, x, _file, _pos, _spec_id, _partition
      predicates: s.s IS NOT NULL
+PLAN FRAGMENT 4
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: scan-work
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: UNPARTITIONED
+  STREAM DATA SINK
+    EXCHANGE ID: 5
+    PARTITION: HASH_PARTITIONED (a.k)
+11:SCAN ${case_db}.g3_bj_left (alias=a) stats={rows=2}
+     TABLE: ${case_db}.g3_bj_left
+     connector-filter scan=cr0 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     columns: k, v, _file, _pos, _spec_id, _partition
+     predicates: a.k IS NOT NULL

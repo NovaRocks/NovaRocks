@@ -15,15 +15,12 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- OQ-4: grouped non-DISTINCT aggregate over an iceberg table. In distributed
--- execution, grouped aggregates use LOCAL/ShuffleAgg/GLOBAL even for small
--- inputs so each group is finalized on one node. Plan-shape golden.
+-- OQ-4: grouped non-DISTINCT aggregate over an iceberg table. With 1,000 rows in
+-- four groups, aggregating locally first sends far fewer rows, so the plan uses
+-- LOCAL/ShuffleAgg/GLOBAL and finalizes each group on one node. Plan-shape golden.
 CREATE TABLE ${case_db}.t_split_agg_grouped (k INT, v INT);
-INSERT INTO ${case_db}.t_split_agg_grouped VALUES
-    ROW(1, 10), ROW(1, 20), ROW(1, 30),
-    ROW(2, 5),  ROW(2, 15), ROW(2, 25),
-    ROW(3, 7),  ROW(3, 11), ROW(3, 13),
-    ROW(4, 1),  ROW(4, 2),  ROW(4, 3);
+INSERT INTO ${case_db}.t_split_agg_grouped
+SELECT i % 4 + 1, i FROM TABLE(sequence(1, 1000)) AS s(i);
 ANALYZE ${case_db}.t_split_agg_grouped;
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT k, SUM(v) AS s

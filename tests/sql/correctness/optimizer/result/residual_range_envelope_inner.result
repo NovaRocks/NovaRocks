@@ -6,7 +6,7 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:GATHER stats={rows=23874316}
+0:GATHER stats={rows=3438}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2,3])
@@ -15,8 +15,8 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:PROJECT [l.payload, r.payload] stats={rows=23874316}
-  2:HASH JOIN (PARTITIONED, INNER, eq: [l.k = r.k, l.score = r.score]) stats={rows=23874316}
+1:PROJECT [l.payload, r.payload] stats={rows=3438}
+  2:HASH JOIN (PARTITIONED, INNER, eq: [l.k = r.k, l.score = r.score]) stats={rows=3438}
     3:HASH EXCHANGE stats={rows=16106}
     4:HASH EXCHANGE stats={rows=23717}
 PLAN FRAGMENT 2
