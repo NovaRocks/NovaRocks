@@ -455,6 +455,38 @@ impl LocalTaskResources {
             })
     }
 
+    pub(crate) fn interrupt(&mut self, reason: &str) {
+        if let Some(root) = self.root_result.as_mut() {
+            root.abort(ResultAbort::Cancelled(reason.to_owned()));
+        }
+    }
+
+    /// The execution job owns every remaining registration. A receiver
+    /// transferred to the inbound gate is absent here until that gate retires.
+    pub(crate) fn retire(&mut self, outcome: &super::LocalTaskOutcome) {
+        use super::LocalTaskOutcome;
+        if let Some(mut root) = self.root_result.take() {
+            match outcome {
+                LocalTaskOutcome::Succeeded => root.active = false,
+                LocalTaskOutcome::Failed(error) => {
+                    root.abort(ResultAbort::Failed(error.to_string()))
+                }
+                LocalTaskOutcome::Cancelled { reason } => {
+                    root.abort(ResultAbort::Cancelled(reason.detail().to_owned()))
+                }
+            }
+        }
+        if let Some(mut exchange) = self.exchange.take() {
+            match outcome {
+                LocalTaskOutcome::Succeeded => exchange.finish_success(),
+                LocalTaskOutcome::Failed(_) => exchange.finish_cancelled(true),
+                LocalTaskOutcome::Cancelled { .. } => exchange.finish_cancelled(false),
+            }
+        }
+        drop(self.exchange_receiver_port.take());
+        drop(self.query_task.take());
+    }
+
     pub(crate) fn rollback(&mut self) -> Vec<super::ExecutionFailure> {
         let mut diagnostics = Vec::new();
         if let Some(mut root) = self.root_result.take()
@@ -468,300 +500,6 @@ impl LocalTaskResources {
             diagnostics.push(error);
         }
         diagnostics
-    }
-}
-
-impl LocalTaskResources {
-    pub(crate) fn into_runtime(mut self) -> RuntimeTaskResources {
-        let exchange = self.exchange.take().map(|mut registration| {
-            // Each original key has one independent hook and one original port
-            // reference. A bad key cannot discard unvisited sibling keys.
-            registration.active = false;
-            registration.cleanup_should_fail = false;
-            let keys = std::mem::take(&mut registration.keys)
-                .into_iter()
-                .rev()
-                .map(|key| ResourceCell::new((Arc::clone(&registration.port), key)))
-                .collect();
-            RuntimeExchange {
-                stop: registration.construction_stop.take().map(ResourceCell::new),
-                keys,
-                registration: ResourceCell::new(registration),
-            }
-        });
-        RuntimeTaskResources {
-            root: self.root_result.take().map(ResourceCell::new),
-            exchange,
-            exchange_port: self.exchange_receiver_port.take().map(ResourceCell::new),
-            query_task: self.query_task.take().map(ResourceCell::new),
-        }
-    }
-}
-
-use crate::exec::pipeline::global_driver_executor::completion_custody::{
-    CompletionFailure, CompletionKind, Payload, Phase,
-};
-use crate::runtime::runtime_state::RuntimeErrorState;
-use std::mem::ManuallyDrop;
-use std::panic::{AssertUnwindSafe, catch_unwind};
-
-// A failed diagnostic notification is metadata. Its fixed opaque custody
-// outlives the original cell independently and owns neither a registration,
-// RuntimeErrorState nor an execution control. It cannot revoke actual exit.
-struct NotificationCustody {
-    payloads: std::sync::Mutex<[Option<Payload>; 2]>,
-    quarantine: std::sync::Mutex<Option<Arc<Self>>>,
-}
-impl NotificationCustody {
-    fn capture(owner: &mut Option<Arc<Self>>, ordinal: usize, payload: Payload) {
-        let custody = owner.get_or_insert_with(|| {
-            Arc::new(Self {
-                payloads: std::sync::Mutex::new([None, None]),
-                quarantine: std::sync::Mutex::new(None),
-            })
-        });
-        custody.payloads.lock().unwrap_or_else(|e| e.into_inner())[ordinal] = Some(payload);
-        let mut pin = custody.quarantine.lock().unwrap_or_else(|e| e.into_inner());
-        if pin.is_none() {
-            *pin = Some(custody.clone());
-        }
-    }
-
-    fn both(
-        owner: &mut Option<Arc<Self>>,
-        control: &RuntimeErrorState,
-        cause: &super::ExecutionFailure,
-    ) {
-        for (ordinal, report) in [
-            RuntimeErrorState::report_cleanup as fn(&RuntimeErrorState, &super::ExecutionFailure),
-            RuntimeErrorState::report_unresolved_exit,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| report(control, cause))) {
-                Self::capture(owner, ordinal, ManuallyDrop::new(payload));
-            }
-        }
-    }
-}
-
-#[derive(Default)]
-struct ResourcePhase {
-    started: bool,
-    completed: bool,
-    payload: Option<Payload>,
-    notification: Option<Arc<NotificationCustody>>,
-}
-impl ResourcePhase {
-    fn run<T>(
-        &mut self,
-        control: &RuntimeErrorState,
-        phase: Phase,
-        f: impl FnOnce() -> T,
-    ) -> Option<T> {
-        if self.started {
-            return None;
-        }
-        self.started = true;
-        match catch_unwind(AssertUnwindSafe(f)) {
-            Ok(value) => {
-                self.completed = true;
-                Some(value)
-            }
-            Err(payload) => {
-                self.payload = Some(ManuallyDrop::new(payload));
-                let cause = super::ExecutionFailure::from_domain(CompletionFailure {
-                    kind: CompletionKind::PipelineFinisher,
-                    phase,
-                });
-                NotificationCustody::both(&mut self.notification, control, &cause);
-                None
-            }
-        }
-    }
-}
-
-#[derive(Default)]
-struct CleanupNotification {
-    started: bool,
-    custody: Option<Arc<NotificationCustody>>,
-}
-impl CleanupNotification {
-    fn report(&mut self, control: &RuntimeErrorState, original: &super::ExecutionFailure) {
-        if self.started {
-            return;
-        }
-        self.started = true;
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| control.report_cleanup(original))) {
-            NotificationCustody::capture(&mut self.custody, 0, ManuallyDrop::new(payload));
-            // The returned cleanup error keeps its own exact original fact.
-            // Only this failed metadata call supplies the independent health fact.
-            let notification = super::ExecutionFailure::from_domain(CompletionFailure {
-                kind: CompletionKind::PipelineFinisher,
-                phase: Phase::CleanupNotification,
-            });
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| {
-                control.report_unresolved_exit(&notification)
-            })) {
-                NotificationCustody::capture(&mut self.custody, 1, ManuallyDrop::new(payload));
-            }
-        }
-    }
-}
-
-struct ResourceCell<T> {
-    holder: Option<ManuallyDrop<T>>,
-    hook: ResourcePhase,
-    dispose: ResourcePhase,
-    returned_error: Option<ManuallyDrop<super::ExecutionFailure>>,
-    error_report: CleanupNotification,
-    error_dispose: ResourcePhase,
-}
-impl<T> ResourceCell<T> {
-    fn new(holder: T) -> Self {
-        Self {
-            holder: Some(ManuallyDrop::new(holder)),
-            hook: ResourcePhase::default(),
-            dispose: ResourcePhase::default(),
-            returned_error: None,
-            error_report: CleanupNotification::default(),
-            error_dispose: ResourcePhase::default(),
-        }
-    }
-    fn hook(
-        &mut self,
-        control: &RuntimeErrorState,
-        f: impl FnOnce(&mut T) -> super::ExecutionResult<()>,
-    ) {
-        let Some(holder) = self.holder.as_mut() else {
-            return;
-        };
-        if let Some(Err(error)) = self.hook.run(control, Phase::ResourceHook, || f(holder)) {
-            self.returned_error = Some(ManuallyDrop::new(error));
-        }
-        if let Some(error) = self.returned_error.as_ref() {
-            self.error_report.report(control, error);
-        }
-    }
-    fn retire(&mut self, control: &RuntimeErrorState) {
-        if !self.hook.completed {
-            return;
-        }
-        if !self.dispose.started {
-            let holder = self.holder.take();
-            self.dispose.run(control, Phase::ResourceHolderDrop, || {
-                if let Some(holder) = holder {
-                    drop(ManuallyDrop::into_inner(holder));
-                }
-            });
-        }
-        if self.returned_error.is_some() && !self.error_dispose.started {
-            let error = self.returned_error.take().expect("retained cleanup error");
-            self.error_dispose
-                .run(control, Phase::ResourceHolderDrop, || {
-                    drop(ManuallyDrop::into_inner(error))
-                });
-        }
-    }
-    fn exited(&self) -> bool {
-        self.hook.completed
-            && self.dispose.completed
-            && (!self.error_dispose.started || self.error_dispose.completed)
-    }
-}
-
-struct RuntimeExchange {
-    stop: Option<ResourceCell<ReceiverInputConstructionStopOwner>>,
-    keys: Vec<ResourceCell<(Arc<dyn ExchangeReceiverPort>, ExchangeReceiverKey)>>,
-    registration: ResourceCell<ExchangeRegistration>,
-}
-
-/// Original registrations, split only at the dormant-to-running transfer.
-/// Every dynamically sized cleanup cell comes from the original registered
-/// keys. The paid read-only observer pins remain with that same registration;
-/// no rejected-work queue, copied stream-facts table or parking owner is created.
-pub(crate) struct RuntimeTaskResources {
-    root: Option<ResourceCell<RootResultRegistration>>,
-    exchange: Option<RuntimeExchange>,
-    exchange_port: Option<ResourceCell<Arc<dyn ExchangeReceiverPort>>>,
-    query_task:
-        Option<ResourceCell<crate::runtime::node_execution_resources::NodeExecutionTaskGuard>>,
-}
-impl RuntimeTaskResources {
-    pub(crate) fn interrupt(&mut self, reason: &str, control: &RuntimeErrorState) {
-        if let Some(root) = &mut self.root {
-            root.hook(control, |root| {
-                root.cleanup_should_fail = false;
-                root.abort(ResultAbort::Cancelled(reason.to_owned()));
-                Ok(())
-            });
-        }
-    }
-
-    pub(crate) fn retire(
-        &mut self,
-        outcome: &super::LocalTaskOutcome,
-        control: &RuntimeErrorState,
-    ) -> bool {
-        use super::LocalTaskOutcome;
-        if let Some(root) = &mut self.root {
-            root.hook(control, |root| {
-                root.cleanup_should_fail = false;
-                match outcome {
-                    LocalTaskOutcome::Succeeded => root.active = false,
-                    LocalTaskOutcome::Failed(error) => {
-                        root.abort(ResultAbort::Failed(error.to_string()))
-                    }
-                    LocalTaskOutcome::Cancelled { reason } => {
-                        root.abort(ResultAbort::Cancelled(reason.detail().to_owned()))
-                    }
-                }
-                Ok(())
-            });
-            root.retire(control);
-        }
-        if let Some(exchange) = &mut self.exchange {
-            if let Some(stop) = &mut exchange.stop {
-                stop.hook(control, |stop| {
-                    stop.stop(novarocks_functions::KernelFailure::Cancelled.into());
-                    Ok(())
-                });
-                stop.retire(control);
-            }
-            for key in &mut exchange.keys {
-                key.hook(control, |(port, key)| {
-                    match outcome {
-                        LocalTaskOutcome::Succeeded => port.remove(*key),
-                        LocalTaskOutcome::Failed(_) => port.cancel_failed(*key),
-                        _ => port.cancel(*key),
-                    }
-                    Ok(())
-                });
-                key.retire(control);
-            }
-            exchange.registration.hook(control, |_| Ok(()));
-            exchange.registration.retire(control);
-        }
-        if let Some(port) = &mut self.exchange_port {
-            port.hook(control, |_| Ok(()));
-            port.retire(control);
-        }
-        let resources_exited = self.root.as_ref().is_none_or(ResourceCell::exited)
-            && self.exchange_port.as_ref().is_none_or(ResourceCell::exited)
-            && self.exchange.as_ref().is_none_or(|exchange| {
-                exchange.stop.as_ref().is_none_or(ResourceCell::exited)
-                    && exchange.keys.iter().all(ResourceCell::exited)
-                    && exchange.registration.exited()
-            });
-        if !resources_exited {
-            return false;
-        }
-        if let Some(query_task) = &mut self.query_task {
-            query_task.hook(control, |_| Ok(()));
-            query_task.retire(control);
-        }
-        self.query_task.as_ref().is_none_or(ResourceCell::exited)
     }
 }
 
@@ -1204,148 +942,5 @@ mod receiver_construction_tests {
         drop(schema);
         drop(factory);
         assert_eq!(tracker.current(), 0);
-    }
-}
-
-#[cfg(test)]
-mod cleanup_notification_tests {
-    use super::*;
-    use crate::runtime::task::ExecutionFailure;
-    use crate::runtime::task_control::{
-        TaskExecutionControl, TaskExecutionPort, test_support::Owner,
-    };
-    use novarocks_execution_types::{
-        AcceptedTaskConclusion, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
-        TaskIdentity,
-    };
-    use novarocks_failure_types::{FailureFact, FailureProjection};
-    use std::sync::{
-        Mutex,
-        atomic::{AtomicUsize, Ordering},
-    };
-    struct OpaqueMetadata(Arc<AtomicUsize>);
-    impl Drop for OpaqueMetadata {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            panic!("opaque notification payload must remain quarantined");
-        }
-    }
-    struct FailingNotification {
-        owner: Arc<Owner>,
-        payload_drops: Arc<AtomicUsize>,
-        observed: Mutex<Option<FailureFact>>,
-        health: Mutex<Option<FailureFact>>,
-    }
-    impl TaskConclusionPort<ExecutionFailure> for FailingNotification {
-        fn identity(&self) -> TaskIdentity {
-            self.owner.identity()
-        }
-        fn accepted(&self) -> Option<Arc<AcceptedTaskConclusion<ExecutionFailure>>> {
-            self.owner.accepted()
-        }
-        fn submit(&self, proposal: TaskConclusionProposal<ExecutionFailure>) {
-            self.owner.submit(proposal)
-        }
-    }
-    impl TaskExecutionPort for FailingNotification {
-        fn execution_health(&self) -> Arc<crate::runtime::execution_health::ExecutionHealth> {
-            self.owner.execution_health()
-        }
-        fn report_cleanup(&self, cause: &ExecutionFailure, phase: TaskFailurePhase) {
-            *self.observed.lock().unwrap() = Some(cause.failure_fact());
-            self.owner.report_cleanup(cause, phase);
-            std::panic::panic_any(OpaqueMetadata(self.payload_drops.clone()));
-        }
-        fn report_unresolved_exit(&self, fact: FailureFact, phase: TaskFailurePhase) {
-            *self.health.lock().unwrap() = Some(fact);
-            self.owner.report_unresolved_exit(fact, phase);
-        }
-        fn is_stopped(&self) -> bool {
-            self.owner.is_stopped()
-        }
-        fn stop_observable(&self) -> Arc<crate::runtime::observable::Observable> {
-            self.owner.stop_observable()
-        }
-        fn wait_until_stopped(&self, duration: std::time::Duration) -> bool {
-            self.owner.wait_until_stopped(duration)
-        }
-    }
-    #[derive(Debug)]
-    struct OriginalCleanupSource(Arc<AtomicUsize>);
-    impl std::fmt::Display for OriginalCleanupSource {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("original resource cleanup failure")
-        }
-    }
-    impl std::error::Error for OriginalCleanupSource {}
-    impl FailureProjection for OriginalCleanupSource {
-        fn failure_fact(&self) -> FailureFact {
-            InjectedCleanupFailure(ResourceKind::Result).failure_fact()
-        }
-    }
-    impl Drop for OriginalCleanupSource {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    #[test]
-    fn failed_cleanup_notification_does_not_retain_exited_resource_or_task_authority() {
-        let owner = Owner::new();
-        owner.submit(TaskConclusionProposal::Aborted(
-            novarocks_execution_types::AbortCause::PeerTaskFailed,
-        ));
-        let accepted = owner.accepted().unwrap();
-        let payload_drops = Arc::new(AtomicUsize::new(0));
-        let port = Arc::new(FailingNotification {
-            owner: owner.clone(),
-            payload_drops: payload_drops.clone(),
-            observed: Mutex::new(None),
-            health: Mutex::new(None),
-        });
-        let weak_port = Arc::downgrade(&port);
-        let control = Arc::new(
-            TaskExecutionControl::for_test(
-                port.identity(),
-                port.clone(),
-                TaskFailurePhase::Execution,
-            )
-            .unwrap(),
-        );
-        let state = RuntimeErrorState::for_task(control.clone());
-        let tracker =
-            crate::runtime::layout_probe::LayoutProbe::new("returned cleanup source holder");
-        let mut cell = ResourceCell::new(
-            crate::runtime::layout_probe::LayoutReceipt::try_new(128, tracker.clone()).unwrap(),
-        );
-        let source_drops = Arc::new(AtomicUsize::new(0));
-        let error = ExecutionFailure::from_domain(OriginalCleanupSource(source_drops.clone()));
-        let original_fact = error.failure_fact();
-        cell.hook(&state, |_| Err(error));
-        cell.retire(&state);
-        assert!(
-            cell.exited(),
-            "metadata delivery is independent from actual hook/holder/source exit"
-        );
-        assert_eq!(tracker.current(), 0);
-        assert_eq!(source_drops.load(Ordering::SeqCst), 1);
-        assert_eq!(*port.observed.lock().unwrap(), Some(original_fact));
-        assert_eq!(
-            port.health.lock().unwrap().unwrap().reason(),
-            super::super::ExecutionReason::PipelineFinisherCallPanicked.reason()
-        );
-        assert!(
-            Arc::ptr_eq(&owner.accepted().unwrap(), &accepted),
-            "cleanup cannot refine the actual Peer placeholder"
-        );
-        assert_eq!(payload_drops.load(Ordering::SeqCst), 0);
-        drop(cell);
-        drop(state);
-        drop(control);
-        drop(port);
-        assert!(
-            weak_port.upgrade().is_none(),
-            "metadata custody contains no Task execution authority"
-        );
-        assert_eq!(payload_drops.load(Ordering::SeqCst), 0);
     }
 }

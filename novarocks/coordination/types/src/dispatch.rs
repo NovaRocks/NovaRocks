@@ -40,7 +40,6 @@ impl WorkerReceiptOutcome {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum IngressRejection {
     DataJobsFull,
-    HandoffBlocked,
     RequestPreflight,
     BodyLimit,
     UnclassifiedCapacity,
@@ -48,7 +47,7 @@ pub enum IngressRejection {
 
 impl IngressRejection {
     pub const fn is_busy(self) -> bool {
-        matches!(self, Self::DataJobsFull | Self::HandoffBlocked)
+        matches!(self, Self::DataJobsFull)
     }
 
     pub const fn proves_non_admission(self) -> bool {

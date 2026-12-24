@@ -25,7 +25,7 @@ provenance:
 code-anchors:
   - "idl/novarocks/service.proto (SubscribeTaskStatus, ObservationBookmark, ApplyTaskOperationsRequest, ApplyTaskControlOperationsRequest)"
   - "novarocks/coordination/worker-decisions/src/observation.rs (ObservationSource)"
-  - "novarocks/worker/src/control_runtime/node_execution_host/observation.rs (NodeExecutionObservation::publish)"
+  - "novarocks/worker/src/coordination/subscription.rs (Subscriptions::publish)"
   - "novarocks/coordination/attempt/src/core/observations.rs (Core::drive_observation)"
 ---
 

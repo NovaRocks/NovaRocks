@@ -58,7 +58,6 @@ pub struct LocalTaskPrepareContext {
     event_sink: Arc<dyn TaskEventSink>,
     result_identity: Option<novarocks_execution_types::TaskIdentity>,
     task_control: Option<Arc<crate::runtime::task_control::TaskExecutionControl>>,
-    completion_work: Option<novarocks_execution_types::AdmittedWorkParts<super::ExecutionFailure>>,
     root_sink_dop: Option<i32>,
     execution_runtime: Option<Arc<ExecutionRuntime>>,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
@@ -117,7 +116,6 @@ impl Default for LocalTaskPrepareContext {
             root_result_session: None,
             result_identity: None,
             task_control: None,
-            completion_work: None,
             root_sink_dop: None,
             execution_runtime: Some(crate::runtime::execution_runtime::test_execution_runtime()),
             query_memory: None,
@@ -140,19 +138,16 @@ impl Default for LocalTaskPrepareContext {
     reason = "Failure-injection builders are retained for fragment lifecycle regression coverage."
 )]
 impl LocalTaskPrepareContext {
-    pub fn new(
+    pub fn for_execution_job(
         profiler: Option<Profiler>,
-
         runtime_filter: Option<RuntimeFilterSessionRef>,
         exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
         event_sink: Arc<dyn TaskEventSink>,
         identity: novarocks_execution_types::TaskIdentity,
         control: Arc<crate::runtime::task_control::TaskExecutionControl>,
-        completion: novarocks_execution_types::AdmittedWorkParts<super::ExecutionFailure>,
     ) -> Self {
         Self {
             profiler,
-
             runtime_filter,
             exchange_transmitter,
             #[cfg(novarocks_dev_controls)]
@@ -168,7 +163,6 @@ impl LocalTaskPrepareContext {
             root_result_session: None,
             result_identity: Some(identity),
             task_control: Some(control),
-            completion_work: Some(completion),
             root_sink_dop: None,
             execution_runtime: None,
             query_memory: None,
@@ -203,21 +197,6 @@ impl LocalTaskPrepareContext {
         binding: Option<crate::runtime::query_memory::QueryMemoryBinding>,
     ) -> Self {
         self.query_memory = binding;
-        self
-    }
-
-    /// The preparation owner moves these roles before this fragment acquires
-    /// an original finisher or publisher. Task handles and joiners cannot
-    /// create another registration authority.
-    pub fn with_completion_work(
-        mut self,
-        admitted_work: novarocks_execution_types::AdmittedWorkParts<super::ExecutionFailure>,
-    ) -> Self {
-        assert!(
-            self.completion_work.is_none(),
-            "one original completion role set"
-        );
-        self.completion_work = Some(admitted_work);
         self
     }
 
@@ -452,42 +431,9 @@ pub struct PreparedTaskExecution {
     query_id: QueryId,
     task_key: novarocks_cluster_types::UniqueId,
     profiler: Option<Profiler>,
-    /// This fragment's memory tracker, carried so the terminal profile can
-    /// report the hierarchy the fragment actually charged against.
+    #[cfg(test)]
     start_failure: Option<StartFailurePoint>,
-    settlement: novarocks_execution_types::SettlementPermit<super::ExecutionFailure>,
-    publisher_work: novarocks_execution_types::CompletionWork,
     success_validator: Option<LocalTaskSuccessValidator>,
-}
-
-#[derive(Debug)]
-enum PreparedDrainRefusal {
-    MissingOwner,
-    BeforeConclusion,
-}
-impl std::fmt::Display for PreparedDrainRefusal {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::MissingOwner => "stopped preparation drain has no original dormant owner",
-            Self::BeforeConclusion => {
-                "prepared work drain requires its original accepted stop conclusion"
-            }
-        })
-    }
-}
-impl std::error::Error for PreparedDrainRefusal {}
-impl novarocks_failure_types::FailureProjection for PreparedDrainRefusal {
-    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        use super::ExecutionReason as R;
-        let reason = match self {
-            Self::MissingOwner => R::PreparedDrainMissingOwner,
-            Self::BeforeConclusion => R::PreparedDrainBeforeConclusion,
-        };
-        novarocks_failure_types::FailureFact::new(
-            novarocks_failure_types::FailureClass::Invariant,
-            reason.reason(),
-        )
-    }
 }
 
 impl PreparedTaskExecution {
@@ -507,23 +453,6 @@ impl PreparedTaskExecution {
         }));
         self
     }
-    /// Transfer the original already-stopped prepared work to the existing
-    /// executor cleanup path. A refusal leaves the caller's owner untouched.
-    /// This does not activate producers or author another Task conclusion.
-    pub fn try_drain_stopped(
-        slot: &mut Option<Self>,
-    ) -> super::ExecutionResult<RunningTaskExecution> {
-        let dormant = slot.as_ref().ok_or_else(|| {
-            super::ExecutionFailure::from_domain(PreparedDrainRefusal::MissingOwner)
-        })?;
-        if !dormant.prepared.failure_control().is_stopped() {
-            return Err(super::ExecutionFailure::from_domain(
-                PreparedDrainRefusal::BeforeConclusion,
-            ));
-        }
-        let dormant = slot.take().expect("the checked original dormant owner");
-        Ok(dormant.start())
-    }
     /// Transfer the same physical registrations to the task's inbound-close
     /// owner before installation. Without this explicit transfer the fragment
     /// retains its original terminal cleanup and preparation rollback.
@@ -537,372 +466,151 @@ impl PreparedTaskExecution {
         self.prepared.submitted_driver_count()
     }
 
-    pub fn start(self) -> RunningTaskExecution {
-        #[cfg(test)]
-        let initial_failure = self.start_failure.map(|failure| {
-            super::ExecutionFailure::from(novarocks_functions::KernelFailure::Internal(
-                novarocks_functions::KernelDiagnostic::new(failure.detail()),
-            ))
-        });
-        #[cfg(not(test))]
-        let initial_failure = None;
-        self.start_with_initial_failure(initial_failure)
-    }
-
-    /// Enter the running lifecycle with a terminal execution failure already latched.
-    ///
-    /// Drivers are still submitted and drained through the normal terminal-fact path.
-    pub fn start_failed(self, error: impl Into<super::ExecutionFailure>) -> RunningTaskExecution {
-        self.start_with_initial_failure(Some(error.into()))
-    }
-
-    fn start_with_initial_failure(
+    /// Move every resource into the execution job before invoking any
+    /// driver code. The sender is installed even for an empty group.
+    pub fn into_execution_job(
         self,
-        initial_failure: Option<super::ExecutionFailure>,
-    ) -> RunningTaskExecution {
-        let Self {
-            prepared,
-            resources,
-            query_id,
-            task_key,
-            profiler,
-
-            settlement,
-            publisher_work,
-            mut success_validator,
-            ..
-        } = self;
-        let control = prepared.failure_control();
-        let finisher = prepared.resources_finisher();
-        let lifecycle = Arc::new(RunningTaskLifecycle {
-            control: Arc::clone(&control),
-            state: std::sync::Mutex::new(RunningTaskState {
-                resources: Some(resources.into_runtime()),
-                pipeline_result: None,
-                interrupt: None,
-                advancing: false,
-                terminal: None,
-            }),
-            terminal_cv: std::sync::Condvar::new(),
-            publisher: crate::exec::pipeline::global_driver_executor::completion_custody::OnceCustody::from_admitted(
-                crate::exec::pipeline::global_driver_executor::completion_custody::CompletionKind::TerminalPublisher,
-                publisher_work,
-            ),
-            settlement: std::sync::Mutex::new(Some(settlement)),
-            finisher: Arc::downgrade(&finisher),
-            query_id,
-            task_key,
-            profiler,
-
-        });
-        let lifecycle_on_stop = Arc::clone(&lifecycle);
-        let mut role: Option<
-            crate::exec::pipeline::global_driver_executor::completion_custody::Callback<
-                crate::exec::pipeline::global_driver_executor::DriverGroupStoppedFact,
-            >,
-        > = Some(Box::new(move |stopped| {
-            let mut result = stopped.conclusion();
-            // An observed original cancellation/failure keeps its source and
-            // does not acquire a synthetic strict-input failure. A not-yet-
-            // visible proposal still competes in the same owner order below.
-            if result.is_ok()
-                && !lifecycle_on_stop.control.is_stopped()
-                && let Some(validator) = success_validator.take()
-                && let Err(cause) = validator()
-            {
-                lifecycle_on_stop.control.set_error(cause.clone());
-                result = Err(cause);
-            }
-            // Handoff has no verdict. The existing barrier settles the new
-            // proposal before resources read the current owner at retirement.
-            lifecycle_on_stop.settle_after_stop(result)
-        }));
-        // The original lifecycle and its mandatory finisher exist before any
-        // driver can finish, including a zero-driver execution.
-        prepared
-            .bind_resources_finisher(&mut role)
-            .expect("one resource owner per dormant fragment");
-        let pipeline = match initial_failure {
-            Some(error) => prepared.start_failed(error),
-            None => prepared.start(),
-        };
-        RunningTaskExecution {
-            inner: Arc::new(RunningTaskInner {
-                pipeline,
-                lifecycle,
-            }),
+        stopped: tokio::sync::oneshot::Sender<super::ExecutionResult<()>>,
+    ) -> JobTaskExecution {
+        JobTaskExecution {
+            control: self.prepared.failure_control(),
+            dormant: Some(self.prepared),
+            running: None,
+            resources: self.resources,
+            query_id: self.query_id,
+            task_key: self.task_key,
+            profiler: self.profiler,
+            validator: self.success_validator,
+            stopped: Some(stopped),
         }
     }
 }
-
-#[derive(Clone)]
-pub struct RunningTaskExecution {
-    inner: Arc<RunningTaskInner>,
+fn bind_group_stop(
+    prepared: &PreparedPipelineExecution,
+    mut validator: Option<LocalTaskSuccessValidator>,
+    mut notify: impl FnMut(super::ExecutionResult<()>) + Send + 'static,
+) {
+    use crate::exec::pipeline::global_driver_executor::{
+        DriverGroupStoppedFact, stop_callback::Callback,
+    };
+    let control = prepared.failure_control();
+    #[cfg(novarocks_dev_controls)]
+    let observation = prepared
+        .task_protocol_observation()
+        .zip(control.task_identity())
+        .map(|(facts, task)| (facts, task, prepared.driver_count()));
+    let mut callback: Option<Callback<DriverGroupStoppedFact>> = Some(Box::new(move |stopped| {
+        let mut result = stopped.conclusion();
+        // An existing termination keeps its source. An originating validation
+        // failure must reach the writer before it receives the stopped fact.
+        if result.is_ok()
+            && !control.is_stopped()
+            && let Some(validate) = validator.take()
+            && let Err(cause) = validate()
+        {
+            control.set_error(cause.clone());
+            result = Err(cause);
+        }
+        #[cfg(novarocks_dev_controls)]
+        if let Some((facts, task, drivers)) = &observation
+            && facts.observer.is_active()
+        {
+            let execution = facts.execution;
+            facts.observer.observe(&format!(
+                "{} execution_id={}:{}:{} stage={} task={} backend={} drivers={drivers}",
+                novarocks_observation_markers::TASK_DRIVER_GROUP_STOPPED,
+                execution.query_id().high(),
+                execution.query_id().low(),
+                execution.attempt_id().get(),
+                task.stage_id().get(),
+                task.task_id().get(),
+                task.worker_process_id(),
+            ));
+        }
+        notify(result)
+    }));
+    prepared
+        .bind_resources_finisher(&mut callback)
+        .expect("one resource owner per dormant fragment");
 }
 
-struct RunningTaskInner {
-    pipeline: crate::exec::pipeline::executor::RunningPipelineExecution,
-    lifecycle: Arc<RunningTaskLifecycle>,
-}
-
-struct RunningTaskLifecycle {
+/// Owned exclusively by one execution job. The driver callback never touches
+/// these resources and cannot race cancellation or resource retirement.
+pub struct JobTaskExecution {
     control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
-    state: std::sync::Mutex<RunningTaskState>,
-    terminal_cv: std::sync::Condvar,
-    settlement: std::sync::Mutex<
-        Option<novarocks_execution_types::SettlementPermit<super::ExecutionFailure>>,
-    >,
-    publisher: Arc<
-        crate::exec::pipeline::global_driver_executor::completion_custody::OnceCustody<
-            LocalTaskTerminalFact,
-        >,
-    >,
-    finisher: std::sync::Weak<
-        crate::exec::pipeline::global_driver_executor::completion_custody::OnceCustody<
-            crate::exec::pipeline::global_driver_executor::DriverGroupStoppedFact,
-        >,
-    >,
+    dormant: Option<PreparedPipelineExecution>,
+    running: Option<crate::exec::pipeline::executor::RunningPipelineExecution>,
+    resources: LocalTaskResources,
     query_id: QueryId,
     task_key: novarocks_cluster_types::UniqueId,
     profiler: Option<Profiler>,
+    validator: Option<LocalTaskSuccessValidator>,
+    stopped: Option<tokio::sync::oneshot::Sender<super::ExecutionResult<()>>>,
 }
 
-struct RunningTaskState {
-    resources: Option<super::resources::RuntimeTaskResources>,
-    pipeline_result: Option<super::ExecutionResult<()>>,
-    interrupt: Option<String>,
-    advancing: bool,
-    terminal: Option<LocalTaskTerminalFact>,
-}
+impl JobTaskExecution {
+    fn bind(&mut self, validate: bool) -> PreparedPipelineExecution {
+        let prepared = self.dormant.take().expect("one activation per Task");
+        let mut stopped = self.stopped.take();
+        let validator = if validate {
+            self.validator.take()
+        } else {
+            None
+        };
+        bind_group_stop(&prepared, validator, move |result| {
+            let _ = stopped.take().expect("one group stop").send(result);
+        });
+        prepared
+    }
 
-/// The sole application publisher, distinct from the original resource finisher.
-pub type LocalTaskTerminalPublisher = Box<dyn FnMut(&LocalTaskTerminalFact) + Send + 'static>;
-
-// A foreign call may unwind through advance. Restore the original bounded
-// resource cells before the outer named finisher catches that unwind.
-struct ResourceLoan<'a> {
-    owner: &'a RunningTaskLifecycle,
-    resources: Option<super::resources::RuntimeTaskResources>,
-    active: bool,
-}
-impl Drop for ResourceLoan<'_> {
-    fn drop(&mut self) {
-        if !self.active {
+    pub fn start(&mut self, initial_failure: Option<super::ExecutionFailure>) {
+        if self.control.is_stopped() {
+            self.finish_without_start();
             return;
         }
-        let mut state = self.owner.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.resources = self.resources.take();
-        state.advancing = false;
+        let prepared = self.bind(true);
+        self.running = Some(match initial_failure {
+            Some(error) => prepared.start_failed(error),
+            None => prepared.start(),
+        });
     }
-}
 
-impl RunningTaskExecution {
-    pub fn task_key(&self) -> novarocks_cluster_types::UniqueId {
-        self.inner.lifecycle.task_key
-    }
-    pub fn submitted_driver_count(&self) -> usize {
-        self.inner.pipeline.submitted_driver_count()
-    }
-    pub fn cancel(&self, reason: TaskCancelDetail) {
-        if self.stopped_fact().is_some() {
-            return;
-        }
-        self.inner.pipeline.cancel(reason.clone());
-        self.inner.lifecycle.interrupt(reason.detail());
-    }
-    pub fn join(&self) -> LocalTaskTerminalFact {
-        // The original once-only finisher owns settlement and resource
-        // retirement. A waiter observes its result rather than registering a
-        // second finisher (including when several handles join concurrently).
-        let _ = self.inner.pipeline.join();
-        let mut state = self
-            .inner
-            .lifecycle
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        // Unknown resource exit is not a terminal fact. Its original scope is
-        // retained and process health closes admission; elapsed time is no proof.
-        loop {
-            if let Some(fact) = &state.terminal {
-                return fact.clone();
-            }
-            state = self
-                .inner
-                .lifecycle
-                .terminal_cv
-                .wait(state)
-                .unwrap_or_else(|e| e.into_inner());
+    /// A panic before activation still owes a group-stop signal. Once bound,
+    /// the existing group alone owns that signal.
+    pub fn recover_activation(&mut self) {
+        if self.dormant.is_some() {
+            self.finish_without_start();
         }
     }
-    /// A hint from the current published state, which can lag handed-off
-    /// proposals. Only the settled lifecycle publishes a terminal outcome.
-    pub fn conclusion(&self) -> Option<LocalTaskOutcome> {
-        self.inner
-            .pipeline
-            .conclusion()
-            .map(|result| outcome_from_result(result, &self.inner.lifecycle.control))
-    }
-    pub fn stopped_fact(&self) -> Option<LocalTaskTerminalFact> {
-        self.inner
-            .lifecycle
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .terminal
-            .clone()
-    }
-    #[cfg(test)]
-    fn bind_test_publisher(&self, publisher: impl FnMut(&LocalTaskTerminalFact) + Send + 'static) {
-        let mut publisher: Option<LocalTaskTerminalPublisher> = Some(Box::new(publisher));
-        self.bind_terminal_publisher(&mut publisher)
-            .expect("one publisher per independent test fragment");
+
+    pub fn finish_without_start(&mut self) {
+        self.bind(false).finish_without_start();
     }
 
-    /// Bind exactly one publisher. Rejection preserves the caller slot.
-    pub fn bind_terminal_publisher(
-        &self,
-        publisher: &mut Option<LocalTaskTerminalPublisher>,
-    ) -> super::ExecutionResult<()> {
-        self.inner
-            .lifecycle
-            .publisher
-            .bind_notification(publisher)?;
-        if let Some(fact) = self.stopped_fact() {
-            self.inner
-                .lifecycle
-                .publisher
-                .invoke(&fact, &self.inner.lifecycle.control);
+    pub fn interrupt(&mut self, reason: &str) {
+        self.resources.interrupt(reason);
+    }
+
+    /// After a failed preparation the dormant group was never installed.
+    /// Its resource disposition is rollback even if the writer has not
+    /// processed the failure proposal yet.
+    pub fn rollback(mut self) {
+        for error in self.resources.rollback() {
+            self.control.report_cleanup(&error);
         }
-        Ok(())
-    }
-}
-
-impl RunningTaskLifecycle {
-    fn interrupt(self: &Arc<Self>, reason: &str) {
-        {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.terminal.is_some() {
-                return;
-            }
-            if state.interrupt.is_none() {
-                state.interrupt = Some(reason.to_owned());
-            }
-        }
-        self.advance();
     }
 
-    // Design: ADR-0193 (docs/adr/ADR-0193-task-conclusion-proposals-and-settled-points.md)
-    fn settle_after_stop(self: &Arc<Self>, result: super::ExecutionResult<()>) -> bool {
-        let permit = self
-            .settlement
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take();
-        let Some(permit) = permit else {
-            return self
-                .state
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .terminal
-                .is_some();
-        };
-        let lifecycle = Arc::clone(self);
-        let continuation: novarocks_execution_types::SettledContinuation<super::ExecutionFailure> =
-            Box::new(move |_snapshot| {
-                // Settlement is a barrier, not a frozen outcome. Retirement keeps
-                // reading the current owner snapshot at the actual decision point.
-                lifecycle.finish_from_stopped(result);
-            });
-        permit.register(continuation);
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .terminal
-            .is_some()
-    }
-
-    fn finish_from_stopped(self: &Arc<Self>, result: super::ExecutionResult<()>) -> bool {
-        {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.terminal.is_some() {
-                return true;
-            }
-            if state.pipeline_result.is_none() {
-                state.pipeline_result = Some(result);
-            }
-        }
-        self.advance();
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .terminal
-            .is_some()
-    }
-
-    fn advance(self: &Arc<Self>) {
-        let resources = {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.advancing || state.terminal.is_some() {
-                return;
-            }
-            state.advancing = true;
-            state.resources.take()
-        };
-        let mut loan = ResourceLoan {
-            owner: self,
-            resources,
-            active: true,
-        };
-        loop {
-            let (interrupt, result) = {
-                let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                (state.interrupt.take(), state.pipeline_result.clone())
-            };
-            let Some(resources) = loan.resources.as_mut() else {
-                return;
-            };
-            if let Some(reason) = interrupt {
-                resources.interrupt(&reason, &self.control);
-            }
-            if let Some(result) = result {
-                let outcome = outcome_from_result(result, &self.control);
-                if !resources.retire(&outcome, &self.control) {
-                    return;
-                }
-
-                let fact = LocalTaskTerminalFact::new(
-                    self.query_id,
-                    self.task_key,
-                    outcome,
-                    self.profiler.as_ref().map(Profiler::to_tree),
-                );
-                {
-                    let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-                    state.terminal = Some(fact.clone());
-                    self.terminal_cv.notify_all();
-                }
-                drop(loan);
-                // Terminal publication is metadata; its failure cannot revoke
-                // either physical pipeline proof or retired resource proof.
-                self.publisher.invoke(&fact, &self.control);
-                if let Some(finisher) = self.finisher.upgrade() {
-                    finisher.complete_deferred(&self.control);
-                }
-                return;
-            }
-            // If cancellation or stop raced the loan, consume that request in
-            // this original scope. The check and loan return share the mutex.
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            if state.interrupt.is_some() || state.pipeline_result.is_some() {
-                continue;
-            }
-            state.resources = loan.resources.take();
-            state.advancing = false;
-            loan.active = false;
-            drop(state);
-            return;
-        }
+    /// The writer has consumed every preceding proposal. Consult its current
+    /// published decision here, including a stop after the group went idle.
+    pub fn retire(mut self, stopped: super::ExecutionResult<()>) -> LocalTaskTerminalFact {
+        let outcome = outcome_from_result(stopped, &self.control);
+        self.resources.retire(&outcome);
+        LocalTaskTerminalFact::new(
+            self.query_id,
+            self.task_key,
+            outcome,
+            self.profiler.as_ref().map(Profiler::to_tree),
+        )
     }
 }
 
@@ -956,23 +664,11 @@ fn outcome_from_result(
     }
 }
 
-impl Drop for RunningTaskInner {
-    fn drop(&mut self) {
-        if self
-            .lifecycle
-            .state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .terminal
-            .is_none()
-        {
-            let reason = TaskCancelDetail::new("running fragment handle dropped");
-            self.pipeline.cancel(reason.clone());
-            self.lifecycle.interrupt(reason.detail());
-        }
-    }
-}
-
+#[cfg(test)]
+#[path = "../local_completion.rs"]
+mod local_completion;
+#[cfg(test)]
+use local_completion::TestExecution;
 #[path = "compiled_prepare.rs"]
 pub(super) mod compiled_prepare;
 pub use compiled_prepare::{

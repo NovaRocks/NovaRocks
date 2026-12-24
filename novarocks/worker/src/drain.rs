@@ -74,23 +74,29 @@ impl WorkerDrainState {
         }
     }
 
-    // Both transitions are called under the original Node control owner lock.
     pub(crate) fn publish_ready(&self) -> bool {
-        if self.snapshot() != WorkerServingState::Starting {
-            return false;
-        }
         self.state
-            .store(WorkerServingState::Running as u8, Ordering::Release);
-        true
+            .compare_exchange(
+                WorkerServingState::Starting as u8,
+                WorkerServingState::Running as u8,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .is_ok()
     }
 
     pub(crate) fn publish_drain(&self) {
-        let state = if self.snapshot().started() {
-            WorkerServingState::Draining
-        } else {
-            WorkerServingState::StoppingBeforeReady
-        };
-        self.state.store(state as u8, Ordering::Release);
+        let _ = self
+            .state
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                if current == WorkerServingState::Starting as u8 {
+                    Some(WorkerServingState::StoppingBeforeReady as u8)
+                } else if current == WorkerServingState::Running as u8 {
+                    Some(WorkerServingState::Draining as u8)
+                } else {
+                    None
+                }
+            });
     }
 
     pub fn is_draining(&self) -> bool {

@@ -753,8 +753,7 @@ fn bound_scan_control_cancel_joins_its_final_capture_while_running_handle_surviv
     let real_data_still_held = payload.upgrade().is_some();
     release.release();
     let result = running.join();
-    let data_retired_before_handle_drop = payload.upgrade().is_none();
-    drop(running);
+    let retired = payload.upgrade().is_none();
     assert_eq!(claimed_before_cancel, 1);
     assert!(
         drop_started,
@@ -762,10 +761,7 @@ fn bound_scan_control_cancel_joins_its_final_capture_while_running_handle_surviv
     );
     assert!(stopped_before_drop_return.is_none());
     assert!(real_data_still_held);
-    assert!(
-        data_retired_before_handle_drop,
-        "a retained Running handle owns no scan data"
-    );
+    assert!(retired, "a retained Running handle owns no scan data");
     assert_eq!(state.terminations.load(Ordering::SeqCst), 1);
     assert!(result.unwrap_err().same_occurrence(&original));
 }
@@ -781,12 +777,11 @@ fn bound_scan_normal_eos_joins_its_final_capture_without_canceling_the_source() 
     let real_data_still_held = payload.upgrade().is_some();
     release.release();
     let result = running.join();
-    let data_retired_before_handle_drop = payload.upgrade().is_none();
-    drop(running);
+    let retired = payload.upgrade().is_none();
     assert!(drop_started);
     assert!(stopped_before_drop_return.is_none());
     assert!(real_data_still_held);
-    assert!(data_retired_before_handle_drop);
+    assert!(retired);
     assert_eq!(state.claims.load(Ordering::SeqCst), 1);
     assert_eq!(state.terminations.load(Ordering::SeqCst), 0);
     result.unwrap();
@@ -797,8 +792,7 @@ fn stopped_dormant_scan_joins_unclaimed_data_through_its_original_driver() {
     use crate::exec::fragment::program::FragmentContractVersion;
     use crate::runtime::task::{
         CompiledTaskSubmission, ExchangeInputAssignments, LocalTaskOutcome,
-        LocalTaskPrepareContext, PreparedTaskExecution, TaskInstanceSpec, TaskKey,
-        TaskRuntimeOptions, TaskSinkAssignment,
+        LocalTaskPrepareContext, TaskInstanceSpec, TaskKey, TaskRuntimeOptions, TaskSinkAssignment,
     };
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
@@ -824,27 +818,35 @@ fn stopped_dormant_scan_joins_unclaimed_data_through_its_original_driver() {
         ))
         .with_execution_runtime(test_execution_runtime())
         .with_task_control(control.clone())
-        .with_result_identity(identity)
-        .with_completion_work(owner.issue_fixture_completion_work());
+        .with_result_identity(identity);
     let dormant = crate::runtime::task::prepare_compiled_task(submission, context).unwrap();
     let original: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
     control.report_failure(original.clone());
     let _ = control.accepted().unwrap();
     state.armed.store(true, Ordering::Release);
-    let mut slot = Some(dormant);
-    let running = PreparedTaskExecution::try_drain_stopped(&mut slot).unwrap();
+    // A pre-stopped group drains synchronously in the execution job.
+    // Observe the real stop notification while its destructor is blocked.
+    let (notify, mut stopped) = tokio::sync::oneshot::channel();
+    let mut job = dormant.into_execution_job(notify);
+    let runner = std::thread::spawn(move || {
+        job.start(None);
+        job
+    });
     let drop_started = entered.recv_timeout(Duration::from_secs(2)).is_ok();
-    let terminal_before_drop_return = running.stopped_fact();
+    let before_release = stopped.try_recv();
     let real_data_still_held = payload.upgrade().is_some();
     release.release();
-    let terminal = running.join();
-    let data_retired_before_handle_drop = payload.upgrade().is_none();
-    drop(running);
-    assert!(slot.is_none());
+    let job = runner.join().unwrap();
+    assert!(matches!(
+        before_release,
+        Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+    ));
+    let terminal = job.retire(stopped.blocking_recv().unwrap());
+    let retired = payload.upgrade().is_none();
+
     assert!(drop_started);
-    assert!(terminal_before_drop_return.is_none());
     assert!(real_data_still_held);
-    assert!(data_retired_before_handle_drop);
+    assert!(retired);
     assert_eq!(state.claims.load(Ordering::SeqCst), 0);
     assert_eq!(state.terminations.load(Ordering::SeqCst), 1);
     match terminal.outcome() {

@@ -130,8 +130,8 @@ cargo tree -p <crate> -e normal --locked --prefix none | grep '^novarocks' | sor
 接缝两侧之间如果有生产依赖，上游本来就在下游的闭包内，不会走到这一步。
 
 替换检验指向留在 owner、而这份输入在允许范围内造不出来时，看 owner 真正消费的是什么，改用它的替身。例如 Worker 的
-[任务流测试](../../../../../novarocks/worker/src/control_runtime/control_request/tests/establish_ingress/materialization/node_task_flow.rs)中，
-`CompiledTaskHost` 实现了 Worker 消费的 `TaskExecutionHost`。只需观察宿主调用的测试可用允许范围内构造的替身。
+[执行作业测试](../../../../../novarocks/worker/src/coordination/execution_job/tests.rs)中，
+`Host` 实现了 Worker 消费的 `TaskPreparer`。测试可让准备暂停，在发出停止信号后再放行，检查作业是否跳过启动并清理接收端。
 替身保不住要断言的性质时，这条规则在真实代码上不可执行：
 被改到的存量测试暂时保留现有依赖并在迁移记录里写明，按 ADR-0229 的再评估条件提出，不另起新的越界依赖。
 
@@ -185,8 +185,8 @@ nextest 的资源组、超时和 Miri 不在清单内：它们都能按测试名
 不需要时沿用第 3 问的位置。集成 target 的组织细节见[公开契约测试与集成 target](#公开契约测试与集成-target)。
 
 第 3 问优先。Loom 模型如果同时需要私有项，留在 `src/`，放进被测模块测试树里按模式门控的模块，例如在
-`foo/tests.rs` 里声明 `#[cfg(loom)] mod loom;`，不为了成为独立 target 而放宽可见性。独立 target 的现有例子是
-[Control Runtime 的 Loom target](../../../../../novarocks/control-runtime/tests/loom/main.rs)。需要模块私有项的模型可参考[内存 lane 下的模型](../../../../../novarocks/resource/memory/src/lane/tests/loom.rs)。
+`foo/tests.rs` 里声明 `#[cfg(loom)] mod loom;`，不为了成为独立 target 而放宽可见性。
+需要模块私有项的模型可参考[内存 lane 下的模型](../../../../../novarocks/resource/memory/src/lane/tests/loom.rs)。
 
 全局 allocator 作用于整个测试二进制，一个二进制只能有一个。白盒测试声明的 allocator 对这个 crate 的全部 lib 单元测试生效，
 所以它必须转发给 `System`，只在当前测试经线程局部开关启用时计数或注入失败，其余测试不受影响。
@@ -281,7 +281,7 @@ foo/tests/
 
 Cargo 把 `tests/it/main.rs` 编成一个名为 `it` 的集成测试。每个集成 target 是一个独立的链接单元，
 `tests/` 下每个顶层文件一个 binary 会把链接成本乘以文件数，所以不为每个主题建一个顶层文件。
-现有的例子是 SQL、Query Application、Functions、Control Runtime 与 Value Arrays 的 `tests/it`。
+现有的例子包括 SQL、Query Application、Functions、[Worker 决策](../../../../../novarocks/coordination/worker-decisions/tests/it/main.rs)与 Value Arrays 的 `tests/it`。
 
 **显式模块清单。** `tests/it/main.rs` 与测试树的根逐个声明子模块，Cargo 不会自动发现它们。新文件必须同时写 `mod` 行，
 否则它不编译、不检查、也不运行，没有工具会报告。评审时核对新文件已经登记；移动测试时核对每个文件恰好被声明一次。
@@ -289,17 +289,17 @@ Cargo 把 `tests/it/main.rs` 编成一个名为 `it` 的集成测试。每个集
 **按领域拆分。** 一个 binary 不是终点。只有在实测“改一个测试”的重编代价成为负担，或者其中一部分测试需要不同的
 cfg、`required-features` 或运行模式时，才拆成少数几个按领域命名的 target；dev 依赖对一个包的所有 target 相同，不能作为拆分理由。
 它们共用的输入放进 `fixtures` 模块或 testkit，而不是在各个 target 里各留一份。测试或文件的数量本身不是拆分的理由。
-按领域拆分出的 target 是公开契约 target 的正式形态，不属于旧布局；拆分时在改动中附上实测数据。可参照的本地数据只有一组：Control Runtime
-把 41 个集成 target 合成 `it` 与 `loom` 之后，改一个测试文件后的重编从约 0.23 秒变为约 0.60 秒，改一个库文件后的重编
+按领域拆分出的 target 是公开契约 target 的正式形态。拆分时在改动中附上实测数据。
+一次本地测量把 41 个集成 target 合成 `it` 与 `loom` 之后，改一个测试文件后的重编从约 0.23 秒变为约 0.60 秒，改一个库文件后的重编
 从约 1.95 秒变为约 0.98 秒，测试二进制从 42 个、约 87 MB 变为 3 个、约 13 MB（同一台 Mac，中位数）。它只代表一个
 依赖很浅的小 crate。
 
 **合并有 target 级理由的 target。** 同一 crate 中理由相同的独立 target 合成一个，原文件成为子模块。合并不能降低原有的保证：
 原先按 target 提供的完整性检查要在新的粒度上保留。例如 Loom 模型合进一个 target 后，
-`tools/ci/control-runtime-model-checks.sh` 检查每个模型族至少有一个通过的模型，而不只是整个 target 有模型通过。
+逐族检查是否至少有一个模型通过，避免一个族的通过掩盖另一个族漏跑。
 
-**crate 级属性。** 运行模式的门控写在 target 的根上，例如 `novarocks/control-runtime/tests/it/main.rs` 的
-`#![cfg(not(loom))]` 与 `tests/loom/main.rs` 的 `#![cfg(loom)]`，新模块自动继承。原来写在各文件顶部的其他 crate 级属性
+**crate 级属性。** 运行模式的门控写在 target 的根上，例如仅在 Loom 模式运行的 target 可以在根上写
+`#![cfg(loom)]`，新模块自动继承。原来写在各文件顶部的其他 crate 级属性
 （例如 `#![expect(...)]`）留在原文件成为模块级属性，不提到根上，以免扩大作用范围。只能写在 crate 根上的属性
 （例如 `#![recursion_limit]`）例外：它们提到根上，并在改动中说明作用范围因此扩大。
 
@@ -307,8 +307,8 @@ cfg、`required-features` 或运行模式时，才拆成少数几个按领域命
 必须由 `module_path!()` 去掉 crate 段后拼出，不能写死；入口测试在开头输出一行标记，父测试先确认标记出现，再判断
 子进程的结果。这样测试移动到别的模块后不会静默空跑。入口测试只在父测试为子进程设置的环境变量存在时才执行，
 否则直接返回，作为普通测试运行时不做任何事；标记是同一文件里输出方与检查方共用的常量。生产代码输出、由测试消费的日志标记
-仍按 AGENTS.md 在 `novarocks/observation/markers/src/lib.rs` 登记。[Actor 失败策略](../../../../../novarocks/control-runtime/tests/it/actor_failure_policy.rs)
-的 `run_child` 通过 `test_path` 定位 `failure_policy_subprocess_entry`。
+仍按 AGENTS.md 在 `novarocks/observation/markers/src/lib.rs` 登记。构造子进程测试路径可参考
+[语句监督测试](../../../../../novarocks/query/statements/src/coordination/supervisor_original_exit_tests.rs)中的 `supervisor_probe_child`。
 
 ### testkit 的“两份类型”规则
 
@@ -736,7 +736,7 @@ Worker Execution 生产依赖 Execution。按测试支持的暴露方式第 2 �
 
 **L：某个 crate 有几十个没有 target 级理由的顶层集成 target，另有几个都是 Loom 模型的 target。**
 第 4 问：普通 target 没有清单内的理由，合成一个 `it`，各文件成为子模块；Loom target 理由相同，合成一个 `loom`，
-包装器按模型族检查。按[移动或删除测试时的同步](#移动或删除测试时的同步)核对身份与耦合点。现有的例子是 Control Runtime。
+包装器按模型族检查。按[移动或删除测试时的同步](#移动或删除测试时的同步)核对身份与耦合点。
 
 **M：一个测试以子进程方式重新运行自己的测试二进制，只执行一个入口测试。**
 子进程的测试路径由 `module_path!()` 推导，入口测试输出标记，父测试先确认标记再判断结果。迁移中遇到这样的存量测试时，

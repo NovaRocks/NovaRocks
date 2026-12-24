@@ -23,20 +23,16 @@
 //! Real Worker node execution/admission tests for the transport-independent reader.
 //! These tests install no RPC and make no HTTP/H2 ownership claim.
 
-use novarocks_execution::runtime::task::{
-    LocalTaskOutcome, LocalTaskTerminalFact, TaskCancelDetail,
-};
-use novarocks_worker::control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits};
 use novarocks_worker::{
-    NodeControlConfig, NodeExecutionConfig, NodeExecutionHostFactory, NodeExecutionHostInstance,
-    NodeGeometry, NodeGeometryInputs, NodeWorkers, ObservationProjection,
-    TaskCompletionReservation, TaskCompletionSupervisor, TaskIngressRetirement,
-    TaskPreparationCapture, TaskPreparationChild, TaskPreparationChildExit,
-    TaskPreparationOutputExit, TaskTerminalAction, TaskTerminalIntent, TaskTerminalObservation,
-    WorkerControlReplyBody, WorkerCreateReply, WorkerNodeConfig, WorkerNodeExecutionReplyBody,
-    WorkerNodeRuntime, WorkerTaskControl,
+    ExecutionOutcome, NodeExecutionConfig, NodeExecutionHostInstance, PreparationFailure,
+    PreparationWork, PreparedTask, SharedHostFactory, StoppedExecution, TaskEndpoints,
+    TaskIngressRetirement, TaskPreparer, TaskTerminalIntent, WorkerControlReplyBody,
+    WorkerNodeExecutionReplyBody,
+    {
+        ObservationProjection, StopToken, WorkerCreateReply, WorkerNodeConfig, WorkerNodeRuntime,
+        WorkerTaskControl,
+    },
 };
-
 use std::future::{Future, poll_fn};
 use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,7 +41,7 @@ use std::task::Poll;
 use std::time::{Duration, Instant};
 
 use bytes::Bytes;
-use novarocks_cluster_types::{UniqueId, WorkerProcessId};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::task::io::RootResultWriteSpec;
 use novarocks_execution_types::TaskOutputFacts;
 use novarocks_execution_types::failure::{
@@ -70,7 +66,7 @@ use novarocks_execution_types::task_execution::operation::{
     CreateTask, CredentialUpdate, NodeExecutionCreationHeader, OperationOutcome,
     ReleaseNodeExecution, TaskDomainUpdate,
 };
-use novarocks_execution_types::task_execution::status::{AbortCause, CancelReason};
+
 use novarocks_execution_types::task_execution::transition::NodeExecutionState;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_result_types::{
@@ -79,9 +75,9 @@ use novarocks_result_types::{
 };
 use novarocks_worker::root_result_channel::RootResultChannel;
 use novarocks_worker::{
-    FinalNodeExecutionEvidence, HostRejection, ManualClock, PreparedTaskInstallation, RunnableTask,
-    SharedFactsRequest, TaskExecutionHost, TaskExecutionMetrics, TaskExecutionPorts,
-    TaskProtocolEvent, TaskProtocolObserver, TaskStatusReporter,
+    FinalNodeExecutionEvidence, HostRejection, ManualClock, PreparedTaskInstallation,
+    SharedFactsRequest, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolEvent,
+    TaskProtocolObserver,
 };
 use novarocks_worker_rpc::root_result_reader::{
     RpcRootReadResponse, RpcRootResultReader, RpcRootResultReply,
@@ -112,15 +108,13 @@ impl ConfidentialContent for Secret {
     }
 }
 struct FixtureNodeExecutionHost(NodeExecutionRef);
-impl NodeExecutionHostFactory for FixtureNodeExecutionFactory {
-    fn create_instance(
+impl SharedHostFactory for FixtureNodeExecutionFactory {
+    fn create(
         self: Arc<Self>,
-        node_execution: NodeExecutionRef,
-        grant: novarocks_worker::NodeExecutionInstanceGrant,
+        node: NodeExecutionRef,
+        _: novarocks_worker::FilterSenders,
     ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
-        Ok(grant
-            .bind_test_instance(Arc::new(FixtureNodeExecutionHost(node_execution)))
-            .expect("fixture instance uses its original grant"))
+        Ok(Arc::new(FixtureNodeExecutionHost(node)))
     }
 }
 struct FixtureNodeExecutionFactory;
@@ -153,217 +147,6 @@ impl TaskProtocolObserver for Noop {
 impl TaskExecutionMetrics for Noop {
     fn record_task_created(&self) {}
 }
-struct Runnable {
-    task: TaskIdentity,
-    instance: UniqueId,
-    control: Arc<novarocks_execution::runtime::task_control::TaskExecutionControl>,
-    state: Mutex<RunnableState>,
-    stop_subscription:
-        Mutex<Option<novarocks_execution::runtime::observable::ObserverSubscription>>,
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RunnablePhase {
-    Dormant,
-    Activating,
-    Cancelling,
-    Active,
-    Completed,
-}
-struct RunnableState {
-    start: Option<novarocks_worker::TaskStartPermit>,
-    completion: Option<TaskCompletionReservation>,
-    phase: RunnablePhase,
-    outcome: Option<LocalTaskOutcome>,
-}
-impl std::fmt::Debug for Runnable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ReaderRunnable")
-            .field("task", &self.task)
-            .finish()
-    }
-}
-impl Runnable {
-    fn complete(&self, outcome: LocalTaskOutcome) {
-        {
-            let mut state = self.state.lock().unwrap();
-            if matches!(
-                state.phase,
-                RunnablePhase::Cancelling | RunnablePhase::Completed
-            ) {
-                return;
-            }
-            // A stop racing dormant activation keeps the original request,
-            // but cannot publish completion before that physical body runs.
-            if state.outcome.is_none() {
-                state.outcome = Some(outcome);
-            }
-        }
-        self.publish_pending();
-    }
-    fn publish_pending(&self) {
-        let original = {
-            let mut state = self.state.lock().unwrap();
-            if state.phase != RunnablePhase::Active || state.outcome.is_none() {
-                return;
-            }
-            let completion = state.completion.take().unwrap();
-            let outcome = state.outcome.take().unwrap();
-            state.phase = RunnablePhase::Completed;
-            (completion, outcome)
-        };
-        let (completion, outcome) = original;
-        completion.publish(LocalTaskTerminalFact::new(
-            self.task.query_execution_id().query_id(),
-            self.instance,
-            outcome,
-            None,
-        ));
-        drop(completion);
-    }
-    fn actual_stop(&self) -> bool {
-        self.control.is_stopped()
-            && self.control.accepted().is_some_and(|accepted| {
-                matches!(
-                    accepted.neutral().conclusion(),
-                    novarocks_execution_types::TaskConclusion::Terminated(_)
-                )
-            })
-    }
-    fn observe_stop(&self) {
-        if !self.actual_stop() {
-            return;
-        }
-        let canceled = LocalTaskOutcome::Cancelled {
-            reason: TaskCancelDetail::new("reader fixture observed actual stop"),
-        };
-        let (unstarted, previous) = {
-            let mut state = self.state.lock().unwrap();
-            match state.phase {
-                RunnablePhase::Completed | RunnablePhase::Cancelling => return,
-                RunnablePhase::Dormant => {
-                    // No kernel/fragment was started by this mock. Its unique
-                    // dormant body owns the original permit and completion.
-                    // The real stop fence authorizes physical withdrawal even
-                    // when connector rollback never invokes commit_creation.
-                    state.phase = RunnablePhase::Cancelling;
-                    let previous = state.outcome.take();
-                    let original = (
-                        state.start.take().unwrap(),
-                        state.completion.take().unwrap(),
-                    );
-                    (Some(original), previous)
-                }
-                RunnablePhase::Activating | RunnablePhase::Active => {
-                    // A pending output-success observation does not override
-                    // the actual Core's already accepted termination. The
-                    // in-flight activation still owns its original artifacts.
-                    (None, state.outcome.replace(canceled.clone()))
-                }
-            }
-        };
-        drop(previous);
-        if let Some((start, completion)) = unstarted {
-            // Actual unused-author withdrawal, not a synthetic Running or
-            // operator exit. No foreign Drop runs under the mock state lock.
-            drop(start);
-            completion.commit_creation();
-            completion.publish(LocalTaskTerminalFact::new(
-                self.task.query_execution_id().query_id(),
-                self.instance,
-                canceled,
-                None,
-            ));
-            drop(completion);
-            let mut state = self.state.lock().unwrap();
-            assert_eq!(state.phase, RunnablePhase::Cancelling);
-            state.phase = RunnablePhase::Completed;
-        } else {
-            self.publish_pending();
-        }
-    }
-    fn bind_stop(self: &Arc<Self>) {
-        let weak = Arc::downgrade(self);
-        let subscription = self.control.stop_observable().subscribe(Arc::new(move || {
-            if let Some(original) = weak.upgrade() {
-                original.observe_stop();
-            }
-        }));
-        assert!(
-            self.stop_subscription
-                .lock()
-                .unwrap()
-                .replace(subscription)
-                .is_none()
-        );
-        // The original stop flag is published before observable delivery.
-        // Subscribe then recheck covers a stop before/during registration.
-        self.observe_stop();
-    }
-}
-impl RunnableTask for Runnable {
-    fn commit_creation(&self) {
-        let (start, completion) = {
-            let mut state = self.state.lock().unwrap();
-            match state.phase {
-                RunnablePhase::Dormant => state.phase = RunnablePhase::Activating,
-                // The same real stop already claimed this unstarted mock
-                // body. A late connector invocation cannot publish Running.
-                RunnablePhase::Cancelling | RunnablePhase::Completed => return,
-                RunnablePhase::Activating | RunnablePhase::Active => {
-                    panic!("original reader activation was invoked twice");
-                }
-            }
-            (
-                state.start.take().unwrap(),
-                state.completion.take().unwrap(),
-            )
-        };
-        match start.authorize_running() {
-            Ok(()) => {}
-            Err(novarocks_worker::TaskStartRefusal::Stopped { permit }) => {
-                // This actual activation found the committed stop fence.
-                // Withdraw its original unstarted Running author; the mock
-                // has no kernel captures to dispose and never claims Running.
-                drop(permit);
-            }
-            Err(error) => panic!("original reader activation refused: {error:?}"),
-        }
-        completion.commit_creation();
-        {
-            let mut state = self.state.lock().unwrap();
-            assert_eq!(state.phase, RunnablePhase::Activating);
-            assert!(state.completion.is_none());
-            state.completion = Some(completion);
-            state.phase = RunnablePhase::Active;
-        }
-        self.observe_stop();
-        self.publish_pending();
-    }
-    fn cancel(&self, _: CancelReason) {
-        self.observe_stop();
-    }
-    fn abort(&self, _: AbortCause) {
-        self.cancel(CancelReason::UpstreamNoLongerNeeded);
-    }
-}
-struct RootChild(Arc<RootResultChannel>);
-impl TaskPreparationChild for RootChild {
-    fn request_rollback(&self) {
-        self.0.close(
-            novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionReleased,
-        );
-    }
-    fn poll_exit(&self) -> TaskPreparationChildExit {
-        if self.0.physical_exit_observation().output_exited() {
-            TaskPreparationChildExit::Exited {
-                output: TaskPreparationOutputExit::ActualOutputExited,
-            }
-        } else {
-            TaskPreparationChildExit::Pending
-        }
-    }
-    fn adopt_runtime(&self) {}
-}
 #[derive(Default)]
 struct Gate {
     state: Mutex<(bool, bool)>,
@@ -393,141 +176,112 @@ impl Gate {
 }
 struct Host {
     root: Mutex<Option<Arc<RootResultChannel>>>,
-    reporter: Mutex<Option<TaskStatusReporter>>,
     gate: Option<Arc<Gate>>,
-    preparation_capture: Mutex<Option<TaskPreparationCapture>>,
-    control: Mutex<Option<Arc<novarocks_execution::runtime::task_control::TaskExecutionControl>>>,
-    runnable: Mutex<Option<Arc<Runnable>>>,
-    completion: Arc<TaskCompletionSupervisor>,
+    stop: Mutex<Option<tokio::sync::oneshot::Sender<StoppedExecution>>>,
+    success: AtomicBool,
 }
-impl TaskExecutionHost for Host {
+impl Host {
+    fn complete(&self, success: bool) {
+        if let Some(sender) = self.stop.lock().unwrap().take() {
+            self.success.store(success, Ordering::Release);
+            let _ = sender.send(Ok(()));
+        }
+    }
+}
+impl TaskPreparer for Host {
     fn close_node_execution_admission(&self, _: NodeExecutionRef) {}
+    fn abort_node_execution_admission(&self, _: NodeExecutionRef) {}
     fn forget_node_execution_admission(&self, _: NodeExecutionRef) {}
-    fn install_receiver(
-        &self,
-        _: &TaskDescriptor,
-        _: TaskCreationInput,
-        mut preparation: novarocks_worker::TaskPreparationContext<'_>,
-    ) -> Result<PreparedTaskInstallation, HostRejection> {
-        let root = self.root.lock().unwrap().as_ref().unwrap().clone();
-        preparation
-            .register_child(Arc::new(RootChild(root.clone())))
-            .unwrap();
-        root.bind_preparation_exit_waker(preparation.readiness_waker())
-            .unwrap();
-        assert!(
-            self.control
-                .lock()
-                .unwrap()
-                .replace(preparation.runtime_control())
-                .is_none()
-        );
-        *self.preparation_capture.lock().unwrap() = Some(preparation.take_capture().unwrap());
+    fn retains_normal_close(&self, _: NodeExecutionRef) -> bool {
+        false
+    }
+    fn prepare(
+        self: Arc<Self>,
+        work: PreparationWork,
+        _: &StopToken,
+    ) -> Result<Arc<dyn PreparedTask>, PreparationFailure> {
+        assert_eq!(work.descriptor.identity(), work.control.identity());
         if let Some(gate) = &self.gate {
             gate.wait();
         }
+        Ok(Arc::new(ReaderTask(self)))
+    }
+}
+struct ReaderTask(Arc<Host>);
+impl PreparedTask for ReaderTask {
+    fn take_installation(&self) -> PreparedTaskInstallation {
         PreparedTaskInstallation::new(
             PreparedTaskFacts::new(FragmentSinkKind::Result),
-            self.root.lock().unwrap().take(),
+            self.0.root.lock().unwrap().take(),
         )
+        .unwrap()
     }
-    fn remove_receiver(&self, _: &TaskDescriptor) {}
-    fn retire_receiver_checked(
-        &self,
-        _: &TaskDescriptor,
-        _: TaskIngressRetirement,
-    ) -> Result<(), HostRejection> {
+    fn take_stopped(&self) -> tokio::sync::oneshot::Receiver<StoppedExecution> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        assert!(self.0.stop.lock().unwrap().replace(tx).is_none());
+        rx
+    }
+    fn endpoints(&self) -> Arc<dyn TaskEndpoints> {
+        self.0.clone()
+    }
+    fn start(&self) {}
+    fn recover_activation(&self) {
+        self.0.complete(false)
+    }
+    fn finish_without_start(&self) {
+        self.0.complete(false)
+    }
+    fn notify_stop(&self, _: novarocks_execution_types::TerminationDetail) {
+        self.0.complete(false)
+    }
+    fn retire_execution(&self, _: StoppedExecution) -> ExecutionOutcome {
+        ExecutionOutcome {
+            intent: if self.0.success.load(Ordering::Acquire) {
+                TaskTerminalIntent::SuccessfulProduction {
+                    completed_output: Some(TaskOutputFacts::new(true)),
+                }
+            } else {
+                TaskTerminalIntent::FinishExistingTermination { output: None }
+            },
+            normal_close_validated: false,
+            output_released: true,
+            final_memory: None,
+            final_split_progress: Default::default(),
+            final_statistics: None,
+        }
+    }
+    fn retire_receiver(&self, _: TaskIngressRetirement) -> Result<(), HostRejection> {
         Ok(())
     }
-    fn install_inbound_capability(&self, _: &TaskDescriptor) -> Result<(), HostRejection> {
-        Ok(())
-    }
-    fn remove_inbound_capability(&self, _: &TaskDescriptor) {}
-    fn submit_runnable(
+}
+impl TaskEndpoints for Host {
+    fn open_edges(
         &self,
-        descriptor: &TaskDescriptor,
-        reporter: TaskStatusReporter,
-    ) -> Result<Arc<dyn RunnableTask>, HostRejection> {
-        *self.reporter.lock().unwrap() = Some(reporter.clone());
-        let TaskPreparationCapture {
-            completion_work,
-            start,
-            terminal,
-            statistics,
-            dynamic_filters,
-            final_statistics,
-            completion_exit,
-        } = self.preparation_capture.lock().unwrap().take().unwrap();
-        // This transport fixture installs no kernel callbacks. Their original
-        // never-bound roles exit here, rather than inventing a kernel exit.
-        drop(completion_work);
-        let mut completion = self
-            .completion
-            .reserve_task_slot(
-                descriptor.identity(),
-                descriptor.task_key(),
-                reporter,
-                completion_exit,
-            )
-            .unwrap();
-        let mut captures = Some((final_statistics, statistics, dynamic_filters));
-        completion
-            .bind_action(TaskTerminalAction::new(
-                terminal,
-                Box::new(move |fact, terminal| {
-                    let (final_statistics, statistics, dynamic_filters) = captures.take().unwrap();
-                    let final_statistics = final_statistics.seal_for_terminal(None);
-                    drop(statistics);
-                    drop(dynamic_filters);
-                    terminal
-                        .handoff(TaskTerminalObservation {
-                            intent: match fact.outcome() {
-                                LocalTaskOutcome::Succeeded => {
-                                    TaskTerminalIntent::SuccessfulProduction {
-                                        completed_output: Some(TaskOutputFacts::new(true)),
-                                    }
-                                }
-                                LocalTaskOutcome::Cancelled { .. } => {
-                                    TaskTerminalIntent::FinishExistingTermination { output: None }
-                                }
-                                LocalTaskOutcome::Failed(_) => {
-                                    unreachable!("reader fixture has no failing kernel")
-                                }
-                            },
-                            normal_close_validated: false,
-                            output_released: false,
-                            final_memory: None,
-                            final_split_progress: Default::default(),
-                            final_statistics,
-                        })
-                        .unwrap();
-                }),
-            ))
-            .unwrap_or_else(|_| panic!("original terminal attachment"));
-        let runnable = Arc::new(Runnable {
-            task: descriptor.identity(),
-            instance: descriptor.task_key(),
-            control: self.control.lock().unwrap().take().unwrap(),
-            state: Mutex::new(RunnableState {
-                start: Some(start),
-                completion: Some(completion),
-                phase: RunnablePhase::Dormant,
-                outcome: None,
-            }),
-            stop_subscription: Mutex::new(None),
-        });
-        assert_eq!(runnable.control.identity(), descriptor.identity());
-        runnable.bind_stop();
-        *self.runnable.lock().unwrap() = Some(runnable.clone());
-        Ok(runnable)
-    }
-    fn apply_task_domain(
-        &self,
-        _: &TaskDescriptor,
         _: &TaskDomainUpdate,
-        _operation: novarocks_execution_types::TaskOperationId,
+        _: novarocks_execution_types::TaskOperationId,
     ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
-        Ok(novarocks_execution_types::TaskDomainApplication::Applied)
+        unreachable!("Root fixture has no updates")
+    }
+    fn withdraw(
+        &self,
+        _: &TaskDomainUpdate,
+        _: novarocks_execution_types::TaskOperationId,
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
+        unreachable!("Root fixture has no updates")
+    }
+    fn apply_splits(
+        &self,
+        _: &TaskDomainUpdate,
+        _: novarocks_execution_types::TaskOperationId,
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
+        unreachable!("Root fixture has no updates")
+    }
+    fn apply_filter(
+        &self,
+        _: &TaskDomainUpdate,
+        _: novarocks_execution_types::TaskOperationId,
+    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
+        unreachable!("Root fixture has no updates")
     }
 }
 struct ComponentIngressBacking;
@@ -536,7 +290,7 @@ impl novarocks_worker::WorkerIngressBacking for ComponentIngressBacking {}
 struct Fixture {
     node: Mutex<Option<WorkerNodeRuntime>>,
     control: WorkerTaskControl,
-    completion_runtime: Option<tokio::runtime::Runtime>,
+    worker_runtime: Option<tokio::runtime::Runtime>,
     release: Mutex<Option<std::thread::JoinHandle<NodeExecutionState>>>,
     reader: RpcRootResultReader,
     root: Arc<RootResultChannel>,
@@ -551,13 +305,6 @@ impl Fixture {
         fixture
     }
     fn uninstalled(count_only: bool, gate: Option<Arc<Gate>>) -> Self {
-        Self::uninstalled_with_history(count_only, gate, None)
-    }
-    fn uninstalled_with_history(
-        count_only: bool,
-        gate: Option<Arc<Gate>>,
-        history: Option<novarocks_worker::WorkerHistoryCapture>,
-    ) -> Self {
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         let execution =
             QueryExecutionId::new(QueryId::new(32100, 32101), AttemptId::new(1).unwrap()).unwrap();
@@ -613,23 +360,25 @@ impl Fixture {
             None,
         )
         .unwrap();
-        let completion_runtime = tokio::runtime::Builder::new_multi_thread()
+        let worker_runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
             .unwrap();
-        let completion = TaskCompletionSupervisor::start(completion_runtime.handle().clone());
         let host = Arc::new(Host {
-            root: Mutex::new(Some(Arc::clone(&root))),
-            reporter: Mutex::new(None),
+            root: Mutex::new(Some(root.clone())),
             gate,
-            preparation_capture: Mutex::new(None),
-            control: Mutex::new(None),
-            runnable: Mutex::new(None),
-            completion,
+            stop: Mutex::new(None),
+            success: AtomicBool::new(false),
         });
         let clock = Arc::new(ManualClock::new());
-        let node = start_node(backend, clock.clone(), host.clone(), health, history);
+        let node = start_node(
+            backend,
+            clock.clone(),
+            host.clone(),
+            health,
+            worker_runtime.handle().clone(),
+        );
         let control = node.task_control();
         let established = await_original(control.establish(
             NodeExecutionCreationHeader::new(
@@ -656,7 +405,7 @@ impl Fixture {
             reader: RpcRootResultReader::new(control.clone()),
             node: Mutex::new(Some(node)),
             control,
-            completion_runtime: Some(completion_runtime),
+            worker_runtime: Some(worker_runtime),
             release: Mutex::new(None),
             root,
             host,
@@ -697,16 +446,9 @@ impl Fixture {
         ));
         drop(reply);
         wait_until(|| {
-            self.host.runnable.lock().unwrap().is_some()
-                && self
-                    .host
-                    .reporter
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .is_some_and(|reporter| {
-                        reporter.current().is_ok_and(|status| status.installed())
-                    })
+            self.control
+                .status_for_test(self.root.spec().task)
+                .is_some_and(|status| status.installed())
         });
     }
     fn request(&self, wanted: Option<u64>, consumed: u64, wait: u64) -> RootResultRead {
@@ -737,22 +479,12 @@ impl Fixture {
                 .unwrap();
         }
         assert!(producer.finish_encoder().is_none());
-        self.host
-            .runnable
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .complete(LocalTaskOutcome::Succeeded);
+        self.host.complete(true);
         wait_until(|| {
-            self.host
-                .reporter
-                .lock()
-                .unwrap()
-                .as_ref()
-                .unwrap()
-                .convergence()
-                .is_ok_and(|c| c.actual_stopped() && c.resources_converged())
+            self.control
+                .status_for_test(self.root.spec().task)
+                .is_some_and(|status| status.is_terminal())
+                && self.control.metrics_snapshot().active_tasks == 0
         });
     }
     fn seal(&self) {
@@ -796,17 +528,9 @@ impl Drop for Fixture {
         if let Some(release) = self.release.lock().unwrap().take() {
             release.join().unwrap();
         }
-        let completion = self.host.completion.clone();
-        // The supervisor belongs to the fixture's independent runtime. Join
-        // it outside the current-thread Tokio caller, while its own workers
-        // remain alive to finish their actual shutdown.
-        std::thread::spawn(move || completion.shutdown())
-            .join()
-            .unwrap()
-            .unwrap();
         // Joining this fixture's independent Tokio owner happens outside the
         // caller's async runtime; shutdown itself must not detach live work.
-        let runtime = self.completion_runtime.take().unwrap();
+        let runtime = self.worker_runtime.take().unwrap();
         std::thread::spawn(move || drop(runtime)).join().unwrap();
     }
 }
@@ -825,6 +549,14 @@ fn wait_until(mut ready: impl FnMut() -> bool) {
     }
 }
 fn await_original<F: Future>(future: F) -> F::Output {
+    static WAITS: std::sync::LazyLock<tokio::runtime::Runtime> = std::sync::LazyLock::new(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_time()
+            .build()
+            .unwrap()
+    });
+    let _clock = WAITS.enter();
     struct Waiter(std::thread::Thread);
     impl std::task::Wake for Waiter {
         fn wake(self: Arc<Self>) {
@@ -857,17 +589,8 @@ fn start_node(
     clock: Arc<ManualClock>,
     execution: Arc<Host>,
     health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
-    history: Option<novarocks_worker::WorkerHistoryCapture>,
+    data: tokio::runtime::Handle,
 ) -> WorkerNodeRuntime {
-    let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
-        root_read_holders: 2,
-    })
-    .unwrap();
-    let geometry = NodeGeometry::try_new(NodeGeometryInputs {
-        policy,
-        rpc_root_data_holders: nz(2),
-    })
-    .unwrap();
     let config = WorkerNodeConfig {
         observation: observation_projection(),
         backend,
@@ -882,31 +605,17 @@ fn start_node(
             Arc::new(Noop),
             health,
         ),
-        control: NodeControlConfig {
-            info_max_age: INFO_MAX_AGE,
-        },
         node_execution: NodeExecutionConfig {
             client_timeout: Duration::from_secs(30),
             info_max_age: INFO_MAX_AGE,
             metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
         },
-        geometry,
-        workers: NodeWorkers {
-            pollers: nz(1),
-            node_execution_materialization: nz(1),
-            node_execution_cleanup: nz(1),
-            establish_getters: nz(1),
-            establish_cleanup: nz(1),
-            loading: nz(1),
-            preparation: nz(1),
-            lifecycle: nz(1),
-        },
+        coordination: novarocks_coordination_runtime::CoordinationExecutor::for_test(data.clone()),
+        data,
+        preparation: novarocks_worker::TaskPreparationLimits::try_new(1).unwrap(),
     };
-    match history {
-        Some(history) => WorkerNodeRuntime::start_with_history(config, history),
-        None => WorkerNodeRuntime::start(config),
-    }
-    .unwrap_or_else(|error| panic!("actual reader Node startup: {error:?}"))
+    WorkerNodeRuntime::start(config)
+        .unwrap_or_else(|error| panic!("actual reader Node startup: {error:?}"))
 }
 const INFO_MAX_AGE: Duration = Duration::from_secs(60);
 fn observation_projection() -> ObservationProjection {
@@ -1322,11 +1031,7 @@ async fn node_execution_read_survives_task_retirement_and_horizon() {
 
 #[tokio::test]
 async fn count_only_end_and_ack_only_use_typed_reply() {
-    // The existing real Node path also proves that the optional observer sees
-    // both original ledger facts and actual driver publications in one stream.
-    let history = novarocks_worker::WorkerHistoryCapture::new(4096);
-    let fixture = Fixture::uninstalled_with_history(true, None, Some(history.clone()));
-    fixture.install();
+    let fixture = Fixture::new(true);
     fixture.finish();
     let end = owned(fixture.reader.read(&fixture.request(Some(1), 0, 1)).await);
     assert!(matches!(end.reply().outcome, RootReadOutcome::End(e) if e.output_rows == 1));
@@ -1335,28 +1040,6 @@ async fn count_only_end_and_ack_only_use_typed_reply() {
     assert_eq!(ack.reply().outcome, RootReadOutcome::AckOnly);
     drop(ack);
     drop(fixture);
-    let observed = history.drain(4096);
-    assert!(observed.complete && observed.remaining == 0);
-    use novarocks_worker::WorkerHistoryFact as HistoryFact;
-    assert!(
-        observed
-            .entries
-            .iter()
-            .any(|e| matches!(e.fact, HistoryFact::ScopeOpened { .. }))
-    );
-    assert!(
-        observed
-            .entries
-            .iter()
-            .any(|e| matches!(e.fact, HistoryFact::InputConsumed { .. }))
-    );
-    assert!(observed.entries.iter().any(|e| matches!(
-        e.fact,
-        HistoryFact::Effect {
-            phase: novarocks_worker::WorkerEffectHistoryPhase::Published,
-            ..
-        }
-    )));
 }
 
 #[tokio::test]

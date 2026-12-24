@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Real hard-limit refusal, policy, client continuity, and actual owner exit.
+//! Real execution failures, client continuity and actual owner exit.
 
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
 use crate::actors::trino_protocol::TrinoClient;
@@ -101,6 +101,7 @@ impl JoinCase {
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(ResourceRecoveryPolicy::default()),
+        Box::new(LastDriverFailure::default()),
         Box::new(heterogeneous::QueryMemoryLimitsPerNode::default()),
         Box::new(cluster_memory::ClusterMemory::new(true)),
         Box::new(cluster_memory::ClusterMemory::new(false)),
@@ -108,6 +109,184 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(cluster_memory::Probe::Arbitration.scenario()),
         Box::new(cluster_memory::Probe::Process.scenario()),
     ]
+}
+
+// The build side has a single row. Its division depends on a volatile call,
+// so the failure occurs inside the executing pipeline. The probe needs the
+// build key before it can return a row. Verify the actual group and sibling
+// terminals below instead of inferring them from this plan or its DOP.
+const LAST_DRIVER_SQL: &str = "WITH SESSION novarocks_pipeline_dop = 1 \
+    SELECT CAST(a.k AS VARCHAR) AS payload FROM TABLE(sequence(1, 65536)) a(k) \
+    JOIN (SELECT BIGINT '1' / (i - CAST(sleep(1) AS BIGINT)) AS k \
+          FROM TABLE(sequence(1, 1)) t(i)) b ON a.k = b.k";
+
+#[derive(Default)]
+struct LastDriverFailure {
+    intent: SqlIntentOwner,
+}
+
+impl Scenario for LastDriverFailure {
+    fn name(&self) -> &'static str {
+        "execution-failure/last-driver-failure-group-stop"
+    }
+
+    fn features(&self) -> ScenarioFeatures {
+        ScenarioFeatures {
+            primary: "task.lifecycle",
+            secondary: &["query.recovery"],
+        }
+    }
+
+    fn declaration(&self) -> ScenarioDeclaration {
+        ScenarioDeclaration::container(file!())
+            .with_workers(BACKENDS)
+            .with_observation(ScenarioObservation::Prelaunch(
+                "original execution failure, driver group stop, sibling abort and Trino terminal",
+            ))
+    }
+
+    fn test_session_plan(
+        &self,
+        _launch: &ScenarioLaunchConfig,
+        _root: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        ensure!(
+            cluster_size == BACKENDS,
+            "last driver failure requires 1FE+3BE"
+        );
+        Ok(Some(self.intent.freeze(
+            vec![
+                observed_statement(LAST_DRIVER_SQL),
+                observed_statement(NEXT_SQL),
+                observed_statement(INDEPENDENT_SQL),
+            ],
+            &[],
+            cluster_size,
+            deadline,
+        )?))
+    }
+
+    fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        run_rejection_policy(
+            context,
+            &self.intent,
+            FailureClass::Data,
+            assert_division_terminal,
+        )
+    }
+}
+
+fn assert_division_terminal(terminal: &QueryLifecycleStructuredSnapshot) -> Result<()> {
+    use novarocks_execution_types::failure::domain;
+    let fact = terminal
+        .failure_fact
+        .context("missing original division failure")?;
+    // Kernel reason 43 is the stable division-by-zero wire identity.
+    ensure!(
+        terminal.attempt_id == 1
+            && terminal.worker_node_executions_converged
+            && fact.class() == FailureClass::Data
+            && fact.evidence() == FailureEvidence::Originating
+            && fact.reason().domain() == domain::KERNEL.get()
+            && fact.reason().code() == 43,
+        "lost the originating division error or Worker convergence: {terminal:?}"
+    );
+    Ok(())
+}
+
+fn check_failed_group(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+    terminal: &QueryLifecycleStructuredSnapshot,
+) -> Result<()> {
+    use super::observation_records::{num, records};
+    use novarocks_observation_markers::{
+        TASK_DRIVER_GROUP_STOPPED, TASK_PREPARED_DOP, TASK_TERMINAL_RETAINED,
+    };
+
+    let execution = terminal
+        .execution_id
+        .as_deref()
+        .context("missing failed execution")?;
+    let mut rows = Vec::new();
+    for index in 0..BACKENDS {
+        let Some(binding) = single_attempt::participant(context, selected, index)? else {
+            continue;
+        };
+        single_attempt::check_binding(&binding, terminal)?;
+        let stdout = context.handle().be_stdout_contents(index, usize::MAX)?;
+        for row in records(
+            &stdout,
+            &[
+                TASK_PREPARED_DOP,
+                TASK_DRIVER_GROUP_STOPPED,
+                TASK_TERMINAL_RETAINED,
+            ],
+        ) {
+            if row["execution_id"] == execution {
+                ensure!(
+                    row["backend"] == binding.worker_process_id,
+                    "wrong emitting Worker for {row}"
+                );
+                rows.push(row);
+            }
+        }
+    }
+    write_artifact(context, "last-driver-groups.json", &json!(rows))?;
+    let Some(QueryLifecycleFailureSite::Task {
+        identity,
+        phase: novarocks_execution_types::TaskFailurePhase::Execution,
+    }) = terminal.failure_site.as_ref()
+    else {
+        anyhow::bail!("division error lacks its originating execution Task: {terminal:?}");
+    };
+    let original = identity.query_execution_id();
+    ensure!(
+        execution
+            == format!(
+                "{}:{}:{}",
+                original.query_id().high(),
+                original.query_id().low(),
+                original.attempt_id().get()
+            ),
+        "failure site belongs to a different execution: {identity:?}"
+    );
+    let process = identity.worker_process_id().to_string();
+    let mut group = Vec::new();
+    let mut sibling_aborted = false;
+    for row in &rows {
+        let stage = num(row, "stage")?;
+        let task = num(row, "task")?;
+        if row["backend"] == process
+            && stage == u64::from(identity.stage_id().get())
+            && task == u64::from(identity.task_id().get())
+        {
+            group.push(row);
+        } else if row["marker"] == TASK_TERMINAL_RETAINED && row["state"] == "ABORTED" {
+            sibling_aborted = true;
+        }
+    }
+    // Only the origin's stdout gives a local order. No cross-process
+    // timestamp comparison is needed for the sibling's terminal state.
+    let [prepared, stopped, retained] = group.as_slice() else {
+        anyhow::bail!(
+            "expected one preparation, group stop and terminal on {identity:?}: {group:?}"
+        );
+    };
+    ensure!(
+        prepared["marker"] == TASK_PREPARED_DOP
+            && num(prepared, "dop")? == 1
+            && stopped["marker"] == TASK_DRIVER_GROUP_STOPPED
+            && num(stopped, "drivers")? == 1
+            && retained["marker"] == TASK_TERMINAL_RETAINED
+            && retained["state"] == "FAILED"
+            && sibling_aborted,
+        "expected a failed single-driver group and an aborted sibling for {identity:?}: {rows:?}"
+    );
+    context.action(format!("Observed group stop before FAILED on {identity:?} and a distinct ABORTED sibling in {execution}"));
+    Ok(())
 }
 
 #[derive(Default)]
@@ -667,6 +846,18 @@ fn run_rejection_body(
         &terminal_json(&terminal),
     )?;
     match expected_class {
+        FailureClass::Data => {
+            check_failed_group(context, resource, &terminal)?;
+            ensure!(
+                error.error_code == 8
+                    && error.error_name == "DIVISION_BY_ZERO"
+                    && error.error_type == "USER_ERROR"
+                    && error
+                        .message
+                        .starts_with("[query.execution.division_by_zero] "),
+                "original driver failure changed on the Trino terminal page: {error:?}"
+            );
+        }
         FailureClass::Resource => assert_query_memory_per_node_error(&error)?,
         FailureClass::Representation => ensure!(
             error.error_code == 131072

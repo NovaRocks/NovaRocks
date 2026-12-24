@@ -139,7 +139,7 @@ FE 从湖上核对物化视图改写候选的周期。候选发现后仍要对�
 
 <!-- doc:config novarocks.properties -->
 
-控制本角色的协调线程数。FE 用这些线程维护成员、拉取心跳和清单、管理控制连接并监督查询回收。这些线程也负责协调查询中的每段分布式执行。BE 用它们向发现地址发送公告。两端分别设置，可以使用不同的值。BE 的 [Control 监听线程数](#novarocksruntimeinternal-communication-ingresscontrol-worker-threads) 另行配置。
+控制本角色的协调线程数。FE 用这些线程维护成员、拉取心跳和清单、管理控制连接、协调每段分布式执行并监督查询回收。BE 用它们向发现地址发送公告，管理节点执行的创建、排空与移除，并按节点执行处理请求和作业回报。两端分别设置，可以使用不同的值。BE 的 [Control 监听线程数](#novarocksruntimeinternal-communication-ingresscontrol-worker-threads) 和 [Task 准备线程数](#novarocksruntimetask-preparation-max-workers) 另行配置。
 
 `novarocks.properties` · FE、BE · 非负整数。省略或填 `0` 时采用本进程可用的 CPU 并行度，无法取得时使用 1。预检报告显示解析后的线程数。要固定为两个线程，填写 `novarocks.runtime.coordination-runtime-worker-threads=2`。
 
@@ -211,7 +211,7 @@ FE 交付逻辑执行结果的通道容量。实际组装要求非零，即使 0
 
 <!-- doc:config novarocks.properties -->
 
-BE 准备任务的最大并发工作线程。查任务接收后至开始执行之间的等待。
+单个 BE 进程并行准备 Task 的线程数上限。空闲线程按入队顺序取出 Task，同一份节点执行中的多个 Task 可以同时准备。排查从接管到安装之间的延迟时，对照[准备队列等待时长和线程使用量](../administration/resources.md#内部通信入口容量与观测)。
 
 `novarocks.properties` · BE · 正整数，线程数 · 运行时默认值为 `4`。示例为 `novarocks.runtime.task-preparation-max-workers=4`。
 
@@ -247,7 +247,7 @@ Control 响应最大字节数。集群内存报告过大可能导致整份缺测
 
 <!-- doc:config novarocks.properties -->
 
-BE 的 Control 监听和四类执行器分别使用此线程数。四类执行器分别负责节点执行物化、节点执行清理、建立清理和生命周期处理。排查公告延迟时还需核对[协调线程数](#novarocksruntimecoordination-runtime-worker-threads)。
+只设置 BE 的 Control 监听线程数。公告和节点执行使用独立的[协调线程](#novarocksruntimecoordination-runtime-worker-threads)。
 
 `novarocks.properties` · BE · 正整数，线程数 · 运行时默认值为 `4`。示例为 `novarocks.runtime.internal-communication-ingress.control-worker-threads=4`。
 

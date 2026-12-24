@@ -66,7 +66,6 @@ fn classify_apply_status(status: &tonic::Status) -> OperationDispatchResult {
             use novarocks_rpc_transport::ingress::IngressRejection as Marker;
             OperationDispatchResult::IngressRejected(match Marker::from_status(status) {
                 Some(Marker::DataJobsFull) => Reason::DataJobsFull,
-                Some(Marker::HandoffBlocked) => Reason::HandoffBlocked,
                 Some(Marker::BodyLimit) => Reason::BodyLimit,
                 Some(Marker::RequestPreflight) => Reason::RequestPreflight,
                 None => Reason::UnclassifiedCapacity,

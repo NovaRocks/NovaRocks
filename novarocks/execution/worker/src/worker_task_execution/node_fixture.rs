@@ -27,17 +27,14 @@ use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, CancelReason, CancelTask, CodecOwnedContent,
     ConfidentialContent, ContentFingerprint, CreateTask, CredentialDomainId, CredentialEpoch,
     CredentialUpdate, ExchangeTopology, FrozenBytes, NodeExecutionCreationHeader, NodeExecutionRef,
-    OperationOutcome, TaskCreationInput, TaskDescriptor, TaskDomainUpdate, TaskFailureCategory,
-    TaskIdentity, TaskOperationId,
+    OperationOutcome, TaskCreationInput, TaskDescriptor, TaskFailureCategory, TaskIdentity,
 };
 use novarocks_worker::{
-    FinalNodeExecutionEvidence, HostRejection, ManualClock, NodeControlConfig, NodeExecutionConfig,
-    NodeExecutionHostFactory, NodeExecutionHostInstance, NodeGeometry, NodeGeometryInputs,
-    NodeWorkers, PreparationControlLoan, PreparedTaskInstallation, RunnableTask,
-    SharedFactsRequest, TaskExecutionHost, TaskIngressRetirement, TaskPreparationContext,
-    TaskPreparationView, TaskStatusReporter, WorkerControlReplyBody, WorkerCreateReply,
-    WorkerNodeConfig, WorkerNodeExecutionReplyBody, WorkerNodeRuntime, WorkerTaskControl,
-    control_runtime_policy::{ControlRuntimePolicy, IngressPositionLimits},
+    FinalNodeExecutionEvidence, HostRejection, ManualClock, NodeExecutionConfig,
+    NodeExecutionHostInstance, PreparationControlLoan, PreparationFailure, PreparationWork,
+    PreparedTask, PreparedTaskInstallation, SharedFactsRequest, SharedHostFactory,
+    TaskPreparationView, TaskPreparer, WorkerControlReplyBody, WorkerCreateReply, WorkerNodeConfig,
+    WorkerNodeExecutionReplyBody, WorkerNodeRuntime, WorkerTaskControl,
 };
 use std::{
     collections::BTreeMap,
@@ -59,6 +56,8 @@ pub fn await_original<F: Future>(future: F) -> F::Output {
     await_original_until(future, Instant::now() + Duration::from_secs(10))
 }
 fn await_original_until<F: Future>(future: F, deadline: Instant) -> F::Output {
+    let runtime = crate::execution_test_support::test_worker_runtime();
+    let _timer = runtime.enter();
     struct Waiter(std::thread::Thread);
     impl Wake for Waiter {
         fn wake(self: Arc<Self>) {
@@ -98,8 +97,8 @@ pub struct RpcNodeFixture {
 impl RpcNodeFixture {
     pub fn start(
         backend: novarocks_cluster_types::WorkerProcessId,
-        factory: Arc<dyn NodeExecutionHostFactory>,
-        execution: Arc<dyn TaskExecutionHost>,
+        factory: Arc<dyn SharedHostFactory>,
+        execution: Arc<dyn TaskPreparer>,
         health: Arc<ExecutionHealth>,
         preparing: usize,
     ) -> Self {
@@ -109,30 +108,19 @@ impl RpcNodeFixture {
             execution,
             health,
             preparing,
-            None,
             observation_projection(),
         )
     }
     pub fn start_observed(
         backend: novarocks_cluster_types::WorkerProcessId,
-        factory: Arc<dyn NodeExecutionHostFactory>,
-        execution: Arc<dyn TaskExecutionHost>,
+        factory: Arc<dyn SharedHostFactory>,
+        execution: Arc<dyn TaskPreparer>,
         health: Arc<ExecutionHealth>,
         preparing: usize,
-        history: Option<novarocks_worker::WorkerHistoryCapture>,
+
         observation: novarocks_worker::ObservationProjection,
     ) -> Self {
-        // The fixture declares its actual owners: one NodeExecution, one loader and
-        // one preparation body; cleanup and protocol polling remain independent.
-        let policy = ControlRuntimePolicy::try_new(IngressPositionLimits {
-            root_read_holders: 2,
-        })
-        .unwrap();
-        let geometry = NodeGeometry::try_new(NodeGeometryInputs {
-            policy,
-            rpc_root_data_holders: nz(2),
-        })
-        .unwrap();
+        let data = crate::execution_test_support::test_worker_runtime();
         let clock = Arc::new(ManualClock::new());
         let config = WorkerNodeConfig {
             observation,
@@ -150,25 +138,14 @@ impl RpcNodeFixture {
                 #[cfg(novarocks_dev_controls)]
                 None,
             ),
-            control: NodeControlConfig {
-                info_max_age: Duration::from_secs(300),
-            },
             node_execution: NodeExecutionConfig {
                 client_timeout: Duration::from_secs(120),
                 info_max_age: Duration::from_secs(300),
                 metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
             },
-            geometry,
-            workers: NodeWorkers {
-                pollers: nz(1),
-                node_execution_materialization: nz(1),
-                node_execution_cleanup: nz(1),
-                establish_getters: nz(1),
-                establish_cleanup: nz(1),
-                loading: nz(1),
-                preparation: nz(preparing),
-                lifecycle: nz(1),
-            },
+            preparation: novarocks_worker::TaskPreparationLimits::try_new(preparing).unwrap(),
+            coordination: WorkerNodeRuntime::fixture_executor(),
+            data,
         };
         // Unlike the deployed role, this isolated Node does not start its
         // own Root pool. Install the same service observation for its index.
@@ -178,11 +155,7 @@ impl RpcNodeFixture {
             .bind_schedule_observation(
                 &crate::execution_test_support::test_local_memory().create_service_observation(),
             );
-        let owner = match history {
-            Some(history) => WorkerNodeRuntime::start_with_history(config, history),
-            None => WorkerNodeRuntime::start(config),
-        }
-        .expect("production Node fixture startup");
+        let owner = WorkerNodeRuntime::start(config).expect("production Node fixture startup");
         Self {
             control: owner.task_control(),
             subscription_generation: std::sync::atomic::AtomicU64::new(1),
@@ -199,8 +172,8 @@ impl RpcNodeFixture {
     pub fn deadline(&self) -> novarocks_worker::WorkerMonotonicInstant {
         self.control.now().saturating_add(Duration::from_secs(10))
     }
-    /// Advancing this replaceable clock must wake the original production
-    /// pollers. They still read time and author their own due timer inputs.
+    /// Wake the production control task and node writers. Each reads
+    /// the test clock and supplies its own timer inputs.
     pub fn advance_clock(&self, delta: Duration) {
         self.clock.advance(delta);
         self.owner
@@ -331,29 +304,13 @@ impl Drop for RpcNodeFixture {
             .confirm_ingress_closed()
             .expect("no RPC ingress remains");
         let deadline = Instant::now() + Duration::from_secs(10);
-        while !owner.is_drained() {
-            if Instant::now() >= deadline {
-                // A timed-out physical owner is a failed process-level test.
-                // It cannot be leaked to let subsequent cases report success.
-                eprintln!(
-                    "original Node fixture drain inventory: charges={:?} preparation={:?} root={:?} execution={:?}",
-                    self.control.metrics_snapshot(),
-                    self.control.try_preparation_snapshot(),
-                    self.control.try_root_ownership_snapshot(),
-                    self.control.try_execution_quiescence_snapshot(),
-                );
-                eprintln!("original Node fixture did not retire before its deadline");
-                std::process::abort();
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        owner.try_shutdown().unwrap_or_else(|(error, original)| {
-            // Keep the failed original alive until the process exits; no
-            // destructor or synthetic completion can manufacture a true join.
-            let _original = original;
-            eprintln!("actual Node pools did not join: {error}");
+        if owner.drain_until(deadline).is_err() {
+            eprintln!(
+                "Worker fixture failed to drain: {:?}",
+                self.control.metrics_snapshot()
+            );
             std::process::abort();
-        });
+        }
     }
 }
 
@@ -383,26 +340,31 @@ impl ConfidentialContent for Secret {
         other.encoded_len() == 1
     }
 }
-pub fn factory_from_host(
-    host: Arc<dyn novarocks_worker::NodeExecutionHost>,
-) -> Arc<dyn NodeExecutionHostFactory> {
-    struct Factory(Arc<dyn novarocks_worker::NodeExecutionHost>);
+pub trait FixtureFacts: Send + Sync {
+    fn materialize(&self, request: SharedFactsRequest<'_>) -> Result<(), HostRejection>;
+    fn release(&self, node: NodeExecutionRef) -> FinalNodeExecutionEvidence;
+    fn advance_shared_domain(
+        &self,
+        node: NodeExecutionRef,
+        domain: &novarocks_execution_types::NodeExecutionDomainUpdate,
+    ) -> Result<(), HostRejection>;
+}
+pub fn factory_from_host(host: Arc<dyn FixtureFacts>) -> Arc<dyn SharedHostFactory> {
+    struct Factory(Arc<dyn FixtureFacts>);
     struct Instance {
         node_execution: NodeExecutionRef,
-        original: Arc<dyn novarocks_worker::NodeExecutionHost>,
+        original: Arc<dyn FixtureFacts>,
     }
-    impl NodeExecutionHostFactory for Factory {
-        fn create_instance(
+    impl SharedHostFactory for Factory {
+        fn create(
             self: Arc<Self>,
             node_execution: NodeExecutionRef,
-            grant: novarocks_worker::NodeExecutionInstanceGrant,
+            _: novarocks_worker::FilterSenders,
         ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
-            Ok(grant
-                .bind_test_instance(Arc::new(Instance {
-                    node_execution,
-                    original: self.0.clone(),
-                }))
-                .expect("fixture binds its exact original instance"))
+            Ok(Arc::new(Instance {
+                node_execution,
+                original: self.0.clone(),
+            }))
         }
     }
     impl NodeExecutionHostInstance for Instance {
@@ -433,15 +395,13 @@ pub fn factory_from_host(
 
 struct MetadataFactory;
 struct MetadataNodeExecutionHost(NodeExecutionRef);
-impl NodeExecutionHostFactory for MetadataFactory {
-    fn create_instance(
+impl SharedHostFactory for MetadataFactory {
+    fn create(
         self: Arc<Self>,
         node_execution: NodeExecutionRef,
-        grant: novarocks_worker::NodeExecutionInstanceGrant,
+        _: novarocks_worker::FilterSenders,
     ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
-        Ok(grant
-            .bind_test_instance(Arc::new(MetadataNodeExecutionHost(node_execution)))
-            .expect("fixture binds its exact original metadata instance"))
+        Ok(Arc::new(MetadataNodeExecutionHost(node_execution)))
     }
 }
 impl NodeExecutionHostInstance for MetadataNodeExecutionHost {
@@ -496,70 +456,37 @@ struct PreparationGate {
     changed: Condvar,
 }
 struct MetadataExecution(BTreeMap<TaskIdentity, Arc<PreparationGate>>);
-impl TaskExecutionHost for MetadataExecution {
+impl TaskPreparer for MetadataExecution {
     fn close_node_execution_admission(&self, _: NodeExecutionRef) {}
 
     fn forget_node_execution_admission(&self, _: NodeExecutionRef) {}
-    fn install_receiver(
-        &self,
-        descriptor: &TaskDescriptor,
-        _: TaskCreationInput,
-        mut preparation: TaskPreparationContext<'_>,
-    ) -> Result<PreparedTaskInstallation, HostRejection> {
-        let gate = self
-            .0
-            .get(&descriptor.identity())
-            .expect("the admitted original Task gate");
-        let control = preparation.runtime_control();
-        let roles = preparation
-            .take_capture()
-            .expect("one original physical preparation");
+    fn abort_node_execution_admission(&self, _: NodeExecutionRef) {}
+    fn retains_normal_close(&self, _: NodeExecutionRef) -> bool {
+        false
+    }
+    fn prepare(
+        self: Arc<Self>,
+        work: PreparationWork,
+        _: &novarocks_worker::StopToken,
+    ) -> Result<Arc<dyn PreparedTask>, PreparationFailure> {
+        let gate = &self.0[&work.descriptor.identity()];
+        let control = work.control;
         let mut state = gate.state.lock().unwrap();
-        state.0 = Some(preparation.view());
-        state.1 = Some(roles.dynamic_filters.writer());
+        state.0 = Some(work.view);
+        state.1 = Some(work.dynamic_filters.writer());
         state.3 = Some(Arc::downgrade(&control));
         gate.changed.notify_all();
         while !state.2 {
             state = gate.changed.wait(state).unwrap();
         }
         drop(state);
-        // All roles are still unbound. Drop the original permits/producers on
-        // this physical body; their actual unused/exit paths remain observable.
-        drop(roles);
-        // No receiver or child was exposed; the real preparation callback now
-        // returns its own refusal. Worker supervises capture and unused roles.
-        Err(HostRejection::from_domain(
-            TaskFailureCategory::Execution,
-            MetadataTurnFinished,
-        ))
-    }
-    fn remove_receiver(&self, _: &TaskDescriptor) {}
-    fn retire_receiver_checked(
-        &self,
-        _: &TaskDescriptor,
-        mode: TaskIngressRetirement,
-    ) -> Result<(), HostRejection> {
-        assert_eq!(mode, TaskIngressRetirement::Remove);
-        Ok(())
-    }
-    fn install_inbound_capability(&self, _: &TaskDescriptor) -> Result<(), HostRejection> {
-        unreachable!("metadata preparation never installs")
-    }
-    fn remove_inbound_capability(&self, _: &TaskDescriptor) {}
-    fn submit_runnable(
-        &self,
-        _: &TaskDescriptor,
-        _: TaskStatusReporter,
-    ) -> Result<Arc<dyn RunnableTask>, HostRejection> {
-        unreachable!("metadata preparation returns a refusal")
-    }
-    fn apply_task_domain(
-        &self,
-        _: &TaskDescriptor,
-        _: &TaskDomainUpdate,
-        _: TaskOperationId,
-    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
-        unreachable!("no initial task domains")
+        Err(PreparationFailure {
+            failure: HostRejection::from_domain(
+                TaskFailureCategory::Execution,
+                MetadataTurnFinished,
+            ),
+            cleanup: None,
+        })
     }
 }
 
@@ -603,7 +530,7 @@ impl RpcNodePreparation {
     }
     pub fn with_node_execution(
         node_execution: NodeExecutionRef,
-        factory: Arc<dyn NodeExecutionHostFactory>,
+        factory: Arc<dyn SharedHostFactory>,
         contents: NodeExecutionContents,
         tasks: &[TaskIdentity],
     ) -> Vec<Self> {
@@ -614,7 +541,7 @@ impl RpcNodePreparation {
     /// then that callback may return before the next same-scope body runs.
     pub fn with_node_execution_each(
         node_execution: NodeExecutionRef,
-        factory: Arc<dyn NodeExecutionHostFactory>,
+        factory: Arc<dyn SharedHostFactory>,
         contents: NodeExecutionContents,
         tasks: &[TaskIdentity],
         mut observe: impl FnMut(usize, &Self),
@@ -847,12 +774,12 @@ impl Drop for RpcNodePreparation {
 /// Worker. No HostRejection, RootArc, permit or role escapes this observation.
 type InstallAssertion = Box<dyn FnOnce(&Result<PreparedTaskInstallation, HostRejection>) + Send>;
 struct InspectInstall {
-    original: Arc<dyn TaskExecutionHost>,
+    original: Arc<super::WorkerTaskExecutionHost>,
     assertion: Mutex<Option<InstallAssertion>>,
     completed: AtomicBool,
     foreign_descriptor: Option<TaskDescriptor>,
 }
-impl TaskExecutionHost for InspectInstall {
+impl TaskPreparer for InspectInstall {
     fn close_node_execution_admission(&self, node_execution: NodeExecutionRef) {
         self.original.close_node_execution_admission(node_execution)
     }
@@ -867,70 +794,33 @@ impl TaskExecutionHost for InspectInstall {
     fn retains_normal_close(&self, node_execution: NodeExecutionRef) -> bool {
         self.original.retains_normal_close(node_execution)
     }
-    fn install_receiver(
-        &self,
-        descriptor: &TaskDescriptor,
-        input: TaskCreationInput,
-        preparation: TaskPreparationContext<'_>,
-    ) -> Result<PreparedTaskInstallation, HostRejection> {
-        let descriptor = self.foreign_descriptor.as_ref().unwrap_or(descriptor);
-        let result = self
-            .original
-            .install_receiver(descriptor, input, preparation);
-        let assertion = self
-            .assertion
-            .lock()
-            .unwrap()
-            .take()
-            .expect("one original install assertion");
-        assertion(&result);
-        self.completed.store(true, Ordering::Release);
-        result
-    }
-    fn remove_receiver(&self, descriptor: &TaskDescriptor) {
-        self.original.remove_receiver(descriptor)
-    }
-    fn retire_receiver_checked(
-        &self,
-        descriptor: &TaskDescriptor,
-        mode: TaskIngressRetirement,
-    ) -> Result<(), HostRejection> {
-        self.original.retire_receiver_checked(descriptor, mode)
-    }
-    fn install_inbound_capability(&self, descriptor: &TaskDescriptor) -> Result<(), HostRejection> {
-        self.original.install_inbound_capability(descriptor)
-    }
-    fn remove_inbound_capability(&self, descriptor: &TaskDescriptor) {
-        self.original.remove_inbound_capability(descriptor)
-    }
-    fn submit_runnable(
-        &self,
-        _: &TaskDescriptor,
-        _: TaskStatusReporter,
-    ) -> Result<Arc<dyn RunnableTask>, HostRejection> {
-        // This fixture inspects installation only. Its explicit refusal lets
-        // the original preparation owner drain the real dormant kernel and
-        // receiver without racing connector activation after the assertion.
-        Err(HostRejection::from_domain(
-            TaskFailureCategory::Execution,
-            MetadataTurnFinished,
-        ))
-    }
-
-    fn apply_task_domain(
-        &self,
-        descriptor: &TaskDescriptor,
-        domain: &TaskDomainUpdate,
-        operation: TaskOperationId,
-    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
-        self.original
-            .apply_task_domain(descriptor, domain, operation)
+    fn prepare(
+        self: Arc<Self>,
+        mut work: PreparationWork,
+        stop: &novarocks_worker::StopToken,
+    ) -> Result<Arc<dyn PreparedTask>, PreparationFailure> {
+        if let Some(foreign) = &self.foreign_descriptor {
+            work.descriptor = Arc::new(foreign.clone());
+        }
+        let assertion = self.assertion.lock().unwrap().take().unwrap();
+        self.original.clone().prepare_observed(
+            work,
+            stop,
+            Some(Box::new(move |result| {
+                assertion(result);
+                self.completed.store(true, Ordering::Release);
+                Err(HostRejection::from_domain(
+                    TaskFailureCategory::Execution,
+                    MetadataTurnFinished,
+                ))
+            })),
+        )
     }
 }
 
 pub fn inspect_install(
-    original: Arc<dyn TaskExecutionHost>,
-    factory: Arc<dyn NodeExecutionHostFactory>,
+    original: Arc<super::WorkerTaskExecutionHost>,
+    factory: Arc<dyn SharedHostFactory>,
     health: Arc<ExecutionHealth>,
     descriptor: TaskDescriptor,
     input: TaskCreationInput,
@@ -1018,4 +908,79 @@ fn fact_bytes(fact: &Fact) -> Result<usize, ObservationProjectionError> {
     })
     .map(|wire| wire.encoded_len())
     .map_err(|_| ObservationProjectionError::InvalidFact)
+}
+
+#[cfg(test)]
+pub fn run_compiled(
+    host: Arc<dyn FixtureFacts>,
+    execution: Arc<dyn novarocks_worker::TaskPreparer>,
+    health: Arc<ExecutionHealth>,
+    descriptor: TaskDescriptor,
+    input: TaskCreationInput,
+) {
+    use novarocks_execution_types::testkit::task_operation_id;
+    use novarocks_worker as node;
+    let data = crate::execution_test_support::test_worker_runtime();
+    let task = descriptor.identity();
+    let node = descriptor.node_execution();
+    let ports = crate::task_execution_observation::worker_task_execution_ports(
+        novarocks_execution::runtime::termination::Termination::worker(Duration::from_secs(5)),
+        health,
+        None,
+        None,
+    );
+    ports.local_activity().bind_schedule_observation(
+        &crate::execution_test_support::test_local_memory().create_service_observation(),
+    );
+    let runtime = node::WorkerNodeRuntime::start(node::WorkerNodeConfig {
+        observation: node::ObservationProjection {
+            fact_bytes: |_| Ok(16),
+            max_frame_bytes: nz(8192),
+        },
+        backend: task.worker_process_id(),
+        clock: Arc::new(ManualClock::new()),
+        node_execution_factory: factory_from_host(host),
+        execution,
+        execution_ports: ports,
+        node_execution: NodeExecutionConfig {
+            client_timeout: Duration::from_secs(120),
+            info_max_age: Duration::from_secs(300),
+            metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
+        },
+        preparation: novarocks_worker::TaskPreparationLimits::try_new(1).unwrap(),
+        coordination: novarocks_coordination_runtime::CoordinationExecutor::for_test(data.clone()),
+        data: data.clone(),
+    })
+    .unwrap();
+    let control = runtime.task_control();
+    let deadline = control.now().saturating_add(Duration::from_secs(10));
+    data.block_on(async{
+        let header=NodeExecutionCreationHeader::new(task_operation_id(),node,Arc::new(Content),Arc::new(Content),Arc::new(Content),
+            CredentialUpdate::new(CredentialDomainId::new(1),CredentialEpoch::FIRST,Arc::new(Secret)),
+            novarocks_execution_types::OperationIdentity::Background);
+        let established=control.establish(header,deadline).await.unwrap();
+        assert!(matches!(established.body(),WorkerControlReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::Accepted));
+        let accepted=control.create(Arc::new(CreateTask::new(task_operation_id(),descriptor)),input,0,deadline,
+            novarocks_worker::WorkerIngressResponsibility::from_admitted(Arc::new(ComponentIngressBacking))).await.unwrap();
+        assert!(matches!(accepted.reply(),node::WorkerCreateReply::NodeExecution(WorkerNodeExecutionReplyBody::Create{outcome:OperationOutcome::Accepted,..})));
+        tokio::time::timeout(Duration::from_secs(10),async{
+            loop{
+                if let Some(status)=control.status_for_test(task){
+                    if status.installed(){break}
+                    assert!(!status.is_terminal(),"{status:?}");
+                }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+        control.abort(AbortNodeExecution::new(task_operation_id(),node,AbortCause::QueryFailed),deadline).await.unwrap();
+    });
+    runtime.begin_drain().unwrap();
+    runtime.confirm_ingress_closed().unwrap();
+    assert!(
+        runtime
+            .drain_until(Instant::now() + Duration::from_secs(10))
+            .is_ok()
+    );
+    assert!(control.node_execution_for_task(task).is_none());
+    assert_eq!(control.metrics_snapshot().active_tasks, 0);
 }

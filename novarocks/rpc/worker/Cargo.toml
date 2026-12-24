@@ -13,7 +13,6 @@ novarocks-worker-execution.workspace = true
 novarocks-rpc-transport.workspace = true
 futures.workspace = true
 novarocks-cluster-types.workspace = true
-novarocks-control-runtime.workspace = true
 novarocks-transport-io.workspace = true
 novarocks-result-types.workspace = true
 novarocks-scalar-types.workspace = true
@@ -47,6 +46,7 @@ tracing.workspace = true
 uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 serde_json.workspace = true
 arrow.workspace = true
 novarocks-connector-types.workspace = true

@@ -1611,6 +1611,9 @@ Query recovery or explicit failure after execution participants exit
 
 **System secondary**
 
+- `system-scenario:execution-failure/last-driver-failure-group-stop` · [definition](../system-test-runner/src/scenarios/execution_failure.rs)
+- `system-scenario:execution-failure/node-execution-owner-panic-held-prepared-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
+- `system-scenario:execution-failure/node-execution-owner-panic-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
 - `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)
 - `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
 - `system-scenario:work-termination/fe-root-panic` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
@@ -1657,6 +1660,10 @@ Query deadlines, timeout reporting, and cleanup
 
 - `system-scenario:query-timeout/statement-deadline` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:result-delivery/original-query-deadline-cancels-producer-wait` · [definition](../system-test-runner/src/scenarios/result_delivery_deadline.rs)
+
+**System secondary**
+
+- `system-scenario:work-termination/worker-shutdown-pending-cleanup` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
 
 ### `role.configuration`
 
@@ -1729,6 +1736,7 @@ Native request bounds, admission, and concurrent control
 - `system-scenario:rpc-ingress/outer-preflight-rejection` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:rpc-ingress/partial-body-deadline` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:rpc-ingress/query-message-bounds` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/unused-create-disposal-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 
 ### `rpc.trust`
 
@@ -2180,6 +2188,7 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:control-rpc/attempt-panic` · [definition](../system-test-runner/src/scenarios/control_rpc_progress/attempt_panic.rs)
 - `system-scenario:control-rpc/local-refusal` · [definition](../system-test-runner/src/scenarios/control_rpc_progress.rs)
 - `system-scenario:execution-failure/accepted-prepared-failure-delayed-exit` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
+- `system-scenario:execution-failure/last-driver-failure-group-stop` · [definition](../system-test-runner/src/scenarios/execution_failure.rs)
 - `system-scenario:execution-failure/node-execution-owner-panic-held-prepared-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
 - `system-scenario:execution-failure/node-execution-owner-panic-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
 - `system-scenario:execution-failure/node-execution-owner-panic-retained-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
@@ -2187,7 +2196,6 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:query-concurrency/remote-cleanup-retires` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:query-concurrency/subscription-liveness` · [definition](../system-test-runner/src/scenarios/query_concurrency/subscription_liveness.rs)
 - `system-scenario:rpc-ingress/registry-contention-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-- `system-scenario:rpc-ingress/unused-create-disposal-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:task-creation/accepted-preparation-control-races` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/foreign-task-receipt` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 - `system-scenario:task-creation/frozen-replay-and-membership` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
@@ -2202,7 +2210,9 @@ Native Task creation, progress, retry, and closure
 
 - `system-scenario:query-concurrency/success-before-release-ack` · [definition](../system-test-runner/src/scenarios/query_concurrency/success_before_release.rs)
 - `system-scenario:rpc-ingress/concurrent-frame-receive` · [definition](../system-test-runner/src/scenarios/rpc_ingress/receive.rs)
+- `system-scenario:rpc-ingress/unused-create-disposal-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:work-termination/worker-shutdown-pending-cleanup` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
 
 ### `task.preparation`
 
@@ -2359,6 +2369,7 @@ Backend registration, placement eligibility, and process replacement
 - `system-scenario:membership/live-worker-partition` · [definition](../system-test-runner/src/scenarios/query_lifecycle/worker_partition.rs)
 - `system-scenario:membership/self-registration` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
 - `system-scenario:membership/worker-drain-shutdown` · [definition](../system-test-runner/src/scenarios/worker_membership/worker_drain.rs)
+- `system-scenario:work-termination/worker-shutdown-pending-cleanup` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
 
 **System secondary**
 

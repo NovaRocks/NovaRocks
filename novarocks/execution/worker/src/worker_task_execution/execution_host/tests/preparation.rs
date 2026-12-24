@@ -53,7 +53,7 @@ fn a_prepared_task_opens_only_the_edges_its_descriptor_froze() {
             // An edge the descriptor never froze has no gate, so granting it would
             // be inventing a destination.
             let unknown = host
-                .apply_task_domain(
+                .apply_domain(
                     descriptor,
                     &TaskDomainUpdate::OpenExchangeEdges {
                         edges: vec![ExchangeEdgeId::new(9).expect("nonzero edge")],
@@ -77,7 +77,7 @@ fn a_prepared_task_opens_only_the_edges_its_descriptor_froze() {
                 "domain member is not part of the frozen descriptor"
             );
 
-            host.apply_task_domain(
+            host.apply_domain(
                 descriptor,
                 &TaskDomainUpdate::OpenExchangeEdges { edges: vec![edge] },
                 novarocks_execution_types::testkit::task_operation_id(),
@@ -86,8 +86,11 @@ fn a_prepared_task_opens_only_the_edges_its_descriptor_froze() {
         },
     );
     assert!(host.task_runtime(producer).is_none());
-    host.remove_receiver(&descriptor);
-    host.remove_receiver(&descriptor);
+    assert!(
+        host.capture_receiver_after_removal(&descriptor)
+            .unwrap()
+            .is_none()
+    );
     host.root_producer_pool.shutdown().unwrap();
 }
 
@@ -126,7 +129,7 @@ fn a_prepared_task_closes_only_its_exact_frozen_destination() {
                 destinations: vec![(edge, destination)],
             };
             assert!(
-                host.apply_task_domain(
+                host.apply_domain(
                     descriptor,
                     &close(replacement_process),
                     novarocks_execution_types::testkit::task_operation_id()
@@ -142,20 +145,20 @@ fn a_prepared_task_closes_only_its_exact_frozen_destination() {
                 .clone();
             assert!(!gate.is_normally_canceled());
 
-            host.apply_task_domain(
+            host.apply_domain(
                 descriptor,
                 &close(consumer),
                 novarocks_execution_types::testkit::task_operation_id(),
             )
             .expect("exact destination closes");
             assert!(gate.is_normally_canceled());
-            host.apply_task_domain(
+            host.apply_domain(
                 descriptor,
                 &close(consumer),
                 novarocks_execution_types::testkit::task_operation_id(),
             )
             .expect("repeat close is harmless");
-            host.apply_task_domain(
+            host.apply_domain(
                 descriptor,
                 &TaskDomainUpdate::OpenExchangeEdges { edges: vec![edge] },
                 novarocks_execution_types::testkit::task_operation_id(),
@@ -168,7 +171,10 @@ fn a_prepared_task_closes_only_its_exact_frozen_destination() {
         },
     );
     assert!(host.task_runtime(producer).is_none());
-    host.remove_receiver(&descriptor);
-    host.remove_receiver(&descriptor);
+    assert!(
+        host.capture_receiver_after_removal(&descriptor)
+            .unwrap()
+            .is_none()
+    );
     host.root_producer_pool.shutdown().unwrap();
 }

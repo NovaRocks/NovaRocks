@@ -15,39 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Apply the single writer's change under the original Task execution.
-use crate::{HostRejection, TaskExecutionHost};
-use novarocks_execution_types::{
-    TaskDescriptor, TaskDomainApplication, TaskDomainUpdate, TaskFailureCategory, TaskOperationId,
-    operation::DomainFailureOutcome,
-};
-use novarocks_worker_decisions::domain::TaskDomainInput;
-
-pub(crate) fn apply_change(
-    host: &dyn TaskExecutionHost,
-    descriptor: &TaskDescriptor,
-    original: &TaskDomainUpdate,
-    change: &TaskDomainInput,
-    operation: TaskOperationId,
-) -> Result<TaskDomainApplication, HostRejection> {
-    let delta;
-    let update = match change {
-        TaskDomainInput::Open { edges } => {
-            delta = TaskDomainUpdate::OpenExchangeEdges {
-                edges: edges.clone(),
-            };
-            &delta
-        }
-        TaskDomainInput::Close { destinations } => {
-            delta = TaskDomainUpdate::CloseExchangeDestination {
-                destinations: destinations.clone(),
-            };
-            &delta
-        }
-        TaskDomainInput::Split { .. } | TaskDomainInput::Filter { .. } => original,
-    };
-    host.apply_task_domain(descriptor, update, operation)
-}
+//! Project an execution rejection into its typed Task domain result.
+use crate::HostRejection;
+use novarocks_execution_types::{TaskFailureCategory, operation::DomainFailureOutcome};
 
 pub(crate) fn failure_outcome(rejection: &HostRejection) -> DomainFailureOutcome {
     match rejection.category() {

@@ -549,6 +549,15 @@ fn observation_status(error: WorkerObservationError) -> Status {
         WorkerObservationErrorKind::FrameOutstanding => {
             Status::internal("the original status frame is still in delivery")
         }
+        WorkerObservationErrorKind::IntakeRejected
+            if error.intake_reply().is_some_and(|body| {
+                body.matches(novarocks_worker::WorkerRequestResult::Outcome(
+                    novarocks_execution_types::OperationOutcome::InvalidStateOrRequest,
+                ))
+            }) =>
+        {
+            Status::invalid_argument(E::InvalidGeneration.to_string())
+        }
         WorkerObservationErrorKind::IntakeRejected => {
             Status::failed_precondition("the original Worker refused status subscription intake")
         }

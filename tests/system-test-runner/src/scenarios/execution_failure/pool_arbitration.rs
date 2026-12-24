@@ -7,11 +7,15 @@ use super::{probe::*, *};
 pub(super) fn declaration() -> ScenarioDeclaration {
     ScenarioDeclaration::member(file!())
 }
-// The two blocked aggregations held 129-139 MB resident on the test Worker.
-// Keep the 60 MiB pool and node limit. A 135 MiB process bound puts the
-// purge threshold (121.5 MiB) below that plateau, even when a previous
-// sample reclaimed memory just before the directory replacement parked.
-pub(super) const LAYOUT: Layout = Layout(150, 75, 60);
+// With both local gathers, one pending resize brings the builds to
+// 45-46 MB and two bring them to 53 MB. Place the pool between those
+// readings so the leader can keep growing while the second catches up.
+// The 126 MiB process bound puts the observed 120-131 MB resident
+// plateau above the purge trigger and below local protection.
+pub(super) const LAYOUT: Layout = Layout(140, 78, 48);
+pub(super) const HOLD: &str =
+    novarocks_dev_controls::QueryLifecycleFaultKind::SplitConsumptionHold.as_str();
+
 pub(super) fn loads() -> Vec<Load> {
     vec![Load {
         name: "arbitration",

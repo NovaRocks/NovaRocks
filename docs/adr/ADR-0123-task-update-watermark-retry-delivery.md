@@ -6,9 +6,9 @@ status: active
 supersedes: [ADR-0119]
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0378
+  - id: ADR-0379
     scope: "Retire the separate cumulative TaskUpdate error duration, including its expiry and tuning guidance. Keep the sequence watermark and immutable replay."
-    link: "ADR-0378-own-remote-operations-and-node-closure-in-the-attempt.md"
+    link: "ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md"
 date: 2026-08-28
 provenance:
   - "discussion: 2026-08-28 TaskUpdate split delivery recovery semantics"

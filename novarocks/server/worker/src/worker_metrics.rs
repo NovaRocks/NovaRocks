@@ -16,7 +16,6 @@
 // under the License.
 
 use std::sync::{Arc, Mutex};
-mod runtime_control;
 
 use novarocks_cluster_types::{ClusterRole, WorkerProcessId};
 use novarocks_memory::attribution::readout::{
@@ -48,15 +47,11 @@ pub struct WorkerMetricsRegistry {
         Option<std::sync::Arc<dyn Fn() -> QueryExecutionResourceSnapshot + Send + Sync>>,
     worker_node: Option<novarocks_worker::WorkerTaskControl>,
     worker_node_gauges: IntGaugeVec,
-    blocked_handoffs: IntGaugeVec,
     worker_node_snapshot_available: IntGauge,
     preparation_gauges: IntGaugeVec,
     preparation_snapshot_available: IntGauge,
     root_ownership_gauges: IntGaugeVec,
     root_ownership_snapshot_available: IntGauge,
-    control_plane_gauges: IntGaugeVec,
-    control_plane_snapshot_available: IntGauge,
-    runtime_control: runtime_control::RuntimeControlMetrics,
     execution_quiescence_gauges: IntGaugeVec,
     execution_quiescence_snapshot_available: IntGauge,
     protocol_retention_gauges: IntGaugeVec,
@@ -1039,21 +1034,10 @@ impl WorkerMetricsRegistry {
         let registry = Registry::new();
         register_node_info(&registry, ClusterRole::Worker)?;
         novarocks_worker_rpc::metrics::register(&registry)?;
-        let blocked_handoffs = IntGaugeVec::new(
-            Opts::new(
-                "novarocks_worker_ingress_handoff_blocked",
-                "Whether an original input is waiting after a full Worker handoff.",
-            ),
-            &["source"],
-        )
-        .map_err(|error| error.to_string())?;
-        registry
-            .register(Box::new(blocked_handoffs.clone()))
-            .map_err(|error| error.to_string())?;
         let worker_node_gauges = IntGaugeVec::new(
             Opts::new(
                 "novarocks_worker_node_resources",
-                "Actual charged units independently sampled from the original Worker Node ledger. Includes retained/exiting holders; not coherent cross-dimension totals, queue/running counts or exit receipts.",
+                "Worker Task, preparation, request and node execution counts, preparation bytes, and queued messages and body bytes. Oldest message and in-flight update ages are in milliseconds. Each owner is sampled independently.",
             ),
             &["resource"],
         ).map_err(|error| format!("construct Worker Node resource metrics: {error}"))?;
@@ -1062,7 +1046,7 @@ impl WorkerMetricsRegistry {
             .map_err(|error| format!("register Worker Node resource metrics: {error}"))?;
         let worker_node_snapshot_available = IntGauge::with_opts(Opts::new(
             "novarocks_worker_node_snapshot_available",
-            "Whether this scrape has the actual Worker Node charged-resource observation owner. Unavailable resource observations are omitted, never reported as zero usage.",
+            "Whether this scrape has a Worker node snapshot. Unavailable resource observations are omitted.",
         )).map_err(|error| format!("construct Worker Node snapshot availability: {error}"))?;
         registry
             .register(Box::new(worker_node_snapshot_available.clone()))
@@ -1084,27 +1068,10 @@ impl WorkerMetricsRegistry {
         registry
             .register(Box::new(root_ownership_snapshot_available.clone()))
             .map_err(|error| format!("register original Root availability: {error}"))?;
-        let control_plane_gauges = IntGaugeVec::new(
-            Opts::new(
-                "novarocks_control_plane_pollers",
-                "Independent raw samples of actual poller slots. Phase: 0 initializing, 1 timer, 2 Core, 3 host, 4 idle, 5 loop exited (not joined). Timestamps use the original Worker monotonic nanoseconds, not Unix time. Indexed due lateness excludes pending/deferred Tick delivery. No health threshold, coherent snapshot or physical-exit receipt is implied.",
-            ),
-            &["worker", "resource"],
-        ).map_err(|error| format!("construct original control-plane metrics: {error}"))?;
-        registry
-            .register(Box::new(control_plane_gauges.clone()))
-            .map_err(|error| format!("register original control-plane metrics: {error}"))?;
-        let control_plane_snapshot_available = IntGauge::with_opts(Opts::new(
-            "novarocks_control_plane_snapshot_available",
-            "Whether this scrape has the original pool's representable raw sample. Missing timestamps/timer samples are omitted; zero Tick is a valid sampled time. Availability is not a health verdict.",
-        )).map_err(|error| format!("construct original control-plane availability: {error}"))?;
-        registry
-            .register(Box::new(control_plane_snapshot_available.clone()))
-            .map_err(|error| format!("register original control-plane availability: {error}"))?;
         let execution_quiescence_gauges = IntGaugeVec::new(
             Opts::new(
                 "novarocks_execution_quiescence",
-                "Original execution custody and physical Root borrows over a bounded interval; node_execution_records/root_channels/root_watermark_bytes are cold diagnostic inventory, not an exit receipt or a release of their original fees.",
+                "Worker execution and Root activity. Node records and Root channels can outlive execution. These samples do not establish job exit.",
             ), &["resource"],
         ).map_err(|error| format!("construct execution quiescence metrics: {error}"))?;
         registry
@@ -1120,7 +1087,7 @@ impl WorkerMetricsRegistry {
         let protocol_retention_gauges = IntGaugeVec::new(
             Opts::new(
                 "novarocks_protocol_retention",
-                "Original retained-owner records and metadata_bytes_estimate over independent nonblocking samples. Estimates cover documented inline fields/container elements only; indirect Arc backing, tree/hash nodes and allocator overhead are unmeasured, never actual allocation/RSS or capacity. Compact node executions and failed custodians may overlap after cold owner failure.",
+                "Retained protocol records and estimated inline metadata bytes. Estimates exclude indirect storage, container nodes and allocator overhead. Failed writers and retired node records can overlap.",
             ), &["owner", "resource"],
         ).map_err(|error| format!("construct protocol retention metrics: {error}"))?;
         registry
@@ -1134,15 +1101,17 @@ impl WorkerMetricsRegistry {
             .register(Box::new(protocol_retention_available.clone()))
             .map_err(|error| format!("register protocol retention availability: {error}"))?;
         let preparation_gauges = IntGaugeVec::new(
-            Opts::new("novarocks_task_preparation", "Actual preparation charges and independently sampled original physical fair-queue occupancy. Charges include retained/exiting holders; queue/worker counts do not prove whole exit."),
+            Opts::new("novarocks_task_preparation", "FIFO preparation queue and active threads. Positions and bytes include failed installations until rollback finishes."),
             &["resource", "dimension"],
         ).map_err(|error| format!("construct preparation owner metrics: {error}"))?;
         registry
             .register(Box::new(preparation_gauges.clone()))
             .map_err(|error| format!("register preparation owner metrics: {error}"))?;
         let preparation_snapshot_available = IntGauge::with_opts(Opts::new(
-            "novarocks_task_preparation_snapshot_available", "Whether both original preparation owners supplied a current nonblocking sample. Busy snapshots omit usage and limits; no zero or cached observation is substituted.",
-        )).map_err(|error| format!("construct preparation owner availability: {error}"))?;
+            "novarocks_task_preparation_snapshot_available",
+            "Whether this Worker supplied a preparation queue snapshot.",
+        ))
+        .map_err(|error| format!("construct preparation owner availability: {error}"))?;
         registry
             .register(Box::new(preparation_snapshot_available.clone()))
             .map_err(|error| format!("register preparation owner availability: {error}"))?;
@@ -1162,19 +1131,15 @@ impl WorkerMetricsRegistry {
         let exchange_flow = ExchangeFlowMetrics::new(&registry)?;
         Ok(Self {
             memory_wait: MemoryWaitMetrics::new(&registry)?,
-            runtime_control: runtime_control::RuntimeControlMetrics::new(&registry)?,
             registry,
             rpc_query_resources: None,
             worker_node: None,
             worker_node_gauges,
-            blocked_handoffs,
             worker_node_snapshot_available,
             preparation_gauges,
             preparation_snapshot_available,
             root_ownership_gauges,
             root_ownership_snapshot_available,
-            control_plane_gauges,
-            control_plane_snapshot_available,
             execution_quiescence_gauges,
             execution_quiescence_snapshot_available,
             protocol_retention_gauges,
@@ -1320,21 +1285,6 @@ impl WorkerMetricsRegistry {
             self.memory_wait
                 .publish(runtime.node_memory().parking_stats());
         }
-        self.runtime_control.sample(self.worker_node.as_ref());
-        if let Some(owner) = &self.worker_node {
-            let blocked = owner.ingress_pressure();
-            for (source, full) in [
-                ("creation_header", blocked.creation_header),
-                ("process_rejection", blocked.process_rejection),
-                ("create", blocked.create),
-                ("rejected_update", blocked.rejected_update),
-                ("update", blocked.update),
-            ] {
-                self.blocked_handoffs
-                    .with_label_values(&[source])
-                    .set(i64::from(full));
-            }
-        }
         let node = self
             .worker_node
             .as_ref()
@@ -1348,6 +1298,16 @@ impl WorkerMetricsRegistry {
                 ("preparing_bytes", snapshot.preparing_bytes),
                 ("requests", snapshot.requests),
                 ("node_executions", snapshot.node_executions),
+                ("queued_messages", snapshot.queued_messages),
+                ("queued_body_bytes", snapshot.queued_body_bytes),
+                (
+                    "oldest_message_millis",
+                    u64::try_from(snapshot.oldest_message.as_millis()).unwrap_or(u64::MAX),
+                ),
+                (
+                    "oldest_update_millis",
+                    u64::try_from(snapshot.oldest_update.as_millis()).unwrap_or(u64::MAX),
+                ),
             ] {
                 self.worker_node_gauges
                     .with_label_values(&[resource])
@@ -1372,23 +1332,6 @@ impl WorkerMetricsRegistry {
                 self.root_ownership_gauges
                     .with_label_values(&[resource])
                     .set(i64::try_from(used).expect("checked original Root metric"));
-            }
-        }
-        let control_plane = self
-            .worker_node
-            .as_ref()
-            .and_then(|owner| owner.try_control_plane_snapshot())
-            .and_then(control_plane_values);
-        self.control_plane_snapshot_available
-            .set(i64::from(control_plane.is_some()));
-        if let Some(rows) = &control_plane {
-            // Optional raw fields may disappear on a later scan. Clear the
-            // previous label set so a missing deadline never becomes stale data.
-            self.control_plane_gauges.reset();
-            for (worker, resource, value) in rows {
-                self.control_plane_gauges
-                    .with_label_values(&[worker, resource])
-                    .set(*value);
             }
         }
         let execution = self
@@ -1444,18 +1387,21 @@ impl WorkerMetricsRegistry {
                     .set(value);
             }
         }
-        let preparation = match &self.worker_node {
-            Some(owner) => owner
-                .try_preparation_snapshot()
-                .map_err(|error| format!("observe original preparation ownership: {error:?}"))?,
-            None => None,
-        };
+        let preparation = self
+            .worker_node
+            .as_ref()
+            .map(|owner| owner.preparation_snapshot());
         self.preparation_snapshot_available
             .set(i64::from(preparation.is_some()));
         if let Some(snapshot) = preparation {
             for (resource, dimension, value) in [
                 ("positions", "used", snapshot.positions),
                 ("waiting", "used", snapshot.waiting),
+                (
+                    "oldest_wait_millis",
+                    "used",
+                    u64::try_from(snapshot.oldest.as_millis()).unwrap_or(u64::MAX),
+                ),
                 ("queued_positions", "used", snapshot.queued_positions),
                 ("workers", "used", snapshot.workers),
                 ("workers", "limit", snapshot.worker_limit),
@@ -1525,9 +1471,7 @@ impl WorkerMetricsRegistry {
         if roots.is_none() {
             families.retain(|family| family.get_name() != "novarocks_root_ownership");
         }
-        if control_plane.is_none() {
-            families.retain(|family| family.get_name() != "novarocks_control_plane_pollers");
-        }
+
         if execution.is_none() {
             families.retain(|family| family.get_name() != "novarocks_execution_quiescence");
         }
@@ -1614,50 +1558,6 @@ fn inbound_retention_values(
     ];
     if let Some(bytes) = snapshot.metadata_bytes_estimate {
         rows.push(("metadata_bytes_estimate", i64::try_from(bytes).ok()?));
-    }
-    Some(rows)
-}
-
-/// Encode only the original bounded atomic records; no owner locks or
-/// inferred stall/health decision participates in this projection.
-fn control_plane_values(
-    snapshot: novarocks_worker::WorkerControlPlaneSnapshot,
-) -> Option<Vec<(String, &'static str, i64)>> {
-    let mut rows = Vec::new();
-    rows.try_reserve_exact(snapshot.workers.len().checked_mul(11)?)
-        .ok()?;
-    for worker in snapshot.workers {
-        let timer = worker.timer;
-        let values = [
-            ("phase", Some(worker.phase as u64)),
-            ("entered_at_ns", worker.entered_at.map(|at| at.0)),
-            ("completed_at_ns", worker.completed_at.map(|at| at.0)),
-            ("completed_iterations", Some(worker.completed_iterations)),
-            ("core_turns", Some(worker.core_turns)),
-            ("host_turns", Some(worker.host_turns)),
-            ("timer_sampled_at_ns", timer.map(|scan| scan.observed_at.0)),
-            (
-                "earliest_indexed_deadline_ns",
-                timer
-                    .and_then(|scan| scan.earliest_indexed_deadline)
-                    .map(|at| at.0),
-            ),
-            (
-                "indexed_due_lateness_ns",
-                timer.and_then(|scan| scan.indexed_due_lateness_ns),
-            ),
-            ("pending_ticks", timer.map(|scan| scan.pending_ticks)),
-            (
-                "registered_deadlines",
-                timer.map(|scan| scan.registered_deadlines),
-            ),
-        ];
-        let label = worker.worker.to_string();
-        for (resource, value) in values {
-            if let Some(value) = value {
-                rows.push((label.clone(), resource, i64::try_from(value).ok()?));
-            }
-        }
     }
     Some(rows)
 }

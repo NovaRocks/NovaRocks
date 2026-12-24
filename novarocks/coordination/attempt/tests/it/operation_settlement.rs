@@ -512,7 +512,7 @@ fn a_reply_after_the_terminal_status_keeps_its_own_verdict() {
             _ => local(
                 &op,
                 LocalDispatchResult::IngressRejected(
-                    novarocks_attempt::operation::IngressRejection::HandoffBlocked,
+                    novarocks_attempt::operation::IngressRejection::DataJobsFull,
                 ),
             ),
         };

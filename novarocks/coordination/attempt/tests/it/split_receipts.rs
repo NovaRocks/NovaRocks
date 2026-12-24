@@ -316,7 +316,7 @@ fn answer(op: &OperationIntent, which: Answer) -> OperationReply {
             let OperationReplyResult::Local { result, .. } = &mut busy.result else {
                 unreachable!()
             };
-            *result = LocalDispatchResult::IngressRejected(IngressRejection::HandoffBlocked);
+            *result = LocalDispatchResult::IngressRejected(IngressRejection::DataJobsFull);
             busy
         }
         Answer::Terminal => worker(op, OperationOutcome::TerminalRejected, AckPayload::None),

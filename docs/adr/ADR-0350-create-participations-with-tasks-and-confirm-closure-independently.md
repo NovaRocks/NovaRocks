@@ -28,7 +28,7 @@ date: 2026-12-18
 provenance:
   - "discussion: 2026-12-17 participation creation, liveness and final information"
 related:
-  - "ADR-0378-own-remote-operations-and-node-closure-in-the-attempt.md" # Rule 7 also applies to FE status subscriptions.
+  - "ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md" # Rule 7 also applies to FE status subscriptions.
   - "ADR-0370-run-each-logical-execution-with-one-writer.md"
 code-anchors:
   - "idl/novarocks/service.proto (ApplyTaskOperationsRequest, GetFinalNodeExecutionInfo)"

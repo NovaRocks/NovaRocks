@@ -1191,10 +1191,13 @@ async fn full_window_suspends_original_input_and_abort_exits_with_response_alias
     releasing_task.run(|| drop(alias)).unwrap();
     flush_current();
     wait_until(|| channel.physical_idle()).await;
-    assert_eq!(producer.snapshot().tagged_bytes, 0);
     assert_eq!(another_query.accounted_bytes(), 0);
     shutdown(&pool).await;
+    // The original preparation still owns the producer's metadata until
+    // rollback joins. A physical-idle channel only proves body retirement.
     drop(original_node);
+    flush_current();
+    assert_eq!(producer.snapshot().tagged_bytes, 0);
 }
 
 #[tokio::test]

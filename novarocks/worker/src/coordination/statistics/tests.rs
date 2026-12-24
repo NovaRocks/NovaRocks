@@ -1,0 +1,179 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::*;
+use crate::coordination::message::Inbox;
+use novarocks_execution_types::{
+    AttemptId, OperatorStats, PlanNodeId, QueryExecutionId, QueryId, SafeDetail, SplitProgress,
+    StageId, TaskId,
+};
+
+fn fixture() -> (Inbox, TaskStatisticsProducer, TaskStatisticsFinalizer) {
+    let inbox = Inbox::default();
+    let task = TaskIdentity::new(
+        QueryExecutionId::new(QueryId::new(8, 37), AttemptId::new(1).unwrap()).unwrap(),
+        StageId::new(1).unwrap(),
+        TaskId::new(1).unwrap(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    let (producer, finalizer) =
+        TaskStatisticsProducer::new(task, inbox.sender.clone(), Arc::default());
+    (inbox, producer, finalizer)
+}
+
+fn sample(rows: u64, truncated: bool) -> TerminalStatistics {
+    TerminalStatistics {
+        statistics: vec![
+            OperatorStats::new(1, SafeDetail::truncating("scan")).with_output_rows(rows),
+        ],
+        truncated,
+    }
+}
+
+fn take(inbox: &mut Inbox, producer: &TaskStatisticsProducer) -> Statistics {
+    inbox.mark_batch();
+    assert!(matches!(inbox.next_in_batch(),
+        Some(NodeMessage::SnapshotReady { task }) if task == producer.identity()
+    ));
+    assert!(inbox.next_in_batch().is_none());
+    producer.take().unwrap()
+}
+
+#[test]
+fn one_notification_per_fill_and_last_sample_survives_a_returning_producer() {
+    let (mut inbox, producer, finalizer) = fixture();
+    assert_eq!(producer.identity(), finalizer.identity());
+    assert!(producer.take().is_none());
+    for rows in 1..=12 {
+        assert_eq!(
+            producer.submit(sample(rows, rows == 4)),
+            StatisticsSubmission::Pending
+        );
+    }
+    assert_eq!(inbox.sender.snapshot().messages, 1);
+    assert_eq!(
+        take(&mut inbox, &producer).operators,
+        Some(sample(12, true))
+    );
+    assert!(producer.take().is_none());
+
+    let other = producer.clone();
+    std::thread::spawn(move || other.submit(sample(13, false)))
+        .join()
+        .unwrap();
+    assert_eq!(
+        take(&mut inbox, &producer).operators,
+        Some(sample(13, true))
+    );
+    assert_eq!(finalizer.seal_for_terminal(None), Some(sample(13, true)));
+    assert_eq!(
+        producer.submit(sample(14, false)),
+        StatisticsSubmission::Sealed
+    );
+    assert_eq!(inbox.sender.snapshot().messages, 0);
+}
+
+#[test]
+fn terminal_seal_takes_the_latest_undispatched_or_explicit_final_sample() {
+    for explicit in [false, true] {
+        let (mut inbox, producer, finalizer) = fixture();
+        producer.submit(sample(1, true));
+        producer.submit(sample(2, false));
+        let final_sample = finalizer.seal_for_terminal(explicit.then(|| sample(3, false)));
+        assert_eq!(
+            final_sample,
+            Some(sample(if explicit { 3 } else { 2 }, true))
+        );
+        inbox.mark_batch();
+        assert!(matches!(
+            inbox.next_in_batch(),
+            Some(NodeMessage::SnapshotReady { .. })
+        ));
+        assert!(producer.take().is_none());
+        assert_eq!(
+            producer.sample_execution(None),
+            StatisticsSubmission::Sealed
+        );
+    }
+}
+
+#[test]
+fn backing_capacity_is_released_and_only_omitted_entries_set_truncation() {
+    for count in [1, FINAL_TASK_INFO_MAX_OPERATORS + 1] {
+        let (_inbox, producer, finalizer) = fixture();
+        let mut statistics = Vec::with_capacity(FINAL_TASK_INFO_MAX_OPERATORS * 2);
+        statistics.resize(count, OperatorStats::new(1, SafeDetail::truncating("scan")));
+        let input = TerminalStatistics {
+            statistics,
+            truncated: false,
+        };
+        producer.submit(input.clone());
+        let periodic = producer.take().unwrap().operators.unwrap();
+        let terminal = finalizer.seal_for_terminal(Some(input)).unwrap();
+        for snapshot in [periodic, terminal] {
+            assert_eq!(
+                snapshot.statistics.len(),
+                count.min(FINAL_TASK_INFO_MAX_OPERATORS)
+            );
+            assert!(snapshot.statistics.capacity() <= FINAL_TASK_INFO_MAX_OPERATORS);
+            assert_eq!(snapshot.truncated, count > FINAL_TASK_INFO_MAX_OPERATORS);
+        }
+    }
+}
+
+#[test]
+fn split_dequeue_without_rows_wakes_the_writer_and_seal_reads_the_final_queue() {
+    let (mut inbox, producer, finalizer) = fixture();
+    let progress = Arc::new(Mutex::new(SplitProgress {
+        plan_node_id: PlanNodeId::new(7).unwrap(),
+        received_through: Some(0),
+        dequeued_through: None,
+        queued_items: 1,
+        queued_bytes: 12,
+        window_bytes: 64,
+        closed: false,
+    }));
+    let source = progress.clone();
+    producer.bind_split_sampler(move || Arc::from([*source.lock().unwrap()]));
+    assert_eq!(
+        producer.initial_split_progress()[0],
+        *progress.lock().unwrap()
+    );
+    let sampler = producer.memory_sampler().unwrap();
+    sampler.sample();
+    let first = take(&mut inbox, &producer);
+    sampler.sample();
+    assert_eq!(inbox.sender.snapshot().messages, 0);
+    {
+        let mut current = progress.lock().unwrap();
+        current.dequeued_through = Some(0);
+        current.queued_items = 0;
+        current.queued_bytes = 0;
+    }
+    sampler.sample();
+    producer.submit(sample(0, false));
+    let second = take(&mut inbox, &producer);
+    assert_eq!(first.counters, second.counters);
+    assert_eq!(second.operators, Some(sample(0, false)));
+    assert_eq!(second.split_progress[0], *progress.lock().unwrap());
+    progress.lock().unwrap().closed = true;
+    let (_, _, final_progress) = finalizer.seal_with_profile_diagnostics(None);
+    assert_eq!(final_progress[0], *progress.lock().unwrap());
+    drop(producer);
+    sampler.sample();
+    assert_eq!(inbox.sender.snapshot().messages, 0);
+}

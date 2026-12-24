@@ -41,16 +41,15 @@ use crate::worker_task_execution::tests::node_fixture::{
 use novarocks_execution::runtime::task_control::TaskExecutionControl;
 use novarocks_execution_types::{
     CreateTask, ExchangeTopology, FrozenBytes, NodeExecutionRef, OperationOutcome,
-    TaskCreationInput, TaskDescriptor, TaskOperationId,
+    TaskCreationInput, TaskDescriptor,
 };
 use novarocks_worker::{
-    FinalNodeExecutionEvidence, HostRejection, NodeExecutionHost, PreparedTaskInstallation,
-    RunnableTask, SharedFactsRequest, TaskExecutionHost, TaskIngressRetirement,
-    TaskPreparationContext, TaskStatusReporter, WorkerCreateReply, WorkerNodeExecutionReplyBody,
+    FinalNodeExecutionEvidence, HostRejection, PreparationFailure, PreparationWork, PreparedTask,
+    SharedFactsRequest, TaskPreparer, WorkerCreateReply, WorkerNodeExecutionReplyBody,
 };
 
 struct RootNodeExecutionHost;
-impl NodeExecutionHost for RootNodeExecutionHost {
+impl crate::worker_task_execution::tests::node_fixture::FixtureFacts for RootNodeExecutionHost {
     fn materialize(&self, _: SharedFactsRequest<'_>) -> Result<(), HostRejection> {
         Ok(())
     }
@@ -82,56 +81,57 @@ impl novarocks_execution_types::failure::FailureProjection for RootPreparationRe
         )
     }
 }
-type RootPreparationCallback = Box<dyn for<'a> FnOnce(TaskPreparationContext<'a>) + Send>;
-struct RootCallbackHost(Mutex<Option<RootPreparationCallback>>);
-impl TaskExecutionHost for RootCallbackHost {
-    fn close_node_execution_admission(&self, _: NodeExecutionRef) {}
+use crate::worker_task_execution::{
+    execution_host::execution_job::PreparationReady, prepared_owner::PreparedResources,
+};
 
+pub(crate) struct RootPreparation {
+    ready: Arc<PreparationReady>,
+    child: Arc<PreparedResources>,
+    control: Arc<TaskExecutionControl>,
+}
+impl RootPreparation {
+    pub(crate) fn readiness_waker(&self) -> std::task::Waker {
+        std::task::Waker::from(self.ready.clone())
+    }
+    pub(crate) fn runtime_control(&self) -> Arc<TaskExecutionControl> {
+        // Each borrower has its own scope over the same original Task.
+        // A status probe must not pin the producer's reporting scope.
+        Arc::new(
+            self.control
+                .in_phase(novarocks_execution_types::TaskFailurePhase::Execution),
+        )
+    }
+}
+type RootPreparationCallback = Box<dyn FnOnce(&RootPreparation) + Send>;
+struct RootCallbackHost(Mutex<Option<RootPreparationCallback>>);
+impl TaskPreparer for RootCallbackHost {
+    fn close_node_execution_admission(&self, _: NodeExecutionRef) {}
     fn forget_node_execution_admission(&self, _: NodeExecutionRef) {}
-    fn install_receiver(
-        &self,
-        _: &TaskDescriptor,
-        _: TaskCreationInput,
-        preparation: TaskPreparationContext<'_>,
-    ) -> Result<PreparedTaskInstallation, HostRejection> {
-        let callback = self
-            .0
-            .lock()
-            .unwrap()
-            .take()
-            .expect("one original preparation callback");
-        callback(preparation);
-        Err(HostRejection::from_domain(
-            novarocks_execution_types::TaskFailureCategory::Execution,
-            RootPreparationReturned,
-        ))
+    fn abort_node_execution_admission(&self, _: NodeExecutionRef) {}
+    fn retains_normal_close(&self, _: NodeExecutionRef) -> bool {
+        false
     }
-    fn remove_receiver(&self, _: &TaskDescriptor) {}
-    fn retire_receiver_checked(
-        &self,
-        _: &TaskDescriptor,
-        _: TaskIngressRetirement,
-    ) -> Result<(), HostRejection> {
-        Ok(())
-    }
-    fn install_inbound_capability(&self, _: &TaskDescriptor) -> Result<(), HostRejection> {
-        unreachable!("the Root fixture pauses before installation")
-    }
-    fn remove_inbound_capability(&self, _: &TaskDescriptor) {}
-    fn submit_runnable(
-        &self,
-        _: &TaskDescriptor,
-        _: TaskStatusReporter,
-    ) -> Result<Arc<dyn RunnableTask>, HostRejection> {
-        unreachable!("the Root fixture returns its explicit preparation refusal")
-    }
-    fn apply_task_domain(
-        &self,
-        _: &TaskDescriptor,
-        _: &novarocks_execution_types::TaskDomainUpdate,
-        _: TaskOperationId,
-    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
-        unreachable!("no task domains")
+    fn prepare(
+        self: Arc<Self>,
+        work: PreparationWork,
+        _: &novarocks_worker::StopToken,
+    ) -> Result<Arc<dyn PreparedTask>, PreparationFailure> {
+        let preparation = RootPreparation {
+            ready: Arc::default(),
+            child: PreparedResources::new(work.descriptor.identity(), None),
+            control: work.control,
+        };
+        self.0.lock().unwrap().take().unwrap()(&preparation);
+        Err(PreparationFailure {
+            failure: HostRejection::from_domain(
+                novarocks_execution_types::TaskFailureCategory::Execution,
+                RootPreparationReturned,
+            ),
+            cleanup: Some(Box::new(move || {
+                preparation.child.rollback_job(|| preparation.ready.wait())
+            })),
+        })
     }
 }
 pub(crate) struct OriginalRootNode {
@@ -190,7 +190,7 @@ impl Drop for OriginalRootNode {
 pub(crate) fn in_original_preparation<R: Send + 'static>(
     task: TaskIdentity,
     health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
-    callback: impl for<'a, 'b> FnOnce(&'b TaskPreparationContext<'a>) -> R + Send + 'static,
+    callback: impl FnOnce(&RootPreparation) -> R + Send + 'static,
 ) -> (R, Arc<OriginalRootNode>) {
     let result = Arc::new((Mutex::new(None), Condvar::new()));
     let output = result.clone();
@@ -198,7 +198,7 @@ pub(crate) fn in_original_preparation<R: Send + 'static>(
     let body_release = release.clone();
     let execution = Arc::new(RootCallbackHost(Mutex::new(Some(Box::new(
         move |preparation| {
-            let value = callback(&preparation);
+            let value = callback(preparation);
             *output.0.lock().unwrap() = Some(value);
             output.1.notify_all();
             let guard = body_release.0.lock().unwrap();
@@ -263,7 +263,7 @@ pub(crate) fn in_original_preparation<R: Send + 'static>(
     )
 }
 pub(crate) fn open_root_in_preparation(
-    preparation: &TaskPreparationContext<'_>,
+    preparation: &RootPreparation,
     pool: &Arc<RootProducerPool>,
     spec: RootResultWriteSpec,
     watermark: usize,
@@ -282,7 +282,7 @@ pub(crate) fn open_root_in_preparation(
 }
 
 pub(super) fn open_root_in_preparation_with_memory(
-    preparation: &TaskPreparationContext<'_>,
+    preparation: &RootPreparation,
     pool: &Arc<RootProducerPool>,
     spec: RootResultWriteSpec,
     watermark: usize,
@@ -290,21 +290,14 @@ pub(super) fn open_root_in_preparation_with_memory(
     observation: &LaneShards,
     binding: Option<&novarocks_execution::runtime::query_memory::QueryMemoryBinding>,
 ) -> Result<Arc<RpcRootResultSession>, TaskIoError> {
-    let child = crate::worker_task_execution::prepared_owner::BackendPreparationChild::register(
-        preparation,
-        health.clone(),
-    )
-    .unwrap();
-    child.begin_root_birth().unwrap();
-
+    let child = preparation.child.clone();
     let channel = match RootResultChannel::try_open_with_memory(spec, watermark, health, binding) {
         Ok(channel) => channel,
         Err(error) => {
-            child.root_birth_refused();
             return Err(io_error(error));
         }
     };
-    child.record_root_birth(&channel);
+    child.record_root_birth(&channel).unwrap();
     channel
         .bind_preparation_exit_waker(preparation.readiness_waker())
         .unwrap_or_else(|_| panic!("one original Root exit waker"));
@@ -448,7 +441,7 @@ impl Fixture {
     }
     fn with_task_control(
         gated: bool,
-        control: &TaskPreparationContext<'_>,
+        control: &RootPreparation,
         health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
     ) -> Self {
         let pool = RootProducerPool::try_new(
@@ -760,12 +753,7 @@ fn root_refuses_foreign_actual_task_control_before_creating_a_session() {
             preparation.runtime_control().identity(),
             channel.spec().task
         );
-        let child =
-            crate::worker_task_execution::prepared_owner::BackendPreparationChild::register(
-                preparation,
-                pool.execution_health(),
-            )
-            .unwrap();
+        let child = preparation.child.clone();
         let error = RpcRootResultSession::try_open_prepared(
             channel,
             &pool,

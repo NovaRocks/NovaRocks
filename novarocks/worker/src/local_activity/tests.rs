@@ -20,6 +20,7 @@
 use super::*;
 use crate::ManualClock;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
+use std::time::Duration;
 
 const TIMEOUT: Duration = Duration::from_millis(20);
 
