@@ -481,7 +481,7 @@ impl<'a> AnalyzerContext<'a> {
                         sq_info.subquery.span,
                     ));
                 }
-                let lhs = self.analyze_in_subquery_probe(select, scope, in_expr, sq_info.id)?;
+                let lhs = self.analyze_expr(in_expr, scope)?;
                 let inner_col = &resolved_sub.output_columns[0];
                 if lhs.value_type.logical_type() == ValueLogicalType::Json
                     || inner_col.value_type.logical_type() == ValueLogicalType::Json
@@ -1830,7 +1830,7 @@ impl<'a> AnalyzerContext<'a> {
         };
         let lhs_typed_list: Vec<TypedExpr> = lhs_items_ast
             .into_iter()
-            .map(|expr| self.analyze_in_subquery_probe(select, scope, expr, sq_info.id))
+            .map(|expr| self.analyze_expr(expr, scope))
             .collect::<Result<Vec<_>, _>>()?;
 
         let (resolved_sub, inner_scope) = match analyzed_right {
@@ -2285,50 +2285,6 @@ impl<'a> AnalyzerContext<'a> {
         }
 
         Ok(())
-    }
-
-    /// Reanalyze the original probe, preserving HAVING's SELECT alias resolution.
-    fn analyze_in_subquery_probe(
-        &self,
-        select: &ResolvedSelect,
-        scope: &AnalyzerScope,
-        expr: &ast::Expr,
-        subquery_id: usize,
-    ) -> Result<TypedExpr, AnalyzeError> {
-        let probe = match self.effects.try_scope(|| self.analyze_expr(expr, scope)) {
-            Ok(probe) => probe,
-            Err(error) if error.control_error().is_some() => return Err(error),
-            Err(error) => {
-                if !select
-                    .having
-                    .as_ref()
-                    .is_some_and(|having| expr_contains_placeholder(having, subquery_id))
-                {
-                    return Err(error);
-                }
-                let mut aliases = scope.clone();
-                for item in &select.projection {
-                    self.check_control()?;
-                    aliases.add_column_with_id(
-                        None,
-                        &item.output_name,
-                        item.output_column_id,
-                        item.expr.value_type.clone(),
-                    );
-                }
-                self.effects.try_scope(|| {
-                    let typed = self.analyze_expr(expr, &aliases)?;
-                    let typed = self.substitute_select_aliases(typed, &select.projection);
-                    if json_mark_operand(&typed.value_type) {
-                        Ok(typed)
-                    } else {
-                        Err(error)
-                    }
-                })?
-            }
-        };
-        self.effects.admit_selected_scope()?;
-        Ok(probe)
     }
 
     fn coerce_json_mark_operand(
@@ -3211,41 +3167,11 @@ impl<'a> AnalyzerContext<'a> {
         let mut group_by = Vec::with_capacity(group_by_exprs.len());
         for gb_expr in group_by_exprs {
             self.check_control()?;
-            match self
-                .effects
-                .try_scope(|| self.analyze_expr(gb_expr, &merged_scope))
-            {
-                Ok(typed) => {
-                    self.effects.admit_selected_scope()?;
-                    group_by.push(qualify_inner_shadowing_column_refs(
-                        typed,
-                        &inner_scope,
-                        outer_scope,
-                    ));
-                }
-                Err(error) if error.control_error().is_some() => return Err(error),
-                Err(_) => {
-                    let mut alias_scope = merged_scope.clone();
-                    for item in &projection {
-                        self.check_control()?;
-                        alias_scope.add_column_with_id(
-                            None,
-                            &item.output_name,
-                            item.output_column_id,
-                            item.expr.value_type.clone(),
-                        );
-                    }
-                    let typed = self
-                        .effects
-                        .try_scope(|| self.analyze_expr(gb_expr, &alias_scope))?;
-                    self.effects.admit_selected_scope()?;
-                    group_by.push(qualify_inner_shadowing_column_refs(
-                        self.substitute_select_aliases(typed, &projection),
-                        &inner_scope,
-                        outer_scope,
-                    ));
-                }
-            }
+            group_by.push(qualify_inner_shadowing_column_refs(
+                self.analyze_expr(gb_expr, &merged_scope)?,
+                &inner_scope,
+                outer_scope,
+            ));
         }
 
         // --- Detect aggregation ---
@@ -3262,51 +3188,15 @@ impl<'a> AnalyzerContext<'a> {
         }
         // --- HAVING ---
         let having = match &select.having {
-            Some(expr) => {
-                let prior_subqueries = self.collected_subqueries.borrow().len();
-                let analyzed = self
-                    .effects
-                    .try_scope(|| self.analyze_expr(expr, &merged_scope));
-                match analyzed {
-                    Ok(h) => {
-                        self.effects.admit_selected_scope()?;
-                        Some(qualify_inner_shadowing_column_refs(
-                            self.require_boolean_predicate(h, "HAVING clause", expr.span())?,
-                            &inner_scope,
-                            outer_scope,
-                        ))
-                    }
-                    Err(error) if error.control_error().is_some() => return Err(error),
-                    Err(_) => {
-                        self.collected_subqueries
-                            .borrow_mut()
-                            .truncate(prior_subqueries);
-                        let mut alias_scope = merged_scope.clone();
-                        for item in &projection {
-                            self.check_control()?;
-                            alias_scope.add_column_with_id(
-                                None,
-                                &item.output_name,
-                                item.output_column_id,
-                                item.expr.value_type.clone(),
-                            );
-                        }
-                        let h = self
-                            .effects
-                            .try_scope(|| self.analyze_expr(expr, &alias_scope))?;
-                        self.effects.admit_selected_scope()?;
-                        Some(qualify_inner_shadowing_column_refs(
-                            self.require_boolean_predicate(
-                                self.substitute_select_aliases(h, &projection),
-                                "HAVING clause",
-                                expr.span(),
-                            )?,
-                            &inner_scope,
-                            outer_scope,
-                        ))
-                    }
-                }
-            }
+            Some(expr) => Some(qualify_inner_shadowing_column_refs(
+                self.require_boolean_predicate(
+                    self.analyze_expr(expr, &merged_scope)?,
+                    "HAVING clause",
+                    expr.span(),
+                )?,
+                &inner_scope,
+                outer_scope,
+            )),
             None => None,
         };
 

@@ -1788,15 +1788,18 @@ impl<'a> AnalyzerContext<'a> {
             state.grouped.set(has_aggregation);
             state.enabled.set(true);
         }
-        // --- SELECT list (before GROUP BY so aliases are available) ---
+        // --- SELECT list (before GROUP BY so ordinals can reuse its items) ---
         let (projection, mut output_columns) =
             self.analyze_projection(&select.projection, &scope)?;
 
         if let Some(state) = self.grouping_scope.borrow().as_ref() {
             state.enabled.set(false);
         }
-        // --- GROUP BY (with SELECT alias fallback) ---
+        // --- GROUP BY ---
         let mut group_by = Vec::with_capacity(group_by_exprs.len());
+        // Repeated ordinals name one key. Grouping sets address the key union
+        // by position and have already removed repeated keys.
+        let mut seen_ordinals = std::collections::HashSet::new();
         for gb_expr in group_by_exprs {
             if let ast::Expr::Literal(ast::Literal {
                 kind:
@@ -1820,6 +1823,9 @@ impl<'a> AnalyzerContext<'a> {
                         ),
                         gb_expr.span(),
                     ));
+                }
+                if group_by_override.is_none() && !seen_ordinals.insert(pos) {
+                    continue;
                 }
                 let select_item = select.projection.get(pos - 1).ok_or_else(|| {
                     AnalyzeError::invalid_argument(
@@ -1851,44 +1857,14 @@ impl<'a> AnalyzerContext<'a> {
                 group_by.push(projection[pos - 1].expr.clone());
                 continue;
             }
-            match self
-                .effects
-                .try_scope(|| self.analyze_expr(gb_expr, &scope))
-            {
-                Ok(typed) => {
-                    self.effects.admit_selected_scope()?;
-                    if contains_subquery_placeholder(&typed) {
-                        return Err(AnalyzeError::unsupported_query_shape(
-                            "subquery is not supported in GROUP BY",
-                            gb_expr.span(),
-                        ));
-                    }
-                    group_by.push(typed);
-                }
-                Err(error) if error.control_error().is_some() => return Err(error),
-                Err(_) => {
-                    // Try SELECT aliases: GROUP BY alias_name
-                    let mut alias_scope = scope.clone();
-                    for item in &projection {
-                        if let Some(name) = &item.field_name {
-                            alias_scope.add_column(None, name, item.expr.value_type.clone());
-                        }
-                    }
-                    let typed = self
-                        .effects
-                        .try_scope(|| self.analyze_expr(gb_expr, &alias_scope))?;
-                    self.effects.admit_selected_scope()?;
-                    // Substitute alias ref with original expression
-                    let typed = self.substitute_select_aliases(typed, &projection);
-                    if contains_subquery_placeholder(&typed) {
-                        return Err(AnalyzeError::unsupported_query_shape(
-                            "subquery is not supported in GROUP BY",
-                            gb_expr.span(),
-                        ));
-                    }
-                    group_by.push(typed);
-                }
+            let typed = self.analyze_expr(gb_expr, &scope)?;
+            if contains_subquery_placeholder(&typed) {
+                return Err(AnalyzeError::unsupported_query_shape(
+                    "subquery is not supported in GROUP BY",
+                    gb_expr.span(),
+                ));
             }
+            group_by.push(typed);
         }
 
         for (ordinal, gb) in group_by.iter().enumerate() {
@@ -1918,44 +1894,12 @@ impl<'a> AnalyzerContext<'a> {
             state.enabled.set(true);
         }
         // --- HAVING ---
-        // Resolve against the FROM scope. If a HAVING reference matches a SELECT
-        // alias, substitute with the aliased expression so the emitter sees the
-        // real aggregate call (e.g. `total` → `sum(v)`).
         let having = match &select.having {
-            Some(expr) => {
-                let prior_subqueries = self.collected_subqueries.borrow().len();
-                let analyzed = self.effects.try_scope(|| self.analyze_expr(expr, &scope));
-                match analyzed {
-                    Ok(h) => {
-                        self.effects.admit_selected_scope()?;
-                        Some(self.require_boolean_predicate(h, "HAVING clause", expr.span())?)
-                    }
-                    Err(error) if error.control_error().is_some() => return Err(error),
-                    Err(_) => {
-                        self.collected_subqueries
-                            .borrow_mut()
-                            .truncate(prior_subqueries);
-                        // Maybe references a SELECT alias — build alias scope
-                        let mut alias_scope = scope.clone();
-                        for item in &projection {
-                            self.check_control()?;
-                            if let Some(name) = &item.field_name {
-                                alias_scope.add_column(None, name, item.expr.value_type.clone());
-                            }
-                        }
-                        let h = self
-                            .effects
-                            .try_scope(|| self.analyze_expr(expr, &alias_scope))?;
-                        self.effects.admit_selected_scope()?;
-                        // Substitute alias refs with real expressions
-                        Some(self.require_boolean_predicate(
-                            self.substitute_select_aliases(h, &projection),
-                            "HAVING clause",
-                            expr.span(),
-                        )?)
-                    }
-                }
-            }
+            Some(expr) => Some(self.require_boolean_predicate(
+                self.analyze_expr(expr, &scope)?,
+                "HAVING clause",
+                expr.span(),
+            )?),
             None => None,
         };
 
@@ -2015,258 +1959,6 @@ impl<'a> AnalyzerContext<'a> {
     /// Replace ColumnRef nodes that match SELECT aliases with the aliased expression.
     fn substitute_select_aliases(&self, expr: TypedExpr, projection: &[ProjectItem]) -> TypedExpr {
         self.substitute_select_aliases_inner(expr, projection, false)
-    }
-
-    /// Like [`substitute_select_aliases`] but only rewrites a `ColumnRef`
-    /// when the name does NOT also resolve as a column from the FROM scope.
-    /// SELECT items reference table columns far more often than they
-    /// reference earlier aliases, so suppress the rewrite whenever the
-    /// FROM column is in scope to avoid breaking semantics for queries
-    /// like `SELECT n + 1 AS n, (n + 1) * (n + 1) AS sq FROM t`.
-    fn substitute_select_aliases_for_select(
-        &self,
-        expr: TypedExpr,
-        projection: &[ProjectItem],
-        from_scope: &AnalyzerScope,
-    ) -> TypedExpr {
-        self.substitute_select_aliases_for_select_inner(expr, projection, from_scope, false)
-    }
-
-    #[recursive::recursive]
-    fn substitute_select_aliases_for_select_inner(
-        &self,
-        expr: TypedExpr,
-        projection: &[ProjectItem],
-        from_scope: &AnalyzerScope,
-        inside_agg: bool,
-    ) -> TypedExpr {
-        match expr.kind {
-            ExprKind::ColumnRef {
-                ref qualifier,
-                ref column,
-                ..
-            } if qualifier.is_none() && !inside_agg => {
-                if from_scope.resolve(None, column).is_ok() {
-                    // The FROM clause already binds this column; do not
-                    // shadow it with an earlier SELECT alias.
-                    return expr;
-                }
-                let col_lower = column.to_lowercase();
-                for item in projection {
-                    if item
-                        .field_name
-                        .as_ref()
-                        .is_some_and(|name| name.to_lowercase() == col_lower)
-                    {
-                        return item.expr.clone();
-                    }
-                }
-                expr
-            }
-            ExprKind::BooleanConnective { left, op, right } => TypedExpr {
-                value_type: expr.value_type.clone(),
-
-                kind: ExprKind::BooleanConnective {
-                    left: novarocks_sql_parser::ast::AstBox::new(
-                        self.substitute_select_aliases_for_select_inner(
-                            left.into_inner(),
-                            projection,
-                            from_scope,
-                            inside_agg,
-                        ),
-                    ),
-                    op,
-                    right: novarocks_sql_parser::ast::AstBox::new(
-                        self.substitute_select_aliases_for_select_inner(
-                            right.into_inner(),
-                            projection,
-                            from_scope,
-                            inside_agg,
-                        ),
-                    ),
-                },
-            },
-            ExprKind::FunctionCall {
-                name,
-                args,
-                distinct,
-                binding,
-                volatility,
-            } => {
-                let is_agg =
-                    crate::analyzer::functions::is_aggregate_function(self.function_catalog, &name);
-                TypedExpr {
-                    value_type: expr.value_type.clone(),
-
-                    kind: ExprKind::FunctionCall {
-                        name,
-                        args: args
-                            .into_iter()
-                            .map(|arg| {
-                                self.substitute_select_aliases_for_select_inner(
-                                    arg,
-                                    projection,
-                                    from_scope,
-                                    inside_agg || is_agg,
-                                )
-                            })
-                            .collect(),
-                        distinct,
-                        binding,
-                        volatility,
-                    },
-                }
-            }
-            ExprKind::LambdaFunction { params, body } => TypedExpr {
-                value_type: expr.value_type.clone(),
-
-                kind: ExprKind::LambdaFunction {
-                    params,
-                    body: novarocks_sql_parser::ast::AstBox::new(
-                        self.substitute_select_aliases_for_select_inner(
-                            body.into_inner(),
-                            projection,
-                            from_scope,
-                            inside_agg,
-                        ),
-                    ),
-                },
-            },
-            ExprKind::AggregateCall {
-                occurrence,
-                filter,
-                name,
-                args,
-                distinct,
-                order_by,
-                resolved,
-            } => TypedExpr {
-                value_type: expr.value_type.clone(),
-
-                kind: ExprKind::AggregateCall {
-                    occurrence,
-                    filter,
-                    name,
-                    args: args
-                        .into_iter()
-                        .map(|arg| {
-                            self.substitute_select_aliases_for_select_inner(
-                                arg, projection, from_scope, true,
-                            )
-                        })
-                        .collect(),
-                    distinct,
-                    order_by: order_by
-                        .into_iter()
-                        .map(|item| SortItem {
-                            expr: self.substitute_select_aliases_for_select_inner(
-                                item.expr, projection, from_scope, true,
-                            ),
-                            ..item
-                        })
-                        .collect(),
-                    resolved,
-                },
-            },
-            ExprKind::Cast {
-                cast_mode,
-                expr: inner,
-                target,
-                decimal_overflow_policy,
-            } => TypedExpr {
-                value_type: expr.value_type.clone(),
-
-                kind: ExprKind::Cast {
-                    cast_mode,
-                    expr: novarocks_sql_parser::ast::AstBox::new(
-                        self.substitute_select_aliases_for_select_inner(
-                            inner.into_inner(),
-                            projection,
-                            from_scope,
-                            inside_agg,
-                        ),
-                    ),
-                    target,
-                    decimal_overflow_policy,
-                },
-            },
-            ExprKind::Nested(inner) => TypedExpr {
-                value_type: expr.value_type.clone(),
-
-                kind: ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(
-                    self.substitute_select_aliases_for_select_inner(
-                        inner.into_inner(),
-                        projection,
-                        from_scope,
-                        inside_agg,
-                    ),
-                )),
-            },
-            ExprKind::IsNull {
-                expr: inner,
-                negated,
-            } => TypedExpr {
-                value_type: expr.value_type.clone(),
-
-                kind: ExprKind::IsNull {
-                    expr: novarocks_sql_parser::ast::AstBox::new(
-                        self.substitute_select_aliases_for_select_inner(
-                            inner.into_inner(),
-                            projection,
-                            from_scope,
-                            inside_agg,
-                        ),
-                    ),
-                    negated,
-                },
-            },
-            ExprKind::Case {
-                ieee_float_equality,
-                operand,
-                when_then,
-                else_expr,
-            } => TypedExpr {
-                value_type: expr.value_type.clone(),
-
-                kind: ExprKind::Case {
-                    ieee_float_equality,
-                    operand: operand.map(|expr| {
-                        novarocks_sql_parser::ast::AstBox::new(
-                            self.substitute_select_aliases_for_select_inner(
-                                expr.into_inner(),
-                                projection,
-                                from_scope,
-                                inside_agg,
-                            ),
-                        )
-                    }),
-                    when_then: when_then
-                        .into_iter()
-                        .map(|(when, then)| {
-                            (
-                                self.substitute_select_aliases_for_select_inner(
-                                    when, projection, from_scope, inside_agg,
-                                ),
-                                self.substitute_select_aliases_for_select_inner(
-                                    then, projection, from_scope, inside_agg,
-                                ),
-                            )
-                        })
-                        .collect(),
-                    else_expr: else_expr.map(|expr| {
-                        novarocks_sql_parser::ast::AstBox::new(
-                            self.substitute_select_aliases_for_select_inner(
-                                expr.into_inner(),
-                                projection,
-                                from_scope,
-                                inside_agg,
-                            ),
-                        )
-                    }),
-                },
-            },
-            _ => expr,
-        }
     }
 
     #[recursive::recursive]
@@ -2714,26 +2406,15 @@ impl<'a> AnalyzerContext<'a> {
     ) -> Result<(Vec<ProjectItem>, Vec<OutputColumn>), AnalyzeError> {
         let mut projection: Vec<ProjectItem> = Vec::new();
         let mut output_columns = Vec::new();
-        // StarRocks allows later SELECT items to reference earlier item
-        // aliases by name. Track those aliases in a parallel scope so name
-        // resolution succeeds; afterwards we rewrite every `ColumnRef` that
-        // matches an earlier alias to the alias's already-analyzed
-        // expression, so the codegen sees inlined expressions instead of
-        // unbound projection slot references.
-        let mut effective_scope = scope.clone();
-
         for item in items {
             self.check_control()?;
             match item {
                 ast::SelectItem::SingleColumn(column) => {
                     let expr = &column.expression;
                     if let Some(alias) = &column.alias {
-                        let typed = self.analyze_expr(expr, &effective_scope)?;
-                        let typed =
-                            self.substitute_select_aliases_for_select(typed, &projection, scope);
+                        let typed = self.analyze_expr(expr, scope)?;
                         let name = alias.value.clone();
-                        let projection_origin =
-                            self.keeps_described_projection_origin(expr, &effective_scope);
+                        let projection_origin = self.keeps_described_projection_origin(expr, scope);
                         let column_id = match &typed.kind {
                             ExprKind::ColumnRef { column_id, .. }
                                 if projection_origin
@@ -2754,8 +2435,7 @@ impl<'a> AnalyzerContext<'a> {
                             || matches!(expr, ast::Expr::Cast(_))
                             || is_grouping_call(expr)
                         {
-                            let logical =
-                                self.logical_output_type(Some(expr), &typed, &effective_scope)?;
+                            let logical = self.logical_output_type(Some(expr), &typed, scope)?;
                             self.factory
                                 .borrow_mut()
                                 .set_logical_type(column_id, logical);
@@ -2769,20 +2449,6 @@ impl<'a> AnalyzerContext<'a> {
 
                             is_internal: false,
                         });
-                        // Make the alias visible to later items in the same
-                        // projection list, but only if it does not already
-                        // collide with a column from the FROM scope; otherwise
-                        // the alias would shadow the underlying column and
-                        // future items would resolve to the alias expression
-                        // instead of the FROM column.
-                        if scope.resolve(None, &name).is_err() {
-                            effective_scope.add_column_with_id(
-                                None,
-                                &name,
-                                column_id,
-                                typed.value_type.clone(),
-                            );
-                        }
                         projection.push(ProjectItem {
                             field_name: Some(name.clone()),
                             expr: typed,
@@ -2790,11 +2456,8 @@ impl<'a> AnalyzerContext<'a> {
                             output_column_id: column_id,
                         });
                     } else {
-                        let typed = self.analyze_expr(expr, &effective_scope)?;
-                        let typed =
-                            self.substitute_select_aliases_for_select(typed, &projection, scope);
-                        let projection_origin =
-                            self.keeps_described_projection_origin(expr, &effective_scope);
+                        let typed = self.analyze_expr(expr, scope)?;
+                        let projection_origin = self.keeps_described_projection_origin(expr, scope);
                         let (name, column_id) = match &typed.kind {
                             ExprKind::ColumnRef {
                                 column_id, column, ..
@@ -2821,8 +2484,7 @@ impl<'a> AnalyzerContext<'a> {
                             || matches!(expr, ast::Expr::Cast(_))
                             || is_grouping_call(expr)
                         {
-                            let logical =
-                                self.logical_output_type(Some(expr), &typed, &effective_scope)?;
+                            let logical = self.logical_output_type(Some(expr), &typed, scope)?;
                             self.factory
                                 .borrow_mut()
                                 .set_logical_type(column_id, logical);

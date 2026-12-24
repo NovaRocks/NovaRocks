@@ -1659,10 +1659,10 @@ fn test_plan_query_builds_nested_anchor_chain() {
 }
 
 #[test]
-fn group_by_alias_expression_projects_aggregate_group_key() {
+fn group_by_expression_projects_aggregate_group_key() {
     let plan = parse_analyze_and_plan(
         sql_catalog![Numeric, Aggregate],
-        "SELECT o_orderkey % 2 AS g, count(*) FROM orders GROUP BY g ORDER BY g",
+        "SELECT o_orderkey % 2 AS g, count(*) FROM orders GROUP BY o_orderkey % 2 ORDER BY g",
     )
     .expect("planner should succeed");
 

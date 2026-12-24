@@ -790,17 +790,6 @@ fn assert_analysis_stops_at_cancel(sql: &str, cancel_at: usize) {
 }
 
 #[test]
-fn having_control_failure_does_not_retry_the_select_alias_scope() {
-    let prefix_checks = successful_analysis_checks("SELECT 1 AS total");
-    let sql = "SELECT 1 AS total HAVING total > 0";
-    assert!(successful_analysis_checks(sql) > prefix_checks);
-    // The prefix's final checkpoint is replaced by the first HAVING
-    // expression checkpoint. This reaches HAVING itself, before its
-    // legitimate name-resolution failure can trigger alias substitution.
-    assert_analysis_stops_at_cancel(sql, prefix_checks - 1);
-}
-
-#[test]
 fn wide_qualified_wildcard_observes_control_during_column_expansion() {
     let columns = (0..320)
         .map(|index| format!("1 AS c{index}"))
@@ -1901,10 +1890,6 @@ fn json_in_mark_admission_preserves_clause_and_json_evidence() {
             ApplyClause::Having,
         ),
         (
-            "select json_parse(cast(max(o_orderkey) as varchar)) as j from orders having false or j in (select json_parse('1'))",
-            ApplyClause::Having,
-        ),
-        (
             "select false or json_parse('{}') in (select json_parse('{}'))",
             ApplyClause::Projection,
         ),
@@ -1921,7 +1906,7 @@ fn json_in_mark_admission_preserves_clause_and_json_evidence() {
             ApplyClause::Where,
         ),
         (
-            "select json_parse(cast(max(o_orderkey) as varchar)) as j from orders having j in (select json_parse('1'))",
+            "select count(*) from orders having json_parse(cast(max(o_orderkey) as varchar)) in (select json_parse('1'))",
             ApplyClause::Having,
         ),
         (
@@ -3355,81 +3340,57 @@ fn any_match_requires_the_actual_boolean_lambda_result() {
 }
 
 #[test]
-fn select_alias_is_visible_to_later_projection_expression() {
-    let resolved = parse_raw_and_analyze(sql_catalog![Numeric], "SELECT 1 AS l, l + 1")
-        .expect("later projection item should resolve earlier alias");
-    let QueryBody::Select(sel) = &resolved.body else {
-        panic!("expected Select body");
-    };
-    assert_eq!(sel.projection.len(), 2);
-    let Some((novarocks_scalar_types::OperatorFunction::Add, [left, _])) =
-        crate::common::binary_operator::typed_operands(&sel.projection[1].expr)
-    else {
-        panic!("expected bound addition in second projection");
-    };
-    let ExprKind::Literal(crate::analysis::LiteralValue::Int(value)) = &left.kind else {
-        panic!("expected alias to be substituted with original literal");
-    };
-    assert_eq!(*value, 1);
+fn select_aliases_are_not_columns_of_their_own_select() {
+    let catalog = sql_catalog![Numeric, Text, Collection, Value, Conversion, Aggregate];
+    for sql in [
+        "SELECT 1 AS l, l + 1",
+        "SELECT IF(1 > rand(), CAST(ARRAY[] AS ARRAY(VARCHAR)), ARRAY[CAST('' AS VARCHAR)]) l, \
+             concat(ARRAY['a'], l)",
+        "SELECT o_orderkey + 1 AS l, count(*) FROM orders GROUP BY l",
+        "SELECT sum(o_orderkey) AS l FROM orders HAVING l > 10",
+        "SELECT sum(o_orderkey) AS l FROM orders HAVING l IN (SELECT 1)",
+        "SELECT 1 WHERE 1 IN (SELECT o_orderkey + 1 AS l FROM orders GROUP BY l)",
+        "SELECT 1 WHERE 1 IN (SELECT sum(o_orderkey) AS l FROM orders HAVING l > 10)",
+    ] {
+        let error = analyze(catalog, &parse_query(sql).unwrap(), &TestCatalog, "default")
+            .err()
+            .unwrap_or_else(|| panic!("{sql} must not resolve the alias"));
+        assert_eq!(error.kind(), AnalyzeErrorKind::UnknownColumn, "{sql}");
+        assert!(
+            error.to_string().contains("'l' cannot be resolved"),
+            "{sql}: {error}"
+        );
+    }
 }
 
 #[test]
-fn select_alias_inside_an_array_call_is_fully_substituted() {
-    fn contains_unresolved_l(expr: &TypedExpr) -> bool {
-        match &expr.kind {
-            ExprKind::ColumnRef {
-                qualifier, column, ..
-            } => qualifier.is_none() && column.eq_ignore_ascii_case("l"),
-            ExprKind::BooleanConnective { left, right, .. }
-            | ExprKind::Let {
-                initializer: left,
-                body: right,
-                ..
-            } => contains_unresolved_l(left) || contains_unresolved_l(right),
-            ExprKind::Cast { expr, .. }
-            | ExprKind::Nested(expr)
-            | ExprKind::IsNull { expr, .. } => contains_unresolved_l(expr),
-            ExprKind::FunctionCall { args, .. } | ExprKind::AggregateCall { args, .. } => {
-                args.iter().any(contains_unresolved_l)
-            }
-            ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
-                contains_unresolved_l(body)
-            }
-            ExprKind::Case {
-                operand,
-                when_then,
-                else_expr,
-                ..
-            } => {
-                operand
-                    .as_ref()
-                    .is_some_and(|expr| contains_unresolved_l(expr))
-                    || when_then.iter().any(|(when, then)| {
-                        contains_unresolved_l(when) || contains_unresolved_l(then)
-                    })
-                    || else_expr
-                        .as_ref()
-                        .is_some_and(|expr| contains_unresolved_l(expr))
-            }
-            _ => false,
-        }
-    }
-
+fn a_from_column_answers_a_name_shared_with_an_alias() {
     let resolved = parse_raw_and_analyze(
-        sql_catalog![Numeric, Text, Collection, Value, Conversion],
-        "SELECT IF(1 > rand(), CAST(ARRAY[] AS ARRAY(VARCHAR)), ARRAY[CAST('' AS VARCHAR)]) l, \
-             concat(ARRAY['a'], l)",
+        sql_catalog![Numeric, Aggregate],
+        "SELECT o_orderkey % 2 AS o_orderkey, o_orderkey + 1 AS n FROM orders \
+         GROUP BY o_orderkey HAVING o_orderkey > 0",
     )
-    .expect("analysis should succeed");
-    let QueryBody::Select(sel) = &resolved.body else {
-        panic!("expected Select body");
+    .unwrap();
+    let select = select_body(&resolved);
+    let ExprKind::ColumnRef { column_id: key, .. } = &select.group_by[0].kind else {
+        panic!("GROUP BY reads the FROM column");
     };
-    assert_eq!(sel.projection.len(), 2);
-    assert!(
-        !contains_unresolved_l(&sel.projection[1].expr),
-        "projection still contains unresolved alias reference: {:?}",
-        sel.projection[1].expr
-    );
+    for expr in [&select.projection[1].expr, select.having.as_ref().unwrap()] {
+        assert!(crate::analysis::any_expression(expr, |expr| matches!(
+            &expr.kind,
+            ExprKind::ColumnRef { column_id, .. } if column_id == key
+        )));
+    }
+}
+
+#[test]
+fn repeated_group_by_ordinals_name_one_key() {
+    let resolved = parse_raw_and_analyze(
+        sql_catalog![Numeric, Aggregate],
+        "SELECT o_orderkey % 2, count(*) FROM orders GROUP BY 1, 1, 1",
+    )
+    .unwrap();
+    assert_eq!(select_body(&resolved).group_by.len(), 1);
 }
 
 #[test]
@@ -4109,15 +4070,14 @@ fn grouping_arity_error_and_query_boundaries_are_original_and_local() {
         resolved.output_columns[0].value_type.data_type(),
         &DataType::Int32
     );
-    for sql in [
-        "SELECT a, grouping(a) FROM (VALUES (1)) t(a) GROUP BY 1",
-        "SELECT a AS x, grouping(a) FROM (VALUES (1)) t(a) GROUP BY x",
-    ] {
-        assert!(
-            parse_raw_and_analyze(sql_catalog![Value], sql).is_ok(),
-            "original GROUP BY author: {sql}"
-        );
-    }
+    assert!(
+        parse_raw_and_analyze(
+            sql_catalog![Value],
+            "SELECT a, grouping(a) FROM (VALUES (1)) t(a) GROUP BY 1",
+        )
+        .is_ok(),
+        "an ordinal names the grouping column"
+    );
 }
 
 #[test]
