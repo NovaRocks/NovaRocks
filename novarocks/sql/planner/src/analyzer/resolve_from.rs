@@ -148,14 +148,14 @@ impl<'a> super::AnalyzerContext<'a> {
         &self,
         join: &ast::Join,
         current_rel: Relation,
-        mut current_scope: AnalyzerScope,
+        current_scope: AnalyzerScope,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         self.check_control()?;
-        let (right_rel, mut right_scope) =
+        let (right_rel, right_scope) =
             self.analyze_from_with_outer(&join.right, Some(&current_scope))?;
         let (join_kind, constraint) = parse_join_operator(join.kind, join.criteria.as_ref());
 
-        let mut using_output = Vec::new();
+        let mut using = Vec::new();
         let condition = match constraint {
             Some(ast::JoinCriteria::On(on)) => {
                 // Build a merged scope for analyzing the ON condition
@@ -197,42 +197,16 @@ impl<'a> super::AnalyzerContext<'a> {
                         current_scope.resolve_at(None, &col_name, col_obj.span)?;
                     let (right_id, right_type) =
                         right_scope.resolve_at(None, &col_name, col_obj.span)?;
-                    // After a previous FULL OUTER USING the left side
-                    // carries a synthetic COALESCE for this column —
-                    // `coalesce(prev_left.id, prev_right.id)` — because
-                    // either side may be NULL-padded. The bare
-                    // `left.id` reference returned by
-                    // `current_scope.resolve` only sees ONE specific
-                    // side's binding, so a row whose id originated on
-                    // the other side compares as `NULL = right.id`
-                    // and never joins. Use the computed column when it
-                    // exists so the chained join matches on the merged
-                    // value (`coalesce(coalesce(t1.id, t2.id), t3.id)`,
-                    // and so on).
-                    let left_ref = if let Some(expr) = current_scope.computed_column_for(&col_name)
-                    {
-                        expr.clone()
-                    } else {
-                        TypedExpr {
-                            kind: ExprKind::ColumnRef {
-                                column_id: left_id,
-                                qualifier: None,
-                                column: col_name.clone(),
-                            },
-                            value_type: left_type,
-                        }
+                    let side = |column_id, value_type| TypedExpr {
+                        kind: ExprKind::ColumnRef {
+                            column_id,
+                            qualifier: None,
+                            column: col_name.clone(),
+                        },
+                        value_type,
                     };
-                    let right_ref = right_scope
-                        .computed_column_for(&col_name)
-                        .cloned()
-                        .unwrap_or(TypedExpr {
-                            kind: ExprKind::ColumnRef {
-                                column_id: right_id,
-                                qualifier: None,
-                                column: col_name.clone(),
-                            },
-                            value_type: right_type,
-                        });
+                    let left_ref = side(left_id, left_type);
+                    let right_ref = side(right_id, right_type);
                     let common = self.require_common_trino_type(
                         &left_ref.value_type,
                         &right_ref.value_type,
@@ -241,7 +215,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     let coerce = |value| self.coerce_common_value(value, &common, col_obj.span);
                     let (left_key, right_key) =
                         (coerce(left_ref.clone())?, coerce(right_ref.clone())?);
-                    let output = match join_kind {
+                    let value = match join_kind {
                         JoinKind::FullOuter => {
                             let padded = |mut expr: TypedExpr| {
                                 expr.value_type =
@@ -261,7 +235,32 @@ impl<'a> super::AnalyzerContext<'a> {
                         }
                         _ => left_key.clone(),
                     };
-                    using_output.push((col_name, left_id, right_id, output));
+                    let column_id = match &value.kind {
+                        // A described column that merges two inputs names no
+                        // origin table, so it needs an identity of its own.
+                        ExprKind::ColumnRef { column_id, .. }
+                            if self.factory.borrow().prepared_description.is_none() =>
+                        {
+                            *column_id
+                        }
+                        _ => {
+                            let id = self.alloc_column_id(
+                                None,
+                                col_name.clone(),
+                                value.value_type.clone(),
+                            );
+                            let logical = self.logical_output_type(None, &value, &current_scope)?;
+                            self.factory.borrow_mut().set_logical_type(id, logical);
+                            id
+                        }
+                    };
+                    using.push(UsingColumn {
+                        name: col_name,
+                        left: left_id,
+                        right: right_id,
+                        column_id,
+                        value,
+                    });
                     conds.push(self.analyze_binary_operator(
                         novarocks_scalar_types::OperatorFunction::Equal,
                         left_key,
@@ -300,33 +299,14 @@ impl<'a> super::AnalyzerContext<'a> {
             None => None,
         };
 
-        let prefer_right = matches!(join_kind, JoinKind::RightOuter);
-        match join_kind {
-            JoinKind::LeftSemi | JoinKind::LeftAnti => {}
-            JoinKind::RightSemi | JoinKind::RightAnti => current_scope = right_scope,
-            _ => {
-                match join_kind {
-                    JoinKind::LeftOuter => right_scope.mark_all_nullable(),
-                    JoinKind::RightOuter => current_scope.mark_all_nullable(),
-                    JoinKind::FullOuter => {
-                        current_scope.mark_all_nullable();
-                        right_scope.mark_all_nullable();
-                    }
-                    _ => {}
-                }
-                current_scope.merge(&right_scope);
-            }
-        }
-        if !using_output.is_empty() {
-            current_scope.apply_using_layout(&using_output, prefer_right);
-            current_scope.publish_using_columns(using_output);
-        }
+        let current_scope = AnalyzerScope::join(current_scope, right_scope, join_kind, &using);
         let current_rel = Relation::Join(novarocks_sql_parser::ast::AstBox::new(JoinRelation {
             naa_author: None,
             left: current_rel,
             right: right_rel,
             join_type: join_kind,
             condition,
+            using,
         }));
 
         Ok((current_rel, current_scope))

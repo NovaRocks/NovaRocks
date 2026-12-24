@@ -301,6 +301,26 @@ pub(crate) struct JoinRelation {
     pub join_type: JoinKind,
     /// `None` for CROSS JOIN.
     pub condition: Option<TypedExpr>,
+    /// The merged columns of a USING clause.
+    pub using: Vec<UsingColumn>,
+}
+
+/// A column that both join inputs share through USING.
+#[derive(Clone, Debug)]
+pub(crate) struct UsingColumn {
+    pub name: String,
+    pub left: ColumnId,
+    pub right: ColumnId,
+    /// The column that the unqualified name reads above the join.
+    pub column_id: ColumnId,
+    pub value: TypedExpr,
+}
+
+impl UsingColumn {
+    /// Whether the join has to compute this column above its inputs.
+    pub(crate) fn is_computed(&self) -> bool {
+        !matches!(&self.value.kind, ExprKind::ColumnRef { column_id, .. } if *column_id == self.column_id)
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -548,8 +548,12 @@ fn using_after_table_column_lists_uses_public_fields_and_correct_side() {
         panic!("SELECT")
     };
     assert_eq!(resolved.output_columns[0].field_name.as_deref(), Some("K"));
-    assert!(
-        matches!(&select.projection[0].expr.kind, ExprKind::FunctionCall {name, ..} if name == "coalesce")
+    let Some(Relation::Join(join)) = &select.from else {
+        panic!("JOIN")
+    };
+    assert_eq!(
+        select.projection[0].output_column_id,
+        join.using[0].column_id
     );
 }
 
@@ -5483,38 +5487,34 @@ fn p2_using_reference_keeps_analyzer_selected_id() {
 }
 
 #[test]
-fn p2_full_outer_using_coalesce_has_project_output_id() {
+fn every_reference_to_a_full_join_using_column_reads_one_merged_column() {
     let resolved = parse_and_analyze(
         sql_catalog![Value],
-        "SELECT k1 FROM t1 FULL OUTER JOIN t2 USING(k1)",
+        "SELECT k1, * FROM t1 FULL OUTER JOIN t2 USING(k1) WHERE k1 IS NOT NULL",
     )
     .expect("analysis succeeds");
-    let QueryBody::Select(select) = &resolved.body else {
-        panic!("expected Select body");
+    let select = select_body(&resolved);
+    let Some(crate::analysis::Relation::Join(join)) = &select.from else {
+        panic!("expected a join");
     };
-    let merged_item = &select.projection[0];
-    assert_ne!(
-        merged_item.output_column_id,
-        crate::column_id::ColumnId::UNSET,
-        "FULL OUTER USING merged projection must have a real output ColumnId"
-    );
-    assert_eq!(
-        merged_item.output_column_id, resolved.output_columns[0].column_id,
-        "FULL OUTER USING merged query output must expose the project output id"
-    );
-    let ExprKind::FunctionCall { name, args, .. } = &merged_item.expr.kind else {
-        panic!(
-            "expected FULL OUTER USING merged column to be COALESCE, got {:?}",
-            merged_item.expr.kind
-        );
+    let [merged] = join.using.as_slice() else {
+        panic!("expected one USING column");
+    };
+    let ExprKind::FunctionCall { name, args, .. } = &merged.value.kind else {
+        panic!("expected a coalesce, got {:?}", merged.value.kind);
     };
     assert_eq!(name, "coalesce");
-    assert_eq!(args.len(), 2);
-    assert!(
-        args.iter()
-            .all(|arg| matches!(arg.kind, ExprKind::ColumnRef { .. })),
-        "FULL OUTER USING merged expression should coalesce the two side ColumnRefs"
-    );
+    for (arg, side) in args.iter().zip([merged.left, merged.right]) {
+        assert!(matches!(arg.kind, ExprKind::ColumnRef { column_id, .. } if column_id == side));
+    }
+    for item in &select.projection[..2] {
+        assert_eq!(item.output_column_id, merged.column_id);
+        assert!(matches!(
+            item.expr.kind,
+            ExprKind::ColumnRef { column_id, .. } if column_id == merged.column_id
+        ));
+    }
+    assert!(resolved.output_columns[0].value_type.nullable());
 }
 
 #[test]

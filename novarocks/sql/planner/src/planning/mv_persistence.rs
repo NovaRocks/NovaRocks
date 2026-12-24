@@ -1663,7 +1663,12 @@ fn register_relation(
         }
         Relation::Join(join) => {
             register_relation(&join.left, builder)?;
-            register_relation(&join.right, builder)
+            register_relation(&join.right, builder)?;
+            for column in join.using.iter().filter(|column| column.is_computed()) {
+                let lineage = expression_lineage(&column.value, builder)?;
+                bind_column_lineage(column.column_id, lineage, builder)?;
+            }
+            Ok(())
         }
         Relation::Subquery {
             query,
@@ -2023,6 +2028,9 @@ fn collect_relation_expression_references(
         if let Some(condition) = &join.condition {
             collect_expression_references(condition, builder)?;
             collect_aggregates(condition, branch_ordinal, None, builder)?;
+        }
+        for column in &join.using {
+            collect_expression_references(&column.value, builder)?;
         }
     }
     Ok(())

@@ -30,6 +30,17 @@ pub(super) fn column_ref(column: &OutputColumn) -> TypedExpr {
     }
 }
 
+pub(super) fn pass_through(columns: &[OutputColumn]) -> Vec<ProjectItem> {
+    columns
+        .iter()
+        .map(|column| ProjectItem {
+            expr: column_ref(column),
+            output_name: column.name.clone(),
+            output_column_id: column.column_id,
+        })
+        .collect()
+}
+
 pub(crate) fn plan_output_columns(plan: &LogicalPlanNode) -> Result<Vec<OutputColumn>, String> {
     match &plan.kind {
         LogicalPlanKind::Scan(node) => Ok(node.columns.clone()),

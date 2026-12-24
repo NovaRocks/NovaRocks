@@ -20,6 +20,8 @@
 //! Every child position is listed once here. A caller that changes scope on
 //! the way down, or that reads only some children, returns
 //! [`Visit::SkipChildren`] and walks the positions it needs itself.
+//!
+//! Design: ADR-0388 (docs/adr/ADR-0388-guard-deep-expressions-by-stack-growth-and-planning-time.md)
 
 use std::convert::Infallible;
 
@@ -279,6 +281,11 @@ fn try_for_each_relation_expression<E>(
                 && !each(condition)?
             {
                 return Ok(false);
+            }
+            for column in join.using.iter().filter(|column| column.is_computed()) {
+                if !each(&column.value)? {
+                    return Ok(false);
+                }
             }
             Ok(try_for_each_relation_expression(&join.left, each)?
                 && try_for_each_relation_expression(&join.right, each)?)

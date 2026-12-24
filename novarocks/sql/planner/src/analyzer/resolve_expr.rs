@@ -391,12 +391,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 if let Some(parameter) = scope.lambda_parameter(&ident.value) {
                     return Ok(parameter);
                 }
-                // If the scope has a synthetic expression for this name
-                // (FULL OUTER USING column → COALESCE), return that
-                // expression directly so the merged value is computed.
-                if let Some(expr) = scope.computed_column_for(&ident.value) {
-                    return Ok(expr.clone());
-                }
                 let (column_id, value_type) = scope.resolve_at(None, &ident.value, ident.span)?;
                 Ok(TypedExpr {
                     kind: ExprKind::ColumnRef {

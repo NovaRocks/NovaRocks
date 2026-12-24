@@ -4784,7 +4784,14 @@ fn full_outer_using_freezes_the_common_decimal_type_and_operand_conversions() {
     use novarocks_scalar_types::TrinoCastMode;
 
     let sql = "SELECT k AS merged FROM (SELECT CAST(1 AS DECIMAL(3,0)) k) l FULL OUTER JOIN (SELECT CAST(1000 AS BIGINT) k) r USING(k)";
-    let typed = analyze_projection_expr(sql_catalog![Value], sql).unwrap();
+    let resolved = resolve_call_policy_query(sql);
+    let QueryBody::Select(select) = resolved.body else {
+        panic!("expected a SELECT");
+    };
+    let Some(crate::analysis::Relation::Join(join)) = &select.from else {
+        panic!("expected a join");
+    };
+    let typed = join.using[0].value.clone();
     let common_type = DataType::Decimal128(19, 0);
     assert_eq!(typed.value_type.data_type(), &common_type);
     let ExprKind::FunctionCall {

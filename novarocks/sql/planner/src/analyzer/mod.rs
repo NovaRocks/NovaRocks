@@ -2176,21 +2176,12 @@ impl<'a> AnalyzerContext<'a> {
         Ok((QueryBody::Select(sel), cols))
     }
 
-    fn keeps_described_projection_origin(
-        &self,
-        expression: &ast::Expr,
-        scope: &AnalyzerScope,
-    ) -> bool {
-        if self.factory.borrow().prepared_description.is_none() {
-            return true;
-        }
-        match expression {
-            ast::Expr::Identifier(identifier) => {
-                scope.computed_column_for(&identifier.value).is_none()
-            }
-            ast::Expr::Dereference(_) => true,
-            _ => false,
-        }
+    fn keeps_described_projection_origin(&self, expression: &ast::Expr) -> bool {
+        self.factory.borrow().prepared_description.is_none()
+            || matches!(
+                expression,
+                ast::Expr::Identifier(_) | ast::Expr::Dereference(_)
+            )
     }
 
     /// Analyze the SELECT projection list.
@@ -2209,7 +2200,7 @@ impl<'a> AnalyzerContext<'a> {
                     if let Some(alias) = &column.alias {
                         let typed = self.analyze_expr(expr, scope)?;
                         let name = alias.value.clone();
-                        let projection_origin = self.keeps_described_projection_origin(expr, scope);
+                        let projection_origin = self.keeps_described_projection_origin(expr);
                         let column_id = match &typed.kind {
                             ExprKind::ColumnRef { column_id, .. }
                                 if projection_origin
@@ -2251,7 +2242,7 @@ impl<'a> AnalyzerContext<'a> {
                         });
                     } else {
                         let typed = self.analyze_expr(expr, scope)?;
-                        let projection_origin = self.keeps_described_projection_origin(expr, scope);
+                        let projection_origin = self.keeps_described_projection_origin(expr);
                         let (name, column_id) = match &typed.kind {
                             ExprKind::ColumnRef {
                                 column_id, column, ..
@@ -2404,31 +2395,18 @@ impl<'a> AnalyzerContext<'a> {
         for (qualifier, col_name, col_id, value_type, field_name) in scope.iter_columns() {
             self.check_control()?;
             self.factory.borrow_mut().access.reference(*col_id, span);
-            let (typed, id) = if let Some(expr) = field_name
-                .as_deref()
-                .and_then(|name| scope.computed_column_for(name))
-            {
-                let id = self.alloc_column_id(None, col_name.clone(), expr.value_type.clone());
-                let logical = self.logical_output_type(None, expr, scope)?;
-                self.factory.borrow_mut().set_logical_type(id, logical);
-                (expr.clone(), id)
-            } else {
-                (
-                    TypedExpr {
-                        kind: ExprKind::ColumnRef {
-                            column_id: *col_id,
-                            qualifier: qualifier.clone(),
-                            column: col_name.clone(),
-                        },
-                        value_type: value_type.clone(),
-                    },
-                    *col_id,
-                )
+            let typed = TypedExpr {
+                kind: ExprKind::ColumnRef {
+                    column_id: *col_id,
+                    qualifier: qualifier.clone(),
+                    column: col_name.clone(),
+                },
+                value_type: value_type.clone(),
             };
             output_columns.push(OutputColumn {
                 aliased: false,
                 field_name: field_name.clone(),
-                column_id: id,
+                column_id: *col_id,
                 name: col_name.clone(),
                 value_type: typed.value_type.clone(),
 
@@ -2437,7 +2415,7 @@ impl<'a> AnalyzerContext<'a> {
             projection.push(ProjectItem {
                 expr: typed,
                 output_name: col_name.clone(),
-                output_column_id: id,
+                output_column_id: *col_id,
             });
         }
         Ok(())
@@ -2578,8 +2556,16 @@ impl<'a> AnalyzerContext<'a> {
                 Ok(())
             }
             Relation::Join(join_rel) => {
-                self.collect_relation_scope(&join_rel.left, scope)?;
-                self.collect_relation_scope(&join_rel.right, scope)?;
+                let mut left = self.new_scope();
+                self.collect_relation_scope(&join_rel.left, &mut left)?;
+                let mut right = self.new_scope();
+                self.collect_relation_scope(&join_rel.right, &mut right)?;
+                scope.merge(&AnalyzerScope::join(
+                    left,
+                    right,
+                    join_rel.join_type,
+                    &join_rel.using,
+                ));
                 Ok(())
             }
             Relation::GenerateSeries(gs) => {

@@ -24,7 +24,8 @@ use crate::planner::payload::*;
 use novarocks_scalar_types::PureCompileControl;
 
 use super::output::{
-    adapt_plan_output, adapt_plan_output_with_qualifier, column_ref, plan_output_columns,
+    adapt_plan_output, adapt_plan_output_with_qualifier, column_ref, pass_through,
+    plan_output_columns,
 };
 use super::relation::{plan_set_operation_scoped, plan_values};
 use super::select::{OutputPositions, plan_select_scoped};
@@ -368,17 +369,6 @@ fn apply_query_modifiers(
         );
     }
     Ok(plan)
-}
-
-fn pass_through(columns: &[OutputColumn]) -> Vec<ProjectItem> {
-    columns
-        .iter()
-        .map(|column| ProjectItem {
-            expr: column_ref(column),
-            output_name: column.name.clone(),
-            output_column_id: column.column_id,
-        })
-        .collect()
 }
 
 // ---------------------------------------------------------------------------

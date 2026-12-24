@@ -303,3 +303,59 @@ fn repeated_output_names_and_ordinals_grow_the_plan_with_the_query_text() {
     ));
     assert!(grouped <= 4 * item, "{grouped} for {item}");
 }
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "A long join chain compiles on a bounded planning stack and the test joins the thread."
+)]
+fn a_full_join_computes_each_using_column_once() {
+    std::thread::Builder::new()
+        .stack_size(8 * 1024 * 1024)
+        .spawn(check_using_columns_are_computed_once)
+        .expect("spawn")
+        .join()
+        .expect("planning thread");
+}
+
+fn check_using_columns_are_computed_once() {
+    const JOINS: usize = 40;
+    let mut from = String::from("t t0");
+    for n in 1..=JOINS {
+        from += &format!(" FULL JOIN t t{n} USING (k)");
+    }
+    let terms: Vec<_> = (0..1600).map(|n| format!("k <> {n}")).collect();
+    let coalesces = |sql: &str| calls(&plan(sql), "builtin.scalar/coalesce/v1");
+    assert_eq!(
+        coalesces(&format!(
+            "SELECT k FROM {from} WHERE {}",
+            terms.join(" OR ")
+        )),
+        JOINS
+    );
+    assert_eq!(
+        coalesces(
+            "SELECT k, count(*) FROM t a FULL JOIN t b USING (k) GROUP BY k HAVING k > 0 ORDER BY k"
+        ),
+        1
+    );
+    assert_eq!(
+        coalesces("SELECT * FROM t a FULL JOIN t b USING (k, v) ORDER BY k, v"),
+        2
+    );
+}
+
+#[test]
+fn a_nested_subquery_reads_the_merged_using_column() {
+    for sql in [
+        "SELECT k FROM t a FULL JOIN t b USING (k) WHERE EXISTS (SELECT 1 FROM t c WHERE c.v = k)",
+        "SELECT v FROM t WHERE k IN (SELECT k FROM t a FULL JOIN t b USING (k) WHERE k IN (SELECT v FROM t))",
+        "SELECT k FROM t a LEFT JOIN t b USING (k) RIGHT JOIN t c USING (k) FULL JOIN t d USING (k)",
+        "SELECT x.k FROM (t a FULL JOIN t b USING (k)) JOIN t x ON x.k = k",
+        "SELECT k, e FROM t a FULL JOIN t b USING (k) CROSS JOIN UNNEST(ARRAY[k]) AS u(e)",
+    ] {
+        plan(sql);
+    }
+    let error = rejection("SELECT a.k FROM t a FULL JOIN t b USING (k)");
+    assert_eq!(error.kind(), AnalyzeErrorKind::UnknownColumn, "{error}");
+}
