@@ -908,25 +908,24 @@ fn decode_core_channel(
         .ok_or_else(|| missing(path.clone().field("policy"), "policy is required"))?;
     validate_runtime_filter_policy(policy_wire)?;
     let channel_id = RuntimeFilterChannelId::new(wire.channel_id);
-    let producers_path = path.clone().field("producers");
-    let producer = match wire.producers.as_slice() {
-        [] => None,
-        [producer] => Some(decode_producer(
-            producer,
-            channel_id,
-            contract.clone(),
-            usize::try_from(policy_wire.max_contribution_bytes).map_err(|_| {
-                invalid(
-                    path.clone().field("policy"),
-                    "max contribution bytes does not fit usize",
-                )
-            })?,
-            producers_path.index(0),
-        )?),
-        _ => {
-            return Err(invalid(producers_path, "channel has more than one producer").into());
-        }
-    };
+    let producer = wire
+        .producer
+        .as_ref()
+        .map(|producer| {
+            decode_producer(
+                producer,
+                channel_id,
+                contract.clone(),
+                usize::try_from(policy_wire.max_contribution_bytes).map_err(|_| {
+                    invalid(
+                        path.clone().field("policy"),
+                        "max contribution bytes does not fit usize",
+                    )
+                })?,
+                path.clone().field("producer"),
+            )
+        })
+        .transpose()?;
     let mut consumers = Vec::new();
     for (index, consumer) in wire.consumers.iter().enumerate() {
         let item_path = path.clone().field("consumers").index(index);

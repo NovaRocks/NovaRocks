@@ -38,9 +38,7 @@ pub enum ExplainLevel {
 fn runtime_filter_purpose(filter: &novarocks_physical_plan::RuntimeFilter) -> &'static str {
     use novarocks_physical_plan::RuntimeFilterProducerTarget;
 
-    // A finalized channel requires a producer. Presence and content demand
-    // have one producer, and the reduction separates TopN from join key domains.
-    match filter.producers[0].target {
+    match filter.producer.target {
         RuntimeFilterProducerTarget::JoinBuildKey { .. } => "dynamic filter",
         RuntimeFilterProducerTarget::AggregateTopNKey { .. } => "top-N ordered bound",
         RuntimeFilterProducerTarget::JoinBuildPresence => "join build presence filter",

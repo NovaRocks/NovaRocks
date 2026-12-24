@@ -373,7 +373,8 @@ impl WaitGraph {
             work.step()?;
             let filter_node = WaitNode::Filter(filter.id);
             graph.dependencies.entry(filter_node).or_default();
-            for producer in &filter.producers {
+            {
+                let producer = &filter.producer;
                 work.step()?;
                 let operator = OperatorRef {
                     fragment: producer.endpoint.fragment,

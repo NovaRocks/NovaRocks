@@ -23,10 +23,7 @@
 //! whole plan. Keep the original endpoint indices for FE deployment, and
 //! copy only the assigned identity to each fragment endpoint.
 
-use crate::{
-    FragmentId, NodeId, PhysicalPlan, RuntimeFilterBindingRole, RuntimeFilterEqualityWitness,
-    RuntimeFilterId,
-};
+use crate::{FragmentId, NodeId, PhysicalPlan, RuntimeFilterBindingRole, RuntimeFilterId};
 use std::{collections::BTreeMap, fmt, num::NonZeroU32, ops::Range};
 
 /// One plan-global runtime-filter binding identity, and the endpoint it names.
@@ -90,27 +87,14 @@ type Attachment = (FragmentId, RuntimeFilterId);
 pub(crate) struct RuntimeFilterBindingIndex {
     pub bindings: Vec<RuntimeFilterBinding>,
     ranges: BTreeMap<Attachment, Range<usize>>,
-    witnesses: BTreeMap<Attachment, Vec<RuntimeFilterEqualityWitness>>,
 }
 
 impl RuntimeFilterBindingIndex {
-    pub fn local(
-        &self,
-        fragment: FragmentId,
-        filter: RuntimeFilterId,
-    ) -> (&[RuntimeFilterBinding], &[RuntimeFilterEqualityWitness]) {
-        let key = (fragment, filter);
-        let bindings = self
-            .ranges
-            .get(&key)
+    pub fn local(&self, fragment: FragmentId, filter: RuntimeFilterId) -> &[RuntimeFilterBinding] {
+        self.ranges
+            .get(&(fragment, filter))
             .map(|range| &self.bindings[range.clone()])
-            .unwrap_or_default();
-        let witnesses = self
-            .witnesses
-            .get(&key)
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        (bindings, witnesses)
+            .unwrap_or_default()
     }
 
     pub fn derive<E: From<RuntimeFilterBindingError>>(
@@ -121,24 +105,12 @@ impl RuntimeFilterBindingIndex {
         let mut index = Self::default();
         for filter in plan.runtime_filters().values() {
             observe()?;
-            for witness in &filter.equality_witnesses {
-                observe()?;
-                index
-                    .witnesses
-                    .entry((witness.fragment, filter.id))
-                    .or_default()
-                    .push(*witness);
-            }
-            for (i, producer) in filter.producers.iter().enumerate() {
-                observe()?;
-                groups
-                    .entry((producer.endpoint.fragment, filter.id))
-                    .or_default()
-                    .push((
-                        producer.endpoint.node,
-                        RuntimeFilterBindingRole::Producer(i),
-                    ));
-            }
+            observe()?;
+            let producer = &filter.producer.endpoint;
+            groups
+                .entry((producer.fragment, filter.id))
+                .or_default()
+                .push((producer.node, RuntimeFilterBindingRole::Producer));
             for (i, consumer) in filter.consumers.iter().enumerate() {
                 observe()?;
                 groups

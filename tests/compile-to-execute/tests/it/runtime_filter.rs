@@ -251,20 +251,16 @@ fn partitioned_join_executes_its_remote_scan_filter_with_sparse_unsigned_binding
             let filters = &mut wire.cuts.as_mut().unwrap().runtime_filters;
             let expected = if id == PROBE {
                 assert_eq!(filters.len(), if scope { 2 } else { 1 });
-                assert!(
-                    filters
-                        .iter()
-                        .all(|f| f.producers.is_empty() && f.equality_witnesses.is_empty())
-                );
+                assert!(filters.iter().all(|f| f.producer.is_none()));
                 assert_eq!(filters[0].consumers[0].binding_id, Some(1));
                 filters[0].consumers[0].binding_id = Some(consumer_id);
                 vec![consumer_id]
             } else if id == JOINER {
                 assert_eq!(filters.len(), 1);
                 assert!(filters[0].consumers.is_empty());
-                assert_eq!(filters[0].equality_witnesses.len(), 1);
-                assert_eq!(filters[0].producers[0].binding_id, Some(2));
-                filters[0].producers[0].binding_id = Some(producer_id);
+                let producer = filters[0].producer.as_mut().unwrap();
+                assert_eq!(producer.binding_id, Some(2));
+                producer.binding_id = Some(producer_id);
                 vec![producer_id]
             } else {
                 assert_eq!(id, BUILD);
@@ -319,7 +315,7 @@ fn partitioned_join_executes_its_remote_scan_filter_with_sparse_unsigned_binding
         AggregateFunctions
             .contribute(worker.catalog_builder_mut())
             .unwrap();
-        let (published, chunks, records) = run_partitioned_membership_for_test(
+        let run = run_partitioned_membership_for_test(
             programs.remove(&BUILD).unwrap(),
             probe,
             programs.remove(&JOINER).unwrap(),
@@ -328,21 +324,89 @@ fn partitioned_join_executes_its_remote_scan_filter_with_sparse_unsigned_binding
             consumer_id,
             Arc::new(worker.seal().unwrap()),
         );
-        assert_eq!(published, BTreeSet::from([7, 8, 20]));
-        assert_eq!(records, ["published"]);
-        let mut rows = Vec::new();
-        for chunk in chunks {
-            let column = |i: usize| {
-                chunk.columns()[i]
-                    .as_any()
-                    .downcast_ref::<Int64Array>()
-                    .unwrap()
-            };
-            for i in 0..chunk.len() {
-                rows.push((column(0).value(i), column(1).value(i)));
-            }
-        }
-        rows.sort();
-        assert_eq!(rows, [(7, 70), (20, 200), (20, 201)]);
+        assert_eq!(run.published, BTreeSet::from([7, 8, 20]));
+        assert_eq!(run.records, ["published"]);
+        assert_eq!(joined_rows(&run.chunks), [(7, 70), (20, 200), (20, 201)]);
     }
+}
+
+fn joined_rows(chunks: &[novarocks_execution::exec::chunk::Chunk]) -> Vec<(i64, i64)> {
+    let mut rows = Vec::new();
+    for chunk in chunks {
+        let column = |ordinal: usize| {
+            chunk.columns()[ordinal]
+                .as_any()
+                .downcast_ref::<arrow::array::Int64Array>()
+                .unwrap()
+        };
+        for row in 0..chunk.len() {
+            rows.push((column(0).value(row), column(1).value(row)));
+        }
+    }
+    rows.sort_unstable();
+    rows
+}
+
+/// Both keys are BIGINT, so reading the first key on both sides still joins
+/// correctly. The published set and the scan's row counts tell them apart.
+#[test]
+fn the_second_equality_key_filters_by_its_own_columns() {
+    use arrow::{array::Int64Array, record_batch::RecordBatch};
+    use novarocks_execution::exec::pipeline::builder::run_partitioned_membership_for_test;
+    use novarocks_local_compiler::{
+        compile_fragment,
+        testkit::{
+            runtime_filter::{BUILD, JOINER, PROBE, partitioned_packages_on_second_key},
+            scan::{FixtureControl, connectors, options},
+        },
+        validate_fragment_connectors,
+    };
+    use std::collections::{BTreeMap, BTreeSet};
+
+    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
+    let mut programs = partitioned_packages_on_second_key()
+        .into_iter()
+        .map(|(id, package)| {
+            let checked =
+                validate_fragment_connectors(package, &connectors(), &FixtureControl).unwrap();
+            let program = compile_fragment(
+                checked,
+                &functions,
+                options((id == JOINER).then_some(1)),
+                &FixtureControl,
+            )
+            .unwrap();
+            (id, Arc::new(program))
+        })
+        .collect::<BTreeMap<_, _>>();
+    let probe = programs.remove(&PROBE).unwrap();
+    let scan = probe.scan_inputs().keys().next().unwrap();
+    let schema = probe.graph().nodes()[scan.index()]
+        .output_layout()
+        .schema()
+        .clone();
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Int64Array::from(vec![1, 2, 3, 1, 2])),
+            Arc::new(Int64Array::from(vec![7, 19, 7, 30, 30])),
+        ],
+    )
+    .unwrap();
+    let mut worker = ExecutionFunctionSetBuilder::new();
+    AggregateFunctions
+        .contribute(worker.catalog_builder_mut())
+        .unwrap();
+    let run = run_partitioned_membership_for_test(
+        programs.remove(&BUILD).unwrap(),
+        probe,
+        programs.remove(&JOINER).unwrap(),
+        batch,
+        2,
+        1,
+        Arc::new(worker.seal().unwrap()),
+    );
+    assert_eq!(run.published, BTreeSet::from([7, 19]));
+    assert_eq!(run.filtered, [(5, 3)]);
+    assert_eq!(joined_rows(&run.chunks), [(1, 7), (2, 19)]);
 }

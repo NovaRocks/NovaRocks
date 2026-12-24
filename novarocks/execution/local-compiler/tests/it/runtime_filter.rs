@@ -232,7 +232,7 @@ fn broadcast_join_produces_the_filter_its_probe_scan_consumes_in_one_fragment() 
     let package = broadcast(Rf::blocking());
     let filter = &package.cuts().runtime_filters[0];
     assert_eq!(filter.id, FILTER);
-    assert_eq!(filter.producers[0].binding_id.get(), 1);
+    assert_eq!(filter.producer.as_ref().unwrap().binding_id.get(), 1);
     assert_eq!(filter.consumers[0].binding_id.get(), 2);
     let program = compile(&package, None).unwrap();
     assert_producer(&program, 1, FilterNullSemantics::NeverMatches);
@@ -266,12 +266,8 @@ fn partitioned_producer_and_consumer_compile_in_their_own_fragments() {
     let join = &joiner.cuts().runtime_filters[0];
     assert_eq!((scan.id, join.id), (FILTER, FILTER));
     assert_eq!(scan.consumers[0].binding_id.get(), 1);
-    assert_eq!(join.producers[0].binding_id.get(), 2);
-    assert!(
-        scan.producers.is_empty()
-            && scan.equality_witnesses.is_empty()
-            && join.consumers.is_empty()
-    );
+    assert_eq!(join.producer.as_ref().unwrap().binding_id.get(), 2);
+    assert!(scan.producer.is_none() && join.consumers.is_empty());
 
     let consumer = compile(&probe, None).unwrap();
     assert_consumer(&consumer, 1, FilterNullSemantics::NeverMatches);
@@ -292,6 +288,58 @@ fn partitioned_producer_and_consumer_compile_in_their_own_fragments() {
         producer.scan_inputs().is_empty(),
         "the producer-only fragment has no consumer site"
     );
+}
+
+#[test]
+fn the_second_equality_key_binds_its_own_columns() {
+    let program = compile(
+        &broadcast_on_second_key(Rf {
+            consumer: Consumer::ProbeKey,
+            ..Rf::blocking()
+        }),
+        None,
+    )
+    .unwrap();
+    let join = node_of(&program, |kind| {
+        matches!(kind, ProgramNodeKind::Join { .. })
+    });
+    let ProgramNodeKind::Join {
+        condition,
+        runtime_filters,
+        runtime_filter_consumers,
+        ..
+    } = program.graph().nodes()[join.index()].kind()
+    else {
+        unreachable!()
+    };
+    assert_eq!(condition.keys().len(), 2);
+    let [producer] = runtime_filters.as_slice() else {
+        panic!("one producer: {runtime_filters:?}");
+    };
+    let [consumer] = runtime_filter_consumers.as_slice() else {
+        panic!("one probe consumer: {runtime_filter_consumers:?}");
+    };
+    assert_eq!((producer.key_ordinal, consumer.key_ordinal), (1, 1));
+    assert_eq!(producer.expr_id, condition.keys()[1].build);
+    assert_eq!(consumer.expr_id, condition.keys()[1].probe);
+
+    // The scan in another fragment reads the column of the same key.
+    let probe = partitioned_packages_on_second_key().remove(&PROBE).unwrap();
+    let program = compile(&probe, None).unwrap();
+    let scan = node_of(&program, |kind| {
+        matches!(kind, ProgramNodeKind::Scan { .. })
+    });
+    let ProgramNodeKind::Scan {
+        runtime_filters, ..
+    } = program.graph().nodes()[scan.index()].kind()
+    else {
+        unreachable!()
+    };
+    let [consumer] = runtime_filters.as_slice() else {
+        panic!("one scan consumer: {runtime_filters:?}");
+    };
+    let (unit, root) = crate::units::compiled_root(&program, consumer.expr_id);
+    assert_eq!(unit.input(root.use_id).unwrap().ordinal, 1);
 }
 
 // Admitting, keying and rooting runtime-filter sites is observed work: a

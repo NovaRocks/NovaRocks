@@ -26,8 +26,7 @@ use std::sync::Arc;
 use novarocks_physical_plan::wait_graph::{CycleWitness, OperatorRef, WaitGraph, WaitGraphError};
 use novarocks_physical_plan::{
     FragmentId as PhysicalFragmentId, JoinDistribution, NodeId, NodeKind, PhysicalPlan,
-    RuntimeFilter, RuntimeFilterId, RuntimeFilterProducer,
-    RuntimeFilterProducerTarget as PhysicalProducerTarget,
+    RuntimeFilter, RuntimeFilterId, RuntimeFilterProducerTarget as PhysicalProducerTarget,
 };
 use novarocks_plan_codec::{PhysicalEncodeError, runtime_filter_comparator_digest};
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
@@ -67,10 +66,7 @@ pub(crate) enum AttemptRuntimeFilterNullOrder {
 }
 #[derive(Clone, Debug)]
 pub(crate) enum AttemptRuntimeFilterBindingRoleFacts {
-    Producer {
-        #[cfg(test)]
-        target: Option<AttemptRuntimeFilterProducerTarget>,
-    },
+    Producer,
     Consumer {
         capabilities: Vec<AttemptRuntimeFilterArtifactCapability>,
         activation: AttemptRuntimeFilterConsumerActivation,
@@ -97,11 +93,6 @@ pub(crate) enum AttemptRuntimeFilterLateApplyGranularity {
     RowGroup,
     Split,
     File,
-}
-#[cfg(test)]
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum AttemptRuntimeFilterProducerTarget {
-    JoinBuildKey { ordinal: u32 },
 }
 #[cfg(test)]
 #[derive(Clone, Debug)]
@@ -174,15 +165,13 @@ impl AttemptRuntimeFilterFacts {
         for binding in bindings {
             let filter = &plan.runtime_filters()[&binding.filter];
             let role = match binding.role {
-                novarocks_physical_plan::RuntimeFilterBindingRole::Producer(index) => {
-                    completed_producer_role(filter, &filter.producers[index])?
+                novarocks_physical_plan::RuntimeFilterBindingRole::Producer => {
+                    AttemptRuntimeFilterBindingRoleFacts::Producer
                 }
                 novarocks_physical_plan::RuntimeFilterBindingRole::Consumer(index) => {
                     let consumer = &filter.consumers[index];
                     let scan_type = match consumer.target {
-                        novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField {
-                            ..
-                        }
+                        novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField
                         | novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScan
                         | novarocks_physical_plan::RuntimeFilterConsumerTarget::ContentDemandScan =>
                         {
@@ -209,9 +198,7 @@ impl AttemptRuntimeFilterFacts {
                             })?;
                             Some(&value.ty)
                         }
-                        novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey {
-                            ..
-                        }
+                        novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey
                         | novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan => {
                             None
                         }
@@ -231,14 +218,14 @@ impl AttemptRuntimeFilterFacts {
                         filter.consumers[index].target,
                         novarocks_physical_plan::RuntimeFilterConsumerTarget::ContentDemandScan
                     ),
-                    novarocks_physical_plan::RuntimeFilterBindingRole::Producer(_) => false,
+                    novarocks_physical_plan::RuntimeFilterBindingRole::Producer => false,
                 },
                 required_scope: match binding.role {
                     novarocks_physical_plan::RuntimeFilterBindingRole::Consumer(index) => matches!(
                         filter.consumers[index].target,
                         novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan
                     ),
-                    novarocks_physical_plan::RuntimeFilterBindingRole::Producer(_) => false,
+                    novarocks_physical_plan::RuntimeFilterBindingRole::Producer => false,
                 },
             });
         }
@@ -280,13 +267,7 @@ fn producer_wait(
     plan: &PhysicalPlan,
     filter: &RuntimeFilter,
 ) -> Result<RuntimeFilterProducerWait, String> {
-    let [producer] = filter.producers.as_ref() else {
-        return Err(format!(
-            "runtime filter {} has {} producers instead of one",
-            filter.id.get(),
-            filter.producers.len()
-        ));
-    };
+    let producer = &filter.producer;
     match producer.target {
         PhysicalProducerTarget::JoinBuildKey { .. } => {
             let distribution = plan
@@ -404,66 +385,6 @@ fn completed_consumer_capabilities(
     .collect()
 }
 
-fn completed_producer_role(
-    filter: &RuntimeFilter,
-    producer: &RuntimeFilterProducer,
-) -> Result<AttemptRuntimeFilterBindingRoleFacts, String> {
-    validate_producer_target(filter, producer)?;
-    #[cfg(test)]
-    let target = producer_target_facts(filter, producer);
-    Ok(AttemptRuntimeFilterBindingRoleFacts::Producer {
-        #[cfg(test)]
-        target,
-    })
-}
-
-fn validate_producer_target(
-    filter: &RuntimeFilter,
-    producer: &RuntimeFilterProducer,
-) -> Result<(), String> {
-    match producer.target {
-        PhysicalProducerTarget::AggregateTopNKey { .. }
-        | PhysicalProducerTarget::ContentDemand { .. }
-        | PhysicalProducerTarget::JoinBuildPresence => {}
-        PhysicalProducerTarget::JoinBuildKey { equality } => {
-            filter
-                .equality_witnesses
-                .iter()
-                .find(|candidate| candidate.id == equality)
-                .ok_or_else(|| {
-                    format!(
-                        "runtime filter {} producer names absent equality witness {}",
-                        filter.id.get(),
-                        equality.get()
-                    )
-                })?;
-        }
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-fn producer_target_facts(
-    filter: &RuntimeFilter,
-    producer: &RuntimeFilterProducer,
-) -> Option<AttemptRuntimeFilterProducerTarget> {
-    match producer.target {
-        PhysicalProducerTarget::JoinBuildKey { equality } => {
-            Some(AttemptRuntimeFilterProducerTarget::JoinBuildKey {
-                ordinal: filter
-                    .equality_witnesses
-                    .iter()
-                    .find(|candidate| candidate.id == equality)
-                    .expect("producer target validation found its equality witness")
-                    .key_ordinal,
-            })
-        }
-        PhysicalProducerTarget::AggregateTopNKey { .. }
-        | PhysicalProducerTarget::ContentDemand { .. }
-        | PhysicalProducerTarget::JoinBuildPresence => None,
-    }
-}
-
 fn validate_consumer_target(
     consumer: &novarocks_physical_plan::RuntimeFilterConsumer,
     scan_type: Option<&novarocks_physical_plan::ValueType>,
@@ -474,7 +395,7 @@ fn validate_consumer_target(
     };
 
     match &consumer.target {
-        PhysicalConsumerTarget::JoinProbeKey { .. } => match consumer.apply_point {
+        PhysicalConsumerTarget::JoinProbeKey => match consumer.apply_point {
             PhysicalApplyPoint::NodeInput { .. } => Ok(()),
             PhysicalApplyPoint::NodeOutput | PhysicalApplyPoint::ScanSource => {
                 Err("a join probe runtime filter applies to a named join input".to_string())
@@ -489,7 +410,7 @@ fn validate_consumer_target(
             }
             Ok(())
         }
-        PhysicalConsumerTarget::ScanField { .. }
+        PhysicalConsumerTarget::ScanField
         | PhysicalConsumerTarget::ContentDemandScan
         | PhysicalConsumerTarget::AggregateTopNScan => {
             scan_type.ok_or_else(|| {
@@ -510,7 +431,7 @@ fn consumer_target_facts(
     };
 
     match &consumer.target {
-        PhysicalConsumerTarget::JoinProbeKey { .. } => match consumer.apply_point {
+        PhysicalConsumerTarget::JoinProbeKey => match consumer.apply_point {
             PhysicalApplyPoint::NodeInput { input_ordinal } => {
                 AttemptRuntimeFilterConsumerTarget::DirectInput { input_ordinal }
             }
@@ -518,7 +439,7 @@ fn consumer_target_facts(
                 unreachable!("consumer target validation requires a named join input")
             }
         },
-        PhysicalConsumerTarget::ScanField { .. }
+        PhysicalConsumerTarget::ScanField
         | PhysicalConsumerTarget::ContentDemandScan
         | PhysicalConsumerTarget::AggregateTopNScan
         | PhysicalConsumerTarget::RequiredScopeScan => {
@@ -708,79 +629,11 @@ pub(crate) fn feedback_value_type_supported(value: &arrow::datatypes::DataType) 
 mod tests {
     use arrow::datatypes::DataType;
     use novarocks_physical_plan::{
-        JoinSide, RuntimeFilterApplyPoint as PhysicalApplyPoint, RuntimeFilterConsumer,
-        RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterEqualityWitness,
-        RuntimeFilterEqualityWitnessId, RuntimeFilterNullSemantics, RuntimeFilterPolicy, ValueId,
-        ValueType,
+        RuntimeFilterApplyPoint as PhysicalApplyPoint, RuntimeFilterConsumer,
+        RuntimeFilterEndpoint, ValueId,
     };
 
     use super::*;
-
-    fn join_build_producer() -> RuntimeFilterProducer {
-        RuntimeFilterProducer {
-            endpoint: RuntimeFilterEndpoint {
-                fragment: PhysicalFragmentId::new(1),
-                node: NodeId::new(7),
-                values: Box::from([ValueId::new(1)]),
-            },
-            apply_point: PhysicalApplyPoint::NodeInput { input_ordinal: 1 },
-            target: PhysicalProducerTarget::JoinBuildKey {
-                equality: RuntimeFilterEqualityWitnessId::new(1),
-            },
-        }
-    }
-
-    fn membership_filter(producers: Vec<RuntimeFilterProducer>) -> RuntimeFilter {
-        RuntimeFilter {
-            id: RuntimeFilterId::new(3),
-            domain: RuntimeFilterDomain::Membership {
-                ty: ValueType::new(DataType::Int64, false),
-                null_semantics: RuntimeFilterNullSemantics::NeverMatches,
-            },
-            equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
-                id: RuntimeFilterEqualityWitnessId::new(1),
-                fragment: PhysicalFragmentId::new(1),
-                join: NodeId::new(7),
-                key_ordinal: 2,
-                domain_side: JoinSide::Right,
-            }]),
-            producers: producers.into_boxed_slice(),
-            consumers: Box::from([]),
-            policy: RuntimeFilterPolicy {
-                max_contribution_bytes: 1 << 20,
-                max_artifact_bytes: 1 << 22,
-            },
-        }
-    }
-
-    /// A join build key names an equality witness; deployment names the key
-    /// ordinal that witness proves, because that is what it matches against
-    /// the join it is attached to.
-    #[test]
-    fn a_join_build_producer_deploys_the_key_ordinal_its_witness_proves() {
-        let filter = membership_filter(vec![join_build_producer()]);
-        let role = completed_producer_role(&filter, &filter.producers[0])
-            .expect("the witness this producer names is in the filter");
-        let AttemptRuntimeFilterBindingRoleFacts::Producer { target, .. } = role else {
-            panic!("a producer binding has a producer role");
-        };
-        assert!(matches!(
-            target,
-            Some(AttemptRuntimeFilterProducerTarget::JoinBuildKey { ordinal: 2 })
-        ));
-    }
-
-    /// A producer naming a witness this filter does not have is refused: the
-    /// key ordinal would otherwise be read off whichever witness happened to
-    /// be first.
-    #[test]
-    fn a_producer_naming_an_absent_equality_witness_is_refused() {
-        let mut filter = membership_filter(vec![join_build_producer()]);
-        filter.equality_witnesses = Box::from([]);
-        let error = completed_producer_role(&filter, &filter.producers[0])
-            .expect_err("an absent witness has no key ordinal");
-        assert!(error.contains("absent equality witness"), "{error}");
-    }
 
     /// A probe-side consumer applies to one named join input. Applying it
     /// anywhere else would filter rows the join never compares.
@@ -797,9 +650,7 @@ mod tests {
                 novarocks_physical_plan::RuntimeFilterArtifactCapability::Membership,
             ]),
             activation: novarocks_physical_plan::RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey {
-                equality: RuntimeFilterEqualityWitnessId::new(1),
-            },
+            target: novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey,
         };
         let role = completed_consumer_role(&consumer, None).expect("a probe key names its input");
         let AttemptRuntimeFilterBindingRoleFacts::Consumer {
@@ -830,9 +681,7 @@ mod tests {
                 novarocks_physical_plan::RuntimeFilterArtifactCapability::Membership,
             ]),
             activation: novarocks_physical_plan::RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField {
-                equality: RuntimeFilterEqualityWitnessId::new(1),
-            },
+            target: novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField,
         };
         let ty = novarocks_physical_plan::ValueType::new(DataType::Int32, true);
         let role = completed_consumer_role(&consumer, Some(&ty)).expect("scan type is pinned");
@@ -894,12 +743,12 @@ mod tests {
             },
         ] {
             let mut other = filter(BROADCAST_FILTER);
-            other.producers[0].target = target;
+            other.producer.target = target;
             assert_eq!(producer_wait(&plan, &other), Ok(AllTasks), "{target:?}");
         }
 
         let mut elsewhere = filter(BROADCAST_FILTER);
-        elsewhere.producers[0].endpoint.node = NodeId::new(u32::MAX);
+        elsewhere.producer.endpoint.node = NodeId::new(u32::MAX);
         assert!(
             producer_wait(&plan, &elsewhere)
                 .unwrap_err()

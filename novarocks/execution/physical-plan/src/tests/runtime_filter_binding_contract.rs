@@ -31,9 +31,7 @@ fn content_demand_binding_rejects_an_ordinary_scan_field() {
     let mut errors = crate::validation::ValidationContext::new();
     crate::validation::validate_runtime_filter_matrix(&filter, "content demand", &mut errors);
     assert!(errors.into_vec().is_empty());
-    filter.consumers[0].target = RuntimeFilterConsumerTarget::ScanField {
-        equality: RuntimeFilterEqualityWitnessId::new(1),
-    };
+    filter.consumers[0].target = RuntimeFilterConsumerTarget::ScanField;
     let mut errors = crate::validation::ValidationContext::new();
     crate::validation::validate_runtime_filter_matrix(&filter, "content demand", &mut errors);
     assert!(
@@ -51,7 +49,7 @@ fn plan_numbering_follows_each_fragments_own_attachment_order_and_endpoint_index
     // A second filter whose endpoints interleave with the checked ones. The
     // owner is a pure numbering over the plan, so this unchecked plan pins
     // the order alone: fragment attachments in their own (unsorted) order,
-    // producers before consumers, each role at its exact endpoint index.
+    // the producer before the consumers, each at its exact endpoint index.
     let extra_id = RuntimeFilterId::new(7);
     let mut extra = checked.runtime_filters()[&RuntimeFilterId::new(BROADCAST_FILTER)].clone();
     extra.id = extra_id;
@@ -60,28 +58,18 @@ fn plan_numbering_follows_each_fragments_own_attachment_order_and_endpoint_index
         node: checked.fragments()[&FragmentId::new(fragment)].root(),
         values: Box::default(),
     };
-    let producer = extra.producers[0].clone();
-    extra.producers = Box::from([
-        RuntimeFilterProducer {
-            endpoint: endpoint(BROADCAST_FRAGMENT),
-            ..producer.clone()
-        },
-        RuntimeFilterProducer {
-            endpoint: endpoint(PARTITIONED_CONSUMER_FRAGMENT),
-            ..producer
-        },
-    ]);
+    extra.producer.endpoint = endpoint(BROADCAST_FRAGMENT);
     let consumer = extra.consumers[0].clone();
-    extra.consumers = Box::from([
-        RuntimeFilterConsumer {
-            endpoint: endpoint(PARTITIONED_PRODUCER_FRAGMENT),
-            ..consumer.clone()
-        },
-        RuntimeFilterConsumer {
-            endpoint: endpoint(BROADCAST_FRAGMENT),
-            ..consumer
-        },
-    ]);
+    extra.consumers = [
+        PARTITIONED_PRODUCER_FRAGMENT,
+        BROADCAST_FRAGMENT,
+        PARTITIONED_CONSUMER_FRAGMENT,
+    ]
+    .map(|fragment| RuntimeFilterConsumer {
+        endpoint: endpoint(fragment),
+        ..consumer.clone()
+    })
+    .into();
     let attachments: BTreeMap<u32, Vec<u32>> = BTreeMap::from([
         (PARTITIONED_PRODUCER_FRAGMENT, vec![7, PARTITIONED_FILTER]),
         (BROADCAST_FRAGMENT, vec![7, BROADCAST_FILTER]),
@@ -138,13 +126,13 @@ fn plan_numbering_follows_each_fragments_own_attachment_order_and_endpoint_index
         numbered,
         [
             binding(1, 7, 101, node(101), Consumer(0)),
-            binding(2, 101, 101, node(101), Producer(0)),
-            binding(3, 7, 412, node(412), Producer(0)),
+            binding(2, 101, 101, node(101), Producer),
+            binding(3, 7, 412, node(412), Producer),
             binding(4, 7, 412, node(412), Consumer(1)),
-            binding(5, 410, 412, node(412), Producer(0)),
+            binding(5, 410, 412, node(412), Producer),
             binding(6, 410, 412, node(412), Consumer(0)),
             binding(7, 101, 900, partitioned_scan, Consumer(0)),
-            binding(8, 7, 900, node(900), Producer(1)),
+            binding(8, 7, 900, node(900), Consumer(2)),
         ]
     );
     assert_eq!(legacy_v1_numbering(&plan).unwrap(), numbered);

@@ -305,7 +305,7 @@ pub(crate) fn plan_runtime_filters<H, F: ValueSchemaCreationFactory<H>>(
     let mut planned = PlannedRuntimeFilters::default();
     for filter in &package.cuts().runtime_filters {
         work.step()?;
-        for producer in &filter.producers {
+        if let Some(producer) = &filter.producer {
             work.step()?;
             plan_producer(
                 package,
@@ -406,7 +406,7 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
         work.step()?;
         return Ok(());
     }
-    let RuntimeFilterProducerTarget::JoinBuildKey { equality } = producer.target else {
+    let RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal } = producer.target else {
         return ordered::plan_producer(
             package,
             filter,
@@ -418,20 +418,6 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
         );
     };
     let (contract, null_semantics) = membership_contract(filter, node, factory, work)?;
-    let witness = filter
-        .equality_witnesses
-        .iter()
-        .find(|witness| witness.id == equality)
-        .ok_or(FragmentCompileError::Invalid(
-            "runtime-filter producer names an absent equality witness",
-        ))?;
-    work.step()?;
-    if witness.fragment != fragment.id() || witness.join != node {
-        return Err(FragmentCompileError::Invalid(
-            "runtime-filter producer witness names another join",
-        )
-        .into());
-    }
     let join = fragment
         .nodes()
         .get(&node)
@@ -448,14 +434,6 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
             FragmentCompileError::Invalid("runtime-filter producer outside a hash join").into(),
         );
     };
-    // The local build input is the physical build side, so only a witness
-    // whose domain is the build side names a local build key.
-    if witness.domain_side != *build_side {
-        return Err(FragmentCompileError::Invalid(
-            "runtime-filter witness domain side differs from the join build side",
-        )
-        .into());
-    }
     if producer.apply_point
         != (RuntimeFilterApplyPoint::NodeInput {
             input_ordinal: build_side.input_ordinal(),
@@ -467,12 +445,12 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
         .into());
     }
     let key_ordinal =
-        usize::try_from(witness.key_ordinal).map_err(|_| CompileControlError::ResourceExhausted)?;
+        usize::try_from(key_ordinal).map_err(|_| CompileControlError::ResourceExhausted)?;
     let key = condition
         .keys()
         .get(key_ordinal)
         .ok_or(FragmentCompileError::Invalid(
-            "runtime-filter witness names an absent join key",
+            "runtime-filter producer names an absent join key",
         ))?;
     let build_key = match build_side {
         novarocks_physical_plan::JoinSide::Left => key.left,
@@ -534,9 +512,9 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
             work.step()?;
             return Ok(());
         }
-        RuntimeFilterConsumerTarget::ScanField { .. }
-        | RuntimeFilterConsumerTarget::ContentDemandScan => {}
-        RuntimeFilterConsumerTarget::JoinProbeKey { .. } => {
+        RuntimeFilterConsumerTarget::ScanField | RuntimeFilterConsumerTarget::ContentDemandScan => {
+        }
+        RuntimeFilterConsumerTarget::JoinProbeKey => {
             return plan_join_consumer(package, filter, bound, planned, factory, work);
         }
         RuntimeFilterConsumerTarget::AggregateTopNScan => {
@@ -643,16 +621,24 @@ fn plan_join_consumer<H, F: ValueSchemaCreationFactory<H>>(
     let consumer = &bound.consumer;
     let binding_id = bound.binding_id;
     let node = consumer.endpoint.node;
-    let RuntimeFilterConsumerTarget::JoinProbeKey { equality } = consumer.target else {
-        return Err(FragmentCompileError::Invalid("expected join probe-key target").into());
+    // The probe side compares the key its own join builds the filter from.
+    let key_ordinal = match &filter.producer {
+        Some(producer) if producer.endpoint.node == node => match producer.target {
+            RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal } => key_ordinal,
+            _ => {
+                return Err(FragmentCompileError::Invalid(
+                    "join probe consumer has no join build-key producer",
+                )
+                .into());
+            }
+        },
+        _ => {
+            return Err(FragmentCompileError::Invalid(
+                "join probe consumer is not on its producer's join",
+            )
+            .into());
+        }
     };
-    let witness = filter
-        .equality_witnesses
-        .iter()
-        .find(|w| w.id == equality)
-        .ok_or(FragmentCompileError::Invalid(
-            "join probe consumer has no equality witness",
-        ))?;
     let join = fragment
         .nodes()
         .get(&node)
@@ -670,15 +656,6 @@ fn plan_join_consumer<H, F: ValueSchemaCreationFactory<H>>(
         )
         .into());
     };
-    if witness.fragment != fragment.id()
-        || witness.join != node
-        || witness.domain_side != *build_side
-    {
-        return Err(FragmentCompileError::Invalid(
-            "join probe consumer equality witness differs from its join",
-        )
-        .into());
-    }
     if consumer.apply_point
         != (RuntimeFilterApplyPoint::NodeInput {
             input_ordinal: build_side.opposite().input_ordinal(),
@@ -703,7 +680,7 @@ fn plan_join_consumer<H, F: ValueSchemaCreationFactory<H>>(
     )?;
     let (contract, null_semantics) = membership_contract(filter, node, factory, work)?;
     let key_ordinal =
-        usize::try_from(witness.key_ordinal).map_err(|_| CompileControlError::ResourceExhausted)?;
+        usize::try_from(key_ordinal).map_err(|_| CompileControlError::ResourceExhausted)?;
     let pair = condition
         .keys()
         .get(key_ordinal)

@@ -441,29 +441,21 @@ pub fn scan_filter(
             crate::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let equality = RuntimeFilterEqualityWitnessId::new(101);
     let filter = RuntimeFilter {
         id: filter_id,
         domain: RuntimeFilterDomain::Membership {
             ty: ty(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
-            id: equality,
-            fragment: fragment_id,
-            join,
-            key_ordinal: 0,
-            domain_side: JoinSide::Right,
-        }]),
-        producers: Box::from([RuntimeFilterProducer {
+        producer: RuntimeFilterProducer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: fragment_id,
                 node: join,
                 values: Box::from([build_value]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-            target: RuntimeFilterProducerTarget::JoinBuildKey { equality },
-        }]),
+            target: RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 },
+        },
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: fragment_id,
@@ -478,7 +470,7 @@ pub fn scan_filter(
             activation: RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
                 late_apply: LateApplyGranularity::Batch,
             },
-            target: RuntimeFilterConsumerTarget::ScanField { equality },
+            target: RuntimeFilterConsumerTarget::ScanField,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
@@ -807,8 +799,7 @@ fn aggregate_topn_filter_fixture(indirect: bool) -> (Fragment, RuntimeFilter) {
             inclusive: true,
             comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        equality_witnesses: Box::default(),
-        producers: Box::from([RuntimeFilterProducer {
+        producer: RuntimeFilterProducer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: fragment_id,
                 node: aggregate,
@@ -825,7 +816,7 @@ fn aggregate_topn_filter_fixture(indirect: bool) -> (Fragment, RuntimeFilter) {
                 direction: SortDirection::Ascending,
                 null_ordering: NullOrdering::Last,
             },
-        }]),
+        },
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: fragment_id,

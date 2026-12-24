@@ -71,7 +71,6 @@ const SCAN: NodeId = NodeId::new(10);
 const JOIN: NodeId = NodeId::new(13);
 const VALUES: NodeId = NodeId::new(30);
 const FILTER: RuntimeFilterId = RuntimeFilterId::new(31);
-const EQUALITY: RuntimeFilterEqualityWitnessId = RuntimeFilterEqualityWitnessId::new(41);
 /// The fragment's slice of the plan numbering: the producer, then the
 /// consumer.
 const PRODUCER_BINDING: u32 = 1;
@@ -327,22 +326,15 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
             ty: int64(),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
-            id: EQUALITY,
-            fragment: FRAGMENT,
-            join: JOIN,
-            key_ordinal: 0,
-            domain_side: JoinSide::Right,
-        }]),
-        producers: Box::from([RuntimeFilterProducer {
+        producer: RuntimeFilterProducer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: FRAGMENT,
                 node: JOIN,
                 values: Box::from([build]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-            target: RuntimeFilterProducerTarget::JoinBuildKey { equality: EQUALITY },
-        }]),
+            target: RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 },
+        },
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: FRAGMENT,
@@ -355,7 +347,7 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
                 RuntimeFilterArtifactCapability::EmptyDomain,
             ]),
             activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: RuntimeFilterConsumerTarget::ScanField { equality: EQUALITY },
+            target: RuntimeFilterConsumerTarget::ScanField,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1 << 20,

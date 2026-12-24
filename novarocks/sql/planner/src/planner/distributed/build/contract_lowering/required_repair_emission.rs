@@ -128,8 +128,7 @@ impl RequiredRepairEmission {
                 ty: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
                 null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
             },
-            equality_witnesses: Box::default(),
-            producers: Box::new([RuntimeFilterProducer {
+            producer: RuntimeFilterProducer {
                 endpoint: RuntimeFilterEndpoint {
                     fragment: join_fragment,
                     node: join_node,
@@ -139,7 +138,7 @@ impl RequiredRepairEmission {
                     input_ordinal: 1,
                 },
                 target: RuntimeFilterProducerTarget::JoinBuildPresence,
-            }]),
+            },
             consumers: scans
                 .values()
                 .map(|&(scan_fragment, scan_node)| RuntimeFilterConsumer {

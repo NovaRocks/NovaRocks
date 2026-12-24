@@ -183,38 +183,23 @@ impl<'a> FragmentCutDerivation<'a> {
     }
 }
 
-fn copy_cut_items<T: Clone>(
-    items: &[T],
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Box<[T]>, CompileControlError> {
-    items
-        .iter()
-        .map(|item| {
-            work.step()?;
-            Ok(item.clone())
-        })
-        .collect()
-}
-
 pub(crate) fn local_filter(
     source: &crate::RuntimeFilter,
     bindings: &[RuntimeFilterBinding],
-    witnesses: &[crate::RuntimeFilterEqualityWitness],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<crate::FragmentRuntimeFilter, CompileControlError> {
-    let mut producers = Vec::new();
+    let mut producer = None;
     let mut consumers = Vec::new();
     for binding in bindings {
         work.step()?;
         let binding_id = binding.binding_id;
         match binding.role {
-            RuntimeFilterBindingRole::Producer(i) => {
-                let producer = &source.producers[i];
-                producers.push(crate::FragmentRuntimeFilterProducer {
+            RuntimeFilterBindingRole::Producer => {
+                producer = Some(crate::FragmentRuntimeFilterProducer {
                     binding_id,
-                    endpoint: producer.endpoint.clone(),
-                    apply_point: producer.apply_point,
-                    target: producer.target,
+                    endpoint: source.producer.endpoint.clone(),
+                    apply_point: source.producer.apply_point,
+                    target: source.producer.target,
                 });
             }
             RuntimeFilterBindingRole::Consumer(i) => {
@@ -228,8 +213,7 @@ pub(crate) fn local_filter(
     Ok(crate::FragmentRuntimeFilter {
         id: source.id,
         domain: source.domain.clone(),
-        equality_witnesses: copy_cut_items(witnesses, work)?,
-        producers: producers.into_boxed_slice(),
+        producer,
         consumers: consumers.into_boxed_slice(),
     })
 }
@@ -327,8 +311,8 @@ fn fragment_cuts_from_edges(
         let Some(filter) = plan.runtime_filters().get(id) else {
             return Ok(None);
         };
-        let (bindings, witnesses) = derivation.filters.local(fragment_id, *id);
-        runtime_filters.push(local_filter(filter, bindings, witnesses, work)?);
+        let bindings = derivation.filters.local(fragment_id, *id);
+        runtime_filters.push(local_filter(filter, bindings, work)?);
     }
     Ok(Some(FragmentCuts {
         inbound: inbound.into_boxed_slice(),
@@ -1470,27 +1454,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
             ));
         }
         validate_runtime_filter_domain(&filter.domain, path, errors);
-        let mut witness_ids = BTreeSet::new();
-        let witnesses = runtime_filter_witness_index(&filter.equality_witnesses);
-        for witness in &filter.equality_witnesses {
-            work.step()?;
-            if witness.fragment != fragment.id() || !witness_ids.insert(witness.id) {
-                errors.push(ValidationError::new(
-                    path,
-                    "runtime filter equality witness must be local and unique",
-                ));
-            } else {
-                validate_runtime_filter_equality_witness(
-                    fragment,
-                    witness,
-                    &filter.domain,
-                    path,
-                    errors,
-                );
-            }
-        }
-
-        for producer in &filter.producers {
+        if let Some(producer) = &filter.producer {
             work.step()?;
             if !bindings.insert(producer.binding_id) {
                 errors.push(ValidationError::new(
@@ -1523,7 +1487,6 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 );
                 validate_runtime_filter_producer_target(
                     fragment,
-                    &witnesses,
                     &producer.endpoint,
                     producer.apply_point,
                     producer.target,
@@ -1575,8 +1538,10 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 );
                 validate_runtime_filter_consumer_semantics(
                     fragment,
-                    &witnesses,
-                    None,
+                    filter
+                        .producer
+                        .as_ref()
+                        .map(|producer| (&producer.endpoint, producer.target)),
                     &filter.domain,
                     consumer,
                     &mut indexes,
@@ -1585,7 +1550,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 );
             }
         }
-        if filter.producers.is_empty() && filter.consumers.is_empty() {
+        if filter.producer.is_none() && filter.consumers.is_empty() {
             errors.push(ValidationError::new(
                 path,
                 "attached runtime filter has no endpoint in this fragment",

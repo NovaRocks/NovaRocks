@@ -157,8 +157,7 @@ pub(super) fn finish_join_build_filter_plan() -> PhysicalPlan {
     use novarocks_physical_plan::{
         EdgeDestination, EdgePartitioning, EdgeSource, RuntimeFilter, RuntimeFilterApplyPoint,
         RuntimeFilterArtifactCapability, RuntimeFilterConsumer, RuntimeFilterConsumerActivation,
-        RuntimeFilterConsumerTarget, RuntimeFilterDomain, RuntimeFilterEqualityWitness,
-        RuntimeFilterEqualityWitnessId, RuntimeFilterId, RuntimeFilterPolicy,
+        RuntimeFilterConsumerTarget, RuntimeFilterDomain, RuntimeFilterId, RuntimeFilterPolicy,
         RuntimeFilterProducer, RuntimeFilterProducerTarget,
     };
 
@@ -356,29 +355,21 @@ pub(super) fn finish_join_build_filter_plan() -> PhysicalPlan {
         )
         .unwrap();
 
-    let equality = RuntimeFilterEqualityWitnessId::new(40);
     let filter = RuntimeFilter {
         id: filter_id,
         domain: RuntimeFilterDomain::Membership {
             ty: ty.clone(),
             null_semantics: novarocks_physical_plan::RuntimeFilterNullSemantics::NeverMatches,
         },
-        equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
-            id: equality,
-            fragment: join_fragment,
-            join,
-            key_ordinal: 0,
-            domain_side: JoinSide::Right,
-        }]),
-        producers: Box::from([RuntimeFilterProducer {
+        producer: RuntimeFilterProducer {
             endpoint: novarocks_physical_plan::RuntimeFilterEndpoint {
                 fragment: join_fragment,
                 node: join,
                 values: Box::from([right_value]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-            target: RuntimeFilterProducerTarget::JoinBuildKey { equality },
-        }]),
+            target: RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 },
+        },
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: novarocks_physical_plan::RuntimeFilterEndpoint {
                 fragment: join_fragment,
@@ -391,7 +382,7 @@ pub(super) fn finish_join_build_filter_plan() -> PhysicalPlan {
                 RuntimeFilterArtifactCapability::EmptyDomain,
             ]),
             activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: RuntimeFilterConsumerTarget::JoinProbeKey { equality },
+            target: RuntimeFilterConsumerTarget::JoinProbeKey,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,

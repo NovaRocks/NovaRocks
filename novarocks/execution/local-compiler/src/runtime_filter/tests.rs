@@ -41,7 +41,7 @@ fn raw_site_refusal(
         crate::runtime_filter::plan_producer::<std::convert::Infallible, crate::creation::NoFactory>(
             package,
             &filter,
-            &filter.producers[0],
+            filter.producer.as_ref().unwrap(),
             &mut planned,
             None,
             None,
@@ -82,21 +82,14 @@ fn membership_contract_inconsistencies_are_invalid_at_their_actual_authors() {
         &scan,
         true,
         |f| {
-            f.producers[0].endpoint.node = SCAN;
-            f.equality_witnesses[0].join = SCAN;
+            f.producer.as_mut().unwrap().endpoint.node = SCAN;
         },
         "runtime-filter producer outside a hash join",
     );
     invalid_site(
         &scan,
         true,
-        |f| f.equality_witnesses[0].domain_side = JoinSide::Left,
-        "runtime-filter witness domain side differs from the join build side",
-    );
-    invalid_site(
-        &scan,
-        true,
-        |f| f.producers[0].apply_point = RuntimeFilterApplyPoint::NodeOutput,
+        |f| f.producer.as_mut().unwrap().apply_point = RuntimeFilterApplyPoint::NodeOutput,
         "runtime-filter producer apply point other than its join build input",
     );
     invalid_site(
@@ -171,9 +164,15 @@ fn membership_contract_inconsistencies_are_invalid_at_their_actual_authors() {
         false,
         |f| {
             f.consumers[0].consumer.endpoint.node = SCAN;
-            f.equality_witnesses[0].join = SCAN;
+            f.producer.as_mut().unwrap().endpoint.node = SCAN;
         },
         "runtime-filter probe consumer outside a hash join",
+    );
+    invalid_site(
+        &probe,
+        false,
+        |f| f.producer.as_mut().unwrap().endpoint.node = SCAN,
+        "join probe consumer is not on its producer's join",
     );
     invalid_site(
         &probe,
@@ -227,7 +226,7 @@ fn ordered_contract_inconsistencies_keep_their_contract_classification() {
         true,
         |f| {
             let RuntimeFilterProducerTarget::AggregateTopNKey { offset, .. } =
-                &mut f.producers[0].target
+                &mut f.producer.as_mut().unwrap().target
             else {
                 unreachable!()
             };
@@ -240,7 +239,7 @@ fn ordered_contract_inconsistencies_keep_their_contract_classification() {
         true,
         |f| {
             let RuntimeFilterProducerTarget::AggregateTopNKey { limit, .. } =
-                &mut f.producers[0].target
+                &mut f.producer.as_mut().unwrap().target
             else {
                 unreachable!()
             };
@@ -290,7 +289,7 @@ fn ordered_contract_inconsistencies_keep_their_contract_classification() {
             }
             1 => {
                 let RuntimeFilterProducerTarget::AggregateTopNKey { limit, .. } =
-                    &mut f.producers[0].target
+                    &mut f.producer.as_mut().unwrap().target
                 else {
                     unreachable!()
                 };

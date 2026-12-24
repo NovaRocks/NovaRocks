@@ -208,16 +208,16 @@ pub(super) struct ContentDemand<'a> {
 
 impl<'a> ContentDemand<'a> {
     pub(super) fn from_filter(filter: &'a RuntimeFilter) -> Option<Self> {
-        // The filter matrix rejects any other number of producers or consumers.
-        let ([producer], [consumer]) = (filter.producers.as_ref(), filter.consumers.as_ref())
+        let RuntimeFilterProducerTarget::ContentDemand { content_ordinal } = filter.producer.target
         else {
             return None;
         };
-        let RuntimeFilterProducerTarget::ContentDemand { content_ordinal } = producer.target else {
+        // The filter matrix rejects any other number of consumers.
+        let [consumer] = filter.consumers.as_ref() else {
             return None;
         };
         Some(Self {
-            producer: &producer.endpoint,
+            producer: &filter.producer.endpoint,
             scan: &consumer.endpoint,
             ordinal: content_ordinal as usize,
         })

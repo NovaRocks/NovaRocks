@@ -1599,12 +1599,12 @@ pub struct OutboundFragmentCut {
 
 /// Which endpoint of one runtime filter a binding identity names.
 ///
-/// The index is into that filter's own `producers` or `consumers`, so a
-/// binding identity resolves back to the exact endpoint it was minted for
-/// without a second lookup key.
+/// A filter has one producer. The consumer index is into that filter's own
+/// `consumers`, so a binding identity resolves back to the exact endpoint it
+/// was minted for without a second lookup key.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum RuntimeFilterBindingRole {
-    Producer(usize),
+    Producer,
     Consumer(usize),
 }
 
@@ -1616,14 +1616,14 @@ pub struct FragmentCuts {
     pub runtime_filters: Box<[FragmentRuntimeFilter]>,
 }
 
-/// Only endpoints and equality definitions owned by this fragment cross the package boundary.
+/// Only endpoints owned by this fragment cross the package boundary.
 // Design: ADR-0371 (docs/adr/ADR-0371-bind-runtime-filters-on-fragment-endpoints.md)
 #[derive(Clone, Debug, PartialEq)]
 pub struct FragmentRuntimeFilter {
     pub id: RuntimeFilterId,
     pub domain: RuntimeFilterDomain,
-    pub equality_witnesses: Box<[RuntimeFilterEqualityWitness]>,
-    pub producers: Box<[FragmentRuntimeFilterProducer]>,
+    /// Absent when the filter is only consumed here.
+    pub producer: Option<FragmentRuntimeFilterProducer>,
     pub consumers: Box<[FragmentRuntimeFilterConsumer]>,
 }
 
@@ -1679,8 +1679,9 @@ pub enum RuntimeFilterProducerTarget {
     /// Complete right-build existence at the exact singleton LeftSemi join.
     /// The Boolean artifact has no value slot on the build input.
     JoinBuildPresence,
+    /// The build side of one equality key of the producer's own hash join.
     JoinBuildKey {
-        equality: crate::RuntimeFilterEqualityWitnessId,
+        key_ordinal: u32,
     },
     ContentDemand {
         content_ordinal: u32,
@@ -1736,27 +1737,14 @@ pub enum RuntimeFilterConsumerTarget {
     /// Gate an exclusive probe scan on the exact complete build's presence.
     /// No connector field is named. The FE owns this mandatory activation.
     RequiredScopeScan,
-    JoinProbeKey {
-        equality: crate::RuntimeFilterEqualityWitnessId,
-    },
-    ScanField {
-        equality: crate::RuntimeFilterEqualityWitnessId,
-    },
+    /// The probe side of the producer's equality key, at the same hash join.
+    JoinProbeKey,
+    /// One scan column that feeds the probe side of the producer's equality key.
+    ScanField,
     /// Skip scan units by the group key's current ordered bound.
     AggregateTopNScan,
     /// Read only target rows whose content the refresh changes.
     ContentDemandScan,
-}
-
-/// Recomputable proof anchor tying one runtime-filter domain to one exact
-/// hash-join equality key. Consumers may filter only the opposite key.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RuntimeFilterEqualityWitness {
-    pub id: crate::RuntimeFilterEqualityWitnessId,
-    pub fragment: FragmentId,
-    pub join: NodeId,
-    pub key_ordinal: u32,
-    pub domain_side: JoinSide,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1812,8 +1800,7 @@ pub struct RuntimeFilterPolicy {
 pub struct RuntimeFilter {
     pub id: RuntimeFilterId,
     pub domain: RuntimeFilterDomain,
-    pub equality_witnesses: Box<[RuntimeFilterEqualityWitness]>,
-    pub producers: Box<[RuntimeFilterProducer]>,
+    pub producer: RuntimeFilterProducer,
     pub consumers: Box<[RuntimeFilterConsumer]>,
     pub policy: RuntimeFilterPolicy,
 }

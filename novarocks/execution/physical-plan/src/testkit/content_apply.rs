@@ -279,7 +279,7 @@ pub fn runtime_filter_content_apply_fixture() -> (Fragment, RuntimeFilter) {
             ty: ty(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
         },
-        producers: Box::new([RuntimeFilterProducer {
+        producer: RuntimeFilterProducer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: fragment.id(),
                 node: apply.id,
@@ -287,7 +287,7 @@ pub fn runtime_filter_content_apply_fixture() -> (Fragment, RuntimeFilter) {
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 },
             target: RuntimeFilterProducerTarget::ContentDemand { content_ordinal: 0 },
-        }]),
+        },
         consumers: Box::new([RuntimeFilterConsumer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: fragment.id(),
@@ -302,7 +302,6 @@ pub fn runtime_filter_content_apply_fixture() -> (Fragment, RuntimeFilter) {
             ]),
             target: RuntimeFilterConsumerTarget::ContentDemandScan,
         }]),
-        equality_witnesses: Box::default(),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 4096,

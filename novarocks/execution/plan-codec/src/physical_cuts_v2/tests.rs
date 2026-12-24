@@ -399,14 +399,7 @@ fn filter() -> p::FragmentRuntimeFilter {
             inclusive: false,
             comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        equality_witnesses: Box::from([p::RuntimeFilterEqualityWitness {
-            id: p::RuntimeFilterEqualityWitnessId::new(0),
-            fragment: p::FragmentId::new(u32::MAX),
-            join: p::NodeId::new(0),
-            key_ordinal: 7,
-            domain_side: p::JoinSide::Right,
-        }]),
-        producers: Box::from([p::FragmentRuntimeFilterProducer {
+        producer: Some(p::FragmentRuntimeFilterProducer {
             endpoint: endpoint(),
             apply_point: p::RuntimeFilterApplyPoint::NodeInput { input_ordinal: 5 },
             binding_id: std::num::NonZeroU32::new(u32::MAX).unwrap(),
@@ -420,7 +413,7 @@ fn filter() -> p::FragmentRuntimeFilter {
                 direction: p::SortDirection::Ascending,
                 null_ordering: p::NullOrdering::First,
             },
-        }]),
+        }),
         consumers: Box::from([p::FragmentRuntimeFilterConsumer {
             binding_id: std::num::NonZeroU32::new(1 << 31).unwrap(),
             consumer: p::RuntimeFilterConsumer {
@@ -448,7 +441,7 @@ fn runtime_filter_endpoints_preserve_sparse_unsigned_binding_ids_and_targets() {
     };
     let (raw, _) = encode(&src, &c, limits()).unwrap();
     let f = &raw.runtime_filters[0];
-    assert_eq!(f.producers[0].binding_id, Some(u32::MAX));
+    assert_eq!(f.producer.as_ref().unwrap().binding_id, Some(u32::MAX));
     assert_eq!(f.consumers[0].binding_id, Some(1 << 31));
     assert_eq!(
         f.consumers[0].endpoint.as_ref().unwrap().value_ids,
@@ -459,12 +452,19 @@ fn runtime_filter_endpoints_preserve_sparse_unsigned_binding_ids_and_targets() {
         Some(wire::runtime_filter_consumer_target::Kind::AggregateTopnScan(_))
     ));
     let Some(wire::runtime_filter_producer_target::Kind::AggregateTopnKey(t)) =
-        &f.producers[0].target.as_ref().unwrap().kind
+        &f.producer.as_ref().unwrap().target.as_ref().unwrap().kind
     else {
         panic!("wrong producer")
     };
     assert_eq!((t.limit, t.offset), (u64::MAX, u64::MAX - 1));
     assert_eq!(decode(&raw, &c, limits()).unwrap().0, src);
+
+    // A fragment that only consumes the filter has no producer on the wire.
+    let mut consumed = src;
+    consumed.runtime_filters[0].producer = None;
+    let (raw, _) = encode(&consumed, &c, limits()).unwrap();
+    assert!(raw.runtime_filters[0].producer.is_none());
+    assert_eq!(decode(&raw, &c, limits()).unwrap().0, consumed);
 }
 #[test]
 fn remaining_closed_options_preserve_authored_phase_and_activation() {
@@ -474,26 +474,21 @@ fn remaining_closed_options_preserve_authored_phase_and_activation() {
         ty: ty(),
         null_semantics: p::RuntimeFilterNullSemantics::NullSafeEqual,
     };
-    f.producers[0].target = p::RuntimeFilterProducerTarget::JoinBuildKey {
-        equality: p::RuntimeFilterEqualityWitnessId::new(u32::MAX),
-    };
-    f.producers[0].apply_point = p::RuntimeFilterApplyPoint::NodeOutput;
+    let producer = f.producer.as_mut().unwrap();
+    producer.target = p::RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 7 };
+    producer.apply_point = p::RuntimeFilterApplyPoint::NodeOutput;
     let base = f.consumers[0].consumer.clone();
     f.consumers = [
         p::RuntimeFilterConsumer {
             activation: p::RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: p::RuntimeFilterConsumerTarget::JoinProbeKey {
-                equality: p::RuntimeFilterEqualityWitnessId::new(0),
-            },
+            target: p::RuntimeFilterConsumerTarget::JoinProbeKey,
             ..base.clone()
         },
         p::RuntimeFilterConsumer {
             activation: p::RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
                 late_apply: p::LateApplyGranularity::Row,
             },
-            target: p::RuntimeFilterConsumerTarget::ScanField {
-                equality: p::RuntimeFilterEqualityWitnessId::new(0),
-            },
+            target: p::RuntimeFilterConsumerTarget::ScanField,
             ..base.clone()
         },
         p::RuntimeFilterConsumer {
@@ -534,7 +529,7 @@ fn remaining_closed_options_preserve_authored_phase_and_activation() {
     ));
     assert!(matches!(
         f.consumers[1].target.as_ref().unwrap().kind,
-        Some(wire::runtime_filter_consumer_target::Kind::ScanField(_))
+        Some(wire::runtime_filter_consumer_target::Kind::JoinKeyScan(_))
     ));
     assert_eq!(decode(&raw, &c, limits()).unwrap().0, source);
     for phase in [
@@ -598,7 +593,7 @@ fn missing_closed_headers_and_remote_reference_presence_refuse_without_local_loo
             9 => raw_route_mut(&mut x.inbound[0]).write_target_ordinal = i32::MAX as u32 + 1,
             10 => raw_writer_mut(&mut x.inbound[1]).fields[0].role = i32::MAX,
             11 => x.runtime_filters[0].domain = None,
-            12 => x.runtime_filters[0].producers[0].binding_id = None,
+            12 => x.runtime_filters[0].producer.as_mut().unwrap().binding_id = None,
             13 => x.runtime_filters[0].consumers[0].binding_id = None,
             14 => {
                 x.runtime_filters[0].consumers[0]

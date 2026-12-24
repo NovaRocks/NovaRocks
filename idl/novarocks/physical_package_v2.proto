@@ -1276,16 +1276,16 @@ message OutboundFragmentCut {
   optional CteDeliveryMode cte_delivery_mode = 17;
 }
 
-// Each endpoint carries its binding ID. Only local endpoints and equality
-// witnesses are defined here. A remote witness is referenced by ID.
+// Each endpoint carries its binding ID. Only local endpoints are defined here.
+// The producer is absent where the filter is only consumed.
 message RuntimeFilter {
   optional uint32 id = 1;
-  reserved 2, 4, 5, 6, 7, 11;
-  reserved "kind", "lifecycle", "reduction", "availability_coverage", "terminal_coverage", "policy";
+  reserved 2, 4, 5, 6, 7, 8, 9, 11;
+  reserved "kind", "lifecycle", "reduction", "availability_coverage", "terminal_coverage",
+      "equality_witnesses", "producers", "policy";
   RuntimeFilterDomain domain = 3;
-  repeated RuntimeFilterEqualityWitness equality_witnesses = 8;
-  repeated RuntimeFilterProducer producers = 9;
   repeated RuntimeFilterConsumer consumers = 10;
+  RuntimeFilterProducer producer = 12;
 }
 enum RuntimeFilterNullSemantics {
   RUNTIME_FILTER_NULL_SEMANTICS_UNSPECIFIED = 0;
@@ -1321,11 +1321,13 @@ message RuntimeFilterApplyPoint {
 }
 message RuntimeFilterProducerTarget {
   oneof kind {
-    uint32 join_build_equality_id = 1;
     RuntimeFilterAggregateTopNKey aggregate_topn_key = 2;
     uint32 content_demand_ordinal = 3;
     novarocks.physical_control_v2.Empty join_build_presence = 4;
+    uint32 join_build_key_ordinal = 5;
   }
+  reserved 1;
+  reserved "join_build_equality_id";
 }
 message RuntimeFilterAggregateTopNKey {
   uint32 group_key_ordinal = 1;
@@ -1360,26 +1362,14 @@ message RuntimeFilterConsumerActivation {
 }
 message RuntimeFilterConsumerTarget {
   oneof kind {
-    uint32 join_probe_equality_id = 1;
-    RuntimeFilterScanField scan_field = 2;
     novarocks.physical_control_v2.Empty aggregate_topn_scan = 6;
     novarocks.physical_control_v2.Empty content_demand_scan = 7;
     novarocks.physical_control_v2.Empty required_scope_scan = 8;
+    novarocks.physical_control_v2.Empty join_probe_key = 9;
+    novarocks.physical_control_v2.Empty join_key_scan = 10;
   }
-  reserved 3, 4, 5;
-  reserved "aggregate_topn_scan_field", "content_demand_scan_field", "required_scope_scan_witness_id";
-}
-message RuntimeFilterScanField {
-  optional uint32 equality_id = 1;
-  reserved 2;
-  reserved "lineage";
-}
-message RuntimeFilterEqualityWitness {
-  optional uint32 id = 1;
-  optional uint32 fragment_id = 2;
-  optional uint32 join_node_id = 3;
-  uint32 key_ordinal = 4;
-  JoinSide domain_side = 5;
+  reserved 1, 2, 3, 4, 5;
+  reserved "join_probe_equality_id", "scan_field", "aggregate_topn_scan_field", "content_demand_scan_field", "required_scope_scan_witness_id";
 }
 message RuntimeFilterProducer {
   RuntimeFilterEndpoint endpoint = 2;

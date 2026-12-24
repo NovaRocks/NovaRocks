@@ -378,7 +378,7 @@ fn ordered_topn_compiler_installs_exact_existing_roots_bindings_and_complete_typ
                 let original = &package.cuts().runtime_filters[0];
                 assert_eq!(
                     filter.producer.binding_id(),
-                    original.producers[0].binding_id.get()
+                    original.producer.as_ref().unwrap().binding_id.get()
                 );
                 assert_eq!(
                     consumer.consumer.binding_id(),

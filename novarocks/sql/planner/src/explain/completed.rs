@@ -2080,35 +2080,24 @@ fn render_runtime_filter(
         "    policy={{contribution-bytes={}, artifact-bytes={}}}",
         filter.policy.max_contribution_bytes, filter.policy.max_artifact_bytes
     ))?;
-    for witness in &filter.equality_witnesses {
-        lines.push(format_args!(
-            "    equality-witness ew{} fragment={} join=n{} key-ordinal={} domain-side={}",
-            witness.id.get(),
-            witness.fragment.get(),
-            witness.join.get(),
-            witness.key_ordinal,
-            join_side(witness.domain_side)
-        ))?;
-    }
-    for producer in &filter.producers {
-        lines.push(format_args!(
-            "    producer binding fragment={} node={} apply={} values=[{}]",
-            producer.endpoint.fragment.get(),
-            producer.endpoint.node.get(),
-            runtime_filter_apply_point(producer.apply_point),
-            joined(
-                &producer.endpoint.values,
-                ", ",
-                |value: &ValueId, output: &mut fmt::Formatter<'_>| context
-                    .value_name(producer.endpoint.fragment, *value)
-                    .fmt(output)
-            )
-        ))?;
-        lines.push(format_args!(
-            "      target = {}",
-            runtime_filter_producer_target(producer.target)
-        ))?;
-    }
+    let producer = &filter.producer;
+    lines.push(format_args!(
+        "    producer binding fragment={} node={} apply={} values=[{}]",
+        producer.endpoint.fragment.get(),
+        producer.endpoint.node.get(),
+        runtime_filter_apply_point(producer.apply_point),
+        joined(
+            &producer.endpoint.values,
+            ", ",
+            |value: &ValueId, output: &mut fmt::Formatter<'_>| context
+                .value_name(producer.endpoint.fragment, *value)
+                .fmt(output)
+        )
+    ))?;
+    lines.push(format_args!(
+        "      target = {}",
+        runtime_filter_producer_target(producer.target)
+    ))?;
     for consumer in &filter.consumers {
         lines.push(format_args!(
             "    consumer binding fragment={} node={} apply={} values=[{}]",
@@ -2188,8 +2177,8 @@ fn runtime_filter_producer_target(
     target: novarocks_physical_plan::RuntimeFilterProducerTarget,
 ) -> String {
     match target {
-        novarocks_physical_plan::RuntimeFilterProducerTarget::JoinBuildKey { equality } => {
-            format!("JoinBuildKey(equality={})", equality.get())
+        novarocks_physical_plan::RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal } => {
+            format!("JoinBuildKey(key-ordinal={key_ordinal})")
         }
         novarocks_physical_plan::RuntimeFilterProducerTarget::JoinBuildPresence => {
             "JoinBuildPresence".to_string()
@@ -2223,14 +2212,14 @@ struct RuntimeFilterConsumerTargetDisplay<'a>(
 impl fmt::Display for RuntimeFilterConsumerTargetDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey { equality } => {
-                write!(formatter, "JoinProbeKey(equality={})", equality.get())
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey => {
+                formatter.write_str("JoinProbeKey")
             }
             novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan => {
                 formatter.write_str("RequiredScopeScan")
             }
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField { equality } => {
-                write!(formatter, "ScanField(equality={})", equality.get(),)
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField => {
+                formatter.write_str("ScanField")
             }
             novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScan => {
                 formatter.write_str("AggregateTopNScan")

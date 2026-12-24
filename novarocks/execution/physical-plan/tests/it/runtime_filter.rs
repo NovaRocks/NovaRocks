@@ -121,6 +121,14 @@ fn null_safe_join_filter(
     null_semantics: RuntimeFilterNullSemantics,
     fixture_constants: &mut novarocks_physical_plan::testkit::constant_fixture::ConstantFixture,
 ) -> (Fragment, RuntimeFilter, ValueId) {
+    right_build_join_filter(JoinKind::Inner, null_semantics, fixture_constants)
+}
+
+fn right_build_join_filter(
+    kind: JoinKind,
+    null_semantics: RuntimeFilterNullSemantics,
+    fixture_constants: &mut novarocks_physical_plan::testkit::constant_fixture::ConstantFixture,
+) -> (Fragment, RuntimeFilter, ValueId) {
     let fragment_id = FragmentId::new(100);
     let mut builder = FragmentBuilder::new(fragment_id);
     let (left_source, left_value) = append_literal(&mut builder, true, fixture_constants);
@@ -225,10 +233,14 @@ fn null_safe_join_filter(
             },
             output: OutputPort {
                 node: join,
-                columns: Box::from([left_value, right_value]),
+                columns: if kind == JoinKind::Inner {
+                    Box::from([left_value, right_value])
+                } else {
+                    Box::from([left_value])
+                },
             },
             kind: NodeKind::HashJoin {
-                kind: JoinKind::Inner,
+                kind,
                 build_side: JoinSide::Right,
                 condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
                     keys: Box::from([JoinKey {
@@ -254,29 +266,21 @@ fn null_safe_join_filter(
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let equality = RuntimeFilterEqualityWitnessId::new(1);
     let filter = RuntimeFilter {
         id: filter_id,
         domain: RuntimeFilterDomain::Membership {
             ty: value_type,
             null_semantics,
         },
-        equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
-            id: equality,
-            fragment: fragment_id,
-            join,
-            key_ordinal: 0,
-            domain_side: JoinSide::Right,
-        }]),
-        producers: Box::from([RuntimeFilterProducer {
+        producer: RuntimeFilterProducer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: fragment_id,
                 node: join,
                 values: Box::from([right_value]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-            target: RuntimeFilterProducerTarget::JoinBuildKey { equality },
-        }]),
+            target: RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 },
+        },
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: fragment_id,
@@ -289,7 +293,7 @@ fn null_safe_join_filter(
                 RuntimeFilterArtifactCapability::EmptyDomain,
             ]),
             activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: RuntimeFilterConsumerTarget::JoinProbeKey { equality },
+            target: RuntimeFilterConsumerTarget::JoinProbeKey,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
@@ -321,8 +325,7 @@ fn aggregate_topn_runtime_filter_requires_a_positive_frozen_limit() {
     assert_runtime_filter_plan_accepted(fragment.clone(), filter.clone(), &mut fixture_constants);
 
     let mut invalid = filter;
-    let RuntimeFilterProducerTarget::AggregateTopNKey { limit, .. } =
-        &mut invalid.producers[0].target
+    let RuntimeFilterProducerTarget::AggregateTopNKey { limit, .. } = &mut invalid.producer.target
     else {
         unreachable!();
     };
@@ -359,7 +362,7 @@ fn aggregate_topn_runtime_filter_requires_the_direct_parent_and_exact_ordering()
             offset,
             phase,
             ..
-        } = &mut filter.producers[0].target
+        } = &mut filter.producer.target
         else {
             unreachable!()
         };
@@ -451,15 +454,15 @@ fn scan_filter_rejects_a_missing_equality_key_or_foreign_apply_value() {
     let mut constants = novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let (fragment, filter, _) = scan_filter(true, true, false, false, &mut constants);
     let mut missing = filter.clone();
-    missing.equality_witnesses[0].key_ordinal = 1;
+    missing.producer.target = RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 1 };
     assert_local_runtime_filter_rejected_at_both_boundaries(
         fragment.clone(),
         missing,
-        "runtime filter equality witness does not prove a safe hash-join key direction",
+        "runtime filter producer does not match one safe hash-join build key",
         &mut constants,
     );
     let mut foreign = filter;
-    foreign.consumers[0].endpoint.values = foreign.producers[0].endpoint.values.clone();
+    foreign.consumers[0].endpoint.values = foreign.producer.endpoint.values.clone();
     assert_local_runtime_filter_rejected_at_both_boundaries(
         fragment,
         foreign,
@@ -478,11 +481,11 @@ fn cross_fragment_scan_filter_checks_the_local_endpoint_on_each_side() {
         validate_fragment(fragment, &cuts).unwrap();
         let filter = &mut cuts.runtime_filters[0];
         if id == source_id {
-            assert!(filter.producers.is_empty() && filter.equality_witnesses.is_empty());
+            assert!(filter.producer.is_none());
             assert_eq!(filter.consumers[0].consumer.endpoint.fragment, id);
         } else {
             assert!(filter.consumers.is_empty());
-            assert_eq!(filter.producers[0].endpoint.fragment, id);
+            assert_eq!(filter.producer.as_ref().unwrap().endpoint.fragment, id);
         }
         let mut wrong_type = fragment_cuts(&plan, id).unwrap();
         wrong_type.runtime_filters[0].domain = RuntimeFilterDomain::Membership {
@@ -507,7 +510,7 @@ fn cross_fragment_scan_filter_checks_the_local_endpoint_on_each_side() {
             )
         } else {
             (
-                &mut filter.producers[0].endpoint,
+                &mut filter.producer.as_mut().unwrap().endpoint,
                 fragment.nodes()[&root.inputs[0]].output.columns[0],
             )
         };
@@ -544,7 +547,7 @@ fn null_safe_join_membership_filter_preserves_null_matches_at_both_boundaries() 
         if null_semantics == RuntimeFilterNullSemantics::NeverMatches {
             for error in [standalone_result.unwrap_err(), plan_result.unwrap_err()] {
                 assert!(error.to_string().contains(
-                    "runtime filter equality witness does not prove a safe hash-join key direction"
+                    "runtime filter producer does not match one safe hash-join build key"
                 ));
             }
         } else {
@@ -573,36 +576,7 @@ fn runtime_filter_consumer_cannot_substitute_a_same_typed_non_key_value() {
     assert_local_runtime_filter_rejected_at_both_boundaries(
         fragment,
         filter,
-        "runtime filter consumer target is not locally valid for its equality witness",
-        &mut fixture_constants,
-    );
-}
-
-#[test]
-fn runtime_filter_consumer_requires_a_producer_for_its_exact_equality_witness() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter, _) = null_safe_join_filter(
-        RuntimeFilterNullSemantics::NullSafeEqual,
-        &mut fixture_constants,
-    );
-    let mut second = filter.equality_witnesses[0];
-    second.id = RuntimeFilterEqualityWitnessId::new(10_001);
-    filter.equality_witnesses = Box::from([filter.equality_witnesses[0], second]);
-    match &mut filter.consumers[0].target {
-        RuntimeFilterConsumerTarget::JoinProbeKey { equality }
-        | RuntimeFilterConsumerTarget::ScanField { equality } => *equality = second.id,
-        RuntimeFilterConsumerTarget::AggregateTopNScan
-        | RuntimeFilterConsumerTarget::ContentDemandScan
-        | RuntimeFilterConsumerTarget::RequiredScopeScan => {
-            panic!("null-safe join fixture must use a join equality target")
-        }
-    }
-
-    assert_runtime_filter_rejected_by_plan(
-        fragment,
-        filter,
-        "runtime filter consumer equality witness has no producer for the same join key",
+        "runtime filter consumer does not match its producer's join key",
         &mut fixture_constants,
     );
 }
@@ -688,13 +662,13 @@ fn runtime_filter_producer_target_must_match_its_domain() {
         comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
     };
     let mut wrong_input = filter;
-    wrong_input.producers[0].apply_point = RuntimeFilterApplyPoint::NodeOutput;
+    wrong_input.producer.apply_point = RuntimeFilterApplyPoint::NodeOutput;
 
     for filter in [ordered, wrong_input] {
         assert_local_runtime_filter_rejected_at_both_boundaries(
             fragment.clone(),
             filter,
-            "runtime filter producer target does not match its equality witness and exact build key",
+            "runtime filter producer does not match one safe hash-join build key",
             &mut fixture_constants,
         );
     }
@@ -734,18 +708,17 @@ fn ordered_runtime_filter_rejects_an_unfrozen_comparison_domain() {
 fn runtime_filter_safety_must_match_the_exact_consumer_join_semantics() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter, _) = null_safe_join_filter(
+    // A left outer join keeps every left row, so its right build side may not
+    // filter them.
+    let (fragment, filter, _) = right_build_join_filter(
+        JoinKind::LeftOuter,
         RuntimeFilterNullSemantics::NullSafeEqual,
         &mut fixture_constants,
     );
-    filter.consumers[0].target = RuntimeFilterConsumerTarget::JoinProbeKey {
-        equality: RuntimeFilterEqualityWitnessId::new(999),
-    };
-
-    assert_runtime_filter_rejected_by_plan(
+    assert_local_runtime_filter_rejected_at_both_boundaries(
         fragment,
         filter,
-        "runtime filter equality witness references differ from their definitions",
+        "runtime filter producer does not match one safe hash-join build key",
         &mut fixture_constants,
     );
 }

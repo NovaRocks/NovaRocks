@@ -276,10 +276,7 @@ pub(super) fn assert_runtime_filter_attachments_match_endpoints(plan: &PhysicalP
         .runtime_filters()
         .values()
         .flat_map(|filter| {
-            filter
-                .producers
-                .iter()
-                .map(|producer| producer.endpoint.fragment)
+            std::iter::once(filter.producer.endpoint.fragment)
                 .chain(
                     filter
                         .consumers

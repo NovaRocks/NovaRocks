@@ -415,7 +415,7 @@ fn package_refuses_duplicate_runtime_filter_binding_ids() {
     let package = FragmentPackage::try_new(input.clone(), package_admission(), &Control).unwrap();
     assert_eq!(package.cuts().runtime_filters, input.cuts.runtime_filters);
     let filter = &mut input.cuts.runtime_filters[0];
-    filter.consumers[0].binding_id = filter.producers[0].binding_id;
+    filter.consumers[0].binding_id = filter.producer.as_ref().unwrap().binding_id;
     let Err(FragmentPackageError::Structure(errors)) =
         FragmentPackage::try_new(input, package_admission(), &Control)
     else {

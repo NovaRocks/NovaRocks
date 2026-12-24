@@ -24,7 +24,6 @@ use crate::{
     physical_binding_v2::{BindingProjectionLimits, MaterializationModel},
     physical_node_v2::{self as r, NodeCodecError, NodeProjectionFacts, NodeProjectionLimits},
     physical_properties_v2 as props,
-    physical_relational_nodes_v2::{decode_join_side, encode_join_side},
     physical_result_v2::{copy_box, copy_string},
     physical_topn_node_v2::{decode_comparator, decode_phase, encode_comparator, encode_phase},
     physical_type_v2::{DecodedTypeTable, EncodedTypeTable, clone_value_type_observed},
@@ -585,17 +584,7 @@ fn count_filters(
     if let Some(xs) = p {
         for x in xs {
             c.ty(w)?;
-            c.list::<p::RuntimeFilterEqualityWitness, wire::RuntimeFilterEqualityWitness>(
-                x.equality_witnesses.len(),
-                x.equality_witnesses.len(),
-                w,
-            )?;
-            c.list::<p::FragmentRuntimeFilterProducer, wire::RuntimeFilterProducer>(
-                x.producers.len(),
-                x.producers.len(),
-                w,
-            )?;
-            for p in &x.producers {
+            if let Some(p) = &x.producer {
                 count_endpoint(c, Some(&p.endpoint), None, w)?;
             }
             c.list::<p::FragmentRuntimeFilterConsumer, wire::RuntimeFilterConsumer>(
@@ -633,23 +622,7 @@ fn count_filters(
                 }
             }
             c.ty(w)?;
-            c.list::<p::RuntimeFilterEqualityWitness, wire::RuntimeFilterEqualityWitness>(
-                x.equality_witnesses.len(),
-                x.equality_witnesses.capacity(),
-                w,
-            )?;
-            for p in &x.equality_witnesses {
-                req(p.id)?;
-                req(p.fragment_id)?;
-                req(p.join_node_id)?;
-                decode_join_side(p.domain_side, w)?;
-            }
-            c.list::<p::FragmentRuntimeFilterProducer, wire::RuntimeFilterProducer>(
-                x.producers.len(),
-                x.producers.capacity(),
-                w,
-            )?;
-            for p in &x.producers {
+            if let Some(p) = &x.producer {
                 count_endpoint(c, None, p.endpoint.as_ref(), w)?;
                 read_apply(req(p.apply_point.as_ref())?)?;
                 binding_id(p.binding_id)?;
@@ -676,10 +649,8 @@ fn count_filters(
                 }
                 use wire::runtime_filter_consumer_target::Kind as T;
                 match req(req(p.target.as_ref())?.kind.as_ref())? {
-                    T::ScanField(t) => {
-                        req(t.equality_id)?;
-                    }
-                    T::JoinProbeEqualityId(_)
+                    T::JoinProbeKey(_)
+                    | T::JoinKeyScan(_)
                     | T::AggregateTopnScan(_)
                     | T::ContentDemandScan(_)
                     | T::RequiredScopeScan(_) => (),
@@ -1419,8 +1390,8 @@ fn encode_producer_target(p: &p::RuntimeFilterProducerTarget) -> wire::RuntimeFi
     wire::RuntimeFilterProducerTarget {
         kind: Some(match *p {
             p::RuntimeFilterProducerTarget::JoinBuildPresence => K::JoinBuildPresence(Empty {}),
-            p::RuntimeFilterProducerTarget::JoinBuildKey { equality } => {
-                K::JoinBuildEqualityId(equality.get())
+            p::RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal } => {
+                K::JoinBuildKeyOrdinal(key_ordinal)
             }
             p::RuntimeFilterProducerTarget::ContentDemand { content_ordinal } => {
                 K::ContentDemandOrdinal(content_ordinal)
@@ -1453,8 +1424,8 @@ fn read_producer_target(
     use wire::runtime_filter_producer_target::Kind as K;
     Ok(match req(p.kind.as_ref())? {
         K::JoinBuildPresence(_) => p::RuntimeFilterProducerTarget::JoinBuildPresence,
-        K::JoinBuildEqualityId(id) => p::RuntimeFilterProducerTarget::JoinBuildKey {
-            equality: p::RuntimeFilterEqualityWitnessId::new(*id),
+        K::JoinBuildKeyOrdinal(key_ordinal) => p::RuntimeFilterProducerTarget::JoinBuildKey {
+            key_ordinal: *key_ordinal,
         },
         K::ContentDemandOrdinal(content_ordinal) => p::RuntimeFilterProducerTarget::ContentDemand {
             content_ordinal: *content_ordinal,
@@ -1476,14 +1447,8 @@ fn encode_consumer_target(p: &p::RuntimeFilterConsumerTarget) -> wire::RuntimeFi
     wire::RuntimeFilterConsumerTarget {
         kind: Some(match p {
             p::RuntimeFilterConsumerTarget::RequiredScopeScan => K::RequiredScopeScan(Empty {}),
-            p::RuntimeFilterConsumerTarget::JoinProbeKey { equality } => {
-                K::JoinProbeEqualityId(equality.get())
-            }
-            p::RuntimeFilterConsumerTarget::ScanField { equality } => {
-                K::ScanField(wire::RuntimeFilterScanField {
-                    equality_id: Some(equality.get()),
-                })
-            }
+            p::RuntimeFilterConsumerTarget::JoinProbeKey => K::JoinProbeKey(Empty {}),
+            p::RuntimeFilterConsumerTarget::ScanField => K::JoinKeyScan(Empty {}),
             p::RuntimeFilterConsumerTarget::AggregateTopNScan => K::AggregateTopnScan(Empty {}),
             p::RuntimeFilterConsumerTarget::ContentDemandScan => K::ContentDemandScan(Empty {}),
         }),
@@ -1495,12 +1460,8 @@ fn decode_consumer_target(
     use wire::runtime_filter_consumer_target::Kind as K;
     Ok(match req(p.kind.as_ref())? {
         K::RequiredScopeScan(_) => p::RuntimeFilterConsumerTarget::RequiredScopeScan,
-        K::JoinProbeEqualityId(id) => p::RuntimeFilterConsumerTarget::JoinProbeKey {
-            equality: p::RuntimeFilterEqualityWitnessId::new(*id),
-        },
-        K::ScanField(p) => p::RuntimeFilterConsumerTarget::ScanField {
-            equality: p::RuntimeFilterEqualityWitnessId::new(req(p.equality_id)?),
-        },
+        K::JoinProbeKey(_) => p::RuntimeFilterConsumerTarget::JoinProbeKey,
+        K::JoinKeyScan(_) => p::RuntimeFilterConsumerTarget::ScanField,
         K::AggregateTopnScan(_) => p::RuntimeFilterConsumerTarget::AggregateTopNScan,
         K::ContentDemandScan(_) => p::RuntimeFilterConsumerTarget::ContentDemandScan,
     })
@@ -1537,23 +1498,18 @@ fn encode_filter(
     Ok(wire::RuntimeFilter {
         id: Some(p.id.get()),
         domain: Some(domain),
-        equality_witnesses: vec_map(&p.equality_witnesses, w, |p, _| {
-            Ok(wire::RuntimeFilterEqualityWitness {
-                id: Some(p.id.get()),
-                fragment_id: Some(p.fragment.get()),
-                join_node_id: Some(p.join.get()),
-                key_ordinal: p.key_ordinal,
-                domain_side: encode_join_side(p.domain_side),
+        producer: p
+            .producer
+            .as_ref()
+            .map(|p| {
+                Ok::<_, E>(wire::RuntimeFilterProducer {
+                    endpoint: Some(encode_endpoint(&p.endpoint, w)?),
+                    apply_point: Some(encode_apply(p.apply_point)),
+                    binding_id: Some(p.binding_id.get()),
+                    target: Some(encode_producer_target(&p.target)),
+                })
             })
-        })?,
-        producers: vec_map(&p.producers, w, |p, w| {
-            Ok(wire::RuntimeFilterProducer {
-                endpoint: Some(encode_endpoint(&p.endpoint, w)?),
-                apply_point: Some(encode_apply(p.apply_point)),
-                binding_id: Some(p.binding_id.get()),
-                target: Some(encode_producer_target(&p.target)),
-            })
-        })?,
+            .transpose()?,
         consumers: vec_map(&p.consumers, w, |bound, w| {
             let p = &bound.consumer;
             Ok(wire::RuntimeFilterConsumer {
@@ -1598,23 +1554,18 @@ fn decode_filter(
     Ok(p::FragmentRuntimeFilter {
         id: p::RuntimeFilterId::new(req(p.id)?),
         domain,
-        equality_witnesses: box_map(&p.equality_witnesses, w, |p, w| {
-            Ok(p::RuntimeFilterEqualityWitness {
-                id: p::RuntimeFilterEqualityWitnessId::new(req(p.id)?),
-                fragment: p::FragmentId::new(req(p.fragment_id)?),
-                join: p::NodeId::new(req(p.join_node_id)?),
-                key_ordinal: p.key_ordinal,
-                domain_side: decode_join_side(p.domain_side, w)?,
+        producer: p
+            .producer
+            .as_ref()
+            .map(|p| {
+                Ok::<_, E>(p::FragmentRuntimeFilterProducer {
+                    endpoint: decode_endpoint(req(p.endpoint.as_ref())?, w)?,
+                    apply_point: read_apply(req(p.apply_point.as_ref())?)?,
+                    binding_id: binding_id(p.binding_id)?,
+                    target: read_producer_target(req(p.target.as_ref())?)?,
+                })
             })
-        })?,
-        producers: box_map(&p.producers, w, |p, w| {
-            Ok(p::FragmentRuntimeFilterProducer {
-                endpoint: decode_endpoint(req(p.endpoint.as_ref())?, w)?,
-                apply_point: read_apply(req(p.apply_point.as_ref())?)?,
-                binding_id: binding_id(p.binding_id)?,
-                target: read_producer_target(req(p.target.as_ref())?)?,
-            })
-        })?,
+            .transpose()?,
         consumers: box_map(&p.consumers, w, |p, w| {
             Ok(p::FragmentRuntimeFilterConsumer {
                 binding_id: binding_id(p.binding_id)?,

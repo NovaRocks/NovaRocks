@@ -55,8 +55,7 @@ pub(super) fn physical_filter(
             inclusive: true,
             comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        equality_witnesses: Box::default(),
-        producers: Box::from([RuntimeFilterProducer {
+        producer: RuntimeFilterProducer {
             endpoint: RuntimeFilterEndpoint {
                 fragment,
                 node: aggregate,
@@ -73,7 +72,7 @@ pub(super) fn physical_filter(
                 direction,
                 null_ordering,
             },
-        }]),
+        },
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: RuntimeFilterEndpoint {
                 fragment,

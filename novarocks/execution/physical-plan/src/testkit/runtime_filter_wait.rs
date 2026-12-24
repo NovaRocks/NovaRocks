@@ -218,22 +218,7 @@ pub fn append_broadcast_join(
     node
 }
 
-pub fn equality(id: u32, fragment: FragmentId, join: NodeId) -> RuntimeFilterEqualityWitness {
-    RuntimeFilterEqualityWitness {
-        id: RuntimeFilterEqualityWitnessId::new(id),
-        fragment,
-        join,
-        key_ordinal: 0,
-        domain_side: JoinSide::Right,
-    }
-}
-
-pub fn producer(
-    equality: u32,
-    fragment: FragmentId,
-    join: NodeId,
-    build_value: ValueId,
-) -> RuntimeFilterProducer {
+pub fn producer(fragment: FragmentId, join: NodeId, build_value: ValueId) -> RuntimeFilterProducer {
     RuntimeFilterProducer {
         endpoint: RuntimeFilterEndpoint {
             fragment,
@@ -241,14 +226,11 @@ pub fn producer(
             values: Box::from([build_value]),
         },
         apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-        target: RuntimeFilterProducerTarget::JoinBuildKey {
-            equality: RuntimeFilterEqualityWitnessId::new(equality),
-        },
+        target: RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 },
     }
 }
 
 pub fn blocking_consumer(
-    equality: u32,
     fragment: FragmentId,
     join: NodeId,
     probe_value: ValueId,
@@ -265,16 +247,13 @@ pub fn blocking_consumer(
             RuntimeFilterArtifactCapability::EmptyDomain,
         ]),
         activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-        target: RuntimeFilterConsumerTarget::JoinProbeKey {
-            equality: RuntimeFilterEqualityWitnessId::new(equality),
-        },
+        target: RuntimeFilterConsumerTarget::JoinProbeKey,
     }
 }
 
 pub fn filter(
     id: RuntimeFilterId,
-    equalities: Box<[RuntimeFilterEqualityWitness]>,
-    producers: Box<[RuntimeFilterProducer]>,
+    producer: RuntimeFilterProducer,
     consumers: Box<[RuntimeFilterConsumer]>,
 ) -> RuntimeFilter {
     RuntimeFilter {
@@ -283,8 +262,7 @@ pub fn filter(
             ty: ty(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        equality_witnesses: equalities,
-        producers,
+        producer,
         consumers,
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
@@ -418,9 +396,8 @@ pub fn acyclic_cross_fragment_fixture(
 
     let filter = filter(
         filter_id,
-        Box::from([equality(410, target_fragment, join)]),
-        Box::from([producer(410, target_fragment, join, build.1)]),
-        Box::from([blocking_consumer(410, target_fragment, join, probe.1)]),
+        producer(target_fragment, join, build.1),
+        Box::from([blocking_consumer(target_fragment, join, probe.1)]),
     );
 
     let mut plan = PlanBuilder::new(version());

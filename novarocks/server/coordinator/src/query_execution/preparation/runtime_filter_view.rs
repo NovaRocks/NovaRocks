@@ -299,7 +299,7 @@ impl RuntimeFilterDeploymentBindingFacts<'_> {
 
     pub fn role(self) -> RuntimeFilterDeploymentBindingRoleFacts {
         match &self.binding.role {
-            attempt_facts::AttemptRuntimeFilterBindingRoleFacts::Producer { .. } => {
+            attempt_facts::AttemptRuntimeFilterBindingRoleFacts::Producer => {
                 RuntimeFilterDeploymentBindingRoleFacts::Producer
             }
             attempt_facts::AttemptRuntimeFilterBindingRoleFacts::Consumer {

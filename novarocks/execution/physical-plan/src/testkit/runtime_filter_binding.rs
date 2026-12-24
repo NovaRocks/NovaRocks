@@ -114,15 +114,13 @@ pub fn legacy_v1_numbering(physical: &PhysicalPlan) -> Result<Vec<RuntimeFilterB
                     filter_id.get()
                 )
             })?;
-            for (index, producer) in filter.producers.iter().enumerate() {
-                if producer.endpoint.fragment == fragment.id() {
-                    mint(
-                        filter.id,
-                        fragment.id(),
-                        producer.endpoint.node,
-                        RuntimeFilterBindingRole::Producer(index),
-                    )?;
-                }
+            if filter.producer.endpoint.fragment == fragment.id() {
+                mint(
+                    filter.id,
+                    fragment.id(),
+                    filter.producer.endpoint.node,
+                    RuntimeFilterBindingRole::Producer,
+                )?;
             }
             for (index, consumer) in filter.consumers.iter().enumerate() {
                 if consumer.endpoint.fragment == fragment.id() {

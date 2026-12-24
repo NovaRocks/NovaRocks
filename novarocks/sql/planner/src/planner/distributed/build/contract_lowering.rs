@@ -86,8 +86,7 @@ use {
         ROOT_WRITE_RESULT_SCHEMA_REVISION, Relation, RelationField, RequiredInputs, ResultField,
         ResultPort, RowCountAssertion, RowCountAssertionSpec, RowMultiplicity, RuntimeFilter,
         RuntimeFilterArtifactCapability, RuntimeFilterConsumer, RuntimeFilterConsumerActivation,
-        RuntimeFilterConsumerTarget, RuntimeFilterDomain, RuntimeFilterEndpoint,
-        RuntimeFilterEqualityWitness, RuntimeFilterEqualityWitnessId, RuntimeFilterId,
+        RuntimeFilterConsumerTarget, RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterId,
         RuntimeFilterNullSemantics, RuntimeFilterOrderKey, RuntimeFilterPolicy,
         RuntimeFilterProducer, RuntimeFilterProducerTarget, SetOperationKind, SortDirection,
         SortExpr, SortMode, TableFunctionOutput, TopNPhase as ContractTopNPhase,
@@ -820,8 +819,7 @@ fn materialize_runtime_filter(
                     ty: producer.values()[weighted].ty.clone(),
                     null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
                 },
-                equality_witnesses: Box::default(),
-                producers: Box::new([RuntimeFilterProducer {
+                producer: RuntimeFilterProducer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: *fragment,
                         node: *node,
@@ -833,7 +831,7 @@ fn materialize_runtime_filter(
                     target: RuntimeFilterProducerTarget::ContentDemand {
                         content_ordinal: *content_ordinal,
                     },
-                }]),
+                },
                 consumers: Box::new([RuntimeFilterConsumer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: target.fragment,
@@ -863,7 +861,6 @@ fn materialize_runtime_filter(
             let producer_fragment = fragments
                 .get(fragment)
                 .ok_or_else(|| invalid("producer fragment is absent".to_string()))?;
-            let equality = RuntimeFilterEqualityWitnessId::new(id.get());
             let mut consumers = Vec::new();
             for consumer in &placement.consumers {
                 let PendingRuntimeFilterConsumerPlacement::Scan(probe) = consumer else {
@@ -882,7 +879,7 @@ fn materialize_runtime_filter(
                         RuntimeFilterArtifactCapability::EmptyDomain,
                     ]),
                     activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-                    target: RuntimeFilterConsumerTarget::ScanField { equality },
+                    target: RuntimeFilterConsumerTarget::ScanField,
                 });
             }
             if placement.consumers.iter().any(|consumer| {
@@ -902,7 +899,7 @@ fn materialize_runtime_filter(
                         RuntimeFilterArtifactCapability::EmptyDomain,
                     ]),
                     activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-                    target: RuntimeFilterConsumerTarget::JoinProbeKey { equality },
+                    target: RuntimeFilterConsumerTarget::JoinProbeKey,
                 });
             }
             let ty = producer_fragment
@@ -917,14 +914,7 @@ fn materialize_runtime_filter(
                     ty,
                     null_semantics: *null_semantics,
                 },
-                equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
-                    id: equality,
-                    fragment: *fragment,
-                    join: *node,
-                    key_ordinal: *key_ordinal,
-                    domain_side: *build_side,
-                }]),
-                producers: Box::from([RuntimeFilterProducer {
+                producer: RuntimeFilterProducer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: *fragment,
                         node: *node,
@@ -933,8 +923,10 @@ fn materialize_runtime_filter(
                     apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
                         input_ordinal: build_side.input_ordinal(),
                     },
-                    target: RuntimeFilterProducerTarget::JoinBuildKey { equality },
-                }]),
+                    target: RuntimeFilterProducerTarget::JoinBuildKey {
+                        key_ordinal: *key_ordinal,
+                    },
+                },
                 consumers: consumers.into_boxed_slice(),
                 policy,
             })
@@ -1048,8 +1040,7 @@ fn materialize_runtime_filter(
                     inclusive: true,
                     comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
                 },
-                equality_witnesses: Box::default(),
-                producers: Box::from([RuntimeFilterProducer {
+                producer: RuntimeFilterProducer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: *fragment,
                         node: *node,
@@ -1068,7 +1059,7 @@ fn materialize_runtime_filter(
                         direction: *direction,
                         null_ordering: *null_ordering,
                     },
-                }]),
+                },
                 consumers: consumers.into_boxed_slice(),
                 policy,
             })

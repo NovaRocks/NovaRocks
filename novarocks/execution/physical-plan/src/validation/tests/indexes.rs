@@ -26,7 +26,7 @@ use std::sync::Arc;
 use arrow_schema::DataType;
 
 use crate::{
-    Distribution, ExprKind, FragmentCuts, FragmentId, FragmentSink, NodeId, NodeKind, PhysicalNode,
+    Distribution, ExprKind, FragmentCuts, FragmentId, FragmentSink, NodeKind, PhysicalNode,
     RowMultiplicity, ValueId, ValueOrigin, ValueType,
 };
 
@@ -66,28 +66,6 @@ fn occurrence_indexes_preserve_duplicate_mapping_semantics() {
     let port = ValuePortIndex::new(&[source, source, other_source]);
     assert_eq!(port.occurrences.get(&source), Some(&2));
     assert!(port.contains(&other_source));
-}
-
-#[test]
-fn runtime_filter_witness_index_fails_closed_on_duplicate_or_missing_identity() {
-    let witness = crate::RuntimeFilterEqualityWitness {
-        id: crate::RuntimeFilterEqualityWitnessId::new(1),
-        fragment: FragmentId::new(1),
-        join: NodeId::new(1),
-        key_ordinal: 0,
-        domain_side: crate::JoinSide::Right,
-    };
-    let witnesses = [witness, witness];
-    let duplicated = runtime_filter_witness_index(&witnesses);
-
-    assert!(
-        runtime_filter_equality_witness(&duplicated, crate::RuntimeFilterEqualityWitnessId::new(1))
-            .is_none()
-    );
-    assert!(
-        runtime_filter_equality_witness(&duplicated, crate::RuntimeFilterEqualityWitnessId::new(2))
-            .is_none()
-    );
 }
 
 #[test]

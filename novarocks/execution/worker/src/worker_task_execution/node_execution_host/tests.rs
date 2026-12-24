@@ -211,7 +211,7 @@ fn participant_contribution(attempt: u64) -> proto::RuntimeFilterContribution {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 4096,
         }),
-        producers: vec![filter::RuntimeFilterProducerDeployment {
+        producer: Some(filter::RuntimeFilterProducerDeployment {
             binding_id: FILTER_BINDING,
             expected_tasks: [filter_task(5), filter_task(6)]
                 .map(|task| novarocks_proto::common::UniqueId {
@@ -219,8 +219,7 @@ fn participant_contribution(attempt: u64) -> proto::RuntimeFilterContribution {
                     lo: task.low(),
                 })
                 .to_vec(),
-            ..Default::default()
-        }],
+        }),
         ..Default::default()
     };
     proto::RuntimeFilterContribution {

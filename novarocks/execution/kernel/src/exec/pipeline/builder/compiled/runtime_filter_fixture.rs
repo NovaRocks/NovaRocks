@@ -643,6 +643,33 @@ impl execution::RuntimeFilterProducer for Producer {
     }
 }
 
+/// What the probe scan applied and what the three fragments exchanged.
+#[cfg(novarocks_dev_controls)]
+pub struct PartitionedMembershipRun {
+    /// The membership the build driver submitted.
+    pub published: BTreeSet<i64>,
+    /// Rows entering and leaving the scan filter, one pair per evaluation.
+    pub filtered: Vec<(u64, u64)>,
+    pub chunks: Vec<Chunk>,
+    pub records: Vec<&'static str>,
+}
+
+#[cfg(novarocks_dev_controls)]
+#[derive(Default)]
+struct RowEffects(Mutex<Vec<(u64, u64)>>);
+
+#[cfg(novarocks_dev_controls)]
+impl crate::runtime::task::io::TaskEventSink for RowEffects {
+    fn record(&self, event: crate::runtime::task::io::TaskEvent) {
+        if let crate::runtime::task::io::TaskEvent::RuntimeFilterRowEffect(effect) = event {
+            self.0
+                .lock()
+                .expect("row effects")
+                .push((effect.input_rows(), effect.output_rows()));
+        }
+    }
+}
+
 /// Connect three independently compiled fragments through the real exchange.
 /// The loopback passes only the membership decoded from the build driver.
 #[cfg(novarocks_dev_controls)]
@@ -654,7 +681,7 @@ pub fn run_partitioned_membership_for_test(
     producer_id: u32,
     consumer_id: u32,
     functions: Arc<SealedExecutionFunctionSet>,
-) -> (BTreeSet<i64>, Vec<Chunk>, Vec<&'static str>) {
+) -> PartitionedMembershipRun {
     use crate::exec::operators::{ResultSinkBuffer, ResultSinkFactory};
     use crate::exec::pipeline::{
         binding::{ExchangeBindings, ScanBindings},
@@ -663,7 +690,7 @@ pub fn run_partitioned_membership_for_test(
     use crate::runtime::task::{
         exchange::materialize_compiled_exchange_receivers,
         instance::{ExchangeInputAssignment, ExchangeInputAssignments, TaskSinkAssignment},
-        io::{NoopTaskEventSink, exchange::test_support::Fixture},
+        io::exchange::test_support::Fixture,
         sink::MaterializedCompiledSink,
     };
     use novarocks_cluster_types::UniqueId;
@@ -702,6 +729,7 @@ pub fn run_partitioned_membership_for_test(
         fixture.port.register(registration).unwrap();
         fixture.bind(key, &[sources[&key.node_id]]);
     }
+    let effects = Arc::<RowEffects>::default();
     let prepare = |program: Arc<LocalProgram>,
                    id: UniqueId,
                    sink,
@@ -727,7 +755,7 @@ pub fn run_partitioned_membership_for_test(
             1,
             novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY,
             Arc::new(state),
-            Arc::new(NoopTaskEventSink),
+            effects.clone(),
             None,
         )
         .unwrap()
@@ -815,5 +843,11 @@ pub fn run_partitioned_membership_for_test(
     result.join().unwrap();
     runtime.shutdown_driver_execution().unwrap();
     runtime.shutdown_sink_io().unwrap();
-    (values, output.take_chunks(), subscription.records())
+    let filtered = effects.0.lock().expect("row effects").clone();
+    PartitionedMembershipRun {
+        published: values,
+        filtered,
+        chunks: output.take_chunks(),
+        records: subscription.records(),
+    }
 }

@@ -632,15 +632,14 @@ impl<'a> TreeContext<'a> {
                     }
                 ))?;
             }
-            for producer in filter.producers.iter() {
-                out.push(format_args!(
-                    "    producer binding {}, fragment = {}, node = {}, expr = ({})",
-                    filter.id.get(),
-                    producer.endpoint.fragment.get(),
-                    self.display_id(producer.endpoint.fragment, producer.endpoint.node),
-                    self.endpoint_text(&producer.endpoint)
-                ))?;
-            }
+            let producer = &filter.producer;
+            out.push(format_args!(
+                "    producer binding {}, fragment = {}, node = {}, expr = ({})",
+                filter.id.get(),
+                producer.endpoint.fragment.get(),
+                self.display_id(producer.endpoint.fragment, producer.endpoint.node),
+                self.endpoint_text(&producer.endpoint)
+            ))?;
             for consumer in filter.consumers.iter() {
                 out.push(format_args!(
                     "    consumer binding {}, fragment = {}, node = {}, expr = ({}), activation = {}",

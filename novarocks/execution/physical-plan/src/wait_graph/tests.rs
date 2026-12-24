@@ -30,8 +30,8 @@ use crate::{
     HashJoinCondition, JoinDistribution, JoinKey, JoinKind, JoinSide, NestLoopJoinDistribution,
     OutputRole, PhysicalProperties, PipelineDopDomain, RequiredInputs, RowMultiplicity,
     RuntimeFilterArtifactCapability, RuntimeFilterConsumer, RuntimeFilterDomain,
-    RuntimeFilterEndpoint, RuntimeFilterEqualityWitnessId, RuntimeFilterNullSemantics,
-    RuntimeFilterPolicy, RuntimeFilterProducer, StagePlacementPolicy, ValueType,
+    RuntimeFilterEndpoint, RuntimeFilterNullSemantics, RuntimeFilterPolicy, RuntimeFilterProducer,
+    StagePlacementPolicy, ValueType,
 };
 use arrow_schema::DataType;
 
@@ -301,23 +301,21 @@ fn operator(fragment: u32, node: u32) -> OperatorRef {
 }
 
 fn membership_filter(id: u32, producer: OperatorRef, consumer: OperatorRef) -> RuntimeFilter {
-    let equality = RuntimeFilterEqualityWitnessId::new(id);
     RuntimeFilter {
         id: RuntimeFilterId::new(id),
         domain: RuntimeFilterDomain::Membership {
             ty: ValueType::new(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        equality_witnesses: Box::default(),
-        producers: Box::from([RuntimeFilterProducer {
+        producer: RuntimeFilterProducer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: producer.fragment,
                 node: producer.node,
                 values: Box::default(),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-            target: RuntimeFilterProducerTarget::JoinBuildKey { equality },
-        }]),
+            target: RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 },
+        },
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: consumer.fragment,
@@ -327,7 +325,7 @@ fn membership_filter(id: u32, producer: OperatorRef, consumer: OperatorRef) -> R
             apply_point: RuntimeFilterApplyPoint::NodeOutput,
             capabilities: Box::from([RuntimeFilterArtifactCapability::Membership]),
             activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: RuntimeFilterConsumerTarget::ScanField { equality },
+            target: RuntimeFilterConsumerTarget::ScanField,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 4096,
@@ -614,7 +612,7 @@ fn nested_nonshared_rf_wait_downgrades_only_its_cyclic_consumer() {
     fixture.values(0, 3);
     fixture.hash_join(0, 4, 2, 3, JoinSide::Left);
     let mut filter = membership_filter(44, operator(0, 4), operator(0, 2));
-    filter.producers[0].apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
+    filter.producer.apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
     filter.consumers[0].apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
     let mut independent_consumer = filter.consumers[0].clone();
     independent_consumer.endpoint.node = NodeId::new(4);
@@ -862,7 +860,7 @@ fn frozen_wait_inspection_keeps_every_optional_rf_edge_until_planning_resolves_i
     fixture.values(0, 3);
     fixture.hash_join(0, 4, 2, 3, JoinSide::Left);
     let mut filter = membership_filter(44, operator(0, 4), operator(0, 2));
-    filter.producers[0].apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
+    filter.producer.apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
     filter.consumers[0].apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
     let mut graph = fixture.finish(&[filter]);
     let before = graph.dependencies.clone();

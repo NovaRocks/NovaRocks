@@ -137,7 +137,9 @@ struct Route {
 
 #[derive(Default)]
 struct RoleChannel {
-    producers: BTreeMap<u32, BTreeSet<u32>>,
+    producer_binding: u32,
+    /// Participants that host a producer task.
+    producers: BTreeSet<u32>,
     consumers: BTreeMap<u32, BTreeSet<u32>>,
     aggregator: Option<u32>,
     producer_instances: BTreeMap<(u32, UniqueId), u32>,
@@ -231,10 +233,10 @@ fn compile_nonempty_deployment(
     let mut local_roles: BTreeMap<u32, Vec<(u32, &RoleChannel)>> = BTreeMap::new();
     for (&channel, role) in &roles {
         // Aggregators also host a producer. Visit each participant once per channel.
-        for participant in role.producers.keys().chain(
+        for participant in role.producers.iter().chain(
             role.consumers
                 .keys()
-                .filter(|id| !role.producers.contains_key(*id)),
+                .filter(|id| !role.producers.contains(*id)),
         ) {
             local_roles
                 .entry(*participant)
@@ -512,7 +514,6 @@ fn build_roles(
         let bindings = &bindings[&channel_id];
         let requires_scope = bindings.iter().any(|binding| binding.required_scope);
         // Binding order followed by participant order is also the edge allocation order.
-        let mut producers = Vec::new();
         let mut consumers = Vec::new();
         for binding in bindings {
             let id = binding.binding_id;
@@ -521,8 +522,8 @@ fn build_roles(
             {
                 match binding.role {
                     BindingRole::Producer => {
-                        role.producers.entry(participant).or_default().insert(id);
-                        producers.push((id, participant));
+                        role.producer_binding = id;
+                        role.producers.insert(participant);
                         for &task in tasks {
                             role.producer_instances.insert((id, task), participant);
                         }
@@ -537,13 +538,15 @@ fn build_roles(
         }
         if requires_scope {
             role.required_scope_producer =
-                Some(required_scope_producer(channel_id, &producers, instances)?);
+                Some(required_scope_producer(channel_id, &role, instances)?);
             all.insert(channel_id, role);
             continue;
         }
-        let local = role.producers.len() == 1 && role.producers.keys().eq(role.consumers.keys());
+        let producer = role.producer_binding;
+        let producers = role.producers.clone();
+        let local = producers.len() == 1 && producers.iter().eq(role.consumers.keys());
         if local || channel.producer_wait == RuntimeFilterProducerWait::AnyReplica {
-            for (producer, sender) in producers {
+            for sender in producers {
                 for &(consumer, participant) in &consumers {
                     role.add_route(Route {
                         edge_id: allocate_edge(&mut next_edge)?,
@@ -556,13 +559,13 @@ fn build_roles(
                 }
             }
         } else {
-            let aggregator = *role.producers.keys().next().ok_or_else(|| {
+            let aggregator = *producers.first().ok_or_else(|| {
                 compilation_error(format!(
                     "runtime filter channel {channel_id} has no producer participant"
                 ))
             })?;
             role.aggregator = Some(aggregator);
-            for (producer, participant) in producers {
+            for participant in producers {
                 role.add_route(Route {
                     edge_id: allocate_edge(&mut next_edge)?,
                     kind: RouteKind::ToAggregator,
@@ -752,11 +755,11 @@ fn compile_feedback_declaration(
 /// The required physical stage guarantees one task for the complete R stream.
 fn required_scope_producer(
     channel_id: u32,
-    producers: &[(u32, u32)],
+    role: &RoleChannel,
     instances: &Instances,
 ) -> Result<(u32, UniqueId), DistributedQueryError> {
-    let mut producers = producers.iter().flat_map(|&(binding, participant)| {
-        instances[&(channel_id, binding, participant)]
+    let mut producers = role.producers.iter().flat_map(|&participant| {
+        instances[&(channel_id, role.producer_binding, participant)]
             .iter()
             .map(move |&task| (participant, task))
     });
@@ -886,41 +889,27 @@ fn core_channel(
     role: &RoleChannel,
     coordinator_feedback_publication: Option<&filter::RuntimeFilterCoordinatorFeedbackPublication>,
 ) -> Result<filter::RuntimeFilterChannelDeployment, DistributedQueryError> {
-    let mut producer_ids = role
-        .producers
-        .get(&participant)
-        .cloned()
-        .unwrap_or_default();
-    if role.aggregator == Some(participant) {
-        producer_ids.extend(role.producers.values().flatten().copied());
-    }
-    let mut producers = Vec::new();
-    for binding_id in producer_ids {
-        let mut expected = BTreeSet::new();
-        if role.aggregator == Some(participant) {
-            for (_, tasks) in instances.range(
-                (channel.channel_id, binding_id, 0)..=(channel.channel_id, binding_id, u32::MAX),
-            ) {
-                expected.extend(tasks.iter().copied());
-            }
-        } else {
-            expected.extend(
-                instances
-                    .get(&(channel.channel_id, binding_id, participant))
-                    .cloned()
-                    .unwrap_or_default(),
-            );
-        }
-        if expected.is_empty() {
-            return Err(compilation_error(format!(
-                "runtime filter producer binding {binding_id} has no expected fragment instance"
-            )));
-        }
-        producers.push(filter::RuntimeFilterProducerDeployment {
-            binding_id,
-            expected_tasks: expected.into_iter().map(unique_id_wire).collect(),
-        });
-    }
+    // The aggregator waits for every producer task, a direct source for its own.
+    let binding_id = role.producer_binding;
+    let producer_tasks = if role.aggregator == Some(participant) {
+        Some(
+            instances
+                .range(
+                    (channel.channel_id, binding_id, 0)
+                        ..=(channel.channel_id, binding_id, u32::MAX),
+                )
+                .flat_map(|(_, tasks)| tasks.iter().copied())
+                .collect::<BTreeSet<_>>(),
+        )
+    } else {
+        instances
+            .get(&(channel.channel_id, binding_id, participant))
+            .cloned()
+    };
+    let producer = producer_tasks.map(|tasks| filter::RuntimeFilterProducerDeployment {
+        binding_id,
+        expected_tasks: tasks.into_iter().map(unique_id_wire).collect(),
+    });
     let mut consumers = Vec::new();
     let mut groups: BTreeMap<
         Vec<u8>,
@@ -1001,7 +990,7 @@ fn core_channel(
         channel_id: channel.channel_id,
         logical_domain: Some(channel.logical_domain.clone()),
         policy: Some(channel.policy),
-        producers,
+        producer,
         consumers,
         outbound_materialization_groups: groups
             .into_values()
@@ -1027,10 +1016,7 @@ fn routing_channel(
     local_roles.extend(
         role.producers
             .get(&participant)
-            .into_iter()
-            .flatten()
-            .copied()
-            .map(RouteRole::Producer),
+            .map(|_| RouteRole::Producer(role.producer_binding)),
     );
     local_roles.extend(
         role.consumers
@@ -1663,7 +1649,15 @@ mod tests {
         );
         assert_eq!(second.core_channels[0].consumers[0].route_edge_ids, [1, 3]);
         assert_eq!(third.core_channels[0].consumers[0].route_edge_ids, [2, 4]);
-        assert_eq!(first.core_channels[1].producers[0].expected_tasks.len(), 2);
+        assert_eq!(
+            first.core_channels[1]
+                .producer
+                .as_ref()
+                .unwrap()
+                .expected_tasks
+                .len(),
+            2
+        );
     }
 
     #[test]
@@ -1766,7 +1760,7 @@ mod tests {
 
     fn expected_tasks(channel: &filter::RuntimeFilterChannelDeployment) -> Vec<common::UniqueId> {
         channel
-            .producers
+            .producer
             .iter()
             .flat_map(|producer| producer.expected_tasks.iter().cloned())
             .collect()
@@ -1987,7 +1981,7 @@ mod tests {
                 compile_feedback_declaration(&channels, &grouped, &roles, &topology).unwrap();
             let installed = role
                 .producers
-                .keys()
+                .iter()
                 .map(|&participant| {
                     let install = participant_install(
                         participant,

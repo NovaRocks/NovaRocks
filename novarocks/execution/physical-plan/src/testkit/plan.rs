@@ -102,17 +102,16 @@ pub fn fragment_runtime_filters(
         .iter()
         .map(|filter| {
             let mut bindings = Vec::new();
-            let producers = filter
-                .producers
-                .iter()
-                .enumerate()
-                .map(|(i, p)| (&p.endpoint, RuntimeFilterBindingRole::Producer(i)));
+            let producer = std::iter::once((
+                &filter.producer.endpoint,
+                RuntimeFilterBindingRole::Producer,
+            ));
             let consumers = filter
                 .consumers
                 .iter()
                 .enumerate()
                 .map(|(i, c)| (&c.endpoint, RuntimeFilterBindingRole::Consumer(i)));
-            for (endpoint, role) in producers.chain(consumers) {
+            for (endpoint, role) in producer.chain(consumers) {
                 if endpoint.fragment == fragment {
                     bindings.push(RuntimeFilterBinding {
                         binding_id: crate::runtime_filter_binding::next_binding(&mut last).unwrap(),
@@ -123,16 +122,9 @@ pub fn fragment_runtime_filters(
                     });
                 }
             }
-            let witnesses = filter
-                .equality_witnesses
-                .iter()
-                .filter(|w| w.fragment == fragment)
-                .copied()
-                .collect::<Vec<_>>();
             crate::validation::local_filter(
                 filter,
                 &bindings,
-                &witnesses,
                 &mut crate::validation::plain_validation_work(),
             )
             .unwrap()

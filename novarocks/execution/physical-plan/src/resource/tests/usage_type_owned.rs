@@ -537,8 +537,15 @@ fn filter() -> RuntimeFilter {
             ty: ty(),
             null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
         },
-        equality_witnesses: Box::default(),
-        producers: Box::default(),
+        producer: RuntimeFilterProducer {
+            endpoint: RuntimeFilterEndpoint {
+                fragment: FragmentId::new(0),
+                node: NodeId::new(0),
+                values: Box::default(),
+            },
+            apply_point: RuntimeFilterApplyPoint::NodeOutput,
+            target: RuntimeFilterProducerTarget::JoinBuildPresence,
+        },
         consumers: Box::default(),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1,

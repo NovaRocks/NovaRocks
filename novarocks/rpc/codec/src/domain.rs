@@ -1007,14 +1007,13 @@ mod tests {
                     install: Some(filter::RuntimeFilterParticipantInstall {
                         core_channels: vec![filter::RuntimeFilterChannelDeployment {
                             channel_id: 11,
-                            producers: vec![filter::RuntimeFilterProducerDeployment {
+                            producer: Some(filter::RuntimeFilterProducerDeployment {
                                 binding_id: 3,
                                 expected_tasks: tasks
                                     .iter()
                                     .map(|&lo| novarocks_proto::common::UniqueId { hi: 4, lo })
                                     .collect(),
-                                ..Default::default()
-                            }],
+                            }),
                             ..Default::default()
                         }],
                         ..Default::default()

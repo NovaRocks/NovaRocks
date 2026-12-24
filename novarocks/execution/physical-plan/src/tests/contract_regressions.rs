@@ -34,7 +34,7 @@ fn local_required_scope_fixture() -> (Fragment, RuntimeFilter, NodeId) {
     let mut constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let (fragment, mut filter, _) = scan_filter(true, true, false, false, &mut constants);
     let mut parts = fragment.into_parts();
-    let producer = &mut filter.producers[0];
+    let producer = &mut filter.producer;
     let join = parts.nodes.get_mut(&producer.endpoint.node).unwrap();
     let NodeKind::HashJoin {
         kind,
@@ -79,7 +79,6 @@ fn local_required_scope_fixture() -> (Fragment, RuntimeFilter, NodeId) {
         ty: ty(DataType::Boolean, false),
         null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
     };
-    filter.equality_witnesses = Box::default();
     filter.consumers[0].endpoint.values = Box::default();
     filter.consumers[0].target = RuntimeFilterConsumerTarget::RequiredScopeScan;
     filter.consumers[0].activation = RuntimeFilterConsumerActivation::BlockingSnapshot;
@@ -117,9 +116,7 @@ fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
     assert!(!consumer.constrains_connector_scan_value());
 
     let mut ordinary_column = consumer.clone();
-    ordinary_column.target = RuntimeFilterConsumerTarget::ScanField {
-        equality: RuntimeFilterEqualityWitnessId::new(101),
-    };
+    ordinary_column.target = RuntimeFilterConsumerTarget::ScanField;
     // An ordinary malformed zero-width consumer must reach the original
     // width check; the predicate is about its authored target, not its width.
     assert!(ordinary_column.endpoint.values.is_empty());
@@ -142,7 +139,7 @@ fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
     let mut shared = fragment.into_parts();
     let join = shared
         .nodes
-        .get_mut(&filter.producers[0].endpoint.node)
+        .get_mut(&filter.producer.endpoint.node)
         .unwrap();
     join.inputs[1] = probe;
     let shared: Fragment = shared.into();
@@ -162,7 +159,7 @@ fn required_scope_reaches_only_its_exact_singleton_semijoin_probe() {
 fn split_scope_probe_fixture(kind: JoinKind, adjacent_count: usize) -> PhysicalPlan {
     let (fragment, mut filter, probe) = local_required_scope_fixture();
     let mut producer_fragment = fragment.clone().into_parts();
-    let producer = filter.producers[0].endpoint.node;
+    let producer = filter.producer.endpoint.node;
     let first_scan = filter.consumers[0].endpoint.node;
     let next_id = producer_fragment
         .nodes
@@ -312,7 +309,6 @@ fn required_scope_covers_exact_local_and_adjacent_join_probe_leaves() {
         for adjacent_count in 0..=2 {
             let plan = split_scope_probe_fixture(kind, adjacent_count);
             let filter = plan.runtime_filters().values().next().unwrap();
-            assert_eq!(filter.producers.len(), 1);
             assert_eq!(filter.consumers.len(), 2);
             let scans = filter
                 .consumers
@@ -382,7 +378,7 @@ fn required_scope_rejects_extra_uses_wrong_adjacent_cuts_and_self_waits() {
     )));
     let plan = split_scope_probe_fixture(JoinKind::Cross, 2);
     let filter = plan.runtime_filters().values().next().unwrap();
-    let producer = &filter.producers[0].endpoint;
+    let producer = &filter.producer.endpoint;
     let mut edges = plan.edges().clone();
     edges.values_mut().next().unwrap().source.port =
         crate::FragmentOutputPort::Summary(crate::SummaryKind::WriteCounts);
@@ -1265,12 +1261,12 @@ fn grouped_runtime_filter_parent_fixture(nullable: bool) -> (Fragment, RuntimeFi
     key.ty = fragment.values()[&input].ty.clone();
     key.direction = order_by[0].direction;
     key.null_ordering = order_by[0].null_ordering;
-    filter.producers[0].endpoint = RuntimeFilterEndpoint {
+    filter.producer.endpoint = RuntimeFilterEndpoint {
         fragment: fragment.id(),
         node: aggregate.id,
         values: Box::from([input]),
     };
-    filter.producers[0].target = RuntimeFilterProducerTarget::AggregateTopNKey {
+    filter.producer.target = RuntimeFilterProducerTarget::AggregateTopNKey {
         group_key_ordinal: 0,
         topn: grouped.id,
         phase: *phase,
@@ -1307,15 +1303,14 @@ fn runtime_filter_grouped_parent_accepts_exact_state_at_both_boundaries() {
 fn runtime_filter_grouped_parent_preserves_the_exact_frozen_witness_at_both_boundaries() {
     let (fragment, filter) = grouped_runtime_filter_parent_fixture(true);
     let mut wrong = filter.clone();
-    let RuntimeFilterProducerTarget::AggregateTopNKey { phase, .. } =
-        &mut wrong.producers[0].target
+    let RuntimeFilterProducerTarget::AggregateTopNKey { phase, .. } = &mut wrong.producer.target
     else {
         unreachable!()
     };
     *phase = TopNPhase::Single;
     let mut reversed = filter;
     let RuntimeFilterProducerTarget::AggregateTopNKey { direction, .. } =
-        &mut reversed.producers[0].target
+        &mut reversed.producer.target
     else {
         unreachable!()
     };
@@ -1338,9 +1333,8 @@ fn runtime_filter_grouped_parent_preserves_the_exact_frozen_witness_at_both_boun
 #[test]
 fn runtime_filter_grouped_parent_requires_exact_state_type_and_direct_input() {
     let (fragment, filter) = grouped_runtime_filter_parent_fixture(true);
-    let aggregate = &fragment.nodes()[&filter.producers[0].endpoint.node];
-    let RuntimeFilterProducerTarget::AggregateTopNKey { topn, .. } = filter.producers[0].target
-    else {
+    let aggregate = &fragment.nodes()[&filter.producer.endpoint.node];
+    let RuntimeFilterProducerTarget::AggregateTopNKey { topn, .. } = filter.producer.target else {
         unreachable!()
     };
     let grouped = &fragment.nodes()[&topn];
@@ -1408,9 +1402,8 @@ fn runtime_filter_grouped_parent_observed_control_retains_every_first_refusal() 
         }
     }
     let (fragment, filter) = grouped_runtime_filter_parent_fixture(false);
-    let aggregate = &fragment.nodes()[&filter.producers[0].endpoint.node];
-    let RuntimeFilterProducerTarget::AggregateTopNKey { topn, .. } = filter.producers[0].target
-    else {
+    let aggregate = &fragment.nodes()[&filter.producer.endpoint.node];
+    let RuntimeFilterProducerTarget::AggregateTopNKey { topn, .. } = filter.producer.target else {
         unreachable!()
     };
     let grouped = &fragment.nodes()[&topn];

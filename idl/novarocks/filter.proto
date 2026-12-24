@@ -175,15 +175,16 @@ message RuntimeFilterLogicalDomain {
 message RuntimeFilterChannelDeployment {
   uint32 channel_id = 1;
   RuntimeFilterLogicalDomain logical_domain = 2;
-  reserved 3, 4, 5, 6, 7, 8, 10, 11;
+  reserved 3, 4, 5, 6, 7, 8, 10, 11, 12;
   reserved "lifecycle", "availability_coverage", "terminal_coverage", "reduction",
       "allowed_contribution_kinds", "completion_requirement", "core_budget",
-      "materialization_policy";
+      "materialization_policy", "producers";
   RuntimeFilterPolicyRequirement policy = 9;
-  repeated RuntimeFilterProducerDeployment producers = 12;
   repeated RuntimeFilterConsumerDeployment consumers = 13;
   repeated RuntimeFilterOutboundMaterializationGroup outbound_materialization_groups = 14;
   RuntimeFilterCoordinatorFeedbackPublication coordinator_feedback_publication = 15;
+  // Absent when this participant neither produces nor aggregates the filter.
+  RuntimeFilterProducerDeployment producer = 16;
 }
 
 message RuntimeFilterRouteRole {

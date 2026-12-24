@@ -436,7 +436,7 @@ fn runtime_filter_binding_ids_agree_in_scan_deployment_and_each_fragment() {
             .runtime_filters
         {
             let ids = filter
-                .producers
+                .producer
                 .iter()
                 .map(|p| p.binding_id)
                 .chain(filter.consumers.iter().map(|c| c.binding_id));

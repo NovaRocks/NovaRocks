@@ -1988,9 +1988,8 @@ fn ordered_aggregate_topn_compile_preserves_exact_endpoints() {
                 assert!(*inclusive);
                 assert_eq!(key.ty.data_type(), &DataType::Utf8);
                 assert!(key.ty.nullable());
-                assert_eq!(filter.producers.len(), 1);
                 assert_eq!(filter.consumers.len(), 1);
-                let producer = &filter.producers[0];
+                let producer = &filter.producer;
                 let fragment = &plan.fragments()[&producer.endpoint.fragment];
                 let aggregate = &fragment.nodes()[&producer.endpoint.node];
                 let NodeKind::Aggregate {

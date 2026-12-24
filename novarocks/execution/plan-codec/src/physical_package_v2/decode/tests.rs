@@ -1069,7 +1069,7 @@ fn runtime_filter_package_roundtrips_numbered_endpoints_byte_identically() {
             .map(|binding| (binding.binding_id.get(), binding.fragment, binding.role))
             .collect::<Vec<_>>(),
         [
-            (1, join_fragment, Producer(0)),
+            (1, join_fragment, Producer),
             (2, join_fragment, Consumer(0))
         ]
     );
@@ -1087,7 +1087,7 @@ fn runtime_filter_package_roundtrips_numbered_endpoints_byte_identically() {
                 .runtime_filters
                 .iter()
                 .flat_map(|f| f
-                    .producers
+                    .producer
                     .iter()
                     .map(|p| p.binding_id)
                     .chain(f.consumers.iter().map(|c| c.binding_id)))
@@ -1108,14 +1108,14 @@ fn runtime_filter_package_roundtrips_numbered_endpoints_byte_identically() {
     let dto = encode_fragment_package(package, &Control::default()).unwrap();
     let local = &dto.cuts.as_ref().unwrap().runtime_filters[0];
     assert_eq!(local.id, Some(filter.get()));
-    assert_eq!(local.producers[0].binding_id, Some(1));
+    assert_eq!(local.producer.as_ref().unwrap().binding_id, Some(1));
     assert_eq!(local.consumers[0].binding_id, Some(2));
     for id in [None, Some(0)] {
         for producer in [true, false] {
             let err = refused(&mutated(package, |d| {
                 let filter = &mut d.cuts.as_mut().unwrap().runtime_filters[0];
                 if producer {
-                    filter.producers[0].binding_id = id;
+                    filter.producer.as_mut().unwrap().binding_id = id;
                 } else {
                     filter.consumers[0].binding_id = id;
                 }
@@ -1124,13 +1124,12 @@ fn runtime_filter_package_roundtrips_numbered_endpoints_byte_identically() {
         }
     }
     // Bindings share one namespace across both producer and consumer sites.
-    for case in 0..3 {
+    for case in 0..2 {
         let duplicate = refused(&mutated(package, |d| {
             let filter = &mut d.cuts.as_mut().unwrap().runtime_filters[0];
             match case {
-                0 => filter.producers.push(filter.producers[0].clone()),
-                1 => filter.consumers.push(filter.consumers[0].clone()),
-                _ => filter.consumers[0].binding_id = filter.producers[0].binding_id,
+                0 => filter.consumers.push(filter.consumers[0].clone()),
+                _ => filter.consumers[0].binding_id = filter.producer.as_ref().unwrap().binding_id,
             }
         }));
         let PackageDecodeError::Package(p::FragmentPackageError::Structure(errors)) = duplicate
@@ -1153,7 +1152,9 @@ fn runtime_filter_package_roundtrips_numbered_endpoints_byte_identically() {
                 0 => endpoint.node_id = Some(u32::MAX),
                 1 => endpoint.value_ids[0] = u32::MAX,
                 2 => endpoint.fragment_id = Some(u32::MAX),
-                _ => filter.consumers[0].apply_point = filter.producers[0].apply_point,
+                _ => {
+                    filter.consumers[0].apply_point = filter.producer.as_ref().unwrap().apply_point
+                }
             }
         }));
         assert!(

@@ -25,7 +25,7 @@ use crate::planner::physical::PhysicalTopNNode;
 use novarocks_physical_plan::NodeKind;
 
 #[test]
-fn singleton_right_outer_runtime_filter_finishes_with_exact_null_safe_witness() {
+fn singleton_right_outer_runtime_filter_finishes_on_its_first_null_safe_key() {
     let left = column(1, "left_key", DataType::Int64, false);
     let right = column(2, "right_key", DataType::Int64, false);
     let mut nullable_left = left.clone();
@@ -54,20 +54,16 @@ fn singleton_right_outer_runtime_filter_finishes_with_exact_null_safe_witness() 
         }
     ));
     assert!(matches!(
-        filter.producers[0].target,
-        RuntimeFilterProducerTarget::JoinBuildKey { .. }
+        filter.producer.target,
+        RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 }
     ));
     assert!(matches!(
         filter.consumers[0].target,
-        RuntimeFilterConsumerTarget::JoinProbeKey { .. }
+        RuntimeFilterConsumerTarget::JoinProbeKey
     ));
     assert_eq!(
         filter.consumers[0].activation,
         RuntimeFilterConsumerActivation::BlockingSnapshot
-    );
-    assert_eq!(
-        filter.equality_witnesses[0].domain_side,
-        ContractJoinSide::Right
     );
 }
 
@@ -99,15 +95,13 @@ fn runtime_filter_wait_cycle_downgrades_only_the_cyclic_consumer() {
     let outer_node = fragment.nodes().get(&fragment.root()).unwrap();
     let inner_node = fragment.nodes().get(&outer_node.inputs[0]).unwrap();
     let filter_id = RuntimeFilterId::new(44);
-    let equality = RuntimeFilterEqualityWitnessId::new(44);
     let mut filters = vec![RuntimeFilter {
         id: filter_id,
         domain: RuntimeFilterDomain::Membership {
             ty: novarocks_physical_plan::ValueType::new(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        equality_witnesses: Box::default(),
-        producers: Box::from([RuntimeFilterProducer {
+        producer: RuntimeFilterProducer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: ROOT_FRAGMENT_ID,
                 node: outer_node.id,
@@ -116,8 +110,8 @@ fn runtime_filter_wait_cycle_downgrades_only_the_cyclic_consumer() {
             apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
                 input_ordinal: 0,
             },
-            target: RuntimeFilterProducerTarget::JoinBuildKey { equality },
-        }]),
+            target: RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 },
+        },
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: ROOT_FRAGMENT_ID,
@@ -129,7 +123,7 @@ fn runtime_filter_wait_cycle_downgrades_only_the_cyclic_consumer() {
             },
             capabilities: Box::default(),
             activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: RuntimeFilterConsumerTarget::JoinProbeKey { equality },
+            target: RuntimeFilterConsumerTarget::JoinProbeKey,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
@@ -247,7 +241,7 @@ fn runtime_filter_non_scan_occurrence_does_not_attach_an_unbound_fragment() {
     assert_eq!(filter.consumers.len(), 1);
     assert!(matches!(
         filter.consumers[0].target,
-        RuntimeFilterConsumerTarget::JoinProbeKey { .. }
+        RuntimeFilterConsumerTarget::JoinProbeKey
     ));
     assert_runtime_filter_attachments_match_endpoints(&plan);
     assert!(
@@ -322,7 +316,7 @@ fn hash_probe_after_topn_freezes_at_the_producing_join_input() {
         let [consumer] = filter.consumers.as_ref() else {
             panic!("only the producing join may filter the probe");
         };
-        let producer = &filter.producers[0];
+        let producer = &filter.producer;
         assert_eq!(consumer.endpoint.fragment, producer.endpoint.fragment);
         assert_eq!(consumer.endpoint.node, producer.endpoint.node);
         assert_eq!(
@@ -331,7 +325,7 @@ fn hash_probe_after_topn_freezes_at_the_producing_join_input() {
         );
         assert!(matches!(
             consumer.target,
-            RuntimeFilterConsumerTarget::JoinProbeKey { .. }
+            RuntimeFilterConsumerTarget::JoinProbeKey
         ));
         let fragment = &plan.fragments()[&consumer.endpoint.fragment];
         let join = &fragment.nodes()[&consumer.endpoint.node];

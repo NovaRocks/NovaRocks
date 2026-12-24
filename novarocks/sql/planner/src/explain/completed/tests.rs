@@ -598,8 +598,7 @@ fn completed_renderer_exposes_final_runtime_filter_bindings() {
             inclusive: true,
             comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        equality_witnesses: Box::default(),
-        producers: Box::from([novarocks_physical_plan::RuntimeFilterProducer {
+        producer: novarocks_physical_plan::RuntimeFilterProducer {
             endpoint: endpoint.clone(),
             apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeOutput,
             target: novarocks_physical_plan::RuntimeFilterProducerTarget::AggregateTopNKey {
@@ -612,7 +611,7 @@ fn completed_renderer_exposes_final_runtime_filter_bindings() {
                 direction: novarocks_physical_plan::SortDirection::Ascending,
                 null_ordering: novarocks_physical_plan::NullOrdering::Last,
             },
-        }]),
+        },
         consumers: Box::from([novarocks_physical_plan::RuntimeFilterConsumer {
             endpoint,
             apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::ScanSource,

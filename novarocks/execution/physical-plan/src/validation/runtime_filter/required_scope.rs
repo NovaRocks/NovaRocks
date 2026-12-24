@@ -31,10 +31,7 @@ use crate::{
 use super::{RuntimeFilterIndexes, ValidationContext, ValidationError, node_has_exact_parent};
 
 pub(super) fn mentions_required_scope(filter: &RuntimeFilter) -> bool {
-    filter
-        .producers
-        .iter()
-        .any(|producer| producer.target == RuntimeFilterProducerTarget::JoinBuildPresence)
+    filter.producer.target == RuntimeFilterProducerTarget::JoinBuildPresence
         || filter
             .consumers
             .iter()
@@ -42,9 +39,7 @@ pub(super) fn mentions_required_scope(filter: &RuntimeFilter) -> bool {
 }
 
 fn endpoints(filter: &RuntimeFilter) -> Option<(&RuntimeFilterProducer, &[RuntimeFilterConsumer])> {
-    let [producer] = filter.producers.as_ref() else {
-        return None;
-    };
+    let producer = &filter.producer;
     (producer.target == RuntimeFilterProducerTarget::JoinBuildPresence
         && !filter.consumers.is_empty())
     .then_some((producer, filter.consumers.as_ref()))
@@ -73,7 +68,6 @@ pub(super) fn exact_consumer(consumer: &RuntimeFilterConsumer) -> bool {
 pub(super) fn validate_matrix(filter: &RuntimeFilter, path: &str, errors: &mut ValidationContext) {
     let valid = endpoints(filter).is_some_and(|(producer, consumers)| {
         presence_domain(&filter.domain)
-            && filter.equality_witnesses.is_empty()
             && producer.endpoint.values.is_empty()
             && producer.apply_point == (RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 })
             && consumers.iter().all(exact_consumer)

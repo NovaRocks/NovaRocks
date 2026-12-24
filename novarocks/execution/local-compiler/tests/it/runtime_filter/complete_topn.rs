@@ -96,7 +96,7 @@ fn complete_ordered_key_domains_keep_endpoint_nullability_and_global_bindings() 
                 let filter = &package.cuts().runtime_filters[0];
                 assert_eq!(
                     producer.producer.binding_id(),
-                    filter.producers[0].binding_id.get()
+                    filter.producer.as_ref().unwrap().binding_id.get()
                 );
                 assert_eq!(
                     consumer.consumer.binding_id(),
@@ -340,7 +340,10 @@ fn complete_ordered_foreign_producer_uses_selected_scan_endpoint() {
         consumer.consumer.binding_id()
     );
     assert_eq!(
-        aggregate_package.cuts().runtime_filters[0].producers[0]
+        aggregate_package.cuts().runtime_filters[0]
+            .producer
+            .as_ref()
+            .unwrap()
             .binding_id
             .get(),
         producer.producer.binding_id()
@@ -589,7 +592,10 @@ fn complete_ordered_union_branches_and_local_groups_keep_all_scan_endpoints() {
         let producer = &installed[0][0].producer;
         assert_eq!(
             producer.binding_id(),
-            package.cuts().runtime_filters[0].producers[0]
+            package.cuts().runtime_filters[0]
+                .producer
+                .as_ref()
+                .unwrap()
                 .binding_id
                 .get()
         );

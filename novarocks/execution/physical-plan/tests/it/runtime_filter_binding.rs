@@ -43,14 +43,14 @@ fn plan_numbering_crosses_fragments_in_id_order_like_v1() {
                 PARTITIONED_FILTER,
                 PARTITIONED_PRODUCER_FRAGMENT,
                 partitioned_join,
-                Producer(0)
+                Producer
             ),
             binding(
                 2,
                 BROADCAST_FILTER,
                 BROADCAST_FRAGMENT,
                 broadcast_join,
-                Producer(0)
+                Producer
             ),
             binding(
                 3,
@@ -88,7 +88,7 @@ fn endpoint_ids(cuts: &FragmentCuts) -> Vec<std::num::NonZeroU32> {
     cuts.runtime_filters
         .iter()
         .flat_map(|f| {
-            f.producers
+            f.producer
                 .iter()
                 .map(|p| p.binding_id)
                 .chain(f.consumers.iter().map(|c| c.binding_id))
