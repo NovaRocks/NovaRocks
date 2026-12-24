@@ -16,7 +16,7 @@
 // under the License.
 
 use super::super::*;
-use crate::optimizer::memo::LogicalProperties;
+use crate::optimizer::memo::{GroupId, LogicalProperties};
 use crate::optimizer::operator::{FilterOp, LogicalJoinOp, ScanOp, ValuesOp};
 use crate::optimizer::stats_input::{
     BaseColumnStatistics, BaseTableStatistics, QueryStatsSnapshot, StatValue, StatsMissingReason,

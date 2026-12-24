@@ -73,6 +73,11 @@ impl Input<'_> {
                 self.facts(*t, current),
                 work,
             ),
+            Term::Equal(l, r) => Ok(estimate::equal(
+                self.lane,
+                (*l, self.facts(*l, current)),
+                (*r, self.facts(*r, current)),
+            )),
             Term::Not(child) => {
                 if self.lane == Lane::Grounded {
                     return Ok(Estimate::fallback(self.lane, 1.));
@@ -198,7 +203,7 @@ impl Input<'_> {
             if let Some((&first, others)) = value.refs.split_first() {
                 for &id in others {
                     work.step()?;
-                    groups.union(first, id);
+                    groups.links.link(first, id);
                 }
                 groups.products.push((first, value.ratio));
                 out.refs.extend(value.refs);
@@ -214,15 +219,19 @@ impl Input<'_> {
     }
 }
 
-// Only references with usable estimates in this pass are vertices. A default
-// predicate mentioning two columns must never turn two independent groups into one.
-#[derive(Default)]
-struct Groups {
-    parent: HashMap<ColumnId, ColumnId>,
-    products: Vec<(ColumnId, f64)>,
+/// Disjoint sets of linked keys.
+pub(in crate::optimizer::stats) struct Links<K> {
+    parent: HashMap<K, K>,
 }
-impl Groups {
-    fn root(&mut self, mut id: ColumnId) -> ColumnId {
+impl<K> Default for Links<K> {
+    fn default() -> Self {
+        Self {
+            parent: HashMap::new(),
+        }
+    }
+}
+impl<K: Copy + Eq + std::hash::Hash> Links<K> {
+    pub fn root(&mut self, mut id: K) -> K {
         while let Some(&p) = self.parent.get(&id) {
             if let Some(&grandparent) = self.parent.get(&p) {
                 self.parent.insert(id, grandparent);
@@ -231,13 +240,25 @@ impl Groups {
         }
         id
     }
-    fn union(&mut self, a: ColumnId, b: ColumnId) {
+    /// Returns false when the keys were already linked.
+    pub fn link(&mut self, a: K, b: K) -> bool {
         let a = self.root(a);
         let b = self.root(b);
         if a != b {
             self.parent.insert(b, a);
         }
+        a != b
     }
+}
+
+// Only references with usable estimates in this pass are vertices. A default
+// predicate mentioning two columns must never turn two independent groups into one.
+#[derive(Default)]
+struct Groups {
+    links: Links<ColumnId>,
+    products: Vec<(ColumnId, f64)>,
+}
+impl Groups {
     fn finish(
         mut self,
         factors: &mut Vec<f64>,
@@ -246,7 +267,7 @@ impl Groups {
         let mut products = HashMap::new();
         for (id, ratio) in std::mem::take(&mut self.products) {
             work.step()?;
-            *products.entry(self.root(id)).or_insert(1.) *= ratio;
+            *products.entry(self.links.root(id)).or_insert(1.) *= ratio;
         }
         factors.extend(products.into_values());
         Ok(())

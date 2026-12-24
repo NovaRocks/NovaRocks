@@ -161,7 +161,7 @@ macro_rules! candidate_or_none {
     };
 }
 
-fn project_bindings(
+pub(super) fn project_bindings(
     arena: &ScalarArena,
     project_items: &[ScalarProjectItem],
     input: &OptExpr,
@@ -208,7 +208,7 @@ fn project_bindings(
     bindings
 }
 
-fn remap_scalar(
+pub(super) fn remap_scalar(
     arena: &mut ScalarArena,
     expr: ScalarId,
     bindings: &HashMap<ColumnId, Option<ScalarId>>,

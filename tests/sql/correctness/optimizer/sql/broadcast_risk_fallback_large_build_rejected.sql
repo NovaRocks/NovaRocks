@@ -19,7 +19,7 @@
 CREATE SCHEMA IF NOT EXISTS ${case_db};
 USE ${case_db};
 SET SESSION cost_estimation_worker_count = 3;
-SET SESSION novarocks_disable_optimizer_rules = 'JoinReorder,JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
 WITH probe_1m AS (
     SELECT generate_series AS k

@@ -130,7 +130,7 @@ fn scan_group(memo: &mut Memo, scans: impl IntoIterator<Item = ScanOp>) -> Group
     });
     memo.groups[group].logical_props = Some(LogicalProperties::new(output, 100.0));
     for scan in scans {
-        memo.add_expr_to_group(
+        memo.push_alternative(
             group,
             MExpr {
                 id: memo.next_expr_id(),

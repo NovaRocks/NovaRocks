@@ -2712,7 +2712,7 @@ fn source_free_ctes_do_not_fabricate_base_statistics_or_known_zero_rows() {
         // Match the SQL fixtures' fixed probe/build roles. Otherwise join
         // commutativity may legally broadcast the smaller probe relation.
         compile_request.session.optimizer_settings.disabled_rules =
-            vec!["JoinReorder".to_string(), "JoinCommutativity".to_string()];
+            vec!["JoinCommutativity".to_string()];
         compile_request
             .session
             .optimizer_settings

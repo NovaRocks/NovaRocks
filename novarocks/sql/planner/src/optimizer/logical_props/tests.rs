@@ -24,9 +24,10 @@ use crate::optimizer::operator::{
     FilterOp, JoinDistribution, LogicalJoinOp, PhysicalHashJoinEqCondition, PhysicalHashJoinOp,
     ScanOp,
 };
+use crate::optimizer::scalar::HashableLiteral;
 use crate::optimizer::statistics::Confidence;
 use crate::planner::table::TableDef;
-use std::collections::HashMap;
+use arrow::datatypes::DataType;
 
 fn col(arena: &mut ScalarArena, id: u32) -> ScalarId {
     arena.intern(
@@ -130,7 +131,6 @@ fn collect_strict_column_equalities_reads_top_level_and() {
         collect_strict_column_equalities(&arena, predicate),
         vec![(ColumnId(1), ColumnId(2))]
     );
-    assert_eq!(collect_literal_equalities(&arena, predicate).len(), 1);
 }
 
 #[test]
@@ -394,261 +394,6 @@ fn physical_hash_join_derivation_keeps_only_substitutable_hash_keys() {
     }
 }
 
-fn cv_node(
-    array: std::sync::Arc<dyn arrow::array::Array>,
-    ordinal: u32,
-    logical: novarocks_scalar_types::ValueLogicalType,
-    nullable: bool,
-    metadata: &str,
-) -> (ScalarArena, ScalarId, novarocks_functions::ConstantValue) {
-    let ty = novarocks_scalar_types::FunctionValueType::try_from_legacy_declared_projection(
-        array.data_type().clone(),
-        nullable,
-        logical,
-    )
-    .expect("valid temporary legacy value projection");
-    let field = arrow::datatypes::Field::new("selected", ty.data_type().clone(), nullable)
-        .with_metadata(HashMap::from([("provider".into(), metadata.into())]));
-    let value = novarocks_functions::ConstantPool::try_new(
-        std::sync::Arc::new(field),
-        ty.clone(),
-        array.to_data(),
-        crate::constant::test_constant_policy(),
-        novarocks_scalar_types::CompilePhase::Validate,
-        crate::optimizer::test_optimizer_control(),
-    )
-    .unwrap()
-    .value(ordinal)
-    .unwrap();
-    let mut arena = ScalarArena::new();
-    let id = arena
-        .intern_observed(
-            ScalarNode::Constant(value.clone()),
-            ty,
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-    (arena, id, value)
-}
-
-#[test]
-fn literal_identity_compares_selected_cv_and_complete_source_without_pool_or_scalar_id_keys() {
-    use arrow::array::{Int64Array, LargeBinaryArray};
-    use novarocks_scalar_types::ValueLogicalType;
-    use std::sync::Arc;
-    let (left, l, lv) = cv_node(
-        Arc::new(Int64Array::from(vec![99, 7])),
-        1,
-        ValueLogicalType::Physical,
-        false,
-        "same",
-    );
-    let (right, r, rv) = cv_node(
-        Arc::new(Int64Array::from(vec![7, -20, 8])),
-        0,
-        ValueLogicalType::Physical,
-        false,
-        "same",
-    );
-    assert_ne!(lv.pool().backing_identity(), rv.pool().backing_identity());
-    assert_ne!(lv.ordinal(), rv.ordinal());
-    assert!(
-        literal_equal_observed(
-            &left,
-            l,
-            &right,
-            r,
-            crate::optimizer::test_optimizer_control()
-        )
-        .unwrap()
-    );
-    let mut different = ScalarArena::new();
-    let different_id = different
-        .intern_observed(
-            ScalarNode::Constant(rv.pool().value(2).unwrap()),
-            rv.value_type().clone(),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-    assert_eq!(
-        l, different_id,
-        "same arena-local number does not imply the same selected value"
-    );
-    assert!(
-        !literal_equal_observed(
-            &left,
-            l,
-            &different,
-            different_id,
-            crate::optimizer::test_optimizer_control()
-        )
-        .unwrap()
-    );
-    let mut same_pool = ScalarArena::new();
-    let selected = same_pool
-        .intern_observed(
-            ScalarNode::Constant(rv.clone()),
-            rv.value_type().clone(),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-    let other = same_pool
-        .intern_observed(
-            ScalarNode::Constant(rv.pool().value(2).unwrap()),
-            rv.value_type().clone(),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-    assert!(
-        !literal_equal_observed(
-            &same_pool,
-            selected,
-            &same_pool,
-            other,
-            crate::optimizer::test_optimizer_control()
-        )
-        .unwrap()
-    );
-    for (other_nullable, other_fact, expected_equal) in
-        [(true, "same", false), (false, "different", true)]
-    {
-        let (other_arena, other_id, _) = cv_node(
-            Arc::new(Int64Array::from(vec![7])),
-            0,
-            ValueLogicalType::Physical,
-            other_nullable,
-            other_fact,
-        );
-        assert_eq!(
-            literal_equal_observed(
-                &left,
-                l,
-                &other_arena,
-                other_id,
-                crate::optimizer::test_optimizer_control()
-            )
-            .unwrap(),
-            expected_equal
-        );
-    }
-    let bytes = Arc::new(LargeBinaryArray::from(vec![b"\x02\x44\x04same".as_slice()]));
-    let (binary, binary_id, _) =
-        cv_node(bytes.clone(), 0, ValueLogicalType::Physical, false, "same");
-    let (json, json_id, _) = cv_node(bytes, 0, ValueLogicalType::Json, false, "same");
-    assert!(
-        !literal_equal_observed(
-            &binary,
-            binary_id,
-            &json,
-            json_id,
-            crate::optimizer::test_optimizer_control()
-        )
-        .unwrap()
-    );
-}
-
-#[test]
-fn literal_identity_keeps_legacy_syntax_nan_zero_rules_without_implicit_cv_interchange() {
-    use arrow::array::{Float64Array, Int64Array};
-    use novarocks_scalar_types::ValueLogicalType;
-    use std::sync::Arc;
-    let mut left = ScalarArena::new();
-    let mut right = ScalarArena::new();
-    let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false);
-    let a = left.intern(
-        ScalarNode::Literal(HashableLiteral(LiteralValue::Float(f64::from_bits(
-            0x7ff8000000000001,
-        )))),
-        ty.clone(),
-    );
-    let b = right.intern(
-        ScalarNode::Literal(HashableLiteral(LiteralValue::Float(f64::from_bits(
-            0x7ff8000000000002,
-        )))),
-        ty.clone(),
-    );
-    assert!(
-        literal_equal_observed(
-            &left,
-            a,
-            &right,
-            b,
-            crate::optimizer::test_optimizer_control()
-        )
-        .unwrap()
-    );
-    let zero = left.intern(
-        ScalarNode::Literal(HashableLiteral(LiteralValue::Float(0.0))),
-        ty.clone(),
-    );
-    let negative_zero = right.intern(
-        ScalarNode::Literal(HashableLiteral(LiteralValue::Float(-0.0))),
-        ty,
-    );
-    assert!(
-        !literal_equal_observed(
-            &left,
-            zero,
-            &right,
-            negative_zero,
-            crate::optimizer::test_optimizer_control()
-        )
-        .unwrap()
-    );
-    let (first, first_id, _) = cv_node(
-        Arc::new(Float64Array::from(vec![f64::from_bits(0x7ff8000000000001)])),
-        0,
-        ValueLogicalType::Physical,
-        false,
-        "same",
-    );
-    let (second, second_id, _) = cv_node(
-        Arc::new(Float64Array::from(vec![f64::from_bits(0x7ff8000000000002)])),
-        0,
-        ValueLogicalType::Physical,
-        false,
-        "same",
-    );
-    assert!(
-        !literal_equal_observed(
-            &first,
-            first_id,
-            &second,
-            second_id,
-            crate::optimizer::test_optimizer_control()
-        )
-        .unwrap()
-    );
-    let syntax = lit(&mut left, 7);
-    let (cv_arena, cv_id, _) = cv_node(
-        Arc::new(Int64Array::from(vec![7])),
-        0,
-        ValueLogicalType::Physical,
-        false,
-        "same",
-    );
-    assert!(
-        !literal_equal_observed(
-            &left,
-            syntax,
-            &cv_arena,
-            cv_id,
-            crate::optimizer::test_optimizer_control()
-        )
-        .unwrap()
-    );
-    assert!(
-        !literal_equal_observed(
-            &cv_arena,
-            cv_id,
-            &left,
-            syntax,
-            crate::optimizer::test_optimizer_control()
-        )
-        .unwrap()
-    );
-}
-
 #[test]
 fn coerced_and_floating_point_keys_do_not_grant_partition_substitution() {
     use novarocks_scalar_types::{
@@ -685,4 +430,116 @@ fn coerced_and_floating_point_keys_do_not_grant_partition_substitution() {
             "{types:?}"
         );
     }
+}
+
+#[test]
+fn a_scan_guarantees_the_equalities_it_filters_on() {
+    let mut memo = Memo::new();
+    let scan = scan_group(&mut memo, 1, "a");
+    let equality = eq_cols(&mut memo.scalars, 1, 2);
+    let null_safe = null_safe_eq_cols(&mut memo.scalars, 2, 3);
+    let Operator::LogicalScan(op) = &mut memo.groups[scan].logical_exprs[0].op else {
+        unreachable!()
+    };
+    op.predicates = vec![equality, null_safe];
+    let props = derive_for_group(
+        &memo,
+        scan,
+        vec![output(1, "a"), output(2, "b"), output(3, "c")],
+        Statistics::default(),
+    );
+    assert_eq!(classes(&props), vec![vec![1, 2]]);
+}
+
+fn classes(props: &LogicalProperties) -> Vec<Vec<u32>> {
+    let mut classes: Vec<Vec<u32>> = props
+        .equivalence_classes
+        .classes()
+        .iter()
+        .map(|class| class.iter().map(|id| id.0).collect())
+        .collect();
+    classes.sort();
+    classes
+}
+
+#[test]
+fn joins_pass_on_equalities_of_the_rows_they_keep() {
+    let mut memo = Memo::new();
+    let mut side = |a, b| {
+        let group = scan_group(&mut memo, a, "x");
+        let mut props = LogicalProperties::new(vec![output(a, "x"), output(b, "y")], 10.);
+        props
+            .equivalence_classes
+            .merge_pair(ColumnId(a), ColumnId(b));
+        memo.groups[group].logical_props = Some(props);
+        group
+    };
+    let (left, right) = (side(1, 2), side(3, 4));
+    let condition = eq_cols(&mut memo.scalars, 1, 3);
+    let (l, r) = (vec![1, 2], vec![3, 4]);
+    for (kind, expected) in [
+        (JoinKind::Inner, vec![vec![1, 2, 3, 4]]),
+        (JoinKind::Cross, vec![l.clone(), r.clone()]),
+        (JoinKind::LeftOuter, vec![l.clone()]),
+        (JoinKind::RightOuter, vec![r.clone()]),
+        (JoinKind::FullOuter, vec![]),
+        (JoinKind::LeftSemi, vec![l.clone()]),
+        (JoinKind::LeftAnti, vec![l]),
+        (JoinKind::RightSemi, vec![r.clone()]),
+        (JoinKind::RightAnti, vec![r]),
+    ] {
+        let condition = (kind != JoinKind::Cross).then_some(condition);
+        let columns: Vec<_> = match kind {
+            JoinKind::LeftSemi | JoinKind::LeftAnti => vec![1, 2],
+            JoinKind::RightSemi | JoinKind::RightAnti => vec![3, 4],
+            _ => vec![1, 2, 3, 4],
+        }
+        .into_iter()
+        .map(|id| output(id, "c"))
+        .collect();
+        for op in [
+            Operator::LogicalJoin(LogicalJoinOp {
+                naa_author: None,
+                join_type: kind,
+                condition,
+            }),
+            Operator::PhysicalNestLoopJoin(crate::optimizer::operator::PhysicalNestLoopJoinOp {
+                join_type: kind,
+                condition,
+            }),
+        ] {
+            let join = memo.new_group(MExpr {
+                id: memo.next_expr_id(),
+                op,
+                children: vec![left, right],
+            });
+            let props = derive_for_group(&memo, join, columns.clone(), Statistics::default());
+            assert_eq!(classes(&props), expected, "{kind:?}");
+        }
+    }
+}
+
+#[test]
+fn a_cte_consumer_maps_its_producers_equalities_by_position() {
+    let mut memo = Memo::new();
+    let producer = scan_group(&mut memo, 1, "a");
+    let mut props = LogicalProperties::new(vec![output(1, "a"), output(2, "b")], 10.);
+    props
+        .equivalence_classes
+        .merge_pair(ColumnId(1), ColumnId(2));
+    memo.groups[producer].logical_props = Some(props);
+    memo.cte_produce_groups.insert(5, producer);
+    let columns = vec![output(11, "b"), output(12, "c"), output(13, "a")];
+    let consumer = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::LogicalCTEConsume(crate::optimizer::operator::CTEConsumeOp {
+            cte_id: 5,
+            alias: "x".into(),
+            output_columns: columns.clone(),
+            producer_column_ids: vec![ColumnId(2), ColumnId(3), ColumnId(1)],
+        }),
+        children: vec![],
+    });
+    let props = derive_for_group(&memo, consumer, columns, Statistics::default());
+    assert_eq!(classes(&props), vec![vec![11, 13]]);
 }

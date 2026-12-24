@@ -137,8 +137,8 @@ fn active_role_bindings_distinguish_unknown_unbound_defunct_and_unsupported() {
             DiagnosticKind::Unsupported(Impact::Persistence),
         ),
         (
-            "optimizer.join-reordering-strategy",
-            "automatic",
+            "optimizer.force-single-node-output",
+            "true",
             DiagnosticKind::Unsupported(Impact::Unclassified),
         ),
     ] {
@@ -646,6 +646,8 @@ fn join_defaults_are_coordinator_settings_and_validate_at_the_source() {
         "join-distribution-type=bRoAdCaSt\njoin-max-broadcast-table-size=0B\n",
         "join-distribution-type=PARTITIONED\njoin-max-broadcast-table-size=1.5MB\n",
         "join-distribution-type=AUTOMATIC\njoin-max-broadcast-table-size=100MB\n",
+        "optimizer.join-reordering-strategy=nOnE\noptimizer.max-reordered-joins=2\n",
+        "optimizer.join-reordering-strategy=ELIMINATE_CROSS_JOINS\noptimizer.max-reordered-joins=62\n",
     ] {
         fe.config("fe", values);
         for preview in [false, true] {
@@ -661,6 +663,16 @@ fn join_defaults_are_coordinator_settings_and_validate_at_the_source() {
             "join-max-broadcast-table-size",
             "0B",
             &["-1B", "5XB", "8EB"][..],
+        ),
+        (
+            "optimizer.join-reordering-strategy",
+            "NONE",
+            &["COST_BASED", ""][..],
+        ),
+        (
+            "optimizer.max-reordered-joins",
+            "8",
+            &["1", "63", "-1", "2.5", ""][..],
         ),
     ] {
         be.config("be", &format!("{key}={valid}\n"));

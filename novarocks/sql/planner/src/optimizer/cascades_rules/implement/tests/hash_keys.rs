@@ -23,6 +23,7 @@ use crate::optimizer::memo::{LogicalProperties, MExpr, Memo};
 use crate::optimizer::operator::{LogicalJoinOp, ScanOp};
 use crate::optimizer::scalar::ScalarId;
 use crate::planner::table::TableDef;
+use novarocks_scalar_types::OperatorFunction;
 
 use crate::planner::optimizer_bridge::scalar::{intern_typed, materialize};
 use arrow::datatypes::{DataType, Field};

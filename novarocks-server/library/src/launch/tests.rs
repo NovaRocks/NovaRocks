@@ -115,12 +115,19 @@ fn deployment_config_join_defaults_reach_the_session_registry() {
         SessionPropertyOrigin, SessionPropertyRegistry, SessionPropertyValue,
     };
     let fixture = tempfile::tempdir().unwrap();
-    for (public, distribution, size) in [
-        ("", "AUTOMATIC", "100MB"),
+    let varchar = |value: &str| SessionPropertyValue::Varchar(value.into());
+    for (public, distribution, size, strategy, joins) in [
+        ("", "AUTOMATIC", "100MB", "AUTOMATIC", 8),
         (
-            "join-distribution-type=partITioned\njoin-max-broadcast-table-size=0B\n",
+            concat!(
+                "join-distribution-type=partITioned\njoin-max-broadcast-table-size=0B\n",
+                "optimizer.join-reordering-strategy=eliminate_Cross_joins\n",
+                "optimizer.max-reordered-joins=62\n",
+            ),
             "PARTITIONED",
             "0B",
+            "ELIMINATE_CROSS_JOINS",
+            62,
         ),
     ] {
         write_config(
@@ -135,16 +142,15 @@ fn deployment_config_join_defaults_reach_the_session_registry() {
         let baseline = role.config.prepared_session_defaults.unwrap();
         let registry = SessionPropertyRegistry::with_configured_baseline(vec![], baseline).unwrap();
         for (name, expected) in [
-            ("join_distribution_type", distribution),
-            ("join_max_broadcast_table_size", size),
+            ("join_distribution_type", varchar(distribution)),
+            ("join_max_broadcast_table_size", varchar(size)),
+            ("join_reordering_strategy", varchar(strategy)),
+            ("max_reordered_joins", SessionPropertyValue::Integer(joins)),
         ] {
             let property = registry
                 .lookup_system(name, SessionPropertyOrigin::Header)
                 .unwrap();
-            assert_eq!(
-                property.default_value(),
-                Some(&SessionPropertyValue::Varchar(expected.into()))
-            );
+            assert_eq!(property.default_value(), Some(&expected));
         }
     }
 }

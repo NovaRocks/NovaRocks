@@ -16,6 +16,7 @@
 // under the License.
 
 use super::super::*;
+use crate::optimizer::memo::MExpr;
 use crate::optimizer::operator::ValuesOp;
 use std::sync::Mutex;
 
@@ -126,8 +127,7 @@ fn groups(count: usize) -> Memo {
 }
 #[test]
 fn optimizer_control_observes_real_explore_and_implement_work() {
-    let mut options = options::OptimizerOptions::default_settings();
-    options.cbo_max_groups = 1024;
+    let options = options::OptimizerOptions::default_settings();
     for error in errors() {
         for exploration in [true, false] {
             let control = Control::fail(error.clone(), 256);

@@ -77,7 +77,8 @@ INSERT INTO ${case_db}.nz SELECT i % 2 FROM TABLE(sequence(1, 100)) AS t(i);
 INSERT INTO ${case_db}.big SELECT i FROM TABLE(sequence(1, 240000)) AS t(i);
 
 -- Keep the nesting fixed and let each join choose its build side.
-SET SESSION novarocks_disable_optimizer_rules = 'AggregatePushdown,MultiJoinReorder,JoinAssociativity';
+SET SESSION join_reordering_strategy = 'NONE';
+SET SESSION novarocks_disable_optimizer_rules = 'AggregatePushdown';
 SET SESSION join_max_broadcast_table_size = '2MB';
 
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER, eq: [big.id = nx.id])

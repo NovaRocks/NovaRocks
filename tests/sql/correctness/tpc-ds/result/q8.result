@@ -1,6 +1,6 @@
 -- query 1
--- legacy
-s_store_name	sum(ss_net_profit)
+-- types	varchar	decimal(38, 2)
+s_store_name	_col1
 able	-9767751.88
 ation	-10546549.93
 bar	-10133672.06

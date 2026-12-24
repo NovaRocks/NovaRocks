@@ -1,4 +1,4 @@
 -- query 1
--- legacy
-sum(ss_quantity)
+-- types	bigint
+_col0
 26257

@@ -140,7 +140,7 @@ fn split_at_join(
         _ => return None,
     }
     let cond_id = join.condition?;
-    if !crate::optimizer::cascades_rules::implement::safe_key_operand(arena, cond_id) {
+    if !crate::optimizer::hash_join_key::safe_key_operand(arena, cond_id) {
         return None;
     }
     let equi_keys = extract_equi_key_pairs(arena, cond_id);

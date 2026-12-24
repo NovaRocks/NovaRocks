@@ -58,7 +58,7 @@ SHOW SESSION LIKE 'enable_dynamic_filtering';
 - 已知范围如 `l.k BETWEEN 1 AND 2` 在规划时便可分析。按[扫描读数](profile.md#核对扫描量)依次比较分区、文件、行组和页。过滤列被转换、文件范围相交或缺少统计时，保留文件是可能的正确行为。打开 `novarocks_enable_connector_static_predicate_pushdown` 也不保证每个条件均被数据源接受。
 - 对同一快照先看 `SHOW STATS FOR` 的行数、键的不同值数、空值比例和上下界，再看详细计划采用的来源和估算。写入、更换快照、列类型变化或多列相关性都值得重查。仅在有写权限的专用对象上执行 [ANALYZE](../sql-statements/analyze.md)，记录前后统计，不能假定每一列都会改变。
 - 从最内侧的等值键向外对照。先过滤选择性高的维表可减少后续输入，但还要考虑分布、重复键和构建成本。广播向多个执行位置分发一侧，分区交换按键路由，热点键可能集中到一个任务。对照同一阶段各任务的输入与交换量。
-- `novarocks_cbo_enable_dp_join_reorder`、`novarocks_cbo_enable_greedy_join_reorder` 和各搜索阈值影响探索范围。若实际 Join 树未变，不能只凭耗时变化断言选中了更好的次序。`join_reordering_strategy` 在本版无执行效果。
+- [`join_reordering_strategy`](../configuration/session-usage.md#join_reordering_strategy) 决定能否改变连接次序，[`max_reordered_joins`](../configuration/session-usage.md#max_reordered_joins) 限定一次重排的规模。若实际 Join 树未变，不能只凭耗时变化断言选中了更好的次序。
 
 ## 其他变量怎样隔离
 

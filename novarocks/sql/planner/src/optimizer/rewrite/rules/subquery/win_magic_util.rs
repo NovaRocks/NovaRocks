@@ -247,8 +247,8 @@ pub(super) fn expr_phys_eq(
                 arena.value_type(b),
             ) && arena.value_type(*left) == arena.value_type(*other_right)
                 && arena.value_type(*right) == arena.value_type(*other_left)
-                && crate::optimizer::cascades_rules::implement::safe_key_operand(arena, a)
-                && crate::optimizer::cascades_rules::implement::safe_key_operand(arena, b)
+                && crate::optimizer::hash_join_key::safe_key_operand(arena, a)
+                && crate::optimizer::hash_join_key::safe_key_operand(arena, b)
                 && expr_phys_eq(arena, *left, *other_right, map)
                 && expr_phys_eq(arena, *right, *other_left, map)
         }

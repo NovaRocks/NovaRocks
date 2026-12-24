@@ -66,6 +66,8 @@ Ok(RewriteResult::Changed(result))
 
 4. [执行顺序](../../../../../novarocks/sql/planner/src/optimizer/rewrite/registry.rs)在 `PredicatePushdownPostJoin` 组里先取常规下推规则，再追加 `rules.push(Box::new(rules::derive_join_not_null::DeriveJoinNotNullPredicate))`。[规则名清单](../../../../../novarocks/sql/planner/src/optimizer/rewrite/rules/mod.rs)另有同名登记。只改清单不能改变执行顺序，也不要重复追加已安装的规则。
 
+连接顺序的枚举没有规则名，不能用禁用名单关闭。对照固定顺序时设置 [`join_reordering_strategy`](../../user-guide/configuration/session-usage.md#join_reordering_strategy)`='NONE'`。
+
 ```bash
 git diff -- novarocks/sql/planner/src/optimizer/rewrite/rules/derive_join_not_null.rs
 cargo --config 'profile.dev.package.novarocks-sql.opt-level=0' test --locked -p novarocks-sql --lib derive_join_not_null::tests::

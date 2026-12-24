@@ -110,6 +110,8 @@
 | [`max-recursion-depth`](query-keys.md#max-recursion-depth) | coordinator | supported |
 | [`memory.heap-headroom-per-node`](query-keys.md#memoryheap-headroom-per-node) | worker | resource-protection (delete if unavailable) |
 | [`node.ip`](node-keys.md#nodeip) | coordinator, worker | supported |
+| [`optimizer.join-reordering-strategy`](session-usage.md#optimizerjoin-reordering-strategy) | coordinator | supported |
+| [`optimizer.max-reordered-joins`](session-usage.md#optimizermax-reordered-joins) | coordinator | supported |
 | [`password-authenticator.config-files`](http-keys.md#password-authenticatorconfig-files) | coordinator, worker | supported |
 | [`plugin.config-dir`](node-keys.md#pluginconfig-dir) | coordinator, worker | supported |
 | [`query.client.timeout`](query-keys.md#queryclienttimeout) | coordinator | supported |
