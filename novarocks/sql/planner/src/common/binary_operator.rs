@@ -151,10 +151,7 @@ pub(crate) fn scalar_inclusive_range(
 ) -> Option<(ScalarId, ScalarId, ScalarId)> {
     let ScalarNode::BooleanConnective {
         left,
-        op:
-            crate::common::BooleanOp::And
-            | crate::common::BooleanOp::ExpandedConjunction
-            | crate::common::BooleanOp::ExpandedNegatedConjunction,
+        op: crate::common::BooleanOp::And | crate::common::BooleanOp::ExpandedConjunction,
         right,
         ..
     } = arena.node(expression)

@@ -19,8 +19,7 @@
 use crate::unit_creation::{UnitMessage, UnitValidationCreation, ValidationFailure};
 use crate::validation_types::{self, ExpressionParentReference, TypeChecks};
 use crate::{
-    ControlExpansions, ExprId, ExprKind, ExprNode, ExprPort, ExprRoot, RootOrdinal, RootScope,
-    UnitError, ValueAddress,
+    ExprId, ExprKind, ExprNode, ExprPort, ExprRoot, RootOrdinal, RootScope, UnitError, ValueAddress,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, EvaluationDemand};
 use std::collections::{BTreeMap, BTreeSet};
@@ -52,7 +51,6 @@ pub(crate) fn validate_core<'a, H>(
     ports: &'a [ExprPort],
     definitions: &'a [ExprNode],
     roots: &'a [ExprRoot],
-    expansions: &ControlExpansions,
     creation: &mut UnitValidationCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ValidationFailure<'a, H>> {
@@ -77,7 +75,6 @@ pub(crate) fn validate_core<'a, H>(
         }
         has_local_values |= matches!(expression.kind, ExprKind::Value(ValueAddress::Local(_)));
     }
-    expansions.validate_definitions(definitions, work)?;
     for port in ports {
         let mut seen = BTreeSet::new();
         for (id, _) in &port.values {
@@ -261,16 +258,6 @@ pub(crate) fn validate_core<'a, H>(
         );
         let expression = node(definitions, root.definition)?;
         work.step()?;
-        if expansions
-            .source_position(root.definition)
-            .is_some_and(|source| source != root.definition)
-        {
-            return Err(ValidationFailure::invalid(
-                Some(root.definition),
-                Some(root_id),
-                "root enters an expanded control position through an internal definition",
-            ));
-        }
         if local_needs
             .as_ref()
             .is_some_and(|needs| !needs[root.definition.get() as usize].is_empty())
@@ -442,10 +429,9 @@ pub(crate) fn validate(
     ports: &[ExprPort],
     definitions: &[ExprNode],
     roots: &[ExprRoot],
-    expansions: &ControlExpansions,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), UnitError> {
     let mut creation = UnitValidationCreation::<std::convert::Infallible>::pure();
-    validate_core(ports, definitions, roots, expansions, &mut creation, work)
+    validate_core(ports, definitions, roots, &mut creation, work)
         .map_err(|error| crate::unit_creation::pure_error(creation.finish_error(error, work)))
 }

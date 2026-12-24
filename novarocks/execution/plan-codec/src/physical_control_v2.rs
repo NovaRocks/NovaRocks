@@ -521,16 +521,9 @@ pub fn decode_expression_control(
     control: &dyn PureCompileControl,
 ) -> Result<ExpressionControlFlow<ExprId>, ControlCodecError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Decode)?;
-    let result = decode_expression_control_core(
-        definitions,
-        None,
-        input,
-        None,
-        None,
-        &mut |_| Ok(()),
-        &mut work,
-    )
-    .map(|(flow, _)| flow);
+    let result =
+        decode_expression_control_core(definitions, input, None, None, &mut |_| Ok(()), &mut work)
+            .map(|(flow, _)| flow);
     if matches!(result, Err(ControlCodecError::Control(_))) {
         return result;
     }
@@ -594,7 +587,6 @@ pub fn decode_expression_control_observed(
 ) -> Result<(ExpressionControlFlow<ExprId>, ControlProjectionFacts), ControlCodecError> {
     decode_expression_control_core(
         definitions,
-        None,
         input,
         Some(source_retained_bytes),
         limits.into(),
@@ -602,16 +594,14 @@ pub fn decode_expression_control_observed(
         work,
     )
 }
-pub(crate) fn decode_expanded_expression_control_observed(
+pub(crate) fn decode_unit_expression_control_observed(
     definitions: &[ExprNode],
-    expansions: &novarocks_expression_types::ControlExpansions,
     input: &wire::ExpressionControl,
     source: usize,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(ExpressionControlFlow<ExprId>, ControlProjectionFacts), ControlCodecError> {
     decode_expression_control_core(
         definitions,
-        Some(expansions),
         input,
         Some(source),
         None,
@@ -621,7 +611,6 @@ pub(crate) fn decode_expanded_expression_control_observed(
 }
 fn decode_expression_control_core(
     definitions: &[ExprNode],
-    expansions: Option<&novarocks_expression_types::ControlExpansions>,
     input: &wire::ExpressionControl,
     source: Option<usize>,
     limits: Option<ControlProjectionLimits>,
@@ -694,7 +683,6 @@ pub(crate) fn decode_expression_control_with_creator_observed_in<
     F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     definitions: &[ExprNode],
-    expansions: &novarocks_expression_types::ControlExpansions,
     input: &wire::ExpressionControl,
     source: usize,
     limits: impl Into<Option<ControlProjectionLimits>>,

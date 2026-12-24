@@ -1223,11 +1223,7 @@ impl<'a> super::AnalyzerContext<'a> {
             kind: ExprKind::BooleanConnective {
                 left: novarocks_sql_parser::ast::AstBox::new(left),
                 right: novarocks_sql_parser::ast::AstBox::new(right),
-                op: if predicate.negated {
-                    crate::common::BooleanOp::ExpandedNegatedConjunction
-                } else {
-                    crate::common::BooleanOp::ExpandedConjunction
-                },
+                op: crate::common::BooleanOp::ExpandedConjunction,
             },
             value_type: value_type.clone(),
         };

@@ -268,8 +268,8 @@ fn normalize_keeps_selected_scalar_order_and_commutes_total_booleans() {
     let b_eq_5 = bin(col_ref(&b), BinOp::Eq, int_lit(5));
     let division = bin(int_lit(1), BinOp::Div, col_ref(&a));
     let errorful = bin(division, BinOp::Eq, int_lit(1));
-    use crate::common::BooleanOp::{And, ExpandedConjunction, ExpandedNegatedConjunction, Or};
-    for op in [And, Or, ExpandedConjunction, ExpandedNegatedConjunction] {
+    use crate::common::BooleanOp::{And, ExpandedConjunction, Or};
+    for op in [And, Or, ExpandedConjunction] {
         let equivalent_when_swapped = |left: &TypedExpr| {
             normalize(&bin(left.clone(), op, b_eq_5.clone()), &nm).unwrap()
                 == normalize(&bin(b_eq_5.clone(), op, left.clone()), &nm).unwrap()

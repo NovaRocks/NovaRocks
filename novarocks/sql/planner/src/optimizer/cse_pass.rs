@@ -253,18 +253,17 @@ fn collect_cse_semantic_guard_ids(
     id: ScalarId,
     guards: &mut HashSet<ScalarId>,
 ) {
-    use crate::common::BooleanOp::{ExpandedConjunction, ExpandedNegatedConjunction};
+    use crate::common::BooleanOp::ExpandedConjunction;
 
     walk_scalar(scalars, id, &mut |id, node| {
         if let ScalarNode::BooleanConnective {
-            op: ExpandedConjunction | ExpandedNegatedConjunction,
+            op: ExpandedConjunction,
             left,
             right,
         } = node
         {
-            // The generated comparison calls and their conjunction occupy one
-            // source control position. Keep that shape even when one comparison
-            // also appears independently in this operator.
+            // BETWEEN is planned as one predicate, so its two comparisons are
+            // not shared with an equal comparison elsewhere in this operator.
             guards.extend([id, *left, *right]);
         }
         if let Some((probe, _)) = crate::common::binary_operator::scalar_in_list(scalars, id)

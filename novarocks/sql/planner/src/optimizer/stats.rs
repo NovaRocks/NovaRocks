@@ -862,10 +862,7 @@ fn flatten_and_scalar(
     while let Some(expr) = pending.pop() {
         match arena.node(expr) {
             ScalarNode::BooleanConnective {
-                op:
-                    crate::common::BooleanOp::And
-                    | crate::common::BooleanOp::ExpandedConjunction
-                    | crate::common::BooleanOp::ExpandedNegatedConjunction,
+                op: crate::common::BooleanOp::And | crate::common::BooleanOp::ExpandedConjunction,
                 left,
                 right,
                 ..

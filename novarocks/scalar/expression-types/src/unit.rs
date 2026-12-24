@@ -14,10 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-use crate::{
-    ControlExpansions, ExprId, ExprNode, ExpressionCallClaim, PhysicalCallRequest, ValueId,
-    ValueType,
-};
+use crate::{ExprId, ExprNode, ExpressionCallClaim, PhysicalCallRequest, ValueId, ValueType};
 use novarocks_scalar_types::{
     ControlShape, EvaluationDemand, ExpressionControlFlow, ExpressionUseId,
 };
@@ -63,7 +60,6 @@ pub struct UnitParts {
     pub roots: Box<[ExprRoot]>,
     pub root_uses: Box<[ExpressionUseId]>,
     pub control: ExpressionControlFlow<ExprId>,
-    pub(crate) expansions: ControlExpansions,
     pub claims: BTreeMap<ExpressionUseId, ExpressionCallClaim>,
     pub requests: BTreeMap<ExprId, PhysicalCallRequest>,
     storage: novarocks_scalar_types::ValueTypeStorageLifetime,
@@ -75,7 +71,6 @@ pub struct BoundExprSet {
     roots: Box<[ExprRoot]>,
     root_uses: Box<[ExpressionUseId]>,
     control: ExpressionControlFlow<ExprId>,
-    expansions: ControlExpansions,
     claims: BTreeMap<ExpressionUseId, ExpressionCallClaim>,
     requests: BTreeMap<ExprId, PhysicalCallRequest>,
     storage: novarocks_scalar_types::ValueTypeStorageLifetime,
@@ -105,9 +100,6 @@ impl BoundExprSet {
     pub fn control_flow(&self) -> &ExpressionControlFlow<ExprId> {
         &self.control
     }
-    pub fn control_expansions(&self) -> &ControlExpansions {
-        &self.expansions
-    }
     pub fn claims(&self) -> &BTreeMap<ExpressionUseId, ExpressionCallClaim> {
         &self.claims
     }
@@ -124,13 +116,7 @@ impl BoundExprSet {
         parts: UnitParts,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitError> {
-        crate::validation::validate(
-            &parts.ports,
-            &parts.definitions,
-            &parts.roots,
-            &parts.expansions,
-            work,
-        )?;
+        crate::validation::validate(&parts.ports, &parts.definitions, &parts.roots, work)?;
         Self::finish_sealed_parts(parts, work)
     }
     pub(crate) fn finish_sealed_parts(
@@ -147,7 +133,6 @@ impl BoundExprSet {
             roots: parts.roots,
             root_uses: parts.root_uses,
             control: parts.control,
-            expansions: parts.expansions,
             claims: parts.claims,
             requests: parts.requests,
             storage: parts.storage,
@@ -223,7 +208,6 @@ impl BoundExprSet {
             &parts.ports,
             &parts.definitions,
             &parts.roots,
-            &parts.expansions,
             creation,
             work,
         )
@@ -263,7 +247,6 @@ impl UnitParts {
             roots,
             root_uses,
             control,
-            expansions: ControlExpansions::default(),
             claims,
             requests,
             storage: novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
@@ -283,10 +266,6 @@ impl UnitParts {
         self.storage = storage;
         Ok(self)
     }
-    pub fn with_control_expansions(mut self, expansions: ControlExpansions) -> Self {
-        self.expansions = expansions;
-        self
-    }
 }
 impl BoundExprSet {
     /// Moving parts preserves their actual construction lifetime.
@@ -297,7 +276,6 @@ impl BoundExprSet {
             roots: self.roots,
             root_uses: self.root_uses,
             control: self.control,
-            expansions: self.expansions,
             claims: self.claims,
             requests: self.requests,
             storage: self.storage,
@@ -312,7 +290,6 @@ impl PartialEq for BoundExprSet {
             && self.roots == other.roots
             && self.root_uses == other.root_uses
             && self.control == other.control
-            && self.expansions.records() == other.expansions.records()
             && self.claims == other.claims
             && self.requests == other.requests
     }
@@ -325,13 +302,7 @@ impl BoundExprSet {
         &self,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<(), crate::UnitError> {
-        crate::validation::validate(
-            &self.ports,
-            &self.definitions,
-            &self.roots,
-            &self.expansions,
-            work,
-        )
+        crate::validation::validate(&self.ports, &self.definitions, &self.roots, work)
     }
 }
 // Design: ADR-0238-self-contained-expression-units-and-explicit-environments.md
@@ -350,7 +321,6 @@ impl BoundExprSet {
             &self.ports,
             &self.definitions,
             &self.roots,
-            &self.expansions,
             &mut creation,
             work,
         )

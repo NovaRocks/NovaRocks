@@ -233,8 +233,7 @@ fn normalize_inner(
                     };
                     (name, order)
                 }
-                crate::common::BooleanOp::ExpandedConjunction
-                | crate::common::BooleanOp::ExpandedNegatedConjunction => {
+                crate::common::BooleanOp::ExpandedConjunction => {
                     ("and", NormArgumentOrder::Ordered)
                 }
             };
