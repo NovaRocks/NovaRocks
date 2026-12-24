@@ -582,7 +582,6 @@ fn call_builder(add_request: bool, add_control: bool) -> BoundExprSetBuilder {
             id,
             DefinitionControl {
                 shape: ControlShape::Eager,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -647,7 +646,6 @@ fn not_unit(
         id,
         DefinitionControl {
             shape: ControlShape::OrderedNull,
-            temporal_sources: None,
         },
     )
     .unwrap();

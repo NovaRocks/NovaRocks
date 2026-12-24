@@ -1099,7 +1099,6 @@ fn append_late_scalar(fixture: &mut Fixture) -> NodeId {
             definition,
             DefinitionControl {
                 shape: ControlShape::Eager,
-                temporal_sources: None,
             },
         )
         .unwrap();

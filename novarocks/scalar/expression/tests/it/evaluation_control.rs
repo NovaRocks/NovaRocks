@@ -674,6 +674,88 @@ fn dynamic_scalar_booleans_keep_ordered_errors_and_try_scope() {
 }
 
 #[test]
+fn coalesce_error_placeholders_skip_the_fallback_and_keep_each_row_first_error() {
+    use novarocks_expression::testkit::expression_text::{
+        TextColumn, TextContext, type_expression_text,
+    };
+    use novarocks_functions::DataFailureReason;
+    use novarocks_scalar_types::DecimalOverflowPolicy;
+
+    let columns = [
+        TextColumn {
+            name: "a".into(),
+            value: ValueId::new(1),
+            value_type: FunctionValueType::new(DataType::Int64, true),
+        },
+        TextColumn {
+            name: "b".into(),
+            value: ValueId::new(2),
+            value_type: FunctionValueType::new(DataType::Int64, false),
+        },
+    ];
+    let fields = columns
+        .iter()
+        .map(|column| column.value_type.try_to_field(&column.name).unwrap())
+        .collect::<Vec<_>>();
+    let input = RecordBatch::try_new(
+        Arc::new(Schema::new(fields)),
+        vec![
+            Arc::new(Int64Array::from(vec![
+                Some(0),
+                None,
+                None,
+                Some(5),
+                Some(0),
+            ])),
+            Arc::new(Int64Array::from(vec![i64::MAX, i64::MAX, 1, i64::MAX, 1])),
+        ],
+    )
+    .unwrap();
+    let parameters = SemanticParameters::default();
+    let functions = installed(&[&Numeric, &Value]);
+    let context = TextContext {
+        functions: &functions,
+        constant_policy: SQL_LITERAL_POLICY,
+        decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+        parameters: &parameters,
+    };
+    // Rows 0 and 4 hold a NULL placeholder for a division error. The fallback
+    // runs only for the real NULLs in rows 1 and 2 and fails only in row 1.
+    let output = type_expression_text(
+        "COALESCE(10 / a, 100 * b)",
+        &columns,
+        &context,
+        &HarnessControl,
+    )
+    .unwrap()
+    .check_rows(&input, &HarnessControl, &HarnessControl)
+    .unwrap()
+    .batch;
+    assert_eq!(
+        output
+            .values
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        [None, None, Some(100), Some(2), None],
+    );
+    assert_eq!(
+        output
+            .errors
+            .iter()
+            .map(|error| (error.selected_ordinal(), error.reason()))
+            .collect::<Vec<_>>(),
+        [
+            (0, DataFailureReason::DivisionByZero),
+            (1, DataFailureReason::NumericOutOfRange),
+            (4, DataFailureReason::DivisionByZero),
+        ],
+    );
+}
+
+#[test]
 fn try_any_match_keeps_actual_body_resource_refusal_and_skips_undemanded_tail() {
     use arrow::{
         array::{BooleanArray, ListArray},

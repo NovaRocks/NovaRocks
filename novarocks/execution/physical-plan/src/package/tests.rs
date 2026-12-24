@@ -62,7 +62,6 @@ fn extraction_additional_items_do_not_count_unit_owned_environment_again() {
             definition,
             DefinitionControl {
                 shape: ControlShape::Eager,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -129,7 +128,6 @@ fn extraction_additional_items_do_not_count_unit_owned_environment_again() {
                 proof_scope: CallProofScope::Region(invocation.region),
             },
             decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-            temporal_source: None,
         },
     )]);
     let unit = sealed.finish(claims, &mut work).unwrap();

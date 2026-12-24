@@ -18,15 +18,12 @@
 //! The sole local invocation/region expansion from authenticated definition facts.
 use crate::unit_creation::{UnitValidationCreation, ValidationFailure};
 use crate::{ControlExpansions, DefinitionControl, ExprId, ExprKind, ExprNode, ExprRoot};
-use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 use novarocks_scalar_types::{
     CompileCheckpoints, ControlShape, EvaluationDemand, EvaluationRegionId, ExpressionControlFlow,
     ExpressionControlFlowError, ExpressionDefinitionMembership, ExpressionEffectContext,
     ExpressionEvaluationRegion, ExpressionInvocation, ExpressionUseId, MAX_CONTROL_DEFINITIONS,
-    MAX_CONTROL_DEPTH, MAX_CONTROL_USE_REFERENCES, RegionGuard, TemporalSourceOccurrence,
-    TemporalSourcePlan, control_argument_semantics,
+    MAX_CONTROL_DEPTH, MAX_CONTROL_USE_REFERENCES, RegionGuard, control_argument_semantics,
 };
-use std::alloc::Layout;
 use std::collections::BTreeMap;
 
 struct Membership<'a>(&'a [ExprNode], &'a ControlExpansions);
@@ -49,7 +46,6 @@ impl ExpressionDefinitionMembership<ExprId> for Membership<'_> {
 pub(crate) struct DerivedControl {
     pub(crate) flow: ExpressionControlFlow<ExprId>,
     pub(crate) root_uses: Box<[ExpressionUseId]>,
-    pub(crate) temporal_sources: BTreeMap<ExpressionUseId, TemporalSourcePlan<ExprId>>,
 }
 struct Author<'s, 'w, 'c, 'a, 'scope, H> {
     definitions: &'s [ExprNode],
@@ -59,7 +55,6 @@ struct Author<'s, 'w, 'c, 'a, 'scope, H> {
     creation: &'a mut UnitValidationCreation<'scope, H>,
     regions: Vec<ExpressionEvaluationRegion>,
     uses: Vec<ExpressionInvocation<ExprId>>,
-    temporal_sources: BTreeMap<ExpressionUseId, TemporalSourcePlan<ExprId>>,
     references: usize,
 }
 impl<'s, H> Author<'s, '_, '_, '_, '_, H> {
@@ -111,8 +106,8 @@ impl<'s, H> Author<'s, '_, '_, '_, '_, H> {
                 )
             })?;
         self.work.step()?;
-        let (shape, sources) = if let Some(shape) = node.kind.intrinsic_control_shape()? {
-            (shape, None)
+        let shape = if let Some(shape) = node.kind.intrinsic_control_shape()? {
+            shape
         } else {
             let facts = self.controls.get(&definition).ok_or_else(|| {
                 ValidationFailure::invalid(
@@ -121,41 +116,14 @@ impl<'s, H> Author<'s, '_, '_, '_, '_, H> {
                     "invoked function lacks authenticated definition control",
                 )
             })?;
-            let ExprKind::FunctionCall { args, .. } = &node.kind else {
+            if !matches!(node.kind, ExprKind::FunctionCall { .. }) {
                 return Err(ValidationFailure::invalid(
                     Some(definition),
                     None,
                     "definition control names a non-call",
                 ));
-            };
-            match (facts.shape, &facts.temporal_sources) {
-                (ControlShape::TemporalSource(shape), Some(sources)) => {
-                    self.work.flush()?;
-                    let actual = crate::temporal_source::temporal_source_definitions_for_unit(
-                        shape.kind(),
-                        self.definitions,
-                        args,
-                        self.creation,
-                        self.work,
-                    )?;
-                    if sources != &actual || sources.facts.shape() != shape {
-                        return Err(ValidationFailure::invalid(
-                            Some(definition),
-                            None,
-                            "temporal construction facts differ from actual definitions",
-                        ));
-                    }
-                    (facts.shape, Some(sources))
-                }
-                (ControlShape::TemporalSource(_), None) | (_, Some(_)) => {
-                    return Err(ValidationFailure::invalid(
-                        Some(definition),
-                        None,
-                        "temporal construction facts do not match control shape",
-                    ));
-                }
-                (_, None) => (facts.shape, None),
             }
+            facts.shape
         };
         let id = ExpressionUseId::new(self.uses.len() as u32);
         self.creation.reserve_push(&mut self.uses, self.work)?;
@@ -171,17 +139,7 @@ impl<'s, H> Author<'s, '_, '_, '_, '_, H> {
         });
         self.work.step()?;
         let mut children = Vec::new();
-        if let Some(sources) = sources {
-            self.work.flush()?;
-            self.creation
-                .reserve(&mut children, sources.definitions.len(), self.work)?;
-            self.work.flush()?;
-            for &child in &sources.definitions {
-                self.reference()?;
-                children.push(child);
-                self.work.step()?;
-            }
-        } else if !matches!(shape, ControlShape::TypeOnly | ControlShape::NoArguments) {
+        if !matches!(shape, ControlShape::TypeOnly | ControlShape::NoArguments) {
             node.kind.invocation_references_observed(|child| {
                 self.reference()?;
                 self.creation.reserve_push(&mut children, self.work)?;
@@ -210,56 +168,6 @@ impl<'s, H> Author<'s, '_, '_, '_, '_, H> {
             )?;
             arguments.push(child_use);
             self.work.step()?;
-        }
-        if let Some(sources) = sources {
-            let mut occurrences = Vec::new();
-            self.work.flush()?;
-            self.creation
-                .reserve_retained(&mut occurrences, arguments.len(), self.work)?;
-            self.work.flush()?;
-            let roles = sources.facts.shape().roles();
-            for (ordinal, (&definition, &use_id)) in
-                sources.definitions.iter().zip(&arguments).enumerate()
-            {
-                occurrences.push(TemporalSourceOccurrence {
-                    role: roles[ordinal].ok_or_else(|| {
-                        ValidationFailure::invalid(
-                            Some(definition),
-                            None,
-                            "temporal source role is absent",
-                        )
-                    })?,
-                    definition,
-                    use_id,
-                });
-                self.work.step()?;
-            }
-            self.work.flush()?;
-            // This exact owned clone belongs to the retained source plan;
-            // the independent authentication copy above remains scratch.
-            self.creation.request_retained(
-                Layout::array::<novarocks_scalar_types::TemporalCastKind>(
-                    sources.facts.cast_chain().len(),
-                )
-                .map_err(|_| LayoutResourceError::Arithmetic)?,
-                self.work,
-            )?;
-            let plan = TemporalSourcePlan {
-                facts: sources.facts.clone(),
-                sources: self.creation.boxed_retained(occurrences, self.work)?,
-            };
-            self.work.flush()?;
-            plan.validate_structure().map_err(|_| {
-                ValidationFailure::invalid(
-                    Some(definition),
-                    None,
-                    "temporal invocation grammar is invalid",
-                )
-            })?;
-            self.work.flush()?;
-            self.creation
-                .map_insert_retained(&mut self.temporal_sources, id, plan, self.work)?;
-            self.work.flush()?;
         }
         self.uses[id.get() as usize].arguments =
             self.creation.boxed_retained(arguments, self.work)?;
@@ -298,7 +206,6 @@ pub(crate) fn derive_created_in<'source, H>(
         creation,
         regions: Vec::new(),
         uses: Vec::new(),
-        temporal_sources: BTreeMap::new(),
         references: 0,
     };
     let mut root_uses = Vec::new();
@@ -311,19 +218,10 @@ pub(crate) fn derive_created_in<'source, H>(
         root_uses.push(use_id);
         author.work.step()?;
     }
-    let Author {
-        regions,
-        uses,
-        temporal_sources,
-        ..
-    } = author;
+    let Author { regions, uses, .. } = author;
     let flow = creation.flow(regions, uses, &Membership(definitions, expansions), work)?;
     work.flush()?;
     let root_uses = creation.boxed_retained(root_uses, work)?;
     work.flush()?;
-    Ok(DerivedControl {
-        flow,
-        root_uses,
-        temporal_sources,
-    })
+    Ok(DerivedControl { flow, root_uses })
 }

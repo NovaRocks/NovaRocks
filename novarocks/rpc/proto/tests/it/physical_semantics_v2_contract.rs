@@ -576,23 +576,57 @@ fn calls_and_binary_share_one_semantic_policy_with_unchanged_numeric_wire_values
 }
 
 #[test]
-fn retired_scalar_source_claim_fields_are_reserved() {
+fn retired_scalar_source_fields_are_reserved() {
     let pool = pool();
-    let message = pool
-        .get_message_by_name("novarocks.physical_semantics_v2.ExpressionCallClaim")
-        .unwrap();
-    for (number, name) in [
-        (6, "regexp_count_pattern_source"),
-        (7, "to_base64_byte_source"),
+    for (message, number, name) in [
+        (
+            "novarocks.physical_semantics_v2.ExpressionCallClaim",
+            5,
+            "temporal_source",
+        ),
+        (
+            "novarocks.physical_semantics_v2.ExpressionCallClaim",
+            6,
+            "regexp_count_pattern_source",
+        ),
+        (
+            "novarocks.physical_semantics_v2.ExpressionCallClaim",
+            7,
+            "to_base64_byte_source",
+        ),
+        (
+            "novarocks.physical_semantics_v2.ArgumentControl",
+            3,
+            "temporal_source",
+        ),
+        (
+            "novarocks.physical_control_v2.ControlShape",
+            4,
+            "temporal_source",
+        ),
+        (
+            "novarocks.physical_control_v2.RegionGuard",
+            6,
+            "temporal_after_source_ordinal",
+        ),
     ] {
+        let message = pool.get_message_by_name(message).unwrap();
         assert!(
             message
                 .reserved_ranges()
                 .any(|range| range.contains(&number))
         );
         assert!(message.reserved_names().any(|reserved| reserved == name));
-        assert!(message.get_field_by_name(name).is_none());
     }
-    let decoded = v2::ExpressionCallClaim::decode(&[0x30, 0, 0x38, 1][..]).unwrap();
+    let guard = pool
+        .get_enum_by_name("novarocks.physical_control_v2.SimpleGuard")
+        .unwrap();
+    assert!(guard.reserved_ranges().any(|range| range.contains(&5)));
+    assert!(
+        guard
+            .reserved_names()
+            .any(|name| name == "SIMPLE_GUARD_TEMPORAL_INVOCATION_NULL")
+    );
+    let decoded = v2::ExpressionCallClaim::decode(&[0x2a, 0, 0x30, 0, 0x38, 1][..]).unwrap();
     assert_eq!(decoded, v2::ExpressionCallClaim::default());
 }

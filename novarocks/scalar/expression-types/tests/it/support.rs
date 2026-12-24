@@ -185,7 +185,6 @@ pub fn claim(context: ExpressionEffectContext, control: ArgumentControl) -> Expr
                     | ArgumentControl::Coalesce
                     | ArgumentControl::SimpleCase
                     | ArgumentControl::SearchedCase
-                    | ArgumentControl::TemporalSource(_)
                     | ArgumentControl::HigherOrder { .. }
             ) {
                 FunctionNullBehavior::ControlDefined
@@ -199,7 +198,6 @@ pub fn claim(context: ExpressionEffectContext, control: ArgumentControl) -> Expr
             proof_scope: CallProofScope::Region(context.region),
         },
         decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-        temporal_source: None,
     }
 }
 pub fn no_calls(

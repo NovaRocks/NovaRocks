@@ -95,7 +95,6 @@ fn upper_call_is_eager_and_carries_no_source_fact() {
     assert_eq!(controls.len(), 1);
     assert_eq!(controls[0].0, call);
     assert_eq!(controls[0].1.shape, ControlShape::OrderedNull);
-    assert!(controls[0].1.temporal_sources.is_none());
     for (id, control) in controls {
         draft.definition_control(id, control).unwrap();
     }
@@ -114,7 +113,6 @@ fn upper_call_is_eager_and_carries_no_source_fact() {
         claim.decimal_overflow_policy,
         DecimalOverflowPolicy::ReportError
     );
-    assert!(claim.temporal_source.is_none());
     assert_eq!(authored.summaries.len(), sealed.uses().len());
 }
 

@@ -218,7 +218,6 @@ fn scalar_unit(types: Vec<FunctionArgumentType>) -> (BoundExprSet, ConstantPools
             call,
             DefinitionControl {
                 shape: ControlShape::TypeOnly,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -336,7 +335,6 @@ fn type_only_source() -> BoundExprSet {
             parent,
             DefinitionControl {
                 shape: ControlShape::TypeOnly,
-                temporal_sources: None,
             },
         )
         .unwrap();

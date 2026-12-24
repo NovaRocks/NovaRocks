@@ -20,7 +20,6 @@ use crate::{
 };
 use novarocks_scalar_types::{
     ControlShape, EvaluationDemand, ExpressionControlFlow, ExpressionUseId,
-    TemporalSourceDefinitions,
 };
 use std::collections::BTreeMap;
 
@@ -61,7 +60,6 @@ pub struct UnitLimits {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DefinitionControl {
     pub shape: ControlShape,
-    pub temporal_sources: Option<TemporalSourceDefinitions<ExprId>>,
 }
 /// Neutral immutable-construction input; not a generated DTO or SQL credential.
 /// Every field and cross-reference is checked before producing BoundExprSet.

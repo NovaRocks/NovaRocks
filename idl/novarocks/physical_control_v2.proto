@@ -35,14 +35,13 @@ message EvaluationRegion {
 }
 message RegionGuard {
   optional uint32 owner_use_id = 1;
-  reserved 7, 8;
-  reserved "between_after_source_ordinal", "membership_after_source_ordinal";
+  reserved 6, 7, 8;
+  reserved "temporal_after_source_ordinal", "between_after_source_ordinal", "membership_after_source_ordinal";
   oneof kind {
     SimpleGuard simple = 2;
     uint32 coalesce_after_null_ordinal = 3;
     uint32 case_when_arm = 4;
     uint32 case_then_arm = 5;
-    uint32 temporal_after_source_ordinal = 6;
     // Zero-based preceding argument in the ordered regexp call.
     uint32 ordered_regexp_after_argument_ordinal = 9;
     // Zero-based preceding argument in an ordered scalar call. Its selected
@@ -53,12 +52,13 @@ message RegionGuard {
   }
 }
 enum SimpleGuard {
+  reserved 5;
+  reserved "SIMPLE_GUARD_TEMPORAL_INVOCATION_NULL";
   SIMPLE_GUARD_UNSPECIFIED = 0;
   SIMPLE_GUARD_IF_THEN = 1;
   SIMPLE_GUARD_IF_ELSE = 2;
   SIMPLE_GUARD_CASE_ELSE = 3;
   SIMPLE_GUARD_LAMBDA_INVOCATION = 4;
-  SIMPLE_GUARD_TEMPORAL_INVOCATION_NULL = 5;
   SIMPLE_GUARD_TRY_BODY = 6;
   SIMPLE_GUARD_NULL_IF_AFTER_LEFT = 7;
   SIMPLE_GUARD_LET_BODY = 8;
@@ -80,13 +80,12 @@ message ExpressionUse {
   repeated uint32 argument_use_ids = 6;
 }
 message ControlShape {
-  reserved 5, 6;
-  reserved "between_negated", "membership_negated";
+  reserved 4, 5, 6;
+  reserved "temporal_source", "between_negated", "membership_negated";
   oneof kind {
     SimpleControl simple = 1;
     CaseControl case_control = 2;
     HigherOrderControl higher_order = 3;
-    TemporalSourceShape temporal_source = 4;
     NullIfControl null_if = 7;
     JsonPathControl json_path = 8;
   }
@@ -133,14 +132,3 @@ message HigherOrderControl {
   optional EvaluationDemand second_demand = 6;
 }
 message Empty {}
-
-// Explicit emitted-source grammar; UNSPECIFIED is always rejected.
-enum TemporalSourceShape {
-  TEMPORAL_SOURCE_SHAPE_UNSPECIFIED = 0;
-  TEMPORAL_SOURCE_SHAPE_FORMAT_ORDINARY = 1;
-  TEMPORAL_SOURCE_SHAPE_FORMAT_UTF8_OVERRIDE = 2;
-  TEMPORAL_SOURCE_SHAPE_SECONDS_DIRECT = 3;
-  TEMPORAL_SOURCE_SHAPE_SECONDS_CAST_STRING = 4;
-  TEMPORAL_SOURCE_SHAPE_SECONDS_CAST_OTHER = 5;
-  TEMPORAL_SOURCE_SHAPE_SECONDS_ROUNDTRIP = 6;
-}

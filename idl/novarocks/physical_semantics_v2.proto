@@ -76,9 +76,8 @@ message ExpressionCallClaim {
   ExpressionEffectContext context = 2;
   CallEffects effects = 3;
   optional DecimalOverflowPolicy decimal_overflow_policy = 4;
-  TemporalSourcePlan temporal_source = 5;
-  reserved 6, 7;
-  reserved "regexp_count_pattern_source", "to_base64_byte_source";
+  reserved 5, 6, 7;
+  reserved "temporal_source", "regexp_count_pattern_source", "to_base64_byte_source";
 }
 message RelationEffectId {
   optional uint32 call_id = 1;
@@ -184,10 +183,11 @@ enum NullBehavior {
   NULL_BEHAVIOR_STRICT_POSITIONS = 4;
 }
 message ArgumentControl {
+  reserved 3;
+  reserved "temporal_source";
   oneof kind {
     SimpleArgumentControl simple = 1;
     novarocks.physical_control_v2.HigherOrderControl higher_order = 2;
-    TemporalSourceKind temporal_source = 3;
   }
 }
 enum SimpleArgumentControl {
@@ -229,36 +229,4 @@ message ProofScope {
     uint32 region_id = 2;
     RelationEffectId relation = 3;
   }
-}
-
-enum TemporalSourceKind {
-  TEMPORAL_SOURCE_KIND_UNSPECIFIED = 0;
-  TEMPORAL_SOURCE_KIND_TIME_TO_SEC = 1;
-  TEMPORAL_SOURCE_KIND_TIME_FORMAT = 2;
-}
-enum TemporalCastKind {
-  TEMPORAL_CAST_KIND_UNSPECIFIED = 0;
-  TEMPORAL_CAST_KIND_ORDINARY = 1;
-  TEMPORAL_CAST_KIND_TIME = 2;
-  TEMPORAL_CAST_KIND_TIME_FROM_DATETIME = 3;
-}
-enum TemporalSourceRole {
-  TEMPORAL_SOURCE_ROLE_UNSPECIFIED = 0;
-  TEMPORAL_SOURCE_ROLE_NORMAL = 1;
-  TEMPORAL_SOURCE_ROLE_FORMAT = 2;
-  TEMPORAL_SOURCE_ROLE_RAW_OVERRIDE = 3;
-  TEMPORAL_SOURCE_ROLE_ORIGINAL_SECONDS = 4;
-  TEMPORAL_SOURCE_ROLE_IMMEDIATE_CAST_SOURCE = 5;
-  TEMPORAL_SOURCE_ROLE_DEEPEST_CAST_SOURCE = 6;
-}
-message TemporalSourceOccurrence {
-  TemporalSourceRole role = 1;
-  optional uint32 use_id = 2;
-  optional uint32 definition_id = 3;
-}
-// Every source is an invocation edge, not a reusable materialized SQL argument.
-message TemporalSourcePlan {
-  novarocks.physical_control_v2.TemporalSourceShape shape = 1;
-  repeated TemporalCastKind cast_chain = 2;
-  repeated TemporalSourceOccurrence sources = 3;
 }

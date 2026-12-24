@@ -149,7 +149,6 @@ fn lambda_reservation_precedes_body_and_is_not_required_to_be_topological() {
                         EvaluationDemand::Value,
                     ),
                 },
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -246,7 +245,6 @@ fn dense_definitions_keep_complete_typed_source_and_repeated_ordered_children() 
         id,
         DefinitionControl {
             shape: ControlShape::Eager,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -389,7 +387,6 @@ fn constrained_scalar_type_edit_is_atomic_and_preserves_the_call_identity() {
         id,
         DefinitionControl {
             shape: ControlShape::Eager,
-            temporal_sources: None,
         },
     )
     .unwrap();

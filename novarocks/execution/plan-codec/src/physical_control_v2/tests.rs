@@ -591,17 +591,6 @@ fn every_control_and_guard_variant_roundtrips() {
     ] {
         assert_eq!(decode_shape(&encode_shape(shape)).unwrap(), shape);
     }
-    for shape in [
-        novarocks_scalar_types::TemporalSourceShape::FormatOrdinary,
-        novarocks_scalar_types::TemporalSourceShape::FormatUtf8Override,
-        novarocks_scalar_types::TemporalSourceShape::SecondsDirect,
-        novarocks_scalar_types::TemporalSourceShape::SecondsCastString,
-        novarocks_scalar_types::TemporalSourceShape::SecondsCastOther,
-        novarocks_scalar_types::TemporalSourceShape::SecondsRoundtrip,
-    ] {
-        let shape = ControlShape::TemporalSource(shape);
-        assert_eq!(decode_shape(&encode_shape(shape)).unwrap(), shape);
-    }
     for owner in [0, u32::MAX] {
         for kind in [
             GuardKind::IfThen,
@@ -609,8 +598,6 @@ fn every_control_and_guard_variant_roundtrips() {
             GuardKind::CaseElse,
             GuardKind::TryBody,
             GuardKind::LambdaInvocation,
-            GuardKind::TemporalInvocationNull,
-            GuardKind::TemporalAfterSource { ordinal: u32::MAX },
             GuardKind::LetBody,
             GuardKind::CandidateAfterSource { ordinal: u32::MAX },
             GuardKind::OrderedRegexpAfterArgument { ordinal: 0 },

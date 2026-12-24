@@ -205,61 +205,9 @@ pub(crate) fn validate_core<'a, H>(
                 .validate_positions_observed::<ValidationFailure<'a, H>>(|| Ok(work.step()?))?;
             work.step()?;
             work.flush()?;
-            match (invocation.control, &claim.temporal_source) {
-                (ControlShape::TemporalSource(shape), Some(plan)) => {
-                    let actual = crate::temporal_source::temporal_source_definitions_for_unit(
-                        shape.kind(),
-                        &parts.definitions,
-                        args,
-                        creation,
-                        work,
-                    )?;
-                    if actual.facts.shape() != shape {
-                        return Err(ValidationFailure::invalid(
-                            Some(node.id),
-                            None,
-                            "temporal invocation shape differs from actual emitted source",
-                        ));
-                    }
-                    plan.validate(&actual).map_err(|_| {
-                        ValidationFailure::invalid(
-                            Some(node.id),
-                            None,
-                            "temporal source claim differs from actual definitions",
-                        )
-                    })?;
-                    creation.reserve(&mut expected, actual.definitions.len(), work)?;
-                    for &definition in &actual.definitions {
-                        expected.push(definition);
-                        work.step()?;
-                    }
-                    if plan.sources.len() != invocation.arguments.len() {
-                        return Err(ValidationFailure::invalid(
-                            Some(node.id),
-                            None,
-                            "temporal source use count differs from invocation",
-                        ));
-                    }
-                    for (source, &argument) in plan.sources.iter().zip(&invocation.arguments) {
-                        if source.use_id != argument {
-                            return Err(ValidationFailure::invalid(
-                                Some(node.id),
-                                None,
-                                "temporal source claims a foreign argument use",
-                            ));
-                        }
-                        work.step()?;
-                    }
-                }
-                (ControlShape::TemporalSource(_), None) | (_, Some(_)) => {
-                    return Err(ValidationFailure::invalid(
-                        Some(node.id),
-                        None,
-                        "temporal source claim does not match invocation control",
-                    ));
-                }
-                (ControlShape::TypeOnly | ControlShape::NoArguments, None) => {}
-                (_, None) => {
+            match invocation.control {
+                ControlShape::TypeOnly | ControlShape::NoArguments => {}
+                _ => {
                     creation.reserve(&mut expected, args.len(), work)?;
                     for &id in args {
                         expected.push(id);

@@ -1537,10 +1537,6 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                             | (ControlShape::CandidateGroup, ArgumentControl::CandidateGroup) => {
                                 (false, true, None)
                             }
-                            (
-                                ControlShape::TemporalSource(shape),
-                                ArgumentControl::TemporalSource(kind),
-                            ) if shape.kind() == kind => (false, true, None),
                             (ControlShape::JsonPath(_), ArgumentControl::JsonPath) => {
                                 (false, true, None)
                             }
@@ -1555,15 +1551,7 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                     let formal_count = if candidate_group { 2 } else { args.len() };
                     if args.len() != local_args.len()
                         || function.argument_types.len() != formal_count
-                        || invocation.arguments.len()
-                            != if type_only {
-                                0
-                            } else {
-                                frozen
-                                    .temporal_source
-                                    .as_ref()
-                                    .map_or(args.len(), |source| source.sources.len())
-                            }
+                        || invocation.arguments.len() != if type_only { 0 } else { args.len() }
                     {
                         return Err(ExprCompileError::Invalid("call argument arity differs").into());
                     }
@@ -1578,23 +1566,8 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                     } else {
                         Vec::with_capacity(args.len())
                     };
-                    let mut source_channels = Vec::new();
-                    if let Some(source) = &frozen.temporal_source {
-                        source_channels
-                            .try_reserve_exact(source.sources.len())
-                            .map_err(|_| CompileControlError::ResourceExhausted)?;
-                        work.flush()?;
-                    }
                     let mut children = ScopedExpressionEffects::pure_value(invocation.context);
-                    let count = frozen
-                        .temporal_source
-                        .as_ref()
-                        .map_or(args.len(), |source| source.sources.len());
-                    for ordinal in 0..count {
-                        let child = frozen.temporal_source.as_ref().map_or_else(
-                            || args[ordinal],
-                            |source| source.sources[ordinal].definition,
-                        );
+                    for (ordinal, &child) in args.iter().enumerate() {
                         if type_only {
                             argument_uses.push(None);
                         } else {
@@ -1620,23 +1593,6 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                                     ordinal,
                                 )?;
                             }
-                            if let Some(source_plan) = &frozen.temporal_source {
-                                let source = &source_plan.sources[ordinal];
-                                if source.use_id != child_use {
-                                    return Err(ExprCompileError::Invalid(
-                                        "temporal source use differs from ordered child edge",
-                                    )
-                                    .into());
-                                }
-                                let source_node = unit.definition(child).ok_or(
-                                    ExprCompileError::Invalid("missing temporal source definition"),
-                                )?;
-                                source_channels.push(novarocks_functions::TemporalSourceChannel {
-                                    role: source.role,
-                                    context: child_invocation.context,
-                                    value_type: &source_node.ty,
-                                });
-                            }
                             if !candidate_group {
                                 argument_uses.push(Some(child_use));
                             }
@@ -1645,36 +1601,26 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                     }
                     let input = CallEffectInput {
                         context: frozen.context.into(),
-                        argument_uses: match &frozen.temporal_source {
-                            Some(source) => {
-                                novarocks_functions::CallArgumentUses::TemporalSources {
-                                    facts: &source.facts,
-                                    channels: &source_channels,
-                                }
+                        argument_uses: if candidate_group {
+                            let (&probe, candidates) = invocation
+                                .arguments
+                                .split_first()
+                                .ok_or(ExprCompileError::Invalid("candidate group has no probe"))?;
+                            novarocks_functions::CallArgumentUses::CandidateGroup {
+                                probe,
+                                candidates,
                             }
-                            None if candidate_group => {
-                                let (&probe, candidates) =
-                                    invocation.arguments.split_first().ok_or(
-                                        ExprCompileError::Invalid("candidate group has no probe"),
-                                    )?;
-                                novarocks_functions::CallArgumentUses::CandidateGroup {
-                                    probe,
-                                    candidates,
-                                }
+                        } else if let Some(path) = unit
+                            .requests()
+                            .get(&source.id)
+                            .and_then(|request| request.json_path.as_ref())
+                        {
+                            novarocks_functions::CallArgumentUses::JsonPath {
+                                channels: &argument_uses,
+                                path,
                             }
-                            None if let Some(path) = unit
-                                .requests()
-                                .get(&source.id)
-                                .and_then(|request| request.json_path.as_ref()) =>
-                            {
-                                novarocks_functions::CallArgumentUses::JsonPath {
-                                    channels: &argument_uses,
-                                    path,
-                                }
-                            }
-                            None => novarocks_functions::CallArgumentUses::SelectedChannels(
-                                &argument_uses,
-                            ),
+                        } else {
+                            novarocks_functions::CallArgumentUses::SelectedChannels(&argument_uses)
                         },
                         function_id: &function.function_id,
                         kind: function.kind,

@@ -289,7 +289,6 @@ pub fn parameter_fragment_with_claims(
             definition,
             DefinitionControl {
                 shape: ControlShape::Eager,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -365,7 +364,6 @@ pub fn parameter_fragment_with_claims(
                     context: invocation.context,
                     effects: parameter_fixture_effects(spec.reference),
                     decimal_overflow_policy: spec.decimal_overflow_policy,
-                    temporal_source: None,
                 },
             )
         })

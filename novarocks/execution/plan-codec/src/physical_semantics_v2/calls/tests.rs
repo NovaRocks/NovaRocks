@@ -233,7 +233,6 @@ fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
             definition,
             DefinitionControl {
                 shape: ControlShape::Eager,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -269,7 +268,6 @@ fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
                         CallProofScope::Region(invocation.context.region),
                     ),
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )
         })
@@ -337,7 +335,6 @@ fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
                         CallProofScope::Region(invocation.context.region),
                     ),
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )
         })
@@ -873,7 +870,6 @@ fn positional_fixture(arity: usize, positions: Box<[u32]>) -> Fixture {
             root,
             DefinitionControl {
                 shape: ControlShape::OrderedNull,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -913,7 +909,6 @@ fn positional_fixture(arity: usize, positions: Box<[u32]>) -> Fixture {
         context,
         effects: selected,
         decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-        temporal_source: None,
     };
     let unit = sealed.finish([(id, claim)].into(), &mut work).unwrap();
     work.finish().unwrap();
@@ -1527,5 +1522,4 @@ fn ordered_null_argument_effect_roundtrips_as_its_own_wire_variant() {
     assert_ne!(encoded, encode_argument_control(ArgumentControl::Eager));
 }
 
-mod temporal_source_codec;
 mod writer_projection_creator;

@@ -92,13 +92,7 @@ fn original_request_sources(
         builder
             .unit(NodeId::new(0))
             .unwrap()
-            .definition_control(
-                definition,
-                DefinitionControl {
-                    shape: owner.shape,
-                    temporal_sources: None,
-                },
-            )
+            .definition_control(definition, DefinitionControl { shape: owner.shape })
             .unwrap();
         let arguments = original
             .arguments
@@ -1283,7 +1277,6 @@ fn seal_units(
             claims.insert(
                 id,
                 ExpressionCallClaim {
-                    temporal_source: None,
                     context: invocation.context,
                     effects: token.call_contract().effects().clone(),
                     decimal_overflow_policy: DecimalOverflowPolicy::ReportError,

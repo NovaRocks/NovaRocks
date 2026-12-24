@@ -64,7 +64,6 @@ fn repeated(count: usize) -> BoundExprSet {
             definition,
             DefinitionControl {
                 shape: ControlShape::Eager,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -243,7 +242,6 @@ fn type_only_parent_retains_static_child_binding_without_runtime_child_claim() {
             parent,
             DefinitionControl {
                 shape: ControlShape::TypeOnly,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -306,7 +304,6 @@ fn scalar_claim_cannot_borrow_another_guarded_occurrences_proof() {
             call,
             DefinitionControl {
                 shape: ControlShape::Eager,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -390,7 +387,6 @@ fn repeated_under(count: usize, control: &Control) -> Result<BoundExprSet, UnitE
         definition,
         DefinitionControl {
             shape: ControlShape::Eager,
-            temporal_sources: None,
         },
     )?;
     for _ in 0..count {
@@ -500,14 +496,8 @@ fn control_call(
         )
         .unwrap();
     b.request(id, request).unwrap();
-    b.definition_control(
-        id,
-        DefinitionControl {
-            shape,
-            temporal_sources: None,
-        },
-    )
-    .unwrap();
+    b.definition_control(id, DefinitionControl { shape })
+        .unwrap();
     id
 }
 

@@ -87,7 +87,6 @@ fn ordered_pair(repeated: bool) -> BoundExprSet {
         expression,
         DefinitionControl {
             shape: ControlShape::Eager,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -435,7 +434,6 @@ fn higher_unit(body_ordinal: u32) -> Result<BoundExprSet, UnitError> {
                     EvaluationDemand::TruthOnly,
                 ),
             },
-            temporal_sources: None,
         },
     )?;
     b.root(call, EvaluationDemand::Value, RootScope::Port(0))?;

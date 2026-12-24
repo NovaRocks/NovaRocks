@@ -248,7 +248,6 @@ fn checked_scalar_unit() -> (
                         EvaluationDemand::Value,
                     ),
                 },
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -298,7 +297,6 @@ fn checked_scalar_unit() -> (
                     },
                     decimal_overflow_policy:
                         novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
-                    temporal_source: None,
                 },
             )
         })

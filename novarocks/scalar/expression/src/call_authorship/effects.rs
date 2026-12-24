@@ -29,11 +29,10 @@ use crate::{
 use novarocks_constant_types::{ConstantError, ConstantTableError};
 use novarocks_expression_types::{
     CallRequestMaterializationError, ExprId, ExprKind, ExprNode, ExpressionCallClaim, SealedUnit,
-    TemporalSourceProjectionError,
 };
 use novarocks_functions::{
     CallArgumentUses, CallEffectInput, PreparedCastRecipe, PureCallPreparation, PureKernelAbi,
-    ScopedExpressionEffects, TemporalSourceChannel,
+    ScopedExpressionEffects,
 };
 use novarocks_scalar_types::{
     ArrowTypeProfile, CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase,
@@ -304,7 +303,6 @@ fn author_call(
     } else {
         declaration.effects().argument_control
     };
-    let temporal = unit.temporal_source(use_id);
     let path = unit
         .requests()
         .get(&source.id)
@@ -313,52 +311,13 @@ fn author_call(
         novarocks_scalar_types::ArgumentControl::JsonPath => {
             path.map(|path| ControlShape::JsonPath(path.control()))
         }
-        novarocks_scalar_types::ArgumentControl::TemporalSource(kind) => {
-            let source_plan = temporal.ok_or(CallAuthorError::scalar_invalid(
-                "missing same-emission temporal source facts",
-            ))?;
-            let projected =
-                match novarocks_expression_types::temporal_source_definitions_from_lookup_observed(
-                    kind,
-                    |id| unit.definition(id),
-                    args,
-                    work,
-                ) {
-                    Ok(projected) => projected,
-                    Err(TemporalSourceProjectionError::Control(cause)) => {
-                        return Err(CallAuthorError::Control(cause));
-                    }
-                    Err(TemporalSourceProjectionError::Invalid(_)) => {
-                        return Err(CallAuthorError::scalar_invalid(
-                            "invalid original temporal source projection",
-                        ));
-                    }
-                };
-            if source_plan.facts != projected.facts {
-                return Err(CallAuthorError::scalar_invalid(
-                    "stale temporal source roles, definitions or facts",
-                ));
-            }
-            Some(ControlShape::TemporalSource(source_plan.facts.shape()))
-        }
-        control => {
-            if temporal.is_some() {
-                return Err(CallAuthorError::scalar_invalid(
-                    "temporal sources on an ordinary scalar call",
-                ));
-            }
-            installed_scalar_control_shape(control, args.len())
-        }
+        control => installed_scalar_control_shape(control, args.len()),
     };
     let shape = shape.ok_or(CallAuthorError::scalar_invalid(
         "installed scalar owner has no scalar control shape",
     ))?;
     let type_only = matches!(shape, ControlShape::TypeOnly | ControlShape::NoArguments);
-    let expected_edges = if type_only {
-        0
-    } else {
-        temporal.map_or(args.len(), |source| source.sources.len())
-    };
+    let expected_edges = if type_only { 0 } else { args.len() };
     if invocation.control != shape || invocation.arguments.len() != expected_edges {
         return Err(CallAuthorError::scalar_invalid(
             "actual scalar control differs from its installed owner",
@@ -380,14 +339,8 @@ fn author_call(
             InvariantRefusal::MissingOverflow(source.id),
         ))?;
     let mut argument_uses = Vec::new();
-    let mut source_channels = Vec::new();
     let mut children = ScopedExpressionEffects::pure_value(invocation.context);
-    let count = temporal.map_or(args.len(), |source| source.sources.len());
-    for ordinal in 0..count {
-        let definition_id = match temporal {
-            Some(source) => source.sources[ordinal].definition,
-            None => args[ordinal],
-        };
+    for (ordinal, &definition_id) in args.iter().enumerate() {
         if type_only {
             argument_uses.push(None);
         } else {
@@ -414,46 +367,28 @@ fn author_call(
                     .join_control_argument(effects, flow, ordinal)
                     .map_err(|error| CallAuthorError::effects(format!("Effects({error:?})")))?;
             }
-            if let Some(source) = temporal {
-                let channel = &source.sources[ordinal];
-                if channel.use_id != child_id {
-                    return Err(CallAuthorError::scalar_invalid(
-                        "temporal source use differs from its ordered argument edge",
-                    ));
-                }
-                let node = definition(unit, definition_id)?;
-                source_channels.push(TemporalSourceChannel {
-                    role: channel.role,
-                    context: child.context,
-                    value_type: &node.ty,
-                });
-            }
             if shape != ControlShape::CandidateGroup {
                 argument_uses.push(Some(child_id));
             }
         }
         work.step()?;
     }
-    let argument_uses = match temporal {
-        Some(source) => CallArgumentUses::TemporalSources {
-            facts: &source.facts,
-            channels: &source_channels,
-        },
-        None if shape == ControlShape::CandidateGroup => {
-            let (&probe, candidates) =
-                invocation
-                    .arguments
-                    .split_first()
-                    .ok_or(CallAuthorError::scalar_invalid(
-                        "candidate group has no probe",
-                    ))?;
-            CallArgumentUses::CandidateGroup { probe, candidates }
-        }
-        None if let Some(path) = path => CallArgumentUses::JsonPath {
+    let argument_uses = if shape == ControlShape::CandidateGroup {
+        let (&probe, candidates) =
+            invocation
+                .arguments
+                .split_first()
+                .ok_or(CallAuthorError::scalar_invalid(
+                    "candidate group has no probe",
+                ))?;
+        CallArgumentUses::CandidateGroup { probe, candidates }
+    } else if let Some(path) = path {
+        CallArgumentUses::JsonPath {
             channels: &argument_uses,
             path,
-        },
-        None => CallArgumentUses::SelectedChannels(&argument_uses),
+        }
+    } else {
+        CallArgumentUses::SelectedChannels(&argument_uses)
     };
     let preparation = if let Some(layout) = body_layout {
         let mut bodies = Vec::new();
@@ -569,7 +504,6 @@ fn author_call(
         context: invocation.context,
         effects: prepared.call_contract().effects().clone(),
         decimal_overflow_policy: decimal,
-        temporal_source: temporal.cloned(),
     };
     if claims.insert(use_id, claim).is_some() {
         return Err(CallAuthorError::effects_invalid(

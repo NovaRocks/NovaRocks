@@ -48,7 +48,6 @@ fn type_only_root(b: &mut BoundExprSetBuilder, child: ExprId, output: ValueType)
         root,
         DefinitionControl {
             shape: ControlShape::TypeOnly,
-            temporal_sources: None,
         },
     )
     .unwrap();

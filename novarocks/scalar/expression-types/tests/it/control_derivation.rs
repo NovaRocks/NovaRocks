@@ -50,7 +50,6 @@ fn try_body_has_its_own_region_and_value_demand() {
             root,
             DefinitionControl {
                 shape: ControlShape::Try,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -118,7 +117,6 @@ fn shared_if_retains_independent_value_truth_uses_and_hand_checked_guards() {
             call,
             DefinitionControl {
                 shape: ControlShape::If,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -198,7 +196,6 @@ fn type_only_retains_hidden_function_request_without_inventing_its_control_or_us
         id,
         DefinitionControl {
             shape: ControlShape::TypeOnly,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -582,7 +579,6 @@ fn coalesce_keeps_its_guard_and_nested_eager_calls_keep_the_guarded_region() {
         eager,
         DefinitionControl {
             shape: ControlShape::Eager,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -607,7 +603,6 @@ fn coalesce_keeps_its_guard_and_nested_eager_calls_keep_the_guarded_region() {
         root,
         DefinitionControl {
             shape: ControlShape::Coalesce,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -697,7 +692,6 @@ fn no_arguments_keeps_static_children_but_does_not_invent_runtime_uses() {
         root,
         DefinitionControl {
             shape: ControlShape::NoArguments,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -784,89 +778,5 @@ fn neutral_parts_cannot_bind_an_independent_root_inside_another_roots_guard() {
     .unwrap();
     assert!(
         matches!(BoundExprSet::try_from_parts_in(parts,limits(),&mut work),Err(UnitError::Invalid {root:Some(ordinal),message,..}) if ordinal.get()==1 && message.contains("guarded"))
-    );
-}
-#[test]
-fn neutral_parts_cannot_relabel_the_exact_temporal_source_shape() {
-    let ty = integer(false);
-    let mut b = BoundExprSetBuilder::new(limits());
-    let leaf = b
-        .add(None, ty.clone(), ExprKind::input(ValueId::new(9)))
-        .unwrap();
-    let f = function(
-        "fixture/unit/time_to_sec",
-        vec![FunctionArgumentType::Value(ty.clone())],
-        ty.clone(),
-    );
-    let req = request(&f);
-    let root = b
-        .add(
-            None,
-            ty.clone(),
-            ExprKind::FunctionCall {
-                function: f,
-                args: Box::new([leaf]),
-            },
-        )
-        .unwrap();
-    b.request(root, req).unwrap();
-    let sources = TemporalSourceDefinitions {
-        facts: TemporalSourceFacts::SecondsDirect {
-            cast_chain: Box::default(),
-        },
-        definitions: Box::new([leaf]),
-    };
-    b.definition_control(
-        root,
-        DefinitionControl {
-            shape: ControlShape::TemporalSource(TemporalSourceShape::SecondsDirect),
-            temporal_sources: Some(sources),
-        },
-    )
-    .unwrap();
-    b.root(root, EvaluationDemand::Value, RootScope::Port(0))
-        .unwrap();
-    let c = Control::good();
-    let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Validate).unwrap();
-    let sealed = b
-        .seal(
-            vec![ExprPort {
-                values: Box::new([(ValueId::new(9), ty)]),
-            }],
-            &mut work,
-        )
-        .unwrap();
-    let id = sealed.root_use_ids()[0];
-    let mut declaration = claim(
-        sealed.uses()[&id].context,
-        ArgumentControl::TemporalSource(TemporalSourceKind::TimeToSec),
-    );
-    declaration.temporal_source = Some(sealed.temporal_source(id).unwrap().clone());
-    let unit = sealed
-        .finish(BTreeMap::from([(id, declaration)]), &mut work)
-        .unwrap();
-    let mut parts = unit.into_parts();
-    let uses = parts
-        .control
-        .uses()
-        .values()
-        .cloned()
-        .map(|mut u| {
-            if u.context.use_id == id {
-                u.control = ControlShape::TemporalSource(TemporalSourceShape::SecondsRoundtrip);
-            }
-            u
-        })
-        .collect();
-    parts.control = ExpressionControlFlow::try_new_in(
-        parts.control.regions().values().copied().collect(),
-        uses,
-        &Definitions(parts.definitions.iter().map(|n| n.id).collect()),
-        &mut |_| Ok(()),
-        &mut work,
-    )
-    .unwrap();
-    assert!(
-        matches!(BoundExprSet::try_from_parts_in(parts,limits(),&mut work),Err(UnitError::Invalid {definition:Some(actual),message,..}) if actual==root && message.contains("temporal invocation shape"))
     );
 }

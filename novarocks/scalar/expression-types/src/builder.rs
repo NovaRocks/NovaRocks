@@ -451,7 +451,6 @@ impl BoundExprSetBuilder {
             root_uses: derived.root_uses,
             control: derived.flow,
             expansions,
-            temporal_sources: derived.temporal_sources,
             requests: self.requests,
             storage,
         })
@@ -464,7 +463,6 @@ pub struct SealedUnit {
     root_uses: Box<[ExpressionUseId]>,
     control: novarocks_scalar_types::ExpressionControlFlow<ExprId>,
     expansions: ControlExpansions,
-    temporal_sources: BTreeMap<ExpressionUseId, novarocks_scalar_types::TemporalSourcePlan<ExprId>>,
     requests: BTreeMap<ExprId, PhysicalCallRequest>,
     storage: ValueTypeStorageLifetime,
 }
@@ -494,12 +492,6 @@ impl SealedUnit {
     }
     pub fn requests(&self) -> &BTreeMap<ExprId, PhysicalCallRequest> {
         &self.requests
-    }
-    pub fn temporal_source(
-        &self,
-        use_id: ExpressionUseId,
-    ) -> Option<&novarocks_scalar_types::TemporalSourcePlan<ExprId>> {
-        self.temporal_sources.get(&use_id)
     }
     /// Finish the original sealed control and definitions using the enclosing
     /// caller's actual validation scratch and escaping-diagnostic storage.

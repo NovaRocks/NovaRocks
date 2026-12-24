@@ -50,8 +50,6 @@ mod unit;
 pub use unit::*;
 mod materialize;
 pub use materialize::*;
-mod temporal_source;
-pub use temporal_source::*;
 
 mod error;
 pub use error::UnitError;

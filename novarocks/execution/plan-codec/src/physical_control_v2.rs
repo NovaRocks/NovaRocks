@@ -167,7 +167,6 @@ fn encode_shape(shape: ControlShape) -> wire::ControlShape {
         ControlShape::NullIf
         | ControlShape::Case { .. }
         | ControlShape::HigherOrder { .. }
-        | ControlShape::TemporalSource(_)
         | ControlShape::JsonPath(_) => None,
     };
     let kind = match (simple, shape) {
@@ -192,9 +191,6 @@ fn encode_shape(shape: ControlShape) -> wire::ControlShape {
                 .function_id_text()
                 .into(),
         }),
-        (None, ControlShape::TemporalSource(shape)) => {
-            Kind::TemporalSource(encode_temporal_shape(shape))
-        }
         (None, ControlShape::JsonPath(shape)) => Kind::JsonPath(wire::JsonPathControl {
             inputs: shape.inputs(),
             has_empty_default: shape.has_empty_default(),
@@ -238,9 +234,6 @@ fn decode_shape(shape: &wire::ControlShape) -> Result<ControlShape, ControlCodec
                 ));
             }
             Ok(ControlShape::NullIf)
-        }
-        Kind::TemporalSource(value) => {
-            decode_temporal_shape(*value).map(ControlShape::TemporalSource)
         }
         Kind::JsonPath(path) => novarocks_scalar_types::JsonPathControl::try_new(
             path.inputs,
@@ -316,10 +309,6 @@ fn encode_guard(guard: RegionGuard) -> wire::RegionGuard {
         GuardKind::JsonPathErrorDefault => {
             Kind::Simple(wire::SimpleGuard::JsonPathErrorDefault as i32)
         }
-        GuardKind::TemporalAfterSource { ordinal } => Kind::TemporalAfterSourceOrdinal(ordinal),
-        GuardKind::TemporalInvocationNull => {
-            Kind::Simple(wire::SimpleGuard::TemporalInvocationNull as i32)
-        }
     };
     wire::RegionGuard {
         owner_use_id: Some(guard.owner.get()),
@@ -344,7 +333,6 @@ fn decode_guard(guard: &wire::RegionGuard) -> Result<RegionGuard, ControlCodecEr
             Ok(wire::SimpleGuard::JsonPathErrorDefault) => GuardKind::JsonPathErrorDefault,
             Ok(wire::SimpleGuard::NullIfAfterLeft) => GuardKind::NullIfAfterLeft,
             Ok(wire::SimpleGuard::LambdaInvocation) => GuardKind::LambdaInvocation,
-            Ok(wire::SimpleGuard::TemporalInvocationNull) => GuardKind::TemporalInvocationNull,
             _ => {
                 return Err(ControlCodecError::InvalidShape(
                     "unknown or unspecified guard kind",
@@ -367,9 +355,6 @@ fn decode_guard(guard: &wire::RegionGuard) -> Result<RegionGuard, ControlCodecEr
         }
         Kind::JsonPathAfterInputOrdinal(ordinal) => {
             GuardKind::JsonPathAfterInput { ordinal: *ordinal }
-        }
-        Kind::TemporalAfterSourceOrdinal(ordinal) => {
-            GuardKind::TemporalAfterSource { ordinal: *ordinal }
         }
     };
     Ok(RegionGuard { owner, kind })
@@ -1185,35 +1170,3 @@ fn project_decode_core<P: ControlPartsProjection>(
 
 #[cfg(test)]
 mod tests;
-
-pub(crate) fn encode_temporal_shape(shape: novarocks_scalar_types::TemporalSourceShape) -> i32 {
-    use novarocks_scalar_types::TemporalSourceShape as S;
-    use wire::TemporalSourceShape as W;
-    (match shape {
-        S::FormatOrdinary => W::FormatOrdinary,
-        S::FormatUtf8Override => W::FormatUtf8Override,
-        S::SecondsDirect => W::SecondsDirect,
-        S::SecondsCastString => W::SecondsCastString,
-        S::SecondsCastOther => W::SecondsCastOther,
-        S::SecondsRoundtrip => W::SecondsRoundtrip,
-    }) as i32
-}
-pub(crate) fn decode_temporal_shape(
-    value: i32,
-) -> Result<novarocks_scalar_types::TemporalSourceShape, ControlCodecError> {
-    use novarocks_scalar_types::TemporalSourceShape as S;
-    use wire::TemporalSourceShape as W;
-    Ok(match W::try_from(value) {
-        Ok(W::FormatOrdinary) => S::FormatOrdinary,
-        Ok(W::FormatUtf8Override) => S::FormatUtf8Override,
-        Ok(W::SecondsDirect) => S::SecondsDirect,
-        Ok(W::SecondsCastString) => S::SecondsCastString,
-        Ok(W::SecondsCastOther) => S::SecondsCastOther,
-        Ok(W::SecondsRoundtrip) => S::SecondsRoundtrip,
-        _ => {
-            return Err(ControlCodecError::InvalidShape(
-                "unknown or missing temporal source shape",
-            ));
-        }
-    })
-}

@@ -180,7 +180,6 @@ fn final_program_borrows_actual_rng_kernel_and_isolates_fresh_instance_state() {
             call,
             DefinitionControl {
                 shape: ControlShape::OrderedNull,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -236,7 +235,6 @@ fn final_program_borrows_actual_rng_kernel_and_isolates_fresh_instance_state() {
             context: invocation.context,
             effects: authored.call_contract().effects().clone(),
             decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-            temporal_source: None,
         },
     )]);
     let bound_unit = sealed.finish(claims, &mut work).unwrap();

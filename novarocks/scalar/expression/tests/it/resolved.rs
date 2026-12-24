@@ -727,7 +727,6 @@ fn unit(owner: &ScalarFixture, control: ArgumentControl, hidden_call: bool) -> B
                 call,
                 DefinitionControl {
                     shape: ControlShape::Eager,
-                    temporal_sources: None,
                 },
             )
             .unwrap();
@@ -786,7 +785,6 @@ fn unit(owner: &ScalarFixture, control: ArgumentControl, hidden_call: bool) -> B
                 } else {
                     ControlShape::Eager
                 },
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -819,7 +817,6 @@ fn unit(owner: &ScalarFixture, control: ArgumentControl, hidden_call: bool) -> B
                     context: u.context,
                     effects: owner.frozen(u.context, &selected),
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )
         })
@@ -1138,7 +1135,6 @@ fn intrinsic_controller_keeps_hand_checked_branch_guards_without_scalar_instance
         call,
         DefinitionControl {
             shape: ControlShape::If,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -1166,7 +1162,6 @@ fn intrinsic_controller_keeps_hand_checked_branch_guards_without_scalar_instance
                     context: u.context,
                     effects: owner.frozen(u.context, &selected),
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )
         })
@@ -1333,7 +1328,6 @@ fn seal_type_only_fixture(
         call,
         DefinitionControl {
             shape: ControlShape::TypeOnly,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -1353,7 +1347,6 @@ fn seal_type_only_fixture(
                     context: u.context,
                     effects: owner.frozen(u.context, &selected),
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )
         })
@@ -1408,7 +1401,6 @@ fn type_only_grouped_membership_types_its_actual_sources_without_demanding_them(
                 membership,
                 DefinitionControl {
                     shape: ControlShape::CandidateGroup,
-                    temporal_sources: None,
                 },
             )
             .unwrap();

@@ -16,7 +16,7 @@
 // under the License.
 
 //! Public receiving validation funds its actual scratch and escaping errors.
-//! Fixed graph, lexical, call and temporal examples protect the original unit
+//! Fixed graph, lexical and call examples protect the original unit
 //! owner. The recording caller refuses each actual slot; it grants no product
 //! capacity and neither estimates SDK internals nor supplies another budget.
 use super::support::*;
@@ -192,7 +192,7 @@ fn graph() -> BoundExprSet {
     let (builder, ports) = graph_input();
     no_calls(builder, ports, &Control::good()).unwrap()
 }
-fn call_unit(environment: bool) -> BoundExprSet {
+fn call_input() -> (BoundExprSetBuilder, Vec<ExprPort>) {
     let mut b = BoundExprSetBuilder::new(limits());
     let input = b
         .add(None, integer(false), ExprKind::input(ValueId::new(4)))
@@ -218,22 +218,23 @@ fn call_unit(environment: bool) -> BoundExprSet {
         call,
         DefinitionControl {
             shape: ControlShape::Eager,
-            temporal_sources: None,
         },
     )
     .unwrap();
     b.root(call, EvaluationDemand::Value, RootScope::Port(0))
         .unwrap();
+    (
+        b,
+        vec![ExprPort {
+            values: Box::new([(ValueId::new(4), integer(false))]),
+        }],
+    )
+}
+fn call_unit(environment: bool) -> BoundExprSet {
+    let (builder, ports) = call_input();
     let c = Control::good();
     let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Validate).unwrap();
-    let sealed = b
-        .seal(
-            vec![ExprPort {
-                values: Box::new([(ValueId::new(4), integer(false))]),
-            }],
-            &mut work,
-        )
-        .unwrap();
+    let sealed = builder.seal(ports, &mut work).unwrap();
     let id = sealed.root_use_ids()[0];
     let mut claim = claim(sealed.uses()[&id].context, ArgumentControl::Eager);
     if environment {
@@ -249,87 +250,6 @@ fn call_unit(environment: bool) -> BoundExprSet {
         })
         .collect();
     }
-    let unit = sealed
-        .finish(BTreeMap::from([(id, claim)]), &mut work)
-        .unwrap();
-    work.finish().unwrap();
-    unit
-}
-fn temporal_input() -> (BoundExprSetBuilder, Vec<ExprPort>) {
-    let mut b = BoundExprSetBuilder::new(limits());
-    let leaf = b
-        .add(None, integer(false), ExprKind::input(ValueId::new(4)))
-        .unwrap();
-    let mut normal = leaf;
-    for _ in 0..3 {
-        normal = b
-            .add(
-                None,
-                integer(false),
-                ExprKind::Cast {
-                    cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
-                    expr: normal,
-                    target: DataType::Int64,
-                },
-            )
-            .unwrap();
-    }
-    let signature = function(
-        "fixture/unit/temporal-creator",
-        vec![FunctionArgumentType::Value(integer(false))],
-        integer(false),
-    );
-    let request = request(&signature);
-    let call = b
-        .add(
-            None,
-            integer(false),
-            ExprKind::FunctionCall {
-                function: signature,
-                args: Box::new([normal]),
-            },
-        )
-        .unwrap();
-    b.request(call, request).unwrap();
-    let c = Control::good();
-    let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Validate).unwrap();
-    let source = temporal_source_definitions_from_lookup_observed(
-        TemporalSourceKind::TimeToSec,
-        |id| b.definition(id),
-        &[normal],
-        &mut work,
-    )
-    .unwrap();
-    assert_eq!(source.facts.cast_chain().len(), 3);
-    b.definition_control(
-        call,
-        DefinitionControl {
-            shape: ControlShape::TemporalSource(source.facts.shape()),
-            temporal_sources: Some(source),
-        },
-    )
-    .unwrap();
-    b.root(call, EvaluationDemand::Value, RootScope::Port(0))
-        .unwrap();
-    work.finish().unwrap();
-    (
-        b,
-        vec![ExprPort {
-            values: Box::new([(ValueId::new(4), integer(false))]),
-        }],
-    )
-}
-fn temporal_unit() -> BoundExprSet {
-    let (builder, ports) = temporal_input();
-    let c = Control::good();
-    let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Validate).unwrap();
-    let sealed = builder.seal(ports, &mut work).unwrap();
-    let id = sealed.root_use_ids()[0];
-    let mut claim = claim(
-        sealed.uses()[&id].context,
-        ArgumentControl::TemporalSource(TemporalSourceKind::TimeToSec),
-    );
-    claim.temporal_source = Some(sealed.temporal_source(id).unwrap().clone());
     let unit = sealed
         .finish(BTreeMap::from([(id, claim)]), &mut work)
         .unwrap();
@@ -428,14 +348,8 @@ fn lexical_unit() -> BoundExprSet {
         ),
     };
     for call in [inner_call, root] {
-        b.definition_control(
-            call,
-            DefinitionControl {
-                shape,
-                temporal_sources: None,
-            },
-        )
-        .unwrap();
+        b.definition_control(call, DefinitionControl { shape })
+            .unwrap();
     }
     b.root(root, EvaluationDemand::Value, RootScope::AllPorts)
         .unwrap();
@@ -457,7 +371,7 @@ fn lexical_unit() -> BoundExprSet {
 }
 #[test]
 fn each_actual_scratch_request_preserves_the_first_host_refusal_and_input_identity() {
-    for (fixture, unit) in [graph(), lexical_unit(), call_unit(true), temporal_unit()]
+    for (fixture, unit) in [graph(), lexical_unit(), call_unit(true)]
         .into_iter()
         .enumerate()
     {
@@ -513,16 +427,6 @@ fn each_actual_scratch_request_preserves_the_first_host_refusal_and_input_identi
             };
             assert!(opaque_requests(&trace) > opaque_requests(&baseline.lock().unwrap()));
         }
-        if fixture == 3 {
-            let layout = Layout::array::<TemporalCastKind>(3).unwrap();
-            assert!(
-                trace
-                    .iter()
-                    .any(|event| event.request == Request::Exact(layout.size(), layout.align())),
-                "actual owned semantic source container is funded"
-            );
-        }
-
         drop(temporary);
         drop(retained);
         assert!(
@@ -854,7 +758,6 @@ fn structural_recheck_and_sealed_finish_reborrow_the_original_scopes() {
             call,
             DefinitionControl {
                 shape: ControlShape::Eager,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -901,7 +804,7 @@ fn structural_recheck_and_sealed_finish_reborrow_the_original_scopes() {
 fn original_numeric_observer_precedes_each_creator_and_preserves_its_own_refusal() {
     for (unit, invalid) in [
         (graph(), false),
-        (temporal_unit(), false),
+        (call_unit(true), false),
         (call_unit(false), true),
     ] {
         let input = || {
@@ -1059,8 +962,8 @@ fn produce(
 }
 
 #[test]
-fn producer_funds_new_control_and_temporal_storage_and_preserves_every_host_refusal() {
-    for input in [graph_input, temporal_input] {
+fn producer_funds_new_control_and_call_storage_and_preserves_every_host_refusal() {
+    for input in [graph_input, call_input] {
         let events = Arc::new(Mutex::new(Vec::new()));
         let (mut temporary, scratch) = Scope::new(ScopeKind::Temporary, events.clone(), None);
         let (mut retained, output) = Scope::new(ScopeKind::Retained, events.clone(), None);
@@ -1144,7 +1047,7 @@ fn producer_keeps_every_original_control_prefix_and_no_later_creator_callback() 
     let (mut retained, _) = Scope::new(ScopeKind::Retained, events.clone(), None);
     temporary.control = Some(control.clone());
     retained.control = Some(control.clone());
-    let (builder, ports) = temporal_input();
+    let (builder, ports) = call_input();
     produce(builder, ports, &mut temporary, &mut retained, &control).unwrap();
     let checkpoints = control.trace();
     let creator = events.lock().unwrap().clone();
@@ -1165,7 +1068,7 @@ fn producer_keeps_every_original_control_prefix_and_no_later_creator_callback() 
             let (mut retained, _) = Scope::new(ScopeKind::Retained, events.clone(), None);
             temporary.control = Some(control.clone());
             retained.control = Some(control.clone());
-            let (builder, ports) = temporal_input();
+            let (builder, ports) = call_input();
             assert!(
                 matches!(produce(builder,ports,&mut temporary,&mut retained,&control),Err(UnitConstructionFailure::Control(actual)) if actual == cause)
             );

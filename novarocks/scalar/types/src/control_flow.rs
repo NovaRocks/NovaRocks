@@ -134,7 +134,6 @@ pub enum ControlShape {
     JsonPath(JsonPathControl),
     /// One probe and its ordered candidate group, using the selected owner.
     CandidateGroup,
-    TemporalSource(crate::TemporalSourceShape),
     Case {
         simple: bool,
         arms: u32,
@@ -206,10 +205,6 @@ pub enum GuardKind {
     /// A successful, non-NULL left value is retained by this invocation.
     NullIfAfterLeft,
     LambdaInvocation,
-    /// The previous source phase completed successfully for this row.
-    TemporalAfterSource {
-        ordinal: u32,
-    },
     /// The previous demand succeeded. After the probe, require its value.
     CandidateAfterSource {
         ordinal: u32,
@@ -232,8 +227,6 @@ pub enum GuardKind {
     JsonPathEmptyDefault,
     /// The call selected DEFAULT ON ERROR, possibly after the empty default failed.
     JsonPathErrorDefault,
-    /// Whole current invocation predicate, never a per-row NULL branch.
-    TemporalInvocationNull,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RegionGuard {
@@ -954,7 +947,6 @@ fn validate_arity(shape: ControlShape, count: usize) -> Result<(), ExpressionCon
         ControlShape::OrderedNull => true,
         ControlShape::JsonPath(shape) => count == shape.argument_count(),
         ControlShape::CandidateGroup => count >= 2,
-        ControlShape::TemporalSource(shape) => count == shape.source_count(),
         ControlShape::HigherOrder { layout } => layout.matches_arity(count),
         ControlShape::Case {
             simple,
@@ -1015,17 +1007,6 @@ fn control_argument_guard(shape: ControlShape, ordinal: usize) -> Option<GuardKi
         ControlShape::CandidateGroup => (ordinal > 0).then(|| GuardKind::CandidateAfterSource {
             ordinal: (ordinal - 1) as u32,
         }),
-        ControlShape::TemporalSource(source) => {
-            if source == crate::TemporalSourceShape::SecondsCastOther && ordinal == 2 {
-                Some(GuardKind::TemporalInvocationNull)
-            } else if ordinal > 0 {
-                Some(GuardKind::TemporalAfterSource {
-                    ordinal: (ordinal - 1) as u32,
-                })
-            } else {
-                None
-            }
-        }
         ControlShape::HigherOrder { layout } => {
             if layout.demand(ordinal).is_some() {
                 Some(GuardKind::LambdaInvocation)
@@ -1074,7 +1055,6 @@ fn control_argument_demand(
         | ControlShape::OrderedRegexp
         | ControlShape::OrderedNull
         | ControlShape::JsonPath(_)
-        | ControlShape::TemporalSource(_)
         | ControlShape::CandidateGroup => Value,
         ControlShape::Conjunction | ControlShape::Disjunction => owner,
         ControlShape::Let if ordinal == 1 => owner,

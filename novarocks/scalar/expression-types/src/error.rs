@@ -30,7 +30,6 @@ pub enum UnitError {
     Binding(novarocks_function_types::FunctionBindingError),
     Effects(novarocks_scalar_types::EffectContractError),
     Type(novarocks_scalar_types::ValueTypeError),
-    Source(crate::TemporalSourceProjectionError),
     Invalid {
         definition: Option<ExprId>,
         root: Option<RootOrdinal>,
@@ -93,14 +92,6 @@ impl From<novarocks_scalar_types::ValueTypeError> for UnitError {
         Self::Type(error)
     }
 }
-impl From<crate::TemporalSourceProjectionError> for UnitError {
-    fn from(error: crate::TemporalSourceProjectionError) -> Self {
-        match error {
-            crate::TemporalSourceProjectionError::Control(cause) => Self::Control(cause),
-            other => Self::Source(other),
-        }
-    }
-}
 impl fmt::Display for UnitError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
@@ -109,7 +100,6 @@ impl fmt::Display for UnitError {
             Self::Binding(error) => error.fmt(f),
             Self::Effects(error) => error.fmt(f),
             Self::Type(error) => error.fmt(f),
-            Self::Source(error) => error.fmt(f),
             Self::Invalid {
                 definition,
                 root,
@@ -130,7 +120,6 @@ impl Error for UnitError {
             Self::Binding(error) => Some(error),
             Self::Effects(error) => Some(error),
             Self::Type(error) => Some(error),
-            Self::Source(error) => Some(error),
             Self::Invalid { .. } | Self::Resource(_) => None,
         }
     }
@@ -142,7 +131,6 @@ enum UnitReason {
     Resource = 2,
     MissingLegacy = 3,
     Materialization = 4,
-    Source = 5,
 }
 fn fact(class: FailureClass, reason: UnitReason) -> FailureFact {
     FailureFact::new(
@@ -161,7 +149,6 @@ impl FailureProjection for UnitError {
             Self::Binding(source) => source.failure_fact(),
             Self::Effects(source) => source.failure_fact(),
             Self::Type(source) => source.failure_fact(),
-            Self::Source(source) => source.failure_fact(),
             Self::Invalid { .. } => fact(FailureClass::Invariant, UnitReason::Invalid),
             Self::Resource(_) => fact(FailureClass::Resource, UnitReason::Resource),
         }
@@ -187,14 +174,6 @@ impl<H: FailureProjection> FailureProjection for crate::CallRequestMaterializati
             Self::Control(source) => source.failure_fact(),
             Self::Owner(source) => source.failure_fact(),
             Self::Creator(source) => source.failure_fact(),
-        }
-    }
-}
-impl FailureProjection for crate::TemporalSourceProjectionError {
-    fn failure_fact(&self) -> FailureFact {
-        match self {
-            Self::Control(source) => source.failure_fact(),
-            Self::Invalid(_) => fact(FailureClass::Invariant, UnitReason::Source),
         }
     }
 }

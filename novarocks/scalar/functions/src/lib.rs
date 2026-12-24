@@ -161,7 +161,6 @@ pub use selected_strings::SelectedStrings;
 mod specialization;
 mod table_call;
 mod table_kernel;
-mod temporal_call;
 pub mod temporal_carrier;
 mod trino_hash;
 pub mod unicode_decimal;
@@ -218,7 +217,6 @@ pub use scalar_resources::{
 pub use specialization::FunctionSpecializationFailure;
 pub use table_call::*;
 pub use table_kernel::*;
-pub use temporal_call::{PreparedTemporalSource, TemporalCallContract, TemporalSourceChannel};
 pub use window_call::*;
 pub use window_kernel::*;
 

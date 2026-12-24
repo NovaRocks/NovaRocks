@@ -125,7 +125,6 @@ pub fn function_unit(
         call,
         DefinitionControl {
             shape: ControlShape::Eager,
-            temporal_sources: None,
         },
     )?;
     let control = Control::default();
@@ -151,7 +150,6 @@ pub fn function_unit(
                         proof_scope: CallProofScope::Region(invocation.context.region),
                     },
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )
         })

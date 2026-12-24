@@ -672,7 +672,7 @@ fn coalesce_releases_unused_sources_and_preserves_hit_backing_through_last_buffe
     // rows. Only the three nonempty rounds may own output sources.
     for (index, matches) in [&[][..], &[2], &[0], &[], &[1, 3]].into_iter().enumerate() {
         let ordinals = frame
-            .next_ordinals(ControlShape::Coalesce, 5, 8, &mut work)
+            .next_ordinals(ControlShape::Coalesce, 5, &mut work)
             .unwrap()
             .unwrap();
         frame.next += 1;

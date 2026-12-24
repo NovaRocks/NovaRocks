@@ -498,7 +498,6 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
         stateful,
         DefinitionControl {
             shape: ControlShape::OrderedNull,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -550,7 +549,6 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
                         EvaluationDemand::Value,
                     ),
                 },
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -976,7 +974,6 @@ fn rand_unit() -> (BoundExprSet, PureEngineFunctionCatalog, SemanticParameters) 
         id,
         DefinitionControl {
             shape: ControlShape::OrderedNull,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -1017,7 +1014,6 @@ fn rand_unit() -> (BoundExprSet, PureEngineFunctionCatalog, SemanticParameters) 
                 context: u.context,
                 effects: token.call_contract().effects().clone(),
                 decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-                temporal_source: None,
             },
         );
     }
@@ -2194,7 +2190,6 @@ fn original_no_arguments_invocation_keeps_full_static_request_without_input_uses
         call,
         DefinitionControl {
             shape: ControlShape::NoArguments,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -2248,7 +2243,6 @@ fn original_no_arguments_invocation_keeps_full_static_request_without_input_uses
                     context,
                     effects: token.call_contract().effects().clone(),
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )]),
             &mut w,
@@ -3059,7 +3053,6 @@ fn sparse_non_dfs_nested_shared_calls_keep_actual_edges_claims_and_compile_prefi
         rand,
         DefinitionControl {
             shape: original.control,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -3186,7 +3179,6 @@ fn sparse_non_dfs_nested_shared_calls_keep_actual_edges_claims_and_compile_prefi
                 context: item.context,
                 effects: fresh.call_contract().effects().clone(),
                 decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-                temporal_source: None,
             },
         );
     }

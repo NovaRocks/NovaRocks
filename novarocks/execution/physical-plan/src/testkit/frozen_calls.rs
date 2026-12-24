@@ -259,7 +259,6 @@ pub fn scalar_claim(
         context: current,
         effects: declared_effects(FunctionKind::Scalar, CallProofScope::Region(current.region)),
         decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        temporal_source: None,
     }
 }
 pub fn make_unit(

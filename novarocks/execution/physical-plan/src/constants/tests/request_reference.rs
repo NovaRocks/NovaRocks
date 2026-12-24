@@ -225,7 +225,6 @@ fn request_fragment(
         call,
         novarocks_expression_types::DefinitionControl {
             shape: novarocks_scalar_types::ControlShape::Eager,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -256,7 +255,6 @@ fn request_fragment(
                         proof_scope: CallProofScope::Region(invocation.context.region),
                     },
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )
         })

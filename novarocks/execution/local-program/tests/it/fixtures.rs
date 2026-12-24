@@ -247,7 +247,6 @@ pub(crate) fn large_static_unit(count: usize) -> Arc<novarocks_expression::Compi
         call,
         DefinitionControl {
             shape: ControlShape::NoArguments,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -298,7 +297,6 @@ pub(crate) fn large_static_unit(count: usize) -> Arc<novarocks_expression::Compi
                     context,
                     effects: token.call_contract().effects().clone(),
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )]),
             &mut w,

@@ -310,7 +310,6 @@ fn fixture_with_parameters(reference: p::ConstantReference, parameter_count: usi
                         EvaluationDemand::Value,
                     ),
                 },
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -373,7 +372,6 @@ fn fixture_with_parameters(reference: p::ConstantReference, parameter_count: usi
                     },
                     decimal_overflow_policy:
                         novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )
         })

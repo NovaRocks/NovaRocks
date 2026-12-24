@@ -145,13 +145,7 @@ fn higher_order_function_fragment(fixture: HigherOrderFixture) -> Result<BoundEx
         ),
     };
     builder
-        .definition_control(
-            call,
-            DefinitionControl {
-                shape: control,
-                temporal_sources: None,
-            },
-        )
+        .definition_control(call, DefinitionControl { shape: control })
         .unwrap();
     let caller = Control::good();
     let mut work = CompileCheckpoints::try_new(&caller, CompilePhase::Validate).unwrap();
