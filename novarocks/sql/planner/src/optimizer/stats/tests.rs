@@ -4117,6 +4117,7 @@ fn eager_rederive_picks_late_higher_confidence_member() {
 mod control;
 mod join_estimate;
 mod join_widening;
+mod rewritten_join;
 mod selectivity_constant;
 mod sort_partition_limit;
 mod values_constant;
