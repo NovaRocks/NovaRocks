@@ -42,3 +42,34 @@ jobs:
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: npm test
       - run: npm run check
+
+  # Design: ADR-0384 (docs/adr/ADR-0384-rebuild-generated-references-on-pull-requests.md)
+  # Every crate can change a public declaration, so this job has no path filter.
+  docs-reference:
+    runs-on: ubuntu-24.04
+    concurrency:
+      group: docs-reference-${{ github.event.pull_request.number || github.run_id }}
+      cancel-in-progress: true
+    env:
+      # The programs only print declarations. Skip debug info, incremental state
+      # and workspace optimization, but keep the dev profile's debug assertions.
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_DEV_OPT_LEVEL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install native build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes clang cmake libclang-dev libssl-dev pkg-config
+      - name: Install pinned Rust toolchain
+        run: rustup show
+      - name: Install documentation tools
+        run: npm ci --prefix tools/ci/docs-links --ignore-scripts --no-audit --no-fund
+      - name: Compare references with product declarations
+        run: tools/ci/docs-reference.sh check
