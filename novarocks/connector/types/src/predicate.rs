@@ -328,6 +328,8 @@ fn first_candidate<'a>(
 ) -> Result<&'a [Range], ConnectorError> {
     let (mut start, mut end) = (0, ranges.len());
     while start < end {
+        #[cfg(test)]
+        tests::count_step();
         let mid = start + (end - start) / 2;
         if ends_before(&ranges[mid], low, low_closed)? {
             start = mid + 1;
@@ -336,6 +338,50 @@ fn first_candidate<'a>(
         }
     }
     Ok(&ranges[start..])
+}
+
+/// The first range that holds a value between inclusive statistics bounds.
+/// An absent bound leaves its side open.
+fn first_within_bounds<'a>(
+    ranges: &'a [Range],
+    lower: Option<ConnectorValueRef<'_>>,
+    upper: Option<ConnectorValueRef<'_>>,
+) -> Result<Option<&'a Range>, ConnectorError> {
+    let candidates = match lower {
+        Some(low) => first_candidate(ranges, low, true)?,
+        None => ranges,
+    };
+    let Some(first) = candidates.first() else {
+        return Ok(None);
+    };
+    if let (Some(high), Some(low)) = (upper, first.low.value())
+        && strictly_before(high, true, low.as_value_ref(), first.low.is_inclusive())?
+    {
+        return Ok(None);
+    }
+    Ok(Some(first))
+}
+
+/// Whether one range holds every value between inclusive statistics bounds.
+/// An absent bound can only be enclosed by an unbounded end.
+fn encloses_bounds(
+    range: &Range,
+    lower: Option<ConnectorValueRef<'_>>,
+    upper: Option<ConnectorValueRef<'_>>,
+) -> Result<bool, ConnectorError> {
+    let low_enclosed = match (range.low.value(), lower) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(low), Some(bound)) => {
+            !strictly_before(bound, true, low.as_value_ref(), range.low.is_inclusive())?
+        }
+    };
+    Ok(low_enclosed
+        && match (range.high.value(), upper) {
+            (None, _) => true,
+            (Some(_), None) => false,
+            (Some(_), Some(bound)) => !ends_before(range, bound, true)?,
+        })
 }
 
 /// Merge two or three sorted streams. No pair of endpoints is cloned and no
@@ -705,6 +751,51 @@ impl Domain {
         lower: Option<ConnectorValueRef<'_>>,
         upper: Option<ConnectorValueRef<'_>>,
     ) -> Result<bool, ConnectorError> {
+        self.check_bound_types(lower, upper)?;
+        if self.null_allowed && may_have_null {
+            return Ok(true);
+        }
+        if !may_have_non_null {
+            return Ok(false);
+        }
+        Ok(first_within_bounds(self.values.ranges(), lower, upper)?.is_some())
+    }
+
+    /// Judge the same statistics as [`Self::overlaps_bounds`], also reporting
+    /// whether every row they describe satisfies this domain. One range lookup
+    /// answers both questions.
+    pub fn judge_bounds(
+        &self,
+        may_have_null: bool,
+        may_have_non_null: bool,
+        lower: Option<ConnectorValueRef<'_>>,
+        upper: Option<ConnectorValueRef<'_>>,
+    ) -> Result<BoundsJudgement, ConnectorError> {
+        self.check_bound_types(lower, upper)?;
+        let null_matches = may_have_null && self.null_allowed;
+        let nulls_covered = !may_have_null || self.null_allowed;
+        if !may_have_non_null {
+            return Ok(BoundsJudgement {
+                overlaps: null_matches,
+                covers: nulls_covered,
+            });
+        }
+        let first = first_within_bounds(self.values.ranges(), lower, upper)?;
+        let covers = match first {
+            Some(range) if nulls_covered => encloses_bounds(range, lower, upper)?,
+            _ => false,
+        };
+        Ok(BoundsJudgement {
+            overlaps: null_matches || first.is_some(),
+            covers,
+        })
+    }
+
+    fn check_bound_types(
+        &self,
+        lower: Option<ConnectorValueRef<'_>>,
+        upper: Option<ConnectorValueRef<'_>>,
+    ) -> Result<(), ConnectorError> {
         for endpoint in [lower, upper].into_iter().flatten() {
             if endpoint.value_type() != self.value_type() {
                 return Err(invalid(
@@ -712,30 +803,18 @@ impl Domain {
                 ));
             }
         }
-        if self.null_allowed && may_have_null {
-            return Ok(true);
-        }
-        if !may_have_non_null {
-            return Ok(false);
-        }
-        let ranges = self.values.ranges();
-        let candidates = match lower {
-            Some(low) => first_candidate(ranges, low, true)?,
-            None => ranges,
-        };
-        let Some(first) = candidates.first() else {
-            return Ok(false);
-        };
-        let (Some(high), Some(low)) = (upper, first.low.value()) else {
-            return Ok(true);
-        };
-        Ok(!strictly_before(
-            high,
-            true,
-            low.as_value_ref(),
-            first.low.is_inclusive(),
-        )?)
+        Ok(())
     }
+}
+
+/// What inclusive statistics prove about the rows they describe.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct BoundsJudgement {
+    /// Some row may satisfy the domain. `false` proves that none does.
+    pub overlaps: bool,
+    /// Every row satisfies the domain. `false` only means this is not proven:
+    /// neighbouring ranges are never joined to cover a gap-free sequence.
+    pub covers: bool,
 }
 
 /// A per-column conjunction of [`Domain`]s.
