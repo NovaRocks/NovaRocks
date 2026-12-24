@@ -144,6 +144,11 @@ impl Core {
         )
     }
 
+    /// The latest time this core has decided at. No later input may precede it.
+    pub const fn now(&self) -> Time {
+        self.now
+    }
+
     fn from_start(start: AttemptStart, price: crate::dispatch::TaskPricing) -> Result<Self, Error> {
         let AttemptStart {
             activation,
