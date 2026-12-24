@@ -1,0 +1,111 @@
+-- query 2
+-- types	integer
+a
+NULL
+-1
+-2
+-3
+
+-- query 3
+-- types	integer	integer
+a	k
+NULL	NULL
+-3	4
+-2	3
+-1	2
+
+-- query 4
+-- types	integer
+a
+NULL
+-3
+-2
+-1
+
+-- query 5
+-- types	integer
+b
+NULL
+2
+3
+4
+
+-- query 6
+-- types	integer
+b
+NULL
+4
+3
+2
+
+-- query 7
+-- types	integer	integer
+b	v
+NULL	2
+-3	4
+-2	1
+-1	5
+
+-- query 8
+-- types	integer
+b
+NULL
+-2
+-3
+-1
+
+-- query 13
+-- types	integer	bigint
+k	v
+3	2
+2	4
+1	6
+
+-- query 14
+-- types	integer	bigint
+k	v
+1	6
+2	4
+3	2
+
+-- query 15
+-- types	integer	bigint
+k	v
+3	2
+2	4
+1	6
+
+-- query 16
+-- types	integer	bigint
+k	s
+1	6
+2	4
+3	2
+
+-- query 17
+-- types	integer
+n
+-3
+-2
+-1
+
+-- query 19
+-- types	integer	bigint
+k	s
+NULL	12
+1	6
+2	4
+3	2
+
+-- query 20
+-- types	bigint	boolean
+n	in_range
+3	true
+
+-- query 21
+-- types	integer
+k
+NULL
+3
+2
+1

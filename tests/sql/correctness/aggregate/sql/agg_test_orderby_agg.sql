@@ -41,15 +41,15 @@ ROW(5, 1 , 3, 'c'), ROW(2, 2, null, 'a'), ROW(4, null, 4, 'c'), ROW(null, null, 
 
 -- query 4
 USE ${case_db};
-select min(v1) v1 from t0 group by v3 order by round(count(v2) / min(v1)), min(v1);
+select min(v1) v1 from t0 group by v3 order by round(count(v2) / min(t0.v1)), min(t0.v1);
 
 -- query 5
 USE ${case_db};
-select min(v1) v1, round(count(v2) / min(v1)) round_col from t0 group by v3 order by abs(min(v1)) + abs(v1) asc;
+select min(v1) v1, round(count(v2) / min(v1)) round_col from t0 group by v3 order by abs(min(t0.v1)) + abs(v1) asc;
 
 -- query 6
 USE ${case_db};
-select min(v1) v1 from t0 group by v3 order by round(count(v2) / min(v1)), abs(v1);
+select min(v1) v1 from t0 group by v3 order by round(count(v2) / min(t0.v1)), abs(v1);
 
 -- query 7
 USE ${case_db};
@@ -57,12 +57,12 @@ select min(v1) v11 from t0 group by v3 order by round(count(v2) / min(v1)), abs(
 
 -- query 8
 USE ${case_db};
-select min(v1) v11, min(v1) v1 from t0 group by v3 order by round(count(v2) / min(v1)), abs(v11), abs(v1);
+select min(v1) v11, min(v1) v1 from t0 group by v3 order by round(count(v2) / min(t0.v1)), abs(v11), abs(v1);
 
 -- query 9
 USE ${case_db};
-select round(count(v1) * 100.0 / min(v2), 4) as potential_customer_rate, min(v2) v2 from t0 group by v4 order by round(count(v1) * 100.0 / min(v2), 4), min(v2);
+select round(count(v1) * 100.0 / min(v2), 4) as potential_customer_rate, min(v2) v2 from t0 group by v4 order by round(count(v1) * 100.0 / min(t0.v2), 4), min(t0.v2);
 
 -- query 10
 USE ${case_db};
-select round(count(v1) * 100.0 / min(v2), 4) as potential_customer_rate, min(v2) v2 from t0 group by v4 order by round(count(v1) * 100.0 / min(v2), 4), abs(v2);
+select round(count(v1) * 100.0 / min(v2), 4) as potential_customer_rate, min(v2) v2 from t0 group by v4 order by round(count(v1) * 100.0 / min(t0.v2), 4), abs(v2);
