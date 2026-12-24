@@ -15,14 +15,11 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterProducerContract, contribution,
 };
 
-use crate::runtime_filter::domain::{
-    BackendCoverage, BackendCoverageWitnessId, BackendParticipantIdentity,
-};
+use crate::runtime_filter::domain::BackendParticipantIdentity;
 
 pub struct WorkerRuntimeFilterFixture {
     identity: BackendParticipantIdentity,
     producer_contract: RuntimeFilterProducerContract,
-    coverage: BackendCoverage,
     membership_contribution: RuntimeFilterContribution,
 }
 
@@ -56,7 +53,6 @@ impl WorkerRuntimeFilterFixture {
         Self {
             identity: BackendParticipantIdentity::new(UniqueId::new(17, 19), 23),
             producer_contract,
-            coverage: BackendCoverage::witness(BackendCoverageWitnessId::new(29)),
             membership_contribution: RuntimeFilterContribution::new(
                 RuntimeFilterContributionKind::Membership,
                 *encoded.schema_digest(),
@@ -71,10 +67,6 @@ impl WorkerRuntimeFilterFixture {
 
     pub fn producer_contract(&self) -> RuntimeFilterProducerContract {
         self.producer_contract.clone()
-    }
-
-    pub fn coverage(&self) -> BackendCoverage {
-        self.coverage.clone()
     }
 
     pub fn membership_contribution(&self) -> RuntimeFilterContribution {

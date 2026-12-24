@@ -859,7 +859,7 @@ pub enum RuntimeFilterSubmitOutcome {
     Published,
     PendingGap,
     PendingFinalSnapshot,
-    CoverageStillPossible,
+    AwaitingProducers,
     TerminalNoop,
     Completed,
     CompletedWithoutArtifact,

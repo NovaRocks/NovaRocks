@@ -33,10 +33,7 @@ use novarocks_execution::runtime_filter::{
 use super::*;
 use crate::runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile};
 use crate::runtime_filter::{
-    domain::{
-        BackendCoverage, BackendCoverageWitnessId, BackendProducerInstall,
-        CollectingWorkerRuntimeFilterEventObserver,
-    },
+    domain::{BackendProducerInstall, CollectingWorkerRuntimeFilterEventObserver},
     fixture::{OrderedRuntimeFilterFixture, WorkerRuntimeFilterFixture},
 };
 
@@ -47,24 +44,9 @@ fn instance(raw: i64) -> UniqueId {
 fn channel() -> (BackendChannelInstall, WorkerRuntimeFilterFixture) {
     let fixture = WorkerRuntimeFilterFixture::membership();
     let schema = fixture.producer_contract().contract().clone();
-    let first = BackendProducerInstall::new(
+    let producer = BackendProducerInstall::new(
         fixture.producer_contract(),
-        BackendCoverageWitnessId::new(29),
-        [instance(37), instance(41)],
-        1024,
-    )
-    .unwrap();
-    let second_contract =
-        novarocks_execution::runtime_filter::RuntimeFilterProducerContract::membership(
-            RuntimeFilterBindingId::new(8),
-            RuntimeFilterChannelId::new(11),
-            schema.clone(),
-        )
-        .unwrap();
-    let second = BackendProducerInstall::new(
-        second_contract,
-        BackendCoverageWitnessId::new(31),
-        [instance(43)],
+        [instance(37), instance(41), instance(43)],
         1024,
     )
     .unwrap();
@@ -98,18 +80,11 @@ fn channel() -> (BackendChannelInstall, WorkerRuntimeFilterFixture) {
         [instance(53)],
     )
     .unwrap();
-    let coverage = BackendCoverage::all_of([
-        BackendCoverage::witness(BackendCoverageWitnessId::new(29)),
-        BackendCoverage::witness(BackendCoverageWitnessId::new(31)),
-    ])
-    .unwrap();
     let channel = BackendChannelInstall::new(
         RuntimeFilterChannelId::new(11),
         schema,
-        coverage.clone(),
-        coverage,
         1024,
-        [first, second],
+        Some(producer),
         [blocking, live],
         [],
     )
@@ -151,10 +126,8 @@ fn consumer_only_channel_installs_and_accepts_remote_publication() {
     let channel = BackendChannelInstall::new(
         RuntimeFilterChannelId::new(11),
         schema.clone(),
-        BackendCoverage::witness(BackendCoverageWitnessId::new(29)),
-        BackendCoverage::witness(BackendCoverageWitnessId::new(29)),
         1024,
-        [],
+        None,
         [consumer],
         [],
     )
@@ -228,10 +201,8 @@ fn consumer_subscription_rejects_an_uninstalled_binding_at_bind_time() {
     let channel = BackendChannelInstall::new(
         RuntimeFilterChannelId::new(11),
         schema.clone(),
-        BackendCoverage::witness(BackendCoverageWitnessId::new(29)),
-        BackendCoverage::witness(BackendCoverageWitnessId::new(29)),
         1024,
-        [],
+        None,
         [consumer],
         [],
     )
@@ -286,75 +257,6 @@ fn consumer_subscription_rejects_an_unexpected_fragment_instance() {
 }
 
 #[test]
-fn binding_witness_waits_for_every_expected_instance_and_partition() {
-    let (session, fixture) = session();
-    let RuntimeFilterBindOutcome::Bound(first) = session
-        .open_producer(
-            instance(37),
-            RuntimeFilterProducerOpenRequest::new(fixture.producer_contract(), 1),
-        )
-        .unwrap()
-    else {
-        panic!("installed producer must bind")
-    };
-    first
-        .submit(
-            PartitionId::new(0),
-            ProducerSequence::new(0),
-            fixture.membership_contribution(),
-        )
-        .unwrap();
-    assert_eq!(
-        first
-            .close_partition(PartitionId::new(0), ProducerSequence::new(1))
-            .unwrap(),
-        RuntimeFilterSubmitOutcome::CoverageStillPossible
-    );
-    let RuntimeFilterBindOutcome::Bound(second_instance) = session
-        .open_producer(
-            instance(41),
-            RuntimeFilterProducerOpenRequest::new(fixture.producer_contract(), 1),
-        )
-        .unwrap()
-    else {
-        panic!("second expected producer instance must bind")
-    };
-    second_instance
-        .close_partition(PartitionId::new(0), ProducerSequence::new(0))
-        .unwrap();
-    assert_eq!(
-        session.availability_progress(),
-        BackendCoverageProgress::Pending
-    );
-    let second_binding =
-        novarocks_execution::runtime_filter::RuntimeFilterProducerContract::membership(
-            RuntimeFilterBindingId::new(8),
-            RuntimeFilterChannelId::new(11),
-            fixture.producer_contract().contract().clone(),
-        )
-        .unwrap();
-    let RuntimeFilterBindOutcome::Bound(second_binding_producer) = session
-        .open_producer(
-            instance(43),
-            RuntimeFilterProducerOpenRequest::new(second_binding, 1),
-        )
-        .unwrap()
-    else {
-        panic!("second installed producer binding must bind")
-    };
-    assert_eq!(
-        second_binding_producer
-            .close_partition(PartitionId::new(0), ProducerSequence::new(0))
-            .unwrap(),
-        RuntimeFilterSubmitOutcome::CompletedWithoutArtifact
-    );
-    assert_eq!(
-        session.availability_progress(),
-        BackendCoverageProgress::Satisfied
-    );
-}
-
-#[test]
 fn only_authorized_content_demand_emits_empty_after_every_producer_closes() {
     use crate::runtime_filter::domain::{
         BackendMaterializationOwner, BackendOutboundMaterializationGroup,
@@ -394,24 +296,17 @@ fn only_authorized_content_demand_emits_empty_after_every_producer_closes() {
             schema.clone(),
         )
         .unwrap();
-        let witness = BackendCoverageWitnessId::new(29);
-        let coverage = BackendCoverage::all_of([BackendCoverage::witness(witness)]).unwrap();
         let profile =
             ConsumerArtifactProfile::new(BTreeSet::from([ArtifactKind::EmptyDomain]), None)
                 .unwrap();
         let channel = BackendChannelInstall::new(
             id,
             schema,
-            coverage.clone(),
-            coverage,
             1024,
-            [BackendProducerInstall::new(
-                producer.clone(),
-                witness,
-                [instance(37), instance(41)],
-                1024,
-            )
-            .unwrap()],
+            Some(
+                BackendProducerInstall::new(producer.clone(), [instance(37), instance(41)], 1024)
+                    .unwrap(),
+            ),
             [],
             [BackendOutboundMaterializationGroup::new(
                 BackendMaterializationOwner::Aggregator,
@@ -552,17 +447,13 @@ fn required_scope_presence_accepts_exact_terminal_boolean_after_all_driver_close
         let schema = RuntimeFilterExecutionContract::Membership(schema);
         let producer =
             RuntimeFilterProducerContract::membership(binding, id, schema.clone()).unwrap();
-        let witness = BackendCoverageWitnessId::new(29);
-        let coverage = BackendCoverage::all_of([BackendCoverage::witness(witness)]).unwrap();
         let task = instance(37);
         let identity = WorkerRuntimeFilterFixture::membership().identity();
         let channel = BackendChannelInstall::new(
             id,
             schema,
-            coverage.clone(),
-            coverage,
             1024,
-            [BackendProducerInstall::new(producer.clone(), witness, [task], 1024).unwrap()],
+            Some(BackendProducerInstall::new(producer.clone(), [task], 1024).unwrap()),
             [],
             [],
         )
@@ -791,11 +682,9 @@ fn owned_complete_once_session(
     };
     let fixture = WorkerRuntimeFilterFixture::membership();
     let schema = fixture.producer_contract().contract().clone();
-    let witness = BackendCoverageWitnessId::new(29);
     let route = BackendRouteEdgeId::new(101);
     let producer =
-        BackendProducerInstall::new(fixture.producer_contract(), witness, [instance(37)], 1024)
-            .unwrap();
+        BackendProducerInstall::new(fixture.producer_contract(), [instance(37)], 1024).unwrap();
     let consumer = BackendConsumerInstall::new(
         RuntimeFilterConsumerContract::membership_live(
             RuntimeFilterBindingId::new(71),
@@ -812,10 +701,8 @@ fn owned_complete_once_session(
     let channel = BackendChannelInstall::new(
         RuntimeFilterChannelId::new(11),
         schema,
-        BackendCoverage::witness(witness),
-        BackendCoverage::witness(witness),
         max_artifact_bytes,
-        [producer],
+        Some(producer),
         [consumer],
         [BackendOutboundMaterializationGroup::new(
             BackendMaterializationOwner::DirectSource,
@@ -947,10 +834,6 @@ fn complete_once_final_artifact_or_resource_unavailable_agrees_locally_and_remot
         producer
             .close_partition(PartitionId::new(0), ProducerSequence::new(1))
             .unwrap();
-        assert_eq!(
-            session.availability_progress(),
-            BackendCoverageProgress::Satisfied
-        );
         let deliveries = deliveries.0.lock().unwrap();
         assert_eq!(deliveries.len(), 1);
         let delivery = &deliveries[0];
@@ -1159,17 +1042,13 @@ impl WorkerRuntimeFilterEventObserver for BlockingFirstPublicationObserver {
 #[test]
 fn monotonic_reduction_and_publication_share_one_ordered_critical_section() {
     let fixture = OrderedRuntimeFilterFixture::ascending_int64();
-    let witness = BackendCoverageWitnessId::new(29);
     let channel = BackendChannelInstall::new(
         RuntimeFilterChannelId::new(11),
         fixture.contract(),
-        BackendCoverage::witness(witness),
-        BackendCoverage::witness(witness),
         4096,
-        [
-            BackendProducerInstall::new(fixture.producer_contract(), witness, [instance(37)], 1024)
-                .unwrap(),
-        ],
+        Some(
+            BackendProducerInstall::new(fixture.producer_contract(), [instance(37)], 1024).unwrap(),
+        ),
         [],
         [],
     )
@@ -1275,7 +1154,7 @@ fn a_partition_outside_its_task_or_already_closed_is_refused() {
 
     assert_eq!(
         producer.close_partition(first, zero).unwrap(),
-        RuntimeFilterSubmitOutcome::CoverageStillPossible
+        RuntimeFilterSubmitOutcome::AwaitingProducers
     );
     assert_eq!(
         refused(producer.submit(first, zero, fixture.membership_contribution())),
@@ -1307,7 +1186,7 @@ fn producer_without_materialization_ownership_does_not_publish_local_snapshot() 
         panic!("installed blocking consumer must bind")
     };
 
-    for producer_instance in [instance(37), instance(41)] {
+    for producer_instance in [instance(37), instance(41), instance(43)] {
         let RuntimeFilterBindOutcome::Bound(producer) = session
             .open_producer(
                 producer_instance,
@@ -1328,25 +1207,6 @@ fn producer_without_materialization_ownership_does_not_publish_local_snapshot() 
             .close_partition(PartitionId::new(0), ProducerSequence::new(1))
             .unwrap();
     }
-    let second_contract =
-        novarocks_execution::runtime_filter::RuntimeFilterProducerContract::membership(
-            RuntimeFilterBindingId::new(8),
-            RuntimeFilterChannelId::new(11),
-            session.channel().execution_contract().clone(),
-        )
-        .unwrap();
-    let RuntimeFilterBindOutcome::Bound(second) = session
-        .open_producer(
-            instance(43),
-            RuntimeFilterProducerOpenRequest::new(second_contract, 1),
-        )
-        .unwrap()
-    else {
-        panic!("second installed producer binding must bind")
-    };
-    second
-        .close_partition(PartitionId::new(0), ProducerSequence::new(0))
-        .unwrap();
 
     assert!(
         subscription.try_outcome().is_none(),
@@ -1389,39 +1249,54 @@ fn multiple_consumer_bindings_resolve_their_own_blocking_and_live_slots() {
 
 #[test]
 fn producer_failure_fail_opens_every_consumer_binding() {
-    let (session, fixture) = session();
-    let RuntimeFilterBindOutcome::Bound(producer) = session
-        .open_producer(
-            instance(37),
-            RuntimeFilterProducerOpenRequest::new(fixture.producer_contract(), 1),
+    // A task that already closed does not turn the failure into a result.
+    for another_task_closed in [false, true] {
+        let (session, fixture) = session();
+        let open = |task| {
+            let RuntimeFilterBindOutcome::Bound(producer) = session
+                .open_producer(
+                    task,
+                    RuntimeFilterProducerOpenRequest::new(fixture.producer_contract(), 1),
+                )
+                .unwrap()
+            else {
+                panic!("installed producer must bind")
+            };
+            producer
+        };
+        let producer = open(instance(37));
+        let blocking = RuntimeFilterConsumerContract::membership_blocking(
+            RuntimeFilterBindingId::new(70),
+            RuntimeFilterChannelId::new(11),
+            session.channel().execution_contract().clone(),
         )
-        .unwrap()
-    else {
-        panic!("installed producer must bind")
-    };
-    let blocking = RuntimeFilterConsumerContract::membership_blocking(
-        RuntimeFilterBindingId::new(70),
-        RuntimeFilterChannelId::new(11),
-        session.channel().execution_contract().clone(),
-    )
-    .unwrap();
-    let RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Blocking(subscription)) =
-        session
-            .subscribe(
-                instance(51),
-                RuntimeFilterSubscriptionRequest::new(blocking),
-            )
-            .unwrap()
-    else {
-        panic!("installed blocking consumer must bind")
-    };
-    producer
-        .fail(RuntimeFilterProducerFailure::ExecutionFailed)
         .unwrap();
-    assert!(matches!(
-        subscription.try_outcome(),
-        Some(SnapshotAcquireOutcome::Unavailable(
-            UnavailableReason::ProducerFailed
-        ))
-    ));
+        let RuntimeFilterBindOutcome::Bound(RuntimeFilterSubscriptionPin::Blocking(subscription)) =
+            session
+                .subscribe(
+                    instance(51),
+                    RuntimeFilterSubscriptionRequest::new(blocking),
+                )
+                .unwrap()
+        else {
+            panic!("installed blocking consumer must bind")
+        };
+        if another_task_closed {
+            assert_eq!(
+                open(instance(41))
+                    .close_partition(PartitionId::new(0), ProducerSequence::new(0))
+                    .unwrap(),
+                RuntimeFilterSubmitOutcome::AwaitingProducers
+            );
+        }
+        producer
+            .fail(RuntimeFilterProducerFailure::ExecutionFailed)
+            .unwrap();
+        assert!(matches!(
+            subscription.try_outcome(),
+            Some(SnapshotAcquireOutcome::Unavailable(
+                UnavailableReason::ProducerFailed
+            ))
+        ));
+    }
 }

@@ -416,10 +416,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::runtime_filter::domain::{
-        BackendCoverage, BackendCoverageWitnessId, BackendParticipantIdentity,
-        BackendReducedLogicalDomain,
-    };
+    use crate::runtime_filter::domain::{BackendParticipantIdentity, BackendReducedLogicalDomain};
     use crate::runtime_filter::fixture::OrderedRuntimeFilterFixture;
 
     const CONTRIBUTION_BUDGET: usize = 4096;
@@ -428,7 +425,6 @@ mod tests {
         BackendInstallPolicy::new(
             BackendParticipantIdentity::new(UniqueId::new(17, 19), 23),
             producer,
-            BackendCoverage::witness(BackendCoverageWitnessId::new(29)),
             CONTRIBUTION_BUDGET,
         )
         .expect("Backend install policy is valid")

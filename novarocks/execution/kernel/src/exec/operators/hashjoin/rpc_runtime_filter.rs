@@ -655,7 +655,7 @@ impl RpcMembershipProducerStream {
                 if required
                     && !matches!(
                         outcome,
-                        execution::RuntimeFilterSubmitOutcome::CoverageStillPossible
+                        execution::RuntimeFilterSubmitOutcome::AwaitingProducers
                             | execution::RuntimeFilterSubmitOutcome::PendingFinalSnapshot
                             | execution::RuntimeFilterSubmitOutcome::Completed
                     ) =>

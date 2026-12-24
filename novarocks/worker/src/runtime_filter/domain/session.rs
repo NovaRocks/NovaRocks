@@ -19,7 +19,7 @@
 //!
 //! Execution owns the producer/consumer contracts and contribution format.
 //! Backend owns the installed binding/instance/route authority, reduction
-//! lifetime, coverage fences, materialization, and subscription fan-out.  It
+//! lifetime, producer completion, materialization, and subscription fan-out.  It
 //! never evaluates Arrow rows or scan facts.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -47,15 +47,14 @@ use novarocks_execution::runtime_filter::{
 
 use super::reduction_state::{BoundedMembershipCompletion, BoundedMembershipLimits};
 use super::{
-    BackendChannelIdentity, BackendChannelInstall, BackendConsumerInstall, BackendCoverageProgress,
-    BackendCoverageState, BackendInstallPolicy, BackendInstallPolicyError,
-    BackendMaterializationOwner, BackendOutboundMaterializationGroup, BackendParticipantIdentity,
-    BackendProducerInstall, BackendProducerStreamIdentity, BackendReducedLogicalDomain,
-    BackendReducedLogicalSnapshot, BackendReductionApply, BackendReductionState,
-    BackendReductionStateError, BackendRouteEdgeId, BackendSubscriptionError,
-    BackendSubscriptionGroup, MAX_RUNTIME_FILTER_PRODUCER_PARTITIONS_PER_INSTANCE,
-    WorkerCoordinatorFeedbackPublication, WorkerRuntimeFilterEvent,
-    WorkerRuntimeFilterEventObserver,
+    BackendChannelIdentity, BackendChannelInstall, BackendConsumerInstall, BackendInstallPolicy,
+    BackendInstallPolicyError, BackendMaterializationOwner, BackendOutboundMaterializationGroup,
+    BackendParticipantIdentity, BackendProducerInstall, BackendProducerStreamIdentity,
+    BackendReducedLogicalDomain, BackendReducedLogicalSnapshot, BackendReductionApply,
+    BackendReductionState, BackendReductionStateError, BackendRouteEdgeId,
+    BackendSubscriptionError, BackendSubscriptionGroup,
+    MAX_RUNTIME_FILTER_PRODUCER_PARTITIONS_PER_INSTANCE, WorkerCoordinatorFeedbackPublication,
+    WorkerRuntimeFilterEvent, WorkerRuntimeFilterEventObserver,
 };
 
 /// A Backend-owned encoded delivery ready for the participant's route authority.
@@ -234,9 +233,8 @@ struct BackendInstalledConsumer {
     subscriptions: BackendSubscriptionGroup,
 }
 
-/// A channel-wide Backend session.  A single strict reduction state is shared
-/// by every installed producer binding only after construction verifies they
-/// have identical Execution semantics and contribution budget.
+/// A channel-wide Backend session. Every expected task of the producer binding
+/// feeds the same strict reduction state.
 pub struct WorkerRuntimeFilterSession {
     // A participant that only consumes a remotely materialized artifact has
     // no local producer/reducer authority. Its subscription state remains a
@@ -244,12 +242,9 @@ pub struct WorkerRuntimeFilterSession {
     policy: Option<BackendInstallPolicy>,
     participant: BackendParticipantIdentity,
     channel: BackendChannelInstall,
-    producers: BTreeMap<RuntimeFilterBindingId, BackendProducerInstall>,
-    producer_progress: Mutex<HashMap<RuntimeFilterBindingId, BackendProducerBindingProgress>>,
+    producer_progress: Mutex<BackendProducerBindingProgress>,
     consumers: BTreeMap<RuntimeFilterBindingId, BackendInstalledConsumer>,
     reduction: Option<Mutex<BackendReductionState>>,
-    availability: Option<Mutex<BackendCoverageState>>,
-    terminal: Option<Mutex<BackendCoverageState>>,
     materialized_delivery_sink: Mutex<Option<Arc<dyn BackendMaterializedDeliverySink>>>,
     coordinator_feedback_sink: Mutex<Option<Weak<dyn WorkerCoordinatorFeedbackSink>>>,
     coordinator_feedback_published: AtomicBool,
@@ -267,17 +262,12 @@ impl WorkerRuntimeFilterSession {
         channel: BackendChannelInstall,
         events: Arc<dyn WorkerRuntimeFilterEventObserver>,
     ) -> Result<Self, WorkerRuntimeFilterSessionError> {
-        let first = channel.producers().values().next();
-        let (policy, reduction, availability, terminal) = if let Some(first) = first {
-            validate_producer_shape(&channel, first, first)?;
-            for producer in channel.producers().values() {
-                validate_producer_shape(&channel, first, producer)?;
-            }
+        let (policy, reduction) = if let Some(producer) = channel.producer() {
+            validate_producer_shape(&channel, producer)?;
             let policy = BackendInstallPolicy::new(
                 participant,
-                first.contract().clone(),
-                channel.availability_coverage().clone(),
-                first.max_contribution_bytes(),
+                producer.contract().clone(),
+                producer.max_contribution_bytes(),
             )
             .map_err(WorkerRuntimeFilterSessionError::InstallPolicy)?;
             let accepts = |kind| {
@@ -296,18 +286,9 @@ impl WorkerRuntimeFilterSession {
             };
             let reduction = BackendReductionState::new(policy.clone(), limits)
                 .map_err(WorkerRuntimeFilterSessionError::Reduction)?;
-            let availability = BackendCoverageState::new(channel.availability_coverage())
-                .expect("BackendChannelInstall has validated coverage");
-            let terminal = BackendCoverageState::new(channel.terminal_coverage())
-                .expect("BackendChannelInstall has validated coverage");
-            (
-                Some(policy),
-                Some(Mutex::new(reduction)),
-                Some(Mutex::new(availability)),
-                Some(Mutex::new(terminal)),
-            )
+            (Some(policy), Some(Mutex::new(reduction)))
         } else {
-            (None, None, None, None)
+            (None, None)
         };
 
         let mut consumers = BTreeMap::new();
@@ -333,26 +314,19 @@ impl WorkerRuntimeFilterSession {
             );
         }
 
-        for binding_id in channel.producers().keys().chain(channel.consumers().keys()) {
+        for binding_id in channel.binding_ids() {
             events.record(WorkerRuntimeFilterEvent::ChannelPlanned {
-                channel: BackendChannelIdentity::new(
-                    participant,
-                    *binding_id,
-                    channel.channel_id(),
-                ),
+                channel: BackendChannelIdentity::new(participant, binding_id, channel.channel_id()),
             });
         }
 
         Ok(Self {
             policy,
             participant,
-            producers: channel.producers().clone(),
             channel,
-            producer_progress: Mutex::new(HashMap::new()),
+            producer_progress: Mutex::default(),
             consumers,
             reduction,
-            availability,
-            terminal,
             materialized_delivery_sink: Mutex::new(None),
             coordinator_feedback_sink: Mutex::new(None),
             coordinator_feedback_published: AtomicBool::new(false),
@@ -422,34 +396,8 @@ impl WorkerRuntimeFilterSession {
         &self.channel
     }
 
-    pub fn availability_progress(&self) -> BackendCoverageProgress {
-        self.availability
-            .as_ref()
-            .map_or(BackendCoverageProgress::Satisfied, |availability| {
-                availability
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .progress(self.channel.availability_coverage())
-            })
-    }
-
-    #[allow(
-        dead_code,
-        reason = "Retained for staged backend runtime-filter domain and materialization integration."
-    )]
-    pub fn terminal_progress(&self) -> BackendCoverageProgress {
-        self.terminal
-            .as_ref()
-            .map_or(BackendCoverageProgress::Satisfied, |terminal| {
-                terminal
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .progress(self.channel.terminal_coverage())
-            })
-    }
-
-    /// Opens one authorized producer binding/instance. Binding, witness, and
-    /// expected instance authority all come from the sealed channel install.
+    /// Opens one authorized producer binding/instance. Binding and
+    /// expected instance authority both come from the sealed channel install.
     pub fn open_producer(
         self: &Arc<Self>,
         task_key: UniqueId,
@@ -549,9 +497,8 @@ impl WorkerRuntimeFilterSession {
         })
     }
 
-    /// Closes one producer partition. Its witness is marked satisfied only
-    /// when every expected fragment instance for that same producer binding
-    /// has opened and closed every declared local partition.
+    /// Closes one producer partition. The filter completes once every expected
+    /// task has opened and closed all of its declared local partitions.
     ///
     /// `terminal` is the number of batches the producer sent. Each sender waits
     /// for one message before sending the next, so a membership partition that
@@ -566,16 +513,8 @@ impl WorkerRuntimeFilterSession {
     ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
         let install = self.producer_install(binding_id)?;
         let binding_closed = {
-            let mut progress = self
-                .producer_progress
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            let binding = progress.get_mut(&binding_id).ok_or_else(|| {
-                contract_violation(
-                    RuntimeFilterContractViolationKind::UnauthorizedBinding,
-                    "producer binding has not been opened in this Backend session",
-                )
-            })?;
+            let mut binding = self.progress();
+            let binding = &mut *binding;
             if binding.terminal.is_some() {
                 return Ok(RuntimeFilterSubmitOutcome::TerminalNoop);
             }
@@ -637,21 +576,14 @@ impl WorkerRuntimeFilterSession {
             }
         };
         match binding_closed {
-            None => return self.abandon(install, UnavailableReason::IncompleteCoverage),
-            Some(false) => return Ok(RuntimeFilterSubmitOutcome::CoverageStillPossible),
+            None => return self.abandon(UnavailableReason::IncompleteCoverage),
+            Some(false) => return Ok(RuntimeFilterSubmitOutcome::AwaitingProducers),
             Some(true) => {}
         }
-        self.mark_satisfied(install.coverage_witness());
-        Ok(match self.availability_progress() {
-            BackendCoverageProgress::Satisfied => match self.channel.execution_contract() {
-                RuntimeFilterExecutionContract::Membership(_) => self.complete_membership()?,
-                RuntimeFilterExecutionContract::Ordered(_) => self.complete_ordered_bound()?,
-            },
-            BackendCoverageProgress::Pending => RuntimeFilterSubmitOutcome::CoverageStillPossible,
-            BackendCoverageProgress::Impossible => {
-                RuntimeFilterSubmitOutcome::CompletedWithoutArtifact
-            }
-        })
+        match self.channel.execution_contract() {
+            RuntimeFilterExecutionContract::Membership(_) => self.complete_membership(),
+            RuntimeFilterExecutionContract::Ordered(_) => self.complete_ordered_bound(),
+        }
     }
 
     /// An ordered bound holds without the updates that were lost, and required
@@ -813,30 +745,13 @@ impl WorkerRuntimeFilterSession {
             ));
         }
         {
-            let mut progress = self
-                .producer_progress
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if let Some(binding) = progress.get_mut(&binding_id) {
-                if binding.terminal.is_some() {
-                    return Ok(RuntimeFilterSubmitOutcome::TerminalNoop);
-                }
-                binding.terminal = Some(BackendProducerBindingTerminal::Failed);
-            } else {
-                self.prepare_delivery(|| {
-                    progress.reserve(1);
-                    Ok(())
-                })?;
-                progress.insert(
-                    binding_id,
-                    BackendProducerBindingProgress {
-                        terminal: Some(BackendProducerBindingTerminal::Failed),
-                        ..Default::default()
-                    },
-                );
+            let mut binding = self.progress();
+            if binding.terminal.is_some() {
+                return Ok(RuntimeFilterSubmitOutcome::TerminalNoop);
             }
+            binding.terminal = Some(BackendProducerBindingTerminal::Failed);
         }
-        self.abandon(install, UnavailableReason::ProducerFailed)
+        self.abandon(UnavailableReason::ProducerFailed)
     }
 
     /// Announces that this filter will never have a complete result. The
@@ -845,10 +760,8 @@ impl WorkerRuntimeFilterSession {
     /// send them a complete copy.
     fn abandon(
         &self,
-        install: &BackendProducerInstall,
         reason: UnavailableReason,
     ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
-        self.mark_impossible(install.coverage_witness());
         self.record_channel_event(|channel| WorkerRuntimeFilterEvent::ChannelUnavailable {
             channel,
             reason,
@@ -1089,15 +1002,10 @@ impl WorkerRuntimeFilterSession {
         &self,
         event: impl Fn(BackendChannelIdentity) -> WorkerRuntimeFilterEvent,
     ) {
-        for binding_id in self
-            .channel
-            .producers()
-            .keys()
-            .chain(self.channel.consumers().keys())
-        {
+        for binding_id in self.channel.binding_ids() {
             self.events.record(event(BackendChannelIdentity::new(
                 self.participant,
-                *binding_id,
+                binding_id,
                 self.channel.channel_id(),
             )));
         }
@@ -1389,24 +1297,14 @@ impl WorkerRuntimeFilterSession {
                 "producer fragment instance is not authorized by the Backend installation",
             ));
         }
-        let mut progress = self
-            .producer_progress
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let binding = progress.get_mut(&binding_id);
-        if binding
-            .as_ref()
-            .is_some_and(|binding| binding.terminal.is_some())
-        {
+        let mut binding = self.progress();
+        if binding.terminal.is_some() {
             return Err(contract_violation(
                 RuntimeFilterContractViolationKind::SessionClosed,
                 "producer binding is already terminal",
             ));
         }
-        if let Some(existing) = binding
-            .as_ref()
-            .and_then(|binding| binding.instances.get(&task_key))
-        {
+        if let Some(existing) = binding.instances.get(&task_key) {
             if existing.partition_count == request.local_partition_count() {
                 return Ok(());
             }
@@ -1415,22 +1313,14 @@ impl WorkerRuntimeFilterSession {
                 "producer instance was reopened with a different local partition count",
             ));
         }
-        let instance = BackendOpenedProducer::new(request.local_partition_count());
-        if let Some(binding) = binding {
-            self.prepare_delivery(|| {
-                binding.instances.reserve(1);
-                Ok(())
-            })?;
-            binding.instances.insert(task_key, instance);
-        } else {
-            let first = self.prepare_delivery(|| {
-                progress.reserve(1);
-                let mut binding = BackendProducerBindingProgress::default();
-                binding.instances.insert(task_key, instance);
-                Ok(binding)
-            })?;
-            progress.insert(binding_id, first);
-        }
+        self.prepare_delivery(|| {
+            binding.instances.reserve(1);
+            Ok(())
+        })?;
+        binding.instances.insert(
+            task_key,
+            BackendOpenedProducer::new(request.local_partition_count()),
+        );
         Ok(())
     }
 
@@ -1441,16 +1331,7 @@ impl WorkerRuntimeFilterSession {
         partition: PartitionId,
     ) -> Result<BackendProducerStreamIdentity, RuntimeFilterContractViolation> {
         self.producer_install(binding_id)?;
-        let progress = self
-            .producer_progress
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        let binding = progress.get(&binding_id).ok_or_else(|| {
-            contract_violation(
-                RuntimeFilterContractViolationKind::UnauthorizedBinding,
-                "producer binding has not been opened in this Backend session",
-            )
-        })?;
+        let binding = self.progress();
         if binding.terminal.is_some() {
             return Err(contract_violation(
                 RuntimeFilterContractViolationKind::SessionClosed,
@@ -1490,42 +1371,21 @@ impl WorkerRuntimeFilterSession {
         &self,
         binding_id: RuntimeFilterBindingId,
     ) -> Result<&BackendProducerInstall, RuntimeFilterContractViolation> {
-        self.producers.get(&binding_id).ok_or_else(|| {
-            contract_violation(
-                RuntimeFilterContractViolationKind::UnauthorizedBinding,
-                "producer binding is not installed in this Backend channel session",
-            )
-        })
+        self.channel
+            .producer()
+            .filter(|producer| producer.contract().binding_id() == binding_id)
+            .ok_or_else(|| {
+                contract_violation(
+                    RuntimeFilterContractViolationKind::UnauthorizedBinding,
+                    "producer binding is not installed in this Backend channel session",
+                )
+            })
     }
 
-    fn mark_satisfied(&self, witness: super::BackendCoverageWitnessId) {
-        if let Some(availability) = &self.availability {
-            availability
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .mark_satisfied(witness);
-        }
-        if let Some(terminal) = &self.terminal {
-            terminal
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .mark_satisfied(witness);
-        }
-    }
-
-    fn mark_impossible(&self, witness: super::BackendCoverageWitnessId) {
-        if let Some(availability) = &self.availability {
-            availability
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .mark_impossible(witness);
-        }
-        if let Some(terminal) = &self.terminal {
-            terminal
-                .lock()
-                .unwrap_or_else(|error| error.into_inner())
-                .mark_impossible(witness);
-        }
+    fn progress(&self) -> MutexGuard<'_, BackendProducerBindingProgress> {
+        self.producer_progress
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 }
 
@@ -1576,12 +1436,10 @@ impl RuntimeFilterProducer for WorkerRuntimeFilterProducer {
 
 fn validate_producer_shape(
     channel: &BackendChannelInstall,
-    expected: &BackendProducerInstall,
     producer: &BackendProducerInstall,
 ) -> Result<(), WorkerRuntimeFilterSessionError> {
     if producer.contract().channel_id() != channel.channel_id()
         || producer.contract().contract() != channel.execution_contract()
-        || producer.max_contribution_bytes() != expected.max_contribution_bytes()
     {
         return Err(WorkerRuntimeFilterSessionError::ProducerShapeMismatch);
     }

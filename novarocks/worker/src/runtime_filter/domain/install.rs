@@ -22,7 +22,7 @@ use novarocks_execution::runtime_filter::{
     RuntimeFilterProducerContract, contribution,
 };
 
-use super::{BackendChannelIdentity, BackendCoverage, BackendParticipantIdentity};
+use super::{BackendChannelIdentity, BackendParticipantIdentity};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackendInstallPolicyError {
@@ -46,13 +46,12 @@ impl std::error::Error for BackendInstallPolicyError {}
 
 /// Backend-private install policy for a single producer channel. Fragment
 /// roles, contribution format, and reduction legality remain Execution-owned
-/// values; this type adds the participant authority, coverage, and resource
-/// ceiling that only Backend owns.
+/// values; this type adds the participant authority and resource ceiling that
+/// only Backend owns.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BackendInstallPolicy {
     channel: BackendChannelIdentity,
     producer: RuntimeFilterProducerContract,
-    coverage: BackendCoverage,
     max_contribution_bytes: usize,
 }
 
@@ -60,7 +59,6 @@ impl BackendInstallPolicy {
     pub fn new(
         participant: BackendParticipantIdentity,
         producer: RuntimeFilterProducerContract,
-        coverage: BackendCoverage,
         max_contribution_bytes: usize,
     ) -> Result<Self, BackendInstallPolicyError> {
         if max_contribution_bytes == 0 {
@@ -73,7 +71,6 @@ impl BackendInstallPolicy {
                 producer.channel_id(),
             ),
             producer,
-            coverage,
             max_contribution_bytes,
         })
     }
@@ -84,14 +81,6 @@ impl BackendInstallPolicy {
 
     pub const fn producer(&self) -> &RuntimeFilterProducerContract {
         &self.producer
-    }
-
-    #[allow(
-        dead_code,
-        reason = "Retained for staged backend runtime-filter domain and materialization integration."
-    )]
-    pub const fn coverage(&self) -> &BackendCoverage {
-        &self.coverage
     }
 
     pub const fn max_contribution_bytes(&self) -> usize {

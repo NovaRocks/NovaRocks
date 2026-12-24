@@ -18,7 +18,7 @@
 //! Backend-owned sealed runtime-filter installation.
 //!
 //! This is the participant's decoded deployment authority.  It deliberately
-//! separates Execution contracts from Backend-local coverage, physical
+//! separates Execution contracts from Backend-local physical
 //! materialization, expected-instance, and routing facts.  In particular it
 //! does not retain a Core installation view or a protocol DTO after strict
 //! decoding completes.
@@ -34,10 +34,7 @@ use novarocks_execution::runtime_filter::{
 
 use crate::runtime_filter::artifact::{ConsumerArtifactProfile, ConsumerProfileId};
 
-use super::{
-    BackendCoverage, BackendCoverageWitnessId, BackendParticipantIdentity, BackendRouteEdgeId,
-    BackendRoutingShard,
-};
+use super::{BackendParticipantIdentity, BackendRouteEdgeId, BackendRoutingShard};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackendMaterializationOwner {
@@ -189,7 +186,6 @@ impl BackendOutboundMaterializationGroup {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BackendProducerInstall {
     contract: RuntimeFilterProducerContract,
-    coverage_witness: BackendCoverageWitnessId,
     expected_tasks: BTreeSet<UniqueId>,
     max_contribution_bytes: usize,
 }
@@ -197,7 +193,6 @@ pub struct BackendProducerInstall {
 impl BackendProducerInstall {
     pub fn new(
         contract: RuntimeFilterProducerContract,
-        coverage_witness: BackendCoverageWitnessId,
         expected_tasks: impl IntoIterator<Item = UniqueId>,
         max_contribution_bytes: usize,
     ) -> Result<Self, BackendParticipantInstallError> {
@@ -210,7 +205,6 @@ impl BackendProducerInstall {
         }
         Ok(Self {
             contract,
-            coverage_witness,
             expected_tasks,
             max_contribution_bytes,
         })
@@ -218,9 +212,6 @@ impl BackendProducerInstall {
 
     pub const fn contract(&self) -> &RuntimeFilterProducerContract {
         &self.contract
-    }
-    pub const fn coverage_witness(&self) -> BackendCoverageWitnessId {
-        self.coverage_witness
     }
     pub const fn expected_tasks(&self) -> &BTreeSet<UniqueId> {
         &self.expected_tasks
@@ -279,10 +270,9 @@ impl BackendConsumerInstall {
 pub struct BackendChannelInstall {
     channel_id: RuntimeFilterChannelId,
     execution_contract: RuntimeFilterExecutionContract,
-    availability_coverage: BackendCoverage,
-    terminal_coverage: BackendCoverage,
     max_artifact_bytes: usize,
-    producers: BTreeMap<RuntimeFilterBindingId, BackendProducerInstall>,
+    /// Absent on a participant that only consumes the filter.
+    producer: Option<BackendProducerInstall>,
     consumers: BTreeMap<RuntimeFilterBindingId, BackendConsumerInstall>,
     outbound_materialization_groups:
         BTreeMap<ConsumerProfileId, BackendOutboundMaterializationGroup>,
@@ -293,30 +283,22 @@ impl BackendChannelInstall {
     pub fn new(
         channel_id: RuntimeFilterChannelId,
         execution_contract: RuntimeFilterExecutionContract,
-        availability_coverage: BackendCoverage,
-        terminal_coverage: BackendCoverage,
         max_artifact_bytes: usize,
-        producers: impl IntoIterator<Item = BackendProducerInstall>,
+        producer: Option<BackendProducerInstall>,
         consumers: impl IntoIterator<Item = BackendConsumerInstall>,
         outbound_materialization_groups: impl IntoIterator<Item = BackendOutboundMaterializationGroup>,
     ) -> Result<Self, BackendParticipantInstallError> {
         if max_artifact_bytes == 0 {
             return Err(BackendParticipantInstallError::ZeroBudget);
         }
-        let mut producer_map = BTreeMap::new();
-        for producer in producers {
-            if producer_map
-                .insert(producer.contract().binding_id(), producer)
-                .is_some()
-            {
-                return Err(BackendParticipantInstallError::DuplicateBinding);
-            }
-        }
+        let producer_binding = producer
+            .as_ref()
+            .map(|producer| producer.contract().binding_id());
         let mut consumer_map = BTreeMap::new();
         let mut routes = BTreeSet::new();
         for consumer in consumers {
             let binding_id = consumer.contract().binding_id();
-            if producer_map.contains_key(&binding_id)
+            if producer_binding == Some(binding_id)
                 || consumer_map.insert(binding_id, consumer.clone()).is_some()
             {
                 return Err(BackendParticipantInstallError::DuplicateBinding);
@@ -338,10 +320,8 @@ impl BackendChannelInstall {
         Ok(Self {
             channel_id,
             execution_contract,
-            availability_coverage,
-            terminal_coverage,
             max_artifact_bytes,
-            producers: producer_map,
+            producer,
             consumers: consumer_map,
             outbound_materialization_groups: groups,
             coordinator_feedback_publication: None,
@@ -356,21 +336,16 @@ impl BackendChannelInstall {
             return Err(BackendParticipantInstallError::InvalidFeedbackPublication);
         };
         let invalid = BackendParticipantInstallError::InvalidFeedbackPublication;
-        if self.producers.is_empty() || schema.digest() != publication.contract_digest() {
+        let producer = self.producer.as_ref().ok_or(invalid)?;
+        if schema.digest() != publication.contract_digest() {
             return Err(invalid);
         }
         if publication.publishes_exact_empty_membership()
-            && (schema.null_semantics() != RuntimeFilterNullSemantics::NullSafeEqual
-                || self.availability_coverage != self.terminal_coverage
-                || !matches!(&self.terminal_coverage, BackendCoverage::AllOf(children)
-                    if matches!(children.as_slice(), [BackendCoverage::Witness(witness)]
-                        if self.producers.len() == 1 && self.producers.values().all(|producer|
-                            producer.coverage_witness() == *witness))))
+            && schema.null_semantics() != RuntimeFilterNullSemantics::NullSafeEqual
         {
             return Err(invalid);
         }
         if publication.publishes_required_scope_presence() {
-            let producer = self.producers.values().next().ok_or(invalid)?;
             if schema.key_data_type() != &arrow::datatypes::DataType::Boolean
                 || schema.value_type().is_none_or(|ty| ty.nullable())
                 || producer.expected_tasks().len() != 1
@@ -396,17 +371,18 @@ impl BackendChannelInstall {
     pub const fn execution_contract(&self) -> &RuntimeFilterExecutionContract {
         &self.execution_contract
     }
-    pub const fn availability_coverage(&self) -> &BackendCoverage {
-        &self.availability_coverage
-    }
-    pub const fn terminal_coverage(&self) -> &BackendCoverage {
-        &self.terminal_coverage
-    }
     pub const fn max_artifact_bytes(&self) -> usize {
         self.max_artifact_bytes
     }
-    pub const fn producers(&self) -> &BTreeMap<RuntimeFilterBindingId, BackendProducerInstall> {
-        &self.producers
+    pub const fn producer(&self) -> Option<&BackendProducerInstall> {
+        self.producer.as_ref()
+    }
+    /// The producer binding, if any, followed by the consumer bindings.
+    pub fn binding_ids(&self) -> impl Iterator<Item = RuntimeFilterBindingId> + '_ {
+        self.producer
+            .iter()
+            .map(|producer| producer.contract().binding_id())
+            .chain(self.consumers.keys().copied())
     }
     pub const fn consumers(&self) -> &BTreeMap<RuntimeFilterBindingId, BackendConsumerInstall> {
         &self.consumers
@@ -446,15 +422,14 @@ impl BackendParticipantInstall {
         for channel in channels {
             if let Some(publication) = channel.coordinator_feedback_publication() {
                 if publication.publishes_required_scope_presence() {
-                    let (binding, producer) =
-                        channel.producers().first_key_value().ok_or(invalid)?;
+                    let producer = channel.producer().ok_or(invalid)?;
                     let task = *producer.expected_tasks().first().ok_or(invalid)?;
                     if required_scope_feedback_task.replace(task).is_some()
                         || routing.participant() != participant
                         || routing.local_participant_id() != local_participant_id
                         || !routing.is_exclusive_local_producer(
                             channel.channel_id(),
-                            *binding,
+                            producer.contract().binding_id(),
                             task,
                         )
                     {

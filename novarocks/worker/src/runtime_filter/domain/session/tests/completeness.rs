@@ -92,7 +92,6 @@ impl Filter {
             panic!("the fixture declares a membership")
         };
         let digest = membership.digest();
-        let witness = BackendCoverageWitnessId::new(29);
         let exact = ConsumerArtifactProfile::new(
             BTreeSet::from([ArtifactKind::ValueSet, ArtifactKind::EmptyDomain]),
             None,
@@ -108,16 +107,15 @@ impl Filter {
         let channel = BackendChannelInstall::new(
             RuntimeFilterChannelId::new(11),
             schema,
-            BackendCoverage::witness(witness),
-            BackendCoverage::witness(witness),
             4096,
-            [BackendProducerInstall::new(
-                fixture.producer_contract(),
-                witness,
-                tasks.iter().copied(),
-                1024,
-            )
-            .unwrap()],
+            Some(
+                BackendProducerInstall::new(
+                    fixture.producer_contract(),
+                    tasks.iter().copied(),
+                    1024,
+                )
+                .unwrap(),
+            ),
             [BackendConsumerInstall::new(
                 consumer_contract.clone(),
                 exact.clone(),
@@ -390,6 +388,65 @@ fn a_membership_with_every_batch_is_published_once() {
 }
 
 #[test]
+fn a_membership_waits_for_every_partition_of_every_expected_task() {
+    let filter = Filter::new(
+        BackendMaterializationOwner::Aggregator,
+        &[instance(37), instance(41)],
+    );
+    let first = filter.open(instance(37), 2);
+    filter.deliver(&first, 0, 0).unwrap();
+    for (partition, announced) in [(0, 1), (1, 0)] {
+        assert_eq!(
+            first
+                .close_partition(
+                    PartitionId::new(partition),
+                    ProducerSequence::new(announced)
+                )
+                .unwrap(),
+            RuntimeFilterSubmitOutcome::AwaitingProducers
+        );
+        assert_eq!(
+            (filter.local(), filter.remote(), filter.feedback()),
+            (None, Vec::new(), Vec::new())
+        );
+    }
+
+    let second = filter.open(instance(41), 1);
+    second
+        .submit(
+            PartitionId::new(0),
+            ProducerSequence::new(0),
+            filter.fixture.membership_contribution_with_values([19]),
+        )
+        .unwrap();
+    assert_eq!(filter.local(), None);
+    second
+        .close_partition(PartitionId::new(0), ProducerSequence::new(1))
+        .unwrap();
+    assert_eq!(filter.local(), Some(Learned::Artifact));
+    assert_eq!(filter.remote(), every_remote_group(Learned::Artifact));
+    assert_eq!(filter.published_keys(), MembershipValues::int64([7, 19]));
+}
+
+#[test]
+fn a_direct_sender_completes_with_only_its_own_task() {
+    // Every participant of a broadcast build holds the complete key set, so its
+    // roster names only the local task.
+    let filter = Filter::new(BackendMaterializationOwner::DirectSource, &[instance(37)]);
+    let producer = filter.open(instance(37), 1);
+    for sequence in 0..2 {
+        filter.deliver(&producer, 0, sequence).unwrap();
+    }
+    assert_eq!(filter.local(), None);
+    producer
+        .close_partition(PartitionId::new(0), ProducerSequence::new(2))
+        .unwrap();
+    assert_eq!(filter.local(), Some(Learned::Artifact));
+    assert_eq!(filter.remote(), every_remote_group(Learned::Artifact));
+    assert_eq!(filter.published_keys(), MembershipValues::int64([7, 19]));
+}
+
+#[test]
 fn a_missing_batch_abandons_the_filter_before_other_tasks_close() {
     let filter = Filter::new(
         BackendMaterializationOwner::Aggregator,
@@ -601,17 +658,11 @@ fn an_ordered_bound_completes_after_a_lost_update() {
     let producer_contract = fixture.producer_contract();
     let consumer_contract = fixture.consumer_contract();
     let profile = ConsumerArtifactProfile::new_ordered_range(fixture.order().digest()).unwrap();
-    let witness = BackendCoverageWitnessId::new(29);
     let channel = BackendChannelInstall::new(
         producer_contract.channel_id(),
         fixture.contract(),
-        BackendCoverage::witness(witness),
-        BackendCoverage::witness(witness),
         4096,
-        [
-            BackendProducerInstall::new(producer_contract.clone(), witness, [instance(37)], 1024)
-                .unwrap(),
-        ],
+        Some(BackendProducerInstall::new(producer_contract.clone(), [instance(37)], 1024).unwrap()),
         [BackendConsumerInstall::new(
             consumer_contract.clone(),
             profile.clone(),

@@ -17,8 +17,9 @@
 
 use super::node_support::*;
 use novarocks_execution_types::{
-    CredentialEpoch, DomainProgression, ExchangeEdgeId, PlanNodeId, SplitOffer, SplitProgress,
-    SplitSequence, SplitWatermark, TaskDomainApplication, TaskDomainReceipt,
+    CredentialEpoch, DomainProgression, ExchangeEdgeId, NodeExecutionDomainReceipt, PlanNodeId,
+    SplitOffer, SplitProgress, SplitSequence, SplitWatermark, TaskDomainApplication,
+    TaskDomainReceipt,
 };
 use novarocks_worker_decisions::{
     domain::{CredentialInput, NodeExecutionDomainInput, TaskDomainInput},
@@ -346,6 +347,68 @@ fn filter_replay_conflict_and_older_receipts_retain_the_last_applied_content() {
         reply(&m.command(send(filter(7, 5)))).body.as_ref(),
         Body::Domain(_)
     ));
+}
+
+/// The header applied version 1 with content `[2; 16]`.
+#[test]
+fn shared_filter_replay_and_conflict_keep_the_applied_content() {
+    let shared = |version, byte| Command::UpdateNodeExecution {
+        payload: PayloadId(9),
+        update: NodeExecutionDomainInput::Filter {
+            version: DomainVersion::new(version).unwrap(),
+            fingerprint: ContentFingerprint::from_bytes([byte; 16]),
+        },
+    };
+    let mut m = Model::active();
+    // The host installs content only for `Apply`; it still settles a replay.
+    // The last replay proves that the conflict replaced nothing.
+    for (version, byte, want) in [
+        (3, 4, DomainProgression::Apply),
+        (3, 4, DomainProgression::Idempotent),
+        (2, 4, DomainProgression::Older),
+    ] {
+        settle_shared_filter(&mut m, shared(version, byte), want);
+    }
+    let effects = m.command(shared(3, 5));
+    assert!(matches!(reply(&effects).body.as_ref(), Body::Domain(_)));
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::ApplyNodeExecutionDomain { .. })),
+        "{effects:?}"
+    );
+    settle_shared_filter(&mut m, shared(3, 4), DomainProgression::Idempotent);
+}
+
+fn settle_shared_filter(m: &mut Model, command: Command, want: DomainProgression) {
+    let effects = m.command(command);
+    let [
+        Effect::ApplyNodeExecutionDomain {
+            request,
+            progression,
+            ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("missing unique settlement: {effects:?}")
+    };
+    assert_eq!(*progression, want);
+    let settled = m.send(Input::SharedUpdateApplied {
+        operation: *request,
+        result: Ok(()),
+    });
+    m.send(Input::SharedApplyExited);
+    let Body::NodeExecutionDomain { receipt, .. } = reply(&settled).body.as_ref() else {
+        panic!("missing domain receipt: {settled:?}")
+    };
+    assert!(
+        matches!(
+            receipt,
+            NodeExecutionDomainReceipt::SharedDynamicFilter { accepted_version, progression }
+                if accepted_version.is_some_and(|accepted| accepted.get() == 3) && *progression == want
+        ),
+        "{receipt:?}"
+    );
 }
 
 fn credential(epoch: u64, resource: u64) -> Command {

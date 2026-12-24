@@ -183,13 +183,99 @@ fn lifecycle_options() -> filter::RuntimeFilterQueryLifecycleOptions {
     }
 }
 
-/// A contribution that installs a real, channel-less participant.
+/// The producer binding `participant_contribution` installs.
+const FILTER_BINDING: u32 = 3;
+const FILTER_CHANNEL: u32 = 11;
+
+/// The two tasks of the installed roster, and one it does not name.
+fn filter_task(number: i64) -> novarocks_cluster_types::UniqueId {
+    novarocks_cluster_types::UniqueId::new(4, number)
+}
+
+/// A participant that produces one BIGINT membership from tasks 5 and 6.
 fn participant_contribution(attempt: u64) -> proto::RuntimeFilterContribution {
+    let contract = crate::runtime_filter_install::typed_domain_creation_tests::domain(
+        &novarocks_functions::FunctionValueType::new(arrow::datatypes::DataType::Int64, false),
+    );
+    let channel = filter::RuntimeFilterChannelDeployment {
+        channel_id: FILTER_CHANNEL,
+        logical_domain: Some(filter::RuntimeFilterLogicalDomain {
+            value_type: contract
+                .logical_domain
+                .as_ref()
+                .and_then(|domain| domain.value_type),
+            contract: Some(contract),
+            execution_types: None,
+        }),
+        policy: Some(filter::RuntimeFilterPolicyRequirement {
+            max_contribution_bytes: 1024,
+            max_artifact_bytes: 4096,
+        }),
+        producers: vec![filter::RuntimeFilterProducerDeployment {
+            binding_id: FILTER_BINDING,
+            expected_tasks: [filter_task(5), filter_task(6)]
+                .map(|task| novarocks_proto::common::UniqueId {
+                    hi: task.high(),
+                    lo: task.low(),
+                })
+                .to_vec(),
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
     proto::RuntimeFilterContribution {
         participant_id: u32::try_from(attempt).expect("small attempt"),
         lifecycle: Some(lifecycle_options()),
-        install: Some(filter::RuntimeFilterParticipantInstall::default()),
+        install: Some(filter::RuntimeFilterParticipantInstall {
+            core_channels: vec![channel],
+            routing_channels: Vec::new(),
+        }),
     }
+}
+
+/// The installed filter opens for the tasks of its roster and for no other.
+fn assert_filter_opens_only_for_its_roster(fixture: &Fixture, execution: QueryExecutionId) {
+    use novarocks_execution::runtime_filter::{
+        RuntimeFilterBindOutcome, RuntimeFilterBindingId, RuntimeFilterChannelId,
+        RuntimeFilterExecutionContract, RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics,
+        RuntimeFilterProducerContract, RuntimeFilterProducerOpenRequest,
+    };
+    let bindings = std::collections::BTreeSet::from([FILTER_BINDING]);
+    let session = |task| {
+        fixture
+            .host
+            .runtime_filter_session_for_bindings(execution, task, &bindings)
+    };
+    let contract = RuntimeFilterProducerContract::membership(
+        RuntimeFilterBindingId::new(FILTER_BINDING),
+        RuntimeFilterChannelId::new(FILTER_CHANNEL),
+        RuntimeFilterExecutionContract::Membership(
+            RuntimeFilterMembershipSchema::new_value_typed_observed::<Box<dyn std::error::Error>>(
+                novarocks_functions::FunctionValueType::new(
+                    arrow::datatypes::DataType::Int64,
+                    false,
+                ),
+                RuntimeFilterNullSemantics::NeverMatches,
+                |_| Ok(()),
+                |_| Ok(()),
+            )
+            .unwrap(),
+        ),
+    )
+    .unwrap();
+    let opened = session(filter_task(5))
+        .expect("a task of the roster is answered")
+        .expect("its program binds one filter")
+        .open_producer(RuntimeFilterProducerOpenRequest::new(contract, 1))
+        .expect("a task of the roster opens its producer");
+    assert!(matches!(opened, RuntimeFilterBindOutcome::Bound(_)));
+    let refusal = session(filter_task(7))
+        .err()
+        .expect("a task outside the roster is refused");
+    assert_eq!(
+        refusal.code(),
+        RuntimeFilterContractErrorCode::InvalidContract
+    );
 }
 
 /// The one representation of "this backend installs no participant".
@@ -1078,6 +1164,7 @@ fn an_establish_installs_catalogs_the_runtime_filter_and_the_credential_slot() {
             .load(Ordering::SeqCst),
         1
     );
+    assert_filter_opens_only_for_its_roster(&fixture, node_execution.query_execution_id());
     assert!(
         fixture
             .host
@@ -1429,16 +1516,34 @@ fn a_task_that_binds_a_filter_is_refused_when_its_node_execution_installed_none(
     }
 }
 
-/// A compiled task names the exact bindings its program binds. With no
-/// participant, or with one that installed nothing for its instance, only
-/// a program that binds nothing is answered, and it is answered `None`.
+/// A compiled task names the exact bindings its program binds, and it is
+/// answered only when they are the ones installed for its instance.
 #[test]
 fn a_compiled_task_binds_exactly_the_filters_its_node_execution_installed_for_it() {
-    use super::super::execution_host::TaskNodeExecutionFacts;
     use std::collections::BTreeSet;
 
-    let task_key = novarocks_cluster_types::UniqueId::new(4, 5);
-    for contribution in [no_contribution(), participant_contribution(1)] {
+    let none = BTreeSet::new();
+    let installed = BTreeSet::from([FILTER_BINDING]);
+    let other = BTreeSet::from([FILTER_BINDING + 1]);
+    let both = BTreeSet::from([FILTER_BINDING, FILTER_BINDING + 1]);
+    let absent = [
+        (filter_task(5), &none, Some(false)),
+        (filter_task(5), &installed, None),
+    ];
+    let present = [
+        (filter_task(5), &installed, Some(true)),
+        (filter_task(6), &installed, Some(true)),
+        // The task's own filter would wait for an endpoint that never opens.
+        (filter_task(5), &none, None),
+        (filter_task(5), &other, None),
+        (filter_task(5), &both, None),
+        (filter_task(7), &none, Some(false)),
+        (filter_task(7), &installed, None),
+    ];
+    for (contribution, rows) in [
+        (no_contribution(), &absent[..]),
+        (participant_contribution(1), &present[..]),
+    ] {
         let fixture = Fixture::new();
         let node_execution = node_execution(1);
         fixture
@@ -1449,30 +1554,31 @@ fn a_compiled_task_binds_exactly_the_filters_its_node_execution_installed_for_it
                 &credential(1, ANNOUNCED_SCOPE, live_until()),
             )
             .expect("the establish is legal");
-        let execution = node_execution.query_execution_id();
-        assert!(
-            fixture
-                .host
-                .runtime_filter_session_for_bindings(execution, task_key, &BTreeSet::new())
-                .expect("a program that binds none is answered")
-                .is_none()
-        );
-        match fixture.host.runtime_filter_session_for_bindings(
-            execution,
-            task_key,
-            &BTreeSet::from([3]),
-        ) {
-            Err(refusal) => {
-                assert_eq!(
-                    refusal.code(),
-                    novarocks_worker::RuntimeFilterContractErrorCode::InvalidContract
-                );
-                assert!(
-                    refusal.detail().contains("runtime filters {3}"),
-                    "the refusal names the program's bindings: {refusal}"
-                );
+        for (task, bindings, expected) in rows {
+            let answer = fixture.host.runtime_filter_session_for_bindings(
+                node_execution.query_execution_id(),
+                *task,
+                bindings,
+            );
+            match (answer, expected) {
+                (Ok(session), Some(bound)) => {
+                    assert_eq!(session.is_some(), *bound, "{task} binds {bindings:?}")
+                }
+                (Err(refusal), None) => {
+                    assert_eq!(
+                        refusal.code(),
+                        RuntimeFilterContractErrorCode::InvalidContract
+                    );
+                    assert!(
+                        refusal
+                            .detail()
+                            .contains(&format!("runtime filters {bindings:?}")),
+                        "the refusal names the program's bindings: {refusal}"
+                    );
+                }
+                (Ok(_), None) => panic!("{task} must not bind {bindings:?}"),
+                (Err(refusal), Some(_)) => panic!("{task} binds {bindings:?}: {refusal}"),
             }
-            Ok(_) => panic!("binding 3 was never installed for this instance"),
         }
     }
 }
@@ -1848,6 +1954,8 @@ fn a_shared_filter_advance_installs_once_and_refuses_to_replace_a_sealed_partici
             .load(Ordering::SeqCst),
         1
     );
+
+    assert_filter_opens_only_for_its_roster(&fixture, node_execution.query_execution_id());
 
     let rejection = fixture
         .advance_shared_domain(

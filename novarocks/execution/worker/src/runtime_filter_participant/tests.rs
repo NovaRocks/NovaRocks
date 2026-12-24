@@ -43,7 +43,7 @@ use crate::runtime_filter_sender::{
 use novarocks_worker::runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile};
 use novarocks_worker::runtime_filter::codec::artifact as artifact_codec;
 use novarocks_worker::runtime_filter::domain::{
-    BackendChannelInstall, BackendConsumerInstall, BackendCoverage, BackendIngressDedupe,
+    BackendChannelInstall, BackendConsumerInstall, BackendIngressDedupe,
     BackendMaterializationOwner, BackendOutboundMaterializationGroup, BackendParticipantIdentity,
     BackendProducerOpenMetadata, BackendRemoteRoute, BackendRouteEdgeId, BackendRouteEndpoint,
     BackendRoutePeer, BackendRouteRole, BackendRoutingChannel, BackendRoutingEdge,
@@ -178,24 +178,18 @@ fn membership_channel(
         contract.clone(),
     )
     .expect("membership producer contract is valid");
-    let coverage_witness =
-        novarocks_worker::runtime_filter::domain::BackendCoverageWitnessId::new(79);
-    let coverage = BackendCoverage::witness(coverage_witness);
     let channel = BackendChannelInstall::new(
         producer.channel_id(),
         contract,
-        coverage.clone(),
-        coverage,
         4096,
-        [
+        Some(
             novarocks_worker::runtime_filter::domain::BackendProducerInstall::new(
                 producer.clone(),
-                coverage_witness,
                 tasks,
                 1024,
             )
             .expect("membership producer install"),
-        ],
+        ),
         [],
         [],
     )
@@ -605,18 +599,15 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
     let source_channel = BackendChannelInstall::new(
         producer.channel_id(),
         execution_contract.clone(),
-        fixture.coverage(),
-        fixture.coverage(),
         4096,
-        [
+        Some(
             novarocks_worker::runtime_filter::domain::BackendProducerInstall::new(
                 producer.clone(),
-                novarocks_worker::runtime_filter::domain::BackendCoverageWitnessId::new(29),
                 [source_instance],
                 4096,
             )
             .expect("source producer"),
-        ],
+        ),
         [],
         [BackendOutboundMaterializationGroup::new(
             BackendMaterializationOwner::DirectSource,
@@ -631,14 +622,8 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
     let target_channel = BackendChannelInstall::new(
         producer.channel_id(),
         execution_contract,
-        BackendCoverage::witness(
-            novarocks_worker::runtime_filter::domain::BackendCoverageWitnessId::new(29),
-        ),
-        BackendCoverage::witness(
-            novarocks_worker::runtime_filter::domain::BackendCoverageWitnessId::new(29),
-        ),
         4096,
-        [],
+        None,
         [BackendConsumerInstall::new(
             consumer_contract.clone(),
             profile,
@@ -807,7 +792,6 @@ pub(crate) fn inbound_contribution_install(
     let fixture = WorkerRuntimeFilterFixture::membership();
     let producer = fixture.producer_contract();
     let source_instance = UniqueId::new(101, 102);
-    let witness = novarocks_worker::runtime_filter::domain::BackendCoverageWitnessId::new(29);
     let source_endpoint =
         BackendRouteEndpoint::new(1, BackendRouteRole::Producer(producer.binding_id()))
             .expect("source endpoint");
@@ -833,18 +817,15 @@ pub(crate) fn inbound_contribution_install(
     let channel = BackendChannelInstall::new(
         producer.channel_id(),
         producer.contract().clone(),
-        BackendCoverage::witness(witness),
-        BackendCoverage::witness(witness),
         4096,
-        [
+        Some(
             novarocks_worker::runtime_filter::domain::BackendProducerInstall::new(
                 producer.clone(),
-                witness,
                 [source_instance],
                 4096,
             )
             .expect("producer install"),
-        ],
+        ),
         [],
         [],
     )
@@ -1107,14 +1088,8 @@ fn unavailable_artifact_frame_reaches_remote_blocking_consumer() {
     let target_channel = BackendChannelInstall::new(
         producer.channel_id(),
         producer.contract().clone(),
-        BackendCoverage::witness(
-            novarocks_worker::runtime_filter::domain::BackendCoverageWitnessId::new(29),
-        ),
-        BackendCoverage::witness(
-            novarocks_worker::runtime_filter::domain::BackendCoverageWitnessId::new(29),
-        ),
         4096,
-        [],
+        None,
         [BackendConsumerInstall::new(
             consumer_contract.clone(),
             profile.clone(),

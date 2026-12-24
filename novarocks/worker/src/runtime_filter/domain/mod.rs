@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-mod coverage;
 mod dedupe;
 mod events;
 mod identity;
@@ -34,9 +33,6 @@ mod transport;
 /// observation key beyond this frozen bound.
 pub const MAX_RUNTIME_FILTER_PRODUCER_PARTITIONS_PER_INSTANCE: u32 = 16_384;
 
-pub use coverage::{
-    BackendCoverage, BackendCoverageProgress, BackendCoverageState, BackendCoverageWitnessId,
-};
 pub(crate) use dedupe::BackendDeliveryPreparation;
 pub use dedupe::{BackendDeliveryAdmission, BackendIngressDedupe};
 #[cfg(test)]

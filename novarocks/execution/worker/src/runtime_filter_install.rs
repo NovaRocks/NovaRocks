@@ -39,12 +39,11 @@ use novarocks_rpc_codec::lifecycle::RuntimeFilterContribution;
 use novarocks_rpc_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
 
 use novarocks_worker::runtime_filter::domain::{
-    BackendChannelInstall, BackendConsumerInstall, BackendCoverage, BackendCoverageWitnessId,
-    BackendEnvelopeKind, BackendMaterializationOwner, BackendOutboundMaterializationGroup,
-    BackendParticipantIdentity, BackendParticipantInstall, BackendProducerInstall,
-    BackendRouteEdgeId, BackendRouteEndpoint, BackendRoutePeer, BackendRouteRole,
-    BackendRoutingChannel, BackendRoutingEdge, BackendRoutingShard,
-    WorkerCoordinatorFeedbackPublication,
+    BackendChannelInstall, BackendConsumerInstall, BackendEnvelopeKind,
+    BackendMaterializationOwner, BackendOutboundMaterializationGroup, BackendParticipantIdentity,
+    BackendParticipantInstall, BackendProducerInstall, BackendRouteEdgeId, BackendRouteEndpoint,
+    BackendRoutePeer, BackendRouteRole, BackendRoutingChannel, BackendRoutingEdge,
+    BackendRoutingShard, WorkerCoordinatorFeedbackPublication,
 };
 use novarocks_worker::{
     RuntimeFilterContractError,
@@ -837,8 +836,8 @@ fn decode_install(
         let decoded = channels
             .get(&RuntimeFilterChannelId::new(channel.channel_id))
             .expect("inserted core channel");
-        for binding in decoded.producers().keys().chain(decoded.consumers().keys()) {
-            if !binding_ids.insert(*binding) {
+        for binding in decoded.binding_ids() {
+            if !binding_ids.insert(binding) {
                 return Err(duplicate(
                     item_path.clone(),
                     "duplicate producer or consumer binding id across core install",
@@ -903,36 +902,31 @@ fn decode_core_channel(
         path.clone(),
         mode,
     )?;
-    let availability = decode_coverage(
-        wire.availability_coverage.as_ref(),
-        path.clone().field("availability_coverage"),
-    )?;
-    let terminal = decode_coverage(
-        wire.terminal_coverage.as_ref(),
-        path.clone().field("terminal_coverage"),
-    )?;
     let policy_wire = wire
         .policy
         .as_ref()
         .ok_or_else(|| missing(path.clone().field("policy"), "policy is required"))?;
     validate_runtime_filter_policy(policy_wire)?;
     let channel_id = RuntimeFilterChannelId::new(wire.channel_id);
-    let mut producers = Vec::new();
-    for (index, producer) in wire.producers.iter().enumerate() {
-        let item_path = path.clone().field("producers").index(index);
-        producers.push(decode_producer(
+    let producers_path = path.clone().field("producers");
+    let producer = match wire.producers.as_slice() {
+        [] => None,
+        [producer] => Some(decode_producer(
             producer,
             channel_id,
             contract.clone(),
             usize::try_from(policy_wire.max_contribution_bytes).map_err(|_| {
                 invalid(
-                    item_path.clone().field("policy"),
+                    path.clone().field("policy"),
                     "max contribution bytes does not fit usize",
                 )
             })?,
-            item_path,
-        )?);
-    }
+            producers_path.index(0),
+        )?),
+        _ => {
+            return Err(invalid(producers_path, "channel has more than one producer").into());
+        }
+    };
     let mut consumers = Vec::new();
     for (index, consumer) in wire.consumers.iter().enumerate() {
         let item_path = path.clone().field("consumers").index(index);
@@ -954,14 +948,12 @@ fn decode_core_channel(
     let mut install = BackendChannelInstall::new(
         channel_id,
         contract,
-        availability,
-        terminal,
         allocatable_usize(
             policy_wire.max_artifact_bytes,
             path.clone().field("policy").field("max_artifact_bytes"),
             "max artifact bytes",
         )?,
-        producers,
+        producer,
         consumers,
         groups,
     )
@@ -1071,54 +1063,6 @@ fn decode_outbound_materialization_group(
         .map_err(|error| invalid(path, error.to_string()))
 }
 
-fn decode_coverage(
-    wire: Option<&filter::RuntimeFilterCoverage>,
-    path: FieldPath,
-) -> CodecResult<BackendCoverage> {
-    let wire = wire.ok_or_else(|| missing(path.clone(), "coverage is required"))?;
-    let coverage = match wire
-        .kind
-        .as_ref()
-        .ok_or_else(|| missing(path.clone().field("kind"), "coverage kind is required"))?
-    {
-        filter::runtime_filter_coverage::Kind::LeafWitnessId(raw) => {
-            reject_zero(
-                u64::from(*raw),
-                path.clone().field("leaf_witness_id"),
-                "coverage witness id",
-            )?;
-            BackendCoverage::witness(BackendCoverageWitnessId::new(*raw))
-        }
-        filter::runtime_filter_coverage::Kind::AllOf(all) => BackendCoverage::all_of(
-            all.children
-                .iter()
-                .enumerate()
-                .map(|(index, child)| {
-                    decode_coverage(
-                        Some(child),
-                        path.clone().field("all_of").field("children").index(index),
-                    )
-                })
-                .collect::<CodecResult<Vec<_>>>()?,
-        )
-        .map_err(|error| invalid(path.clone(), error.to_string()))?,
-        filter::runtime_filter_coverage::Kind::AnyOf(any) => BackendCoverage::any_of(
-            any.children
-                .iter()
-                .enumerate()
-                .map(|(index, child)| {
-                    decode_coverage(
-                        Some(child),
-                        path.clone().field("any_of").field("children").index(index),
-                    )
-                })
-                .collect::<CodecResult<Vec<_>>>()?,
-        )
-        .map_err(|error| invalid(path.clone(), error.to_string()))?,
-    };
-    Ok(coverage)
-}
-
 fn decode_producer(
     wire: &filter::RuntimeFilterProducerDeployment,
     channel_id: RuntimeFilterChannelId,
@@ -1130,11 +1074,6 @@ fn decode_producer(
         u64::from(wire.binding_id),
         path.clone().field("binding_id"),
         "producer binding id",
-    )?;
-    reject_zero(
-        u64::from(wire.coverage_witness_id),
-        path.clone().field("coverage_witness_id"),
-        "coverage witness id",
     )?;
     let instances =
         decode_unique_id_set(&wire.expected_tasks, path.clone().field("expected_tasks"))?;
@@ -1148,13 +1087,8 @@ fn decode_producer(
         }
     }
     .map_err(|error| contract_inconsistent(path.clone(), error.to_string()))?;
-    BackendProducerInstall::new(
-        producer,
-        BackendCoverageWitnessId::new(wire.coverage_witness_id),
-        instances,
-        max_contribution_bytes,
-    )
-    .map_err(|error| invalid(path, error.to_string()))
+    BackendProducerInstall::new(producer, instances, max_contribution_bytes)
+        .map_err(|error| invalid(path, error.to_string()))
 }
 
 fn decode_consumer(
@@ -1679,21 +1613,8 @@ pub fn validate_participant_install(install: &BackendParticipantInstall) -> Resu
     let mut bindings = BTreeSet::new();
     let mut routes = BTreeSet::new();
     for channel in install.channels().values() {
-        let producer_witnesses = channel
-            .producers()
-            .values()
-            .map(|producer| producer.coverage_witness())
-            .collect::<BTreeSet<_>>();
-        if producer_witnesses.len() != channel.producers().len() {
-            return Err("producer coverage witness is duplicated within a channel".to_string());
-        }
-        if !producer_witnesses.is_subset(&channel.availability_coverage().witnesses()) {
-            return Err(
-                "availability coverage must reference every local producer witness".to_string(),
-            );
-        }
-        for binding in channel.producers().keys().chain(channel.consumers().keys()) {
-            if !bindings.insert(*binding) {
+        for binding in channel.binding_ids() {
+            if !bindings.insert(binding) {
                 return Err("binding id is duplicated across Backend install".to_string());
             }
         }
@@ -1711,7 +1632,13 @@ pub fn validate_participant_install(install: &BackendParticipantInstall) -> Resu
 }
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use arrow::datatypes::DataType;
+    use novarocks_cluster_types::UniqueId;
+    use novarocks_execution::runtime_filter::{
+        RuntimeFilterBindingId, RuntimeFilterConsumerContract,
+    };
 
     use super::{
         decode_contract, decode_route_peer, decode_runtime_filter_contribution,
@@ -1726,7 +1653,11 @@ mod tests {
     use novarocks_worker::{
         RuntimeFilterContractError, RuntimeFilterContractErrorCode,
         runtime_filter::{
-            domain::{BackendChannelInstall, BackendParticipantInstall, BackendRoutingShard},
+            artifact::{ArtifactKind, ConsumerArtifactProfile},
+            domain::{
+                BackendChannelInstall, BackendConsumerInstall, BackendParticipantInstall,
+                BackendRouteEdgeId, BackendRoutingShard,
+            },
             fixture::WorkerRuntimeFilterFixture,
         },
     };
@@ -2017,17 +1948,31 @@ mod tests {
     }
 
     #[test]
-    fn accepts_global_coverage_on_participant_without_local_producer() {
+    fn a_participant_with_only_consumers_installs_without_a_producer() {
         let fixture = WorkerRuntimeFilterFixture::membership();
         let producer = fixture.producer_contract();
+        let consumer = BackendConsumerInstall::new(
+            RuntimeFilterConsumerContract::membership_blocking(
+                RuntimeFilterBindingId::new(70),
+                producer.channel_id(),
+                producer.contract().clone(),
+            )
+            .expect("valid consumer contract"),
+            ConsumerArtifactProfile::new(
+                BTreeSet::from([ArtifactKind::ValueSet, ArtifactKind::EmptyDomain]),
+                None,
+            )
+            .expect("valid artifact profile"),
+            [BackendRouteEdgeId::new(101)],
+            [UniqueId::new(51, 52)],
+        )
+        .expect("valid consumer install");
         let channel = BackendChannelInstall::new(
             producer.channel_id(),
             producer.contract().clone(),
-            fixture.coverage(),
-            fixture.coverage(),
             4096,
-            [],
-            [],
+            None,
+            [consumer],
             [],
         )
         .expect("valid participant-local channel projection");
@@ -2036,13 +1981,12 @@ mod tests {
         let install = BackendParticipantInstall::new(fixture.identity(), 1, [channel], routing)
             .expect("valid participant install");
 
-        validate_participant_install(&install)
-            .expect("global coverage may include witnesses owned by remote participants");
+        validate_participant_install(&install).expect("a participant needs no local producer");
     }
 }
 
 #[cfg(test)]
-mod typed_domain_creation_tests {
+pub(crate) mod typed_domain_creation_tests {
     mod canonical_backing_owner_tests {
         use crate::type_construction::TypeFactory;
         include!(concat!(
@@ -2069,7 +2013,7 @@ mod typed_domain_creation_tests {
             Ok(())
         }
     }
-    fn domain(value: &FunctionValueType) -> plan::RuntimeFilterContract {
+    pub(crate) fn domain(value: &FunctionValueType) -> plan::RuntimeFilterContract {
         let roots = [ExecutionTypeRoot { id: 0, value }];
         let mut work = CompileCheckpoints::try_new(&SourceControl, CompilePhase::Encode).unwrap();
         let table = ExecutionTypeTableBuilder::new(&roots)

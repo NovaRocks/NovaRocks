@@ -4,7 +4,6 @@ use novarocks_execution::runtime_filter::{
 };
 
 use super::{
-    BackendCoverage, BackendCoverageProgress, BackendCoverageState, BackendCoverageWitnessId,
     BackendInstallPolicy, BackendInstallPolicyError, BackendLogicalSnapshot,
     BackendProducerStreamIdentity, BackendReducedLogicalDomain, BackendReducedLogicalSnapshot,
     BackendReductionApply, BackendReductionState, reduction_state::BoundedMembershipLimits,
@@ -14,13 +13,8 @@ use crate::runtime_filter::fixture::WorkerRuntimeFilterFixture;
 #[test]
 fn membership_install_accepts_only_its_exact_execution_contribution() {
     let fixture = WorkerRuntimeFilterFixture::membership();
-    let policy = BackendInstallPolicy::new(
-        fixture.identity(),
-        fixture.producer_contract(),
-        fixture.coverage(),
-        1024,
-    )
-    .expect("fixture is a valid Backend install policy");
+    let policy = BackendInstallPolicy::new(fixture.identity(), fixture.producer_contract(), 1024)
+        .expect("fixture is a valid Backend install policy");
 
     let snapshot = BackendLogicalSnapshot::new(
         &policy,
@@ -72,7 +66,6 @@ fn a_contribution_above_the_installed_budget_is_refused() {
         BackendInstallPolicy::new(
             fixture.identity(),
             fixture.producer_contract(),
-            fixture.coverage(),
             max_contribution_bytes,
         )
         .unwrap()
@@ -88,13 +81,8 @@ fn a_contribution_above_the_installed_budget_is_refused() {
 #[test]
 fn membership_reduction_completes_with_the_batches_of_every_stream() {
     let fixture = WorkerRuntimeFilterFixture::membership();
-    let policy = BackendInstallPolicy::new(
-        fixture.identity(),
-        fixture.producer_contract(),
-        fixture.coverage(),
-        1024,
-    )
-    .unwrap();
+    let policy =
+        BackendInstallPolicy::new(fixture.identity(), fixture.producer_contract(), 1024).unwrap();
     let channel = policy.channel();
     let mut state = reduction_state(policy);
     for (version, (task, sequence, values)) in
@@ -141,26 +129,4 @@ fn reduced_membership_snapshot_keeps_execution_domain_and_backend_publication_id
         BackendReducedLogicalDomain::Membership(domain)
             if domain.values() == &MembershipValues::int64([3, 9])
     ));
-}
-
-#[test]
-fn coverage_is_three_valued_and_terminal_witnesses_do_not_regress() {
-    let left = BackendCoverageWitnessId::new(1);
-    let right = BackendCoverageWitnessId::new(2);
-    let coverage = BackendCoverage::all_of([
-        BackendCoverage::witness(left),
-        BackendCoverage::any_of([BackendCoverage::witness(right)]).expect("valid nested coverage"),
-    ])
-    .expect("non-empty coverage is valid");
-    let mut state = BackendCoverageState::new(&coverage).expect("coverage has all witnesses");
-
-    assert_eq!(state.progress(&coverage), BackendCoverageProgress::Pending);
-    assert!(state.mark_satisfied(left));
-    assert_eq!(state.progress(&coverage), BackendCoverageProgress::Pending);
-    assert!(state.mark_impossible(right));
-    assert_eq!(
-        state.progress(&coverage),
-        BackendCoverageProgress::Impossible
-    );
-    assert!(!state.mark_satisfied(right));
 }

@@ -157,7 +157,8 @@ impl InstalledTaskBindings {
             let mut carriers = channel
                 .coordinator_feedback_publication()
                 .map(|_| index.feedback_carriers.get_or_insert_default());
-            for (id, producer) in channel.producers() {
+            if let Some(producer) = channel.producer() {
+                let id = producer.contract().binding_id();
                 for &task in producer.expected_tasks() {
                     index.by_task.entry(task).or_default().insert(id.get());
                     // A scan may terminate before the producer can publish its domain.
@@ -961,13 +962,11 @@ impl BackendParticipantOutbound {
         &self,
         channel_id: novarocks_execution::runtime_filter::RuntimeFilterChannelId,
     ) -> Option<novarocks_execution::runtime_filter::RuntimeFilterBindingId> {
-        let channel = self.install.channels().get(&channel_id)?;
-        channel
-            .producers()
-            .keys()
+        self.install
+            .channels()
+            .get(&channel_id)?
+            .binding_ids()
             .next()
-            .copied()
-            .or_else(|| channel.consumers().keys().next().copied())
     }
 
     fn record_transport(
