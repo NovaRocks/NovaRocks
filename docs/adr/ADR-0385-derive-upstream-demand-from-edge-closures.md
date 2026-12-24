@@ -1,5 +1,5 @@
 ---
-id: ADR-0384
+id: ADR-0385
 title: "Derive upstream demand from edge closures"
 domain: [distributed-query-lifecycle]
 status: active
