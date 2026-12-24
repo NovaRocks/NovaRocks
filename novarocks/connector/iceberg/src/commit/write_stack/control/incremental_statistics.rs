@@ -17,6 +17,7 @@
 
 //! Which columns an INSERT computes statistics for, and how its commit merges
 //! them with earlier ones.
+//! Design: ADR-0388 (docs/adr/ADR-0388-reuse-each-columns-nearest-ndv-sketch.md)
 //!
 //! The rows of one INSERT say nothing about the rest of the table. A new sketch
 //! is therefore useful only where an earlier sketch of that column exists to

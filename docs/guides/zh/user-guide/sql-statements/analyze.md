@@ -31,6 +31,15 @@ ANALYZE table_name [ WITH (columns = ARRAY['column', ...]) ]
 
 需可读取数据且可发布统计的 Iceberg 表。省略 columns 时按支持范围收集，显式列名能缩小目标。它会运行计算，可能写统计文件和提交元数据。空表无统计产物时无需发布文件。
 
+指定 `columns` 时，其他列保留原来的不同值数（NDV）。写入之后，查询继续使用每列最近一次的 NDV，INSERT 也会接着更新它。以下情况需要重新执行 ANALYZE。
+
+- 删除或更新了大量数据。旧 NDV 不会随删除减少。
+- 新增了列，或修改了列类型。先写入一次再执行，因为 ANALYZE 按当前快照写入时的表定义统计，刚改完表时还看不到变化。
+
+表正在持续写入时，结果可能用不上。ANALYZE 统计的是它开始时的快照，期间提交的 INSERT 若已发布更新的 NDV，查询会用后者。避开写入，或先把 [`statistics_collect_on_write`](../connectors/iceberg/table-properties.md#statistics_collect_on_write) 设为 false 再执行，完成后恢复原值。
+
+旧统计文件缺失或损坏时，指定 `columns` 的 ANALYZE 会失败并给出文件路径，表和原有统计不变。改用不带 `columns` 的 ANALYZE 重新统计。
+
 ## 示例
 
 使用独占的 Iceberg REST Schema `lake.demo_shop`，将名称替换为本次专用值。先在当前连接执行 `USE lake.demo_shop`，用 `CREATE TABLE sales (id INTEGER, total DOUBLE)` 建表并执行 `INSERT INTO sales VALUES (1, 5.0), (2, NULL)`。

@@ -154,6 +154,8 @@ impl StatisticsDraftPreparer {
     /// Registering a file replaces the snapshot's previous one, so sketches that
     /// are not copied into the new file would be lost. Each attempt looks them up
     /// again, because another ANALYZE may have registered more since.
+    ///
+    /// Design: ADR-0388 (docs/adr/ADR-0388-reuse-each-columns-nearest-ndv-sketch.md)
     async fn retained_sketches(
         &self,
         metadata: &TableMetadata,

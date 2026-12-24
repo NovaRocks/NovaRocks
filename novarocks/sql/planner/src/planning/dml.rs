@@ -168,6 +168,8 @@ fn match_failure(
 /// value that bounds the truth, or estimates it in both directions, is still
 /// better input than the missing-stats fallback. What it must never do is claim
 /// to be exact.
+///
+/// Design: ADR-0388 (docs/adr/ADR-0388-reuse-each-columns-nearest-ndv-sketch.md)
 pub(super) fn evidence_to_base_statistics(
     evidence: &novarocks_connector_types::StatisticsEvidence,
     columns: &[novarocks_catalog_types::schema::ColumnDef],
