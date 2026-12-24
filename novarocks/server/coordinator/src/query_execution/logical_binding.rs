@@ -18,15 +18,13 @@
 //! Per-request access to the resource exit, diagnostic receipts and lifecycle snapshot.
 
 use crate::query_execution::lifecycle_diagnostics::{
-    CoordinatorLifecycleDiagnostics, QueryLifecycleConvergenceSnapshot,
-    RuntimeFilterTerminalRollupSnapshot,
+    CoordinatorLifecycleDiagnostics, RuntimeFilterTerminalRollupSnapshot,
 };
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionFailureInput, ExecutionFailureSite, MonotonicInstant,
     QueryExecutionError, QueryFailureReason, RuntimeFilterDiagnostic,
 };
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-use novarocks_logical_execution::effect::AttemptLifecycleDiagnostic;
 use novarocks_query::{
     api::{
         BackendInstalledAttemptPort, ComputationReadyToken, LogicalFuture,
@@ -58,11 +56,6 @@ pub(crate) enum OriginalProfilePublication {
     },
 }
 
-struct DetachedLifecycle {
-    selection: Option<Arc<RuntimeFilterDiagnostic>>,
-    snapshot: RuntimeFilterTerminalRollupSnapshot,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct ReadyConvergencePublished {
     cut: ComputationReadyToken,
@@ -75,7 +68,7 @@ struct ObservationState {
     registered_cut: Option<ComputationReadyToken>,
     profile: Option<Result<OriginalProfilePublication, QueryExecutionError>>,
     convergence: Option<ReadyConvergencePublished>,
-    lifecycle: Option<DetachedLifecycle>,
+    lifecycle: Option<RuntimeFilterTerminalRollupSnapshot>,
     lifecycle_selection: Option<Arc<RuntimeFilterDiagnostic>>,
 }
 
@@ -276,22 +269,13 @@ impl OriginalAttemptObservation {
         drop(state);
         self.changed.notify_waiters();
     }
-    pub(crate) fn detach_lifecycle(
-        &self,
-        selection: Option<Arc<RuntimeFilterDiagnostic>>,
-        snapshot: RuntimeFilterTerminalRollupSnapshot,
-    ) {
+    pub(crate) fn store_lifecycle(&self, rollup: RuntimeFilterTerminalRollupSnapshot) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        assert!(
-            state.lifecycle.is_none(),
-            "one original detached lifecycle snapshot"
-        );
-        state.lifecycle = Some(DetachedLifecycle {
-            selection,
-            snapshot,
-        });
-        drop(state);
-        self.changed.notify_waiters();
+        state.lifecycle = Some(rollup);
+    }
+    pub(crate) fn take_lifecycle(&self) -> Option<RuntimeFilterTerminalRollupSnapshot> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.lifecycle.take()
     }
 }
 
@@ -405,43 +389,6 @@ impl ConsumerObservationPort for LogicalAttemptBindingCell {
         state.convergence = Some(original);
         drop(state);
         row.changed.notify_waiters();
-        Ok(())
-    }
-}
-
-impl OriginalAttemptObservation {
-    pub(crate) fn publish_lifecycle(
-        &self,
-        lifecycle: &CoordinatorLifecycleDiagnostics,
-        original: AttemptLifecycleDiagnostic,
-    ) -> Result<(), QueryExecutionError> {
-        if !self.observes_lifecycle() {
-            return Ok(());
-        }
-        let detached = {
-            let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-            let detached = state.lifecycle.as_ref().ok_or_else(|| {
-                binding_error("original lifecycle snapshot was not transferred before attempt exit")
-            })?;
-            let same_selection = match (&detached.selection, &original.runtime_filters) {
-                (None, None) => true,
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-                _ => false,
-            };
-            if !same_selection {
-                return Err(binding_error(
-                    "lifecycle publication has a foreign original selection",
-                ));
-            }
-            state.lifecycle.take().unwrap()
-        };
-        lifecycle.publish(QueryLifecycleConvergenceSnapshot {
-            execution_id: original.activation.execution(),
-            primary_error: None,
-            failure: original.accepted_failure,
-            worker_node_executions_converged: original.all_node_executions_closed,
-            runtime_filter: detached.snapshot,
-        });
         Ok(())
     }
 }

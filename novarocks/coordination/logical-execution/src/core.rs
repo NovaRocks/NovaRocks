@@ -48,7 +48,6 @@ use novarocks_coordination_types::{
 use std::{
     collections::{BTreeMap, VecDeque},
     num::NonZeroU64,
-    sync::Arc,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -79,14 +78,16 @@ struct Attempt {
     stop_notified: bool,
     terminal_cut: Option<MonotonicInstant>,
     remote_deadline: Option<MonotonicInstant>,
-    diagnostic_emitted: bool,
     profile_published: bool,
     relay_stopping: bool,
-    runtime_filters: Option<Arc<novarocks_coordination_types::RuntimeFilterDiagnostic>>,
     ready_cut_recorded: bool,
 }
 
 impl Attempt {
+    /// Remote tracking, delivery and local resources have all ended.
+    fn cleanup_complete(&self) -> bool {
+        self.convergence.cleanup_complete(self.remote)
+    }
     fn new(activation: AttemptActivationIdentity, start: &LogicalStart) -> Self {
         Self {
             activation,
@@ -112,10 +113,8 @@ impl Attempt {
             stop_notified: false,
             terminal_cut: None,
             remote_deadline: None,
-            diagnostic_emitted: false,
             profile_published: false,
             relay_stopping: false,
-            runtime_filters: None,
             ready_cut_recorded: false,
         }
     }

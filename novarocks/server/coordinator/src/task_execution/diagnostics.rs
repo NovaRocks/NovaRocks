@@ -258,11 +258,9 @@ impl DiagnosticReads {
     pub(crate) fn detach_lifecycle(&self, original: &OriginalAttemptObservation) {
         if original.observes_lifecycle() {
             let selection = original.lifecycle_selection();
-            let snapshot = self
-                .sources
-                .take_lifecycle_rollup(selection.as_deref())
-                .expect("one final lifecycle snapshot");
-            original.detach_lifecycle(selection, snapshot);
+            if let Some(rollup) = self.sources.take_lifecycle_rollup(selection.as_deref()) {
+                original.store_lifecycle(rollup);
+            }
         }
     }
 }

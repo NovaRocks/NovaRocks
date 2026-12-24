@@ -72,6 +72,9 @@ pub(crate) struct CoordinatorLifecycleDiagnostics {
     >,
     #[cfg(test)]
     whitebox: std::sync::atomic::AtomicBool,
+    /// Every publication that was requested, observed or not.
+    #[cfg(test)]
+    publications: Mutex<Vec<QueryLifecycleConvergenceSnapshot>>,
 }
 impl CoordinatorLifecycleDiagnostics {
     #[cfg(novarocks_dev_controls)]
@@ -101,6 +104,34 @@ impl CoordinatorLifecycleDiagnostics {
             .root_observer_for_execution(execution)
     }
 
+    #[cfg(test)]
+    pub(crate) fn observe_every_execution(&self) {
+        self.whitebox
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+    #[cfg(test)]
+    pub(crate) fn publications(&self) -> Vec<QueryLifecycleConvergenceSnapshot> {
+        self.publications.lock().unwrap().clone()
+    }
+
+    /// Whether a publication of this execution has a reader. Observers bind
+    /// before activation, so the answer also holds when activation failed.
+    pub(crate) fn observes(&self, execution: QueryExecutionId) -> bool {
+        #[cfg(test)]
+        if self.whitebox.load(std::sync::atomic::Ordering::Acquire) {
+            return true;
+        }
+        #[cfg(novarocks_dev_controls)]
+        {
+            self.root_observer_for_execution(execution).is_some()
+        }
+        #[cfg(not(novarocks_dev_controls))]
+        {
+            let _ = execution;
+            false
+        }
+    }
+
     pub(crate) fn is_enabled(&self) -> bool {
         #[cfg(test)]
         if self.whitebox.load(std::sync::atomic::Ordering::Acquire) {
@@ -117,6 +148,8 @@ impl CoordinatorLifecycleDiagnostics {
         false
     }
     pub(crate) fn publish(&self, snapshot: QueryLifecycleConvergenceSnapshot) {
+        #[cfg(test)]
+        self.publications.lock().unwrap().push(snapshot.clone());
         if !self.is_enabled() {
             return;
         }
@@ -166,9 +199,7 @@ mod tests {
     #[test]
     fn retains_the_latest_frozen_attempt_without_execution_authority() {
         let diagnostics = CoordinatorLifecycleDiagnostics::default();
-        diagnostics
-            .whitebox
-            .store(true, std::sync::atomic::Ordering::Release);
+        diagnostics.observe_every_execution();
         let first =
             QueryExecutionId::new(QueryId::new(41, 42), AttemptId::new(1).expect("attempt"))
                 .expect("execution id");

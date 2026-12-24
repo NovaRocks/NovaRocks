@@ -265,7 +265,7 @@ async fn a_cancelled_statement_ends_before_its_running_job_and_a_sibling_complet
     let mut sibling = rig.start(None).await;
     rig.worker(&sibling);
     sibling.outcome(&[]).await.unwrap();
-    rig.finish(sibling, false).await;
+    rig.finish(sibling, Retired::ByWriter).await;
     let sent = rig.peer.applied_requests().len();
 
     case.cancel.request(CancellationReason::Requested).unwrap();
@@ -298,7 +298,7 @@ async fn a_job_panic_fails_only_its_own_execution() {
     let mut sibling = rig.start(None).await;
     rig.worker(&sibling);
     sibling.outcome(&[]).await.unwrap();
-    rig.finish(sibling, false).await;
+    rig.finish(sibling, Retired::ByWriter).await;
     rig.drain(false).await;
 }
 

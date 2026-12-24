@@ -19,11 +19,11 @@ use super::*;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn activation_reader_and_send_panics_retire_the_registered_query() {
-    for fault in [
-        Fault::ActivateJob,
-        Fault::Reader,
-        Fault::SendBeforeReport,
-        Fault::SendAfterReport,
+    for (fault, expected) in [
+        (Fault::ActivateJob, Retired::BySupervisor),
+        (Fault::Reader, Retired::ByWriter),
+        (Fault::SendBeforeReport, Retired::ByWriter),
+        (Fault::SendAfterReport, Retired::ByWriter),
     ] {
         let mut rig = Rig::new().await;
         let mut c = rig.start(None).await;
@@ -45,7 +45,7 @@ async fn activation_reader_and_send_panics_retire_the_registered_query() {
         }
         let error = c.outcome(&[fault]).await.unwrap_err();
         assert!(error.execution_failure().is_some(), "{error:?}");
-        rig.finish(c, false).await;
+        rig.finish(c, expected).await;
         if send {
             assert_eq!(rig.peer.control_requests(), 1);
             use novarocks_proto::novarocks::task_operation::Operation;
@@ -78,7 +78,7 @@ async fn a_panicking_split_job_fails_the_query_and_drops_its_source() {
     rig.worker(&c);
     rig.peer.defer_single_root_terminal().unwrap();
     assert!(c.outcome(&[Fault::Split]).await.is_err());
-    rig.finish(c, false).await;
+    rig.finish(c, Retired::ByWriter).await;
     // The panic took the source with it, so nobody could close it.
     assert_eq!(split.closes.load(Ordering::Acquire), 0);
     assert_eq!(split.drops.load(Ordering::Acquire), 1);
@@ -93,7 +93,7 @@ async fn a_failed_diagnostic_read_leaves_the_original_result_intact() {
         .await;
     rig.worker(&c);
     c.outcome(&[Fault::Diagnostic]).await.unwrap();
-    rig.finish(c, false).await;
+    rig.finish(c, Retired::ByWriter).await;
     assert!(rig.peer.single_root_release_observed());
     rig.drain(false).await;
 }

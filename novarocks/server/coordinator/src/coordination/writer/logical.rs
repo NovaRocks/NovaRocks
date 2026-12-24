@@ -245,14 +245,6 @@ impl Writer {
                     LogicalJoinReadiness::WaitingForConvergence
                 });
             }
-            Effect::AttemptLifecycleDiagnostic(original) => {
-                self.active
-                    .as_ref()
-                    .expect("lifecycle belongs to an active attempt")
-                    .publications
-                    .observation()
-                    .publish_lifecycle(&self.lifecycle, *original)?;
-            }
             Effect::Retirable => {
                 self.executors.cancel.stop();
                 self.retiring = true;

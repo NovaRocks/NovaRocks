@@ -58,7 +58,7 @@ async fn shutdown_waits_for_the_original_resource_release_after_a_writer_failure
         .release_and_check(&supervision.failure().unwrap().unwrap())
         .await;
     gate.release();
-    rig.finish(c, false).await;
+    rig.finish(c, Retired::BySupervisor).await;
     assert_eq!(gate.calls(), 1);
     tokio::time::timeout(WAIT, async {
         while !rig.process.reaper.cleanup_finished() {

@@ -19,11 +19,9 @@
 
 use crate::{LogicalActionId, LogicalRequestToken, LogicalSourceId};
 use novarocks_coordination_types::{
-    AttemptActivationIdentity, AttemptComputationCut, ExecutionFailureInput, MonotonicInstant,
-    QueryExecutionError, RuntimeFilterDiagnostic, logical_port::LogicalToAttempt,
+    AttemptActivationIdentity, AttemptComputationCut, MonotonicInstant, QueryExecutionError,
+    logical_port::LogicalToAttempt,
 };
-
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogicalWorkKind {
@@ -163,21 +161,12 @@ pub enum GovernanceEffect {
 }
 
 #[derive(Clone, Debug)]
-pub struct AttemptLifecycleDiagnostic {
-    pub activation: AttemptActivationIdentity,
-    pub accepted_failure: Option<ExecutionFailureInput>,
-    pub all_node_executions_closed: bool,
-    pub runtime_filters: Option<Arc<RuntimeFilterDiagnostic>>,
-}
-
-#[derive(Clone, Debug)]
 pub enum LogicalEffectBody {
     AttemptPort(Box<LogicalToAttempt>),
     Backend(BackendEffect),
     Relay(RelayEffect),
     Consumer(ConsumerEffect),
     Governance(GovernanceEffect),
-    AttemptLifecycleDiagnostic(Box<AttemptLifecycleDiagnostic>),
     RegistryJoinReply {
         source: LogicalSourceId,
         token: LogicalRequestToken,
@@ -209,8 +198,7 @@ impl LogicalEffect {
             LogicalEffectBody::Governance(_) | LogicalEffectBody::RegistryJoinReply { .. } => {
                 LogicalLane::Governance
             }
-            LogicalEffectBody::AttemptLifecycleDiagnostic(_)
-            | LogicalEffectBody::SupervisionFailed(_) => LogicalLane::Diagnostics,
+            LogicalEffectBody::SupervisionFailed(_) => LogicalLane::Diagnostics,
         }
     }
 
@@ -255,7 +243,6 @@ impl LogicalEffect {
                 | GovernanceEffect::RequestClientCancellation
                 | GovernanceEffect::CompleteWorkOwner,
             )
-            | LogicalEffectBody::AttemptLifecycleDiagnostic(_)
             | LogicalEffectBody::SupervisionFailed(_)
             | LogicalEffectBody::RegistryJoinReply { .. }
             | LogicalEffectBody::Retirable => LogicalWorkKind::Settlement,

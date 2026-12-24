@@ -48,7 +48,7 @@ async fn a_failed_writer_leaves_every_source_closed_once() {
             assert_eq!(split.drops.load(Ordering::Acquire), 0, "{moment:?}");
             gate.release();
         }
-        rig.finish(c, false).await;
+        rig.finish(c, Retired::BySupervisor).await;
         assert_eq!(split.closes.load(Ordering::Acquire), 1, "{moment:?}");
         assert_eq!(split.drops.load(Ordering::Acquire), 1, "{moment:?}");
 
@@ -56,7 +56,7 @@ async fn a_failed_writer_leaves_every_source_closed_once() {
         let mut sibling = rig.start(None).await;
         rig.worker(&sibling);
         sibling.outcome(&[]).await.unwrap();
-        rig.finish(sibling, false).await;
+        rig.finish(sibling, Retired::ByWriter).await;
         rig.drain(false).await;
     }
 }

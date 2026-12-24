@@ -28,12 +28,12 @@ async fn interrupted_supervision_retains_the_open_source_and_other_queries_compl
             .is_err()
     );
     assert!(c.slot().slot.exit.wait().await.is_err());
-    rig.finish(c, true).await;
+    rig.finish(c, Retired::Unproven).await;
     assert_eq!(split.closes.load(Ordering::Acquire), 0);
     assert_eq!(split.drops.load(Ordering::Acquire), 0);
     let mut sibling = rig.start(None).await;
     rig.worker(&sibling);
     sibling.outcome(&[]).await.unwrap();
-    rig.finish(sibling, false).await;
+    rig.finish(sibling, Retired::ByWriter).await;
     rig.drain(true).await;
 }

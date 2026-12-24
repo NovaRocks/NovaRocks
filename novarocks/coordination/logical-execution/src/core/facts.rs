@@ -98,7 +98,7 @@ impl<'a> LogicalFacts<'a> {
             relay_started: attempt.relay_started,
             all_node_executions_closed: attempt.remote.closure_confirmed,
             remote_tracking_ended: attempt.remote.tracking_complete,
-            cleanup_complete: attempt.convergence.cleanup_complete(attempt.remote),
+            cleanup_complete: attempt.cleanup_complete(),
             cleanup_path: attempt.convergence.selected_path(),
             cleanup_failure: attempt.convergence.failure(),
             remote_deadline: attempt.convergence.remote_deadline(),

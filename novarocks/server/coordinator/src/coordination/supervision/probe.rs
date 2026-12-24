@@ -38,6 +38,8 @@ pub(crate) enum Fault {
     RootAckClaimed,
     Supervisor,
     ActivateJob,
+    /// Activation returns an error instead of panicking.
+    RefuseActivation,
     SendBeforeReport,
     SendAfterReport,
     Reader,

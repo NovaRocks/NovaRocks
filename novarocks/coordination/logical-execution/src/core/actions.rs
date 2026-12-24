@@ -76,7 +76,6 @@ impl LogicalExecutionCore {
                 GovernanceEffect::CompleteWorkOwner => GovernanceAction::CompleteOwner,
             }),
             LogicalEffectBody::AttemptPort(_)
-            | LogicalEffectBody::AttemptLifecycleDiagnostic(_)
             | LogicalEffectBody::RegistryJoinReply { .. }
             | LogicalEffectBody::Retirable
             | LogicalEffectBody::SupervisionFailed(_) => return None,

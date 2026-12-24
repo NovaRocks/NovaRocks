@@ -22,8 +22,9 @@ use crate::{
     coordination::install::Process,
     fixtures::recipe::{
         ActualLogicalCase, OriginalRecipeContext, OriginalRecipeOperands,
-        PreparedOriginalRecipeProcess, RecipeRoot, count_description, install_writer_recipe,
-        prepare_original_recipe_process_with_budgets, split::OriginalSplitObservation,
+        PreparedOriginalRecipeProcess, RecipeObservation, RecipeRoot, count_description,
+        install_writer_recipe, prepare_original_recipe_process_with_budgets,
+        split::OriginalSplitObservation,
     },
     query_execution::internal_consumer::profile::{
         ProfileComputationOutput, profile_computation_consumer,
@@ -31,7 +32,8 @@ use crate::{
     rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback},
 };
 use novarocks_query::{
-    admitted_query_context::QueryResultCapacityBinding, api::QueryExecutionError,
+    admitted_query_context::QueryResultCapacityBinding,
+    api::{QueryExecutionError, logical_runtime::LogicalExit},
 };
 use novarocks_workload_control::{
     BusinessPermit, ResultWindowClass, ResultWindowGrant, WorkClass, WorkRequest, WorkScope,
@@ -42,6 +44,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod activation_failure;
 mod closing_retry;
 mod deadlines;
 mod isolation;
@@ -52,6 +55,17 @@ mod supervisor_failure;
 mod writer_failure;
 
 const WAIT: Duration = Duration::from_secs(8);
+
+/// How the original execution is expected to leave.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(in crate::coordination) enum Retired {
+    /// The writer settled everything and returned.
+    ByWriter,
+    /// The writer failed and the supervisor finished the cleanup.
+    BySupervisor,
+    /// The exit of an original cannot be proven, so the reaper keeps it.
+    Unproven,
+}
 
 pub(in crate::coordination) struct Case {
     cancel: novarocks_workload_control::WorkCancellationRequester,
@@ -136,7 +150,8 @@ impl Rig {
         diagnostics: bool,
         class: ResultWindowClass,
     ) -> Case {
-        self.configured_case(split, diagnostics, class, None).await
+        self.configured_case(split, diagnostics, class, None, |_| ())
+            .await
     }
 
     /// A client query whose worker serves an empty result.
@@ -161,6 +176,7 @@ impl Rig {
             false,
             ResultWindowClass::Internal,
             Some((peer, scans)),
+            |_| (),
         )
         .await
     }
@@ -171,6 +187,7 @@ impl Rig {
         diagnostics: bool,
         class: ResultWindowClass,
         stream: Option<(&Loopback, Box<[novarocks_execution_types::PlanNodeId]>)>,
+        configure: impl FnOnce(&RecipeObservation),
     ) -> Case {
         let b = self.bootstrap.as_mut().unwrap();
         let original = b
@@ -219,6 +236,7 @@ impl Rig {
         if let Some((_, scans)) = stream {
             logical.probe.scans.set(scans).unwrap();
         }
+        configure(&logical.probe);
         tokio::time::timeout(WAIT, logical.probe.wait_activated())
             .await
             .expect("real activation");
@@ -244,7 +262,8 @@ impl Rig {
         self.peer
             .enable_single_root_lifecycle(root, novarocks_result_types::RootOutputKind::CountOnly);
     }
-    pub(in crate::coordination) async fn finish(&mut self, c: Case, unproven: bool) {
+    pub(in crate::coordination) async fn finish(&mut self, c: Case, expected: Retired) {
+        let unproven = expected == Retired::Unproven;
         let id = c.slot().activation.execution();
         let Case {
             cancel: _,
@@ -270,7 +289,14 @@ impl Rig {
                     self.process.reaper.retained_count()
                 )
             });
-            assert!(actual.is_ok());
+            let receipt = actual.expect("original exit receipt");
+            let view = receipt.view();
+            let writer = view.runtime_actor_result().expect("joined execution");
+            assert_eq!(
+                matches!(writer, LogicalExit::OwnerFailed(_)),
+                expected == Retired::BySupervisor,
+                "expected {expected:?}, exited with {writer:?}"
+            );
         }
         drop((logical, window, output));
         tokio::time::timeout(WAIT, async {
@@ -358,7 +384,7 @@ impl Rig {
         }
         assert!(rows.next().await.unwrap().is_none());
         drop((rows, handle));
-        self.finish(c, false).await;
+        self.finish(c, Retired::BySupervisor).await;
         self.drain(false).await;
     }
 }

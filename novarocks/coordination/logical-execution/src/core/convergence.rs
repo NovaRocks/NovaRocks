@@ -211,7 +211,7 @@ impl LogicalExecutionCore {
                 .close_deadline
                 .expect("registry close has its original monotonic bound");
             let attempt = &mut self.attempt;
-            if !attempt.diagnostic_emitted
+            if !attempt.cleanup_complete()
                 && let Some(old) = attempt.remote_deadline
                 && bound < old
             {
@@ -345,22 +345,6 @@ impl LogicalExecutionCore {
                 return Ok(());
             }
         }
-        let attempt = &mut self.attempt;
-        if !attempt.diagnostic_emitted && attempt.convergence.cleanup_complete(attempt.remote) {
-            attempt.diagnostic_emitted = true;
-            let activation = attempt.activation;
-            let all_node_executions_closed = attempt.remote.closure_confirmed;
-            let runtime_filters = attempt.runtime_filters.clone();
-            let accepted_failure = self.state.accepted_failure().cloned();
-            self.queue(LogicalEffectBody::AttemptLifecycleDiagnostic(Box::new(
-                crate::effect::AttemptLifecycleDiagnostic {
-                    activation,
-                    accepted_failure,
-                    all_node_executions_closed,
-                    runtime_filters,
-                },
-            )));
-        }
         Ok(())
     }
     fn drive_observations(&mut self) {
@@ -377,7 +361,7 @@ impl LogicalExecutionCore {
         let snapshot = ConvergenceSnapshot {
             all_node_executions_closed: attempt.remote.closure_confirmed,
             remote_tracking_ended: attempt.remote.tracking_complete,
-            local_resources_exited: attempt.convergence.cleanup_complete(attempt.remote),
+            local_resources_exited: attempt.cleanup_complete(),
         };
         let diagnostics_complete =
             attempt.profile_published || !self.start.policy.retain_diagnostics;
@@ -406,7 +390,7 @@ impl LogicalExecutionCore {
     fn drive_final(&mut self) {
         if self.state.conclusion().is_none()
             || self.closing_pass
-            || !self.attempt.diagnostic_emitted
+            || !self.attempt.cleanup_complete()
             || !self.actions.is_empty()
             || !self.outbox.is_empty()
         {
@@ -457,7 +441,7 @@ impl LogicalExecutionCore {
     }
     pub(super) fn protocol_join_ready(&self) -> bool {
         self.state.conclusion().is_some()
-            && self.attempt.diagnostic_emitted
+            && self.attempt.cleanup_complete()
             && self.preparation_retired
             && self.stage_released
             && self.owner_completed
@@ -517,7 +501,7 @@ impl LogicalExecutionCore {
             return Err(InvariantViolation::State);
         }
         if self.retirable
-            && (!self.owner_completed || !self.attempt.diagnostic_emitted || !self.ingress_closed)
+            && (!self.owner_completed || !self.attempt.cleanup_complete() || !self.ingress_closed)
         {
             return Err(InvariantViolation::PrematureRetirement);
         }

@@ -136,7 +136,7 @@ impl LogicalExecutionCore {
             AttemptToLogicalBody::ConvergenceProgress {
                 local_exited,
                 closure,
-                lifecycle_runtime_filters,
+                ..
             } => {
                 let attempt = self.attempt_mut(activation)?;
                 if let Some(closure) = closure {
@@ -148,9 +148,6 @@ impl LogicalExecutionCore {
                 }
                 if local_exited {
                     attempt.convergence.observe_attempt_local_exit();
-                }
-                if let Some(runtime_filters) = lifecycle_runtime_filters {
-                    attempt.runtime_filters = Some(runtime_filters);
                 }
             }
         }

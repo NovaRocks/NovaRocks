@@ -27,7 +27,7 @@ async fn activation_pending_at_failure_still_closes_the_original_split_source() 
         let mut c = rig.start(Some(split.clone())).await;
         let err = c.outcome(&[fault]).await.unwrap_err();
         assert!(err.execution_failure().is_some());
-        rig.finish(c, false).await;
+        rig.finish(c, Retired::BySupervisor).await;
         assert_eq!(split.closes.load(Ordering::Acquire), 1);
         assert_eq!(split.drops.load(Ordering::Acquire), 1);
         assert!(rig.peer.applied_requests().is_empty());
@@ -52,7 +52,7 @@ async fn activation_prepared_after_the_round_clock_was_read_still_starts_the_att
     });
     let outcome = c.outcome(&[]).await;
     assert!(outcome.is_ok(), "{outcome:?}");
-    rig.finish(c, false).await;
+    rig.finish(c, Retired::ByWriter).await;
     rig.drain(false).await;
 }
 
@@ -63,7 +63,7 @@ async fn interrupted_before_launch_aborts_the_dispatched_header_only() {
     rig.peer
         .accept_abort(c.logical.probe.node_executions.lock().unwrap()[0]);
     assert!(c.outcome(&[Fault::HeaderRegistered]).await.is_err());
-    rig.finish(c, false).await;
+    rig.finish(c, Retired::BySupervisor).await;
     assert_eq!(rig.peer.control_requests(), 1);
     assert!(rig.peer.subscription_requests().is_empty());
     rig.drain(false).await;
@@ -84,7 +84,7 @@ async fn takeover_joins_the_original_ack_and_releases_materials_even_before_rele
         if fault == Fault::BeforeRelease {
             assert!(ready.is_ok(), "{ready:?}");
         }
-        rig.finish(c, false).await;
+        rig.finish(c, Retired::BySupervisor).await;
         assert!(slot.exit.wait().await.is_ok());
         if fault == Fault::RootAckClaimed {
             // Abort can race the last RPC. Its actual join, including
@@ -106,7 +106,7 @@ async fn pending_statement_request_is_rejected_before_application() {
     rig.worker(&c);
     let error = c.outcome(&[Fault::BeforeStatement]).await.unwrap_err();
     assert!(error.execution_failure().is_some());
-    rig.finish(c, false).await;
+    rig.finish(c, Retired::BySupervisor).await;
     rig.drain(false).await;
 }
 
@@ -223,7 +223,7 @@ async fn failure_closes_each_dispatched_node_before_the_caller_collects_its_fail
             .unwrap();
         assert_eq!(error, original);
         reply.notify_one();
-        rig.finish(case, false).await;
+        rig.finish(case, Retired::BySupervisor).await;
         for peer in [&primary, &delayed, &rig.peer] {
             assert_eq!(peer.control_requests(), 1);
         }

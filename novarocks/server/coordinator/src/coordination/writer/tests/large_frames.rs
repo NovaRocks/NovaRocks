@@ -3,7 +3,7 @@
 //! Four simultaneous full status snapshots on the same coordination runtime as control traffic.
 
 use crate::{
-    coordination::supervision::tests::{Case, Rig},
+    coordination::supervision::tests::{Case, Retired, Rig},
     rpc::{
         data_runtime::{CoordinatorDataRuntime, HeartbeatChannelGeneration},
         task_transport::{tests::Loopback, wire},
@@ -104,7 +104,7 @@ impl Live {
     async fn finish(mut self, rig: &mut Rig) {
         self.peer.publish_single_root_terminal(None).unwrap();
         self.execution.response().await.unwrap();
-        rig.finish(self.execution, false).await;
+        rig.finish(self.execution, Retired::ByWriter).await;
         assert!(self.peer.single_root_release_observed());
         assert!(self.peer.settle().await);
     }
@@ -272,7 +272,7 @@ async fn catch_up_and_cancel(
         at.duration_since(begin)
     );
     assert!(at <= begin + Duration::from_secs(1));
-    rig.finish(sibling, false).await;
+    rig.finish(sibling, Retired::ByWriter).await;
     assert!(rig.peer.single_root_abort_observed());
     for stream in streams {
         stream.finish(&mut rig).await;
