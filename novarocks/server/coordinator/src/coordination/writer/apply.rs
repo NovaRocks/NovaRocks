@@ -152,6 +152,9 @@ impl Writer {
             self.active = Some(Box::new(material));
             let execution = self.activation.execution();
             let active = self.active.as_mut().unwrap();
+            // The activation job stamped this core on another thread, possibly
+            // after this round read its clock.
+            self.now = self.now.max(active.core.now());
             if let Some(end) = self.cutoff {
                 active.roster.tighten(end);
             }
@@ -159,8 +162,6 @@ impl Writer {
                 execution,
                 active.statement.clone(),
             )));
-            // Activation may read the clock after this turn began.
-            self.now = self.now.max(active.core.now());
             let membership = active.initial_membership.clone();
             self.attempt_input(AttemptInput::Bootstrap)?;
             self.attempt_input(AttemptInput::Membership(membership))?;

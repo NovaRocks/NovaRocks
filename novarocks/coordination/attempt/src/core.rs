@@ -144,6 +144,11 @@ impl Core {
         )
     }
 
+    /// The latest time this core has decided at. No later input may precede it.
+    pub const fn now(&self) -> Time {
+        self.now
+    }
+
     fn from_start(start: AttemptStart, price: crate::dispatch::TaskPricing) -> Result<Self, Error> {
         let AttemptStart {
             activation,
@@ -316,10 +321,6 @@ impl Core {
                 body,
             }),
         });
-    }
-    /// The latest time this attempt has observed, starting at its activation.
-    pub const fn now(&self) -> Time {
-        self.now
     }
     /// A failed local reader cannot be recovered by reopening a remote subscription.
     pub fn reader_failed(&mut self, failure: crate::failure::HostProjectedFailure) {

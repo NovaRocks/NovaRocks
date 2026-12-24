@@ -16,6 +16,8 @@
 // under the License.
 
 use super::*;
+use novarocks_attempt::input::AttemptInput;
+use novarocks_coordination_types::MonotonicClock;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn activation_pending_at_failure_still_closes_the_original_split_source() {
@@ -31,6 +33,27 @@ async fn activation_pending_at_failure_still_closes_the_original_split_source() 
         assert!(rig.peer.applied_requests().is_empty());
         rig.drain(false).await;
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn activation_prepared_after_the_round_clock_was_read_still_starts_the_attempt() {
+    let mut rig = Rig::new().await;
+    let mut c = rig.start(None).await;
+    rig.worker(&c);
+    // The activation job stamps its core on another thread. It can finish after
+    // the writer read this round's clock and still enter this round's batch.
+    let clock = rig.bootstrap.as_ref().unwrap().clock.clone();
+    let prepared_at = MonotonicClock::now(clock.as_ref()).saturating_add(Duration::from_millis(1));
+    c.slot().slot.with_prepared(|material| {
+        material
+            .core
+            .apply(prepared_at, AttemptInput::Timer)
+            .unwrap();
+    });
+    let outcome = c.outcome(&[]).await;
+    assert!(outcome.is_ok(), "{outcome:?}");
+    rig.finish(c, false).await;
+    rig.drain(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
