@@ -6,9 +6,9 @@ status: active
 supersedes: [ADR-0050]
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0388
+  - id: ADR-0390
     scope: "Only the limits of 262,144 expression nodes and 256 levels of expression depth in the M1 structural limits. Keep the single static completion and every other rule."
-    link: "ADR-0388-guard-deep-expressions-by-stack-growth-and-planning-time.md"
+    link: "ADR-0390-guard-deep-expressions-by-stack-growth-and-planning-time.md"
 date: 2026-09-20
 provenance:
   - "discussion: 2026-09-09 final physical-plan contract design"

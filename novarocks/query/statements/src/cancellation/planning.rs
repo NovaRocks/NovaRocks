@@ -17,7 +17,7 @@
 
 //! The one timing rule of every planning flow.
 //!
-//! Design: ADR-0388 (docs/adr/ADR-0388-guard-deep-expressions-by-stack-growth-and-planning-time.md)
+//! Design: ADR-0390 (docs/adr/ADR-0390-guard-deep-expressions-by-stack-growth-and-planning-time.md)
 
 use super::QueryCancellationView;
 use novarocks_sql::compiler::SqlCompileError;

@@ -21,7 +21,7 @@
 //! the way down, or that reads only some children, returns
 //! [`Visit::SkipChildren`] and walks the positions it needs itself.
 //!
-//! Design: ADR-0388 (docs/adr/ADR-0388-guard-deep-expressions-by-stack-growth-and-planning-time.md)
+//! Design: ADR-0390 (docs/adr/ADR-0390-guard-deep-expressions-by-stack-growth-and-planning-time.md)
 
 use std::convert::Infallible;
 

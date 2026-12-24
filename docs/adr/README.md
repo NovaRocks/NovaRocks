@@ -449,6 +449,7 @@ code-anchors:
 
 ### sql-compiler
 
+- [ADR-0390](ADR-0390-guard-deep-expressions-by-stack-growth-and-planning-time.md) — 深表达式为何不设层数和数量上限，怎样防止栈溢出和重复展开，规划时间怎样限制（active，部分替代 ADR-0153 的表达式节点数与深度限制）
 - [ADR-0382](ADR-0382-bind-function-preimages-and-decide-scan-residuals-in-fe.md) — 选中重载如何提供原像，TRY 内何时能改写，FE 如何决定扫描残式（active，部分替代 ADR-0327 的 R1、R3 和读取与变更条款）
 - [ADR-0327](ADR-0327-separate-predicate-movement-from-scan-constraints.md) — 谓词移动、求值需求、必要扫描域及 runtime filter 放置（active，普通位置的两类报错例外、读取撤除及物理包变更见 ADR-0382）
 - [ADR-0374](ADR-0374-keep-sql-completion-independent-of-estimated-batch-bytes.md) — SQL 补全按请求身份和语义校验，MV 在核验后按身份去重（active，部分替代 ADR-0338 第 4 条）
@@ -537,7 +538,7 @@ code-anchors:
 - [ADR-0224](ADR-0224-mv-document-capacity-comes-from-real-boundaries.md) — ProviderRead 命名空间为何保留版本累计事实而撤销独立字节配额，冻结策略变化为何沿既有 plan revision 隔离原生岛（active；其余资源门、单值表示与唯一 compiled 路径保留；薄清单条目/名字/token固定界由 ADR-0227 部分替代，其余文档边界保留，旧 P 的 u16 来源数例证由 ADR-0326 替代）
 - ADR-0073 — SQL compiler 为何先完成全部 binding 分析物化、再冻结 statistics 并以无 catalog 的第二阶段优化封存（active）
 - ADR-0040 — SQL compiler 为何先完成依赖倒置闭包、再进行独立 crate 物理迁移（active）
-- ADR-0153 — 完成的 PhysicalPlan 为何是唯一静态执行权威，首次 Task 提交为何关闭替换窗口（active；其中「首次提交关闭替换窗口 / DispatchSeal」规则已由 ADR-0161 的一次激活与固定版本恢复替换，其余仍有效）
+- ADR-0153 — 完成的 PhysicalPlan 为何是唯一静态执行权威，首次 Task 提交为何关闭替换窗口（active；其中「首次提交关闭替换窗口 / DispatchSeal」规则已由 ADR-0161 的一次激活与固定版本恢复替换，表达式节点数与深度限制由 ADR-0388 撤销，其余仍有效）
 - [ADR-0100](ADR-0100-constant-folding-reuses-execution-kernels-through-an-injected-port.md) — 常量折叠为何复用执行语义，并对无法一致表示的结果拒绝折叠（active；请求词汇与旧实现映射由 ADR-0191 部分替代，端口和无状态单例由 ADR-0242 部分替代；规则阶段、可选求值和结果准入保留）
 - ADR-0145 — 查询语义为何先于 per-attempt execution access 冻结，重试为何不得重新规划或携带秘密（active）
 
@@ -555,6 +556,7 @@ code-anchors:
 - ADR-0042 — sealed DistributedPlan 为何以单一只读契约服务跨 owner encoder（superseded → ADR-0050）
 ### sql-language
 
+- [ADR-0390](ADR-0390-guard-deep-expressions-by-stack-growth-and-planning-time.md) — 输出别名为何只在 ORDER BY 中可见，排序键和 FULL JOIN USING 的公共列怎样绑定（active，部分替代 ADR-0153 的表达式节点数与深度限制）
 - [ADR-0298](ADR-0298-bind-trino-session-properties-to-role-and-query-owners.md) — Trino 会话声明如何结合角色缺省、语句期限及递归收敛探测（active，部分替代会话属性 ADR-0222 第 9 条）
 
 - [ADR-0289](ADR-0289-scalar-sql-json-path-is-a-checked-call-request.md) — 三个 SQL/JSON 标量入口如何共用路径、行错误及原有求值规则（active）

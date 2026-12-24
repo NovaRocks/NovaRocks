@@ -1,5 +1,5 @@
 ---
-id: ADR-0385
+id: ADR-0390
 title: "Guard deep expressions by stack growth and a planning time limit"
 domain: [sql-compiler, sql-language]
 status: active
@@ -12,7 +12,7 @@ partially-supersedes:
 related:
   - "ADR-0238-self-contained-expression-units-and-explicit-environments.md"
   - "ADR-0261-trino-sql-without-syntax-extensions.md"
-  - "ADR-0298-inherit-session-values-from-startup-configuration.md"
+  - "ADR-0298-bind-trino-session-properties-to-role-and-query-owners.md"
 date: 2026-12-24
 provenance:
   - "discussion: 2026-12-18 to 2026-12-24 deep expressions, name binding and planning time"
@@ -22,6 +22,8 @@ code-anchors:
   - "novarocks/sql/planner/src/optimizer/scalar/walk.rs (walk_scalar)"
   - "novarocks/scalar/expression/src/evaluator/guarded.rs (drive_with_lexical)"
   - "novarocks/scalar/expression-types/src/control.rs (invocation)"
+  - "novarocks/query/statements/src/cancellation/planning.rs (within_planning_limit)"
+  - "novarocks/server/coordinator/src/connector/application.rs (until_stopped)"
   - "novarocks/sql/planner/src/analyzer/order_by.rs"
   - "novarocks/sql/planner/src/planner/logical/build/relation.rs"
 ---
@@ -57,7 +59,7 @@ code-anchors:
 1. **深度不是拒绝理由。** 沿用户表达式的递归，要么带栈保护，要么改用工作列表，不得因为层数拒绝。只读遍历使用公用函数 `walk_expression` 和 `walk_scalar`，栈保护、检查点和提前停止都由它们提供。
 2. **不把表达式复制到引用处。** 分析、规划和改写遇到被多次引用的表达式，要给它一个列或 `Let`，各处引用同一个定义。直接的列引用和常量除外。编译结果也不逐层保存完整的外层信息，否则大小按层数的平方增长。
 3. **单元不设定义数和展开量上限。** 编号是受检的 `u32`，装不下时报资源错误。引用、作用域、无环和形状检查照旧，它们保证的是正确性。
-4. **每一段规划都有时间限制。** `query.max-planning-time` 默认 10 分钟，从名字绑定和权限检查完成算起，到计划包冻结为止，包括等待统计和元数据的时间。由推进这段规划的流程负责开始和结束。新增一条规划流程时必须接入同一个计时函数，新增的长遍历必须有检查点。会话属性按 ADR-0298 从启动配置继承。
+4. **每一段规划都有时间限制。** `query.max-planning-time` 默认 10 分钟，从名字绑定和权限检查完成算起，到计划包冻结为止，包括等待统计和元数据的时间。由推进这段规划的流程负责开始和结束。新增一条规划流程时必须接入同一个计时函数，新增的长遍历必须有检查点。等待 Connector 的只读调用时要同时监听停止（`until_stopped`），到期后丢弃这次调用，不依赖每个 Connector 自己响应。会话属性按 ADR-0298 从启动配置继承。
 
 名字解析按第 2 条确定，并与 Trino 一致。
 
