@@ -235,8 +235,6 @@ async fn retired_inflight_dial_cannot_publish_or_delete_its_replacement_generati
     assert!(runtime.cached_channel(&key).is_some());
 }
 
-mod subscription_capacity;
-
 #[tokio::test(start_paused = true)]
 async fn completion_at_the_original_deadline_cannot_publish_a_ready_connection() {
     let runtime = data_runtime(tokio::runtime::Handle::current());

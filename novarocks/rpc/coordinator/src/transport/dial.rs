@@ -39,8 +39,8 @@ impl From<&WorkerCalls> for DialInputs {
     }
 }
 
-/// Register synchronously before a caller can race a returned stream slot
-/// or abandon its own wait. A rejection returns the still-unpolled job.
+/// Register synchronously before a caller can abandon its own wait.
+/// A rejection returns the still-unpolled job.
 pub(super) fn start(runtime: &WorkerCalls, selection: DialSelection) -> DialWait {
     let DialSelection { wait, job } = selection;
     if let Some(job) = job {
@@ -151,6 +151,9 @@ async fn dial(
             times
         };
         endpoint
+            .initial_connection_window_size(
+                novarocks_rpc_transport::rpc_lane::H2_SUBSCRIPTION_CONNECTION_WINDOW,
+            )
             .http2_keep_alive_interval(times.0)
             .keep_alive_timeout(times.1)
     } else {
@@ -171,18 +174,11 @@ async fn dial(
         .await
         .map_err(ChannelAcquisitionError::failed_connection)?;
     // One Channel is one connection; its stream positions live with it.
-    let bind = |created| {
-        #[cfg(novarocks_dev_controls)]
-        if probe {
-            return RpcLaneChannel::for_subscription_probe(created, &inputs.admission);
-        }
-        RpcLaneChannel::new(
-            created,
-            RpcLane::coordinator(key.lane),
-            Some(&inputs.admission),
-        )
-    };
-    Ok(bind(created))
+    Ok(RpcLaneChannel::new(
+        created,
+        RpcLane::coordinator(key.lane),
+        Some(&inputs.admission),
+    ))
 }
 
 #[cfg(test)]

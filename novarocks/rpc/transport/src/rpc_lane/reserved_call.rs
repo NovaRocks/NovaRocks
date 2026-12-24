@@ -75,58 +75,15 @@ impl SelectedRpcCall {
         }
         Service::poll_ready(&mut self.channel.channel, cx).map_err(Into::into)
     }
-    /// Transfer the SAME SDK-ready clone into a local physical quote, never
-    /// Drop/reacquire its Buffer qualification. A stream refusal retains only
-    /// that selected SDK state; it holds no stream, Class, dial or Joint grant.
-    /// Register stream_ready_notified BEFORE retrying this author.
-    pub fn try_reserve_qualified_in(
-        source: &mut Option<Self>,
-        target: &mut Option<ReservedRpcCall>,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StdError>> {
-        if target.is_some() {
-            return Poll::Ready(Err("RPC qualified call receiver is occupied".into()));
-        }
-        let Some(selected) = source.as_mut() else {
-            return Poll::Ready(Err("RPC SDK source is absent".into()));
-        };
-        match selected.poll_sdk_ready(cx) {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(Err(error)) => return Poll::Ready(Err(error)),
-            Poll::Ready(Ok(())) => {}
-        }
-        let permit = match Arc::clone(&selected.channel.gate.semaphore).try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(tokio::sync::TryAcquireError::NoPermits) => return Poll::Pending,
-            Err(tokio::sync::TryAcquireError::Closed) => {
-                return Poll::Ready(Err("RPC lane stream gate closed".into()));
-            }
-        };
-        if selected
-            .channel
-            .outgoing_admission
-            .as_ref()
-            .is_some_and(RpcTransportAdmission::coordinator_outgoing_is_closed)
-        {
-            drop(permit);
-            return Poll::Ready(Err("coordinator outgoing RPC transport closed".into()));
-        }
-        selected.channel.reserved = Some(permit);
-        let selected = source.take().expect("same original SDK-qualified source");
-        *target = Some(ReservedRpcCall {
-            channel: Some(selected.channel),
-        });
-        Poll::Ready(Ok(()))
-    }
-    /// Retain one SDK instance through every wait. The subscription gate
-    /// is used for routing to an available long-lived socket and follows
-    /// the open body. Isolated short reads and control rely on peer SETTINGS.
+    /// Retain one SDK instance through every wait. Subscriptions, short reads
+    /// and lifecycle control only wait for that instance. Every other method
+    /// also takes a local stream position, which follows the open body.
     pub async fn reserve(mut self, method: RpcMethod) -> Result<ReservedRpcCall, StdError> {
         if !matches!(method.contract().traffic, RpcTrafficClass::Coordinator(lane) if RpcLane::coordinator(lane) == self.lane())
         {
             return Err("RPC method does not match Coordinator channel".into());
         }
-        if uses_peer_stream_limit(method) {
+        if bypasses_local_streams(method) {
             std::future::poll_fn(|cx| self.poll_sdk_ready(cx)).await?;
         } else {
             std::future::poll_fn(|cx| Service::poll_ready(&mut self.channel, cx)).await?;
@@ -142,25 +99,6 @@ impl SelectedRpcCall {
 }
 
 impl RpcLaneChannel {
-    /// Claim the observed stream without waiting behind a long subscription.
-    /// Losing this race sends the caller back to its pool. The selected clone
-    /// still needs normal SDK readiness and an outgoing admission check.
-    pub fn try_select_subscription(&self) -> Result<Option<SelectedRpcCall>, StdError> {
-        if self.lane() != RpcLane::Observation {
-            return Err("subscription requires an observation channel".into());
-        }
-        let permit = match Arc::clone(&self.gate.semaphore).try_acquire_owned() {
-            Ok(permit) => permit,
-            Err(tokio::sync::TryAcquireError::NoPermits) => return Ok(None),
-            Err(tokio::sync::TryAcquireError::Closed) => {
-                return Err("RPC lane stream gate closed".into());
-            }
-        };
-        let mut selected = self.select_local_call();
-        selected.channel.reserved = Some(permit);
-        Ok(Some(selected))
-    }
-
     /// Freeze this original connection as the source for local attempts.
     /// The caller must keep/recheck the cache's original generation itself.
     pub fn select_local_call(&self) -> SelectedRpcCall {
@@ -237,14 +175,6 @@ impl fmt::Debug for ReservedRpcCall {
 }
 
 impl ReservedRpcCall {
-    /// Tie pool reclamation to the actual subscription position. An unused
-    /// reservation drops the guard after returning its raw stream permit.
-    pub fn retain_until_stream_exit(&mut self, guard: impl Send + Sync + 'static) {
-        let channel = self.channel.as_mut().expect("original reserved call");
-        assert!(channel.reserved.is_some() && channel.subscription_exit.is_none());
-        channel.subscription_exit = Some(Box::new(guard));
-    }
-
     /// Consume the original ready instance. The caller checks its generation
     /// and budget immediately before submission and observes the actual call.
     pub fn submit(
@@ -257,15 +187,15 @@ impl ReservedRpcCall {
             return Box::pin(async { Err("RPC reserved call was already consumed".into()) });
         };
         let reserved = channel.reserved.take();
-        if reserved.is_none()
-            && !RpcMethod::from_path(request.uri().path()).is_some_and(|method| {
-                uses_peer_stream_limit(method)
-                    && RpcLane::of(method.contract().traffic) == channel.lane()
-            })
-        {
+        let bypass = RpcMethod::from_path(request.uri().path()).filter(|&method| {
+            bypasses_local_streams(method)
+                && RpcLane::of(method.contract().traffic) == channel.lane()
+        });
+        if reserved.is_none() && bypass.is_none() {
             return Box::pin(async { Err("RPC method requires a local stream position".into()) });
         }
-        channel.submit(request, reserved, check, submitted)
+        let counted = reserved.is_some() || bypass == Some(RpcMethod::SubscribeTaskStatus);
+        channel.submit(request, reserved, counted, check, submitted)
     }
 }
 

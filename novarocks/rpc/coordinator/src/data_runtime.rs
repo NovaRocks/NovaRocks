@@ -99,7 +99,7 @@ impl RpcChannelKey {
     }
 }
 
-/// Stable cache position. Only long subscriptions may grow beyond the base pool.
+/// Stable cache position in a pool whose connection count is fixed.
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub struct RpcChannelSlot {
     pub(super) key: RpcChannelKey,
@@ -116,8 +116,6 @@ pub struct CachedRpcChannel {
 /// One immutable publication template, shared by the cache and escaped identities.
 /// Actual calls clone the channel to obtain their own poll/readiness state.
 struct CachedRpcChannelBody {
-    #[cfg(novarocks_dev_controls)]
-    probe: Option<novarocks_dev_controls::scope::ControlCancellation>,
     channel: RpcLaneChannel,
     slot: RpcChannelSlot,
     generation: Arc<DialGeneration>,
@@ -144,11 +142,6 @@ impl CachedRpcChannel {
         self.is_retired() || self.slot().key.peer_retired()
     }
 
-    /// Read-only component identity; grants no selection or dial authority.
-    #[cfg(novarocks_dev_controls)]
-    pub fn probe_slot(&self) -> usize {
-        self.slot().index
-    }
     #[cfg(any(test, novarocks_dev_controls))]
     pub fn same_generation_for_test(&self, other: &Self) -> bool {
         self.slot() == other.slot()
@@ -179,8 +172,6 @@ impl RpcChannelCacheRow {
 
 /// The connections of one Backend process, endpoint and lane.
 struct LanePool {
-    identity: Arc<()>,
-    opening: usize,
     next: usize,
     rows: Vec<Option<RpcChannelCacheRow>>,
 }
@@ -267,15 +258,7 @@ impl ChannelPools {
                 coordinator_lane_connections(key.lane)
             };
             rows.resize_with(slots, || None);
-            self.pools.insert(
-                key.clone(),
-                LanePool {
-                    identity: Arc::new(()),
-                    opening: 0,
-                    next: 0,
-                    rows,
-                },
-            );
+            self.pools.insert(key.clone(), LanePool { next: 0, rows });
         }
         Ok(self.pools.get_mut(key).expect("pool admitted above"))
     }
@@ -286,23 +269,7 @@ pub(crate) use dial::{ChannelRoute, DialJob, DialSelection, DialWait};
 
 impl LanePool {
     fn select_slot(&mut self, key: &RpcChannelKey) -> RpcChannelSlot {
-        // The subscription semaphore follows the response body. Prefer
-        // another slot to waiting behind long streams when skew develops.
-        // A cold slot still gets its turn, so the pool can reach full size.
-        let index = if key.is_subscription() {
-            (0..self.rows.len())
-                .map(|offset| (self.next + offset) % self.rows.len())
-                .find(|&index| match &self.rows[index] {
-                    Some(RpcChannelCacheRow::Ready(channel)) => {
-                        channel.channel().available_streams() != 0
-                    }
-                    Some(RpcChannelCacheRow::Dialing(_)) => false,
-                    None => true,
-                })
-                .unwrap_or(self.next)
-        } else {
-            self.next
-        };
+        let index = self.next;
         self.next = (index + 1) % self.rows.len();
         RpcChannelSlot {
             key: key.clone(),
@@ -687,12 +654,6 @@ impl WorkerCalls {
 
 #[cfg(novarocks_dev_controls)]
 impl CachedRpcChannel {
-    pub fn probe_usage(&self) -> (usize, usize) {
-        (
-            self.channel().stream_limit(),
-            self.channel().available_streams(),
-        )
-    }
     pub fn channel_for_test(&self) -> &RpcLaneChannel {
         self.channel()
     }
@@ -700,6 +661,3 @@ impl CachedRpcChannel {
 
 #[cfg(test)]
 mod tests;
-
-mod subscription;
-pub(super) use subscription::SubscriptionRoute;

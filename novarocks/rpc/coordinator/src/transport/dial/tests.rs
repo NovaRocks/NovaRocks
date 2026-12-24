@@ -4,7 +4,9 @@
 //! An expired job must return its physical admission before the next probe.
 
 use super::*;
-use crate::transport::cold_dial::{ControlPeer, wait_for_open_idle};
+use crate::transport::cold_dial::{ControlPeer, ObservationPeer, bookmark, wait_for_open_idle};
+use novarocks_proto::novarocks as wire;
+use novarocks_rpc_transport::rpc_lane::coordinator_lane_connections;
 
 #[tokio::test]
 async fn completed_control_handshake_delivered_late_releases_io_and_the_original_slot() {
@@ -50,4 +52,57 @@ async fn completed_control_handshake_delivered_late_releases_io_and_the_original
         result = tokio::time::timeout_at(until, peer.probe()) => drop(result.unwrap()),
     }
     peer.drain().await;
+}
+
+/// Four subscribers stop reading on one connection. Neither their full stream
+/// windows nor their many buffered small frames may block or close it.
+#[tokio::test]
+async fn stalled_subscriptions_leave_their_shared_connection_usable() {
+    let full_window = wire::TaskStatusStreamEvent {
+        event: Some(wire::task_status_stream_event::Event::TaskStatus(
+            wire::TaskStatus {
+                identity: Some(wire::TaskIdentity {
+                    worker_process_id: Some(wire::WorkerProcessId {
+                        value: vec![7; 300 * 1024],
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )),
+        ..Default::default()
+    };
+    for (event, backlog) in [(full_window, 1), (bookmark(1), 1000)] {
+        ObservationPeer::run(async |runtime, peer| {
+            let key = peer
+                .client
+                .channel_key(RpcMethod::SubscribeTaskStatus)
+                .unwrap();
+            let mut streams = Vec::new();
+            for _ in 0..5 {
+                streams.push(peer.open().await);
+                // Return the rotation to the first connection of the pool.
+                for _ in 1..coordinator_lane_connections(key.lane) {
+                    runtime.select_slot(&key).unwrap();
+                }
+            }
+            let connection = streams[0].connection;
+            assert!(streams.iter().all(|s| s.connection == connection));
+            let mut reading = streams.pop().unwrap();
+            for stalled in &streams {
+                for _ in 0..backlog {
+                    stalled.events.send(event.clone()).await.unwrap();
+                }
+                // The server took the last event out of its queue.
+                drop(stalled.events.reserve().await.unwrap());
+            }
+            reading.advance(2).await;
+            for stalled in &mut streams {
+                for _ in 0..backlog {
+                    assert_eq!(stalled.status.message().await.unwrap(), Some(event.clone()));
+                }
+            }
+        })
+        .await;
+    }
 }

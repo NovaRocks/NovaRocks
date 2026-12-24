@@ -266,16 +266,12 @@ impl CoordinatorTestSession {
     ) -> Result<(), String> {
         let scope = self.role.scope().clone();
         let statement = self.statement.clone();
-        let control_rpc = self.control_rpc.clone();
         let close = self.connector.close.clone();
         let maintenance = self.maintenance.clone();
         self.cleanup = Some(
             std::thread::Builder::new()
                 .name("coordinator-test-connector-cleanup".into())
                 .spawn(move || {
-                    if let Some(control) = control_rpc {
-                        control.drive_probe(&scope);
-                    }
                     scope.wait_closed();
                     diagnostics.close_observation();
 

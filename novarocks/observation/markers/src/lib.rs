@@ -216,7 +216,6 @@ marker_registry! {
     FINAL_NODE_EXECUTION_READ_HELD => ("NOVAROCKS_FINAL_NODE_EXECUTION_READ_HELD", NodeExecution, FaultInjection, ["execution_id", "backend_index", "token"]),
     NODE_EXECUTION_HEADER_BEFORE_WORKER_HELD => ("NOVAROCKS_NODE_EXECUTION_HEADER_BEFORE_WORKER_HELD", NodeExecution, FaultInjection, ["execution_id", "backend_index", "token"]),
     NODE_EXECUTION_EARLY_ABORT_ACCEPTED => ("NOVAROCKS_NODE_EXECUTION_EARLY_ABORT_ACCEPTED", NodeExecution, FaultInjection, ["execution_id", "backend_index", "token"]),
-    SUBSCRIPTION_POOL_EVENT => ("NOVAROCKS_SUBSCRIPTION_POOL_EVENT", Coordinator, FaultInjection, ["backend", "event", "slot"]),
     TASK_EXCHANGE_OPEN_ACK => ("NOVAROCKS_TASK_EXCHANGE_OPEN_ACK", Coordinator, FaultInjection, ["execution_id", "backend", "operation_id"]),
     NODE_EXECUTION_CLEANUP_SENT => ("NOVAROCKS_NODE_EXECUTION_CLEANUP_SENT", Coordinator, FaultInjection, ["execution_id", "backend", "kind", "wait_ms"]),
     SUBSCRIPTION_CONNECTION_CLOSED => ("NOVAROCKS_SUBSCRIPTION_CONNECTION_CLOSED", NodeExecution, Observation(TaskProtocol), ["connection_id", "peer", "stage", "detail"]),

@@ -5,6 +5,10 @@ domain: [distributed-query-lifecycle, memory-governance]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0383
+    scope: "Default keepalive values in decision 3 and subscription expansion in decision 4. Keep liveness per node execution, grouped connections, withdrawable waits and the pre-submission check."
+    link: "ADR-0383-keep-status-subscriptions-on-fixed-connections.md"
 partially-supersedes:
   - id: ADR-0161
     scope: "Rules 3, 5, 10 and 12 on participation setup, tickets, normal close and retirement evidence. Accepted before installation, domain ordering and actual exit remain active."
@@ -37,7 +41,7 @@ code-anchors:
   - "novarocks/server/coordinator/src/coordination/writer.rs (Writer::step)"
   - "novarocks/server/coordinator/src/task_execution/closing/record.rs (CloseRecord::settle)"
   - "novarocks/coordination/worker-decisions/src/node_execution.rs (NodeExecutionCore::abandonment_deadline, NodeExecutionCore::request_close)"
-  - "novarocks/rpc/coordinator/src/data_runtime/subscription.rs (SubscriptionOpening::route)"
+  - "novarocks/rpc/coordinator/src/data_runtime.rs (LanePool::select_slot)"
 ---
 
 ## 问题

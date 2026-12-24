@@ -309,8 +309,12 @@ pub fn operation_method(kind: OperationKind, only_close_destinations: bool) -> R
 
 /// HTTP/2 probes detect a broken connection. They provide no evidence of
 /// progress on any particular subscription.
-pub const SUBSCRIPTION_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(60);
-pub const SUBSCRIPTION_KEEPALIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+///
+/// Both ends use these values. Their sum must stay below the default
+/// `query.remote-task.max-error-duration`. The coordinator then closes a dead
+/// connection and can resubscribe before it gives up on that Worker.
+pub const SUBSCRIPTION_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(20);
+pub const SUBSCRIPTION_KEEPALIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[cfg(test)]
 mod tests {
