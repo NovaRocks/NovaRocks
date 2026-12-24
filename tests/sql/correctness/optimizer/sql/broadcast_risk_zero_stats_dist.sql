@@ -17,7 +17,7 @@
 
 CREATE SCHEMA IF NOT EXISTS ${case_db};
 USE ${case_db};
-SET SESSION novarocks_disable_optimizer_rules = 'JoinReorder,JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 -- Assert the selected distribution and the edge contract, without node numbers.
 -- @skip_result_check=true
 -- @result_contains=HASH JOIN (PARTITIONED, INNER

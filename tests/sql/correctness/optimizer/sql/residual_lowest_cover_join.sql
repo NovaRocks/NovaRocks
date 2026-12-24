@@ -24,7 +24,8 @@ CREATE TABLE ${case_db}.residual_lcj_a (k INT, bucket INT, payload INT);
 CREATE TABLE ${case_db}.residual_lcj_b (k INT, bucket INT, payload INT);
 CREATE TABLE ${case_db}.residual_lcj_c (k INT, flag INT, payload INT);
 
-SET SESSION novarocks_disable_optimizer_rules = 'JoinReorder,JoinCommutativity';
+SET SESSION join_reordering_strategy = 'NONE';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
 -- @skip_result_check=true
 -- @result_contains=INNER, eq: [a.k = b.k]

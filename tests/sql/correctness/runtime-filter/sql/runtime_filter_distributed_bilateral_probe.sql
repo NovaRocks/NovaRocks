@@ -23,17 +23,11 @@
 --    of the lower join's own filter built on t2.k.
 -- 2. Force both joins to partition on k so probes must cross real
 --    HASH_PARTITIONED exchanges to reach either scan.
--- 3. Pin the join order to the literal left-deep shape written below by
---    disabling JoinAssociativity/JoinCommutativity (both legs, identically):
---    for a 3-relation chain the DP/greedy multi-join-reorder pass is a no-op
---    (n=3 <= max_reorder_node_use_exhaustive default 4 — see
---    pass_skips_small_chain_left_to_associativity in
---    multi_join_reorder/pass.rs), so those two Cascades rules are the ONLY
---    mechanism that could re-associate the chain or flip build/probe sides,
---    independent of the DP/greedy toggles below. Without pinning them, the
---    cost search is free to pick a different pairing/build-probe split than
---    written, making the transitive-equivalence path non-deterministic
---    across ANALYZE stats drift.
+-- 3. Pin the join order to the literal left-deep shape written below with
+--    join_reordering_strategy = 'NONE', and its build sides by disabling
+--    JoinCommutativity (both legs, identically). Without pinning them, the
+--    cost search is free to pick a different order or build side than written,
+--    making the transitive-equivalence path depend on ANALYZE stats drift.
 -- 4. Prove the bilateral placement drops NO rows: RF-on and RF-off must
 --    return the identical fingerprint end-to-end under a real cross-process
 --    1FE+3BE cluster.
@@ -78,15 +72,13 @@ ANALYZE ${case_db}.rf_dist_bi_t3;
 -- build-size/selectivity gates so the M3 bilateral placement is exercised
 -- deterministically regardless of ANALYZE stats shape (mirrors
 -- tests/sql/correctness/runtime-filter/sql/runtime_filter_cross_fragment_shuffle.sql for the
--- single-join case). JoinAssociativity/JoinCommutativity are disabled below
--- (both legs) to pin the join order to the literal left-deep chain written.
+-- single-join case). The order and the build sides stay as written.
 SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240;
 SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
 SET SESSION join_distribution_type = 'PARTITIONED';
-SET SESSION novarocks_cbo_enable_dp_join_reorder = false;
-SET SESSION novarocks_cbo_enable_greedy_join_reorder = false;
+SET SESSION join_reordering_strategy = 'NONE';
 
-SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown,JoinAssociativity,JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'RuntimeFilterPushDown,JoinCommutativity';
 SELECT 'bilateral_probe' AS scenario, COUNT(*) AS row_count,
        COALESCE(SUM(t1.v), 0) AS t1_sum, COALESCE(SUM(t2.v), 0) AS t2_sum
 FROM ${case_db}.rf_dist_bi_t1 t1
@@ -94,7 +86,7 @@ JOIN ${case_db}.rf_dist_bi_t2 t2 ON t1.k = t2.k
 JOIN ${case_db}.rf_dist_bi_t3 t3 ON t2.k = t3.k
 WHERE t3.v <= 150;
 
-SET SESSION novarocks_disable_optimizer_rules = 'JoinAssociativity,JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 -- The transitive filter is the one BUILT on t3.k (the top join's build side).
 -- Proving IT (not J_ab's own local t1.k=t2.k filter) lands on TWO scans is
 -- the bilateral/transitive M3 claim: the filter built on t3.k must appear as
