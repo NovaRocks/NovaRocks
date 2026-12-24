@@ -25,6 +25,8 @@ pub(crate) mod cte_rewrite;
 pub(crate) mod derive;
 pub(crate) mod estimate;
 pub(crate) mod extract;
+pub(crate) mod hash_join_key;
+pub(crate) mod join_graph;
 pub(crate) mod logical_props;
 pub(crate) mod memo;
 pub(crate) mod memo_copy;
