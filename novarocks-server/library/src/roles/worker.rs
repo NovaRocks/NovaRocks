@@ -24,17 +24,30 @@ use novarocks_worker_server::worker_application::{
     WorkerApplicationError, WorkerApplicationErrorKind, WorkerApplicationHost, WorkerServerConfig,
 };
 
-use novarocks_node_management::role_stop::{RoleStop, role_stop_channel};
+use novarocks_node_management::role_stop::{RoleStop, RoleStopRequest, role_stop_channel};
 
 use crate::scan_io::ScanIoServices;
 
+mod graceful_shutdown;
 mod memory_pressure;
+#[cfg(test)]
+mod test_support;
+#[cfg(test)]
+mod tests;
 
 const SUPERVISION_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
 pub(crate) struct WorkerShutdown {
     pub(crate) signal: RoleStop,
+    pub(crate) graceful: GracefulShutdown,
     pub(crate) activity: Option<novarocks_worker::WorkerLocalActivity>,
+}
+
+/// A completed graceful shutdown stops the role through its ordinary request.
+#[derive(Clone)]
+pub(crate) struct GracefulShutdown {
+    pub(crate) request: RoleStopRequest,
+    pub(crate) grace_period: Duration,
 }
 
 /// Runs one already-composed Backend role until its process owner requests
@@ -51,6 +64,7 @@ pub(crate) async fn run_until_shutdown(
     events: &crate::supervisor::RoleEvents,
 ) -> Result<(), WorkerApplicationError> {
     let shutdown = &mut stop.signal;
+    let graceful = &stop.graceful;
     let management_stop = shutdown.clone();
     let local_memory = config.local_memory.clone();
     let pressure = config.process_memory.pressure.clone().ok_or_else(|| {
@@ -83,7 +97,15 @@ pub(crate) async fn run_until_shutdown(
     stop.activity = Some(activity);
     host.start_refresh();
     let pressure = memory_pressure::install(shutdown, &host, local_memory, pressure);
-    supervise(host, pressure, scan_io, shutdown, Duration::from_secs(30)).await
+    supervise(
+        host,
+        pressure,
+        scan_io,
+        shutdown,
+        graceful,
+        Duration::from_secs(30),
+    )
+    .await
 }
 
 #[expect(
@@ -95,6 +117,7 @@ async fn supervise(
     mut pressure: memory_pressure::Supervisor,
     scan_io: ScanIoServices,
     shutdown: &RoleStop,
+    graceful: &GracefulShutdown,
     final_window: Duration,
 ) -> Result<(), WorkerApplicationError> {
     let (memory_stop_request, memory_stop) = role_stop_channel();
@@ -114,6 +137,16 @@ async fn supervise(
     } else {
         ready
     };
+    let serving = host.serving_observation();
+    let activity = host.local_activity();
+    let graceful_wait = graceful_shutdown::wait(
+        || serving.snapshot().announces_shutdown(),
+        graceful.grace_period,
+        || activity.active_node_executions(),
+        activity.wait_for_local_work_exit(),
+    );
+    tokio::pin!(graceful_wait);
+    let mut graceful_done = false;
     let primary = match ready {
         Err(error) => Err(error),
         Ok(false) => {
@@ -128,6 +161,11 @@ async fn supervise(
                 _ = shutdown.wait() => {
                     tracing::info!(reason = "shutdown_signal", "backend supervision is stopping");
                     break Ok(());
+                }
+                _ = &mut graceful_wait, if !graceful_done => {
+                    graceful_done = true;
+                    tracing::info!("graceful shutdown completed; requesting the role stop");
+                    graceful.request.request();
                 }
                 _ = tokio::time::sleep(SUPERVISION_POLL_INTERVAL) => {
                     if pressure.exited() && shutdown.requested_at().is_none() {
@@ -161,7 +199,6 @@ async fn supervise(
     };
     let decided_at = shutdown.requested_at().unwrap_or_else(Instant::now);
     pressure.stop();
-    let activity = host.local_activity();
     let report = |until, failure| {
         shutdown.begin_final(novarocks_node_management::role_stop::FinalStop {
             deadline: until,

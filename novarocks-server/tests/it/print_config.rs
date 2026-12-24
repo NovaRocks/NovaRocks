@@ -45,6 +45,11 @@ fn print_config_uses_the_launch_preparation_and_never_initializes_the_role() {
         );
     }
 
+    // Trino deployments write the worker's grace period to every node.
+    let config = pair.fe_config.path().join("config.properties");
+    let original = std::fs::read_to_string(&config).unwrap();
+    std::fs::write(&config, format!("{original}shutdown.grace-period=90s\n")).unwrap();
+
     #[cfg(unix)]
     let original_permissions = {
         use std::os::unix::fs::PermissionsExt;
@@ -95,6 +100,11 @@ fn print_config_uses_the_launch_preparation_and_never_initializes_the_role() {
         policy["value"]["text"],
         "total-reservation-on-blocked-nodes"
     );
+    let grace_period = properties
+        .iter()
+        .find(|row| row["key"] == "shutdown.grace-period")
+        .unwrap();
+    assert_eq!(grace_period["value"]["state"], "accepted-no-effect");
     const SECRET: &str = "0123456789abcdef0123456789abcdef";
     let table = String::from_utf8(table.stdout).unwrap();
     assert!(!table.contains(SECRET));

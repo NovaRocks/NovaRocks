@@ -12,8 +12,10 @@ novarocks-access-control.workspace = true
 async-trait.workspace = true
 axum.workspace = true
 serde = { workspace = true, features = ["derive"] }
+tracing.workspace = true
 
 [dev-dependencies]
+futures.workspace = true
 novarocks-access-control-testkit.workspace = true
 tokio = { workspace = true, features = ["macros", "rt"] }
 tower.workspace = true

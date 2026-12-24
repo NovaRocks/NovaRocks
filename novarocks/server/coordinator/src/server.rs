@@ -827,6 +827,7 @@ pub fn start_coordinator_management_server(
         config.node_version.as_str().to_owned(),
         config.environment.clone(),
         true,
+        host.coordinator_process_id().to_string(),
         config.started_at,
     );
     #[cfg(novarocks_dev_controls)]
@@ -849,16 +850,20 @@ pub fn start_coordinator_management_server(
             #[cfg(novarocks_dev_controls)]
             statement_observation.clone(),
         )
-        .merge(info.routes(access, {
-            let lifecycle = Arc::clone(&serving_reader);
-            move || {
-                let phase = lifecycle.coordinator_serving_phase();
-                NodeInfoLifecycle {
-                    started: phase.ever_ready,
-                    shutting_down: phase.state.is_shutting_down(),
+        .merge(info.routes(
+            access,
+            {
+                let lifecycle = Arc::clone(&serving_reader);
+                move || {
+                    let phase = lifecycle.coordinator_serving_phase();
+                    NodeInfoLifecycle {
+                        started: phase.ever_ready,
+                        shutting_down: phase.state.is_shutting_down(),
+                    }
                 }
-            }
-        }))
+            },
+            None,
+        ))
     };
     #[cfg(novarocks_dev_controls)]
     let diagnostics = if let Some(owner) = &statement_observation {
