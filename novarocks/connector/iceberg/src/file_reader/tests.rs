@@ -23,9 +23,6 @@ use arrow::datatypes::{DataType, Field, Fields};
 use arrow::record_batch::RecordBatch;
 
 use super::*;
-use novarocks_fs::{
-    MinMaxPredicateOp, MinMaxPredicateValue, ScanPredicateDomain, ScanPredicateSource,
-};
 
 // These are physical SDK fixtures: the row values and field IDs are the
 // oracle, independently of the optional Arrow schema hint.
@@ -508,23 +505,13 @@ fn position_path_predicate_reads_related_groups_and_reports_layout_degradation()
                 io_spawner: Arc::new(TokioFileIoSpawner::new(runtime.handle().clone())),
                 range: None,
             };
-            let predicate = ScanPredicate::new(
-                "file_path",
-                ScanPredicateDomain::Range {
-                    op: MinMaxPredicateOp::Eq,
-                    value: MinMaxPredicateValue::ByteArray(target.as_bytes().to_vec()),
-                },
-                ScanPredicateSource::Static,
-            )
-            .with_physical_field_id(crate::delete_semantics::POSITION_FILE_PATH_FIELD_ID);
             let mut matched = Vec::new();
             let m = runtime
-                .block_on(visit_parquet_batches_async_with_options(
+                .block_on(visit_position_deletes_of(
                     &access,
                     &path.to_string_lossy(),
                     Some(size),
-                    FileProjection::RootNames(vec!["file_path".into(), "pos".into()]),
-                    vec![predicate],
+                    &target,
                     context,
                     (
                         default_parquet_reader_sizing(),
@@ -697,23 +684,13 @@ fn small_position_file_reports_whole_probe_even_when_one_group_matches() {
             io_spawner: Arc::new(TokioFileIoSpawner::new(runtime.handle().clone())),
             range: None,
         };
-        let predicate = ScanPredicate::new(
-            "file_path",
-            ScanPredicateDomain::Range {
-                op: MinMaxPredicateOp::Eq,
-                value: MinMaxPredicateValue::ByteArray(b"/data/007.parquet".to_vec()),
-            },
-            ScanPredicateSource::Static,
-        )
-        .with_physical_field_id(crate::delete_semantics::POSITION_FILE_PATH_FIELD_ID);
         let mut positions = Vec::new();
         let metrics = runtime
-            .block_on(visit_parquet_batches_async_with_options(
+            .block_on(visit_position_deletes_of(
                 &access,
                 &path.to_string_lossy(),
                 Some(size),
-                FileProjection::RootNames(vec!["file_path".into(), "pos".into()]),
-                vec![predicate],
+                "/data/007.parquet",
                 context,
                 (
                     default_parquet_reader_sizing(),
@@ -743,16 +720,10 @@ fn small_position_file_reports_whole_probe_even_when_one_group_matches() {
             (metrics.row_groups_read, metrics.row_groups_pruned),
             (1, 15)
         );
-        assert!(
-            receipts
-                .0
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(_, offset, length)| *offset == 0 && *length == Some(size)),
-            "small-file footer probe reads the full object"
-        );
-        assert!(metrics.bytes_read >= size);
+        // The footer probe reads the full object, and nothing follows it.
+        let ranges = receipts.0.lock().unwrap().clone();
+        assert!(matches!(ranges[..], [(_, 0, Some(length))] if length == size));
+        assert_eq!((metrics.read_requests, metrics.bytes_read), (1, size));
         eprintln!(
             "POSITION_SMALL_PROBE coalesce={coalesce} file_bytes={size} physical_ranges={:?} metrics={metrics:?}",
             receipts.0.lock().unwrap()
@@ -814,7 +785,6 @@ fn delete_async_boundaries_preserve_physical_failure_kinds_and_content_corruptio
                 &path.to_string_lossy(),
                 Some(size),
                 FileProjection::All,
-                Vec::new(),
                 context.clone(),
                 default_parquet_reader_sizing(),
                 |_| Ok(()),
@@ -832,7 +802,6 @@ fn delete_async_boundaries_preserve_physical_failure_kinds_and_content_corruptio
             &path.to_string_lossy(),
             Some(size),
             FileProjection::All,
-            Vec::new(),
             context.clone(),
             default_parquet_reader_sizing(),
             |_| Ok(()),
@@ -846,7 +815,6 @@ fn delete_async_boundaries_preserve_physical_failure_kinds_and_content_corruptio
             &missing.to_string_lossy(),
             None,
             FileProjection::All,
-            Vec::new(),
             context,
             default_parquet_reader_sizing(),
             |_| Ok(()),
@@ -926,7 +894,6 @@ fn delete_async_range_admission_retains_resource_exhausted_and_physical_exit() {
             &path.to_string_lossy(),
             Some(size),
             FileProjection::All,
-            Vec::new(),
             context,
             default_parquet_reader_sizing(),
             |_| Ok(()),
@@ -937,4 +904,199 @@ fn delete_async_range_admission_retains_resource_exhausted_and_physical_exit() {
         novarocks_connector_types::ConnectorErrorKind::ResourceExhausted
     );
     runtime.block_on(service.drain()).unwrap();
+}
+
+fn position_delete_fields() -> Vec<Field> {
+    use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
+    let field = |name: &str, ty, id: i32| {
+        Field::new(name, ty, false)
+            .with_metadata([(PARQUET_FIELD_ID_META_KEY.to_owned(), id.to_string())])
+    };
+    vec![
+        field(
+            "file_path",
+            DataType::Utf8,
+            crate::delete_semantics::POSITION_FILE_PATH_FIELD_ID,
+        ),
+        field("pos", DataType::Int64, i32::MAX - 102),
+    ]
+}
+
+fn write_position_deletes(path: &std::path::Path, groups: &[RecordBatch]) {
+    let properties = parquet::file::properties::WriterProperties::builder()
+        .set_statistics_truncate_length(None)
+        .build();
+    let mut writer = parquet::arrow::ArrowWriter::try_new(
+        std::fs::File::create(path).unwrap(),
+        groups[0].schema(),
+        Some(properties),
+    )
+    .unwrap();
+    for group in groups {
+        writer.write(group).unwrap();
+        writer.flush().unwrap();
+    }
+    writer.close().unwrap();
+}
+
+/// The positions a production read of `path` delivers for `target`.
+fn positions_for(
+    path: &std::path::Path,
+    target: &str,
+) -> (Vec<i64>, novarocks_fs::FileMetricsSnapshot) {
+    use novarocks_fs::{
+        FileCancellation, FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let access = FsAccessResolver::new()
+        .resolve_location(
+            novarocks_connector_types::StorageAccessDomainId::from_bytes([1; 32]),
+            path.to_string_lossy(),
+            None,
+        )
+        .unwrap();
+    let context = FileReadContext {
+        turn: None,
+        cancellation: FileCancellation::new(),
+        deadline: None,
+        runtime: Arc::new(TokioFileIoRuntime::new(runtime.handle().clone())),
+        io_spawner: Arc::new(TokioFileIoSpawner::new(runtime.handle().clone())),
+        range: None,
+    };
+    let mut positions = Vec::new();
+    let metrics = runtime
+        .block_on(visit_position_deletes_of(
+            &access,
+            &path.to_string_lossy(),
+            None,
+            target,
+            context,
+            (default_parquet_reader_sizing(), Default::default()),
+            |batch| {
+                let paths = batch.batch.column(0).as_any();
+                let paths = paths.downcast_ref::<StringArray>().unwrap();
+                let rows = batch.batch.column(1).as_any();
+                let rows = rows.downcast_ref::<Int64Array>().unwrap();
+                let matching = paths.iter().zip(rows.values());
+                positions.extend(
+                    matching
+                        .filter(|(path, _)| *path == Some(target))
+                        .map(|(_, row)| *row),
+                );
+                Ok(())
+            },
+        ))
+        .unwrap();
+    (positions, metrics)
+}
+
+/// Give the path column of the first row group the bounds a writer comparing
+/// signed bytes leaves, in the old fields or under no declared order.
+fn state_signed_path_bounds(path: &std::path::Path, bounds: [&str; 2], old_fields: bool) {
+    use parquet::basic::ColumnOrder;
+    use parquet::data_type::ByteArray;
+    use parquet::file::metadata::{ParquetMetaDataReader, ParquetMetaDataWriter};
+    use parquet::file::statistics::Statistics;
+    use std::io::Write;
+
+    let read = |file: &bytes::Bytes| ParquetMetaDataReader::new().parse_and_finish(file);
+    let file = bytes::Bytes::from(std::fs::read(path).unwrap());
+    let metadata = read(&file).unwrap();
+    let mut groups = metadata.row_groups().to_vec();
+    let mut columns = groups[0].columns().to_vec();
+    let [low, high] = bounds.map(|bound| Some(ByteArray::from(bound)));
+    let bounds = Statistics::byte_array(low, high, None, Some(0), old_fields);
+    let column = columns[0].clone().into_builder().set_statistics(bounds);
+    columns[0] = column.build().unwrap();
+    let group = groups[0].clone().into_builder();
+    groups[0] = group.set_column_metadata(columns).build().unwrap();
+    let metadata = metadata.into_builder().set_row_groups(groups).build();
+    let mut bytes = Vec::new();
+    let mut tracked = parquet::file::writer::TrackedWrite::new(&mut bytes);
+    tracked.write_all(&file).unwrap();
+    ParquetMetaDataWriter::new_with_tracked(tracked, &metadata)
+        .with_preserve_page_index_locations(false)
+        .finish()
+        .unwrap();
+    if !old_fields {
+        // The declared orders are the footer's last field: a list header and
+        // one three-byte union for each of the two leaves, then the stop.
+        let end = bytes.len() - 8;
+        let orders = [0x19, 0x2c, 0x1c, 0, 0, 0x1c, 0, 0];
+        assert_eq!(bytes[end - 9..end - 1], orders);
+        let length = u32::from_le_bytes(bytes[end..end + 4].try_into().unwrap()) - 8;
+        bytes.drain(end - 9..end - 1);
+        bytes[end - 8..end - 4].copy_from_slice(&length.to_le_bytes());
+    }
+    let restated = bytes::Bytes::from(bytes);
+    let metadata = read(&restated).unwrap();
+    let statistics = metadata.row_group(0).column(0).statistics().unwrap();
+    assert_eq!(statistics.is_min_max_deprecated(), old_fields);
+    assert_eq!(
+        metadata.file_metadata().column_order(0) == ColumnOrder::UNDEFINED,
+        !old_fields
+    );
+    std::fs::write(path, restated).unwrap();
+}
+
+#[test]
+fn a_path_is_excluded_only_by_bounds_in_a_declared_unsigned_order() {
+    let schema = Arc::new(arrow::datatypes::Schema::new(position_delete_fields()));
+    let group = |rows: [(&str, i64); 2]| {
+        let columns: Vec<ArrayRef> = vec![
+            Arc::new(StringArray::from_iter_values(rows.map(|(path, _)| path))),
+            Arc::new(Int64Array::from_iter_values(rows.map(|(_, row)| row))),
+        ];
+        RecordBatch::try_new(schema.clone(), columns).unwrap()
+    };
+    let (accented, plain) = ("/data/é.parquet", "/data/z.parquet");
+    let groups = [
+        group([(plain, 2), (accented, 5)]),
+        group([("/data/b.parquet", 3), (plain, 7)]),
+    ];
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("deletes.parquet");
+    write_position_deletes(&path, &groups);
+    let (positions, metrics) = positions_for(&path, accented);
+    assert_eq!(positions, [5]);
+    assert_eq!((metrics.row_groups_read, metrics.row_groups_pruned), (1, 1));
+
+    // Signed bytes put the accented path first, so these bounds are the right
+    // ones for their writer and seem to be past the path for anyone else.
+    for old_fields in [true, false] {
+        write_position_deletes(&path, &groups);
+        state_signed_path_bounds(&path, [accented, plain], old_fields);
+        for (target, expected) in [(accented, vec![5]), (plain, vec![2, 7])] {
+            let (positions, _) = positions_for(&path, target);
+            assert_eq!(positions, expected, "{target} old_fields={old_fields}");
+        }
+    }
+}
+
+#[test]
+fn a_stored_row_with_long_statistics_does_not_disturb_its_position() {
+    let nested = Fields::from(vec![Field::new("payload", DataType::Utf8, true)]);
+    let mut fields = position_delete_fields();
+    fields.push(Field::new("row", DataType::Struct(nested.clone()), true));
+    let schema = Arc::new(arrow::datatypes::Schema::new(fields));
+    let payload = StringArray::from(vec!["r".repeat(80 * 1024), "s".into()]);
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(vec![
+            "/data/a.parquet",
+            "/data/b.parquet",
+        ])),
+        Arc::new(Int64Array::from(vec![4, 9])),
+        Arc::new(StructArray::new(nested, vec![Arc::new(payload)], None)),
+    ];
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("with-row.parquet");
+    let batch = RecordBatch::try_new(schema, columns).unwrap();
+    write_position_deletes(&path, &[batch]);
+    let file = std::fs::read(&path).unwrap();
+    let footer = u32::from_le_bytes(file[file.len() - 8..file.len() - 4].try_into().unwrap());
+    assert!(
+        footer > 64 * 1024,
+        "the statistics outgrow the footer probe"
+    );
+    assert_eq!(positions_for(&path, "/data/b.parquet").0, [9]);
 }

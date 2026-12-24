@@ -30,17 +30,16 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::common::{Fixture, collect};
+use crate::common::{Fixture, between, collect};
 use arrow::array::{ArrayRef, Int32Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use novarocks_connector_types::StorageAccessDomainId;
+use novarocks_connector_types::{ConnectorValue, StorageAccessDomainId};
 use novarocks_fs::{
     AsyncFileBatchReader, BoundFile, CacheOptions, DataCachePolicy, FileBatch, FileCancellation,
     FileErrorKind, FileFormat, FileIdentity, FileIoFuture, FileIoJob, FileIoRuntime, FileIoSpawner,
     FileProjection, FileRangeScope, FileRangeService, FileReadContext, FileReadRange,
-    FileReadRequest, FileReaderOptions, FileResult, FsAccessResolver, MinMaxPredicateOp,
-    MinMaxPredicateValue, ReaderSizing, ScanPredicate, ScanPredicateDomain, ScanPredicateSource,
+    FileReadRequest, FileReaderOptions, FileResult, FsAccessResolver, ReaderSizing,
     TokioFileIoRuntime, inspect_parquet_metadata, inspect_parquet_metadata_async, open_file_reader,
     open_file_reader_async,
 };
@@ -240,7 +239,7 @@ fn request_through(
             max_read_rows: NonZeroUsize::new(4096).unwrap(),
             max_read_bytes: 64 * 1024 * 1024,
         },
-        predicates: Vec::new(),
+        predicates: Arc::new([]),
         row_groups: None,
         options: FileReaderOptions::default(),
         cache: None,
@@ -275,22 +274,12 @@ fn service(spawner: Arc<dyn FileIoSpawner>, window: usize) -> Arc<FileRangeServi
 /// indexes are worth loading.
 fn select_first_page_of_second_group(request: &mut FileReadRequest) {
     request.options.enable_parquet_reader_page_index = true;
-    request.predicates.extend(
-        [
-            (MinMaxPredicateOp::Ge, 20_000),
-            (MinMaxPredicateOp::Le, 24_999),
-        ]
-        .map(|(op, value)| {
-            ScanPredicate::new(
-                "id",
-                ScanPredicateDomain::Range {
-                    op,
-                    value: MinMaxPredicateValue::Int32(value),
-                },
-                ScanPredicateSource::Static,
-            )
-        }),
-    );
+    request.predicates = [between(
+        0,
+        Some(ConnectorValue::Integer(20_000)),
+        Some(ConnectorValue::Integer(24_999)),
+    )]
+    .into();
 }
 
 async fn collect_awaited(reader: &mut AsyncFileBatchReader) -> FileResult<Vec<FileBatch>> {
@@ -333,14 +322,7 @@ fn awaited_reader_matches_the_blocking_reader_row_for_row() {
     // Page selection and a predicate over the small fixture.
     let fixture = Fixture::parquet();
     let selective = |request: &mut FileReadRequest| {
-        request.predicates.push(ScanPredicate::new(
-            "id",
-            ScanPredicateDomain::Range {
-                op: MinMaxPredicateOp::Ge,
-                value: MinMaxPredicateValue::Int32(2),
-            },
-            ScanPredicateSource::Static,
-        ));
+        request.predicates = [between(0, Some(ConnectorValue::Integer(2)), None)].into();
         request.row_groups = Some(vec![0]);
         request.options.enable_parquet_reader_page_index = true;
     };

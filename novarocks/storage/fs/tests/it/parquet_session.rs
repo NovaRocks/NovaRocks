@@ -17,15 +17,15 @@
 
 use arrow::array::Int32Array;
 use bytes::BytesMut;
+use novarocks_connector_types::{Bound, ConnectorValue};
 use novarocks_fs::{
-    FileErrorKind, FileFormat, FileIdentity, FileProjection, FileReadRange, MinMaxPredicateOp,
-    MinMaxPredicateValue, PreparedFileInput, ScanPredicate, ScanPredicateDomain,
-    ScanPredicateSource, inspect_parquet_metadata, inspect_parquet_metadata_from_prepared,
+    FileErrorKind, FileFormat, FileIdentity, FileProjection, FileReadRange, PreparedFileInput,
+    inspect_parquet_metadata, inspect_parquet_metadata_from_prepared,
     open_file_reader_with_parquet_inspection, parquet_footer_range, plan_parquet_input_ranges,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
-use crate::common::{Fixture, collect};
+use crate::common::{Fixture, between, collect, segments};
 
 fn prepared_footer(fixture: &Fixture) -> PreparedFileInput {
     let bytes = std::fs::read(fixture.file.location().path()).expect("fixture bytes");
@@ -284,14 +284,12 @@ fn inspection_upgrades_page_index_once_for_later_runs() {
         );
         request.row_groups = Some(vec![run]);
         request.options.enable_parquet_reader_page_index = true;
-        request.predicates.push(ScanPredicate::new(
-            "id",
-            ScanPredicateDomain::Range {
-                op: MinMaxPredicateOp::Ge,
-                value: MinMaxPredicateValue::Int32(2),
-            },
-            ScanPredicateSource::Static,
-        ));
+        request.predicates = [between(
+            0,
+            Some(ConnectorValue::Integer(2)),
+            Some(ConnectorValue::Integer(5)),
+        )]
+        .into();
         let mut reader = open_file_reader_with_parquet_inspection(request, Some(&inspection))
             .expect("open indexed run");
         assert_eq!(
@@ -345,13 +343,13 @@ fn push_decoder_preserves_values_and_absolute_positions_across_disjoint_groups()
     );
     request.row_groups = Some(vec![0, 2]);
     request.options.enable_parquet_reader_page_index = true;
-    request.predicates.push(ScanPredicate::new(
-        "id",
-        ScanPredicateDomain::Membership {
-            values: [2, 3, 10, 11].map(MinMaxPredicateValue::Int32).to_vec(),
-        },
-        ScanPredicateSource::Static,
-    ));
+    let value = |value| Bound::Inclusive(ConnectorValue::Integer(value));
+    request.predicates = [segments(
+        0,
+        [2, 3, 10, 11].map(|id| (value(id), value(id))),
+        false,
+    )]
+    .into();
     let inspection = inspect_parquet_metadata(
         fixture.file.clone(),
         None,

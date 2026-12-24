@@ -27,8 +27,8 @@ use novarocks_connector_api::connector::read_stack::testkit::ConnectorTurnTestCo
 use novarocks_connector_api::connector::read_stack::{
     DynamicFilter, OwnedConnectorPageStream, SplitWeight,
 };
-use novarocks_connector_types::ConnectorErrorKind;
 use novarocks_connector_types::TupleDomain;
+use novarocks_connector_types::{Bound, ConnectorErrorKind};
 use novarocks_fs::{
     FileCancellation, FileIoRuntime, FileIoSpawner, FileRangeScope, FileRangeService,
     FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
@@ -41,6 +41,7 @@ use super::*;
 
 mod dictionary_output;
 mod output_policy;
+mod pruning;
 use crate::iceberg::spec::{NestedField, PrimitiveType, Schema as IcebergSchema, Transform, Type};
 use crate::typed_read::schema_binding::IcebergMetadataColumn;
 use crate::typed_read::split::{
@@ -168,57 +169,6 @@ fn iceberg_schema() -> IcebergSchema {
         ])
         .build()
         .expect("frozen table schema")
-}
-
-#[test]
-fn typed_bigint_lower_bound_becomes_a_physical_file_predicate() {
-    let schema = iceberg_schema();
-    let column = IcebergColumnHandle::base_column_of(&schema, 1).expect("id handle");
-    let range = novarocks_connector_types::Range::try_new(
-        ConnectorValueType::BigInt,
-        Bound::Inclusive(ConnectorValue::BigInt(199_000)),
-        Bound::Unbounded,
-    )
-    .expect("lower bound");
-    let domain = Domain::new(
-        novarocks_connector_types::ValueSet::of_ranges(ConnectorValueType::BigInt, vec![range])
-            .expect("value set"),
-        false,
-    );
-    let predicate = TupleDomain::with_column_domains([(column, domain)].into_iter().collect())
-        .expect("tuple domain");
-
-    let predicates = static_file_predicates(&predicate, None);
-
-    assert_eq!(predicates.len(), 1);
-    assert_eq!(predicates[0].column(), "id");
-    assert_eq!(predicates[0].physical_field_id(), Some(1));
-    assert_eq!(predicates[0].source(), ScanPredicateSource::Static);
-    assert_eq!(
-        predicates[0].domain(),
-        &ScanPredicateDomain::Range {
-            op: MinMaxPredicateOp::Ge,
-            value: MinMaxPredicateValue::Int64(199_000),
-        }
-    );
-}
-
-#[test]
-fn nullable_typed_domain_stays_residual() {
-    let schema = iceberg_schema();
-    let column = IcebergColumnHandle::base_column_of(&schema, 1).expect("id handle");
-    let domain = Domain::new(
-        novarocks_connector_types::ValueSet::of_values(
-            ConnectorValueType::BigInt,
-            vec![ConnectorValue::BigInt(7)],
-        )
-        .expect("value set"),
-        true,
-    );
-    let predicate = TupleDomain::with_column_domains([(column, domain)].into_iter().collect())
-        .expect("tuple domain");
-
-    assert!(static_file_predicates(&predicate, None).is_empty());
 }
 
 fn arrow_file_schema() -> Arc<ArrowSchema> {
@@ -393,6 +343,21 @@ fn row_group_offsets(path: &Path) -> Vec<u64> {
 }
 
 fn table_handle(schema: &IcebergSchema, partitioned: bool) -> IcebergTableHandle {
+    build_table_handle(schema, partitioned, TupleDomain::all())
+}
+
+fn table_handle_with_predicate(
+    schema: &IcebergSchema,
+    predicate: TupleDomain<IcebergColumnHandle>,
+) -> IcebergTableHandle {
+    build_table_handle(schema, false, predicate)
+}
+
+fn build_table_handle(
+    schema: &IcebergSchema,
+    partitioned: bool,
+    predicate: TupleDomain<IcebergColumnHandle>,
+) -> IcebergTableHandle {
     let mut partition_spec_jsons = std::collections::BTreeMap::new();
     let spec = if partitioned {
         crate::iceberg::spec::PartitionSpec::builder(schema.clone())
@@ -427,7 +392,7 @@ fn table_handle(schema: &IcebergSchema, partitioned: bool) -> IcebergTableHandle
         spec_id: Some(0),
         partition_spec_jsons,
         format_version: 2,
-        unenforced_predicate: TupleDomain::all(),
+        unenforced_predicate: predicate,
         enforced_predicate: TupleDomain::all(),
         limit: None,
         projected_columns: Default::default(),
@@ -468,9 +433,12 @@ impl SplitOptions {
 }
 
 fn build_split(name: &str, options: SplitOptions) -> IcebergSplit {
-    let schema = iceberg_schema();
+    build_split_of(&iceberg_schema(), name, options)
+}
+
+fn build_split_of(schema: &IcebergSchema, name: &str, options: SplitOptions) -> IcebergSplit {
     let partitioned = options.partition_data_json != r#"{"version":1,"values":[]}"#;
-    let handle = table_handle(&schema, partitioned);
+    let handle = table_handle(schema, partitioned);
     IcebergSplit::try_new(IcebergSplitParams {
         read_domain: Arc::clone(handle.read_domain().expect("fixture domain")),
         path: name.to_owned(),
@@ -549,14 +517,40 @@ impl Harness {
         columns: &[IcebergColumnHandle],
         delete_mode: DeleteEvaluationMode,
     ) -> Result<DrivenStream<'_>, ConnectorError> {
+        let opening = Opening {
+            delete_mode,
+            ..Opening::default()
+        };
+        self.open_page_source(split, handle, columns, opening)
+    }
+
+    fn open_page_source(
+        &self,
+        split: &IcebergSplit,
+        handle: &IcebergTableHandle,
+        columns: &[IcebergColumnHandle],
+        opening: Opening,
+    ) -> Result<DrivenStream<'_>, ConnectorError> {
         let relation = IcebergReadRelation::of_table(handle, split.partition_spec_id())?;
         let (host, turn) = connector_test_turn();
-        let request = IcebergPageSourceRequest {
-            relation: &relation,
+        let request = self.request(&relation, split, columns, opening);
+        let stream = create_iceberg_page_stream(request, &turn)?;
+        Ok(DrivenStream::new(&self._runtime, stream, host))
+    }
+
+    fn request<'a>(
+        &self,
+        relation: &'a IcebergReadRelation,
+        split: &'a IcebergSplit,
+        columns: &'a [IcebergColumnHandle],
+        opening: Opening,
+    ) -> IcebergPageSourceRequest<'a> {
+        IcebergPageSourceRequest {
+            relation,
             split,
             columns,
             delete_manager: Arc::clone(&self.delete_manager),
-            delete_mode,
+            delete_mode: opening.delete_mode,
             footers: Arc::clone(&self.footers),
             access_binding: self.binding.clone(),
             context: self.context.clone(),
@@ -565,22 +559,40 @@ impl Harness {
                 max_read_rows: NonZeroUsize::new(1024).expect("nonzero"),
                 max_read_bytes: 8 * 1024 * 1024,
             },
-            parquet_policy: novarocks_fs::ParquetInterpretationPolicy::DerivedByteRepresentation {
-                preserve_top_level_dictionary: false,
-            },
-            reader_options: FileReaderOptions::default(),
-            scheduled_split_sequence_id: 0,
-            dynamic_filter: Arc::new(
-                novarocks_connector_api::connector::read_stack::CompleteAllDynamicFilter::new(
-                    std::collections::BTreeSet::new(),
-                ),
-            ) as Arc<IcebergDynamicFilter>,
-            prepared_input: None,
+            parquet_policy: SCAN_POLICY,
+            reader_options: opening.reader_options,
+            scheduled_split_sequence_id: opening.split_sequence_id,
+            dynamic_filter: opening.dynamic_filter,
+            prepared_input: opening.prepared_input,
             pending_preparation_control: None,
             output_projection: None,
-        };
-        let stream = create_iceberg_page_stream(request, &turn)?;
-        Ok(DrivenStream::new(&self._runtime, stream, host))
+        }
+    }
+}
+
+const SCAN_POLICY: novarocks_fs::ParquetInterpretationPolicy =
+    novarocks_fs::ParquetInterpretationPolicy::DerivedByteRepresentation {
+        preserve_top_level_dictionary: false,
+    };
+
+/// What a test varies about opening one split.
+struct Opening {
+    delete_mode: DeleteEvaluationMode,
+    reader_options: FileReaderOptions,
+    dynamic_filter: Arc<IcebergDynamicFilter>,
+    split_sequence_id: u64,
+    prepared_input: Option<PreparedFileInput>,
+}
+
+impl Default for Opening {
+    fn default() -> Self {
+        Self {
+            delete_mode: DeleteEvaluationMode::ExcludeDeleted,
+            reader_options: FileReaderOptions::default(),
+            dynamic_filter: no_dynamic_filter(),
+            split_sequence_id: 0,
+            prepared_input: None,
+        }
     }
 }
 
@@ -743,36 +755,14 @@ impl Harness {
         handle: &IcebergTableHandle,
         columns: &[IcebergColumnHandle],
         dynamic_filter: Arc<IcebergDynamicFilter>,
-        scheduled_split_sequence_id: u64,
+        split_sequence_id: u64,
     ) -> Result<DrivenStream<'_>, ConnectorError> {
-        let relation = IcebergReadRelation::of_table(handle, split.partition_spec_id())?;
-        let (host, turn) = connector_test_turn();
-        let request = IcebergPageSourceRequest {
-            relation: &relation,
-            split,
-            columns,
-            delete_manager: Arc::clone(&self.delete_manager),
-            delete_mode: DeleteEvaluationMode::ExcludeDeleted,
-            footers: Arc::clone(&self.footers),
-            access_binding: self.binding.clone(),
-            context: self.context.clone(),
-            cache: None,
-            budget: ReaderSizing {
-                max_read_rows: NonZeroUsize::new(1024).expect("nonzero"),
-                max_read_bytes: 8 * 1024 * 1024,
-            },
-            parquet_policy: novarocks_fs::ParquetInterpretationPolicy::DerivedByteRepresentation {
-                preserve_top_level_dictionary: false,
-            },
-            reader_options: FileReaderOptions::default(),
-            scheduled_split_sequence_id,
+        let opening = Opening {
             dynamic_filter,
-            prepared_input: None,
-            pending_preparation_control: None,
-            output_projection: None,
+            split_sequence_id,
+            ..Opening::default()
         };
-        let stream = create_iceberg_page_stream(request, &turn)?;
-        Ok(DrivenStream::new(&self._runtime, stream, host))
+        self.open_page_source(split, handle, columns, opening)
     }
 }
 
@@ -1105,39 +1095,39 @@ fn footer_cache_keeps_file_identity_and_checks_stop_on_hit() {
         .resolve_access(&harness.file_name)
         .expect("access");
     harness
-        .footers
-        .footer(
+        ._runtime
+        .block_on(harness.footers.footer_async(
             &access,
             &harness.context,
             &harness.file_name,
             harness.file_size,
             novarocks_fs::ParquetInterpretationPolicy::SkipArrowHint,
-        )
+        ))
         .expect("first footer");
     let replacement_size = write_data_file(Path::new(&harness.file_name), 2);
     assert_ne!(replacement_size, harness.file_size);
     harness
-        .footers
-        .footer(
+        ._runtime
+        .block_on(harness.footers.footer_async(
             &access,
             &harness.context,
             &harness.file_name,
             replacement_size,
             novarocks_fs::ParquetInterpretationPolicy::SkipArrowHint,
-        )
+        ))
         .expect("different identity footer");
     assert_eq!(harness.footers.len().expect("footer count"), 2);
 
     harness.context.cancellation.cancel();
     let error = harness
-        .footers
-        .footer(
+        ._runtime
+        .block_on(harness.footers.footer_async(
             &access,
             &harness.context,
             &harness.file_name,
             harness.file_size,
             novarocks_fs::ParquetInterpretationPolicy::SkipArrowHint,
-        )
+        ))
         .expect_err("stopped request cannot use cached footer");
     assert_eq!(error.kind(), ConnectorErrorKind::Cancelled);
 }
@@ -1285,6 +1275,146 @@ fn a_stored_row_lineage_column_is_read_rather_than_synthesized() {
         vec![1, 3, 2, 3],
         "_last_updated_sequence_number"
     );
+}
+
+/// Write one row group of row-lineage columns split into pages of `page_rows`.
+fn write_stored_lineage_file(
+    path: &Path,
+    row_ids: Vec<Option<i64>>,
+    sequence_numbers: Vec<Option<i64>>,
+    page_rows: usize,
+) -> u64 {
+    let schema = arrow_row_lineage_file_schema();
+    let rows = row_ids.len();
+    let file = fs::File::create(path).expect("create data file");
+    let properties = WriterProperties::builder()
+        .set_max_row_group_row_count(Some(rows))
+        .set_data_page_row_count_limit(page_rows)
+        .set_write_batch_size(page_rows)
+        .set_dictionary_enabled(false)
+        .build();
+    let mut writer = ArrowWriter::try_new(file, Arc::clone(&schema), Some(properties))
+        .expect("create parquet writer");
+    let batch = RecordBatch::try_new(
+        schema,
+        vec![
+            Arc::new(Int64Array::from((0..rows as i64).collect::<Vec<_>>())),
+            Arc::new(StringArray::from(vec!["r"; rows])),
+            Arc::new(Int64Array::from(row_ids)),
+            Arc::new(Int64Array::from(sequence_numbers)),
+        ],
+    )
+    .expect("build data batch");
+    writer.write(&batch).expect("write data batch");
+    writer.close().expect("close parquet writer");
+    fs::metadata(path).expect("stat data file").len()
+}
+
+/// A file stores a row-lineage value only for the rows that carry one; the
+/// others inherit theirs. The stored statistics therefore say nothing about
+/// the values a predicate on the column is evaluated against.
+#[test]
+fn row_lineage_predicates_are_not_judged_by_the_stored_statistics() {
+    let at_least = |column: IcebergMetadataColumn, value: i64| {
+        let range = novarocks_connector_types::Range::try_new(
+            ConnectorValueType::BigInt,
+            Bound::Inclusive(ConnectorValue::BigInt(value)),
+            Bound::Unbounded,
+        )
+        .expect("range");
+        (
+            metadata_handle(column),
+            Domain::new(
+                novarocks_connector_types::ValueSet::of_ranges(
+                    ConnectorValueType::BigInt,
+                    vec![range],
+                )
+                .expect("value set"),
+                false,
+            ),
+        )
+    };
+    let equal = |column: IcebergMetadataColumn, value: i64| {
+        (
+            metadata_handle(column),
+            Domain::single_value(ConnectorValue::BigInt(value)).expect("domain"),
+        )
+    };
+    let some = |values: &[i64]| values.iter().copied().map(Some).collect::<Vec<_>>();
+    // (stored row ids, stored sequence numbers, page rows, predicate, ids)
+    let row_group = [some(&[70, 71, 72]), vec![None]].concat();
+    let page = [some(&[70, 71, 72]), vec![None], some(&[2_000, 2_001])].concat();
+    let cases = [
+        (
+            row_group,
+            vec![None; 4],
+            4,
+            equal(IcebergMetadataColumn::RowId, 1_003),
+            vec![3],
+        ),
+        (
+            page,
+            vec![None; 6],
+            2,
+            at_least(IcebergMetadataColumn::RowId, 1_003),
+            vec![3, 4, 5],
+        ),
+        (
+            vec![None; 4],
+            vec![None; 4],
+            4,
+            equal(IcebergMetadataColumn::LastUpdatedSequenceNumber, 3),
+            vec![0, 1, 2, 3],
+        ),
+    ];
+    let schema = iceberg_schema();
+    let mut lost = Vec::new();
+    for (row_ids, sequences, page_rows, (column, domain), expected) in cases {
+        let rows = row_ids.len() as i64;
+        let harness =
+            harness_of(|path| write_stored_lineage_file(path, row_ids, sequences, page_rows));
+        let predicate =
+            TupleDomain::with_column_domains([(column.clone(), domain)].into_iter().collect())
+                .expect("predicate");
+        let handle = table_handle_with_predicate(&schema, predicate);
+        let columns = [id_column(&schema), vec![column]].concat();
+        for whole_file in [true, false] {
+            let start = if whole_file { 0 } else { 1 };
+            let split = build_split(
+                &harness.file_name,
+                SplitOptions {
+                    start,
+                    length: harness.file_size as i64 - start,
+                    first_row_id: Some(1_000),
+                    ..SplitOptions::whole_file(harness.file_size, rows)
+                },
+            );
+            for page_index in [false, true] {
+                let mut source = harness
+                    .open_page_source(
+                        &split,
+                        &handle,
+                        &columns,
+                        Opening {
+                            reader_options: FileReaderOptions {
+                                enable_parquet_reader_page_index: page_index,
+                                ..FileReaderOptions::default()
+                            },
+                            ..Opening::default()
+                        },
+                    )
+                    .expect("page source");
+                let ids = drain_ids(&mut source);
+                if ids != expected {
+                    lost.push(format!(
+                        "{}: whole_file={whole_file} page_index={page_index} read {ids:?}, expected {expected:?}",
+                        columns[1].base_column_identity().name()
+                    ));
+                }
+            }
+        }
+    }
+    assert!(lost.is_empty(), "{lost:#?}");
 }
 
 #[test]
@@ -1650,34 +1780,11 @@ impl Harness {
         turn: &ConnectorTurn,
     ) -> Result<OwnedConnectorPageStream, ConnectorError> {
         let relation = IcebergReadRelation::of_table(handle, split.partition_spec_id())?;
-        create_iceberg_page_stream(
-            IcebergPageSourceRequest {
-                relation: &relation,
-                split,
-                columns,
-                delete_manager: Arc::clone(&self.delete_manager),
-                delete_mode: DeleteEvaluationMode::ExcludeDeleted,
-                footers: Arc::clone(&self.footers),
-                access_binding: self.binding.clone(),
-                context: self.context.clone(),
-                cache: None,
-                budget: ReaderSizing {
-                    max_read_rows: NonZeroUsize::new(1024).expect("nonzero"),
-                    max_read_bytes: 8 * 1024 * 1024,
-                },
-                parquet_policy:
-                    novarocks_fs::ParquetInterpretationPolicy::DerivedByteRepresentation {
-                        preserve_top_level_dictionary: false,
-                    },
-                reader_options: FileReaderOptions::default(),
-                scheduled_split_sequence_id: 0,
-                dynamic_filter,
-                prepared_input: None,
-                pending_preparation_control: None,
-                output_projection: None,
-            },
-            turn,
-        )
+        let opening = Opening {
+            dynamic_filter,
+            ..Opening::default()
+        };
+        create_iceberg_page_stream(self.request(&relation, split, columns, opening), turn)
     }
 }
 
@@ -2233,33 +2340,4 @@ fn a_second_stream_over_a_file_reuses_its_footer() {
         reads[0] > reads[1],
         "only the first read the footer: {reads:?}"
     );
-}
-
-#[test]
-fn renamed_date_bounds_retain_the_field_id_and_epoch_days() {
-    use novarocks_connector_types::{Range, ValueSet};
-    let field = NestedField::required(7, "renamed", Type::Primitive(PrimitiveType::Date));
-    let column = IcebergColumnHandle::base_column(&field).unwrap();
-    let ty = ConnectorValueType::Date;
-    let lower = Range::try_new(
-        ty,
-        Bound::Inclusive(ConnectorValue::Date(20_000)),
-        Bound::Unbounded,
-    )
-    .unwrap();
-    let domain = Domain::new(ValueSet::of_ranges(ty, vec![lower]).unwrap(), false);
-    let predicate = TupleDomain::with_column_domains([(column, domain)].into()).unwrap();
-    let conditions = static_file_predicates(&predicate, None);
-    assert_eq!(conditions.len(), 1);
-    assert_eq!(conditions[0].column(), "renamed");
-    assert_eq!(conditions[0].physical_field_id(), Some(7));
-    assert_eq!(conditions[0].source(), ScanPredicateSource::Static);
-    assert_eq!(
-        conditions[0].domain(),
-        &ScanPredicateDomain::Range {
-            op: MinMaxPredicateOp::Ge,
-            value: MinMaxPredicateValue::Int32(20_000)
-        }
-    );
-    assert!(static_file_predicates(&TupleDomain::none(), None).is_empty());
 }

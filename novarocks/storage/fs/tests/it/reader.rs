@@ -18,18 +18,18 @@
 use std::num::NonZeroUsize;
 use std::time::{Duration, Instant};
 
-use arrow::array::{Array, Float32Array, Float64Array, Int32Array, Int64Array, StringArray};
+use arrow::array::{Array, Int32Array, Int64Array, StringArray};
 use bytes::BytesMut;
+use novarocks_connector_types::ConnectorValue;
 use novarocks_fs::{
     CacheOptions, DataCachePolicy, FileErrorKind, FileFormat, FileProjection, FileRangeScope,
-    FileRangeService, FileReadRange, FsAccessResolver, MinMaxPredicateOp, MinMaxPredicateValue,
-    ParquetInterpretationPolicy, PreparedFileInput, ScanPredicate, ScanPredicateDomain,
-    ScanPredicateSource, inspect_parquet_metadata, open_file_reader, open_file_reader_async,
+    FileRangeService, FileReadRange, FsAccessResolver, ParquetInterpretationPolicy,
+    PreparedFileInput, inspect_parquet_metadata, open_file_reader, open_file_reader_async,
     open_file_reader_with_parquet_inspection,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
-use crate::common::{Fixture, collect, file_cache};
+use crate::common::{Fixture, between, collect, file_cache};
 
 #[test]
 fn exact_range_cache_requires_the_same_worker_domain_file_version_and_geometry() {
@@ -441,105 +441,7 @@ fn parquet_predicate_prunes_row_groups() {
         1024,
         1024 * 1024,
     );
-    request.predicates.push(ScanPredicate::new(
-        "id",
-        ScanPredicateDomain::Range {
-            op: MinMaxPredicateOp::Ge,
-            value: MinMaxPredicateValue::Int32(4),
-        },
-        ScanPredicateSource::Static,
-    ));
-    let mut reader = open_file_reader(request).expect("open reader");
-    let batches = collect(reader.as_mut()).expect("read Parquet");
-    assert_eq!(
-        batches
-            .iter()
-            .map(|batch| batch.batch.num_rows())
-            .sum::<usize>(),
-        4
-    );
-    assert_eq!(
-        batches[0].physical_row_positions.as_ref().unwrap().value(0),
-        4
-    );
-}
-
-/// Iceberg `int -> long` promotion reaching the reader: once the table schema
-/// is promoted to `long`, predicate literals arrive as `Int64` while data files
-/// written before the promotion still publish `Int32` statistics. The two are
-/// not comparable, so pruning must keep every row group. Skipping them would
-/// silently drop rows that satisfy the predicate -- the one failure mode that
-/// pruning is never allowed to have.
-#[test]
-fn parquet_predicate_keeps_row_groups_when_literal_type_outgrew_statistics() {
-    let fixture = Fixture::parquet();
-
-    let baseline = fixture.request(
-        FileFormat::Parquet(novarocks_fs::ParquetInterpretationPolicy::UseArrowHint),
-        FileProjection::All,
-        1024,
-        1024 * 1024,
-    );
-    let mut reader = open_file_reader(baseline).expect("open reader");
-    let unfiltered: usize = collect(reader.as_mut())
-        .expect("read Parquet")
-        .iter()
-        .map(|batch| batch.batch.num_rows())
-        .sum();
-    assert!(
-        unfiltered > 0,
-        "fixture must produce rows for this test to mean anything"
-    );
-
-    let mut request = fixture.request(
-        FileFormat::Parquet(novarocks_fs::ParquetInterpretationPolicy::UseArrowHint),
-        FileProjection::All,
-        1024,
-        1024 * 1024,
-    );
-    request.predicates.push(ScanPredicate::new(
-        "id",
-        ScanPredicateDomain::Range {
-            op: MinMaxPredicateOp::Ge,
-            // The file publishes Int32 statistics for `id`; an Int64 literal
-            // cannot be compared against them.
-            value: MinMaxPredicateValue::Int64(4),
-        },
-        ScanPredicateSource::Static,
-    ));
-    let mut reader = open_file_reader(request).expect("open reader");
-    let kept: usize = collect(reader.as_mut())
-        .expect("read Parquet")
-        .iter()
-        .map(|batch| batch.batch.num_rows())
-        .sum();
-
-    assert_eq!(
-        kept, unfiltered,
-        "an incomparable literal must not prune any row group"
-    );
-}
-
-#[test]
-fn parquet_predicate_binds_field_id_before_column_name() {
-    let fixture = Fixture::parquet();
-    let mut request = fixture.request(
-        FileFormat::Parquet(novarocks_fs::ParquetInterpretationPolicy::UseArrowHint),
-        FileProjection::All,
-        1024,
-        1024 * 1024,
-    );
-    request.predicates.push(
-        ScanPredicate::new(
-            "renamed_id",
-            ScanPredicateDomain::Range {
-                op: MinMaxPredicateOp::Ge,
-                value: MinMaxPredicateValue::Int32(4),
-            },
-            ScanPredicateSource::Static,
-        )
-        .with_physical_field_id(10),
-    );
+    request.predicates = [between(0, Some(ConnectorValue::Integer(4)), None)].into();
     let mut reader = open_file_reader(request).expect("open reader");
     let batches = collect(reader.as_mut()).expect("read Parquet");
     assert_eq!(
@@ -566,14 +468,7 @@ fn parquet_predicate_page_index_prunes_rows_and_records_effect() {
     );
     request.options.enable_parquet_reader_page_index = true;
     request.row_groups = Some(vec![0]);
-    request.predicates.push(ScanPredicate::new(
-        "id",
-        ScanPredicateDomain::Range {
-            op: MinMaxPredicateOp::Ge,
-            value: MinMaxPredicateValue::Int32(2),
-        },
-        ScanPredicateSource::Static,
-    ));
+    request.predicates = [between(0, Some(ConnectorValue::Integer(2)), None)].into();
 
     let mut reader = open_file_reader(request).expect("open page-index reader");
     let batches = collect(reader.as_mut()).expect("read pruned pages");
@@ -606,14 +501,9 @@ fn parquet_predicate_page_index_falls_back_for_incomparable_bounds() {
     );
     request.options.enable_parquet_reader_page_index = true;
     request.row_groups = Some(vec![0]);
-    request.predicates.push(ScanPredicate::new(
-        "id",
-        ScanPredicateDomain::Range {
-            op: MinMaxPredicateOp::Ge,
-            value: MinMaxPredicateValue::Int64(2),
-        },
-        ScanPredicateSource::Static,
-    ));
+    // The leaf is a plain INT32, not a timestamp: its bounds say nothing
+    // about a condition on one.
+    request.predicates = [between(0, Some(ConnectorValue::TimestampMicros(2)), None)].into();
 
     let mut reader = open_file_reader(request).expect("open page-index reader");
     let batches = collect(reader.as_mut()).expect("read fallback pages");
@@ -630,41 +520,6 @@ fn parquet_predicate_page_index_falls_back_for_incomparable_bounds() {
     assert_eq!(metrics.page_index_fallbacks, 1);
     assert_eq!(metrics.page_index_rows_considered, 4);
     assert_eq!(metrics.page_index_rows_pruned, 0);
-}
-
-#[test]
-fn parquet_predicate_page_index_uses_name_when_the_requested_field_id_is_missing() {
-    let fixture = Fixture::parquet();
-    let mut request = fixture.request(
-        FileFormat::Parquet(novarocks_fs::ParquetInterpretationPolicy::UseArrowHint),
-        FileProjection::All,
-        1024,
-        1024 * 1024,
-    );
-    request.options.enable_parquet_reader_page_index = true;
-    request.row_groups = Some(vec![0]);
-    request.predicates.push(
-        ScanPredicate::new(
-            "id",
-            ScanPredicateDomain::Range {
-                op: MinMaxPredicateOp::Ge,
-                value: MinMaxPredicateValue::Int32(2),
-            },
-            ScanPredicateSource::Static,
-        )
-        .with_physical_field_id(999),
-    );
-
-    let mut reader = open_file_reader(request).expect("open page-index reader");
-    let batches = collect(reader.as_mut()).expect("read pruned pages");
-    assert_eq!(
-        batches
-            .iter()
-            .map(|batch| batch.batch.num_rows())
-            .sum::<usize>(),
-        2
-    );
-    assert_eq!(reader.metrics_snapshot().page_index_fallbacks, 0);
 }
 
 #[test]
@@ -693,14 +548,7 @@ fn parquet_page_index_read_loads_indexes_from_scan_local_inspection() {
     );
     request.options.enable_parquet_reader_page_index = true;
     request.row_groups = Some(vec![0]);
-    request.predicates.push(ScanPredicate::new(
-        "id",
-        ScanPredicateDomain::Range {
-            op: MinMaxPredicateOp::Ge,
-            value: MinMaxPredicateValue::Int32(2),
-        },
-        ScanPredicateSource::Static,
-    ));
+    request.predicates = [between(0, Some(ConnectorValue::Integer(2)), None)].into();
     let mut reader = open_file_reader_with_parquet_inspection(request, Some(&inspection))
         .expect("load page indexes for the same scan");
     let batches = collect(reader.as_mut()).expect("read page-index selection");
@@ -942,182 +790,4 @@ fn awaited_orc_physical_reads_are_refused_with_a_recovery_condition() {
         0,
         "dispatch must not read the input"
     );
-}
-
-/// Statistics can prune candidates, but cannot remove a row satisfying the
-/// independent IEEE comparison below. Row IDs avoid comparing NaNs for equality.
-#[test]
-fn parquet_float_statistics_pruning_preserves_nan_and_signed_zero_results() {
-    use std::sync::Arc;
-
-    use arrow::datatypes::{DataType, Field, Schema};
-    use arrow::record_batch::RecordBatch;
-    use parquet::arrow::ArrowWriter;
-    use parquet::file::properties::WriterProperties;
-
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().join("float-statistics.parquet");
-    let schema = Arc::new(Schema::new(vec![
-        Field::new("id", DataType::Int32, false),
-        Field::new("f32", DataType::Float32, false),
-        Field::new("f64", DataType::Float64, false),
-    ]));
-    // Each slice is flushed as a separate row group. The final finite group
-    // proves that the pruning path actually eliminates candidates.
-    let groups: &[&[f64]] = &[
-        &[f64::NAN, f64::NAN],
-        &[f64::NAN, -2.0, 3.0, f64::NAN],
-        &[-0.0, 0.0],
-        &[-9.0, -7.0],
-    ];
-    let original = groups
-        .iter()
-        .flat_map(|group| group.iter().copied())
-        .collect::<Vec<_>>();
-    let properties = WriterProperties::builder()
-        .set_data_page_row_count_limit(2)
-        .set_write_batch_size(2)
-        .build();
-    let mut writer = ArrowWriter::try_new(
-        std::fs::File::create(&path).unwrap(),
-        schema.clone(),
-        Some(properties),
-    )
-    .unwrap();
-    let mut next_id = 0;
-    for group in groups {
-        let end = next_id + i32::try_from(group.len()).unwrap();
-        let batch = RecordBatch::try_new(
-            schema.clone(),
-            vec![
-                Arc::new(Int32Array::from_iter_values(next_id..end)),
-                Arc::new(Float32Array::from_iter_values(
-                    group.iter().map(|value| *value as f32),
-                )),
-                Arc::new(Float64Array::from_iter_values(group.iter().copied())),
-            ],
-        )
-        .unwrap();
-        writer.write(&batch).unwrap();
-        writer.flush().unwrap();
-        next_id = end;
-    }
-    writer.close().unwrap();
-    let fixture = Fixture::from_path(directory, path);
-    let mut baseline = open_file_reader(fixture.request(
-        FileFormat::Parquet(novarocks_fs::ParquetInterpretationPolicy::UseArrowHint),
-        FileProjection::All,
-        1024,
-        1024 * 1024,
-    ))
-    .unwrap();
-    let baseline = collect(baseline.as_mut()).unwrap();
-    let baseline_ids = baseline
-        .iter()
-        .flat_map(|batch| {
-            let ids = batch
-                .batch
-                .column(0)
-                .as_any()
-                .downcast_ref::<Int32Array>()
-                .unwrap();
-            ids.values().to_vec()
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(baseline_ids, (0..next_id).collect::<Vec<_>>());
-
-    for (column, ordinal) in [("f32", 1), ("f64", 2)] {
-        for op in [
-            MinMaxPredicateOp::Eq,
-            MinMaxPredicateOp::Ge,
-            MinMaxPredicateOp::Lt,
-        ] {
-            // This oracle does not consult Parquet statistics or the production
-            // pruning predicate. In particular, NaN compares false and -0 == +0.
-            let matches = |value: f64| match op {
-                MinMaxPredicateOp::Eq => value == 0.0,
-                MinMaxPredicateOp::Ge => value >= 0.0,
-                MinMaxPredicateOp::Lt => value < 0.0,
-                _ => unreachable!(),
-            };
-            let expected = original
-                .iter()
-                .enumerate()
-                .filter_map(|(id, value)| matches(*value).then_some(i32::try_from(id).unwrap()))
-                .collect::<Vec<_>>();
-            let selected_ids = |batches: &[novarocks_fs::FileBatch]| {
-                let mut selected = Vec::new();
-                for batch in batches {
-                    let ids = batch
-                        .batch
-                        .column(0)
-                        .as_any()
-                        .downcast_ref::<Int32Array>()
-                        .unwrap();
-                    for row in 0..batch.batch.num_rows() {
-                        let value = if ordinal == 1 {
-                            f64::from(
-                                batch
-                                    .batch
-                                    .column(ordinal)
-                                    .as_any()
-                                    .downcast_ref::<Float32Array>()
-                                    .unwrap()
-                                    .value(row),
-                            )
-                        } else {
-                            batch
-                                .batch
-                                .column(ordinal)
-                                .as_any()
-                                .downcast_ref::<Float64Array>()
-                                .unwrap()
-                                .value(row)
-                        };
-                        if matches(value) {
-                            selected.push(ids.value(row));
-                        }
-                    }
-                }
-                selected
-            };
-            assert_eq!(
-                selected_ids(&baseline),
-                expected,
-                "unpruned oracle: {column} {op:?}"
-            );
-            for page_index in [false, true] {
-                let mut request = fixture.request(
-                    FileFormat::Parquet(novarocks_fs::ParquetInterpretationPolicy::UseArrowHint),
-                    FileProjection::All,
-                    1024,
-                    1024 * 1024,
-                );
-                request.options.enable_parquet_reader_page_index = page_index;
-                request.predicates.push(ScanPredicate::new(
-                    column,
-                    ScanPredicateDomain::Range {
-                        op,
-                        value: if ordinal == 1 {
-                            MinMaxPredicateValue::Float(0.0)
-                        } else {
-                            MinMaxPredicateValue::Double(0.0)
-                        },
-                    },
-                    ScanPredicateSource::Static,
-                ));
-                let mut reader = open_file_reader(request).unwrap();
-                let pruned = collect(reader.as_mut()).unwrap();
-                assert_eq!(
-                    selected_ids(&pruned),
-                    expected,
-                    "pruning lost matching rows: {column} {op:?}, page_index={page_index}"
-                );
-                assert!(
-                    reader.metrics_snapshot().row_groups_pruned > 0,
-                    "fixture must exercise pruning: {column} {op:?}, page_index={page_index}"
-                );
-            }
-        }
-    }
 }

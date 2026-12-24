@@ -125,8 +125,8 @@ fn read_id(worker: &WorkerResources, path: &str, id: u64, scan: Scan) -> u64 {
         );
         assert_eq!(targets.load(Ordering::Relaxed), 0);
 
-        // Count physical bytes only after the footer. No predicate or page
-        // selection requests an index, so only the first id chunk can be read.
+        // Count physical bytes only after the footer. Without a predicate no
+        // index is requested, so only the first id chunk can be read.
         let physical = ConnectorIoBytes::default();
         let request = FileReadRequest {
             file: file
@@ -142,7 +142,7 @@ fn read_id(worker: &WorkerResources, path: &str, id: u64, scan: Scan) -> u64 {
                 max_read_rows: NonZeroUsize::new(1024).unwrap(),
                 max_read_bytes: 1 << 20,
             },
-            predicates: Vec::new(),
+            predicates: Arc::default(),
             row_groups: Some(vec![0]),
             options: FileReaderOptions {
                 coalesce_reads: false,

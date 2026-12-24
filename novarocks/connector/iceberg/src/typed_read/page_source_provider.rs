@@ -221,7 +221,6 @@ impl IcebergPreparedPageSource {
             budget: self.sizing,
             reader_options: self.options.reader_options,
             parquet_policy: self.parquet_policy,
-            row_group_ordinal: None,
         })?;
         let Some(planned) = planned else {
             self.phase = FuturePreparationPhase::Ready;

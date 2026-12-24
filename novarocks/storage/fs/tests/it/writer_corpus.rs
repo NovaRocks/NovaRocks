@@ -299,7 +299,7 @@ fn assert_writer_via_production_fs(writer: Writer) {
             max_read_rows: NonZeroUsize::new(511).expect("positive rows"),
             max_read_bytes: 1024 * 1024,
         },
-        predicates: Vec::new(),
+        predicates: std::sync::Arc::new([]),
         row_groups: None,
         options: Default::default(),
         cache: None,

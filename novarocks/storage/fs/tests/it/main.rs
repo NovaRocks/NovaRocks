@@ -24,6 +24,7 @@ mod lifecycle;
 mod native_oss;
 mod parquet_policy;
 mod parquet_probe;
+mod parquet_pruning;
 mod parquet_session;
 mod reader;
 mod reader_sizing;
