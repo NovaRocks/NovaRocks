@@ -1401,8 +1401,17 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
                 },
             };
             let frame = self::delivery(closed, first, Bytes::from_static(b"abc"));
-            let reply = client.deliver_exchange_unit_async(codec::encode_delivery_request(frame.clone()),
-                Duration::from_secs(2), CancellationToken::new()).await.unwrap();
+            // The caller's exit does not wait for the released handler to give
+            // back the only data job slot, so a busy refusal is retried.
+            let reply = loop {
+                match client.deliver_exchange_unit_async(codec::encode_delivery_request(frame.clone()),
+                    Duration::from_secs(2), CancellationToken::new()).await {
+                    Err(crate::rpc_client::PeerRpcFailure::Busy(
+                        novarocks_rpc_transport::ingress::IngressRejection::DataJobsFull,
+                    )) => tokio::time::sleep(Duration::from_millis(1)).await,
+                    reply => break reply.unwrap(),
+                }
+            };
             assert!(matches!(codec::decode_delivery_response(&reply, closed, single_batch(first), FieldPath::root("test")).unwrap(),
                 codec::DecodedExchangeDeliveryOutcome::Observed { verdict: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeAdmissionVerdict::Idempotent, facts } if facts == expected));
             for operation in [
