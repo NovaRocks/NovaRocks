@@ -94,7 +94,7 @@
 | `push_table_write_through_union` | boolean | 无执行效果 | — | 内置 | Parallelize writes when using UNION ALL in queries that write data. Accepted without execution effect |
 | `query_max_cpu_time` | varchar | 不支持 | — | 内置 | Maximum CPU time of a query. Unsupported: this Trino resource limit or admission policy is unavailable |
 | `query_max_execution_time` | varchar | 不支持 | — | 内置 | Maximum execution time of a query. Unsupported: this Trino resource limit or admission policy is unavailable |
-| `query_max_planning_time` | varchar | 不支持 | — | 内置 | Maximum planning time of a query. Unsupported: this Trino resource limit or admission policy is unavailable |
+| [`query_max_planning_time`](session-usage.md#query_max_planning_time) | varchar | 生效 | `10.00m` | 部署 `query.max-planning-time` | Maximum planning time of a query |
 | [`query_max_run_time`](session-usage.md#query_max_run_time) | varchar | 生效 | `100.00d` | 部署 `query.max-run-time` | Maximum run time of a query, including queueing |
 | `query_max_scan_physical_bytes` | varchar | 不支持 | — | 内置 | Maximum scan physical bytes of a query. Unsupported: this Trino resource limit or admission policy is unavailable |
 | `query_max_write_physical_size` | varchar | 不支持 | — | 内置 | Maximum write physical size of a query. Unsupported: this Trino resource limit or admission policy is unavailable |

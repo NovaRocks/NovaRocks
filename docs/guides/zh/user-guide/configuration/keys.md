@@ -121,6 +121,7 @@
 | [`query.max-length`](query-keys.md#querymax-length) | coordinator | supported |
 | [`query.max-memory`](query-keys.md#querymax-memory) | coordinator | resource-protection (delete if unavailable) |
 | [`query.max-memory-per-node`](query-keys.md#querymax-memory-per-node) | coordinator, worker | resource-protection (delete if unavailable) |
+| [`query.max-planning-time`](query-keys.md#querymax-planning-time) | coordinator | supported |
 | [`query.max-queued-queries`](query-keys.md#querymax-queued-queries) | coordinator | supported |
 | [`query.max-run-time`](query-keys.md#querymax-run-time) | coordinator | supported |
 | [`query.max-total-memory`](query-keys.md#querymax-total-memory) | coordinator | resource-protection (delete if unavailable) |
