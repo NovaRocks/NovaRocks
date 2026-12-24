@@ -66,6 +66,7 @@ fn ndv_sql_source_with_semantics(
         functions,
         sql,
         sql_semantics,
+        fixture_optimizer_settings(),
         &[
             ("k", DataType::Int32),
             ("v", DataType::Int32),
@@ -79,10 +80,29 @@ pub fn sql_source_with_columns_in(
     sql: &str,
     columns: &[(&str, DataType)],
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
+    sql_source_with_optimizer_settings_in(functions, sql, columns, fixture_optimizer_settings())
+}
+
+pub fn fixture_optimizer_settings() -> SessionOptimizerSettings {
+    SessionOptimizerSettings {
+        disabled_rules: vec!["FoldConstant".into()],
+        enable_materialized_view_rewrite: Some(false),
+        enable_common_subexpr_reuse: Some(false),
+        ..SessionOptimizerSettings::default()
+    }
+}
+
+pub fn sql_source_with_optimizer_settings_in(
+    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+    columns: &[(&str, DataType)],
+    optimizer_settings: SessionOptimizerSettings,
+) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
     compile_columns(
         functions,
         sql,
         novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+        optimizer_settings,
         columns,
     )
 }
@@ -91,6 +111,7 @@ fn compile_columns(
     functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
+    optimizer_settings: SessionOptimizerSettings,
     columns: &[(&str, DataType)],
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
     let control = SqlCompileControl::unbounded();
@@ -102,12 +123,7 @@ fn compile_columns(
             sql_semantics,
             current_catalog: None,
             current_database: "fixture".into(),
-            optimizer_settings: SessionOptimizerSettings {
-                disabled_rules: vec!["FoldConstant".into()],
-                enable_materialized_view_rewrite: Some(false),
-                enable_common_subexpr_reuse: Some(false),
-                ..SessionOptimizerSettings::default()
-            },
+            optimizer_settings,
         },
         SqlPlanningEnvironment::Distributed,
         Arc::new(functions.metadata().clone()),

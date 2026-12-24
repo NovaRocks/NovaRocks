@@ -36,4 +36,7 @@ pub use expression_sources::{
     inspect_inlist_source, inspect_like_source, inspect_ordered_scan_source,
     ordered_scan_source_in, signed_inlist_source_in, unit_definitions,
 };
-pub use ndv_source::{connector_contract, ndv_sql_source_in, sql_source_with_columns_in};
+pub use ndv_source::{
+    connector_contract, fixture_optimizer_settings, ndv_sql_source_in, sql_source_with_columns_in,
+    sql_source_with_optimizer_settings_in,
+};

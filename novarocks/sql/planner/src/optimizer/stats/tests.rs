@@ -1629,7 +1629,7 @@ fn logical_filter_caps_payload_ndv_at_output_rows() {
         op: Operator::LogicalFilter(FilterOp {
             predicate: intern_typed(
                 &mut memo.scalars,
-                &eq_expr(col_ref("filter_col"), int_lit(1)),
+                &eq_expr(col_ref("filter_col"), int_lit(7)),
                 crate::optimizer::test_optimizer_control(),
             )
             .unwrap(),
@@ -1651,7 +1651,7 @@ fn physical_filter_caps_payload_ndv_at_output_rows() {
         op: Operator::PhysicalFilter(FilterOp {
             predicate: intern_typed(
                 &mut memo.scalars,
-                &eq_expr(col_ref("filter_col"), int_lit(1)),
+                &eq_expr(col_ref("filter_col"), int_lit(7)),
                 crate::optimizer::test_optimizer_control(),
             )
             .unwrap(),
@@ -2168,6 +2168,17 @@ fn selected_comparison_keeps_scan_selectivity_and_unknown_join_residual() {
             .unwrap()
             .cost,
         0.05
+    );
+    // A measured quarter must not trigger the unknown residual heuristic.
+    let quarter = HashMap::from([(
+        test_col_id("l_filter"),
+        ColumnStatistic::for_test_with_ndv(4.0, Confidence::Exact),
+    )]);
+    assert_eq!(
+        estimate_join_residual_selectivity_scalar(&arena, predicate, &quarter, &mut work)
+            .unwrap()
+            .cost,
+        0.25
     );
     let unknown = HashMap::from([(test_col_id("l_filter"), ColumnStatistic::unknown())]);
     let join = estimate_join_condition_scalar(

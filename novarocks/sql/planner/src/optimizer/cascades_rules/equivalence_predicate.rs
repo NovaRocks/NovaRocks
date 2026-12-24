@@ -314,15 +314,13 @@ fn add_filter_group(
             control,
             novarocks_scalar_types::CompilePhase::Validate,
         )?;
-        let mut stats = crate::optimizer::stats::filter_statistics(
+        let stats = crate::optimizer::stats::filter_statistics(
             &memo.scalars,
             child_props.statistics(),
             &[predicate],
             &mut work,
         )?;
         work.finish()?;
-        stats.output_row_count = (child_props.row_count * 0.1).max(1.);
-        stats.row_count_confidence = crate::optimizer::statistics::Confidence::Estimated;
         let props = crate::optimizer::logical_props::derive_for_group(
             memo,
             new_group,

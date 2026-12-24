@@ -88,6 +88,11 @@ explicit_only = false
 catalogs = ["ice_rest"]
 session = { pipeline_dop = 5 }
 
+[case_conditions.stats_temporal_range]
+explicit_only = false
+real_backends = 3
+catalogs = ["ice_rest"]
+
 [functional]
 primary = "statistics"
 
@@ -103,3 +108,4 @@ stats_or_selectivity = ["smoke", "targeted"]
 stats_outer_semi_anti_card = ["smoke", "targeted"]
 stats_overflow_saturation = ["smoke", "targeted"]
 stats_setop_rowcount = ["smoke", "targeted"]
+stats_temporal_range = ["targeted"]

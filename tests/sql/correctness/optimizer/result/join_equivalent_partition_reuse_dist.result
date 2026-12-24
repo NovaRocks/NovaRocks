@@ -17,8 +17,8 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:SORT BY [a.k ASC NULLS FIRST, b.v ASC NULLS FIRST] stats={rows=2703}
-  1:GATHER stats={rows=2703}
+0:SORT BY [a.k ASC NULLS FIRST, b.v ASC NULLS FIRST] stats={rows=3003}
+  1:GATHER stats={rows=3003}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2,3,5])
@@ -27,11 +27,11 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 1
     PARTITION: UNPARTITIONED
-2:PROJECT [a.k, b.v, d.name, c.v] stats={rows=2703}
-  3:HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k]) stats={rows=2703}
-    4:HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id]) bcast_verdict=feasible stats={rows=2703}
-      5:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k]) stats={rows=2703}
-        6:HASH EXCHANGE stats={rows=2702}
+2:PROJECT [a.k, b.v, d.name, c.v] stats={rows=3003}
+  3:HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k]) stats={rows=3003}
+    4:HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id]) bcast_verdict=feasible stats={rows=3003}
+      5:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k]) stats={rows=3003}
+        6:HASH EXCHANGE stats={rows=3002}
         7:HASH EXCHANGE stats={rows=3003}
       8:BROADCAST EXCHANGE stats={rows=1}
     9:HASH EXCHANGE stats={rows=3003}
@@ -43,7 +43,7 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: HASH_PARTITIONED (a.k)
-10:SCAN ${case_db}.a (alias=a) stats={rows=2702}
+10:SCAN ${case_db}.a (alias=a) stats={rows=3002}
      TABLE: ${case_db}.a
      connector-filter scan=cr0 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
@@ -123,8 +123,8 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:SORT BY [a.k ASC NULLS FIRST, b.v ASC NULLS FIRST] stats={rows=2703}
-  1:GATHER stats={rows=2703}
+0:SORT BY [a.k ASC NULLS FIRST, b.v ASC NULLS FIRST] stats={rows=3003}
+  1:GATHER stats={rows=3003}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2,3,5])
@@ -133,11 +133,11 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 1
     PARTITION: UNPARTITIONED
-2:PROJECT [a.k, b.v, d.name, c.v] stats={rows=2703}
-  3:HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k]) stats={rows=2703}
-    4:HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id]) bcast_verdict=feasible stats={rows=2703}
-      5:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k]) stats={rows=2703}
-        6:HASH EXCHANGE stats={rows=2702}
+2:PROJECT [a.k, b.v, d.name, c.v] stats={rows=3003}
+  3:HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k]) stats={rows=3003}
+    4:HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id]) bcast_verdict=feasible stats={rows=3003}
+      5:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k]) stats={rows=3003}
+        6:HASH EXCHANGE stats={rows=3002}
         7:HASH EXCHANGE stats={rows=3003}
       8:BROADCAST EXCHANGE stats={rows=1}
     9:HASH EXCHANGE stats={rows=3003}
@@ -149,7 +149,7 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: HASH_PARTITIONED (a.k)
-10:SCAN ${case_db}.a (alias=a) stats={rows=2702}
+10:SCAN ${case_db}.a (alias=a) stats={rows=3002}
      TABLE: ${case_db}.a
      connector-filter scan=cr0 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only

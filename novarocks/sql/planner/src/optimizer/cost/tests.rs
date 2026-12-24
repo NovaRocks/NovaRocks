@@ -1601,3 +1601,19 @@ fn q9_shape_broadcast_total_below_shuffle_total() {
         .add_sanitized(&exchange(&hash, &build));
     assert!(bc.total_with_options(&options) < sh.total_with_options(&options));
 }
+
+#[test]
+fn build_sizes_keep_filter_cost_separate_from_grounded_rows() {
+    use crate::optimizer::statistics::GroundedRows;
+    for (rows, grounded, cost_bytes, expected) in [
+        (10_800_000., 12_000_000., 97_200_000., 108_000_000.),
+        (2e9, 2e9, 18e9, 18e9),
+        (20_000., 20_000., 180_000., 180_000.),
+        (16e6 * 5. / 6., 16e6 * 5. / 6., 120e6, 120e6),
+    ] {
+        let mut build = stats_with_column_widths(rows, &[9.]);
+        build.grounded_rows = GroundedRows::known(grounded);
+        assert!((safe_compute_size(&build) - cost_bytes).abs() < 1e-6);
+        assert!((grounded_bytes(&build).unwrap() - expected).abs() < 1e-6);
+    }
+}

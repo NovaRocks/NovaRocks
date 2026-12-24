@@ -29,15 +29,15 @@ PLAN FRAGMENT 1
     PARTITION: UNPARTITIONED
 3:HASH AGGREGATE (LOCAL) stats={rows=1}
   aggregations: count()
-  4:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible stats={rows=9000}
-    5:SCAN ${case_db}.probe_1x (alias=p) stats={rows=90000}
+  4:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible stats={rows=10044}
+    5:SCAN ${case_db}.probe_1x (alias=p) stats={rows=100000}
          TABLE: ${case_db}.probe_1x
          connector-filter scan=cr0 disposition=pruning-only
            connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
          columns: k
          min-max stats
          predicates: p.k IS NOT NULL
-    6:BROADCAST EXCHANGE stats={rows=9000}
+    6:BROADCAST EXCHANGE stats={rows=10000}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -46,7 +46,7 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: BROADCAST
-7:SCAN ${case_db}.build_1x (alias=b) stats={rows=9000}
+7:SCAN ${case_db}.build_1x (alias=b) stats={rows=10000}
      TABLE: ${case_db}.build_1x
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
@@ -85,15 +85,15 @@ PLAN FRAGMENT 1
     PARTITION: UNPARTITIONED
 3:HASH AGGREGATE (LOCAL) stats={rows=1}
   aggregations: count()
-  4:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible stats={rows=90000}
-    5:SCAN ${case_db}.probe_10x (alias=p) stats={rows=900000}
+  4:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible stats={rows=101515}
+    5:SCAN ${case_db}.probe_10x (alias=p) stats={rows=1000000}
          TABLE: ${case_db}.probe_10x
          connector-filter scan=cr0 disposition=pruning-only
            connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
          columns: k
          min-max stats
          predicates: p.k IS NOT NULL
-    6:BROADCAST EXCHANGE stats={rows=90000}
+    6:BROADCAST EXCHANGE stats={rows=100000}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -102,7 +102,7 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: BROADCAST
-7:SCAN ${case_db}.build_10x (alias=b) stats={rows=90000}
+7:SCAN ${case_db}.build_10x (alias=b) stats={rows=100000}
      TABLE: ${case_db}.build_10x
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
