@@ -245,7 +245,8 @@ SQL client
   `novarocks/coordination/logical-execution/src/` 决定单次启动、失败、可见性、计算就绪与结论。
   `novarocks/coordination/attempt/src/` 推进 Task 与 NodeExecution 协议。`RemoteTask` 保管创建、更新、撤回与取消，
   `RemoteNodeExecution` 保管创建头与关闭操作。`remote_operation.rs` 分开记录在途发送和重试条件。
-  `core/turn.rs` 先传播本轮需求变化，再处理发送计时器。每次发送逐项回报一次，停发后仍收取在途回报。
+  `core/turn.rs` 先传播本轮需求变化，再处理发送计时器。上游是否还被需要只看边上的关闭记录，先于失联裁决和发送计时，
+  见 [ADR-0381](docs/adr/ADR-0381-derive-upstream-demand-from-edge-closures.md)。每次发送逐项回报一次，停发后仍收取在途回报。
   `execution/split.rs` 每批只向 Split 调度报告一个最终结果。见 [ADR-0379](docs/adr/ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md)。
   写入与统计的完整性、发布和最终确认仍由各自的领域负责。
   见 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 和
