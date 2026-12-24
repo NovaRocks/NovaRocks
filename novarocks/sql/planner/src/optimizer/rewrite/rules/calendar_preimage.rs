@@ -268,14 +268,11 @@ impl Bounds<'_, '_> {
             work.step()?;
             let policy = arena.constant_policy();
             let constant = match value {
-                Value::Date(day) => ScalarNode::Constant(ConstantValue::from_date32(
-                    Arc::clone(&self.field),
-                    self.ty.clone(),
-                    day,
-                    policy,
-                    CompilePhase::Validate,
-                    work.control(),
-                )?),
+                // Use the same typed day literal as DATE syntax. MV containment
+                // classifies syntax literals as bounds and opaque constants as residuals.
+                Value::Date(day) => {
+                    ScalarNode::Literal(HashableLiteral(LiteralValue::Int(i64::from(day))))
+                }
                 Value::Temporal(value) => ScalarNode::Constant(ConstantValue::from_temporal(
                     Arc::clone(&self.field),
                     self.ty.clone(),

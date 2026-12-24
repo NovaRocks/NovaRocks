@@ -332,10 +332,11 @@ fn rebinds_point_lists_and_range_cuts_on_the_input_declaration() {
     let (op, [source, end]) = scalar_operands(&arena, roots[4]).unwrap();
     assert_eq!(op, Op::LessThan);
     assert!(matches!(arena.node(source), ScalarNode::ColumnRef(_)));
-    let ScalarNode::Constant(end) = arena.node(end) else {
-        panic!("expected an exclusive date bound")
-    };
-    assert_eq!(end.try_date32().unwrap(), Some(9132)); // 1995-01-02
+    assert!(matches!(
+        arena.node(end),
+        ScalarNode::Literal(HashableLiteral(LiteralValue::Int(9132))) // 1995-01-02
+    ));
+    assert_eq!(arena.data_type(end), &DataType::Date32);
     let (mut ctx, expr) = plan(sql, true);
     let disabled = projection(&normalize(&mut ctx, expr));
     assert_eq!(

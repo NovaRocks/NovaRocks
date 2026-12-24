@@ -147,3 +147,21 @@ id
 3
 5
 8
+
+-- query 73
+-- types	bigint
+snapshots
+1
+
+-- query 75
+-- types	bigint
+snapshots
+1
+
+-- query 78
+-- types	bigint
+id
+1
+2
+5
+6
