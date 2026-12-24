@@ -87,7 +87,7 @@ fn a_message_too_small_for_every_split_is_sent_in_ordered_parts() {
     bench.give(1, &[1, 2, 3].map(|id| (STANDARD, id)), true);
     bench.settle();
     let first = sent(1, &[1, 2], &[1, 2], false);
-    assert_eq!(bench.port.sent(0), [first.clone()]);
+    assert_eq!(bench.port.sent(0), std::slice::from_ref(&first));
     bench.port.release(0);
     assert!(bench.scheduler.drive_delivery().unwrap());
     bench.port.hold(0);
@@ -210,7 +210,7 @@ fn no_demand_retires_only_one_scan_even_without_a_new_snapshot() {
     bench.give(1, &[1, 2, 3].map(|id| (STANDARD, id)), true);
     bench.settle();
     let first = sent(1, &[1, 2], &[1, 2], false);
-    assert_eq!(bench.port.sent(0), [first.clone()]);
+    assert_eq!(bench.port.sent(0), std::slice::from_ref(&first));
     assert!(!bench.scheduler.has_demand(scan(1)));
     assert!(bench.scheduler.has_demand(scan(2)));
     bench.give(2, &[], true);

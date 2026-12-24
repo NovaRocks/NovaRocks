@@ -118,11 +118,11 @@ fn a_split_larger_than_the_byte_window_enters_a_queue_with_room() {
     );
     bench.settle();
     let first = sent(1, &[10, 11], &[60 * MIB, 70 * MIB], false);
-    assert_eq!(bench.port.sent(0), [first.clone()]);
+    assert_eq!(bench.port.sent(0), std::slice::from_ref(&first));
     // The large one alone still fills the window.
     bench.port.dequeue(0, 1, 10);
     bench.settle();
-    assert_eq!(bench.port.sent(0), [first.clone()]);
+    assert_eq!(bench.port.sent(0), std::slice::from_ref(&first));
     assert_eq!(bench.suffix(1), 1);
     // No target needs the scan any more, so its suffix goes nowhere.
     bench.port.queue(0, 1, |queue| queue.closed = true);
@@ -153,7 +153,7 @@ fn a_receipt_keeps_the_window_occupied_and_a_dequeue_frees_it() {
     bench.give(1, &[30 * MIB; 4].map(|bytes| (STANDARD, bytes)), true);
     bench.settle();
     let first = sent(1, &[1, 2, 3], &[30 * MIB; 3], false);
-    assert_eq!(bench.port.sent(0), [first.clone()]);
+    assert_eq!(bench.port.sent(0), std::slice::from_ref(&first));
     // The other scan of the same task has its own window.
     bench.give(2, &[(STANDARD, 1)], true);
     bench.settle();
