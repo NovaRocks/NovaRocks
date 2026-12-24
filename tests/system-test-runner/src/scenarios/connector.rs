@@ -30,7 +30,9 @@ use novarocks_cluster_harness::isolated_iceberg_rest::{
 use novarocks_cluster_harness::loopback_s3::{
     LoopbackS3Config, LoopbackS3Fixture, LoopbackS3Object, LoopbackS3Request,
 };
-use novarocks_cluster_harness::preconfigured_catalog::RoleCatalogFixture;
+use novarocks_cluster_harness::preconfigured_catalog::{
+    PreparedRoleCatalogDirectory, RoleCatalogFixture,
+};
 use novarocks_cluster_harness::vended_rest_catalog::{
     VendedMutationRequest, VendedRefreshBehavior, VendedRefreshTarget, VendedReplacementAnswer,
     VendedResponseReplacement, VendedRestCatalogConfig, VendedRestCatalogFixture,
@@ -61,6 +63,7 @@ const VENDED_COORDINATOR_BEARER: &str = "novarocks-vending-coordinator";
 const VENDED_READ_WRITE_CATALOG: &str = "vended_rest_catalog";
 const VENDED_WRITE_OUTCOME_CATALOG: &str = "vended_write_outcome_catalog";
 const VENDED_REFRESH_CATALOG: &str = "vended_refresh_catalog";
+const VENDED_TARGET_CATALOG: &str = "vended_target_catalog";
 const VENDED_FAULT_CATALOG: &str = "cad2_vended_catalog";
 const VENDED_FAULT_SETUP_CATALOG: &str = "cad2_setup_catalog";
 /// The execution node's own catalog identity (CAD-1 D1).
@@ -419,7 +422,7 @@ impl Scenario for IcebergScanData {
             create_catalog_table_and_data(&mut control, CATALOG, DATABASE, TABLE, &warehouse)?;
 
             let query = sum_sql(CATALOG, DATABASE, TABLE);
-            check_cache_read(context, &mut control, &query, "cold", CacheRead::Miss)?;
+            warm_every_worker(context, &mut control, &query, "cold")?;
             check_cache_read(context, &mut control, &query, "warm", CacheRead::Hit)?;
             set_cache_permissions(&mut control, Some(false))?;
             check_cache_read(context, &mut control, &query, "disabled", CacheRead::Bypass)?;
@@ -486,6 +489,62 @@ enum CacheRead {
     Miss,
     Hit,
     Bypass,
+}
+
+/// Read until every Worker has cached every file.
+///
+/// A file can land on another Worker in each statement. The first read finds
+/// nothing cached, so its misses are the cost of loading each file once. Every
+/// later miss loads a file on one more Worker, and the total stops growing when
+/// all of them hold all files.
+fn warm_every_worker(
+    context: &mut ScenarioContext,
+    control: &mut SqlSession,
+    query: &str,
+    phase: &str,
+) -> Result<()> {
+    let profile = static_catalog_profile(control, query)?;
+    check_cache_profile(context, &profile, phase, CacheRead::Miss)?;
+    ensure!(
+        cache_counter(&profile, "ConnectorFileCacheHits")? == 0,
+        "the first {phase} read already found cached data: {profile}"
+    );
+    let once = cache_counter(&profile, "ConnectorFileCacheMisses")?;
+    let all = once * ACCEPTANCE_WORKERS as u64;
+    let mut loaded = once;
+    let mut reads = 1;
+    while loaded < all {
+        ensure!(
+            std::time::Instant::now() < context.deadline(),
+            "{phase} reads loaded {loaded} of {all} after {reads} statements"
+        );
+        let profile = static_catalog_profile(control, query)?;
+        loaded += cache_counter(&profile, "ConnectorFileCacheMisses")?;
+        reads += 1;
+    }
+    ensure!(
+        loaded == all,
+        "{phase} reads loaded {loaded}, expected {all}"
+    );
+    context.action(format!(
+        "{phase} reads cached every file on every Worker after {reads} statements"
+    ));
+    Ok(())
+}
+
+/// The Worker emits only positive deltas, so an absent counter is zero.
+fn cache_counter(profile: &str, name: &str) -> Result<u64> {
+    profile
+        .lines()
+        .find(|line| line.starts_with("ConnectorFileMetrics:"))
+        .with_context(|| format!("missing file metrics: {profile}"))?
+        .split_whitespace()
+        .find_map(|field| field.strip_prefix(name)?.strip_prefix('='))
+        .map_or(Ok(0), |value| {
+            value
+                .parse()
+                .with_context(|| format!("invalid {name}: {value}"))
+        })
 }
 
 fn check_cache_read(
@@ -2629,6 +2688,7 @@ impl Scenario for VendedRestRefreshPem {
             bail!("vended refresh REST fixture was initialized more than once");
         }
         let catalog = connector_vended_catalog(VENDED_REFRESH_CATALOG, proxy.uri(), &endpoints)?;
+        let target = connector_vended_catalog(VENDED_TARGET_CATALOG, proxy.uri(), &endpoints)?;
         *fixture = Some(VendedRestSystemFixture { rest, proxy });
 
         let mut config = connector_launch_config();
@@ -2636,7 +2696,7 @@ impl Scenario for VendedRestRefreshPem {
         config.child_environment = CrossProcessChildEnvironment::default();
         configure_connector_vended_callers(&mut config);
         config.rpc_trust_fixture = RpcTrustFixture::pem_ip();
-        install_role_local_catalogs(scenario_root, &mut config, &[catalog])?;
+        install_vended_catalogs(scenario_root, &mut config, &[catalog], target)?;
         Ok(config)
     }
 
@@ -2671,7 +2731,7 @@ impl Scenario for VendedRestRefreshPem {
             )
         };
         let authority = storage_control_plan::AuthorityIntent {
-            catalog: "vended_refresh_catalog".into(),
+            catalog: VENDED_TARGET_CATALOG.into(),
             namespace: "vended_refresh_db".into(),
             table: "vended_refresh_target".into(),
             scope,
@@ -2724,7 +2784,9 @@ impl Scenario for VendedRestRefreshPem {
         const CATALOG: &str = VENDED_REFRESH_CATALOG;
         const DATABASE: &str = "vended_refresh_db";
         const TABLE: &str = "vended_refresh_data";
-        require_preconfigured_catalog(&mut control, CATALOG, context.deadline())?;
+        for catalog in [CATALOG, VENDED_TARGET_CATALOG] {
+            require_preconfigured_catalog(&mut control, catalog, context.deadline())?;
+        }
         context.action("write three independent vended data files for the 1FE+3BE long read");
         for range in ["1, 100000", "100001, 200000", "200001, 300000"] {
             control
@@ -2738,17 +2800,18 @@ impl Scenario for VendedRestRefreshPem {
         // so the assertion below is attributable to the one long read.
         await_resource_convergence(context, &baseline, "short-TTL vended setup writes")?;
 
-        // A single file gives the split-assignment scheduler one destination: the
-        // first admitted scan task (BE[0]). Observe its real authority before
-        // arming the fixture, then make only that consumer request new material.
+        // Only BE[0] installs the target catalog, so its scan runs there. Observe
+        // that worker's real authority before arming the fixture, then make only
+        // that consumer request new material.
         const TARGET_TABLE: &str = "vended_refresh_target";
         control
             .execute(format!(
-                "INSERT INTO {CATALOG}.{DATABASE}.{TARGET_TABLE} SELECT sequential_number FROM TABLE(sequence(1, 1000))"
+                "INSERT INTO {VENDED_TARGET_CATALOG}.{DATABASE}.{TARGET_TABLE} SELECT sequential_number FROM TABLE(sequence(1, 1000))"
             )).map(|_| ())
             .context("write one targeted vended data file")?;
-        let target_sql =
-            format!("SELECT count(*) FROM {CATALOG}.{DATABASE}.{TARGET_TABLE} WHERE v % 100 = 0");
+        let target_sql = format!(
+            "SELECT count(*) FROM {VENDED_TARGET_CATALOG}.{DATABASE}.{TARGET_TABLE} WHERE v % 100 = 0"
+        );
         let primed: Vec<i64> = control
             .execute(&target_sql)
             .and_then(connector_bigint_rows)
@@ -3133,9 +3196,15 @@ impl Scenario for VendedCredentialFaultPem {
         } else {
             (None, None)
         };
-        let catalogs = if let (Some(target), Some(reservation)) = (&target_proxy, &reservation) {
-            vec![
-                connector_vended_catalog(VENDED_FAULT_SETUP_CATALOG, proxy.uri(), &endpoints)?,
+        let (shared, pinned) = if let (Some(target), Some(reservation)) =
+            (&target_proxy, &reservation)
+        {
+            (
+                vec![connector_vended_catalog(
+                    VENDED_FAULT_SETUP_CATALOG,
+                    proxy.uri(),
+                    &endpoints,
+                )?],
                 role_local_vended_catalog(
                     VENDED_FAULT_CATALOG,
                     target.uri(),
@@ -3143,13 +3212,10 @@ impl Scenario for VendedCredentialFaultPem {
                     VENDED_BEARER_ENV,
                     Some(&reservation.endpoint),
                 )?,
-            ]
+            )
         } else {
-            vec![connector_vended_catalog(
-                VENDED_FAULT_CATALOG,
-                proxy.uri(),
-                &endpoints,
-            )?]
+            let pinned = connector_vended_catalog(VENDED_FAULT_CATALOG, proxy.uri(), &endpoints)?;
+            (vec![], pinned)
         };
         let mut slot = self
             .fixture
@@ -3179,7 +3245,7 @@ impl Scenario for VendedCredentialFaultPem {
         config.child_environment = CrossProcessChildEnvironment::default();
         configure_connector_vended_callers(&mut config);
         config.rpc_trust_fixture = RpcTrustFixture::pem_ip();
-        install_role_local_catalogs(scenario_root, &mut config, &catalogs)?;
+        install_vended_catalogs(scenario_root, &mut config, &shared, pinned)?;
         Ok(config)
     }
 
@@ -4267,8 +4333,7 @@ fn run_access_domain_cache_isolation(
 
     context.action("warm the blue access domain for the colliding S3 files");
     let blue_query = sum_sql(COLLISION_BLUE_CATALOG, COLLISION_DATABASE, COLLISION_TABLE);
-    let blue_profile = static_catalog_profile(control, &blue_query)?;
-    check_cache_profile(context, &blue_profile, "blue cold", CacheRead::Miss)?;
+    warm_every_worker(context, control, &blue_query, "blue cold")?;
     let rows: Vec<i64> =
         connector_control_plan::query(context, &controls.take(0)?, control, &blue_query)
             .and_then(|result| connector_bigint_rows(result).map_err(anyhow::Error::from))?;
@@ -4293,6 +4358,12 @@ fn run_access_domain_cache_isolation(
     let green_query = sum_sql(COLLISION_GREEN_CATALOG, COLLISION_DATABASE, COLLISION_TABLE);
     let green_profile = static_catalog_profile(control, &green_query)?;
     check_cache_profile(context, &green_profile, "green cold", CacheRead::Miss)?;
+    // Every Worker holds every blue file, so a shared entry would be hit
+    // wherever the green files land.
+    ensure!(
+        cache_counter(&green_profile, "ConnectorFileCacheHits")? == 0,
+        "the green read reused blue cache data: {green_profile}"
+    );
     let green_data_reads_after =
         successful_gets_for_paths(&fixtures.green.request_log(), &canonical_data_paths);
     if green_data_reads_after <= green_data_reads_before {
@@ -5478,6 +5549,27 @@ pub(super) fn configure_vended_callers(
             .or_default()
             .insert(bearer_environment.into(), bearer);
     }
+}
+
+/// Installs `pinned` on the coordinator and BE[0] only, so its scans have one
+/// possible worker. `shared` goes to every role.
+fn install_vended_catalogs(
+    root: &Path,
+    launch: &mut ScenarioLaunchConfig,
+    shared: &[RoleCatalogFixture],
+    pinned: RoleCatalogFixture,
+) -> Result<()> {
+    let all = [shared, std::slice::from_ref(&pinned)].concat();
+    for (name, role, catalogs) in [
+        ("role-catalog-fe", RoleTarget::Fe, all.as_slice()),
+        ("role-catalog-be-0", RoleTarget::Be(0), all.as_slice()),
+        ("role-catalog-be-1", RoleTarget::Be(1), shared),
+        ("role-catalog-be-2", RoleTarget::Be(2), shared),
+    ] {
+        PreparedRoleCatalogDirectory::prepare(&root.join(name), catalogs)?
+            .apply_to_overlay(&mut launch.config_overlay, role);
+    }
+    Ok(())
 }
 
 fn configure_connector_vended_callers(config: &mut ScenarioLaunchConfig) {

@@ -82,6 +82,42 @@ fn declaration_capacity_does_not_relax_the_total_byte_bound() {
     );
 }
 
+#[test]
+fn a_statement_holds_at_most_one_scan_queue_on_each_worker() {
+    let holds = |workers: &[u64], extra: Option<&str>| {
+        let mut declaration = declaration(workers.len());
+        for (grant, worker) in declaration.domain_grants.iter_mut().zip(workers) {
+            grant.domain = "native".into();
+            grant.parameters = serde_json::json!({
+                "action": "bind-split-consumption-hold",
+                "backend_index": worker,
+                "statement_run_token": "pressure",
+            });
+        }
+        if let Some(action) = extra {
+            declaration.domain_grants.push(DomainGrant {
+                domain: "native".into(),
+                grant_id: "extra".into(),
+                parameters: serde_json::json!({
+                    "action": action,
+                    "backend_index": 2,
+                    "statement_run_token": "pressure",
+                }),
+            });
+        }
+        declaration.validate_envelope().map_err(|e| e.to_string())
+    };
+    assert_eq!(holds(&[0, 1, 2], None), Ok(()));
+    assert_eq!(
+        holds(&[0, 1, 1], None).unwrap_err(),
+        "a statement may hold only one scan queue on each worker"
+    );
+    assert_eq!(
+        holds(&[0], Some("bind-task-update-terminal-ack-drop")).unwrap_err(),
+        "scan hold and terminal ACK drop require separate statements"
+    );
+}
+
 #[cfg(novarocks_dev_controls)]
 #[test]
 fn declaration_is_bounded_private_and_debug_redacted() {
