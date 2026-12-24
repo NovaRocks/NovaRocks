@@ -37,6 +37,9 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+#[path = "tests/retained_sketches.rs"]
+mod retained_sketches;
+
 struct Rig {
     _runtime: tokio::runtime::Runtime,
     directory: tempfile::TempDir,
@@ -48,6 +51,39 @@ struct Rig {
 
 impl Rig {
     fn new() -> Self {
+        Self::with_table(async |_, location| {
+            let schema = Schema::builder()
+                .with_fields(vec![Arc::new(NestedField::required(
+                    1,
+                    "id",
+                    Type::Primitive(PrimitiveType::Long),
+                ))])
+                .build()
+                .unwrap();
+            let metadata = TableMetadataBuilder::new(
+                schema,
+                PartitionSpec::unpartition_spec(),
+                SortOrder::unsorted_order(),
+                location,
+                FormatVersion::V2,
+                HashMap::from([
+                    ("commit.retry.num-retries".into(), "2".into()),
+                    ("commit.retry.min-wait-ms".into(), "1".into()),
+                    ("commit.retry.max-wait-ms".into(), "2".into()),
+                    ("commit.retry.total-timeout-ms".into(), "10000".into()),
+                ]),
+            )
+            .unwrap()
+            .build()
+            .unwrap()
+            .metadata;
+            append_snapshot(metadata, 7)
+        })
+    }
+
+    /// Measures the current snapshot of a table built at the given location,
+    /// inside the runtime so that it can store statistics files first.
+    fn with_table(build: impl AsyncFnOnce(&std::path::Path, String) -> TableMetadata) -> Self {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let directory = tempfile::tempdir().unwrap();
         let location = format!("file://{}", directory.path().display());
@@ -78,32 +114,9 @@ impl Rig {
             OperationLimits::default(),
         )
         .unwrap();
-        let schema = Schema::builder()
-            .with_fields(vec![Arc::new(NestedField::required(
-                1,
-                "id",
-                Type::Primitive(PrimitiveType::Long),
-            ))])
-            .build()
-            .unwrap();
-        let metadata = TableMetadataBuilder::new(
-            schema,
-            PartitionSpec::unpartition_spec(),
-            SortOrder::unsorted_order(),
-            location,
-            FormatVersion::V2,
-            HashMap::from([
-                ("commit.retry.num-retries".into(), "2".into()),
-                ("commit.retry.min-wait-ms".into(), "1".into()),
-                ("commit.retry.max-wait-ms".into(), "2".into()),
-                ("commit.retry.total-timeout-ms".into(), "10000".into()),
-            ]),
-        )
-        .unwrap()
-        .build()
-        .unwrap()
-        .metadata;
-        let metadata = append_snapshot(metadata, 7);
+        let metadata = runtime.block_on(build(directory.path(), location));
+        let measured = metadata.current_snapshot().unwrap();
+        let (snapshot_id, sequence_number) = (measured.snapshot_id(), measured.sequence_number());
         let projection = Projection {
             descriptor: CatalogConnectorBinding {
                 connector_name: ConnectorName::parse("iceberg").unwrap(),
@@ -113,8 +126,8 @@ impl Rig {
             operation_id,
             target: crate::iceberg::TableIdent::from_strs(["db", "t"]).unwrap(),
             uuid: metadata.uuid(),
-            snapshot_id: 7,
-            sequence_number: 1,
+            snapshot_id,
+            sequence_number,
             data_version: StatisticsDataVersion::new(Bytes::from_static(b"measured-snapshot-7")),
             revision: StatisticsEvidenceRevision::new(Bytes::from_static(b"revision-7")),
         };
@@ -129,13 +142,19 @@ impl Rig {
     }
 
     fn preparer(&self) -> Arc<dyn Preparer> {
-        Arc::new(StatisticsDraftPreparer {
-            snapshot_id: 7,
-            sequence_number: 1,
-            drafts: drafts().into(),
+        Arc::new(self.draft_preparer(drafts()))
+    }
+
+    fn draft_preparer(&self, drafts: Vec<StatisticsArtifactDraft>) -> StatisticsDraftPreparer {
+        StatisticsDraftPreparer {
+            snapshot_id: self.projection.snapshot_id,
+            sequence_number: self.projection.sequence_number,
+            drafts: drafts.into(),
             cpu: None,
             cpu_owner: None,
-        })
+            request: self.operation.request_context().clone(),
+            reserved: std::num::NonZeroU64::MIN,
+        }
     }
 
     fn publisher(&self, metadata: TableMetadata, behavior: Behavior) -> Arc<TestPublisher> {
@@ -209,7 +228,6 @@ fn append_snapshot(metadata: TableMetadata, id: i64) -> TableMetadata {
         .metadata
 }
 
-#[derive(Clone, Copy)]
 enum Behavior {
     Commit,
     CommitFinalizationFailed,
@@ -217,6 +235,9 @@ enum Behavior {
     Unknown,
     PanicAfterIssue,
     ConflictThenCommit,
+    /// The first send conflicts because another ANALYZE of the same snapshot
+    /// registered this file first.
+    ConflictWithAnalyze(crate::iceberg::spec::StatisticsFile),
     ExpireThenCommit,
     RefuseCapacity,
 }
@@ -270,7 +291,7 @@ impl Publisher for TestPublisher {
         let [crate::iceberg::TableUpdate::SetStatistics { statistics }] = request.updates() else {
             panic!("expected exact statistics update")
         };
-        assert_eq!(statistics.snapshot_id, 7);
+        assert_eq!(statistics.snapshot_id, self.projection.snapshot_id);
         self.paths
             .lock()
             .unwrap()
@@ -295,6 +316,19 @@ impl Publisher for TestPublisher {
                 return CatalogOutcome::uncommitted(
                     ConnectorMutationFailureKind::Conflict,
                     "injected statistics conflict",
+                );
+            }
+            Behavior::ConflictWithAnalyze(ref other) if send == 0 => {
+                let mut metadata = self.metadata.lock().unwrap();
+                let builder = metadata.clone().into_builder(None);
+                *metadata = builder
+                    .set_statistics(other.clone())
+                    .build()
+                    .unwrap()
+                    .metadata;
+                return CatalogOutcome::uncommitted(
+                    ConnectorMutationFailureKind::Conflict,
+                    "injected conflict with another ANALYZE",
                 );
             }
             _ => {}
@@ -661,14 +695,12 @@ fn scoped_cpu_refusal_survives_later_stop_and_cleans_without_send() {
     );
     let preparer = Arc::new(AbortableCpuRefusalPreparer {
         inner: StatisticsDraftPreparer {
-            snapshot_id: 7,
-            sequence_number: 1,
-            drafts: drafts().into(),
             cpu: Some(Arc::downgrade(&cpu)),
             cpu_owner: Some((
                 rig.projection.descriptor.clone(),
                 rig.projection.incarnation,
             )),
+            ..rig.draft_preparer(drafts())
         },
         operation: rig.operation.clone(),
         atomic,
@@ -725,7 +757,7 @@ impl Preparer for AbortableCpuRefusalPreparer {
             file_io,
             path: self.path.clone(),
         };
-        self.inner.prepare_artifacts(&writer).await
+        self.inner.prepare_artifacts(view.metadata(), &writer).await
     }
 }
 
@@ -934,7 +966,7 @@ impl Preparer for FailAfterClose {
             file_io,
             path: self.path.clone(),
         };
-        self.inner.prepare_artifacts(&writer).await
+        self.inner.prepare_artifacts(view.metadata(), &writer).await
     }
 }
 
@@ -944,13 +976,7 @@ fn statistics_failure_after_puffin_close_is_typed_and_cleans_complete_object() {
     let publisher = rig.publisher(rig.metadata.clone(), Behavior::Commit);
     let path = Arc::new(Mutex::new(None));
     let preparer = Arc::new(FailAfterClose {
-        inner: StatisticsDraftPreparer {
-            snapshot_id: 7,
-            sequence_number: 1,
-            drafts: drafts().into(),
-            cpu: None,
-            cpu_owner: None,
-        },
+        inner: rig.draft_preparer(drafts()),
         stop: None,
         path: path.clone(),
     });
@@ -967,13 +993,7 @@ fn statistics_cancellation_after_puffin_close_vetoes_send_and_cleans() {
     let publisher = rig.publisher(rig.metadata.clone(), Behavior::Commit);
     let path = Arc::new(Mutex::new(None));
     let preparer = Arc::new(FailAfterClose {
-        inner: StatisticsDraftPreparer {
-            snapshot_id: 7,
-            sequence_number: 1,
-            drafts: drafts().into(),
-            cpu: None,
-            cpu_owner: None,
-        },
+        inner: rig.draft_preparer(drafts()),
         stop: Some(rig.stop.clone()),
         path: path.clone(),
     });

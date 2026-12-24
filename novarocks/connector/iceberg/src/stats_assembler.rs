@@ -176,11 +176,21 @@ pub async fn write_puffin_artifacts(
         snapshot_id,
         sequence_number,
         artifacts,
+        Vec::new(),
         None,
     )
     .await
     .map_err(|error| error.to_string())
 }
+
+/// An earlier sketch copied unchanged into a new file. The file and the table
+/// registration each keep their own description, because a registration may list
+/// only part of the file's properties.
+pub(crate) struct RetainedSketch {
+    pub(crate) blob: Blob,
+    pub(crate) registration: BlobMetadata,
+}
+
 type PuffinArtifactCpu<'a> = (
     &'a std::sync::Arc<dyn novarocks_connector_api::connector::StatisticsCpuPort>,
     &'a novarocks_connector_types::CatalogConnectorBinding,
@@ -194,6 +204,7 @@ async fn write_puffin_artifacts_original(
     snapshot_id: i64,
     sequence_number: i64,
     artifacts: &[StatisticsArtifactDraft],
+    retained: Vec<RetainedSketch>,
     cpu: Option<PuffinArtifactCpu<'_>>,
 ) -> Result<Option<StatisticsFile>, PuffinWriteFailure> {
     if artifacts.is_empty() {
@@ -205,7 +216,7 @@ async fn write_puffin_artifacts_original(
     let mut writer = PuffinWriter::new(&output_file, HashMap::new(), false)
         .await
         .map_err(|error| format!("create Puffin writer: {error}"))?;
-    let mut metadata = Vec::with_capacity(artifacts.len());
+    let mut metadata = Vec::with_capacity(artifacts.len() + retained.len());
     for (ordinal, artifact) in artifacts.iter().enumerate() {
         // Keep the original carrier borrowed through every async writer exit.
         // Copies made for Puffin coexist under its admission holder.
@@ -232,6 +243,13 @@ async fn write_puffin_artifacts_original(
             .await
             .map_err(|error| format!("write Puffin artifact: {error}"))?;
         metadata.push(blob_metadata);
+    }
+    for sketch in retained {
+        writer
+            .add(sketch.blob, crate::iceberg::puffin::CompressionCodec::None)
+            .await
+            .map_err(|error| format!("write retained Puffin sketch: {error}"))?;
+        metadata.push(sketch.registration);
     }
     writer
         .close()
@@ -349,14 +367,19 @@ pub(crate) fn prepare_puffin_blob(
     (blob, metadata)
 }
 
-pub(crate) async fn write_puffin_artifacts_allocated_scoped(
+/// Writes the statistics file of one ANALYZE attempt: the sketches it computed
+/// and the retained ones. Without `cpu` the copies are made inline.
+pub(crate) async fn write_analyzed_puffin_allocated(
     writer: &dyn crate::commit::model::ArtifactWriter,
     snapshot_id: i64,
     sequence_number: i64,
     drafts: std::sync::Arc<[StatisticsArtifactDraft]>,
-    cpu: std::sync::Arc<dyn novarocks_connector_api::connector::StatisticsCpuPort>,
-    descriptor: &novarocks_connector_types::CatalogConnectorBinding,
-    incarnation: novarocks_connector_types::LocalConnectorBindingEpoch,
+    retained: Vec<RetainedSketch>,
+    cpu: Option<(
+        std::sync::Arc<dyn novarocks_connector_api::connector::StatisticsCpuPort>,
+        &novarocks_connector_types::CatalogConnectorBinding,
+        novarocks_connector_types::LocalConnectorBindingEpoch,
+    )>,
 ) -> crate::iceberg::Result<Option<StatisticsFile>> {
     writer.check_active()?;
     if drafts.is_empty() {
@@ -369,7 +392,9 @@ pub(crate) async fn write_puffin_artifacts_allocated_scoped(
         snapshot_id,
         sequence_number,
         &drafts,
-        Some((&cpu, descriptor, incarnation, &drafts)),
+        retained,
+        cpu.as_ref()
+            .map(|(cpu, descriptor, incarnation)| (cpu, *descriptor, *incarnation, &drafts)),
     )
     .await
     .map_err(PuffinWriteFailure::into_preparation_error)?;

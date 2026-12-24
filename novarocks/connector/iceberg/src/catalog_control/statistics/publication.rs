@@ -28,6 +28,10 @@ use crate::commit::model::{
 use crate::commit::operation::{IcebergCommitOperation, OperationLimits};
 use crate::commit::recovery::FrozenPublicationFacts;
 use crate::commit::staging::{PreparedChange, Preparer, StagedView};
+use crate::iceberg::spec::TableMetadata;
+use crate::statistics_ancestry::{SketchScope, reusable_sketches};
+use crate::stats_assembler::{RetainedSketch, statistics_publication_owned_bytes};
+use crate::stats_loader::StatsLoader;
 use serde::{Deserialize, Serialize};
 
 pub(super) fn preparation_error(error: ConnectorError) -> crate::iceberg::Error {
@@ -46,6 +50,9 @@ pub(super) struct StatisticsDraftPreparer {
         novarocks_connector_types::CatalogConnectorBinding,
         novarocks_connector_types::LocalConnectorBindingEpoch,
     )>,
+    pub(super) request: novarocks_connector_api::connector::ConnectorRequestContext,
+    /// The peak already reserved on `request` for publishing the drafts alone.
+    pub(super) reserved: std::num::NonZeroU64,
 }
 
 impl Preparer for StatisticsDraftPreparer {
@@ -67,19 +74,24 @@ impl Preparer for StatisticsDraftPreparer {
         'life3: 'async_trait,
         Self: 'async_trait,
     {
-        Box::pin(make_statistics_preparation(self, view.artifacts()))
+        Box::pin(make_statistics_preparation(
+            self,
+            view.metadata(),
+            view.artifacts(),
+        ))
     }
 }
 fn make_statistics_preparation<'a>(
     original: &'a StatisticsDraftPreparer,
+    metadata: &'a TableMetadata,
     writer: &'a dyn ArtifactWriter,
 ) -> impl std::future::Future<Output = crate::iceberg::Result<PreparedChange>> + Send + 'a {
-    original.prepare_artifacts(writer)
+    original.prepare_artifacts(metadata, writer)
 }
 /// Actual pointee boxed by the Preparer implementation above. Its nested
 /// Puffin/error state is inline in this F, not inferred from the outer caller.
 pub(super) fn preparation_future_bytes() -> usize {
-    fn bytes<A, B, F: std::future::Future>(_: fn(A, B) -> F) -> usize {
+    fn bytes<A, B, C, F: std::future::Future>(_: fn(A, B, C) -> F) -> usize {
         std::mem::size_of::<F>()
     }
     bytes(make_statistics_preparation)
@@ -88,35 +100,33 @@ pub(super) fn preparation_future_bytes() -> usize {
 impl StatisticsDraftPreparer {
     async fn prepare_artifacts(
         &self,
+        metadata: &TableMetadata,
         writer: &dyn ArtifactWriter,
     ) -> crate::iceberg::Result<PreparedChange> {
         writer.check_active()?;
-        let written = if self.cpu.is_some() {
-            let cpu = scoped_cpu::original_cpu(&self.cpu).map_err(preparation_error)?;
-            let (descriptor, incarnation) = self
-                .cpu_owner
-                .as_ref()
-                .expect("scoped statistics preparer retains its Connector owner");
-            crate::stats_assembler::write_puffin_artifacts_allocated_scoped(
-                writer,
-                self.snapshot_id,
-                self.sequence_number,
-                Arc::clone(&self.drafts),
-                cpu,
-                descriptor,
-                *incarnation,
-            )
-            .await
-        } else {
-            crate::stats_assembler::write_puffin_artifacts_allocated(
-                writer,
-                self.snapshot_id,
-                self.sequence_number,
-                &self.drafts,
-            )
-            .await
-            .map_err(|error| preparation_error(unavailable(error)))
+        let retained = self.retained_sketches(metadata, writer.file_io()).await;
+        writer.check_active()?;
+        let retained = retained.map_err(preparation_error)?;
+        let cpu = match &self.cpu {
+            Some(_) => {
+                let (descriptor, incarnation) = self
+                    .cpu_owner
+                    .as_ref()
+                    .expect("scoped statistics preparer retains its Connector owner");
+                let cpu = scoped_cpu::original_cpu(&self.cpu).map_err(preparation_error)?;
+                Some((cpu, descriptor, *incarnation))
+            }
+            None => None,
         };
+        let written = crate::stats_assembler::write_analyzed_puffin_allocated(
+            writer,
+            self.snapshot_id,
+            self.sequence_number,
+            Arc::clone(&self.drafts),
+            retained,
+            cpu,
+        )
+        .await;
         let statistics = if self.cpu.is_some() {
             // The scoped writer already preserves the original typed failure.
             // A later stop must not replace a refusal selected before real exit.
@@ -137,6 +147,63 @@ impl StatisticsDraftPreparer {
             requirements: vec![],
             updates: vec![crate::iceberg::TableUpdate::SetStatistics { statistics }],
         })
+    }
+
+    /// The sketches of columns this ANALYZE did not compute.
+    ///
+    /// Registering a file replaces the snapshot's previous one, so sketches that
+    /// are not copied into the new file would be lost. Each attempt looks them up
+    /// again, because another ANALYZE may have registered more since.
+    async fn retained_sketches(
+        &self,
+        metadata: &TableMetadata,
+        file_io: &crate::iceberg::io::FileIO,
+    ) -> Result<Vec<RetainedSketch>, ConnectorError> {
+        let schema = metadata
+            .snapshot_by_id(self.snapshot_id)
+            .ok_or_else(|| corrupt("Statistics preparation lost its measured snapshot"))?
+            .schema(metadata)
+            .map_err(|error| corrupt(format!("resolve the measured snapshot schema: {error}")))?;
+        let computed: BTreeSet<i32> = self
+            .drafts
+            .iter()
+            .flat_map(|draft| draft.identity().input_fields().iter().copied())
+            .collect();
+        let others = schema.field_id_to_fields().keys().copied();
+        let others = others.filter(|field| !computed.contains(field)).collect();
+        let earlier = reusable_sketches(
+            metadata,
+            self.snapshot_id,
+            &others,
+            &schema,
+            SketchScope::History,
+        );
+        if earlier.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Whole files, although some of their sketches may not be needed: the
+        // exact need is known only after reading each footer.
+        let files: BTreeMap<&str, u64> = earlier
+            .values()
+            .map(|sketch| {
+                let bytes = u64::try_from(sketch.file.file_size_in_bytes).unwrap_or(0);
+                (sketch.file.statistics_path.as_str(), bytes)
+            })
+            .collect();
+        let peak = files
+            .values()
+            .fold(self.reserved, |peak, bytes| peak.saturating_add(*bytes));
+        self.request.reserve_owned_metadata(peak).await?;
+        let mut blobs = StatsLoader::load_registered_blobs(&earlier, file_io)
+            .await
+            .map_err(corrupt)?;
+        Ok(earlier
+            .iter()
+            .map(|(field, sketch)| RetainedSketch {
+                blob: blobs.remove(field).expect("every requested sketch is read"),
+                registration: sketch.blob.clone(),
+            })
+            .collect())
     }
 }
 
@@ -407,12 +474,19 @@ pub(super) fn publish(
         operation: operation.token(),
         recovery_preflight: projection.preflight_callback(&journal),
     }));
+    let reserved = statistics_publication_owned_bytes(
+        &drafts,
+        &session.physical_table,
+        &session.expectations,
+    )?;
     let preparer = Arc::new(StatisticsDraftPreparer {
         snapshot_id,
         sequence_number,
         drafts: drafts.into(),
         cpu: None,
         cpu_owner: None,
+        request: session.context.clone(),
+        reserved,
     });
     let outcome = run_publication(
         &operation,
