@@ -17,13 +17,10 @@
 
 use super::super::support::*;
 use crate::fixtures::attempt::*;
-use novarocks_coordination_types::{
-    AttemptIssueSettlement, QueryExecutionError, QueryFailureReason,
-};
+use novarocks_coordination_types::{QueryExecutionError, QueryFailureReason};
 fn activated_with_registration_and_output_pending()
 -> (AttemptFixture, LogicalActionId, LogicalActionId) {
-    let mut original = start(LogicalOutputMode::ResultStream);
-    original.first_attempt.node_executions = roster(1).into_boxed_slice();
+    let original = start(LogicalOutputMode::ResultStream);
     let mut r = AttemptFixture::unstarted(original);
     r.f.send(LogicalInput::Started);
     let registration = r.f.take(|b| matches!(b, LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { activation: a,  }) if *a == activation(1)));
@@ -56,8 +53,7 @@ fn mandatory_failure() -> QueryExecutionError {
 }
 #[test]
 fn mandatory_output_failure_refuses_new_business_permissions() {
-    let mut original = start(LogicalOutputMode::ResultStream);
-    original.first_attempt.node_executions = roster(1).into_boxed_slice();
+    let original = start(LogicalOutputMode::ResultStream);
     let mut r = AttemptFixture::unstarted(original);
     r.f.send(LogicalInput::Started);
     let expose = r.f.take(|b| {
@@ -128,7 +124,7 @@ fn supervision_failure_rejects_new_permissions_but_keeps_original_settlements_an
         )
     });
     r.f.run = Some(run.action);
-    let original_header = r.issue(activation(1), participant(1, 2), 11);
+
     let status = TaskStatus::try_new(
         root(1),
         TaskStatusVersion::new(3).unwrap(),
@@ -170,11 +166,7 @@ fn supervision_failure_rejects_new_permissions_but_keeps_original_settlements_an
     );
     r.relay(activation(1), RelayRequest::RequestVisibility);
     assert!(r.f.effects.iter().any(|e| matches!(&e.body,LogicalEffectBody::Relay(RelayEffect::Reply{response:RelayResponse::Rejected(original),..}) if original==&error)));
-    r.settle(
-        original_header,
-        AttemptIssueSettlement::Worker(OperationOutcome::Accepted),
-    )
-    .unwrap();
+    r.f.port(AttemptToLogicalBody::HeadersReady);
     let run = r.f.run.take().unwrap();
     r.f.ack(
         run,
@@ -188,8 +180,6 @@ fn supervision_failure_rejects_new_permissions_but_keeps_original_settlements_an
     assert!(!r.f.core.facts().attempt().authority_open);
     assert_eq!(r.f.effects.iter().filter(|e|matches!(&e.body,LogicalEffectBody::SupervisionFailed(original)if original==&error)).count(),1);
 }
-
-use novarocks_execution_types::OperationOutcome;
 
 #[test]
 fn cancellation_after_mandatory_failure_keeps_the_same_supervision_owner() {

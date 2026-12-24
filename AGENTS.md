@@ -243,7 +243,10 @@ SQL client
 - `novarocks/coordination/types/src/**`
   共享 FE 的准确身份、时间、被动消息和失败事实，不引入 Tokio、Session、领域载荷或资源管理。
   `novarocks/coordination/logical-execution/src/` 决定单次启动、失败、可见性、计算就绪与结论。
-  `novarocks/coordination/attempt/src/` 推进 Task 与 NodeExecution 协议。
+  `novarocks/coordination/attempt/src/` 推进 Task 与 NodeExecution 协议。`RemoteTask` 保管创建、更新、撤回与取消，
+  `RemoteNodeExecution` 保管创建头与关闭操作。`remote_operation.rs` 分开记录在途发送和重试条件。
+  `core/turn.rs` 先传播本轮需求变化，再处理发送计时器。每次发送逐项回报一次，停发后仍收取在途回报。
+  `execution/split.rs` 每批只向 Split 调度报告一个最终结果。见 [ADR-0379](docs/adr/ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md)。
   写入与统计的完整性、发布和最终确认仍由各自的领域负责。
   见 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 和
   [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md) 的纯核心分工。
@@ -427,7 +430,8 @@ SQL client
   `novarocks/execution/worker/src/worker_task_execution/catalog_authority.rs` 在 Provider I/O 前核对实际编译出的目录子集。
   `novarocks/server/coordinator/src/query_execution/split_assignment/round.rs` 按源关好再交末批。
   `novarocks/execution/kernel/src/connector/scan_queue.rs` 以入队前缀、封口和需求回答重放。
-  `novarocks/coordination/attempt/src/port_projection.rs` 按实际节点回执判断关闭，失效重试沿原截止点，见 ADR-0360。
+  `novarocks/coordination/attempt/src/port_projection.rs` 的 `worker_closure` 核对节点关闭回执。
+  `core/closing.rs` 每节点只选一次 Release 或 Abort，`convergence.rs` 汇总证据。失效接续见 ADR-0360。
   `execution_shared.proto` 保留 RF 与类型共享消息的 `novarocks.plan` namespace；
   Rust `plan` 模块仍存在不代表存在 v1 decoder。
 
@@ -915,6 +919,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    一个核心的输出交给另一个。封口和 Root 终态控制与状态帧按接收次序处理。
    `task_execution/subscription/read_record.rs` 在读到帧时占位，解码后填回。
    每代订阅一次只读一帧，写者应用后归还许可。未填的占位不挡取消、发送回报和注册表询问。
+   `task_execution/subscription/reader.rs` 只在等下一帧时判断 5 秒静默，超时后从已应用前缀续接。
+   `novarocks/coordination/attempt/src/observation/retry.rs` 按节点计算连续失败时长。
+   只有当前代首次追平或书签序号推进才能重置失败记录。
    写者按输出次序就地执行短动作，等待和慢析构交给登记在 `JobScope` 中的作业。
    停止业务时撤回未开始的业务发送，关闭操作有独立的作业作用域。失效时从消费端的交付记录
    判断末页是否已交出、Internal Ready 是否已被接受。交付后不重发。语句仍按首因和成功封定结算。
@@ -954,11 +961,15 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    每个节点执行一条当前代次的覆盖流，沿已应用的源修订号续接。见 ADR-0315。
    Task 控制记录、观察事实、修订号索引与待发变更由 Worker 进程预留覆盖。执行数据和输出缓冲沿原归属记账。
    见 [ADR-0373](docs/adr/ADR-0373-cover-worker-task-control-metadata-with-process-headroom.md)。
-5. Release 和 Abort 在节点执行封闭时确认。最终计数由原 Task 实际停止后发布。
+5. 逻辑执行核心通过 `BeginConvergence` 指定收尾模式和远端期限。attempt 核心独自判断各节点是否关闭。
+   创建头就绪只回传 `HeadersReady`，远端跟踪结束回传 `AllClosed` 或 `TrackingEnded`。逐节点结果交宿主统计和诊断。
+   `task_execution/closing/record.rs` 按交入时间核对回执，严格早于有效期限才可确认。
+   Release 和 Abort 在节点执行封闭时确认。最终计数由原 Task 实际停止后发布。
    关闭已确认且计数齐备时，有需求的运行时过滤器信息按节点执行共用一次
    `GetFinalNodeExecutionInfo` 短读。详见 [ADR-0350](docs/adr/ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md)。
-6. 客户端沿准确 continuation URI 的 DELETE 请求取消，由 Query Application 原语句 owner
-   通过 ApplyTaskControlOperations 发送 `AbortNodeExecution`。HTTP 连接不是查询身份；旧连接寻址的 KILL / SHOW
+6. 客户端沿准确 continuation URI 的 DELETE 请求取消，Query Application 按原语句裁决。
+   对可能已建立而尚未选定关闭操作的节点，attempt 核心选择 `AbortNodeExecution`，由宿主经
+   `ApplyTaskControlOperations` 发送。HTTP 连接不是查询身份；旧连接寻址的 KILL / SHOW
    PROCESSLIST 在准入时 typed 拒绝。取消不代替原本地编排、远端 Unknown publication
    或 residual 的实际退出；稳定 owner 继续保管原责任与容量。见 ADR-0198、ADR-0217。
 
@@ -1038,6 +1049,9 @@ and [role deployment](docs/guides/zh/user-guide/getting-started/local-testing.md
   `novarocks.internal-communication.transport` defaults to authenticated h2c. `automatic` and `pem`
   add TLS 1.3/h2 to RPC. See
   [RPC trust](docs/guides/zh/user-guide/security/internal-communication.md) and ADR-0110.
+- FE 的 `query.remote-task.max-error-duration` 默认 60 秒。业务操作从首次可发、节点清理从选定关闭、
+  状态订阅从首个可恢复失败分别计时。每次可恢复失败时检查，已满窗口且连续失败至少 3 次才放弃订阅。
+  见[内部连接与文件描述符](docs/guides/zh/user-guide/administration/resources.md#内部连接与文件描述符)。
 - `task.termination-timeout` 在两端的 `config.properties` 中声明，默认 `1m`，最小 `1ms`。
   各自约束 FE 终止等待与 BE 本地观察，见[配置与关停窗口](docs/guides/zh/user-guide/administration/resources.md#本地终止期限)
   和[分离工作排查](docs/guides/zh/user-guide/administration/metrics-migration.md#查询停止后仍在运行的工作)。
@@ -1387,7 +1401,7 @@ unless you edited them.
 | `novarocks/sql/parser/**` (Trino syntax, AST, printer) | `-p novarocks-sql-parser` |
 | `novarocks/execution/kernel/**` (operators, expressions, pipeline, exchange, runtime filter) | `-p novarocks-execution` |
 | `novarocks/scalar/expression/**` (pure unit compilation) | `-p novarocks-expression`，并按实际调用接缝选择 LocalCompiler、Execution 或 FE 必需常量 owner |
-| `novarocks/coordination/logical-execution/**`, `novarocks/coordination/attempt/**` | 选对应的 `-p novarocks-logical-execution` 或 `-p novarocks-attempt`。改动两核心交接或写者时覆盖两个核心及 `-p novarocks-query -p novarocks-coordinator` |
+| `novarocks/coordination/logical-execution/**`, `novarocks/coordination/attempt/**` | 逻辑执行决定选 `-p novarocks-logical-execution`。操作重放、Split 结算、订阅退避与逐节点关闭选 `-p novarocks-attempt`。涉及读流静默、关闭回执交入或失效接续时加 `-p novarocks-coordinator`。改动两核心交接或写者时覆盖两个核心及 `-p novarocks-query -p novarocks-coordinator` |
 | `novarocks/server/coordinator/**`, `novarocks/query/statements/**`, `novarocks/catalog/service/**` | that crate, plus `-p novarocks-worker -p novarocks-worker-server -p novarocks-worker-execution -p novarocks-worker-rpc -p novarocks-coordinator-rpc -p novarocks-rpc-transport -p novarocks-node-management` when the change crosses the FE/BE boundary |
 | `novarocks/worker/**`, `novarocks/{server,execution,rpc}/worker/**` | `-p novarocks-worker -p novarocks-worker-server -p novarocks-worker-execution -p novarocks-worker-rpc -p novarocks-coordinator-rpc -p novarocks-rpc-transport -p novarocks-node-management` |
 | `novarocks/connector/<name>/**` | that connector crate, plus `-p novarocks-fs` when authorized object-store access changes |
@@ -1602,7 +1616,7 @@ the guide differ.
   FE 从 `novarocks/server/coordinator/src/coordination/writer/run.rs` 看单段执行的主循环，
   从 `coordination/supervision.rs` 看失效收尾，从 `coordination/running.rs` 看停机如何等待原任务退出。
   `query_execution/backend_execution_adapter.rs` 绑定原图，`task_execution/send/` 和
-  `task_execution/closing/` 负责真实发送及逐节点关闭。BE 侧看 ADR-0378、
+  `task_execution/closing/` 负责真实发送、回报与监督接续。BE 侧看 ADR-0378、
   `novarocks/worker/src/coordination/**`、`novarocks/coordination/worker-decisions/src/**`、
   `novarocks/rpc/worker/src/task_protocol.rs` 与 `novarocks/execution/kernel/src/runtime/task/**`。
   保持 Installed/normal-close 的准确 edge-open 门与各域 Apply/Idempotent/Older/Conflict。

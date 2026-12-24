@@ -20,7 +20,6 @@ use crate::{
     cancel::cancellation_decision,
     convergence::{CleanupIntent, CleanupPoll},
     ready::ConvergenceSnapshot,
-    stand_down::{AbortPoll, NodeExecutionStandDownCause, StandDownMode},
     state::ExecutionPhase,
 };
 use novarocks_coordination_types::ExecutionFailure;
@@ -114,19 +113,6 @@ impl LogicalExecutionCore {
         let deadline = attempt
             .remote_deadline
             .expect("convergence has its original terminal cut");
-        let stand_down = if mode == AttemptConvergenceMode::Normal {
-            StandDownMode::SuccessfulCleanup
-        } else {
-            StandDownMode::Abort(if self.cancellation.is_some() {
-                NodeExecutionStandDownCause::LogicalExecutionCancelled
-            } else {
-                NodeExecutionStandDownCause::LogicalExecutionFailed
-            })
-        };
-        attempt
-            .stand_down
-            .begin(stand_down, deadline)
-            .expect("one original stand-down begins once");
         attempt.convergence.begin(mode, deadline);
         if !attempt.relay_issued {
             attempt.convergence.observe_relay_stopped(true);
@@ -246,7 +232,7 @@ impl LogicalExecutionCore {
                 attempt.remote_deadline = Some(bound);
                 if let Some(mode) = attempt.closing {
                     attempt.convergence.begin(mode, bound);
-                    attempt.stand_down.shorten_remote_deadline(bound);
+
                     attempt.closing_notified = false;
                 }
                 let activation = attempt.activation;
@@ -308,22 +294,6 @@ impl LogicalExecutionCore {
             self.drive_root_control();
             return Ok(());
         }
-        let deadline = attempt
-            .remote_deadline
-            .expect("closing attempt retains its original observation bound");
-        // The writer settles activated attempts using original receipt times.
-        // Only an inactive one needs to expire its own remote tracking.
-        if self.now >= deadline
-            && !attempt.activated
-            && !attempt.stand_down.progress().tracking_complete
-        {
-            for &p in attempt.node_executions.iter() {
-                attempt
-                    .stand_down
-                    .observe_convergence(self.now, p, NodeExecutionConvergence::RemoteTrackingEnded)
-                    .map_err(|_| CoreFault::UnexpectedInput)?;
-            }
-        }
         // An issued activation can still return a live Root. Its original
         // result decides whether to seal that reader or retire a dormant owner.
         if !attempt.activated
@@ -334,43 +304,16 @@ impl LogicalExecutionCore {
         {
             return Ok(());
         }
+        if !attempt.activated {
+            attempt.remote = RemoteProgress {
+                closure_confirmed: true,
+                tracking_complete: true,
+            };
+        }
         self.drive_read_seal()?;
         self.notify_convergence();
         if self.attempt.read_owner && !self.attempt.read_sealed {
             return Ok(());
-        }
-        loop {
-            let reserved = self.fresh_action();
-            let abort_action = AttemptActionId::new(NonZeroU64::new(reserved.get()).unwrap());
-            let attempt = &mut self.attempt;
-            match attempt
-                .stand_down
-                .poll_next_abort(self.now, abort_action, &mut self.ids)
-            {
-                Ok(AbortPoll::Issued(dispatch)) => {
-                    let activation = attempt.activation;
-                    let action = self.issue_action();
-                    assert_eq!(action, reserved);
-                    self.queue_reserved(
-                        action,
-                        LogicalEffectBody::AttemptPort(Box::new(
-                            novarocks_coordination_types::logical_port::LogicalToAttempt {
-                                activation,
-                                body: LogicalToAttemptBody::Abort {
-                                    action: dispatch.action,
-                                    request: dispatch.request,
-                                },
-                            },
-                        )),
-                    );
-                }
-                Ok(AbortPoll::Progressed) => continue,
-                Ok(AbortPoll::Idle) => break,
-                Err(error) => {
-                    self.conclude_failure(Self::local_error(&error));
-                    return Ok(());
-                }
-            }
         }
         let reserved = self.fresh_action();
         let attempt = &mut self.attempt;
@@ -384,7 +327,7 @@ impl LogicalExecutionCore {
         }
         match attempt
             .convergence
-            .poll_cleanup(self.now, attempt.stand_down.progress(), reserved)
+            .poll_cleanup(self.now, attempt.remote, reserved)
         {
             Ok(CleanupPoll::Issued(cleanup)) => {
                 let activation = attempt.activation;
@@ -417,14 +360,10 @@ impl LogicalExecutionCore {
             }
         }
         let attempt = &mut self.attempt;
-        if !attempt.diagnostic_emitted
-            && attempt
-                .convergence
-                .cleanup_complete(attempt.stand_down.progress())
-        {
+        if !attempt.diagnostic_emitted && attempt.convergence.cleanup_complete(attempt.remote) {
             attempt.diagnostic_emitted = true;
             let activation = attempt.activation;
-            let all_node_executions_closed = attempt.stand_down.closure_confirmed();
+            let all_node_executions_closed = attempt.remote.closure_confirmed;
             let runtime_filters = attempt.runtime_filters.clone();
             let accepted_failure = self.state.accepted_failure().cloned();
             self.queue(LogicalEffectBody::AttemptLifecycleDiagnostic(Box::new(
@@ -438,66 +377,6 @@ impl LogicalExecutionCore {
         }
         Ok(())
     }
-    pub(super) fn observe_closure(
-        attempt: &mut Attempt,
-        now: MonotonicInstant,
-        closure: &AttemptConvergenceClosure,
-    ) -> Result<(), CoreFault> {
-        use NodeExecutionConvergence as C;
-        use novarocks_coordination_types::AttemptNodeExecutionConvergence as F;
-        let project = |evidence| match evidence {
-            F::NeverEstablished => C::NeverEstablished,
-            F::ClosureAcknowledged => C::ClosureAcknowledged,
-            F::WorkerProcessReplaced => C::WorkerProcessReplaced,
-        };
-        match closure {
-            AttemptConvergenceClosure::Evidence(rows) => {
-                Self::apply_closure(attempt, now, rows.iter().map(|&(p, f)| (p, project(f))))
-            }
-            AttemptConvergenceClosure::RemoteTrackingEnded {
-                exact_node_executions,
-                resolved,
-            } => Self::apply_closure(
-                attempt,
-                now,
-                exact_node_executions.iter().map(|&p| {
-                    (
-                        p,
-                        resolved
-                            .get(&p)
-                            .copied()
-                            .map_or(C::RemoteTrackingEnded, project),
-                    )
-                }),
-            ),
-        }
-    }
-    fn apply_closure(
-        attempt: &mut Attempt,
-        now: MonotonicInstant,
-        rows: impl ExactSizeIterator<Item = (NodeExecutionRef, NodeExecutionConvergence)> + Clone,
-    ) -> Result<(), CoreFault> {
-        let mut seen = BTreeSet::new();
-        if rows.len() != attempt.node_executions.len()
-            || rows.clone().any(|(p, fact)| {
-                !seen.insert(p)
-                    || attempt
-                        .stand_down
-                        .validate_convergence(now, p, fact)
-                        .is_err()
-            })
-        {
-            return Err(CoreFault::UnexpectedInput);
-        }
-        for (p, fact) in rows {
-            attempt
-                .stand_down
-                .observe_convergence(now, p, fact)
-                .map_err(|_| CoreFault::UnexpectedInput)?;
-        }
-        Ok(())
-    }
-
     fn drive_observations(&mut self) {
         let Some(accepted) = self.ready.as_ref().and_then(InternalReady::accepted) else {
             return;
@@ -510,11 +389,9 @@ impl LogicalExecutionCore {
             return;
         }
         let snapshot = ConvergenceSnapshot {
-            all_node_executions_closed: attempt.stand_down.closure_confirmed(),
-            remote_tracking_ended: attempt.stand_down.remote_tracking_ended(),
-            local_resources_exited: attempt
-                .convergence
-                .cleanup_complete(attempt.stand_down.progress()),
+            all_node_executions_closed: attempt.remote.closure_confirmed,
+            remote_tracking_ended: attempt.remote.tracking_complete,
+            local_resources_exited: attempt.convergence.cleanup_complete(attempt.remote),
         };
         let diagnostics_complete =
             attempt.profile_published || !self.start.policy.retain_diagnostics;
@@ -617,23 +494,6 @@ impl LogicalExecutionCore {
         let mut offer = |at: MonotonicInstant| {
             next = Some(next.map_or(at, |old: MonotonicInstant| old.min(at)));
         };
-        let attempt = &self.attempt;
-        if attempt.closing.is_some() && !attempt.diagnostic_emitted {
-            // Abort dispatch waits for the original read-close result. An
-            // eligible retry time is not runnable work while that action is
-            // still pending; its actual result supplies the next wake.
-            if (!attempt.read_owner || attempt.read_sealed)
-                && let Some(at) = attempt.stand_down.next_abort_at(self.now)
-            {
-                offer(at);
-            }
-            if !attempt.activated
-                && !attempt.stand_down.progress().tracking_complete
-                && let Some(at) = attempt.remote_deadline
-            {
-                offer(at);
-            }
-        }
         if let Some(at) = self
             .ready
             .as_ref()

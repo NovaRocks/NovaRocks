@@ -15,16 +15,47 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::{
+    fixtures::{Run, id, lost, start, worker},
+    operation_settlement::{accepted, sends, stop},
+};
 use novarocks_attempt::{
     domain_tracker::{TaskDomainIntentTracker, verify_task_domain_receipt},
     effect::TaskDomainIntent,
     start::PayloadRef,
 };
+use novarocks_attempt::{
+    effect::{AttemptEffect, EffectBody, OperationIntent, PumpKind},
+    input::{
+        AttemptInput, ExecutorFact, LocalDispatchResult, ObservationBatch, ObservationEvent,
+        ObservationFact, ObservationOpening, ReceivedObservation, SplitDeliveryRef,
+    },
+    observation::SubscriptionRequest,
+    operation::IngressRejection,
+};
+use novarocks_attempt::{
+    input::{AckPayload, OperationReply, OperationReplyResult},
+    split_delivery::{AcceptedPlanNode, SplitDeliverySettlement, settle},
+};
+use novarocks_coordination_types::{
+    AttemptActionId, AttemptConvergenceMode, LogicalToAttempt, LogicalToAttemptBody,
+    QueryFailureReason,
+};
+use novarocks_execution_types::DomainConflict;
+use novarocks_execution_types::{
+    AttemptId, OperationKind, OperationOutcome, QueryExecutionId, QueryId, StageId, TaskId,
+    TaskIdentity, UpdateTaskReceipt, operation::OperationResult,
+};
 use novarocks_execution_types::{
     DomainProgression, PlanNodeId, PlanNodeSplitReceipt, SplitOffer, SplitSequence, SplitWatermark,
-    TaskDomainReceipt,
+    TaskDomainReceipt, failure::FailureProjection,
+};
+use novarocks_execution_types::{
+    ExchangeDeliveryRequirement, ExchangeEdgeId, SafeDetail, SplitProgress, TaskFailure,
+    TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion, TerminationDetail,
 };
 use std::num::NonZeroU64;
+use std::{sync::Arc, time::Duration};
 
 fn split(node: PlanNodeId, offer: SplitOffer) -> TaskDomainIntent {
     TaskDomainIntent::SplitAssignment {
@@ -103,7 +134,6 @@ fn seal_receipt_cannot_discard_the_previously_issued_watermark() {
     }
 }
 
-use novarocks_execution_types::DomainConflict;
 fn node(value: i32) -> PlanNodeId {
     PlanNodeId::new(value).expect("valid node")
 }
@@ -137,15 +167,6 @@ fn split_watermarks_reject_gaps_and_content_after_seal() {
     assert!(tracker.split_watermark(scan).no_more_splits());
 }
 
-use novarocks_attempt::{
-    input::{AckPayload, OperationReply, OperationReplyResult},
-    split_delivery::{AcceptedPlanNode, SplitDeliverySettlement, settle},
-};
-use novarocks_execution_types::{
-    AttemptId, OperationKind, OperationOutcome, QueryExecutionId, QueryId, StageId, TaskId,
-    TaskIdentity, UpdateTaskReceipt, operation::OperationResult,
-};
-
 fn reply(body: TaskDomainReceipt) -> OperationReply {
     let task = TaskIdentity::new(
         QueryExecutionId::new(QueryId::new(51, 52), AttemptId::new(1).unwrap()).unwrap(),
@@ -176,7 +197,7 @@ fn an_applied_update_without_a_split_receipt_cannot_resume_the_producer() {
         opened: vec![novarocks_execution_types::ExchangeEdgeId::new(1).unwrap()],
     };
     assert!(matches!(
-        settle(&reply(wrong)),
+        settle(&reply(wrong)).unwrap(),
         SplitDeliverySettlement::Local(_)
     ));
 }
@@ -184,7 +205,7 @@ fn an_applied_update_without_a_split_receipt_cannot_resume_the_producer() {
 #[test]
 fn accepted_split_retains_the_original_watermark_and_seal() {
     for (through, sealed, no_demand) in [(171, true, false), (0, false, true), (171, false, true)] {
-        let actual = settle(&reply(receipt(node(7), through, sealed, no_demand)));
+        let actual = settle(&reply(receipt(node(7), through, sealed, no_demand))).unwrap();
         assert_eq!(
             actual,
             SplitDeliverySettlement::Accepted(AcceptedPlanNode {
@@ -194,5 +215,275 @@ fn accepted_split_retains_the_original_watermark_and_seal() {
                 no_demand
             })
         );
+    }
+}
+
+fn queue(closed: bool) -> Arc<[SplitProgress]> {
+    Arc::from([SplitProgress {
+        plan_node_id: node(7),
+        received_through: None,
+        dequeued_through: None,
+        queued_items: 0,
+        queued_bytes: 0,
+        window_bytes: 64 << 20,
+        closed,
+    }])
+}
+// The original split source remains live until this delivery has one final answer.
+fn dispatched_split() -> (
+    Run,
+    [SubscriptionRequest; 3],
+    AttemptActionId,
+    OperationIntent,
+) {
+    let mut input = start();
+    input.plan.pumps = Box::new([(PayloadRef(id(101)), PumpKind::SplitAssignment)]);
+    let graph = &mut input.plan.graph;
+    graph
+        .edges
+        .get_mut(&ExchangeEdgeId::new(2).unwrap())
+        .unwrap()
+        .delivery = ExchangeDeliveryRequirement::DemandDriven;
+    graph
+        .tasks
+        .get_mut(&TaskId::new(3).unwrap())
+        .unwrap()
+        .split_plan_nodes = Box::new([node(7)]);
+    let mut run = Run::from_start(input);
+    let streams = std::array::from_fn(|i| {
+        run.confirm(i)
+            .into_iter()
+            .find_map(|e| match e.body {
+                EffectBody::OpenSubscription(s) => Some(*s),
+                _ => None,
+            })
+            .unwrap()
+    });
+    for i in 0..3 {
+        let mut status = TaskStatus::created(run.task(i)).with_installed();
+        if i == 2 {
+            status = status.with_split_progress(queue(false));
+        }
+        for (send, item) in sends(&run.create(i, status)) {
+            run.send(send, accepted(item));
+        }
+    }
+    let step = run.turn(AttemptInput::Executor(ExecutorFact::PumpTaskUpdate {
+        pump: PayloadRef(id(101)),
+        delivery: SplitDeliveryRef(id(201)),
+        task: run.task(2),
+        domain: split(node(7), SplitOffer::Seal),
+    }));
+    let effects = run.apply(step);
+    let (send, update) = sends(&effects)
+        .next()
+        .unwrap_or_else(|| panic!("{effects:?}"));
+    assert!(effects.iter().any(|e|matches!(e.body,EffectBody::PumpOperationReleased{operation,..}if operation==update.operation_id())));
+    (run, streams, send, update.clone())
+}
+
+fn results(effects: &[AttemptEffect], op: &OperationIntent) -> Vec<SplitDeliverySettlement> {
+    effects
+        .iter()
+        .filter_map(|e| match &e.body {
+            EffectBody::PumpOperationSettled {
+                delivery,
+                operation,
+                settlement,
+                ..
+            } => {
+                assert_eq!(*delivery, SplitDeliveryRef(id(201)));
+                assert_eq!(*operation, op.operation_id());
+                Some(settlement.clone())
+            }
+            _ => None,
+        })
+        .collect()
+}
+#[derive(Clone, Copy, Debug)]
+enum Answer {
+    Unknown,
+    Busy,
+    Terminal,
+    Rejected,
+    Accepted,
+}
+fn answer(op: &OperationIntent, which: Answer) -> OperationReply {
+    match which {
+        Answer::Unknown => lost(op),
+        Answer::Busy => {
+            let mut busy = lost(op);
+            let OperationReplyResult::Local { result, .. } = &mut busy.result else {
+                unreachable!()
+            };
+            *result = LocalDispatchResult::IngressRejected(IngressRejection::DataJobsFull);
+            busy
+        }
+        Answer::Terminal => worker(op, OperationOutcome::TerminalRejected, AckPayload::None),
+        Answer::Rejected => worker(op, OperationOutcome::DomainConflict, AckPayload::None),
+        Answer::Accepted => {
+            let OperationIntent::UpdateTask { identity, .. } = op else {
+                unreachable!()
+            };
+            worker(
+                op,
+                OperationOutcome::Accepted,
+                AckPayload::Update(UpdateTaskReceipt::new(
+                    *identity,
+                    receipt(node(7), 0, true, false),
+                )),
+            )
+        }
+    }
+}
+#[test]
+fn stopping_settles_a_waiting_split_without_another_send() {
+    for kind in [Answer::Unknown, Answer::Busy, Answer::Terminal] {
+        let (mut run, _, send, op) = dispatched_split();
+        let effects = run.send(send, answer(&op, kind));
+        assert!(results(&effects, &op).is_empty());
+        let step = stop(&mut run);
+        let effects = run.apply(step);
+        assert!(
+            matches!(
+                results(&effects, &op).as_slice(),
+                [SplitDeliverySettlement::Local(_)]
+            ),
+            "{kind:?} {effects:?}"
+        );
+        assert!(sends(&effects).all(|(_, item)| item.operation_id() != op.operation_id()));
+        let step = run.turn(AttemptInput::Executor(ExecutorFact::PumpFinished {
+            pump: PayloadRef(id(101)),
+            result: Ok(()),
+        }));
+        assert!(results(&step.effects, &op).is_empty());
+        let step = run.turn(AttemptInput::Port(LogicalToAttempt {
+            activation: run.activation,
+            body: LogicalToAttemptBody::BeginConvergence {
+                mode: AttemptConvergenceMode::Cleanup,
+                remote_deadline: run.now.saturating_add(Duration::from_secs(1)),
+                computation_ready: None,
+                retain_diagnostics: false,
+            },
+        }));
+        assert!(
+            step.effects
+                .iter()
+                .any(|e| matches!(e.body, EffectBody::PrepareLocalConvergence)),
+            "{step:?}"
+        );
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum End {
+    Finished,
+    Withdrawn,
+    Failed,
+    Stop,
+}
+fn end_delivery(run: &mut Run, streams: &[SubscriptionRequest; 3], end: End) -> Vec<AttemptEffect> {
+    if matches!(end, End::Stop) {
+        let step = stop(run);
+        return run.apply(step);
+    }
+    let (i, state) = match end {
+        End::Withdrawn => (1, TaskState::Flushing),
+        End::Finished => (2, TaskState::Finished),
+        End::Failed => (2, TaskState::Failed),
+        End::Stop => unreachable!(),
+    };
+    let stream = &streams[i];
+    let mut status = TaskStatus::try_new_with_installed(
+        run.task(i),
+        TaskStatusVersion::new(4).unwrap(),
+        state,
+        (state == TaskState::Failed).then(|| {
+            TerminationDetail::Failed(TaskFailure::new(
+                QueryFailureReason::PreparationFailed.failure_fact(),
+                SafeDetail::truncating("failed source"),
+            ))
+        }),
+        TaskOutputFacts::new(state == TaskState::Finished),
+        true,
+    )
+    .unwrap();
+    if i == 2 {
+        status = status.with_split_progress(queue(true));
+    }
+    let step = run.turn(AttemptInput::Executor(ExecutorFact::Observations(
+        ObservationBatch::new(vec![ReceivedObservation {
+            node_execution: stream.node_execution,
+            generation: stream.generation,
+            received_at: run.now,
+            opening: ObservationOpening {
+                started_at: run.now,
+                opened_at: Some(run.now),
+            },
+            event: ObservationEvent::Fact {
+                source_revision: None,
+                fact: ObservationFact::Status(status),
+            },
+        }])
+        .unwrap(),
+    )));
+    run.apply(step)
+}
+
+#[test]
+fn an_in_flight_split_settles_once_after_the_stop() {
+    use SplitDeliverySettlement as Settlement;
+    for end in [End::Finished, End::Withdrawn, End::Failed, End::Stop] {
+        for kind in [
+            Answer::Unknown,
+            Answer::Busy,
+            Answer::Terminal,
+            Answer::Accepted,
+            Answer::Rejected,
+        ] {
+            for answer_first in [true, false] {
+                if answer_first && !matches!(kind, Answer::Terminal) {
+                    continue;
+                }
+                let (mut run, streams, send, op) = dispatched_split();
+                let (first, second) = if answer_first {
+                    (
+                        run.send(send, answer(&op, kind)),
+                        end_delivery(&mut run, &streams, end),
+                    )
+                } else {
+                    (
+                        end_delivery(&mut run, &streams, end),
+                        run.send(send, answer(&op, kind)),
+                    )
+                };
+                assert!(
+                    results(&first, &op).is_empty(),
+                    "{end:?} {kind:?} {first:?}"
+                );
+                let notices = results(&second, &op);
+                let [outcome] = notices.as_slice() else {
+                    panic!("{end:?} {kind:?} {second:?}")
+                };
+                match kind {
+                    Answer::Accepted => assert!(
+                        matches!(outcome,Settlement::Accepted(node) if node.plan_node_id==7 && node.no_more_splits)
+                    ),
+                    Answer::Rejected => assert!(
+                        matches!(outcome,Settlement::Rejected{reason,..} if reason=="DomainConflict")
+                    ),
+                    _ if matches!(end, End::Failed | End::Stop) => assert!(
+                        matches!(outcome, Settlement::Local(_)),
+                        "{end:?} {kind:?} {outcome:?}"
+                    ),
+                    _ => assert!(
+                        matches!(outcome, Settlement::DestinationFinished(_)),
+                        "{end:?} {kind:?} {outcome:?}"
+                    ),
+                }
+                let step = run.turn(AttemptInput::Timer);
+                assert!(results(&step.effects, &op).is_empty());
+            }
+        }
     }
 }

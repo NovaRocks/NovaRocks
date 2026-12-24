@@ -58,7 +58,7 @@ fn admission(delivery: SplitDeliveryRef, settlement: Option<Settlement>) -> Effe
 }
 
 #[test]
-fn unknown_keeps_the_original_ticket_and_operation_until_the_selected_receipt() {
+fn the_original_ticket_and_operation_wait_for_the_selected_receipt() {
     let mut f = Desk::new();
     let stop = SplitAssignmentStop::default();
     let ticket = f.begin(0, 5).unwrap();
@@ -66,13 +66,6 @@ fn unknown_keeps_the_original_ticket_and_operation_until_the_selected_receipt() 
     let operation = task_operation_id();
     f.desk.apply_notice(&admission(delivery, None)).unwrap();
     f.desk.apply_notice(&release(delivery, operation)).unwrap();
-    f.desk
-        .apply_notice(&settle(
-            delivery,
-            operation,
-            Settlement::Unknown("lost".into()),
-        ))
-        .unwrap();
     assert_eq!(f.desk.poll(ticket, &stop), None);
     assert_eq!(f.begin(0, 5).unwrap(), ticket);
     assert!(f.events.is_empty());
@@ -173,13 +166,6 @@ fn late_notifications_after_stop_do_not_reopen_the_scheduler() {
     f.desk.close();
     f.desk.apply_notice(&admission(delivery, None)).unwrap();
     f.desk.apply_notice(&release(delivery, operation)).unwrap();
-    f.desk
-        .apply_notice(&settle(
-            delivery,
-            operation,
-            Settlement::Unknown("late".into()),
-        ))
-        .unwrap();
     assert_eq!(
         f.begin(0, 5).unwrap_err().kind(),
         TaskUpdateTransportErrorKind::Closed

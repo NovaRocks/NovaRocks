@@ -49,7 +49,7 @@ fn producer_with_two_destinations() -> (
     let edge = ExchangeEdgeId::new(1).unwrap();
     producer.domains = TaskDomainIntentTracker::new([], [edge])
         .with_exchange_destinations([(edge, target), (edge, sibling)]);
-    producer.creation = CreationReplay::Settled;
+    producer.creation = None;
     producer.state = RemoteTaskState::Created;
     producer.create_ownership_proven = true;
     producer.status = Some(TaskStatus::created(producer.identity).with_installed());
@@ -106,9 +106,10 @@ fn transport_unknown(
 #[test]
 fn rejected_create_keeps_custody_and_consumes_the_in_flight_operation_once() {
     for owned in [true, false] {
-        let (mut task, _, _, _, _ids) = producer_with_two_destinations();
-        let operation = task.create_envelope.operation_id();
-        task.create_in_flight = Some(operation);
+        let mut task = crate::test_support::remote(1);
+        let create = task.release_create().unwrap();
+        task.mark_sent(&create);
+        let operation = create.operation_id();
         task.create_ownership_proven = owned;
         let ack = worker_receipt(
             operation,
@@ -155,12 +156,10 @@ fn destination_close_rejects_nonmembers_and_preserves_each_exact_member() {
 
 #[test]
 fn owner_failed_create_stops_replay_without_synthesizing_terminal_status() {
-    let (mut producer, _, _, _, _ids) = producer_with_two_destinations();
-    producer.state = RemoteTaskState::Creating;
-    producer.status = None;
-    producer.create_ownership_proven = false;
-    let operation_id = producer.create_envelope.operation_id();
-    producer.create_in_flight = Some(operation_id);
+    let mut producer = crate::test_support::remote(1);
+    let create = producer.release_create().unwrap();
+    producer.mark_sent(&create);
+    let operation_id = create.operation_id();
     assert_eq!(
         producer
             .on_create_ack(&worker_receipt(
@@ -357,9 +356,9 @@ fn withdrawal_progresses_while_split_outcome_is_unknown_and_retry_is_blocked() {
         } else {
             (split_ack, control_ack)
         };
-        p.resume_update_receipt(split.operation_id());
+        assert!(p.next_update_intent().unwrap().is_none());
         assert_eq!(p.on_update_ack(&first).unwrap(), UpdateSettlement::Applied);
-        assert!(p.update_request_matches(second.operation_id()));
+        assert!(p.next_update_intent().unwrap().is_none());
         assert!(p.on_update_ack(&first).is_err());
         assert_eq!(p.on_update_ack(&second).unwrap(), UpdateSettlement::Applied);
         assert!(p.next_update_intent().unwrap().is_none());
@@ -475,5 +474,128 @@ fn withdrawal_prefix_respects_both_budgets_and_keeps_the_next_operation() {
             );
             producer.on_update_ack(&ack).unwrap();
         }
+    }
+}
+
+/// Ingress backpressure can outlive an RPC but never the original deadline.
+#[test]
+fn split_backoff_has_one_wake_until_success_stop_or_original_expiry() {
+    use crate::{
+        config::TaskUpdateRetryPolicy, dispatch::Dispatch, effect::TaskDomainIntent,
+        start::PayloadRef,
+    };
+    use novarocks_coordination_types::{AttemptActionId, MonotonicInstant as Time};
+    use novarocks_execution_types::OperationWaitCaps;
+    use novarocks_execution_types::{MaxWait, PlanNodeId, SplitOffer, SplitSequence};
+    use std::sync::Arc;
+    use std::{num::NonZeroU64, time::Duration};
+
+    let retry = TaskUpdateRetryPolicy::default();
+    let budget = Duration::from_secs(60);
+    let end = Time::from_origin(budget);
+    let past_rpc_timeout = Time::from_origin((retry.rpc_timeout() + budget) / 2);
+    let id = OperationIds::new(crate::ids::IdSeed::new(11, 1)).issue();
+    let kind = OperationKind::UpdateTask;
+    let first = SplitSequence::new(1).unwrap();
+    let domain = TaskDomainIntent::SplitAssignment {
+        node: PlanNodeId::new(7).unwrap(),
+        offer: SplitOffer::batch(first, first, true).unwrap(),
+        payload: PayloadRef(NonZeroU64::MIN),
+        queued_bytes: 16,
+    };
+    enum Outcome {
+        Success,
+        Cancel,
+        Expire,
+    }
+    for outcome in [Outcome::Success, Outcome::Cancel, Outcome::Expire] {
+        let mut dispatch = Dispatch::new(OperationWaitCaps::DEFAULT, budget, retry, None);
+        let mut now = Time::ORIGIN;
+        let (mut producer, _, _, _, _) = producer_with_two_destinations();
+        producer.domains = TaskDomainIntentTracker::new([PlanNodeId::new(7).unwrap()], []);
+        producer.enqueue_update(id, domain.clone()).unwrap();
+        let (original, _) = producer
+            .release_update(
+                DispatchLane::Ordinary,
+                &crate::stage::EdgeOpenTracker::installed_for_test(&producer.domains),
+                crate::test_support::test_budget(),
+            )
+            .unwrap()
+            .unwrap();
+        let OperationIntent::UpdateTask {
+            domain: original_domain,
+            ..
+        } = &original
+        else {
+            unreachable!()
+        };
+        let (_, state) = producer.operation(TaskSlot::Update).unwrap();
+        let key = OperationKey::of(&original).unwrap();
+        let mut sends = 0;
+        loop {
+            sends += 1;
+            let generation = AttemptActionId::new(NonZeroU64::new(sends).unwrap());
+            let batch = dispatch
+                .batch(now, generation, vec![original.clone()], None, |_, first| {
+                    state.dispatch(generation, first)
+                })
+                .unwrap();
+            let [
+                OperationIntent::UpdateTask {
+                    envelope,
+                    domain: sent,
+                    ..
+                },
+            ] = batch.items()
+            else {
+                unreachable!()
+            };
+            assert!(Arc::ptr_eq(sent, original_domain));
+            assert_eq!(batch.deadline, end);
+            assert_eq!(
+                envelope.max_wait(),
+                MaxWait::new(end.saturating_duration_since(now).min(retry.rpc_timeout())).unwrap()
+            );
+            assert_eq!(state.in_flight, Some(generation));
+            assert_eq!(dispatch.take(generation, id), Some((key, false)));
+            state.receive(generation).unwrap();
+            if matches!(outcome, Outcome::Success) && now > past_rpc_timeout {
+                dispatch.retire(id, key, state.replay.take().unwrap());
+                break;
+            }
+            dispatch.backoff(now, id, key, state.replay.as_mut().unwrap());
+            assert_eq!(
+                state.replay.as_ref().unwrap().retry_at,
+                dispatch.next_deadline()
+            );
+            assert!(dispatch.retry_due(now).is_none());
+            if now > Time::from_origin(retry.rpc_timeout()) && matches!(outcome, Outcome::Cancel) {
+                dispatch.retire(id, key, state.replay.take().unwrap());
+                break;
+            }
+            let due = dispatch.next_deadline().unwrap();
+            assert!(due > now && due <= end);
+            now = due;
+            if let Some((expired, _)) = dispatch.expired(now) {
+                let timer = state.replay.take().unwrap();
+                let error = timer.expired(now, id, kind);
+                dispatch.retire(id, key, timer);
+                assert!(matches!(outcome, Outcome::Expire));
+                assert_eq!((expired, now), (id, end));
+                assert!(
+                    matches!(error, TaskExecutionError::OperationDeadlineExpired{waited,..} if waited == budget)
+                );
+                break;
+            }
+            assert_eq!(dispatch.retry_due(now), Some((id, key)));
+            assert!(dispatch.retry_due(now).is_none());
+        }
+        assert!(sends > 1 && dispatch.next_deadline().is_none());
+        assert!(state.in_flight.is_none());
+        assert!(
+            dispatch
+                .take(AttemptActionId::new(NonZeroU64::new(sends).unwrap()), id)
+                .is_none()
+        );
     }
 }

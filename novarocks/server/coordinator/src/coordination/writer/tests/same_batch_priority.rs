@@ -18,7 +18,12 @@
 //! Loss is provisional. A definite receipt error and a selected task failure retain different priorities.
 
 use super::fixtures::*;
-use novarocks_attempt::{failure::AttemptFailure, input::ObservationEvent};
+use novarocks_attempt::{
+    failure::{
+        AttemptFailure, AttemptFailureSite, HostFailureKind, HostFailureRef, HostProjectedFailure,
+    },
+    input::{ObservationEvent, ObservationFailure, ObservationFailureKind},
+};
 use novarocks_coordination_types::ExecutionFailureInput;
 use novarocks_execution_types::{TaskId, TaskIdentity};
 
@@ -28,7 +33,15 @@ fn task_failure_wins_against_exhausted_transport_in_either_order() {
         let mut script = Script::single();
         let failure = script.failed(script.root);
         let mut loss = failure.clone();
-        loss.event = ObservationEvent::Closed;
+        loss.event = ObservationEvent::Failed(ObservationFailure {
+            kind: ObservationFailureKind::ForeignProcess,
+            cause: HostProjectedFailure {
+                original: HostFailureRef(loss.generation),
+                site: AttemptFailureSite::NodeExecution(loss.node_execution),
+                kind: HostFailureKind::RpcTransport,
+                class: novarocks_coordination_types::AttemptFailureClass::ExecutionFailure,
+            },
+        });
         let mut frames = [failure, loss];
         if loss_first {
             frames.reverse();

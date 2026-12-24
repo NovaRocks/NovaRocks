@@ -1186,7 +1186,7 @@
 | `query.remote-task.guaranteed-splits-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.remote-task.max-callback-threads` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.remote-task.max-consecutive-error-count` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `query.remote-task.max-error-duration` | `config.properties` | coordinator | supported |  | novarocks-server-application | Maximum time without remote operation progress and separate cleanup budget |
+| `query.remote-task.max-error-duration` | `config.properties` | coordinator | supported |  | novarocks-server-application | Error window for remote task operations, status subscriptions and separate remote cleanup |
 | `query.remote-task.max-request-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.remote-task.min-error-duration` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query.remote-task.request-size-headroom` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1496,7 +1496,6 @@
 | `novarocks.runtime.prefetch-progress-bucket-ms` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.prefetch-rearm-ms` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.query-control-pre-start-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
-| `novarocks.runtime.query-control-task-update-retry-error-duration-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.query-control-task-update-retry-initial-backoff-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.query-control-task-update-retry-max-backoff-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.query-control-task-update-rpc-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
@@ -1513,7 +1512,6 @@
 | `novarocks.runtime.task-operation-create-wait-cap-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.task-operation-update-wait-cap-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.task-preparation-max-workers` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.task-status-subscription-error-budget` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Count |
 | `novarocks.server.coordinator-cleanup-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.server.coordinator-drain-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `hms.warehouse` | `novarocks/catalog-extensions/*.properties` | coordinator | required |  | novarocks-iceberg | Hive warehouse |

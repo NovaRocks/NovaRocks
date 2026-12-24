@@ -28,13 +28,40 @@ use novarocks_attempt::{
     observation::opening::COVERED_OPENING_BUDGET,
 };
 use novarocks_coordination_types::AttemptActionId;
+use novarocks_coordinator_rpc::subscription::{StatusStream, SubscriptionFailure};
 use novarocks_proto::novarocks::TaskStatusStreamEvent;
 use novarocks_resource_api::stop::StopToken;
 use novarocks_rpc_codec::{
     FieldPath,
     operation::{CoveredStatusStreamEvent, CoveredStatusStreamFact, RevisionStatusSubscription},
 };
-use std::{future::poll_fn, pin::pin, sync::Arc};
+use std::{future::poll_fn, pin::pin, sync::Arc, task::Poll};
+use tokio::time::Instant;
+
+const SILENCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+// Reserve the position in the same poll that observes a frame or silence.
+// A frame ready at the deadline wins. The permit wait runs outside this timer.
+pub(super) async fn next_frame<T>(
+    reception: &Reception,
+    key: StreamKey,
+    read: impl Future<Output = Result<T, SubscriptionFailure>>,
+) -> Result<T, SubscriptionError> {
+    let mut read = pin!(read);
+    let mut timer = pin!(tokio::time::sleep(SILENCE_TIMEOUT));
+    poll_fn(|cx| {
+        reception.poll_frame(key, || {
+            if let Poll::Ready(frame) = read.as_mut().poll(cx) {
+                return Poll::Ready(frame.map_err(SubscriptionError::Rpc));
+            }
+            timer
+                .as_mut()
+                .poll(cx)
+                .map(|_| Err(SubscriptionError::Silence))
+        })
+    })
+    .await
+}
 
 pub(crate) struct Reader {
     reception: Arc<Reception>,
@@ -71,6 +98,17 @@ impl Reader {
     }
 
     pub(crate) async fn run(self, client: Client) {
+        self.run_with(
+            async |request, deadline| client.subscribe(request, deadline).await,
+            StatusStream::message,
+        )
+        .await
+    }
+    pub(super) async fn run_with<S>(
+        self,
+        open: impl AsyncFnOnce(RevisionStatusSubscription, Instant) -> Result<S, SubscriptionFailure>,
+        mut read: impl AsyncFnMut(&mut S) -> Result<Option<TaskStatusStreamEvent>, SubscriptionFailure>,
+    ) {
         let key = self.key();
         let request = RevisionStatusSubscription {
             node_execution: key.node_execution,
@@ -82,8 +120,8 @@ impl Reader {
             // The deadline starts in the very first open poll, even if the
             // writer prepared this generation long before the job ran.
             let mut opening = pin!(async {
-                let deadline = tokio::time::Instant::now() + COVERED_OPENING_BUDGET;
-                client.subscribe(request, deadline).await
+                let deadline = Instant::now() + COVERED_OPENING_BUDGET;
+                open(request, deadline).await
             });
             let opened = tokio::select! {
                 biased;
@@ -98,15 +136,10 @@ impl Reader {
             }
         };
         loop {
-            let next = {
-                let mut reading = pin!(stream.message());
-                tokio::select! {
-                    biased;
-                    _ = &mut stopped => return self.reception.stopped(key),
-                    message = poll_fn(|cx| {
-                        self.reception.poll_frame(key, || reading.as_mut().poll(cx))
-                    }) => message,
-                }
+            let next = tokio::select! {
+                biased;
+                _ = &mut stopped => return self.reception.stopped(key),
+                message = next_frame(&self.reception,key,read(&mut stream)) => message,
             };
             let wire = match next {
                 Ok(Some(wire)) => wire,
@@ -114,7 +147,7 @@ impl Reader {
                     self.reception.finish(key, ObservationEvent::Closed, None);
                     return;
                 }
-                Err(error) => return self.fail(SubscriptionError::Rpc(error)),
+                Err(error) => return self.fail(error),
             };
             let event = match decode(&request, wire) {
                 Ok(event) => event,

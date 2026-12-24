@@ -147,33 +147,35 @@ async fn shorten_before_settlement_checks_each_generation_and_preserves_the_time
 
 #[tokio::test(start_paused = true)]
 async fn original_cut_is_strict_even_when_the_supervisor_polls_later() {
-    for at in [99, 100, 101] {
-        let a = node();
-        let mut roster = freeze([a], 1000);
-        let request = release(a);
-        let record = roster.bind_close(request, ms(100), action(7));
-        let cleanup = roster.transfer().pop().unwrap();
-        tokio::time::advance(Duration::from_millis(at)).await;
-        let stamp = report(&record, action(7));
-        tokio::time::advance(Duration::from_millis(102 - at)).await;
-        let ack = acknowledgement(
-            request,
-            a,
-            OperationOutcome::NodeExecutionTerminalReceipt,
-            NodeExecutionState::TerminalRetained,
-        );
-        assert_eq!(settle(&record, action(7), request, &ack, stamp), at < 100);
-        let result = run_node(cleanup, |_, _| async {
-            panic!("expired close was replayed")
-        })
-        .await;
-        assert_eq!(
-            matches!(
-                result,
-                NodeResult::Confirmed(WorkerClosure::TerminalRetained(None))
-            ),
-            at < 100
-        );
+    for request_for_node in [release, abort] {
+        for at in [99, 100, 101] {
+            let a = node();
+            let mut roster = freeze([a], 1000);
+            let request = request_for_node(a);
+            let record = roster.bind_close(request, ms(100), action(7));
+            let cleanup = roster.transfer().pop().unwrap();
+            tokio::time::advance(Duration::from_millis(at)).await;
+            let stamp = report(&record, action(7));
+            tokio::time::advance(Duration::from_millis(102 - at)).await;
+            let ack = acknowledgement(
+                request,
+                a,
+                OperationOutcome::NodeExecutionTerminalReceipt,
+                NodeExecutionState::TerminalRetained,
+            );
+            assert_eq!(settle(&record, action(7), request, &ack, stamp), at < 100);
+            let result = run_node(cleanup, |_, _| async {
+                panic!("expired close was replayed")
+            })
+            .await;
+            assert_eq!(
+                matches!(
+                    result,
+                    NodeResult::Confirmed(WorkerClosure::TerminalRetained(None))
+                ),
+                at < 100
+            );
+        }
     }
 }
 

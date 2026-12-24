@@ -73,7 +73,6 @@ impl Core {
                 ExecutorFact::Operation(_)
                     | ExecutorFact::Observations(_)
                     | ExecutorFact::SubscriptionProgress(_)
-                    | ExecutorFact::ReadProgress(_)
             ) | AttemptInput::Membership(_)
         ) {
             self.execution.signal_dynamic_feedback_progress();
@@ -142,6 +141,7 @@ impl Core {
                 }
             }
         }
+        self.retire_timers();
         Ok(())
     }
 
@@ -196,14 +196,14 @@ impl Core {
         }
     }
 
-    fn command(&mut self, msg: LogicalToAttempt) -> Result<(), Error> {
+    pub(super) fn command(&mut self, msg: LogicalToAttempt) -> Result<(), Error> {
         match msg.body {
             Command::Stop { reason, failure } => {
                 self.terminal
                     .observe_stop(reason, AttemptFailure::Logical(failure));
                 self.stop_business(false)?;
             }
-            Command::Abort { action, request } => self.actor_abort(action, request)?,
+
             Command::SealRequest => self.root.request()?,
             Command::TerminalControlDemand { root } => {
                 let result = self
@@ -246,14 +246,16 @@ impl Core {
                 } else {
                     self.execution.with_diagnostics(|c, _| c.stop_starting());
                 }
+                self.closing = Some(mode);
                 self.begin_convergence(remote_deadline)?;
                 match mode {
                     Mode::Normal => {
                         self.execution.begin_normal_drain();
-                        self.allow_normal_release();
                     }
-                    Mode::Cleanup => self.stop_business(false)?,
+                    Mode::Cleanup if !self.closed_business => return self.stop_business(false),
+                    Mode::Cleanup => {}
                 }
+                self.select_closes();
             }
         }
         Ok(())
@@ -293,10 +295,7 @@ impl Core {
                 }
             }
             F::Observations(batch) => self.observe(batch)?,
-            F::SubscriptionProgress(_)
-            | F::ReadProgress(_)
-            | F::ReadState(_)
-            | F::SubscriptionExited { .. } => {
+            F::SubscriptionProgress(_) | F::SubscriptionExited { .. } => {
                 if let Some(ex) = self.subscriptions.apply_independent(self.now, &fact)? {
                     self.exhaustion(ex)?;
                 }
@@ -484,10 +483,16 @@ impl Core {
             self.port(Output::RootStatus(Box::new(projection)))?;
         }
         if let Some(seal) = seal {
-            if seal.result.is_ok() {
-                self.execution.begin_normal_drain();
-            }
-            let result = seal.result.map_err(|err| protocol(schedule(err.message())));
+            let result = match seal.result {
+                Ok(withdrawals) => {
+                    self.execution.begin_normal_drain();
+                    for &p in withdrawals.iter() {
+                        self.header_ready(p)?;
+                    }
+                    Ok(())
+                }
+                Err(err) => Err(protocol(schedule(err.message()))),
+            };
             self.port(Output::SealResult { result })?;
         }
         Ok(())
@@ -519,14 +524,12 @@ impl Core {
         }
         let (_, token) = self.issue()?;
         let facts = TerminalFacts {
-            success_ready: self.root.sealed() && self.execution.normal_drain_started(),
+            success_ready: self.root.sealed()
+                && self.execution.normal_drain_started()
+                && self.remaining_headers == 0,
 
             wake,
             selected_task: self.execution.selected_task_failure(),
-            horizon: self
-                .terminal
-                .observation()
-                .map(|original| self.original_horizon(original)),
         };
         self.wake = TerminalWake::Continuation;
         match self.terminal.poll(self.now, facts, Some(token))? {
@@ -554,18 +557,32 @@ impl Core {
         Ok(())
     }
     fn advance(&mut self, wake: TerminalWake) -> Result<(), Error> {
-        self.tick_sends()?;
         if !self.closed_business {
             self.execution.propagate_demand()?;
+            self.close_withdrawn_nodes()?;
+        }
+        self.retire_timers();
+        self.tick_sends()?;
+        if !self.closed_business {
             self.execution.try_begin_normal_drain();
             if self
                 .execution
                 .result_terminal_control_recovery_deadline()
                 .is_some_and(|end| end <= self.now)
             {
-                self.fail(protocol(schedule(
-                    "required root terminal control did not arrive before its original deadline",
-                )));
+                let backend = self.execution.graph().root_identity().worker_process_id();
+                let loss = self
+                    .execution
+                    .graph()
+                    .node_execution_on_backend(backend)
+                    .and_then(|node| self.subscriptions.take_failure(node));
+                let cause = match loss {
+                    Some(state) => Error::NodeExecutionUnobservable { backend, state },
+                    None => schedule(
+                        "required root terminal control did not arrive before its original deadline",
+                    ),
+                };
+                self.fail(protocol(cause));
             }
         }
         self.evaluate_root()?;

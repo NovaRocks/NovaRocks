@@ -122,6 +122,7 @@ pub struct QueryTaskExecution {
     released_children_of: BTreeSet<StageId>,
 
     dirty: BTreeSet<TaskIdentity>,
+    pub(crate) retired_timers: Vec<crate::remote_task::RetiredTimer>,
     counter_changes: Vec<TaskFinalCounters>,
 }
 impl QueryTaskExecution {
@@ -254,6 +255,7 @@ impl QueryTaskExecution {
             released_children_of: BTreeSet::new(),
 
             dirty: BTreeSet::new(),
+            retired_timers: Vec::new(),
             counter_changes: Vec::new(),
         })
     }
@@ -476,6 +478,19 @@ impl QueryTaskExecution {
     pub(crate) fn take_counter_changes(&mut self) -> Vec<TaskFinalCounters> {
         std::mem::take(&mut self.counter_changes)
     }
+    pub(crate) fn withdrawn_nodes(&self) -> BTreeSet<NodeExecutionRef> {
+        self.dirty
+            .iter()
+            .filter_map(|&identity| {
+                let task = self.task_by_identity_ref(identity)?;
+                let p = task.node_execution();
+                (task.normally_stood_down()
+                    && !self.requires_task_observation(p)
+                    && !self.remote_node_executions[&p].acknowledged())
+                .then_some(p)
+            })
+            .collect()
+    }
     pub(crate) fn take_dirty(&mut self) -> BTreeSet<TaskIdentity> {
         std::mem::take(&mut self.dirty)
     }
@@ -497,11 +512,12 @@ impl QueryTaskExecution {
         &mut self,
         identity: TaskIdentity,
     ) -> Result<Vec<OperationIntent>, TaskExecutionError> {
-        Ok(self
-            .priced_intents(identity, crate::test_support::test_budget())?
-            .into_iter()
-            .map(|(op, _)| op)
-            .collect())
+        let mut out = Vec::new();
+        for (op, _) in self.priced_intents(identity, crate::test_support::test_budget())? {
+            self.task_by_identity(identity).unwrap().mark_sent(&op);
+            out.push(op);
+        }
+        Ok(out)
     }
     pub(crate) fn priced_intents(
         &mut self,
@@ -596,6 +612,21 @@ impl QueryTaskExecution {
         self.settle_task_drain(identity.stage_id(), identity.task_id());
         Ok(())
     }
+    pub(crate) fn retire_unneeded_creation(
+        &mut self,
+        task: TaskIdentity,
+    ) -> Result<(), TaskExecutionError> {
+        if self
+            .task_by_identity(task)
+            .ok_or(TaskExecutionError::UnknownOperation)?
+            .retire_unneeded_creation()
+        {
+            self.note_accepted_protocol_observation(task)?;
+            self.settle_task_drain(task.stage_id(), task.task_id());
+        }
+        Ok(())
+    }
+
     fn close_destination_normally(
         &mut self,
         destination: TaskIdentity,
@@ -628,14 +659,25 @@ impl QueryTaskExecution {
         Ok(())
     }
 
+    #[cfg(test)]
     pub(crate) fn acknowledge_task_reply(
         &mut self,
         stage_id: StageId,
         task_id: TaskId,
         ack: &OperationAcknowledgement,
-        prior_create: bool,
     ) -> Result<(), TaskExecutionError> {
-        let result = self.acknowledge_task_inner(stage_id, task_id, ack, prior_create);
+        self.acknowledge_send_member(stage_id, task_id, ack, false)
+    }
+
+    pub(crate) fn acknowledge_send_member(
+        &mut self,
+        stage_id: StageId,
+        task_id: TaskId,
+        ack: &OperationAcknowledgement,
+        early_abort_header_rejected: bool,
+    ) -> Result<(), TaskExecutionError> {
+        let result =
+            self.acknowledge_task_inner(stage_id, task_id, ack, early_abort_header_rejected);
         if ack.kind() == OperationKind::UpdateTask {
             // A terminal can overtake its final split reply. The checked
             // reply consumes the released update, so settle its delivery
@@ -654,7 +696,7 @@ impl QueryTaskExecution {
         stage_id: StageId,
         task_id: TaskId,
         ack: &OperationAcknowledgement,
-        prior_create: bool,
+        early_abort_header_rejected: bool,
     ) -> Result<(), TaskExecutionError> {
         let stage = self
             .stages
@@ -671,11 +713,7 @@ impl QueryTaskExecution {
                 let was_owned = task.create_ownership_proven();
                 let was_rejected = task.create_rejected();
                 let previous_status = task.status().map(TaskStatus::version);
-                let result = if prior_create {
-                    task.on_prior_create_ack(ack)
-                } else {
-                    task.on_create_ack(ack)
-                };
+                let result = task.on_create_ack(ack);
                 let became_owned = !was_owned && task.create_ownership_proven();
                 let create_rejected_without_custody = task.create_rejected();
                 let became_rejected = !was_rejected && create_rejected_without_custody;
@@ -687,6 +725,11 @@ impl QueryTaskExecution {
                         self.note_accepted_protocol_observation(identity)?;
                     }
                     let settlement = result?;
+                    // Only the rejection caused by this send's own rejected
+                    // header is expected. The Task already applied its verdict.
+                    if early_abort_header_rejected && matches!(settlement,CreateSettlement::FailedClosed(novarocks_execution_types::OperationOutcome::NodeExecutionNotEstablished)){
+                        return Ok(());
+                    }
                     if let CreateSettlement::FailedClosed(_) = settlement {
                         return Err(TaskExecutionError::OperationFailed {
                             task: Some(identity),
@@ -1093,6 +1136,13 @@ impl QueryTaskExecution {
 
     /// Publishes one task's drain facts to its node execution owner, once each.
     fn settle_task_drain(&mut self, stage_id: StageId, task_id: TaskId) {
+        if let Some(mut row) = self
+            .stages
+            .get_mut(&stage_id)
+            .and_then(|s| s.task_mut(task_id))
+        {
+            self.retired_timers.extend(row.take_retired());
+        }
         let Some(stage) = self.stages.get(&stage_id) else {
             return;
         };
@@ -1123,9 +1173,8 @@ impl QueryTaskExecution {
         }
         if (task.is_terminal() || task.normally_stood_down())
             && let Some(operation) = self.split_operation_for(identity)
-            && !task.update_request_matches(operation)
         {
-            self.finish_split_no_more_input(operation);
+            self.finish_stopped_split(operation);
         }
     }
     pub(crate) fn require_result_terminal_control(

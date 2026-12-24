@@ -29,10 +29,17 @@ async fn activation_reader_and_send_panics_retire_the_registered_query() {
         let mut c = rig.start(None).await;
         let send = matches!(fault, Fault::SendBeforeReport | Fault::SendAfterReport);
         if send {
-            // The submission callback unwinds before the ordinary RPC can
-            // be polled. The peer can still accept Abort for the same node.
+            // The channel owns the ordinary call before the callback unwinds.
+            // Bind the peer to the node so either RPC may arrive first.
+            let node = c.logical.probe.node_executions.lock().unwrap()[0];
+            let root = c.logical.probe.root.lock().unwrap().unwrap();
             rig.peer
-                .accept_abort(c.logical.probe.node_executions.lock().unwrap()[0]);
+                .enable_original_node_execution_lifecycle(
+                    &rig.peer.descriptor(node.worker_process_id()),
+                    node,
+                    &[root],
+                )
+                .unwrap();
         } else {
             rig.worker(&c);
         }
@@ -41,7 +48,23 @@ async fn activation_reader_and_send_panics_retire_the_registered_query() {
         rig.finish(c, false).await;
         if send {
             assert_eq!(rig.peer.control_requests(), 1);
-            assert_eq!(rig.peer.applied_requests().len(), 1);
+            use novarocks_proto::novarocks::task_operation::Operation;
+            let mut aborts = 0;
+            let mut creates = 0;
+            for request in rig.peer.applied_requests() {
+                assert_eq!(request.operations.len(), 1);
+                match &request.operations[0].operation {
+                    Some(Operation::AbortNodeExecution(_)) if request.creation_header.is_none() => {
+                        aborts += 1
+                    }
+                    Some(Operation::CreateTask(_)) if request.creation_header.is_some() => {
+                        creates += 1
+                    }
+                    _ => panic!("unexpected operation after submission panic"),
+                }
+            }
+            assert_eq!(aborts, 1);
+            assert!(creates <= 1);
         }
         rig.drain(false).await;
     }

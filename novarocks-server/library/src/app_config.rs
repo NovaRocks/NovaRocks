@@ -21,7 +21,6 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use crate::deployment_config::PreparedCatalogDeployment;
-use novarocks_attempt::config::DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET;
 use novarocks_cluster_types::ClusterRole;
 use novarocks_execution::runtime::execution_runtime::{
     DEFAULT_EXCHANGE_RECEIVE_WINDOW_BYTES, DEFAULT_EXCHANGE_SEND_BUFFER_BYTES,
@@ -306,13 +305,11 @@ pub struct RuntimeConfig {
     pub catalog_bind_connector_min_interval_ms: u64,
     pub query_control_pre_start_timeout_ms: u64,
     pub query_control_task_update_rpc_timeout_ms: u64,
-    pub query_control_task_update_retry_error_duration_ms: u64,
     pub query_control_task_update_retry_initial_backoff_ms: u64,
     pub query_control_task_update_retry_max_backoff_ms: u64,
     pub task_preparation_max_workers: usize,
     pub task_operation_create_wait_cap_ms: u64,
     pub task_operation_update_wait_cap_ms: u64,
-    pub task_status_subscription_error_budget: u32,
     pub mem_limit: String,
     pub be_mem_limit_bytes: u64,
     pub optimizer_query_mem_limit_bytes: u64,
@@ -604,9 +601,6 @@ fn default_query_control_pre_start_timeout_ms() -> u64 {
 fn default_query_control_task_update_rpc_timeout_ms() -> u64 {
     5_000
 }
-fn default_query_control_task_update_retry_error_duration_ms() -> u64 {
-    30_000
-}
 fn default_query_control_task_update_retry_initial_backoff_ms() -> u64 {
     100
 }
@@ -626,14 +620,6 @@ fn default_task_operation_update_wait_cap_ms() -> u64 {
     duration_millis(MaxWait::DEFAULT_UPDATE)
 }
 
-/// How many times a lost status stream may be reopened from its cursors.
-///
-/// No neutral type owns this number: the protocol requires the budget to be
-/// bounded without fixing its size, so the deployment owns it.
-fn default_task_status_subscription_error_budget() -> u32 {
-    DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET
-}
-
 fn duration_millis(value: Duration) -> u64 {
     u64::try_from(value.as_millis()).unwrap_or(u64::MAX)
 }
@@ -641,9 +627,6 @@ fn duration_millis(value: Duration) -> u64 {
 fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
     if runtime.task_preparation_max_workers == 0 {
         bail!("runtime.task_preparation_max_workers must be greater than 0");
-    }
-    if runtime.task_status_subscription_error_budget == 0 {
-        bail!("runtime.task_status_subscription_error_budget must be greater than 0");
     }
     let nonzero_durations = [
         (
@@ -742,10 +725,6 @@ fn validate_query_control_config(runtime: &RuntimeConfig) -> Result<()> {
             runtime.query_control_task_update_rpc_timeout_ms,
         ),
         (
-            "runtime.query_control_task_update_retry_error_duration_ms",
-            runtime.query_control_task_update_retry_error_duration_ms,
-        ),
-        (
             "runtime.query_control_task_update_retry_initial_backoff_ms",
             runtime.query_control_task_update_retry_initial_backoff_ms,
         ),
@@ -785,20 +764,6 @@ fn validate_query_control_config(runtime: &RuntimeConfig) -> Result<()> {
     {
         bail!(
             "runtime.query_control_task_update_retry_initial_backoff_ms must not exceed runtime.query_control_task_update_retry_max_backoff_ms"
-        );
-    }
-    if runtime.query_control_task_update_rpc_timeout_ms
-        > runtime.query_control_task_update_retry_error_duration_ms
-    {
-        bail!(
-            "runtime.query_control_task_update_rpc_timeout_ms must not exceed runtime.query_control_task_update_retry_error_duration_ms"
-        );
-    }
-    if runtime.query_control_task_update_retry_max_backoff_ms
-        > runtime.query_control_task_update_retry_error_duration_ms
-    {
-        bail!(
-            "runtime.query_control_task_update_retry_max_backoff_ms must not exceed runtime.query_control_task_update_retry_error_duration_ms"
         );
     }
     Ok(())
@@ -992,8 +957,6 @@ impl Default for RuntimeConfig {
             query_control_pre_start_timeout_ms: default_query_control_pre_start_timeout_ms(),
             query_control_task_update_rpc_timeout_ms:
                 default_query_control_task_update_rpc_timeout_ms(),
-            query_control_task_update_retry_error_duration_ms:
-                default_query_control_task_update_retry_error_duration_ms(),
             query_control_task_update_retry_initial_backoff_ms:
                 default_query_control_task_update_retry_initial_backoff_ms(),
             query_control_task_update_retry_max_backoff_ms:
@@ -1001,7 +964,6 @@ impl Default for RuntimeConfig {
             task_preparation_max_workers: default_task_preparation_max_workers(),
             task_operation_create_wait_cap_ms: default_task_operation_create_wait_cap_ms(),
             task_operation_update_wait_cap_ms: default_task_operation_update_wait_cap_ms(),
-            task_status_subscription_error_budget: default_task_status_subscription_error_budget(),
             mem_limit: default_mem_limit(),
             memory: RuntimeMemoryConfig::default(),
             be_mem_limit_bytes: default_be_mem_limit_bytes(),

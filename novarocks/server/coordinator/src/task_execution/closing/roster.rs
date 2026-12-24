@@ -18,7 +18,7 @@
 //! Frozen Abort choices and actual dispatch history survive loss of the writer.
 
 use super::CloseRecord;
-use novarocks_attempt::{config::TaskUpdateRetryPolicy, port_projection::AbortReceiptFact};
+use novarocks_attempt::config::TaskUpdateRetryPolicy;
 use novarocks_coordination_types::{AttemptActionId, MonotonicClock, MonotonicInstant};
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, NodeExecutionRef, OperationEnvelope, OperationKind,
@@ -124,16 +124,10 @@ impl ClosingRoster {
             retry: self.retry,
             generation: 0,
         });
-        // Independent attempts at early Abort and logical cancellation may
-        // both be in flight. A selected Release remains exclusive.
-        if matches!(selected.request, CleanupRequest::Release(_)) {
-            assert_eq!(
-                selected.request.envelope().operation_id(),
-                request.envelope().operation_id()
-            );
-        } else {
-            selected.request = request;
-        }
+        assert_eq!(
+            selected.request.envelope().operation_id(),
+            request.envelope().operation_id()
+        );
         selected.record.shorten(deadline);
         selected.record.register(generation);
         selected.generation = generation.get();
@@ -158,20 +152,6 @@ impl ClosingRoster {
             due |= row.record.collect_due(now);
         }
         due
-    }
-
-    pub(crate) fn abort_receipt(
-        &self,
-        node: NodeExecutionRef,
-        operation: TaskOperationId,
-        generation: AttemptActionId,
-    ) -> Option<AbortReceiptFact> {
-        self.members
-            .get(&node)?
-            .selected
-            .as_ref()?
-            .record
-            .abort_receipt(operation, generation)
     }
 
     pub(crate) fn transfer(self) -> Vec<NodeCleanup> {

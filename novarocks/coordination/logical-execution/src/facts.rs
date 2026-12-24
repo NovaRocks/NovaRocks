@@ -17,13 +17,13 @@
 
 //! Read-only protocol observations. These facts grant no resources or authority.
 pub use crate::convergence::CleanupPath;
-pub use crate::stand_down::{AbortNodeExecutionIssueState, NodeExecutionClosureState};
+
 use crate::{LogicalExecutionCore, input::FailureReport};
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptRootProjection, ExecutionFailureInput, MonotonicInstant,
     QueryExecutionError,
 };
-use novarocks_execution_types::{NodeExecutionRef, TaskIdentity, TaskOperationId};
+use novarocks_execution_types::TaskIdentity;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogicalPhase {
@@ -44,7 +44,7 @@ pub struct LogicalFacts<'a> {
 #[derive(Clone, Copy, Debug)]
 pub struct AttemptFacts<'a> {
     pub activation: AttemptActivationIdentity,
-    pub node_executions: &'a [NodeExecutionRef],
+
     pub accepted_failure: Option<&'a ExecutionFailureInput>,
     pub backend_run_failure: Option<&'a FailureReport>,
     pub authority_open: bool,
@@ -58,11 +58,4 @@ pub struct AttemptFacts<'a> {
     pub remote_deadline: Option<MonotonicInstant>,
     pub root_projection: Option<&'a AttemptRootProjection>,
     pub delivery_root: Option<TaskIdentity>,
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NodeExecutionFacts {
-    pub closure: NodeExecutionClosureState,
-    pub abort_operation: Option<TaskOperationId>,
-    pub abort_issue_state: Option<AbortNodeExecutionIssueState>,
-    pub current_abort_action: Option<novarocks_coordination_types::AttemptActionId>,
 }

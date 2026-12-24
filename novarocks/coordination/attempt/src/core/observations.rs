@@ -238,7 +238,7 @@ impl Core {
             if !row.counts.is_empty() || row.observation_lost {
                 continue;
             }
-            if self.closed_business || self.closure_started.contains_key(&p) {
+            if self.closed_business || row.close.is_some() {
                 self.subscriptions.stop(self.now, p)?;
             }
             if !row.closed()
@@ -272,10 +272,10 @@ impl Core {
             .next_deadline()
             .is_some_and(|t| t <= self.now)
         {
-            let (id, token) = self.issue()?;
+            let (id, _) = self.issue()?;
             match self
                 .subscriptions
-                .advance(&mut self.execution, self.now, id, token)?
+                .advance(&mut self.execution, self.now, id)?
             {
                 SubscriptionStep::Effect(effect) => self.effects.push(effect),
                 SubscriptionStep::Idle => break,
@@ -328,37 +328,13 @@ impl Core {
     pub(super) fn begin_convergence(&mut self, end: Time) -> Result<(), Error> {
         let first = self.convergence.end.is_none();
         self.convergence.begin(end);
-        if first {
-            for p in self.convergence.exact.clone().iter().copied() {
-                if !self
-                    .execution
-                    .remote_node_execution(p)
-                    .unwrap()
-                    .may_have_started()
-                {
-                    self.convergence.observe(p, Evidence::NeverEstablished);
-                }
+        for p in self.convergence.exact.clone().iter().copied() {
+            self.shorten_close(p, end);
+            if first {
                 self.info_candidates.insert(p);
             }
         }
         Ok(())
-    }
-    // The refusal of a replay does not answer the earlier, possibly sent
-    // header. Membership changes may prompt another sample, but never extend
-    // that header's original deadline. Expiration removes its progress row.
-    pub(super) fn original_horizon(
-        &self,
-        original: novarocks_cluster_types::WorkerProcessId,
-    ) -> OriginalHorizon {
-        let remaining = self
-            .execution
-            .graph()
-            .node_execution_on_backend(original)
-            .and_then(|p| {
-                self.dispatch
-                    .remaining(self.headers[&p].operation, self.now)
-            });
-        OriginalHorizon::new(original, remaining)
     }
     pub(super) fn process(
         &mut self,
@@ -378,18 +354,13 @@ impl Core {
                 && other != p.worker_process_id()
             {
                 self.convergence.observe(p, Evidence::WorkerProcessReplaced);
+                self.stop_close(p);
                 self.unavailable(p)?;
             }
         } else {
             let original = p.worker_process_id();
-            self.terminal.process_reply(
-                self.now,
-                request,
-                original,
-                at,
-                observation,
-                self.original_horizon(original),
-            )?;
+            self.terminal
+                .process_reply(self.now, request, original, at, observation)?;
         }
         Ok(())
     }

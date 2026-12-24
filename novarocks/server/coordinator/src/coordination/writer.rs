@@ -52,8 +52,8 @@ use novarocks_attempt::{
 };
 use novarocks_coordination_runtime::JobExit;
 use novarocks_coordination_types::{
-    AttemptActionId, AttemptActivationIdentity, AttemptRequestToken, ExecutionFailureInput,
-    MonotonicClock, MonotonicInstant, QueryExecutionError,
+    AttemptActionId, AttemptActivationIdentity, ExecutionFailureInput, MonotonicClock,
+    MonotonicInstant, QueryExecutionError,
 };
 use novarocks_logical_execution::{
     LogicalActionId, LogicalExecutionCore,
@@ -97,8 +97,6 @@ pub(super) struct Jobs {
 
 #[derive(Default)]
 struct Streams {
-    snapshots: BTreeMap<StreamKey, AttemptRequestToken>,
-    resumed: Vec<StreamKey>,
     exiting: BTreeSet<StreamKey>,
     failed: BTreeSet<StreamKey>,
 }
@@ -205,10 +203,6 @@ impl Writer {
         logical.into_iter().chain(attempt).min()
     }
 
-    pub(super) fn waiting_for_snapshot(&self) -> bool {
-        !self.streams.snapshots.is_empty()
-    }
-
     pub(super) fn step(&mut self, now: MonotonicInstant, close: Option<RegistryClose>) -> Result {
         self.now = self.now.max(now);
         self.inbox.mark_batch();
@@ -217,7 +211,6 @@ impl Writer {
         }
         self.apply_batch()?;
         self.settle_exits()?;
-        self.confirm_reads()?;
         loop {
             self.finish_reads()?;
             self.drive()?;
@@ -228,7 +221,6 @@ impl Writer {
                     Action::Attempt(effect) => self.attempt_action(effect)?,
                 }
             }
-            self.resume_reads()?;
             self.release_if_ready()?;
             if !self.attempt_dirty && self.actions.is_empty() {
                 return Ok(());

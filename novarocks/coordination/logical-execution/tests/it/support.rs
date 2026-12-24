@@ -17,8 +17,8 @@
 
 use novarocks_cluster_types::WorkerProcessId;
 pub use novarocks_coordination_types::{
-    AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, ExecutionEffect, IdSeed,
-    MonotonicInstant, OperationIds,
+    AttemptActivationIdentity, ExecutionEffect, IdSeed, MonotonicInstant, OperationIds,
+    logical_port::RemoteClosure,
     logical_port::{AttemptTerminal, AttemptToLogical, AttemptToLogicalBody, LogicalToAttemptBody},
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -87,7 +87,6 @@ pub fn start(output: LogicalOutputMode) -> LogicalStart {
         },
         budgets: LogicalBudgets {
             remote_cleanup_timeout: Duration::from_millis(100),
-            operation_wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
             observation: ObservationBudgets {
                 diagnostics: Duration::from_millis(20),
                 convergence: Duration::from_millis(90),
@@ -97,10 +96,8 @@ pub fn start(output: LogicalOutputMode) -> LogicalStart {
         // They do not claim distributed topology or physical runtime validation.
         first_attempt: InitialAttempt {
             activation: activation(1),
-            node_executions: Box::new([]),
         },
         statement_deadline: None,
-        id_seed: IdSeed::new(7, 100),
         started_at: MonotonicInstant::ORIGIN,
     }
 }
@@ -183,6 +180,17 @@ impl Fixture {
         self.ack(close.action, ActionResult::Backend(BackendFact::Applied));
     }
     pub fn begin(&mut self) {
+        self.begin_pending();
+        self.port(AttemptToLogicalBody::HeadersReady);
+    }
+    pub fn all_closed(&mut self) {
+        self.port(AttemptToLogicalBody::ConvergenceProgress {
+            closure: Some(RemoteClosure::AllClosed),
+            local_exited: false,
+            lifecycle_runtime_filters: None,
+        });
+    }
+    pub fn begin_pending(&mut self) {
         self.send(LogicalInput::Started);
         let register = self.take(|b| {
             matches!(
@@ -301,8 +309,6 @@ impl Fixture {
         let LogicalToAttemptBody::SealRequest = p.body else {
             unreachable!()
         };
-        self.port(AttemptToLogicalBody::SealResult {
-            result: Ok(std::sync::Arc::from([])),
-        });
+        self.port(AttemptToLogicalBody::SealResult { result: Ok(()) });
     }
 }

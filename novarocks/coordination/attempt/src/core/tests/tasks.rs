@@ -21,33 +21,34 @@ use super::*;
 #[test]
 fn dispatch_continuation_preserves_original_effects_and_settlement_order() {
     let (core, step) = boot(start());
-    let mut headers = BTreeSet::new();
+
     let mut sent = BTreeSet::new();
     assert!(step.effects.windows(2).all(|pair| pair[0].id < pair[1].id));
     for effect in step.effects {
-        match effect.body {
-            EffectBody::Port(message) => {
-                if let Output::HeaderDispatch {
-                    send,
-                    settlement: Settlement::TransportOwned,
-                    ..
-                } = message.body
-                {
-                    assert!(headers.insert(send));
-                }
-            }
-            EffectBody::SendBatch { batch } => {
-                assert!(headers.remove(&effect.id));
-                assert_eq!(batch.items().len(), 1);
-                assert_eq!(batch.header().unwrap().kind(), Kind::CreationHeader);
-                assert!(sent.insert(batch.backend));
-                assert_eq!(batch.deadline, core.now.saturating_add(core.budget));
-            }
-            _ => {}
+        if let EffectBody::SendBatch { batch } = effect.body {
+            let p = core
+                .execution
+                .graph()
+                .node_execution_on_backend(batch.backend)
+                .unwrap();
+            assert_eq!(
+                core.execution
+                    .remote_node_execution(p)
+                    .unwrap()
+                    .header
+                    .as_ref()
+                    .unwrap()
+                    .state
+                    .in_flight,
+                Some(effect.id)
+            );
+            assert_eq!(batch.items().len(), 1);
+            assert_eq!(batch.header().unwrap().kind(), Kind::CreationHeader);
+            assert!(sent.insert(batch.backend));
+            assert_eq!(batch.deadline, core.now.saturating_add(core.budget));
         }
     }
     assert_eq!(sent.len(), 3);
-    assert!(headers.is_empty());
 }
 #[test]
 fn first_batch_may_be_header_only_but_every_individual_operation_must_fit() {
@@ -245,7 +246,7 @@ fn a_release_receipt_does_not_settle_the_third_unresolved_create() {
             .any(|e| matches!(&e.body,EffectBody::SendBatch{batch}
         if batch.items().iter().any(|op|op.kind()==Kind::ReleaseNodeExecution)))
     );
-    core.allow_normal_release();
+    converge(&mut core, Mode::Normal);
     let (release, op) = core
         .effects
         .iter()
@@ -334,8 +335,14 @@ fn preflight_refusal_stops_retries_and_preserves_prior_uncertainty() {
             send = batches(&step).next().unwrap().0;
         }
         let step = submit(&mut core, send, preflight_refusal(header));
-        assert!(step.effects.iter().any(|effect| matches!(&effect.body,
-            EffectBody::Port(m) if matches!(m.body, Output::HeaderDispatch { settlement: Settlement::PreWorkerRejected, .. }))));
+        assert!(step.stop_producing);
+        assert_eq!(
+            core.execution
+                .remote_node_execution(p)
+                .unwrap()
+                .may_have_started(),
+            prior_unknown
+        );
         let step = submit(&mut core, send, preflight_refusal(item));
         assert!(!batches(&step).any(|(_, b)| {
             b.header().is_some()
@@ -406,11 +413,23 @@ fn unused_first_batch_replays_the_same_header_and_creates_together() {
     assert_eq!(replay.deadline, batch.deadline);
 }
 
-#[test]
-fn unused_cancel_retries_the_original_request_without_overtaking() {
+fn dispatched_cancel() -> (Core, Action, OperationIntent, Time) {
     use novarocks_execution_types::{CreateTaskReceipt, TaskStatus};
-    let (mut core, initial) = boot(start());
-    let root = core.execution.graph().root_identity();
+    // Leave no sibling creation at the same deadline as the cancel.
+    let mut input = start();
+    let root = input.plan.graph.root;
+    input.plan.graph.edges.clear();
+    input.plan.graph.tasks.retain(|_, row| row.identity == root);
+    input
+        .plan
+        .graph
+        .stages
+        .retain(|stage, _| *stage == root.stage_id());
+    input
+        .plan
+        .headers
+        .retain(|p, _| p.worker_process_id() == root.worker_process_id());
+    let (mut core, initial) = boot(input);
     let (first, batch) = batches(&initial)
         .find(|(_, batch)| batch.backend == root.worker_process_id())
         .unwrap();
@@ -432,15 +451,57 @@ fn unused_cancel_retries_the_original_request_without_overtaking() {
         .iter()
         .find_map(|e| match &e.body {
             EffectBody::SendBatch { batch } if batch.items()[0].kind() == Kind::CancelTask => {
-                Some((e.id, batch.items()[0].operation_id()))
+                Some((e.id, batch.items()[0].clone()))
             }
             _ => None,
         })
         .unwrap();
     core.effects.clear();
+    (core, send, op, batch.deadline)
+}
+
+#[test]
+fn cancellation_distinguishes_worker_timeout_from_expiry_and_rejection() {
+    for outcome in [
+        OperationOutcome::OperationTimedOut,
+        OperationOutcome::OwnerFailed,
+        OperationOutcome::ReplyCapacityExceeded,
+    ] {
+        let (mut core, send, op, _) = dispatched_cancel();
+        let root = core.execution.graph().root_identity();
+        let id = op.operation_id();
+        let result = core.receive(send, id, Some(worker(&op, outcome, AckPayload::None)));
+        if outcome == OperationOutcome::OperationTimedOut {
+            result.unwrap();
+            core.drive_dirty().unwrap();
+            assert!(!core.execution.task(root.task_id()).unwrap().is_terminal());
+            assert!(!core.effects.iter().any(|e|matches!(&e.body,EffectBody::SendBatch{batch} if batch.items().iter().any(|i|i.kind()==Kind::CancelTask))));
+        } else {
+            assert!(
+                matches!(result,Err(Error::OperationFailed{kind:Kind::CancelTask,operation_id,..}) if operation_id==id)
+            );
+        }
+    }
+    let (mut core, send, op, end) = dispatched_cancel();
+    let id = op.operation_id();
+    core.receive(send, id, Some(lost(&op))).unwrap();
+    core.now = end;
+    core.tick_sends().unwrap();
+    assert!(
+        matches!(core.failure,Some(AttemptFailure::TaskProtocol(ref e)) if matches!(e.as_ref(),Error::OperationDeadlineExpired{operation_id,kind:Kind::CancelTask,..} if *operation_id==id))
+    );
+}
+
+#[test]
+fn unused_cancel_retries_the_original_request_without_overtaking() {
+    let (mut core, send, request, end) = dispatched_cancel();
+    let op = request.operation_id();
     core.receive(send, op, None).unwrap();
     core.drive_dirty().unwrap();
-    assert!(core.retries.contains_key(&op));
+    assert!(
+        core.next_deadline()
+            .is_some_and(|at| at > core.now && at < end)
+    );
     assert!(
         !core
             .effects
@@ -493,6 +554,7 @@ fn permanent_failures_stop_replay_and_preserve_only_possible_remote_effects() {
     use crate::operation::IngressRejection as Reason;
     use LocalDispatchResult as D;
     for (result, possible) in [
+        (D::DefinitelyUnsent, false),
         (D::NonWorkerRejected, false),
         (D::IngressRejected(Reason::BodyLimit), false),
         (D::IngressRejected(Reason::RequestPreflight), false),
@@ -544,6 +606,61 @@ fn permanent_failures_stop_replay_and_preserve_only_possible_remote_effects() {
                 .may_contribute(),
             possible,
             "{result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_definitely_unsent_replay_does_not_erase_possible_creation() {
+    for whole in [true, false] {
+        let (mut core, initial) = boot(start());
+        let (first, batch) = batches(&initial).next().unwrap();
+        let header = batch.header().unwrap();
+        let item = &batch.items()[0];
+        let OperationIntent::CreateTask { identity, .. } = item else {
+            unreachable!()
+        };
+        let p = core
+            .execution
+            .task(identity.task_id())
+            .unwrap()
+            .node_execution();
+        submit(&mut core, first, lost(header));
+        submit(&mut core, first, lost(item));
+        let step = core
+            .turn(core.next_deadline().unwrap(), AttemptInput::Timer)
+            .unwrap();
+        let (next, _) = batches(&step).next().unwrap();
+        if whole {
+            core.turn(
+                core.now,
+                AttemptInput::Executor(ExecutorFact::Withdrawn {
+                    effect: next,
+                    outcome: WithdrawalOutcome::DefinitelyUnsent,
+                }),
+            )
+            .unwrap();
+        } else {
+            for op in [header, item] {
+                let mut unsent = lost(op);
+                let OperationReplyResult::Local { result, .. } = &mut unsent.result else {
+                    unreachable!()
+                };
+                *result = LocalDispatchResult::DefinitelyUnsent;
+                submit(&mut core, next, unsent);
+            }
+        }
+        assert!(
+            core.execution
+                .remote_node_execution(p)
+                .unwrap()
+                .may_have_started()
+        );
+        assert!(
+            core.execution
+                .task(identity.task_id())
+                .unwrap()
+                .may_contribute()
         );
     }
 }

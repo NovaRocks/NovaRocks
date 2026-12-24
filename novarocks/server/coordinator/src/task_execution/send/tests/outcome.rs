@@ -39,13 +39,12 @@ use novarocks_attempt::{
     failure::{HostFailureKind, HostFailureRef},
     input::{LocalDispatchResult, OperationReplyResult, WithdrawalOutcome},
     operation::{CoordinatorAction, coordinator_action},
-    port_output::AttemptToLogicalBody,
     port_projection::{owner_failure, project_failure},
 };
-use novarocks_coordination_types::{AttemptIssueSettlement, QueryFailureReason};
+use novarocks_coordination_types::QueryFailureReason;
 use novarocks_execution_types::{
-    AbortCause, AbortNodeExecution, NodeExecutionReceipt, NodeExecutionState, OperationOutcome,
-    failure::FailureProjection, testkit::task_operation_id,
+    AbortCause, AbortNodeExecution, OperationOutcome, failure::FailureProjection,
+    testkit::task_operation_id,
 };
 use novarocks_workload_control::WorkError;
 use report::Reporter;
@@ -381,13 +380,35 @@ async fn panic_during_readiness_materialization_or_submission_keeps_the_fe_cause
                 .input(),
             &owner_failure()
         );
-        assert!(step.effects.iter().any(|e|matches!(&e.body,EffectBody::Port(message) if matches!(message.body,AttemptToLogicalBody::HeaderDispatch{settlement:AttemptIssueSettlement::TransportUnknown,..}))));
         assert!(
             !step
                 .effects
                 .iter()
                 .any(|e| matches!(&e.body, EffectBody::SendBatch { .. }))
         );
+        use novarocks_coordination_types::{
+            AttemptConvergenceMode, LogicalToAttempt, LogicalToAttemptBody,
+        };
+        let now = MonotonicInstant::ORIGIN;
+        core.apply(
+            now,
+            AttemptInput::Port(LogicalToAttempt {
+                activation: AttemptActivationIdentity::from_parts(
+                    92,
+                    target.query_execution_id(),
+                    1,
+                ),
+                body: LogicalToAttemptBody::BeginConvergence {
+                    mode: AttemptConvergenceMode::Cleanup,
+                    remote_deadline: now.saturating_add(std::time::Duration::from_secs(1)),
+                    computation_ready: None,
+                    retain_diagnostics: false,
+                },
+            }),
+        )
+        .unwrap();
+        let closing = core.drive(now).unwrap();
+        assert!(closing.effects.iter().any(|e|matches!(&e.body,EffectBody::SendBatch{batch} if matches!(batch.items(),[ProtocolIntent::AbortNodeExecution(r)] if r.node_execution()==target))));
         let cleanup = roster.transfer();
         assert!(
             matches!(cleanup.as_slice(),[n] if matches!(n.request,CleanupRequest::Abort(r) if r.node_execution()==target))
@@ -433,92 +454,266 @@ async fn a_panicked_close_neither_confirms_nor_replays_the_original() {
     }
 }
 
-#[test]
-fn an_old_worker_receipt_is_addressed_by_operation_and_generation_even_after_a_new_unknown() {
-    use novarocks_attempt::{
-        port_output::{AbortIssueSettlement, AttemptToLogical},
-        port_projection::project_abort_settlement,
-    };
-    use novarocks_coordination_types::logical_port as lp;
-    let target = *start().plan.headers.keys().next().unwrap();
-    let mut roster = roster(
-        target,
-        Arc::new(crate::task_execution::clock::ManualClock::new()),
-    );
-    let id = task_operation_id();
-    let request =
-        CleanupRequest::Abort(AbortNodeExecution::new(id, target, AbortCause::QueryFailed));
-    let mut failures = SendFailures::default();
-    for (generation, outcome) in [
-        (5, Some(OperationOutcome::Accepted)),
-        (6, None),
-        (7, Some(OperationOutcome::OwnerFailed)),
-    ] {
-        let batch = PreparedSendBatch::cleanup(
-            request,
-            action(generation),
-            MonotonicInstant::from_origin(Duration::from_secs(10)),
-        );
-        let (mut state, report, mut rx) = scripted(&batch, &mut roster);
-        let kind = OperationKind::AbortNodeExecution;
-        let ack = match outcome {
-            Some(outcome) => OperationAcknowledgement::worker_receipt(
-                id,
-                kind,
-                outcome,
-                AckPayload::NodeExecution(
-                    NodeExecutionReceipt::new(target, NodeExecutionState::Aborting)
-                        .with_termination_cause(Some(AbortCause::QueryFailed)),
-                ),
-            ),
-            None => OperationAcknowledgement::transport_unknown(id, kind),
-        };
-        report.result(SendOutcome::Operation {
-            acknowledgement: ack.clone(),
-            violation: false,
+fn paired_batches() -> (NodeExecutionRef, [PreparedSendBatch; 2]) {
+    use crate::task_execution::creation::{PricedTaskCreation, tests::paired_creation_seeds};
+    use novarocks_attempt::effect::TaskDomainIntent;
+    use novarocks_execution_types::ExchangeEdgeId;
+    let pair = paired_creation_seeds();
+    let target = pair[0].node_execution();
+    let (headers, requests) = header_material(target);
+    let envelope = |kind| OperationEnvelope::with_default_wait(task_operation_id(), kind);
+    let mut creates = vec![ProtocolIntent::CreationHeader {
+        envelope: envelope(OperationKind::CreationHeader),
+        node_execution: target,
+        material: headers[&target].material,
+    }];
+    let mut updates = Vec::new();
+    let mut payloads = BTreeMap::new();
+    for (i, seed) in pair.into_iter().enumerate() {
+        let identity = seed.identity();
+        let creation = PayloadRef(positive(10 + i as u64));
+        let request = envelope(OperationKind::CreateTask);
+        let (_, original) = PricedTaskCreation::quote(seed, creation, request.max_wait()).unwrap();
+        payloads.insert(creation, original);
+        creates.push(ProtocolIntent::CreateTask {
+            envelope: request,
+            identity,
+            creation,
         });
-        let event = rx.try_recv().unwrap();
-        assert!(
-            matches!(&event.outcome,SendOutcome::Operation{acknowledgement,..} if acknowledgement.shares_original_canonical_with(&ack))
-        );
-        assert!(matches!(
-            state.settle(event, &mut failures),
-            Some(ExecutorFact::Operation(_))
-        ));
-        assert_eq!(
-            roster
-                .abort_receipt(target, id, action(generation))
-                .map(|r| r.outcome),
-            outcome
-        );
+        updates.push(ProtocolIntent::UpdateTask {
+            envelope: envelope(OperationKind::UpdateTask),
+            identity,
+            domain: Arc::new(TaskDomainIntent::OpenExchangeEdges {
+                edges: vec![ExchangeEdgeId::new(1).unwrap()],
+            }),
+        });
     }
-    let port = AttemptToLogical {
-        activation: AttemptActivationIdentity::from_parts(71, target.query_execution_id(), 8),
-        body: AttemptToLogicalBody::AbortSettlement {
-            abort_action: action(21),
-            generation: action(6),
-            receipt_generation: Some(action(5)),
-            node_execution: target,
-            operation_id: id,
-            settlement: AbortIssueSettlement::Worker(OperationOutcome::Accepted),
-        },
+    let payloads = SendPayloads::new(payloads);
+    (
+        target,
+        [creates, updates].map(|ops| {
+            PreparedSendBatch::resolve(action(1), &batch(ops), &requests, &payloads).unwrap()
+        }),
+    )
+}
+
+fn accepted(sent: &SentOperation) -> novarocks_proto::novarocks::TaskOperationReceipt {
+    use novarocks_execution_types::{
+        CreateTaskReceipt, ExchangeEdgeId, NodeExecutionReceipt, NodeExecutionState,
+        TaskDomainReceipt, TaskStatus, UpdateTaskReceipt, operation::OperationResult,
     };
-    let fact =
-        project_abort_settlement(&port, &mut |p, op, g| roster.abort_receipt(p, op, g)).unwrap();
-    assert!(matches!(
-        fact,
-        lp::AttemptToLogicalBody::AbortSettlement {
-            settlement: lp::AbortIssueSettlement::Worker {
-                closure: lp::WorkerClosure::Aborting(AbortCause::QueryFailed),
-                ..
-            },
-            ..
+    use novarocks_proto::novarocks::task_operation_verdict::Ack;
+    use novarocks_rpc_codec::operation as codec;
+    use wire::AckAddress;
+    let ack = match (sent.kind, sent.address) {
+        (OperationKind::CreationHeader, AckAddress::NodeExecution(node)) => Ack::NodeExecution(
+            codec::encode_node_execution_ack(&NodeExecutionReceipt::new(
+                node,
+                NodeExecutionState::Active,
+            ))
+            .unwrap(),
+        ),
+        (OperationKind::CreateTask, AckAddress::Task(task)) => Ack::CreateTask(
+            codec::encode_create_task_ack(&CreateTaskReceipt::new(task, TaskStatus::created(task))),
+        ),
+        (OperationKind::UpdateTask, AckAddress::Task(task)) => Ack::UpdateTask(
+            codec::encode_update_task_ack(&UpdateTaskReceipt::new(
+                task,
+                TaskDomainReceipt::OpenExchangeEdges {
+                    opened: vec![ExchangeEdgeId::new(1).unwrap()],
+                },
+            ))
+            .unwrap(),
+        ),
+        _ => unreachable!(),
+    };
+    codec::encode_receipt(
+        sent.operation_id,
+        OperationResult::Verdict {
+            outcome: OperationOutcome::Accepted,
+            detail: None,
+            acknowledgement: Some(ack),
+        },
+    )
+}
+
+#[tokio::test]
+async fn a_send_reports_each_operation_once() {
+    use super::super::settlement::AcceptedReceipts;
+    use novarocks_proto::novarocks::ApplyTaskOperationsResponse;
+    enum Response {
+        Full,
+        Partial,
+        Disconnect,
+        Timeout,
+        Panic,
+    }
+    for response in [
+        Response::Full,
+        Response::Partial,
+        Response::Disconnect,
+        Response::Timeout,
+        Response::Panic,
+    ] {
+        let (target, batches) = paired_batches();
+        for batch in batches {
+            let expected = batch.operations.clone();
+            let generation = batch.generation;
+            let mut roster = roster(
+                target,
+                Arc::new(crate::task_execution::clock::ManualClock::new()),
+            );
+            let (mut state, mut failures, facts) = if matches!(response, Response::Panic) {
+                let mut peer = Loopback::start().await;
+                let mut runtime = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+                let result = panicked_send(
+                    batch,
+                    &mut roster,
+                    env(&peer, target, &runtime),
+                    PanicAt::AfterSubmission,
+                )
+                .await;
+                shutdown(&mut peer, &mut runtime).await;
+                result
+            } else {
+                let (mut state, reporter, mut rx) = scripted(&batch, &mut roster);
+                let sent: Vec<_> = batch
+                    .materialize()
+                    .unwrap()
+                    .iter()
+                    .map(SentOperation::from)
+                    .collect();
+                match response {
+                    Response::Full | Response::Partial => {
+                        let mut replies = sent.iter().map(accepted);
+                        let header_receipt = (sent[0].kind == OperationKind::CreationHeader)
+                            .then(|| replies.next().unwrap());
+                        let mut receipts: Vec<_> = replies.collect();
+                        let partial = matches!(response, Response::Partial);
+                        if partial {
+                            receipts.pop();
+                        }
+                        for projected in wire::project_apply_response(
+                            &sent,
+                            &ApplyTaskOperationsResponse {
+                                header_receipt,
+                                receipts,
+                            },
+                        ) {
+                            assert_eq!(projected.reply_contract_violation, partial);
+                            reporter.result(SendOutcome::Operation {
+                                acknowledgement: projected.acknowledgement,
+                                violation: projected.reply_contract_violation,
+                            });
+                        }
+                    }
+                    Response::Disconnect | Response::Timeout => {
+                        let status = if matches!(response, Response::Timeout) {
+                            tonic::Status::deadline_exceeded("deadline")
+                        } else {
+                            tonic::Status::unavailable("disconnect")
+                        };
+                        let mut pending = AcceptedReceipts::new(sent, &reporter);
+                        pending.uniform(novarocks_coordinator_rpc::apply::apply_status_for_test(
+                            &status,
+                        ));
+                        assert_eq!(pending.len(), 0);
+                    }
+                    Response::Panic => unreachable!(),
+                }
+                let mut failures = SendFailures::default();
+                let mut facts = Vec::new();
+                while let Ok(report) = rx.try_recv() {
+                    facts.extend(state.settle(report, &mut failures));
+                }
+                (state, failures, facts)
+            };
+            assert!(state.complete());
+            assert!(state.missing(&mut failures, owner_failure()).is_empty());
+            let received: Vec<_> = facts
+                .iter()
+                .map(|fact| {
+                    let ExecutorFact::Operation(op) = fact else {
+                        panic!("missing operation report")
+                    };
+                    assert_eq!(op.generation, generation);
+                    (op.reply.operation_id, op.reply.kind)
+                })
+                .collect();
+            assert_eq!(received.as_slice(), expected.as_ref());
         }
-    ));
-    assert!(
-        roster
-            .abort_receipt(target, task_operation_id(), action(5))
-            .is_none()
-    );
-    assert!(roster.abort_receipt(target, id, action(6)).is_none());
+    }
+}
+
+#[test]
+fn a_rejected_header_precedes_its_own_create_refusals_and_a_contradiction_invalidates_the_batch() {
+    use novarocks_execution_types::operation::OperationResult;
+    use novarocks_proto::novarocks::ApplyTaskOperationsResponse;
+    use novarocks_rpc_codec::operation::encode_receipt;
+    let refusal = |op: &SentOperation, outcome| {
+        encode_receipt(
+            op.operation_id,
+            OperationResult::Verdict {
+                outcome,
+                detail: None,
+                acknowledgement: None,
+            },
+        )
+    };
+    for contradiction in [false, true] {
+        let (target, [batch, _]) = paired_batches();
+        let mut roster = roster(
+            target,
+            Arc::new(crate::task_execution::clock::ManualClock::new()),
+        );
+        let (mut state, reporter, mut rx) = scripted(&batch, &mut roster);
+        let generation = batch.generation;
+        let sent: Vec<_> = batch
+            .materialize()
+            .unwrap()
+            .iter()
+            .map(SentOperation::from)
+            .collect();
+        let mut response = ApplyTaskOperationsResponse {
+            header_receipt: Some(refusal(
+                &sent[0],
+                OperationOutcome::NodeExecutionTerminalReceipt,
+            )),
+            receipts: sent[1..]
+                .iter()
+                .map(|op| refusal(op, OperationOutcome::NodeExecutionNotEstablished))
+                .collect(),
+        };
+        if contradiction {
+            response.receipts[1] = accepted(&sent[2]);
+        }
+        for projected in wire::project_apply_response(&sent, &response) {
+            reporter.result(SendOutcome::Operation {
+                acknowledgement: projected.acknowledgement,
+                violation: projected.reply_contract_violation,
+            });
+        }
+        let mut failures = SendFailures::default();
+        for (index, op) in sent.iter().enumerate() {
+            let Some(ExecutorFact::Operation(fact)) =
+                state.settle(rx.try_recv().unwrap(), &mut failures)
+            else {
+                panic!("missing original receipt")
+            };
+            assert_eq!(fact.generation, generation);
+            assert_eq!(fact.reply.operation_id, op.operation_id);
+            assert_eq!(fact.reply_contract_violation, contradiction);
+            if !contradiction {
+                assert_eq!(
+                    fact.reply.worker_outcome(),
+                    Some(if index == 0 {
+                        OperationOutcome::NodeExecutionTerminalReceipt
+                    } else {
+                        OperationOutcome::NodeExecutionNotEstablished
+                    })
+                );
+            }
+        }
+        assert!(state.complete() && rx.try_recv().is_err());
+    }
 }

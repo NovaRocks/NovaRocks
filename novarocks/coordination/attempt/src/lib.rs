@@ -28,8 +28,7 @@
 //!
 //! All times use the original process monotonic timeline. Root controls share
 //! the observation FIFO. A pending seal is reconsidered after each
-//! observation, before applying the next. Read-state confirmation describes
-//! one consistent snapshot independently of that ingress.
+//! observation, before applying the next.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::disallowed_methods, clippy::disallowed_types)]
@@ -46,6 +45,7 @@ pub mod start;
 pub mod observation;
 pub mod operation;
 pub mod publication;
+mod remote_operation;
 
 /// The pure protocol surface frozen for host adapters and deterministic worlds.
 pub trait AttemptCore: Sized {

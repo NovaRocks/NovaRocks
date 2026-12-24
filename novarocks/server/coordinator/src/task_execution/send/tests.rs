@@ -121,22 +121,7 @@ pub(crate) fn creation() -> (
         MaxWait::default_for(OperationKind::CreateTask),
     )
     .unwrap();
-    let source = AttemptCreationHeaderFacts::freeze(
-        Default::default(),
-        [(node.worker_process_id(), Default::default())],
-        Default::default(),
-        &QueryCredentialLeases::empty(),
-    )
-    .unwrap();
-    let mut header = CreationHeaderMaterialPreparation::new();
-    header
-        .freeze(
-            &source,
-            [node],
-            MaxWait::default_for(OperationKind::CreationHeader),
-        )
-        .unwrap();
-    let (headers, material) = header.take_material(&mut positive(2)).unwrap();
+    let (headers, material) = header_material(node);
     start.plan.headers = headers;
     start.activation.identity =
         AttemptActivationIdentity::from_parts(92, task.query_execution_id(), 1);
@@ -169,7 +154,7 @@ pub(crate) fn creation() -> (
         core,
         effect,
         batch,
-        FrozenSendRequests::with_creation_header(Arc::new(material)),
+        material,
         SendPayloads::new([(payload, seed)].into()),
     )
 }
@@ -260,4 +245,32 @@ pub(crate) fn closing_ack(
 
 pub(crate) fn record_header(roster: &mut ClosingRoster, node: NodeExecutionRef) {
     roster.dispatch_header(node);
+}
+
+fn header_material(
+    node: NodeExecutionRef,
+) -> (
+    BTreeMap<NodeExecutionRef, novarocks_attempt::start::FrozenHeader>,
+    FrozenSendRequests,
+) {
+    let source = AttemptCreationHeaderFacts::freeze(
+        Default::default(),
+        [(node.worker_process_id(), Default::default())],
+        Default::default(),
+        &QueryCredentialLeases::empty(),
+    )
+    .unwrap();
+    let mut header = CreationHeaderMaterialPreparation::new();
+    header
+        .freeze(
+            &source,
+            [node],
+            MaxWait::default_for(OperationKind::CreationHeader),
+        )
+        .unwrap();
+    let (headers, material) = header.take_material(&mut positive(2)).unwrap();
+    (
+        headers,
+        FrozenSendRequests::with_creation_header(Arc::new(material)),
+    )
 }

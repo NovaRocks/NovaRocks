@@ -21,9 +21,8 @@ use novarocks_attempt::{
     error::TaskExecutionError,
     failure::{AttemptFailure, HostFailureRef},
     port_projection::{
-        AbortProjectionError, AbortReceiptFact, FailureProjectionError, operation_failure_fact,
-        operation_failure_input, project_abort_settlement, project_attempt_message,
-        project_failure,
+        FailureProjectionError, operation_failure_fact, operation_failure_input,
+        project_attempt_message, project_failure,
     },
 };
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
@@ -178,19 +177,13 @@ fn wait_verdict_in_a_terminal_error_branch_remains_an_invariant() {
     assert_eq!(fact.class(), FailureClass::Invariant);
     assert!(fact.resource().is_none());
 }
-use novarocks_attempt::port_output::{
-    AbortIssueSettlement, AttemptToLogical, AttemptToLogicalBody,
-};
+use novarocks_attempt::port_output::{AttemptToLogical, AttemptToLogicalBody};
 use novarocks_coordination_types::{
-    AttemptActionId, AttemptActivationIdentity, ExecutionFailure, SelectedTaskTermination,
-    logical_port as lp,
+    AttemptActivationIdentity, ExecutionFailure, SelectedTaskTermination, logical_port as lp,
 };
 use novarocks_execution_types::{
     NodeExecutionReceipt, NodeExecutionState, TaskFailure, TerminationDetail,
 };
-fn action(n: u64) -> AttemptActionId {
-    AttemptActionId::new(NonZeroU64::new(n).unwrap())
-}
 fn identity() -> (AttemptActivationIdentity, NodeExecutionRef, TaskOperationId) {
     let p = node_execution();
     (
@@ -198,223 +191,6 @@ fn identity() -> (AttemptActivationIdentity, NodeExecutionRef, TaskOperationId) 
         p,
         operation(9000),
     )
-}
-fn abort(
-    settlement: AbortIssueSettlement,
-    receipt_generation: Option<AttemptActionId>,
-) -> AttemptToLogical<AttemptFailure> {
-    let (a, p, op) = identity();
-    AttemptToLogical {
-        activation: a,
-        body: AttemptToLogicalBody::AbortSettlement {
-            abort_action: action(10),
-            generation: action(30),
-            receipt_generation,
-            node_execution: p,
-            operation_id: op,
-            settlement,
-        },
-    }
-}
-fn receipt(
-    message: &AttemptToLogical<AttemptFailure>,
-    outcome: OperationOutcome,
-    state: NodeExecutionState,
-) -> AbortReceiptFact {
-    let AttemptToLogicalBody::AbortSettlement {
-        node_execution,
-        operation_id,
-        receipt_generation,
-        ..
-    } = message.body
-    else {
-        unreachable!()
-    };
-    AbortReceiptFact {
-        generation: receipt_generation.unwrap(),
-        operation_id,
-        kind: OperationKind::AbortNodeExecution,
-        outcome,
-        receipt: Some(NodeExecutionReceipt::new(node_execution, state)),
-    }
-}
-#[test]
-fn exact_older_physical_worker_receipt_preserves_logical_abort_and_all_closing_states() {
-    use NodeExecutionState::{Aborting, Releasing, TerminalRetained};
-    use OperationOutcome::{Accepted, NodeExecutionTerminalReceipt as Replayed};
-    use lp::WorkerClosure as W;
-    use novarocks_execution_types::AbortCause::QueryFailed;
-    for (outcome, state, expected) in [
-        (Accepted, Aborting, W::Aborting(QueryFailed)),
-        (
-            Accepted,
-            TerminalRetained,
-            W::TerminalRetained(Some(QueryFailed)),
-        ),
-        (Replayed, Aborting, W::Aborting(QueryFailed)),
-        (Replayed, Releasing, W::Releasing),
-        (
-            Replayed,
-            TerminalRetained,
-            W::TerminalRetained(Some(QueryFailed)),
-        ),
-        (Replayed, TerminalRetained, W::TerminalRetained(None)),
-        (
-            OperationOutcome::Gone,
-            NodeExecutionState::Gone,
-            W::Gone(Some(QueryFailed)),
-        ),
-        (
-            OperationOutcome::Gone,
-            NodeExecutionState::Gone,
-            W::Gone(None),
-        ),
-    ] {
-        let message = abort(AbortIssueSettlement::Worker(outcome), Some(action(20)));
-        let mut original = receipt(&message, outcome, state);
-        let body = original.receipt.take().unwrap();
-        original.receipt = Some(body.with_termination_cause(expected.abort_cause()));
-        let mut resolved = 0;
-        let projected = project_abort_settlement(&message, &mut |p, op, generation| {
-            resolved += 1;
-            assert_eq!(generation, action(20));
-            assert_eq!(p, original.receipt.as_ref().unwrap().node_execution());
-            assert_eq!(op, original.operation_id);
-            Some(original.clone())
-        })
-        .unwrap();
-        assert!(
-            matches!(projected,lp::AttemptToLogicalBody::AbortSettlement{abort_action,operation_id,settlement:lp::AbortIssueSettlement::Worker{outcome:actual,closure},..}if abort_action==action(10)&&operation_id==original.operation_id&&actual==outcome&&closure==expected)
-        );
-        assert_eq!(resolved, 1);
-    }
-}
-#[test]
-fn every_original_abort_receipt_axis_is_checked_before_positive_projection() {
-    for fault in 0..8 {
-        let message = abort(
-            AbortIssueSettlement::Worker(OperationOutcome::Accepted),
-            Some(action(20)),
-        );
-        let mut original = receipt(
-            &message,
-            OperationOutcome::Accepted,
-            NodeExecutionState::Aborting,
-        );
-        let expected = match fault {
-            0 => {
-                original.generation = action(21);
-                AbortProjectionError::WrongReceiptGeneration
-            }
-            1 => {
-                original.operation_id = novarocks_attempt::ids::OperationIds::new(
-                    novarocks_attempt::ids::IdSeed::new(999, 999),
-                )
-                .issue();
-                AbortProjectionError::WrongOperation
-            }
-            2 => {
-                original.kind = OperationKind::UpdateNodeExecution;
-                AbortProjectionError::WrongKind
-            }
-            3 => {
-                original.outcome = OperationOutcome::Idempotent;
-                AbortProjectionError::WrongOutcome
-            }
-            4 => {
-                original.receipt = None;
-                AbortProjectionError::MissingNodeExecutionReceipt
-            }
-            5 => {
-                let (_, p, _) = identity();
-                let foreign = NodeExecutionRef::new(
-                    p.query_execution_id(),
-                    p.coordinator_process_id(),
-                    backend(999),
-                );
-                original.receipt = Some(NodeExecutionReceipt::new(
-                    foreign,
-                    NodeExecutionState::Aborting,
-                ));
-                AbortProjectionError::WrongNodeExecution
-            }
-            6 => {
-                original.receipt = Some(NodeExecutionReceipt::new(
-                    original.receipt.as_ref().unwrap().node_execution(),
-                    NodeExecutionState::Active,
-                ));
-                AbortProjectionError::NonClosingReceipt
-            }
-            7 => AbortProjectionError::MissingOriginalReceipt,
-            _ => unreachable!(),
-        };
-        assert_eq!(
-            project_abort_settlement(&message, &mut |_, _, _| if fault == 7 {
-                None
-            } else {
-                Some(original.clone())
-            })
-            .unwrap_err(),
-            expected
-        );
-    }
-    let message = abort(
-        AbortIssueSettlement::Worker(OperationOutcome::OwnerFailed),
-        Some(action(20)),
-    );
-    let original = receipt(
-        &message,
-        OperationOutcome::OwnerFailed,
-        NodeExecutionState::Aborting,
-    );
-    assert_eq!(
-        project_abort_settlement(&message, &mut |_, _, _| Some(original.clone())).unwrap_err(),
-        AbortProjectionError::NonClosingOutcome
-    );
-}
-#[test]
-fn local_abort_outcomes_never_resolve_a_worker_or_gain_positive_closure() {
-    for input in [
-        AbortIssueSettlement::DefinitelyUnsent,
-        AbortIssueSettlement::TransportUnknown,
-        AbortIssueSettlement::FailedClosed,
-    ] {
-        let message = abort(input, None);
-        let projected = project_abort_settlement(&message, &mut |_, _, _| {
-            panic!("local outcome has no Worker receipt")
-        })
-        .unwrap();
-        assert!(matches!(
-            (input, projected),
-            (
-                AbortIssueSettlement::DefinitelyUnsent,
-                lp::AttemptToLogicalBody::AbortSettlement {
-                    settlement: lp::AbortIssueSettlement::DefinitelyUnsent,
-                    ..
-                }
-            ) | (
-                AbortIssueSettlement::TransportUnknown,
-                lp::AttemptToLogicalBody::AbortSettlement {
-                    settlement: lp::AbortIssueSettlement::TransportUnknown,
-                    ..
-                }
-            ) | (
-                AbortIssueSettlement::FailedClosed,
-                lp::AttemptToLogicalBody::AbortSettlement {
-                    settlement: lp::AbortIssueSettlement::FailedClosed,
-                    ..
-                }
-            )
-        ));
-        let with_receipt = abort(input, Some(action(20)));
-        assert_eq!(
-            project_abort_settlement(&with_receipt, &mut |_, _, _| panic!(
-                "unexpected receipt must not be resolved"
-            ))
-            .unwrap_err(),
-            AbortProjectionError::UnexpectedReceiptGeneration
-        );
-    }
 }
 fn roundtrip_failure(original: ExecutionFailure) {
     let (a, _, _) = identity();
@@ -449,12 +225,8 @@ fn roundtrip_failure(original: ExecutionFailure) {
             )),
         ),
     };
-    let passive = project_attempt_message(
-        &returned,
-        &mut |_| panic!("original passive failure"),
-        &mut |_, _, _| None,
-    )
-    .unwrap();
+    let passive =
+        project_attempt_message(&returned, &mut |_| panic!("original passive failure")).unwrap();
     assert_eq!(passive.activation, a);
     assert!(
         matches!(passive.body,lp::AttemptToLogicalBody::AttemptTerminal(lp::AttemptTerminal::Failed(actual))if actual==original)
@@ -530,11 +302,9 @@ fn authoritative_root_projection_retains_complete_selected_task_beside_original_
         activation: a,
         body: AttemptToLogicalBody::RootStatus(original.clone()),
     };
-    let actual = project_attempt_message(
-        &message,
-        &mut |_| panic!("selected task has no host reference"),
-        &mut |_, _, _| None,
-    )
+    let actual = project_attempt_message(&message, &mut |_| {
+        panic!("selected task has no host reference")
+    })
     .unwrap();
     assert!(
         matches!(actual.body,lp::AttemptToLogicalBody::RootStatus(projected)if projected==original)

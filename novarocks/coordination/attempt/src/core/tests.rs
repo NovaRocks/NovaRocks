@@ -23,3 +23,16 @@ mod fixtures;
 mod node_execution;
 mod observation;
 mod tasks;
+
+fn converge(core: &mut Core, mode: Mode) {
+    core.command(novarocks_coordination_types::LogicalToAttempt {
+        activation: core.activation,
+        body: Command::BeginConvergence {
+            mode,
+            remote_deadline: core.now.saturating_add(core.budget),
+            computation_ready: None,
+            retain_diagnostics: false,
+        },
+    })
+    .unwrap();
+}

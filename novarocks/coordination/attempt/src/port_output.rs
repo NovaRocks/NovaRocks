@@ -19,11 +19,9 @@
 //! Physical send generations select original host receipts and never cross the port.
 
 use novarocks_coordination_types::{
-    AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, AttemptIssueSettlement,
-    AttemptRootProjection, AttemptStopReason, ResultNodeExecutionWithdrawal,
+    AttemptActivationIdentity, AttemptConvergenceClosure, AttemptRootProjection, AttemptStopReason,
     RuntimeFilterDiagnostic,
 };
-use novarocks_execution_types::{NodeExecutionRef, OperationOutcome, TaskOperationId};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AttemptTerminal<F> {
@@ -37,14 +35,6 @@ pub enum AttemptTerminal<F> {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AbortIssueSettlement {
-    DefinitelyUnsent,
-    TransportUnknown,
-    Worker(OperationOutcome),
-    FailedClosed,
-}
-
 #[derive(Clone, Debug)]
 pub struct AttemptToLogical<F> {
     pub activation: AttemptActivationIdentity,
@@ -54,25 +44,10 @@ pub struct AttemptToLogical<F> {
 #[derive(Clone, Debug)]
 pub enum AttemptToLogicalBody<F> {
     DiagnosticsPublished,
-    HeaderDispatch {
-        send: AttemptActionId,
-        node_execution: NodeExecutionRef,
-        operation_id: TaskOperationId,
-        settlement: AttemptIssueSettlement,
-    },
-    AbortSettlement {
-        /// Original logical abort and its corresponding Backend admission.
-        abort_action: AttemptActionId,
-        generation: AttemptActionId,
-        /// The canonical positive receipt can come from a different generation.
-        receipt_generation: Option<AttemptActionId>,
-        node_execution: NodeExecutionRef,
-        operation_id: TaskOperationId,
-        settlement: AbortIssueSettlement,
-    },
+    HeadersReady,
     RootStatus(Box<AttemptRootProjection>),
     SealResult {
-        result: Result<std::sync::Arc<[ResultNodeExecutionWithdrawal]>, F>,
+        result: Result<(), F>,
     },
     TerminalControlResult {
         result: Result<(), F>,

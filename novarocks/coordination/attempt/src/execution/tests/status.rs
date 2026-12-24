@@ -25,12 +25,10 @@ use novarocks_execution_types::{
 };
 
 fn send_original_create(execution: &mut QueryTaskExecution, task: TaskIdentity) -> TaskOperationId {
-    execution
-        .task_by_identity(task)
-        .unwrap()
-        .release_create()
-        .unwrap()
-        .operation_id()
+    let mut row = execution.task_by_identity(task).unwrap();
+    let create = row.release_create().unwrap();
+    row.mark_sent(&create);
+    create.operation_id()
 }
 fn create_receipt(operation: TaskOperationId, status: TaskStatus) -> OperationReply {
     OperationReply {
@@ -65,7 +63,7 @@ fn original_late_create_receipt_settles_without_regressing_a_newer_running_snaps
     assert_eq!(report.accepted, 1);
     let receipt = create_receipt(operation, TaskStatus::created(task));
     execution
-        .acknowledge_task_reply(task.stage_id(), task.task_id(), &receipt, false)
+        .acknowledge_task_reply(task.stage_id(), task.task_id(), &receipt)
         .unwrap();
     let held = execution.task(task.task_id()).unwrap();
     assert_eq!(held.state(), crate::remote_task::RemoteTaskState::Created);
@@ -230,7 +228,6 @@ fn original_owner_revision_changes_for_create_status_but_not_send_replay_or_idle
             task.stage_id(),
             task.task_id(),
             &create_receipt(operation, status.clone()),
-            false,
         )
         .unwrap();
     let revision = execution.accepted_protocol_revision();

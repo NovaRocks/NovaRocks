@@ -30,14 +30,14 @@ use crate::{
 };
 use novarocks_attempt::{
     AttemptCore, Core,
-    config::{CoordinationBudgets, FrozenTransportLimits},
+    config::FrozenTransportLimits,
     effect::{AttemptEffect, EffectBody, Publication},
     failure::AttemptFailure,
     ids::IdSeed,
     input::{
-        AckPayload, AttemptInput, ExecutorFact, ObservationEvent, ObservationFact,
-        OperationObservation, OperationReply, OperationReplyResult, PublicationApplied,
-        ReceivedObservation, SubscriptionPhaseSnapshot,
+        AckPayload, AttemptInput, ExecutorFact, ObservationEvent, OperationObservation,
+        OperationReply, OperationReplyResult, PublicationApplied, ReceivedObservation,
+        SubscriptionPhaseSnapshot,
     },
     observation::{
         SubscriptionRequest,
@@ -50,8 +50,7 @@ use novarocks_attempt::{
 };
 use novarocks_coordination_types::{
     AttemptActionId, AttemptActivation, AttemptActivationIdentity, AttemptCompletionPolicy,
-    AttemptLifecyclePolicy, AttemptRequestToken, LogicalToAttempt, LogicalToAttemptBody,
-    MonotonicInstant,
+    AttemptLifecyclePolicy, LogicalToAttempt, LogicalToAttemptBody, MonotonicInstant,
 };
 use novarocks_execution_types::{
     AttemptId, NodeExecutionReceipt, NodeExecutionRef, NodeExecutionState, OperationOutcome,
@@ -72,10 +71,6 @@ use tokio::{runtime::Handle, sync::mpsc, time::timeout};
 
 pub(super) fn id(n: u64) -> NonZeroU64 {
     NonZeroU64::new(n).unwrap()
-}
-
-pub(super) fn token(n: u64) -> AttemptRequestToken {
-    AttemptRequestToken::new(id(n))
 }
 
 pub(super) fn node() -> NodeExecutionRef {
@@ -110,18 +105,6 @@ pub(super) fn control(node: NodeExecutionRef, terminal: bool) -> LogicalToAttemp
             LogicalToAttemptBody::TerminalControlDemand { root: task(node) }
         } else {
             LogicalToAttemptBody::SealRequest
-        },
-    }
-}
-
-pub(super) fn bookmark(key: StreamKey, sequence: u64) -> ObservationEvent {
-    ObservationEvent::Fact {
-        source_revision: None,
-        fact: ObservationFact::Bookmark {
-            generation: key.generation.get(),
-            sequence,
-            covered_prefix: sequence,
-            source_cut: sequence,
         },
     }
 }
@@ -202,13 +185,16 @@ pub(super) fn wire(
     .unwrap()
 }
 
-pub(super) fn policy(key: StreamKey, budget: u32) -> CoveredSubscription {
-    let mut policy =
-        CoveredSubscription::new(key.node_execution, IdSeed::new(35, 1), budget).unwrap();
+pub(super) fn policy(key: StreamKey) -> CoveredSubscription {
+    let mut policy = CoveredSubscription::new(
+        key.node_execution,
+        IdSeed::new(35, 1),
+        Duration::from_secs(60),
+    );
     policy.activate();
     assert_eq!(
         policy
-            .drive(MonotonicInstant::ORIGIN, key.generation, None)
+            .drive(MonotonicInstant::ORIGIN, key.generation)
             .unwrap(),
         Some(SubscriptionDirective::Open {
             generation: key.generation
@@ -311,7 +297,6 @@ impl Backend {
     pub fn exit(&self, key: StreamKey) {
         let r = &self.capture.reception;
         assert_eq!(r.settle(key, false), ReaderExit::Ready);
-        assert!(r.confirm(key, token(7)).unwrap().closed);
         let ExecutorFact::SubscriptionExited {
             node_execution,
             generation,
@@ -433,7 +418,6 @@ pub(super) fn activated(
             wait_caps: OperationWaitCaps::DEFAULT,
             max_error_duration: Duration::from_secs(20),
             statement_deadline: None,
-            coordination: CoordinationBudgets::DEFAULT,
             transport: FrozenTransportLimits {
                 ordinary_request_max_bytes: limits.request_max_bytes(false),
                 ordinary_response_max_bytes: limits.response_max_bytes(false),

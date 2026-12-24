@@ -300,6 +300,11 @@ fn seed(fixture: &Fixture, producer: usize) -> TaskCreationSeed {
     )
 }
 
+pub(crate) fn paired_creation_seeds() -> [TaskCreationSeed; 2] {
+    let pair = fixture();
+    [seed(&pair, 0), seed(&pair, 1)]
+}
+
 pub(crate) fn original_creation_seed() -> TaskCreationSeed {
     seed(&fixture(), 0)
 }

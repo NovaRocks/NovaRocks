@@ -451,7 +451,6 @@ fn completed_attempt_keeps_task_stops_until_the_requested_profile_cut() {
                     success_ready: true,
                     wake: TerminalWake::Round,
                     selected_task: None,
-                    horizon: None,
                 },
                 None,
             )
@@ -579,60 +578,4 @@ fn retained_failure_counters_end_with_the_original_cleanup_or_earlier_history_re
         assert!(core.info_requests.is_empty());
         assert!(!core.failure_counters);
     }
-}
-
-#[test]
-fn a_read_confirmation_extends_the_original_stream_deadline() {
-    let (mut core, node_execution, _) = active();
-    let opened = core.now;
-    let generation = id(1);
-    core.turn(
-        opened,
-        AttemptInput::Executor(ExecutorFact::SubscriptionProgress(
-            SubscriptionPhaseSnapshot {
-                node_execution,
-                generation,
-                opening_started_at: opened,
-                opened_at: Some(opened),
-            },
-        )),
-    )
-    .unwrap();
-    let due = core.subscriptions.next_deadline().unwrap();
-    core.now = due;
-    core.drive_observation().unwrap();
-    let request = core
-        .effects
-        .drain(..)
-        .find_map(|effect| match effect.body {
-            EffectBody::ConfirmReadState { token, .. } => Some(token),
-            _ => None,
-        })
-        .expect("the original stream requested read confirmation");
-    let step = core
-        .turn(
-            due,
-            AttemptInput::Executor(ExecutorFact::ReadState(ReadStateSnapshot {
-                request,
-                node_execution,
-                generation,
-                snapshot_at: due,
-                opening_started_at: Some(opened),
-                opened_at: Some(opened),
-                had_liveness: true,
-                last_liveness_at: due,
-                pauses: ReadPauseCoverage {
-                    from: due,
-                    through: due,
-                    paused: Duration::ZERO,
-                },
-                reading_paused: false,
-                resume_revision: 0,
-                closed: false,
-                received_through_snapshot: ReceptionCoverage::Complete,
-            })),
-        )
-        .unwrap();
-    assert!(core.subscriptions.next_deadline().unwrap() > due);
-    assert!(step.effects.is_empty());
 }

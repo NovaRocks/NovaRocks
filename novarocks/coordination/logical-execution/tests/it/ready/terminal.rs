@@ -17,9 +17,7 @@
 
 use crate::fixtures::attempt::*;
 use crate::support::*;
-use novarocks_coordination_types::{
-    AttemptIssueSettlement, AttemptRootFailure, AttemptRootProjection, QueryFailureReason,
-};
+use novarocks_coordination_types::{AttemptRootFailure, AttemptRootProjection, QueryFailureReason};
 use std::num::NonZeroU64;
 
 fn internal(
@@ -51,7 +49,6 @@ fn rejected(r: &AttemptFixture, token: LogicalRequestToken) -> bool {
 
 fn failure_after_consumed_end_rejects_pending_ready_once_and_retains_late_exit() {
     let mut r = AttemptFixture::new(LogicalOutputMode::InternalResultStream);
-    r.dispatch_initial(AttemptIssueSettlement::TransportUnknown);
     let status = TaskStatus::try_new(
         root(1),
         TaskStatusVersion::new(3).unwrap(),

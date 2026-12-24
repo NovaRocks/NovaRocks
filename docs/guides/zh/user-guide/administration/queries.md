@@ -36,13 +36,13 @@ coordinator 将共享创建头随首次普通 Apply 发给本次实际使用的 
 
 | 角色 | 属性 | 默认值 | 起算条件 |
 |---|---|---|---|
-| coordinator | `query.remote-task.max-error-duration` | `1m` | 原操作首次可发，含等待连接和退避。清理从首次清理决定起另计同长窗口 |
+| coordinator | `query.remote-task.max-error-duration` | `1m` | 原操作首次可发，含等待连接和退避。状态订阅从本轮首次失败起算，清理从首次清理决定起另计同长窗口 |
 | worker | `task.client.timeout` | `2m` | 没有有效订阅时，从断流和最近有效访问两者较晚的时刻起算 |
 | worker | `task.info.max-age` | `5m` | 对应终态信息首次记入，重放和读取不续期 |
 
 部署时分别用 `bin/launcher run --etc-dir DIR --print-config` 检查两端。
-较长的重试窗口加最长单次调用，须短于 worker 放弃期，后者又须短于保留期。
-默认值满足 `60s + 15s < 120s < 300s`。给最后的在途调用留出时间，并让保留期覆盖合法重放。
+调整任一端时，建议让 `task.client.timeout` 明显大于 `query.remote-task.max-error-duration`，默认是两倍。
+两端的起算时刻不同，任一端都可能先放弃。保留期 `task.info.max-age` 必须长于 `task.client.timeout`。
 单个进程只检查自己负责的属性。创建或单发头默认最多 15 秒，轻操作默认最多 5 秒，
 沿用 `novarocks.runtime.task-operation-{create,update}-wait-cap-ms`。重试不能延长原期限。
 
@@ -51,6 +51,8 @@ coordinator 将共享创建头随首次普通 Apply 发给本次实际使用的 
 
 | 删除的键 | 现行机制 |
 |---|---|
+| `task-status-subscription-error-budget` | FE 按 `query.remote-task.max-error-duration` 判断状态订阅的连续失败 |
+| `query-control-task-update-retry-error-duration-ms` | 任务更新沿用原操作期限，由 `query.remote-task.max-error-duration` 限定 |
 | `task-dispatch-control-permits` | FE 独立推进各段执行，无需配置控制许可数。保留此键将导致预检和启动报 `unknown-key` |
 | `task-dispatch-{create,update,lifecycle}-permits`、`task-{query-worker,worker}-max-queued-{operations,bytes}` | 按目标连接实际就绪发送，等待可取消 |
 | `task-operation-{max-batch-items,batch-target-encoded-bytes,queue-residence-ms}` | 按真实请求和回复边界组批，等待计入原操作时限 |

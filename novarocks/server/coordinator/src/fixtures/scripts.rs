@@ -72,19 +72,14 @@ impl Logical {
                 internal_plan: None,
             },
             budgets: LogicalBudgets {
-                operation_wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
                 remote_cleanup_timeout: Duration::from_secs(1),
                 observation: ObservationBudgets {
                     diagnostics: Duration::from_millis(10),
                     convergence: Duration::from_secs(1),
                 },
             },
-            first_attempt: InitialAttempt {
-                activation,
-                node_executions: original.plan.headers.keys().copied().collect(),
-            },
+            first_attempt: InitialAttempt { activation },
             statement_deadline: None,
-            id_seed: novarocks_coordination_types::IdSeed::new(1001, 100),
             started_at: MonotonicInstant::ORIGIN,
         };
         let mut core = LogicalExecutionCore::new(start);

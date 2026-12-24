@@ -1631,7 +1631,7 @@ async fn run_logical_role(
     };
     let mut reservation = match registry.reserve_with_original_exit(
         initial_execution,
-        node_executions.clone(),
+        node_executions,
         Some(logical_exit),
     ) {
         Ok(reservation) => reservation,
@@ -1683,8 +1683,6 @@ async fn run_logical_role(
     let crate::api::PlanSeal::Version(version) = description.plan_identity();
     let started_at = clock.now();
     let host_now = tokio::time::Instant::now();
-    let uuid = uuid::Uuid::now_v7().as_u128();
-    let id_counter = (((uuid >> 64) & 0x07ff) << 62) | (uuid & ((1u128 << 62) - 1));
     let start = LogicalStart {
         identity: initial_execution.query_id(),
         actor_instance: actor,
@@ -1714,20 +1712,17 @@ async fn run_logical_role(
         },
         budgets: LogicalBudgets {
             remote_cleanup_timeout: config.remote_cleanup_timeout,
-            operation_wait_caps: config.operation_wait_caps,
+
             observation: ObservationBudgets {
                 diagnostics: config.diagnostic_timeout,
                 convergence: config.remote_cleanup_timeout,
             },
         },
-        first_attempt: InitialAttempt {
-            activation,
-            node_executions: node_executions.into_boxed_slice(),
-        },
+        first_attempt: InitialAttempt { activation },
         statement_deadline: cancellation
             .deadline()
             .map(|at| started_at.saturating_add(at.saturating_duration_since(host_now))),
-        id_seed: novarocks_coordination_types::IdSeed::new(id_counter, (uuid >> 80) as u64),
+
         started_at,
     };
     if let Err(error) = start.validate() {
@@ -1808,7 +1803,7 @@ async fn run_logical_role(
     // No original body mutex is held when FA binds ports or makes a Source
     // visible. Every earlier header wake remains behind the Registry gate.
     drop(backend_guard);
-    let installed = match installer.install(start.clone(), executors) {
+    let installed = match installer.install(start.clone(), config.operation_wait_caps, executors) {
         Ok(original) => original,
         Err(refusal) => {
             let error = QueryExecutionError::new(

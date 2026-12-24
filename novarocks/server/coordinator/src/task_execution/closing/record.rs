@@ -15,18 +15,18 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Serialize handoff with the deadline barrier. Only settlement merges closure facts.
+//! Serialize handoff with the deadline barrier. Settlement records the node's one closing receipt.
 
 use super::CleanupRequest;
 use crate::task_execution::intent::{AckPayload, OperationAcknowledgement};
 use novarocks_attempt::{
     operation::{CoordinatorAction, coordinator_action},
-    port_projection::{AbortReceiptFact, worker_closure},
+    port_projection::worker_closure,
 };
 use novarocks_coordination_types::{
     AttemptActionId, MonotonicClock, MonotonicInstant, logical_port::WorkerClosure,
 };
-use novarocks_execution_types::{NodeExecutionRef, OperationKind, TaskOperationId};
+use novarocks_execution_types::NodeExecutionRef;
 use std::{
     collections::BTreeMap,
     sync::{Arc, Mutex},
@@ -52,7 +52,7 @@ struct State {
     confirmed: Option<WorkerClosure>,
     pending: BTreeMap<AttemptActionId, Option<MonotonicInstant>>,
     latest: Option<(AttemptActionId, Disposition)>,
-    abort_receipts: BTreeMap<AttemptActionId, OperationAcknowledgement>,
+
     collected: bool,
 }
 
@@ -77,7 +77,7 @@ impl CloseRecord {
                 confirmed: None,
                 pending: BTreeMap::new(),
                 latest: None,
-                abort_receipts: BTreeMap::new(),
+
                 collected: false,
             }),
             changed: Notify::new(),
@@ -141,7 +141,6 @@ impl CloseRecord {
         generation: AttemptActionId,
         delivery: Option<Delivery>,
         disposition: Disposition,
-        ack: Option<&OperationAcknowledgement>,
     ) -> bool {
         let mut state = self.state.lock().unwrap();
         state
@@ -157,23 +156,8 @@ impl CloseRecord {
         } else {
             Disposition::Unconfirmed
         };
-        if timely
-            && let Some(ack) = ack
-            && ack.kind() == OperationKind::AbortNodeExecution
-            && ack.worker_outcome().is_some()
-        {
-            state.abort_receipts.insert(generation, ack.clone());
-        }
-        if let Disposition::Confirmed(next) = disposition {
-            match state.confirmed {
-                Some(old) if old.abort_cause() != next.abort_cause() => {
-                    tracing::error!(node=?self.node, ?old, ?next, "Conflicting Worker closure receipts");
-                }
-                Some(WorkerClosure::Gone(_)) => {}
-                Some(WorkerClosure::TerminalRetained(_))
-                    if !matches!(next, WorkerClosure::Gone(_)) => {}
-                _ => state.confirmed = Some(next),
-            }
+        if let Disposition::Confirmed(fact) = disposition {
+            state.confirmed.get_or_insert(fact);
         }
         if state
             .latest
@@ -184,25 +168,6 @@ impl CloseRecord {
         drop(state);
         self.changed.notify_one();
         timely
-    }
-
-    pub(super) fn abort_receipt(
-        &self,
-        operation: TaskOperationId,
-        generation: AttemptActionId,
-    ) -> Option<AbortReceiptFact> {
-        let state = self.state.lock().unwrap();
-        let ack = state.abort_receipts.get(&generation)?;
-        (operation == ack.operation_id()).then_some(AbortReceiptFact {
-            generation,
-            operation_id: operation,
-            kind: ack.kind(),
-            outcome: ack.worker_outcome()?,
-            receipt: match ack.payload() {
-                AckPayload::NodeExecution(receipt) => Some(receipt.clone()),
-                _ => None,
-            },
-        })
     }
 
     /// An offer already in the execution queue can still prove closure at D.

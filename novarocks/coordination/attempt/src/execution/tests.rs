@@ -471,7 +471,7 @@ fn upstream_stage_waits_for_actual_derived_flushing_instead_of_cancel_or_cancel_
         }),
     };
     execution
-        .acknowledge_task_reply(middle.stage_id(), middle.task_id(), &reply, false)
+        .acknowledge_task_reply(middle.stage_id(), middle.task_id(), &reply)
         .unwrap();
     execution.propagate_demand().unwrap();
     assert_eq!(
