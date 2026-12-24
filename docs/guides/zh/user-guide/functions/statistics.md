@@ -170,6 +170,60 @@ SELECT count(DISTINCT x), approx_distinct(x),
 
 `SELECT round(corr(x,y),4) FROM (VALUES (1e0,2e0),(3e0,6e0)) t(x,y)` 得到 `1`。
 
+## 几何平均、分布形状和线性回归逐项查阅
+
+这些函数同样忽略 NULL，两列计算只保留两侧都有效的成对输入，没有有效输入时返回 NULL。
+
+### `geometric_mean`
+
+<!-- doc:function -->
+
+`geometric_mean(bigint) → double`、`geometric_mean(double) → double`、`geometric_mean(real) → real`
+
+n 个值乘积的 n 次方根，适合求平均增长倍数。它按对数的均值计算，请传入正数。在其余值均为有限正数时，含 0 的结果为 0，含负数的结果为 NaN。
+
+`SELECT round(geometric_mean(x),4) FROM (VALUES 2,8,NULL) t(x)` 得到 `4`。
+
+### `skewness`
+
+<!-- doc:function -->
+
+`skewness(bigint) → double`、`skewness(double) → double`
+
+偏度，描述分布是否对称。正值表示右侧尾部较长，负值表示左侧较长。有效值不足 3 个时返回 NULL，全部值相同时为 NaN。
+
+`SELECT round(skewness(x),4) FROM (VALUES 1,1,4) t(x)` 得到 `0.7071`。
+
+### `kurtosis`
+
+<!-- doc:function -->
+
+`kurtosis(bigint) → double`、`kurtosis(double) → double`
+
+超额峰度的样本估计，正态分布对应 0，正值表示尾部更重。有效值不足 4 个时返回 NULL，全部值相同时为 NaN。
+
+`SELECT round(kurtosis(x),4) FROM (VALUES 1,2,3,4) t(x)` 得到 `-1.2`。
+
+### `regr_slope`
+
+<!-- doc:function -->
+
+`regr_slope(double, double) → double`、`regr_slope(real, real) → real`
+
+按最小二乘法拟合直线，返回斜率。参数次序为因变量 y、自变量 x，颠倒后得到另一条直线。有效对不足两个或全部 x 相同时返回 NULL。
+
+`SELECT round(regr_slope(y,x),4) FROM (VALUES (5e0,1e0),(7e0,2e0),(9e0,3e0)) t(y,x)` 得到 `2`。
+
+### `regr_intercept`
+
+<!-- doc:function -->
+
+`regr_intercept(double, double) → double`、`regr_intercept(real, real) → real`
+
+返回同一条拟合直线的截距，即 x 为 0 时的估计值。参数次序和返回 NULL 的条件与 [regr_slope](#regr_slope) 相同。
+
+`SELECT round(regr_intercept(y,x),4) FROM (VALUES (5e0,1e0),(7e0,2e0),(9e0,3e0)) t(y,x)` 得到 `3`。
+
 ## 近似聚合逐项查阅
 
 估算结果用于描述分布。下面检查范围、类型和结果形状，精确结算时应另行核对原始数据。

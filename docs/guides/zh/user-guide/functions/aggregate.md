@@ -233,6 +233,54 @@ A 的 bad 和 1000 分别是非法文本和精度越界。再加一条原始 NUL
 
 `SELECT bool_or(x) FROM (VALUES false,NULL) t(x)` 得到 `false`。
 
+### `bitwise_and_agg`
+
+<!-- doc:function -->
+
+`bitwise_and_agg(bigint) → bigint`
+
+对非空整数逐位求与，某一位在全部有效值中都是 1 才保留。没有有效值时返回 NULL。
+
+`SELECT bitwise_and_agg(x) FROM (VALUES 6,3,NULL) t(x)` 得到 `2`。
+
+### `bitwise_or_agg`
+
+<!-- doc:function -->
+
+`bitwise_or_agg(bigint) → bigint`
+
+对非空整数逐位求或，可用来合并一组标志位。没有有效值时返回 NULL。
+
+`SELECT bitwise_or_agg(x) FROM (VALUES 6,3,NULL) t(x)` 得到 `7`。
+
+### `bitwise_xor_agg`
+
+<!-- doc:function -->
+
+`bitwise_xor_agg(bigint) → bigint`
+
+对非空整数逐位求异或。同一个值出现偶数次会互相抵消，要让每个值只参与一次，写 `bitwise_xor_agg(DISTINCT x)`。没有有效值时返回 NULL。
+
+`SELECT bitwise_xor_agg(x),bitwise_xor_agg(DISTINCT x) FROM (VALUES 6,3,3) t(x)` 得到 `[6,5]`。
+
+### `checksum`
+
+<!-- doc:function -->
+
+`checksum(T) → varbinary`
+
+为一列值计算 8 字节校验和，结果与行的先后次序无关，适合快速比较两份数据。比较时让两侧的列类型一致。校验和不同说明数据不同，相同时仍可能有哈希冲突，不能当作逐行相等的证明。
+
+NULL 也参与计算，全 NULL 的列有校验和。只有没有输入行时才返回 NULL。用 [to_hex](binary.md#to_hex) 转成便于阅读的文本。
+
+```sql
+SELECT to_hex(checksum(x)), checksum(x) = checksum(y),
+       checksum(x) FILTER (WHERE false) IS NULL
+FROM (VALUES (BIGINT '6', BIGINT '3'), (3, NULL), (NULL, 6)) t(x,y);
+```
+
+两列是同一组值的不同排列，第二列得到 `true`。最后一列没有输入行，得到 `true`。
+
 ### `reduce_agg`
 
 <!-- doc:function -->
@@ -269,6 +317,36 @@ FROM (VALUES 2, NULL, 3) t(x);
 第一项为键，第二项为值。传入非空唯一键，重复时先在子查询里按业务规则合并。按键核对结果。
 
 `SELECT element_at(map_agg(k,v),'a') FROM (VALUES ('a',1),('b',2)) t(k,v)` 得到 `1`。
+
+### `multimap_agg`
+
+<!-- doc:function -->
+
+`multimap_agg(K, V) → map(K,array(V))`
+
+按键收集全部值，同一个键可以出现多次。键为 NULL 的行会被跳过，值为 NULL 时保留为数组元素。需要固定数组内的次序时，在调用内写 `ORDER BY`。没有有效键时返回 NULL。
+
+`SELECT element_at(multimap_agg(k,v ORDER BY v),'a') FROM (VALUES ('a',2),('b',5),('a',1)) t(k,v)` 得到 `[1,2]`。
+
+### `map_union`
+
+<!-- doc:function -->
+
+`map_union(map(K,V)) → map(K,V)`
+
+把多行 MAP 合成一个。同一个键出现在多行时，保留其中任意一行的值，不会相加。需要按键汇总时，先[展开条目](collections.md#按位置展开和保留空订单)再分组。值为 NULL 的键会保留。输入全为 NULL 或空 MAP 时返回 NULL。
+
+`SELECT element_at(map_union(m),'b') FROM (VALUES MAP(ARRAY['a'],ARRAY[1]),MAP(ARRAY['b'],ARRAY[2])) t(m)` 得到 `2`。
+
+### `histogram`
+
+<!-- doc:function -->
+
+`histogram(T) → map(T,bigint)`
+
+统计每个非空值出现的次数，以值为键、次数为值。没有有效值时返回 NULL。每个不同的值都占一项，不同值很多时改用 `GROUP BY`，或用 [approx_most_frequent](statistics.md#approx_most_frequent) 估算高频项。
+
+`SELECT element_at(histogram(x),'a') FROM (VALUES 'a','b','a',NULL) t(x)` 得到 `2`。
 
 ### `listagg`
 
