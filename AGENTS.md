@@ -1558,7 +1558,7 @@ the guide differ.
   [ADR-0251](docs/adr/ADR-0251-iceberg-maintenance-commits-by-operation.md)。
   FE 的 `connector/data_mutation.rs` 保管一次性计划和原发送证据，未知时在本句核对一次。
   `query_execution/write_session.rs` 按实际目标编码，Worker 在 `compiled_writer_binding.rs`
-  共享匹配同一配方和输入的准备结果。各 driver 独立打开文件。见 [ADR-0379](docs/adr/ADR-0379-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md)。
+  共享匹配同一配方和输入的准备结果。各 driver 独立打开文件。见 [ADR-0380](docs/adr/ADR-0380-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md)。
   单次发送结论由 `commit/attempt/observation.rs` 的 journal 拥有，prepared owner 在 `catalog/publication_send.rs`；冻结恢复载荷与桥接证据在 `commit/recovery.rs`、
   `commit/attempt/observation.rs`。REST CTAS 和普通 CREATE TABLE 由 `catalog/rest.rs` 选择最终位置。
   `catalog_control/staged_create/publication.rs` 在一次 assert-create 中发布 CTAS 初始化与追加。

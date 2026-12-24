@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0379
+  - id: ADR-0380
     scope: "Remove public payload quotas from the request context. Preserve BE resource admission and operation control."
-    link: "ADR-0379-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md"
+    link: "ADR-0380-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md"
   - id: ADR-0347
     scope: "Static read payload sizing only. Keep operation control and binding against admitted BE resources."
     link: "ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"
@@ -45,7 +45,7 @@ BE 容量，BE 也可绕过任务准入提前创建 reader。额外的 FE 请求
 
 ## 裁决
 
-1. `ConnectorRequestContext` 按 [ADR-0379](ADR-0379-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md) 只携带操作控制、请求 scope 与授权访问能力，
+1. `ConnectorRequestContext` 按 [ADR-0380](ADR-0380-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md) 只携带操作控制、请求 scope 与授权访问能力，
    不携带资源字段、`with_resources` 或资源申请入口。FE metadata、manifest、split discovery 的
    retained 对象使用普通 Rust 所有权；不设置 Connector 专属字节/文件数总额。
 2. BE 的 `ConnectorExecutionReadBinding` 只暴露必填 `ConnectorExecutionResources` 的 admitted

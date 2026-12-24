@@ -1,5 +1,5 @@
 ---
-id: ADR-0379
+id: ADR-0380
 title: "Keep mutation plans in the statement and share writer preparation"
 domain: [provider-spi, frontend-dml, memory-governance]
 status: active
