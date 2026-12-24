@@ -33,8 +33,8 @@ use super::{
     ConnectorErrorKind, ConnectorExecutionDistribution, ConnectorMutationFailure, ConnectorName,
     ConnectorProcessLocalPayload, ConnectorRequestContext, ConnectorTableHandle,
     ExternalMutationEvidence, ExternalMutationFinalization, LakePublicationFamily,
-    LocalConnectorBinding, LocalConnectorBindingKey, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-    MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES, MvExactPartitionField, MvExactPartitionTransform,
+    LocalConnectorBinding, LocalConnectorBindingKey, MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES,
+    MvExactPartitionField, MvExactPartitionTransform,
 };
 
 pub const MAX_CONNECTOR_WRITE_RECEIPT_BYTES: usize = MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES;
@@ -139,7 +139,6 @@ pub struct ConnectorWriteBaseVersion {
 
 impl ConnectorWriteBaseVersion {
     pub fn try_new(payload: Bytes) -> Result<Self, ConnectorError> {
-        validate_handle_payload(&payload)?;
         Ok(Self {
             digest: sha256(&payload),
             payload,
@@ -147,7 +146,6 @@ impl ConnectorWriteBaseVersion {
     }
 
     pub fn validate(&self) -> Result<(), ConnectorError> {
-        validate_handle_payload(&self.payload)?;
         if self.digest != sha256(&self.payload) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::CorruptData,
@@ -214,10 +212,10 @@ impl ConnectorWriteTargetRef {
     }
 
     pub(super) fn validate(&self) -> Result<(), ConnectorError> {
-        if self.0.is_empty() || self.0.len() > 256 || self.0.chars().any(char::is_control) {
+        if self.0.is_empty() || self.0.chars().any(char::is_control) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "connector write target ref must contain 1..=256 non-control bytes",
+                "connector write target ref must be nonempty and contain no control characters",
             ));
         }
         Ok(())
@@ -257,7 +255,6 @@ impl ConnectorWritePreparation {
         target_ref.validate()?;
         base_version.validate()?;
         input.validate()?;
-        validate_handle_payload(&payload)?;
         let digest = preparation_digest(
             &owner,
             &table,
@@ -2024,16 +2021,6 @@ impl Drop for ConnectorWriteReleaseGuard {
     }
 }
 
-fn validate_handle_payload(payload: &Bytes) -> Result<(), ConnectorError> {
-    if payload.len() > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            "connector write handle payload exceeds the hard limit",
-        ));
-    }
-    Ok(())
-}
-
 fn validate_receipt_payload(payload: &Bytes) -> Result<(), ConnectorError> {
     if payload.len() > MAX_CONNECTOR_WRITE_RECEIPT_BYTES {
         return Err(ConnectorError::new(
@@ -2455,6 +2442,38 @@ mod tests {
                     novarocks_connector_types::testkit::connector_write_operation_id()
                 )
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn preparation_binds_the_full_base_version_and_connector_payload() {
+        let owner = key();
+        let base = Bytes::from(vec![1; 20 << 20]);
+        let payload = Bytes::from(vec![2; 20 << 20]);
+        let mut preparation = ConnectorWritePreparation::try_new(
+            owner.clone(),
+            ConnectorTableHandle::try_new(owner.catalog_name.clone(), Bytes::from_static(b"table"))
+                .unwrap(),
+            ConnectorWriteTargetRef::main(),
+            ConnectorWriteIntent::Append,
+            ConnectorWriteBaseVersion::try_new(base.clone()).unwrap(),
+            ConnectorWriteInputShape::Data {
+                fields: vec![ConnectorWriteFieldBinding::new(
+                    novarocks_connector_types::ConnectorWriteFieldToken::from_bytes([1; 32]),
+                    Field::new("id", DataType::Int64, false),
+                )],
+            },
+            payload.clone(),
+        )
+        .unwrap();
+        preparation.validate().unwrap();
+        assert_eq!(preparation.owner(), &owner);
+        assert!(preparation.base_version().payload() == base.as_ref());
+        assert!(preparation.payload == payload);
+        preparation.payload.truncate(payload.len() - 1);
+        assert_eq!(
+            preparation.validate().unwrap_err().kind(),
+            ConnectorErrorKind::CorruptData
         );
     }
 

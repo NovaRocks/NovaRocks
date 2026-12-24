@@ -186,10 +186,6 @@ fn query_control_config_defaults_are_fixed() {
     assert_eq!(runtime.query_control_pre_start_timeout_ms, 30_000);
     assert_eq!(runtime.query_control_task_update_rpc_timeout_ms, 5_000);
     assert_eq!(
-        runtime.query_control_task_update_retry_error_duration_ms,
-        30_000
-    );
-    assert_eq!(
         runtime.query_control_task_update_retry_initial_backoff_ms,
         100
     );
@@ -205,7 +201,7 @@ fn query_control_config_defaults_are_fixed() {
     reason = "The table-driven validation fixture keeps each field mutator explicit."
 )]
 fn query_control_config_rejects_zero_values() {
-    let cases: [(&str, fn(&mut RuntimeConfig)); 8] = [
+    let cases: [(&str, fn(&mut RuntimeConfig)); 7] = [
         ("catalog_prune_interval_ms", |runtime| {
             runtime.catalog_prune_interval_ms = 0;
         }),
@@ -221,12 +217,6 @@ fn query_control_config_rejects_zero_values() {
         ("query_control_task_update_rpc_timeout_ms", |runtime| {
             runtime.query_control_task_update_rpc_timeout_ms = 0;
         }),
-        (
-            "query_control_task_update_retry_error_duration_ms",
-            |runtime| {
-                runtime.query_control_task_update_retry_error_duration_ms = 0;
-            },
-        ),
         (
             "query_control_task_update_retry_initial_backoff_ms",
             |runtime| {
@@ -267,7 +257,6 @@ fn task_execution_config_uses_operation_waits_and_independent_role_timeouts() {
         runtime.task_operation_update_wait_cap_ms,
         MaxWait::DEFAULT_UPDATE.as_millis() as u64
     );
-    assert!(runtime.task_status_subscription_error_budget > 0);
     validate_task_execution_config(&runtime).expect("the frozen defaults are valid");
 }
 
@@ -277,7 +266,7 @@ fn task_execution_config_uses_operation_waits_and_independent_role_timeouts() {
     reason = "The table-driven validation fixture keeps each field mutator explicit."
 )]
 fn task_execution_config_rejects_zero_values() {
-    let cases: [(&str, fn(&mut RuntimeConfig)); 7] = [
+    let cases: [(&str, fn(&mut RuntimeConfig)); 6] = [
         ("task.info.max-age", |r| r.task_info_max_age_ms = 0),
         ("task.client.timeout", |r| r.task_client_timeout_ms = 0),
         ("query.remote-task.max-error-duration", |r| {
@@ -285,9 +274,6 @@ fn task_execution_config_rejects_zero_values() {
         }),
         ("task_preparation_max_workers", |runtime| {
             runtime.task_preparation_max_workers = 0;
-        }),
-        ("task_status_subscription_error_budget", |runtime| {
-            runtime.task_status_subscription_error_budget = 0;
         }),
         ("task_operation_create_wait_cap_ms", |runtime| {
             runtime.task_operation_create_wait_cap_ms = 0;
@@ -358,30 +344,6 @@ fn query_control_config_rejects_invalid_task_update_retry_relationships() {
         error
             .to_string()
             .contains("query_control_task_update_retry_initial_backoff_ms")
-    );
-
-    let runtime = RuntimeConfig {
-        query_control_task_update_rpc_timeout_ms: 30_001,
-        ..RuntimeConfig::default()
-    };
-    let error = validate_query_control_config(&runtime)
-        .expect_err("rpc timeout above retry duration must fail");
-    assert!(
-        error
-            .to_string()
-            .contains("query_control_task_update_rpc_timeout_ms")
-    );
-
-    let runtime = RuntimeConfig {
-        query_control_task_update_retry_max_backoff_ms: 30_001,
-        ..RuntimeConfig::default()
-    };
-    let error = validate_query_control_config(&runtime)
-        .expect_err("max backoff above retry duration must fail");
-    assert!(
-        error
-            .to_string()
-            .contains("query_control_task_update_retry_max_backoff_ms")
     );
 }
 

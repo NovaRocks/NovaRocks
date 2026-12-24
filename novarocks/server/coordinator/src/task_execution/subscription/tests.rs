@@ -22,11 +22,33 @@ mod fixtures;
 mod frames;
 mod opening;
 mod read_record;
+mod silence;
 mod wire_identity;
 
 use super::read_record::{Reception, StreamKey};
 use novarocks_attempt::input::ObservationEvent;
 use std::{sync::Arc, task::Poll};
+
+impl super::failure::OriginalSubscriptionFailure {
+    pub(crate) fn reset_for_test(
+        effect: novarocks_coordination_types::AttemptActionId,
+        key: StreamKey,
+    ) -> (Self, ObservationEvent) {
+        use novarocks_coordinator_rpc::subscription::{SubscriptionFailure, SubscriptionStatus};
+        let status = tonic::Status::from_error(Box::new(std::io::Error::from(
+            std::io::ErrorKind::ConnectionReset,
+        )));
+        let original = Self::new(
+            effect,
+            key,
+            super::failure::SubscriptionError::Rpc(SubscriptionFailure::Read(
+                SubscriptionStatus::from_status_for_test(status),
+            )),
+        );
+        let event = ObservationEvent::Failed(original.projection());
+        (original, event)
+    }
+}
 
 impl Reception {
     pub(crate) fn open_for_test(self: &Arc<Self>, key: StreamKey) {
@@ -48,6 +70,22 @@ impl Reception {
         poll: impl FnOnce() -> Poll<()>,
     ) -> Poll<()> {
         self.poll_frame(key, poll)
+    }
+
+    pub(crate) fn silence_for_test(&self, key: StreamKey) {
+        let original = Box::new(super::failure::OriginalSubscriptionFailure::new(
+            novarocks_coordination_types::AttemptActionId::new(key.generation),
+            key,
+            super::failure::SubscriptionError::Silence,
+        ));
+        assert!(
+            self.finish(
+                key,
+                ObservationEvent::Failed(original.projection()),
+                Some(original)
+            )
+            .is_none()
+        );
     }
 
     pub(crate) fn fill_for_test(

@@ -200,8 +200,11 @@ fn dml(sql: &str, control: SqlCompileControl) -> Result<SqlAuthoredPhysicalPlan,
                 },
                 DmlFinalizedConnectorReadSet::empty(),
             ),
-            DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget { ordinal, handle }])
-                .unwrap(),
+            DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget {
+                ordinal,
+                handle: handle.into(),
+            }])
+            .unwrap(),
         ),
         DecimalOverflowPolicy::OutputNull,
     )

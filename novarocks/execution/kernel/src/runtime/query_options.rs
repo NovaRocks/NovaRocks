@@ -16,9 +16,7 @@
 // under the License.
 
 use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_connector_types::{
-    ConnectorError, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-};
+use novarocks_connector_types::ConnectorError;
 use novarocks_resource_api::stop::StopToken;
 use std::time::{Duration, Instant};
 
@@ -118,18 +116,12 @@ impl QueryOptions {
         identity: novarocks_connector_types::OperationIdentity,
     ) -> Result<ConnectorRequestContext, ConnectorError> {
         match &self.query_deadline {
-            Some(deadline) => ConnectorRequestContext::try_new_with_query_deadline(
-                deadline,
-                stop,
-                MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-                identity,
-            ),
+            Some(deadline) => {
+                ConnectorRequestContext::try_new_with_query_deadline(deadline, stop, identity)
+            }
             None if self.query_max_run_time_ms.is_none() => ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(300),
                 stop,
-                MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 identity,
             ),
             None => Err(ConnectorError::new(

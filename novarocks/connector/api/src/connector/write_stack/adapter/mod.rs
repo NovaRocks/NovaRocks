@@ -143,6 +143,17 @@ impl<P: TypedConnectorWriteRuntime> WriteRuntimeAdapter<P> {
         handle.payload().downcast_ref().ok_or_else(type_error)
     }
 
+    /// Borrow the preparation of this exact writer generation.
+    pub fn prepared_writer<'a, T: 'static>(
+        &self,
+        prepared: &'a super::ConnectorPreparedWriter,
+    ) -> Result<&'a T, ConnectorError> {
+        if prepared.handle().binding() != &self.binding {
+            return Err(binding_error());
+        }
+        prepared.state.downcast_ref().ok_or_else(type_error)
+    }
+
     /// Recover a connector artifact description only through this adapter's
     /// exact binding.
     pub fn commit_fragment<'a>(

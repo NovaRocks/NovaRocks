@@ -1438,12 +1438,6 @@ impl LogicalExecutionRuntimeReservation {
                     start.validate().is_err()
                         || start.first_attempt.activation.execution() != self.initial_execution
                         || start.actor_instance != self.actor_instance()
-                        || start.first_attempt.node_executions.len() != entry.node_executions.len()
-                        || start
-                            .first_attempt
-                            .node_executions
-                            .iter()
-                            .any(|p| !entry.node_executions.contains(p))
                 }
                 _ => true,
             }
@@ -1472,7 +1466,7 @@ impl LogicalExecutionRuntimeReservation {
             Arc::downgrade(&self.registry.inner),
         );
         let query = self.initial_execution.query_id();
-        let closing = {
+        let (closing, reserved_nodes) = {
             let mut state = self.registry.lock();
             let reserved = match state.entries.remove(&query) {
                 Some(RegistryEntry::Reserved(entry)) if entry.generation == self.generation => {
@@ -1503,8 +1497,11 @@ impl LogicalExecutionRuntimeReservation {
                     )]),
                 }),
             );
-            closing
+            (closing, reserved.node_executions)
         };
+        // The reservation owns the frozen set until installation. Release
+        // its storage outside the registry lock.
+        drop(reserved_nodes);
         self.active = false;
         self.registry.inner.progress.notify_waiters();
         if closing {

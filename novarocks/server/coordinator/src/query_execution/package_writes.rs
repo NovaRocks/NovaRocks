@@ -17,25 +17,14 @@
 
 //! The frozen writer recipes a compiled package carries.
 //!
-//! A package states each written target's writer as one frozen recipe draft:
-//! the exact write binding, the connector's handle payload and the input shape
-//! the connector signed. The write session that sealed the statement's targets
-//! holds all three -- each target's plan and the handle encoder the plan's own
-//! handle came from -- so this joins the plan's written targets with that
-//! session and defaults nothing. A written target the session did not seal is
-//! a refusal; a sealed target the plan does not write belongs to another of
-//! the statement's queries and is skipped, exactly as for the plan tree.
-//!
-//! What it authors is checked again by owners that do not trust it: the draft
-//! constructor law, the package validator (the payload is the plan's handle,
-//! field by field against the plan's target fields) and the connector's pure
-//! compiler.
+//! A completed plan gets each written target's binding, encoded handle and
+//! signed input shape from its original write session. Targets used by other
+//! queries in the session need no recipe in this package.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
-use novarocks_connector_api::connector::write_stack::{
-    ConnectorWriteTargetPlan, ConnectorWriterHandle,
-};
+use novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan;
 use novarocks_connector_types::ConnectorEncodedPayload;
 use novarocks_connector_types::ConnectorWriteRecipeDraft;
 use novarocks_physical_plan::{NodeKind, PhysicalPlan, WriteTargetOrdinal};
@@ -44,28 +33,23 @@ use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileContro
 use crate::query_execution::package_freeze::PackageFreezeError;
 use crate::query_execution::write_session::ConnectorWriteSession;
 
-/// The write session a completed plan's targets were sealed by, as the
-/// compiled carrier reads it: each sealed target's plan, and the handle
-/// encoder the plan's writer handle payloads came from.
 pub(crate) trait WriteRecipeSession {
     fn write_targets(&self) -> &[ConnectorWriteTargetPlan];
-
     fn writer_handle_payload(
         &self,
-        handle: &ConnectorWriterHandle,
-    ) -> Result<ConnectorEncodedPayload, String>;
+        ordinal: WriteTargetOrdinal,
+    ) -> Result<Arc<ConnectorEncodedPayload>, String>;
 }
 
 impl WriteRecipeSession for ConnectorWriteSession {
     fn write_targets(&self) -> &[ConnectorWriteTargetPlan] {
         self.targets()
     }
-
     fn writer_handle_payload(
         &self,
-        handle: &ConnectorWriterHandle,
-    ) -> Result<ConnectorEncodedPayload, String> {
-        self.encode_writer_handle_payload(handle)
+        ordinal: WriteTargetOrdinal,
+    ) -> Result<Arc<ConnectorEncodedPayload>, String> {
+        self.writer_payload(ordinal)
             .map_err(|error| error.to_string())
     }
 }
@@ -109,8 +93,7 @@ fn author_all(
             }
             let sealed = session
                 .write_targets()
-                .iter()
-                .find(|sealed| sealed.ordinal() == ordinal)
+                .get(ordinal.get() as usize)
                 .ok_or_else(|| {
                     PackageFreezeError::Facts(format!(
                         "table writer node {} writes target {} the write session did not seal",
@@ -123,7 +106,7 @@ fn author_all(
             };
             work.flush().map_err(PackageFreezeError::Control)?;
             let payload = session
-                .writer_handle_payload(sealed.handle())
+                .writer_handle_payload(ordinal)
                 .map_err(|error| refused(format!("writer handle payload: {error}")))?;
             work.flush().map_err(PackageFreezeError::Control)?;
             let draft = ConnectorWriteRecipeDraft::try_new(

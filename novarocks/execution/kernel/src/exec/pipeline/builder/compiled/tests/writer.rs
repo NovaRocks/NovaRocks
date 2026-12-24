@@ -702,7 +702,10 @@ fn writer_bindings(
         .bind_writer(
             root_of(program),
             TableWriterRuntimeBinding::try_new(
-                writer_handle(),
+                novarocks_connector_api::connector::write_stack::ConnectorPreparedWriter::new(
+                    writer_handle(),
+                    (),
+                ),
                 Arc::new(RecordingExecution {
                     catalog_handle: catalog_handle(),
                     recorded: Arc::clone(recorded),
@@ -972,7 +975,10 @@ fn task_output_policy_sizes_writer_fragments_through_the_compiled_pipeline() {
         .bind_writer(
             root_of(&insert.writer),
             TableWriterRuntimeBinding::try_new(
-                writer_handle(),
+                novarocks_connector_api::connector::write_stack::ConnectorPreparedWriter::new(
+                    writer_handle(),
+                    (),
+                ),
                 Arc::new(
                     TestWriteExecution::new(Arc::new(WriteExecutionStats::default()))
                         .with_fragments(3, fragment_bytes),

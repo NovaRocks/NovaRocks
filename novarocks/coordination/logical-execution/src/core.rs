@@ -29,6 +29,7 @@ use crate::{
     CoreFault, EffectSink, LogicalActionId,
     cancel::LogicalCancellationReason,
     convergence::ConvergenceRecord,
+    convergence::RemoteProgress,
     effect::{
         BackendEffect, ConsumerEffect, GovernanceEffect, LogicalEffect, LogicalEffectBody,
         RelayEffect,
@@ -36,18 +37,16 @@ use crate::{
     input::{LogicalInput, RegistryClose},
     ready::InternalReady,
     root_control::RootControl,
-    stand_down::{NodeExecutionConvergence, NodeExecutionStandDownLedger},
     start::{LogicalConclusion, LogicalOutputMode, LogicalStart},
     state::LogicalExecutionState,
     visibility::VisibilityState,
 };
 use novarocks_coordination_types::{
-    AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, AttemptConvergenceMode,
-    MonotonicInstant, OperationIds, QueryExecutionError,
+    AttemptActivationIdentity, AttemptConvergenceMode, MonotonicInstant, QueryExecutionError,
 };
-use novarocks_execution_types::NodeExecutionRef;
+
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     num::NonZeroU64,
     sync::Arc,
 };
@@ -63,8 +62,8 @@ pub enum InvariantViolation {
 
 struct Attempt {
     activation: AttemptActivationIdentity,
-    node_executions: Arc<[NodeExecutionRef]>,
-    stand_down: NodeExecutionStandDownLedger,
+    headers_ready: bool,
+    remote: RemoteProgress,
     convergence: ConvergenceRecord,
     root: Option<RootControl>,
     activated: bool,
@@ -91,20 +90,11 @@ struct Attempt {
 }
 
 impl Attempt {
-    fn new(
-        activation: AttemptActivationIdentity,
-        node_executions: Arc<[NodeExecutionRef]>,
-        start: &LogicalStart,
-    ) -> Self {
-        let stand_down = NodeExecutionStandDownLedger::new(
-            activation,
-            &node_executions,
-            start.budgets.operation_wait_caps,
-        );
+    fn new(activation: AttemptActivationIdentity, start: &LogicalStart) -> Self {
         Self {
             activation,
-            node_executions,
-            stand_down,
+            headers_ready: false,
+            remote: RemoteProgress::default(),
             convergence: ConvergenceRecord::new(
                 activation,
                 start.policy.output != LogicalOutputMode::CompletionOnly,
@@ -196,7 +186,7 @@ pub struct LogicalExecutionCore {
     attempt: Attempt,
     visibility: VisibilityState,
     ready: Option<InternalReady>,
-    ids: OperationIds,
+
     actions: BTreeMap<LogicalActionId, Action>,
     outbox: VecDeque<LogicalEffect>,
     next_action: u64,
@@ -230,18 +220,14 @@ impl LogicalExecutionCore {
             .validate()
             .expect("logical start facts satisfy the frozen contract");
         let initial = start.first_attempt.activation;
-        let attempt = Attempt::new(
-            initial,
-            Arc::from(start.first_attempt.node_executions.clone()),
-            &start,
-        );
+        let attempt = Attempt::new(initial, &start);
         let state = LogicalExecutionState::new(initial, start.policy.output);
         let visibility = VisibilityState::new(start.policy.output, start.policy.root_carrier);
         let ready = start
             .policy
             .internal_plan
             .map(|plan| InternalReady::new(plan, start.budgets.observation));
-        let ids = OperationIds::new(start.id_seed);
+
         let now = start.started_at;
         Self {
             start,
@@ -249,7 +235,7 @@ impl LogicalExecutionCore {
             attempt,
             visibility,
             ready,
-            ids,
+
             actions: BTreeMap::new(),
             outbox: VecDeque::new(),
             next_action: 1,

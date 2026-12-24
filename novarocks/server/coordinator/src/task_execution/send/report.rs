@@ -139,7 +139,7 @@ impl SendState {
         };
         self.settled = self.operations.len();
         if let Some((_, record)) = &self.close
-            && !record.settle(self.generation, delivery, decision, None)
+            && !record.settle(self.generation, delivery, decision)
         {
             return self.late();
         }
@@ -187,7 +187,6 @@ impl SendState {
                         self.generation,
                         report.delivery,
                         disposition(*request, &ack, violation),
-                        Some(&ack),
                     )
                 {
                     self.late()
@@ -225,7 +224,7 @@ impl SendState {
         let remaining = &self.operations[self.settled..];
         self.settled = self.operations.len();
         if let Some((_, record)) = &self.close
-            && !record.settle(self.generation, None, Disposition::Unconfirmed, None)
+            && !record.settle(self.generation, None, Disposition::Unconfirmed)
         {
             return vec![self.late()];
         }

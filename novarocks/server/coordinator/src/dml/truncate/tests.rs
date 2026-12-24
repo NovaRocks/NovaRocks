@@ -22,8 +22,7 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::query_execution::dml::truncate::{
-    PreparedTruncate, TruncateEffect, TruncateEvidence, TruncateFailureKind, TruncatePlanSummary,
-    TruncatePrepared, TruncateReceipt,
+    PreparedTruncate, TruncateEffect, TruncateFailureKind, TruncatePrepared, TruncateTarget,
 };
 use novarocks_cluster_types::ClusterRole;
 use novarocks_connector_types::LakePublicationDisposition;
@@ -69,12 +68,11 @@ impl FakeTruncateEngine {
         }
     }
 
-    fn outcome(&self, mode: Mode, facts: &TruncatePlanFacts) -> TruncateOutcome {
+    fn outcome(&self, mode: Mode) -> TruncateOutcome {
         match mode {
             Mode::Committed | Mode::CommittedFinalizationFailed => {
                 TruncateOutcome::KnownCommitted {
                     effect: TruncateEffect::Applied,
-                    receipt: receipt(facts),
                     finalization: if matches!(mode, Mode::CommittedFinalizationFailed) {
                         TruncateFinalization::Failed(failure("cache invalidation failed"))
                     } else {
@@ -90,11 +88,6 @@ impl FakeTruncateEngine {
                     }
                 } else {
                     failure("catalog response lost")
-                },
-                evidence: TruncateEvidence {
-                    schema_version: 1,
-                    digest: [7; 32],
-                    wire_bytes: vec![1, 2, 3],
                 },
             },
             Mode::KnownUncommitted => TruncateOutcome::KnownUncommitted {
@@ -119,18 +112,6 @@ impl TruncateEngine for FakeTruncateEngine {
                     TruncateTarget::Main => "main".into(),
                     TruncateTarget::WholeBranch(name) => name,
                 },
-                connector_name: "iceberg".to_string(),
-                catalog_name: "ice".to_string(),
-                incarnation: [1; 16],
-                mutation_operation_id: request.mutation_operation_id,
-                request_digest: [2; 32],
-                plan_digest: [3; 32],
-                state_digest: [4; 32],
-                summary: TruncatePlanSummary {
-                    file_count: 3,
-                    row_count: 5,
-                    total_bytes: 8,
-                },
             },
             handle: Arc::new(FakePrepared),
         })
@@ -138,53 +119,12 @@ impl TruncateEngine for FakeTruncateEngine {
 
     fn execute_truncate(&self, _prepared: &dyn TruncatePrepared) -> TruncateOutcome {
         self.execute_calls.fetch_add(1, Ordering::SeqCst);
-        self.outcome(self.execute, &facts())
+        self.outcome(self.execute)
     }
 
-    fn adjudicate_truncate(
-        &self,
-        _prepared: &dyn TruncatePrepared,
-        _evidence: &TruncateEvidence,
-    ) -> TruncateOutcome {
+    fn adjudicate_truncate(&self, _prepared: &dyn TruncatePrepared) -> TruncateOutcome {
         self.adjudicate_calls.fetch_add(1, Ordering::SeqCst);
-        self.outcome(self.adjudicate, &facts())
-    }
-}
-
-fn facts() -> TruncatePlanFacts {
-    TruncatePlanFacts {
-        catalog: "ice".to_string(),
-        namespace: "db".to_string(),
-        table: "orders".to_string(),
-        target_ref: "main".to_string(),
-        connector_name: "iceberg".to_string(),
-        catalog_name: "ice".to_string(),
-        incarnation: [1; 16],
-        mutation_operation_id: [0; 16],
-        request_digest: [2; 32],
-        plan_digest: [3; 32],
-        state_digest: [4; 32],
-        summary: TruncatePlanSummary {
-            file_count: 3,
-            row_count: 5,
-            total_bytes: 8,
-        },
-    }
-}
-
-fn receipt(facts: &TruncatePlanFacts) -> TruncateReceipt {
-    TruncateReceipt {
-        connector_name: facts.connector_name.clone(),
-        catalog_name: facts.catalog_name.clone(),
-        incarnation: facts.incarnation,
-        mutation_operation_id: facts.mutation_operation_id,
-        operation_kind: "truncate".to_string(),
-        request_digest: facts.request_digest,
-        plan_digest: facts.plan_digest,
-        state_digest: facts.state_digest,
-        summary: facts.summary,
-        opaque_payload: vec![9],
-        opaque_payload_digest: [10; 32],
+        self.outcome(self.adjudicate)
     }
 }
 
@@ -293,19 +233,13 @@ fn finalization_failure_preserves_known_committed_terminal() {
 }
 
 #[test]
-fn known_uncommitted_truncate_is_definite_and_full_branch_delete_stays_conservative() {
-    let cases = [
-        (
-            TruncateTarget::Main,
-            LakePublicationDisposition::KnownUncommitted,
-        ),
-        (
-            TruncateTarget::WholeBranch("main".into()),
-            LakePublicationDisposition::CommitUnknown,
-        ),
-    ];
+fn truncate_and_whole_branch_delete_preserve_definite_rejections() {
     let service = DmlService::new();
-    for (target, disposition) in cases {
+    for target in [
+        TruncateTarget::Main,
+        TruncateTarget::WholeBranch("audit".into()),
+    ] {
+        let disposition = LakePublicationDisposition::KnownUncommitted;
         let engine = FakeTruncateEngine::new(Mode::KnownUncommitted, Mode::Committed);
         let prepared = service
             .prepare_truncate(

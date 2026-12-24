@@ -15,41 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Structural validation and canonical encoding for the central connector
-//! write carriers.
-//!
-//! Two carriers cross the process boundary in opposite directions: a logical
-//! writer handle travels FE to BE inside a plan node, and a commit fragment
-//! travels BE to FE inside the root write relation. Both carry a bounded,
-//! connector-owned payload behind a common header.
-//!
-//! This module validates only the common carrier. Connector semantics and
-//! private structure live behind the connector's own codec and constructors.
+//! Commit fragment envelopes travel from a worker to the coordinator.
+//! The connector owns the payload semantics and private format.
 
 mod fragment;
-mod handle;
 mod runtime_codec;
 
 pub use fragment::ValidatedCommitFragment;
-pub use handle::ValidatedWriterHandle;
 pub use runtime_codec::{
     ConnectorWriteCodecError, ConnectorWriteFragmentDecoder, ConnectorWriteFragmentEncoder,
-    ConnectorWriteHandleDecoder, ConnectorWriteHandleEncoder,
 };
-
-/// The maximum wire size of a writer handle.
-pub const MAX_WRITER_HANDLE_ENCODED_BYTES: usize = 16 * 1024 * 1024;
-
-#[cfg(test)]
-mod tests {
-    use super::MAX_WRITER_HANDLE_ENCODED_BYTES;
-    use novarocks_connector_types::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
-
-    #[test]
-    fn the_codec_handle_size_cap_matches_its_spi_budget() {
-        assert_eq!(
-            MAX_WRITER_HANDLE_ENCODED_BYTES,
-            MAX_CONNECTOR_WRITER_HANDLE_BYTES
-        );
-    }
-}

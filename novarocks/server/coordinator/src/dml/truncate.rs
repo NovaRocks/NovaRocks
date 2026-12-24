@@ -36,7 +36,6 @@ use crate::dml::service::DmlService;
 use crate::query_execution::dml::truncate::{
     PlanTruncateRequest, PreparedTruncate, TruncateCommand, TruncateEngine, TruncateFailure,
     TruncateFinalization, TruncateOutcome, TruncatePlanError, TruncatePlanFacts, TruncateSendState,
-    TruncateTarget,
 };
 use novarocks_query::admitted_query_context::RequestContext;
 
@@ -49,7 +48,6 @@ use novarocks_query::admitted_query_context::RequestContext;
 pub(crate) struct PreparedTruncateAttempt {
     prepared: PreparedTruncate,
     attempt: DmlPublicationAttempt,
-    main_truncate: bool,
 }
 
 impl DmlService {
@@ -63,7 +61,6 @@ impl DmlService {
     ) -> Result<PreparedTruncateAttempt, DmlError> {
         let publication_id = LakePublicationId::try_from_uuid(uuid::Uuid::now_v7())
             .expect("a freshly generated UUIDv7 is a valid lake publication ID");
-        let main_truncate = matches!(&command.target, TruncateTarget::Main);
         let session = context.session();
         let prepared = engine
             .plan_truncate(PlanTruncateRequest {
@@ -77,11 +74,7 @@ impl DmlService {
             .map_err(plan_error)?;
 
         let attempt = attempt(&prepared.facts, publication_id)?;
-        Ok(PreparedTruncateAttempt {
-            prepared,
-            attempt,
-            main_truncate,
-        })
+        Ok(PreparedTruncateAttempt { prepared, attempt })
     }
 
     /// Crosses the one-shot connector call boundary for a planned TRUNCATE.
@@ -93,12 +86,11 @@ impl DmlService {
         let PreparedTruncateAttempt {
             prepared,
             mut attempt,
-            main_truncate,
         } = prepared;
         attempt
             .mark_publication_possible()
             .map_err(DmlError::executor)?;
-        finish(engine, prepared, main_truncate, &mut attempt)
+        finish(engine, prepared, &mut attempt)
     }
 }
 
@@ -126,49 +118,34 @@ fn attempt(
 fn finish(
     engine: &dyn TruncateEngine,
     prepared: PreparedTruncate,
-    main_truncate: bool,
     attempt: &mut DmlPublicationAttempt,
 ) -> Result<(), DmlError> {
     match engine.execute_truncate(prepared.handle.as_ref()) {
         TruncateOutcome::KnownCommitted { finalization, .. } => committed(attempt, finalization),
-        TruncateOutcome::CommitUnknown {
-            failure: original,
-            evidence,
-        } => {
+        TruncateOutcome::CommitUnknown { failure: original } => {
             let capability = attempt.begin_adjudication().map_err(DmlError::executor)?;
-            match engine.adjudicate_truncate(prepared.handle.as_ref(), &evidence) {
+            match engine.adjudicate_truncate(prepared.handle.as_ref()) {
                 TruncateOutcome::KnownCommitted { finalization, .. } => {
                     committed_after_adjudication(attempt, capability, finalization)
                 }
-                TruncateOutcome::CommitUnknown { failure, .. }
-                | TruncateOutcome::KnownUncommitted { failure }
-                | TruncateOutcome::ContractFailure { failure, .. } => {
-                    // The read-only observation may confirm an effect. Until then the original
-                    // authored failure still owns the sent attempt's public diagnostic.
-                    let failure = if main_truncate && original.authored_commit_cause().is_some() {
-                        original
-                    } else {
-                        failure
-                    };
-                    unknown_after_adjudication(attempt, capability, failure)
-                }
+                _ => unknown_after_adjudication(attempt, capability, original),
             }
         }
         TruncateOutcome::KnownUncommitted { failure }
         | TruncateOutcome::ContractFailure {
             failure,
             send_state: TruncateSendState::ConfirmedNotSent,
-        } if main_truncate => {
+        } => {
             let terminal = attempt
                 .terminal_known_uncommitted()
                 .map_err(DmlError::executor)?
                 .clone();
             Err(publication_failure(failure, terminal))
         }
-        // Preserve the existing conservative boundary for full-ref DELETE and
-        // for outer failures that could have crossed the publication boundary.
-        TruncateOutcome::KnownUncommitted { failure }
-        | TruncateOutcome::ContractFailure { failure, .. } => unknown(attempt, failure),
+        TruncateOutcome::ContractFailure {
+            failure,
+            send_state: TruncateSendState::PossiblySent,
+        } => unknown(attempt, failure),
     }
 }
 

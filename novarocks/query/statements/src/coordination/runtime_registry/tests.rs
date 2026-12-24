@@ -23,9 +23,7 @@ use super::*;
 use crate::api::logical_runtime::{
     LogicalFactSource, LogicalFuture, LogicalSourceClosed, LogicalSourceRefusal,
 };
-use novarocks_coordination_types::{
-    AttemptActivationIdentity, ExecutionEffect, IdSeed, MonotonicInstant,
-};
+use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect, MonotonicInstant};
 use novarocks_execution_types::AttemptId;
 use novarocks_logical_execution::{LogicalSourceId, cancel::LogicalCancellationReason, start::*};
 use std::{
@@ -162,7 +160,6 @@ fn start(actor: LogicalExecutionActorId) -> LogicalStart {
         },
         budgets: LogicalBudgets {
             remote_cleanup_timeout: Duration::from_secs(1),
-            operation_wait_caps: novarocks_execution_types::OperationWaitCaps::DEFAULT,
             observation: ObservationBudgets {
                 diagnostics: Duration::from_secs(1),
                 convergence: Duration::from_secs(1),
@@ -170,10 +167,8 @@ fn start(actor: LogicalExecutionActorId) -> LogicalStart {
         },
         first_attempt: InitialAttempt {
             activation: AttemptActivationIdentity::from_parts(actor.get(), execution(), 1),
-            node_executions: Box::new([]),
         },
         statement_deadline: None,
-        id_seed: IdSeed::new(1, 1),
         started_at: MonotonicInstant::from_origin(Duration::ZERO),
     }
 }
@@ -549,13 +544,12 @@ fn install_for_original(
     original: Option<Arc<OriginalLogicalExit>>,
 ) -> (Arc<LogicalExecutionRegistration>, Arc<Port>) {
     let reservation = handle
-        .reserve_with_original_exit(execution, node_executions.clone(), original)
+        .reserve_with_original_exit(execution, node_executions, original)
         .unwrap();
     let mut start = start(reservation.actor_instance());
     start.identity = execution.query_id();
     start.first_attempt.activation =
         AttemptActivationIdentity::from_parts(start.actor_instance.get(), execution, 1);
-    start.first_attempt.node_executions = node_executions.into_boxed_slice();
     let port = Arc::new(Port::default());
     port.state.lock().unwrap().readiness = Some(LogicalJoinReadiness::Ready);
     let installed = reservation

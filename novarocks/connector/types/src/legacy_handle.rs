@@ -21,9 +21,6 @@ use bytes::Bytes;
 
 use super::{CatalogName, ConnectorError, ConnectorErrorKind};
 
-pub const MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorTableHandle {
     owner: CatalogName,
@@ -32,7 +29,6 @@ pub struct ConnectorTableHandle {
 
 impl ConnectorTableHandle {
     pub fn try_new(owner: CatalogName, payload: Bytes) -> Result<Self, ConnectorError> {
-        validate_payload(&payload)?;
         Ok(Self { owner, payload })
     }
 
@@ -53,7 +49,6 @@ pub struct ConnectorScanHandle {
 
 impl ConnectorScanHandle {
     pub fn try_new(owner: CatalogName, payload: Bytes) -> Result<Self, ConnectorError> {
-        validate_payload(&payload)?;
         Ok(Self { owner, payload })
     }
 
@@ -88,7 +83,6 @@ impl ConnectorSplit {
                 "connector split ID must not be empty",
             ));
         }
-        validate_payload(&payload)?;
         Ok(Self {
             owner,
             split_id,
@@ -112,16 +106,6 @@ impl ConnectorSplit {
     pub const fn estimated_bytes(&self) -> Option<u64> {
         self.estimated_bytes
     }
-}
-
-fn validate_payload(payload: &Bytes) -> Result<(), ConnectorError> {
-    if payload.len() > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            "connector handle payload exceeds the hard limit",
-        ));
-    }
-    Ok(())
 }
 
 /// The hard bound on how many files one pinned read may name.

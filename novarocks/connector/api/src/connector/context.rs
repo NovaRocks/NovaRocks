@@ -28,8 +28,8 @@ use super::read_stack::{ConnectorWorkDelivery, ConnectorWorkObservation};
 use super::{
     CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind,
     ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedCredentialLeaseSink,
-    CredentialLeaseId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES, StorageAccessDomainId, StorageCredentialScopePrefix,
+    CredentialLeaseId, MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES, StorageAccessDomainId,
+    StorageCredentialScopePrefix,
 };
 use novarocks_resource_api::stop::{StopSource, StopToken};
 
@@ -529,8 +529,6 @@ pub struct ConnectorRequestContext {
     // this restriction for later publications without shortening its own phase.
     necessary_finalization_deadline_cap: Option<Instant>,
     stop: StopToken,
-    max_handle_payload_bytes: usize,
-    max_total_payload_bytes: usize,
     storage_resolver: Option<Arc<dyn ConnectorStorageResolver>>,
     vended_credential_lease_sink: Option<Arc<dyn ConnectorVendedCredentialLeaseSink>>,
     vended_credential_lease_collection: Option<ConnectorVendedCredentialLeaseCollectionPort>,
@@ -640,28 +638,13 @@ impl ConnectorRequestContext {
     pub fn try_new(
         deadline: Instant,
         stop: StopToken,
-        max_handle_payload_bytes: usize,
-        max_total_payload_bytes: usize,
         identity: novarocks_connector_types::OperationIdentity,
     ) -> Result<Self, ConnectorError> {
-        if max_handle_payload_bytes == 0
-            || max_total_payload_bytes == 0
-            || max_handle_payload_bytes > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES
-            || max_total_payload_bytes > MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES
-            || max_total_payload_bytes < max_handle_payload_bytes
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "invalid connector payload budget",
-            ));
-        }
         Ok(Self {
             publication: PublicationScope::Independent,
             deadline: OperationDeadline::fixed(deadline),
             necessary_finalization_deadline_cap: None,
             stop,
-            max_handle_payload_bytes,
-            max_total_payload_bytes,
             storage_resolver: None,
             vended_credential_lease_sink: None,
             vended_credential_lease_collection: None,
@@ -681,17 +664,9 @@ impl ConnectorRequestContext {
     pub fn try_new_with_query_deadline(
         original: &ConnectorDeadline,
         stop: StopToken,
-        max_handle_payload_bytes: usize,
-        max_total_payload_bytes: usize,
         identity: novarocks_connector_types::OperationIdentity,
     ) -> Result<Self, ConnectorError> {
-        let mut request = Self::try_new(
-            original.current(),
-            stop,
-            max_handle_payload_bytes,
-            max_total_payload_bytes,
-            identity,
-        )?;
+        let mut request = Self::try_new(original.current(), stop, identity)?;
         request.deadline.query = Some(original.clone());
         Ok(request)
     }
@@ -1043,14 +1018,6 @@ impl ConnectorRequestContext {
         self.stop.is_stopped()
     }
 
-    pub const fn max_handle_payload_bytes(&self) -> usize {
-        self.max_handle_payload_bytes
-    }
-
-    pub const fn max_total_payload_bytes(&self) -> usize {
-        self.max_total_payload_bytes
-    }
-
     pub fn storage_resolver(&self) -> Option<&Arc<dyn ConnectorStorageResolver>> {
         self.storage_resolver.as_ref()
     }
@@ -1122,7 +1089,6 @@ mod tests {
     use crate::connector::{
         CatalogHandle, CatalogName, CatalogProperties, CatalogVersion, ConnectorError,
         ConnectorErrorKind, ConnectorName, ConnectorVendedCredentialLeaseSink, CredentialLeaseId,
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         StorageAccessDomainId, StorageCredentialScopePrefix, VendedS3CredentialLeaseContribution,
     };
     use novarocks_resource_api::stop::StopSource;
@@ -1138,8 +1104,6 @@ mod tests {
         let request = ConnectorRequestContext::try_new_with_query_deadline(
             &original,
             stop.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -1173,8 +1137,6 @@ mod tests {
         let original = ConnectorRequestContext::try_new(
             original_deadline,
             stop.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::OperationIdentity::Background,
         )
         .unwrap()
@@ -1204,14 +1166,6 @@ mod tests {
             shortened.initiation(),
             ConnectorRequestInitiation::Background
         );
-        assert_eq!(
-            shortened.max_handle_payload_bytes(),
-            original.max_handle_payload_bytes()
-        );
-        assert_eq!(
-            shortened.max_total_payload_bytes(),
-            original.max_total_payload_bytes()
-        );
         stop.request_stop();
         assert_eq!(
             shortened.check_active().unwrap_err().kind(),
@@ -1234,8 +1188,6 @@ mod tests {
             let request = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
                 StopSource::new().view(),
-                MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 identity.clone(),
             )
             .expect("request");
@@ -1272,8 +1224,6 @@ mod tests {
         let request = ConnectorRequestContext::try_new(
             deadline,
             owner.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request");
@@ -1327,8 +1277,6 @@ mod tests {
         let request = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             StopSource::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request")
@@ -1392,8 +1340,6 @@ mod tests {
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             StopSource::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -1411,8 +1357,6 @@ mod tests {
         let base = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             StopSource::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -1438,8 +1382,6 @@ mod tests {
         let projected = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             StopSource::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -1480,8 +1422,6 @@ mod tests {
         let original = ConnectorRequestContext::try_new(
             deadline,
             stop.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();

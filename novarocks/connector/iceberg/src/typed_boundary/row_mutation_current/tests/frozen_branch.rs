@@ -177,7 +177,6 @@ fn current_relation_keeps_admitted_schema_at_the_signed_branch_base() {
     assert_eq!(
         branch_version,
         crate::statistics_codec::statistics_data_version(&metadata.uuid().to_string(), Some(41))
-            .unwrap()
     );
     assert_ne!(
         observed.statistics_data_version.as_ref(),

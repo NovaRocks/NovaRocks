@@ -120,8 +120,6 @@ fn connector_context_for_test() -> novarocks_connector_api::connector::Connector
     novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         novarocks_resource_api::stop::StopSource::new().view(),
-        64 * 1024,
-        1024 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("connector request context")

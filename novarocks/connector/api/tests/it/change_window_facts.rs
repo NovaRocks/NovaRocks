@@ -17,7 +17,6 @@
 
 use std::num::NonZeroU32;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
@@ -26,24 +25,11 @@ use novarocks_connector_api::connector::{
     ConnectorChangeWindowNotIncrementalReason as Reason,
     ConnectorChangeWindowPartitionImpact as Impact,
     ConnectorChangeWindowPartitionImpactBuilder as ImpactBuilder,
-    ConnectorChangeWindowVolume as Volume, ConnectorRequestContext,
+    ConnectorChangeWindowVolume as Volume,
 };
 use novarocks_connector_types::ConnectorErrorKind;
 use novarocks_connector_types::ConnectorReadSourceProjection as Projection;
 use novarocks_connector_types::{ConnectorChangePartitionTransform, ConnectorChangePartitionValue};
-use novarocks_resource_api::stop::StopSource;
-
-fn context(max_bytes: usize) -> ConnectorRequestContext {
-    ConnectorRequestContext::try_new(
-        Instant::now() + Duration::from_secs(30),
-        StopSource::new().view(),
-        1,
-        max_bytes,
-        novarocks_connector_types::testkit::statement_operation_identity(),
-    )
-    .expect("valid request context")
-}
-
 fn field(identity: Bytes, column: &str, value: &str) -> ConnectorChangePartitionField {
     ConnectorChangePartitionField::try_new(
         identity,
@@ -65,10 +51,7 @@ fn closed_window_facts_permit_only_the_declared_relations() {
         source_event_rows_upper_bound: u128::MAX,
         source_data_file_bytes: u128::MAX,
     };
-    let tiny_request = context(1);
-    let partition_impact = ImpactBuilder::new(false, &tiny_request).finish();
-    assert_eq!(partition_impact, Impact::Unavailable);
-
+    let partition_impact = Impact::Unavailable;
     let reasons = [
         Reason::SnapshotAncestryBroken {
             from_snapshot_id: 5,
@@ -108,8 +91,6 @@ fn closed_window_facts_permit_only_the_declared_relations() {
 
 #[test]
 fn exact_hint_charges_unique_entries_per_side_and_degrades_at_the_boundary() {
-    // Each partition retains 16+24 structural bytes and four one-byte strings.
-    let budget = context(16 + 2 * 44);
     let partition = |value| {
         partition(
             Bytes::from_static(b"s"),
@@ -118,13 +99,13 @@ fn exact_hint_charges_unique_entries_per_side_and_degrades_at_the_boundary() {
             value,
         )
     };
-    let mut builder = ImpactBuilder::new(true, &budget);
+    let mut builder = ImpactBuilder::new(true);
     let first = partition("a");
     builder.add(first.clone());
     builder.add(first.clone());
     builder.remove(first.clone());
     let Impact::Exact(exact) = builder.finish() else {
-        panic!("both sides fit exactly");
+        panic!("both sides fit");
     };
     assert!(exact.has_row_deletes());
     assert_eq!(exact.added(), std::slice::from_ref(&first));
@@ -135,10 +116,10 @@ fn exact_hint_charges_unique_entries_per_side_and_degrades_at_the_boundary() {
     };
     assert!(Arc::ptr_eq(&exact, &clone));
 
-    let mut builder = ImpactBuilder::new(true, &budget);
+    let mut builder = ImpactBuilder::new(true);
     builder.add(first.clone());
     builder.remove(first.clone());
-    builder.add(partition("b"));
+    builder.add(partition(&"b".repeat(64 << 20)));
     builder.add(first);
     assert!(!builder.is_available());
     assert_eq!(builder.finish(), Impact::Unavailable);
@@ -154,7 +135,7 @@ fn exact_hint_keeps_semantic_identities_and_chooses_a_canonical_display_name() {
             "v",
         )
     };
-    let mut builder = ImpactBuilder::new(false, &context(16 + 3 * 44));
+    let mut builder = ImpactBuilder::new(false);
     builder.add(make(b"s", b"i", "z"));
     builder.add(make(b"s", b"i", "a"));
     builder.add(make(b"t", b"i", "b"));
@@ -171,13 +152,13 @@ fn exact_hint_keeps_semantic_identities_and_chooses_a_canonical_display_name() {
         ["a", "c", "b"],
     );
 
-    let mut builder = ImpactBuilder::new(false, &context(16 + 2 * 44));
+    let mut builder = ImpactBuilder::new(false);
     builder.add(make(b"s", b"i", "z"));
     builder.add(make(b"s", b"i", "aaa"));
     builder.add(make(b"t", b"i", "b"));
-    assert_eq!(builder.finish(), Impact::Unavailable);
+    assert!(matches!(builder.finish(), Impact::Exact(_)));
 
-    let mut builder = ImpactBuilder::new(false, &context(16 + 2 * 44));
+    let mut builder = ImpactBuilder::new(false);
     builder.add(make(b"s", b"i", "zzz"));
     builder.add(make(b"s", b"i", "a"));
     builder.add(make(b"t", b"i", "b"));
@@ -185,8 +166,8 @@ fn exact_hint_keeps_semantic_identities_and_chooses_a_canonical_display_name() {
 }
 
 #[test]
-fn old_partition_caps_do_not_limit_structurally_valid_hints() {
-    let mut builder = ImpactBuilder::new(false, &context(8 * 1024 * 1024));
+fn wide_partition_hints_preserve_all_fields() {
+    let mut builder = ImpactBuilder::new(false);
     let mut fields = (1..=257)
         .map(|buckets| {
             ConnectorChangePartitionField::try_new(
@@ -233,7 +214,7 @@ fn old_partition_caps_do_not_limit_structurally_valid_hints() {
         ));
     }
     let Impact::Exact(exact) = builder.finish() else {
-        panic!("all legal entries fit the request budget");
+        panic!("all legal entries fit the hint budget");
     };
     assert_eq!(exact.added().len(), 257 + 2 + 16_384);
 }

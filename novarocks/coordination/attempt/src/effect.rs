@@ -178,12 +178,6 @@ pub enum EffectBody {
         node_execution: NodeExecutionRef,
         generation: NonZeroU64,
     },
-    ConfirmReadState {
-        token: AttemptRequestToken,
-        node_execution: NodeExecutionRef,
-        generation: NonZeroU64,
-        requested_at: MonotonicInstant,
-    },
     /// Exact local lifecycle read on the original canonical Source. The
     /// original endpoint and access/capture credentials remain in that Source.
     ObserveProcess {

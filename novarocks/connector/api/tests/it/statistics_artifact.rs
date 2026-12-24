@@ -15,38 +15,81 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use arrow_schema::DataType;
 use bytes::Bytes;
-use novarocks_connector_api::connector::StatisticsArtifactDraft;
-use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
+use novarocks_connector_api::connector::{
+    StatisticsArtifactDraft, StatisticsArtifactIdentity, StatisticsRequiredAggregation,
 };
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StatisticsScanColumn};
+use novarocks_scalar_types::FunctionValueType;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 #[test]
-fn statistics_artifacts_allow_wide_bodies_and_still_bound_properties() {
-    let body = Bytes::from(vec![0xaf; 24 << 20]);
-    let artifact =
-        StatisticsArtifactDraft::try_new(vec![1], "test", body.clone(), Default::default())
-            .unwrap();
-    assert_eq!(artifact.body().len(), body.len());
-
-    let failure = StatisticsArtifactDraft::try_new(
-        vec![1],
-        "test",
-        body,
-        [(
-            "key".into(),
-            "x".repeat(MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES),
-        )]
-        .into(),
+fn statistics_aggregation_preserves_ordered_composite_fields_and_long_names() {
+    let fields = (1..=1_025).rev().collect::<Vec<_>>();
+    let blob_type = "type".repeat(20_000);
+    let identity = StatisticsArtifactIdentity::try_new(fields.clone(), blob_type.clone()).unwrap();
+    let column = "column".repeat(20_000);
+    let input = StatisticsScanColumn::try_new(
+        0,
+        column.clone(),
+        FunctionValueType::new(DataType::Int32, true),
     )
-    .unwrap_err();
-    assert_eq!(failure.kind(), ConnectorErrorKind::ResourceExhausted);
+    .unwrap();
+    let function = "aggregate".repeat(10_000);
+    let required =
+        StatisticsRequiredAggregation::try_new(input.clone(), function.clone(), identity.clone())
+            .unwrap();
+    assert_eq!(required.input().name(), column);
+    assert_eq!(required.function_name(), function);
+    assert_eq!(required.artifact().input_fields(), fields);
+    assert_eq!(required.artifact().blob_type(), blob_type);
+    assert!(StatisticsRequiredAggregation::try_new(input, "", identity).is_err());
+}
+
+#[test]
+fn statistics_artifact_requires_distinct_positive_fields_and_nonempty_names() {
+    for (fields, blob_type) in [
+        (vec![], "test"),
+        (vec![1, 0], "test"),
+        (vec![-1], "test"),
+        (vec![7, 4, 7], "test"),
+        (vec![1], ""),
+    ] {
+        assert_eq!(
+            StatisticsArtifactIdentity::try_new(fields, blob_type)
+                .unwrap_err()
+                .kind(),
+            ConnectorErrorKind::InvalidRequest,
+        );
+    }
+    assert!(
+        StatisticsScanColumn::try_new(0, "", FunctionValueType::new(DataType::Int32, true))
+            .is_err()
+    );
+    let properties = BTreeMap::from([(String::new(), "value".into())]);
+    assert_eq!(
+        StatisticsArtifactDraft::try_new(vec![1], "test", Bytes::new(), properties)
+            .unwrap_err()
+            .kind(),
+        ConnectorErrorKind::InvalidRequest,
+    );
+}
+
+#[test]
+fn statistics_artifacts_preserve_wide_bodies_and_properties() {
+    let body = Bytes::from(vec![0xaf; 24 << 20]);
+    let properties = BTreeMap::from([("key".repeat(30_000), "value".repeat(20_000))]);
+    let artifact =
+        StatisticsArtifactDraft::try_new(vec![1], "test", body.clone(), properties.clone())
+            .unwrap();
+    assert_eq!(artifact.body(), &body);
+    assert_eq!(artifact.properties(), &properties);
 }
 
 #[test]
 fn statistics_body_alias_releases_only_its_own_retained_backing() {
-    use novarocks_connector_api::connector::StatisticsArtifactIdentity;
     use novarocks_connector_api::connector::{
         ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard,
     };

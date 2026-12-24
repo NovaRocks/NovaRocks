@@ -150,8 +150,6 @@ impl Fixture {
                 context: novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(5),
                     novarocks_resource_api::stop::StopSource::new().view(),
-                    4096,
-                    64 * 1024,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap(),

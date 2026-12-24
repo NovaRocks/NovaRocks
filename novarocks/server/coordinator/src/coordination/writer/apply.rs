@@ -19,6 +19,7 @@
 
 use super::super::message::Received;
 use super::*;
+use crate::task_execution::subscription::failure::OriginalSubscriptionFailure;
 use crate::task_execution::{
     publish::PublicationResult,
     split::SplitEvent,
@@ -26,9 +27,47 @@ use crate::task_execution::{
     subscription::read_record::{FrameContent, SubscriptionEvent},
 };
 use novarocks_attempt::{input::ObservationBatch, start::PayloadRef};
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_logical_execution::input::{ActionResult, BackendFact};
 
+impl Failures {
+    // The controller decides whether the frame changed the unresolved cause.
+    // Each node holds at most one such original, regardless of reconnect count.
+    pub(super) fn subscription_change(
+        &mut self,
+        before: Option<HostFailureRef>,
+        after: Option<HostFailureRef>,
+        original: Option<&OriginalSubscriptionFailure>,
+    ) {
+        if before == after {
+            return;
+        }
+        if let Some(id) = before {
+            self.originals.remove(&id);
+        }
+        if let Some(original) = original
+            && after == Some(original.reference())
+        {
+            self.originals
+                .insert(original.reference(), original.preparation_input());
+        }
+    }
+}
+
 impl Writer {
+    fn subscription_fact(
+        &mut self,
+        node: NodeExecutionRef,
+        fact: ExecutorFact,
+        original: Option<&OriginalSubscriptionFailure>,
+    ) -> Result {
+        let before = self.active().core.subscription_failure(node);
+        self.fact(fact)?;
+        let after = self.active().core.subscription_failure(node);
+        self.failures.subscription_change(before, after, original);
+        Ok(())
+    }
+
     pub(super) fn apply(&mut self, message: Message) -> Result {
         match message {
             Message::Membership(view) => self.attempt_input(AttemptInput::Membership(view)),
@@ -193,7 +232,11 @@ impl Writer {
                 self.now = self
                     .now
                     .max(phase.opened_at.unwrap_or(phase.opening_started_at));
-                return self.fact(ExecutorFact::SubscriptionProgress(phase));
+                return self.subscription_fact(
+                    phase.node_execution,
+                    ExecutorFact::SubscriptionProgress(phase),
+                    None,
+                );
             }
             SubscriptionEvent::Position(key) => self.inbox.position(key),
             SubscriptionEvent::Content(frame) => {
@@ -214,21 +257,15 @@ impl Writer {
     }
 
     fn frame(&mut self, frame: FrameContent) -> Result {
-        let key = frame.key();
         match frame {
             FrameContent::Observation {
                 observation,
                 original,
                 permit,
             } => {
-                if let Some(original) = original {
-                    self.failures
-                        .originals
-                        .insert(original.reference(), original.preparation_input());
-                }
+                let node = observation.node_execution;
                 if let Some(permit) = permit {
                     self.output.permits.push(permit);
-                    self.streams.resumed.push(key);
                 }
                 self.now = self.now.max(observation.received_at);
                 #[cfg(test)]
@@ -240,7 +277,11 @@ impl Writer {
                     .map(|tx| (tx.clone(), observation.event.clone()));
                 let batch =
                     ObservationBatch::new(vec![observation]).expect("one received observation");
-                self.fact(ExecutorFact::Observations(batch))?;
+                self.subscription_fact(
+                    node,
+                    ExecutorFact::Observations(batch),
+                    original.as_deref(),
+                )?;
                 #[cfg(test)]
                 if let Some((tx, event)) = applied {
                     let _ = tx.send(event);
@@ -259,34 +300,9 @@ impl Writer {
         Ok(())
     }
 
-    pub(super) fn confirm_reads(&mut self) -> Result {
-        for (key, token) in std::mem::take(&mut self.streams.snapshots) {
-            if let Some(snapshot) = self.reception.confirm(key, token) {
-                self.now = self.now.max(snapshot.snapshot_at);
-                self.fact(ExecutorFact::ReadState(snapshot))?;
-            } else {
-                self.streams.snapshots.insert(key, token);
-            }
-        }
-        Ok(())
-    }
-
-    pub(super) fn resume_reads(&mut self) -> Result {
-        for key in std::mem::take(&mut self.streams.resumed) {
-            let snapshot = self.reception.resume(key);
-            self.now = self.now.max(snapshot.resumed_at);
-            self.fact(ExecutorFact::ReadProgress(snapshot))?;
-        }
-        Ok(())
-    }
-
     pub(super) fn finish_reads(&mut self) -> Result {
         for key in std::mem::take(&mut self.streams.exiting) {
-            if self.inbox.contains(key)
-                || self.streams.failed.contains(&key)
-                || self.streams.snapshots.contains_key(&key)
-                || self.streams.resumed.contains(&key)
-            {
+            if self.inbox.contains(key) || self.streams.failed.contains(&key) {
                 self.streams.exiting.insert(key);
                 continue;
             }

@@ -472,8 +472,8 @@ fn caller_owned_payload_all_six_categories_original_data_and_exact_axes() {
             *encoded.facts()
         };
         // Each sender copies connector, catalog, body and version. Each
-        // receiver creates two identity Arcs and copies the body once.
-        let per_payload = if decode { 3 } else { 4 };
+        // receiver creates two identity Arcs and a payload Arc, and copies the body once.
+        let per_payload = 4;
         assert_eq!(
             f.allocation_requests_upper_bound,
             2 + sources.len() * per_payload

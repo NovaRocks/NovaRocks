@@ -495,7 +495,7 @@ impl IcebergReceiving {
                 "Iceberg rewrite receiving does not cover every frozen group",
             ));
         }
-        let mut seen = [false; novarocks_connector_types::MAX_CONNECTOR_WRITE_TARGETS];
+        let mut seen = vec![false; expected];
         for query in self.queries.values() {
             let [ordinal] = query.targets.as_slice() else {
                 return Err(ConnectorError::new(

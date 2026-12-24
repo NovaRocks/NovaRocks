@@ -299,7 +299,7 @@ fn add_writer(
             fields.iter().map(|f| f.value).collect(),
             NodeKind::TableWriter {
                 target: WriterTarget {
-                    handle: handle.clone(),
+                    handle: handle.clone().into(),
                     write_target_ordinal: ordinal,
                     input: Box::from([input]),
                     required_distribution: Distribution::Unconstrained,

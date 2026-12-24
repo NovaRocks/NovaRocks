@@ -70,6 +70,11 @@ impl Scenario for SubscriptionLiveness {
         let mut launch = fault_launch_config(CANDIDATES + 1, REMOTE_CLEANUP_TIMEOUT_MS);
         // Max simultaneous sleepers on a BE plus the independent short read.
         for edit in &mut launch.config_overlay.role_overrides {
+            // The BE must abandon its unobserved execution before the FE
+            // gives up reconnecting and sends Abort over the live Control path.
+            if edit.key == "query.remote-task.max-error-duration" {
+                edit.value = Some("10s".into());
+            }
             if edit.key == "novarocks.runtime.pipeline-exec-thread-pool-thread-num" {
                 edit.value = Some((K + 2).to_string());
             }

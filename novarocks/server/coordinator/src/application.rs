@@ -33,7 +33,6 @@ pub(crate) mod workload_progress;
 use workload_progress::CoordinatorWorkloadDeadlineSupervisor;
 
 use crate::query_execution::internal_result_cpu::InternalResultCpu;
-use novarocks_attempt::config::CoordinationBudgets;
 use novarocks_coordinator_rpc::CoordinatorTaskTransportBudget;
 use novarocks_node_management::role_stop::RoleStop;
 use novarocks_query::api::QueryExecutionClient;
@@ -256,7 +255,6 @@ struct CoordinatorQueryRuntimeConfig {
     runtime_filter_worker_count: NonZeroUsize,
     task_update_retry_policy: TaskUpdateRetryPolicy,
     split_initial_wait_cap: Duration,
-    coordination_budgets: CoordinationBudgets,
 }
 
 impl CoordinatorExecutionRuntimeOwner {
@@ -881,13 +879,7 @@ pub struct CoordinatorExecutionConfig {
     /// coordinator, which validates them once at startup instead of per query.
     query_control_timeouts: CoordinatorQueryControlTimeouts,
     task_update_retry_policy: TaskUpdateRetryPolicy,
-    /// Every budget the task protocol runs one attempt with, frozen from
-    /// `[runtime]` and validated once at startup.
-    ///
-    /// Held here rather than read per attempt so a deployment's bounds cannot
-    /// change while the process runs, and so an attempt never has to invent
-    /// one that configuration failed to supply.
-    coordination_budgets: CoordinationBudgets,
+    /// RPC message limits validated and frozen at coordinator startup.
     transport_budget: CoordinatorTaskTransportBudget,
     logical_execution_supervisor: LogicalExecutionSupervisorConfig,
     workload: WorkloadConfig,
@@ -945,7 +937,6 @@ impl CoordinatorExecutionConfig {
                 novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
             query_control_timeouts: CoordinatorQueryControlTimeouts::default(),
             task_update_retry_policy: TaskUpdateRetryPolicy::default(),
-            coordination_budgets: CoordinationBudgets::DEFAULT,
             transport_budget: CoordinatorTaskTransportBudget::DEFAULT,
             capacity_profile: logical_runtime.capacity_profile,
             logical_execution_supervisor: logical_runtime.supervisor,
@@ -1054,12 +1045,7 @@ impl CoordinatorExecutionConfig {
         self
     }
 
-    pub fn with_task_execution_budgets(
-        mut self,
-        coordination: CoordinationBudgets,
-        transport: CoordinatorTaskTransportBudget,
-    ) -> Self {
-        self.coordination_budgets = coordination;
+    pub fn with_task_transport_budget(mut self, transport: CoordinatorTaskTransportBudget) -> Self {
         self.transport_budget = transport;
         self
     }
@@ -1318,7 +1304,6 @@ impl CoordinatorApplicationHost {
                 runtime_filter_worker_count: execution.runtime_filter_worker_count,
                 task_update_retry_policy: execution.task_update_retry_policy,
                 split_initial_wait_cap: execution.connector_split_initial_dynamic_filter_wait_cap,
-                coordination_budgets: execution.coordination_budgets,
             },
             execution_runtime_owner,
             execution_role,
@@ -1889,7 +1874,6 @@ impl CoordinatorApplicationHost {
             config.runtime_filter_worker_count,
             config.task_update_retry_policy,
             config.split_initial_wait_cap,
-            config.coordination_budgets,
             self.execution_runtime_owner.lifecycle_diagnostics(),
             Arc::clone(&self.execution_runtime_owner.clock),
         )

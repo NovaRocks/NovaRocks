@@ -18,10 +18,7 @@
 use super::super::model::ArtifactWriteState;
 use super::*;
 use bytes::Bytes;
-use novarocks_connector_types::{
-    ConnectorWriteOperationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-};
+use novarocks_connector_types::ConnectorWriteOperationId;
 use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
 fn operation(
@@ -45,8 +42,6 @@ fn operation(
         ConnectorRequestContext::try_new(
             deadline,
             stop.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),
@@ -494,8 +489,6 @@ async fn cleanup_deletes_concurrently_inside_its_original_io_window() {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             stop.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),
@@ -637,8 +630,6 @@ async fn cleanup_delete_timeout_keeps_unknown_object_without_background_work() {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             stop.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),

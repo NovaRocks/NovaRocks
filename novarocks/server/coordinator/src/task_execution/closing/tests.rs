@@ -112,10 +112,5 @@ fn settle(
     ack: &OperationAcknowledgement,
     delivery: Delivery,
 ) -> bool {
-    record.settle(
-        generation,
-        Some(delivery),
-        disposition(request, ack, false),
-        Some(ack),
-    )
+    record.settle(generation, Some(delivery), disposition(request, ack, false))
 }

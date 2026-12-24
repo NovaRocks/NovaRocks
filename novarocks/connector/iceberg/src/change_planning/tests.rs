@@ -263,8 +263,6 @@ fn request_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         novarocks_resource_api::stop::StopSource::new().view(),
-        256 * 1024,
-        1024 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
@@ -657,11 +655,15 @@ fn change_windows_still_require_the_reachable_from_snapshot_body() {
 }
 
 fn volume_metadata(version: FormatVersion, partitioned: bool) -> TableMetadata {
-    let schema = data_schema(0, "id", false);
+    partition_metadata(version, partitioned, "id")
+}
+
+fn partition_metadata(version: FormatVersion, partitioned: bool, name: &str) -> TableMetadata {
+    let schema = data_schema(0, name, false);
     let spec = if partitioned {
         PartitionSpec::builder(Arc::new(schema.clone()))
             .add_partition_field(
-                "id",
+                name,
                 "partition_id",
                 crate::iceberg::spec::Transform::Identity,
             )
@@ -1022,16 +1024,10 @@ fn partition_deduplication_and_budget_do_not_change_difference_volume_or_validat
     assert_eq!(impact.added().len(), 1);
     assert_eq!(impact.removed().len(), 1);
     assert_eq!(impact.added(), impact.removed());
-    let budget = ConnectorRequestContext::try_new(
-        std::time::Instant::now() + std::time::Duration::from_secs(30),
-        novarocks_resource_api::stop::StopSource::new().view(),
-        16,
-        24,
-        novarocks_connector_types::testkit::statement_operation_identity(),
-    )
-    .unwrap();
+    // The same long source name is retained once on each side of the window.
+    let metadata = partition_metadata(FormatVersion::V3, true, &"c".repeat(34 << 20));
     assert_eq!(
-        finish_change_window(&metadata, &from, &to, &budget).unwrap(),
+        finish_change_window(&metadata, &from, &to, &request_context()).unwrap(),
         ConnectorChangeWindowFacts::Difference {
             negative_weight,
             partition_impact: ConnectorChangeWindowPartitionImpact::Unavailable,
@@ -1044,7 +1040,7 @@ fn partition_deduplication_and_budget_do_not_change_difference_volume_or_validat
     let mut to = to;
     to.push(bad);
     assert_eq!(
-        finish_change_window(&metadata, &from, &to, &budget)
+        finish_change_window(&metadata, &from, &to, &request_context())
             .unwrap_err()
             .kind(),
         ConnectorErrorKind::CorruptData,

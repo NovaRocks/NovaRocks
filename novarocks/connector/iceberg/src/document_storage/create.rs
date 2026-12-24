@@ -188,8 +188,7 @@ mod tests {
     };
     use novarocks_connector_types::{
         CatalogHandle, CatalogName, CatalogVersion, ConnectorName, ConnectorTableIdentity,
-        ConnectorTableObjectId, LocalConnectorBindingKey, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        ConnectorTableObjectId, LocalConnectorBindingKey,
     };
 
     use super::super::admission_support::{AdmissionCatalogSpy, AdmissionFileIoSpy};
@@ -291,8 +290,6 @@ mod tests {
             ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
                 novarocks_resource_api::stop::StopSource::new().view(),
-                MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap()

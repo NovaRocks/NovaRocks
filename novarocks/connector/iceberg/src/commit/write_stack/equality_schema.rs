@@ -32,7 +32,7 @@ use std::sync::Arc;
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct EqualityDeleteFileTarget {
     pub arrow_schema: SchemaRef,
-    pub temporals: Box<[TemporalReadProjection]>,
+    pub temporals: Arc<[TemporalReadProjection]>,
 }
 
 impl EqualityDeleteFileTarget {

@@ -1402,7 +1402,7 @@ fn emit_decode(
             let payload = e
                 .values()
                 .payloads()
-                .payload_observed(required(t.handle_payload_id, w)?, w)?;
+                .shared_payload_observed(required(t.handle_payload_id, w)?, w)?;
             let payload = completed(
                 payload.ok_or_else(|| invalid("prepared writer payload reference is unknown")),
                 w,

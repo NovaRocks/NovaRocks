@@ -541,7 +541,6 @@ pub(crate) fn materialize_view_metadata(
             .iter()
             .map(|(key, value)| (key.as_str().into(), value.as_str().into()))
             .collect(),
-        request.context.max_total_payload_bytes(),
     )
     .map_err(Into::into)
 }
@@ -993,8 +992,6 @@ mod tests {
         novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             novarocks_resource_api::stop::StopSource::new().view(),
-            65536,
-            262144,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -1591,8 +1588,6 @@ mod tests {
                 let context = ConnectorRequestContext::try_new(
                     Instant::now() + budget,
                     stop.view(),
-                    65536,
-                    262144,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap();
@@ -1887,8 +1882,6 @@ mod tests {
         let stopped = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             stop.view(),
-            65536,
-            262144,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -1904,8 +1897,6 @@ mod tests {
         let expired = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             novarocks_resource_api::stop::StopSource::new().view(),
-            65536,
-            262144,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -1949,8 +1940,6 @@ mod tests {
             novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
                 stop.view(),
-                65536,
-                262144,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),
@@ -1976,8 +1965,6 @@ mod tests {
             novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
                 stop.view(),
-                65536,
-                262144,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),

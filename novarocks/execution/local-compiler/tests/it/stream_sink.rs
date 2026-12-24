@@ -644,7 +644,7 @@ fn compiled_shard_writer(
             relation.iter().map(|field| field.value).collect(),
             NodeKind::TableWriter {
                 target: WriterTarget {
-                    handle,
+                    handle: handle.into(),
                     write_target_ordinal: ordinal,
                     input: inputs,
                     required_distribution: Distribution::Singleton,

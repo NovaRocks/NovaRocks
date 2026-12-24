@@ -42,9 +42,8 @@ use novarocks_execution::task_execution::{DomainConflict, NodeExecutionRef, Oper
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum NodeExecutionObservationFailure {
     Transport(&'static str),
-    /// Original typed connection loss survived the bounded covered reconnect.
-    #[cfg(test)]
     ConnectionLost,
+    ForeignProcess,
     IdentityViolation(&'static str),
 }
 
@@ -52,7 +51,7 @@ impl NodeExecutionObservationFailure {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Transport(state) | Self::IdentityViolation(state) => state,
-            #[cfg(test)]
+            Self::ForeignProcess => "foreign_process",
             Self::ConnectionLost => "connection_lost",
         }
     }
@@ -190,10 +189,11 @@ impl TaskExecutionError {
                     ExecutionFailureSite::Coordinator,
                 );
             }
-            #[cfg(test)]
             Self::NodeExecutionUnobservable {
                 backend,
-                state: NodeExecutionObservationFailure::ConnectionLost,
+                state:
+                    NodeExecutionObservationFailure::ConnectionLost
+                    | NodeExecutionObservationFailure::ForeignProcess,
             } => (
                 QueryFailureReason::BackendLost,
                 ExecutionFailureSite::Backend { process: *backend },

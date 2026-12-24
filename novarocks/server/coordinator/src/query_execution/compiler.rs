@@ -1130,20 +1130,12 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
         &statistics,
         compile_control.clone(),
     );
-    let sealed = write_session
-        .seal_write_targets()
-        .map_err(|error| error.to_string())?;
-    let ordinal = sealed.sole_target_ordinal()?;
+    let ordinal = write_session.sole_target()?.ordinal();
     let requirements = write_session
         .statistics_requirements(ordinal)
         .map_err(|error| error.to_string())?;
-    let target = write_session
-        .targets()
-        .iter()
-        .find(|target| target.ordinal() == ordinal)
-        .ok_or_else(|| format!("write session did not seal target {}", ordinal.get()))?;
     let write_handle = write_session
-        .encode_writer_handle_payload(target.handle())
+        .writer_payload(ordinal)
         .map_err(|error| error.to_string())?;
     let decimal_overflow_policy = optimize_request.decimal_overflow_policy();
     let (mut completion, needs) = novarocks_sql::planning::dml::begin_final_connector_write_plan(

@@ -180,21 +180,6 @@ impl Writer {
                 node_execution,
                 generation,
             }),
-            Effect::ConfirmReadState {
-                node_execution,
-                generation,
-                token,
-                ..
-            } => {
-                self.streams.snapshots.insert(
-                    StreamKey {
-                        node_execution,
-                        generation,
-                    },
-                    token,
-                );
-                self.confirm_reads()?;
-            }
             Effect::ObserveProcess {
                 request,
                 node_execution,

@@ -2228,8 +2228,6 @@ mod original_stage_tests {
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
-            4096,
-            64 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -2418,8 +2416,6 @@ mod original_stage_tests {
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
-            4096,
-            64 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -2537,8 +2533,6 @@ mod original_stage_tests {
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
-            4096,
-            64 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -2660,8 +2654,6 @@ mod original_stage_tests {
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(5),
                 novarocks_resource_api::stop::StopSource::new().view(),
-                4096,
-                65536,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap()

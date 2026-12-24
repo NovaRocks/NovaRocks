@@ -223,18 +223,7 @@ fn accepted_cancellation_preserves_its_exact_input_through_late_initial_commands
 fn never_established_initial_cancellation_cannot_mint_remote_abort() {
     // #1071: before any activation handoff, cancellation closes only the
     // original logical responsibilities. It cannot invent a remote grant.
-    let coordinator = novarocks_cluster_types::CoordinatorProcessId::try_from_bytes(
-        OperationIds::new(IdSeed::new(1100, 100)).issue().to_bytes(),
-    )
-    .unwrap();
-    let node_execution = novarocks_execution_types::NodeExecutionRef::new(
-        activation(1).execution(),
-        coordinator,
-        root(1).worker_process_id(),
-    );
-    let mut s = start(LogicalOutputMode::CompletionOnly);
-    s.first_attempt.node_executions = vec![node_execution].into_boxed_slice();
-    let mut f = Fixture::with_start(s);
+    let mut f = Fixture::new(LogicalOutputMode::CompletionOnly);
     f.send(LogicalInput::Cancelled(
         LogicalCancellationReason::DeadlineExceeded,
     ));
@@ -246,20 +235,11 @@ fn never_established_initial_cancellation_cannot_mint_remote_abort() {
     assert!(attempt.all_node_executions_closed);
     assert!(!attempt.cleanup_complete);
     assert!(!f.core.facts().protocol_join_ready());
-    assert_eq!(
-        f.core
-            .facts()
-            .node_execution(activation(1), node_execution)
-            .unwrap()
-            .closure,
-        novarocks_logical_execution::facts::NodeExecutionClosureState::NoRemoteResponsibility,
-    );
     assert!(!f.effects.iter().any(|e| {
         matches!(
             e.body,
             LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
-        ) || matches!(&e.body, LogicalEffectBody::AttemptPort(p)
-                if matches!(p.body, LogicalToAttemptBody::Abort { .. }))
+        ) || matches!(&e.body, LogicalEffectBody::AttemptPort(_))
     }));
 }
 
@@ -444,15 +424,12 @@ pub(super) fn assert_missing_rows_preserves_typed_failure_and_closing(
     assert!(!f.effects.iter().any(|effect| matches!(effect.body,
         LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
     f.exit(original_activate);
-    // The existing public fixtures have an explicitly empty frozen roster.
     // This supplied AP fact does not claim an actual Backend/AP Scope exited.
     f.send(LogicalInput::AttemptPort(Box::new(AttemptToLogical {
         activation,
         body: AttemptToLogicalBody::ConvergenceProgress {
             local_exited: true,
-            closure: Some(std::sync::Arc::new(
-                novarocks_coordination_types::AttemptConvergenceClosure::Evidence(Vec::new()),
-            )),
+            closure: Some(RemoteClosure::AllClosed),
             lifecycle_runtime_filters: None,
         },
     })));
@@ -562,6 +539,7 @@ fn cancelled_registration_seals_the_original_reader_without_inventing_an_obligat
             LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
         )));
         f.acknowledge_original_read_close(activation(1));
+        f.all_closed();
         assert_eq!(
             f.core.facts().failure(),
             Some(&novarocks_logical_execution::failure::query_failure(

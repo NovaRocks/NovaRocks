@@ -611,8 +611,8 @@ fn statistics_fact_rejects_available_evidence_metric_drift() {
     )
     .unwrap();
     let evidence = StatisticsEvidence::try_new(
-        StatisticsDataVersion::try_new(Bytes::from_static(b"data-v1")).unwrap(),
-        StatisticsEvidenceRevision::try_new(Bytes::from_static(b"evidence-v1")).unwrap(),
+        StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
+        StatisticsEvidenceRevision::new(Bytes::from_static(b"evidence-v1")),
         StatisticsRowCoverage::AllVisibleRows,
         BTreeMap::from([(
             StatisticsMetric::RowCount,
@@ -649,8 +649,8 @@ fn statistics_fact_rejects_available_evidence_metric_drift() {
         })
     };
     let evidence = StatisticsEvidence::try_new(
-        StatisticsDataVersion::try_new(Bytes::from_static(b"data-v1")).unwrap(),
-        StatisticsEvidenceRevision::try_new(Bytes::from_static(b"evidence-v2")).unwrap(),
+        StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
+        StatisticsEvidenceRevision::new(Bytes::from_static(b"evidence-v2")),
         StatisticsRowCoverage::AllVisibleRows,
         BTreeMap::from([
             (StatisticsMetric::RowCount, missing_state()),

@@ -27,7 +27,7 @@ use super::{
 };
 use crate::query_execution::artifact::TaskManifestBinding;
 use novarocks_attempt::{
-    config::{CoordinationBudgets, FrozenTransportLimits, TaskUpdateRetryPolicy},
+    config::{FrozenTransportLimits, TaskUpdateRetryPolicy},
     effect::PumpKind,
     ids::IdSeed,
     start::{AttemptStart, FrozenAttemptPlan, PayloadRef},
@@ -274,7 +274,6 @@ impl PreparedManifestAttempt {
 }
 
 pub(crate) struct AttemptPlanPolicy {
-    pub(crate) coordination: CoordinationBudgets,
     pub(crate) retry: TaskUpdateRetryPolicy,
     pub(crate) wait_caps: novarocks_execution_types::OperationWaitCaps,
     pub(crate) max_error_duration: Duration,
@@ -354,7 +353,6 @@ impl AttemptManifestProjection {
                 writers,
                 summary_sources,
                 headers: creation_header_material,
-                coordination: policy.coordination,
                 transport: FrozenTransportLimits {
                     ordinary_request_max_bytes: message_limits.request_max_bytes(false),
                     ordinary_response_max_bytes: message_limits.response_max_bytes(false),

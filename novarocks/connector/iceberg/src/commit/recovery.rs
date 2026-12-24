@@ -123,34 +123,6 @@ impl FrozenPublicationFacts {
         Ok(())
     }
 
-    pub(crate) fn validate_existing_target(
-        &self,
-        operation: OperationToken,
-        identifier: &crate::iceberg::TableIdent,
-        uuid: uuid::Uuid,
-        target_ref: &str,
-        shape: RequestShape,
-    ) -> Result<()> {
-        self.validate(operation)?;
-        let expected_shape = match shape {
-            RequestShape::SnapshotProducing => Shape::SnapshotProducing,
-            RequestShape::MetadataOnly => Shape::MetadataOnly,
-            RequestShape::RefRetention => Shape::RefRetention,
-            RequestShape::DocumentExpiry => Shape::DocumentExpiry,
-            RequestShape::Create => Shape::Create,
-        };
-        if &self.namespace != identifier.namespace.as_ref()
-            || self.table != identifier.name
-            || self.target_ref != target_ref
-            || self.shape != expected_shape
-            || !matches!(self.base, Base::Existing { uuid: actual, .. } if actual == uuid)
-        {
-            return Err(invalid(
-                "Recovery publication facts do not match the exact existing target",
-            ));
-        }
-        Ok(())
-    }
     pub(crate) fn from_request(
         request: &FrozenRequest,
         operation: &IcebergCommitOperation,
@@ -294,26 +266,11 @@ mod tests {
         let bytes = serde_json::to_vec(&facts).unwrap();
         let restored: FrozenPublicationFacts = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(facts, restored);
-        restored
-            .validate_existing_target(
-                operation,
-                &identifier,
-                uuid::Uuid::nil(),
-                "main",
-                RequestShape::RefRetention,
-            )
-            .unwrap();
-        assert!(
-            restored
-                .validate_existing_target(
-                    operation,
-                    &identifier,
-                    uuid::Uuid::nil(),
-                    "main",
-                    RequestShape::MetadataOnly
-                )
-                .is_err()
-        );
+        restored.validate(operation).unwrap();
+        assert_eq!(restored.shape, Shape::RefRetention);
+        assert_eq!(&restored.namespace, identifier.namespace.as_ref());
+        assert_eq!(restored.table, identifier.name);
+        assert_eq!(restored.target_ref, "main");
         assert!(
             restored
                 .validate(OperationToken::from_mutation(
@@ -391,37 +348,9 @@ mod document_expiry_recovery_tests {
                 if *uuid == metadata.uuid() && metadata_location == &location
         ));
         decoded.validate(fixture.operation.token()).unwrap();
-        decoded
-            .validate_existing_target(
-                fixture.operation.token(),
-                &identifier,
-                metadata.uuid(),
-                "main",
-                RequestShape::DocumentExpiry,
-            )
-            .unwrap();
-        assert!(
-            decoded
-                .validate_existing_target(
-                    fixture.operation.token(),
-                    &identifier,
-                    metadata.uuid(),
-                    "main",
-                    RequestShape::SnapshotProducing,
-                )
-                .is_err()
-        );
-        assert!(
-            decoded
-                .validate_existing_target(
-                    fixture.operation.token(),
-                    &TableIdent::from_strs(["db", "other"]).unwrap(),
-                    metadata.uuid(),
-                    "main",
-                    RequestShape::DocumentExpiry,
-                )
-                .is_err()
-        );
+        assert_eq!(&decoded.namespace, identifier.namespace.as_ref());
+        assert_eq!(decoded.table, identifier.name);
+        assert_eq!(decoded.target_ref, "main");
         assert!(
             decoded
                 .validate(OperationToken::from_write(

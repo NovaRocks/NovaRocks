@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-mod late_abort;
 mod send_progress;
 use crate::rpc::transport::ApplyEvent;
 use crate::rpc::{data_runtime::CoordinatorDataRuntime, transport::Client};
@@ -38,7 +37,7 @@ use novarocks_attempt::{
     effect::OperationIntent as ProtocolIntent, input::ExecutorFact,
     operation::OperationDispatchResult as PassiveDispatch, start::PayloadRef,
 };
-use novarocks_coordination_types::{AttemptActivationIdentity, logical_port::WorkerClosure};
+use novarocks_coordination_types::logical_port::WorkerClosure;
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, AttemptId, NodeExecutionRef, OperationEnvelope, OperationKind,
     OperationOutcome, QueryExecutionId, QueryId,
@@ -137,16 +136,6 @@ async fn writer_replays_the_same_create_and_releases_exact_payload() {
     run_send(SendMode::CreateReplay, None).await;
 }
 
-#[tokio::test(flavor = "current_thread")]
-async fn late_owner_failed_abort_withdraws_the_original_control_replay() {
-    run_send(SendMode::LateOwnerFailed, None).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn late_terminal_abort_withdraws_the_original_control_replay() {
-    run_send(SendMode::LateTerminal, None).await;
-}
-
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum SendMode {
     Closed,
@@ -157,8 +146,6 @@ enum SendMode {
     RetireWarmPreparation,
     Replay,
     CreateReplay,
-    LateOwnerFailed,
-    LateTerminal,
     WithdrawReplay,
     Withdraw,
     WithdrawAt(ApplyEvent),
@@ -177,12 +164,7 @@ async fn run_send_on(
     failure_verdict: Option<novarocks_execution_types::OperationOutcome>,
     isolated: Option<&send_progress::Isolated>,
 ) {
-    let late_verdict = match mode {
-        SendMode::LateOwnerFailed => Some(OperationOutcome::OwnerFailed),
-        SendMode::LateTerminal => Some(OperationOutcome::NodeExecutionTerminalReceipt),
-        _ => None,
-    };
-    let withdraw_replay = mode == SendMode::WithdrawReplay || late_verdict.is_some();
+    let withdraw_replay = mode == SendMode::WithdrawReplay;
     let create_replay = mode == SendMode::CreateReplay;
     let replay = mode == SendMode::Replay || withdraw_replay || create_replay;
     let retire_warm_preparation = mode == SendMode::RetireWarmPreparation;
@@ -219,14 +201,9 @@ async fn run_send_on(
     let release = mode == SendMode::Release;
     let mut peer = Some(Loopback::start().await);
     let creation_seed = create_replay.then(original_creation_seed);
-    let frozen = late_verdict.map(|_| crate::task_execution::tests::start());
-    let frozen_node_execution = frozen
-        .as_ref()
-        .map(|start| *start.plan.headers.keys().next().unwrap());
     let backend = creation_seed
         .as_ref()
         .map(|seed| seed.identity().worker_process_id())
-        .or_else(|| frozen_node_execution.map(NodeExecutionRef::worker_process_id))
         .unwrap_or_else(novarocks_cluster_types::testkit::worker_process_id);
     let peer_endpoint = peer.as_ref().map(|peer| {
         if create_replay {
@@ -312,7 +289,6 @@ async fn run_send_on(
     let node_execution = creation_seed
         .as_ref()
         .map(|seed| seed.node_execution())
-        .or(frozen_node_execution)
         .unwrap_or_else(|| {
             NodeExecutionRef::new(
                 QueryExecutionId::new(QueryId::new(0x7a5c, 6), AttemptId::new(1).unwrap()).unwrap(),
@@ -320,8 +296,6 @@ async fn run_send_on(
                 backend,
             )
         });
-    let execution = node_execution.query_execution_id();
-    let activation = AttemptActivationIdentity::from_parts(1, execution, 1);
     if let Some(peer) = &peer {
         if replay || (lost_reply && !unused_release) {
             peer.expect_transport_unknown();
@@ -363,8 +337,6 @@ async fn run_send_on(
         .as_ref()
         .map(|(_, original)| original.seed.identity());
     let abort_request = AbortNodeExecution::new(operation, node_execution, AbortCause::QueryFailed);
-    let mut late_core =
-        frozen.map(|start| late_abort::LateAbortCore::new(start, activation, abort_request));
     let protocol = if normal_close {
         ProtocolIntent::ReleaseNodeExecution(novarocks_execution_types::ReleaseNodeExecution::new(
             operation,
@@ -398,9 +370,7 @@ async fn run_send_on(
         PreparedSendBatch::resolve(id, &dispatch, &FrozenSendRequests::default(), &payloads)
             .unwrap()
     };
-    let first = late_core
-        .as_mut()
-        .map_or_else(|| action(1), |core| core.begin(1).id);
+    let first = action(1);
     let mut first_environment = environment.clone();
     let original = Arc::new(OnceLock::<Arc<SendState>>::new());
     let stages = Arc::new(Mutex::new(Vec::new()));
@@ -553,19 +523,10 @@ async fn run_send_on(
     if replay {
         let lifetime =
             creation_task.map(|_| payloads.frozen_for_test(payload).weak_original_lifetimes());
-        let next = if let Some(core) = &mut late_core {
-            let mut facts = facts.into_iter();
-            core.observe_first(facts.next().unwrap(), facts.next().unwrap(), first);
-            core.begin(2).id
-        } else {
-            action(4)
-        };
+        let next = action(4);
         assert_ne!(first, next);
         let (mut replay, job, mut rx) = bind(plan(next), &mut roster, environment.clone());
         if withdraw_replay {
-            if let Some(core) = &mut late_core {
-                core.resolve_older(first, next, late_verdict.unwrap());
-            }
             assert!(replay.withdraw());
         }
         tokio::spawn(job.run()).await.unwrap();

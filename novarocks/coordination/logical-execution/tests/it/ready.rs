@@ -28,10 +28,16 @@ fn decoded() -> Fixture {
     decode_with_profile(false)
 }
 fn decode_with_profile(enabled: bool) -> Fixture {
+    decode_with_headers(enabled, true)
+}
+fn decode_with_headers(enabled: bool, ready: bool) -> Fixture {
     let mut original = start(LogicalOutputMode::InternalResultStream);
     original.policy.retain_diagnostics = enabled;
     let mut f = Fixture::with_start(original);
-    f.begin();
+    f.begin_pending();
+    if ready {
+        f.port(AttemptToLogicalBody::HeadersReady);
+    }
     let status = TaskStatus::try_new(
         root(1),
         TaskStatusVersion::new(3).unwrap(),
@@ -143,7 +149,7 @@ fn accepted_ready_is_not_rewritten_by_late_scope_deadline_or_consumer_exit() {
         Some(LogicalConclusion::ComputationReady)
     );
     assert_eq!(f.core.facts().ready_cut(), Some(cut));
-    assert!(!f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(p)if matches!(p.body,LogicalToAttemptBody::Stop{..}|LogicalToAttemptBody::Abort{..}))));
+    assert!(!f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(p)if matches!(p.body,LogicalToAttemptBody::Stop{..}))));
 }
 #[test]
 fn pending_ready_is_rejected_with_original_cancellation_without_cut() {
@@ -703,4 +709,21 @@ fn profile_publication_and_lifecycle_filter_observations_are_independent() {
         assert_eq!(count(&f), 1);
         assert!(f.now < f.core.facts().ready_cut().unwrap().diagnostic_deadline);
     }
+}
+
+#[test]
+fn internal_ready_needs_headers_but_neither_strict_drain_nor_closure() {
+    let mut f = decode_with_headers(false, false);
+    proposal(&mut f);
+    f.finished_root();
+    f.seal();
+    assert_no_ready(&f);
+    assert!(f.core.facts().ready_cut().is_none());
+    f.port(AttemptToLogicalBody::HeadersReady);
+    assert_eq!(
+        f.core.facts().conclusion(),
+        Some(LogicalConclusion::ComputationReady)
+    );
+    assert_eq!(f.core.facts().ready_cut().unwrap().end, end(0, 27));
+    assert!(!f.core.facts().attempt().remote_tracking_ended);
 }

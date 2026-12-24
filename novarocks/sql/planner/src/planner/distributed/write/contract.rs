@@ -70,12 +70,12 @@ pub(crate) struct SqlWritePlanInput {
 /// ordinal; the value is immutable connector data and carries no resolver,
 /// lease, writer instance, or other runtime capability.
 pub(crate) struct FinalizedWriteTargetSet {
-    handles: BTreeMap<WriteTargetOrdinal, ConnectorEncodedPayload>,
+    handles: BTreeMap<WriteTargetOrdinal, Arc<ConnectorEncodedPayload>>,
 }
 
 impl FinalizedWriteTargetSet {
     pub(crate) fn try_new(
-        targets: impl IntoIterator<Item = (WriteTargetOrdinal, ConnectorEncodedPayload)>,
+        targets: impl IntoIterator<Item = (WriteTargetOrdinal, Arc<ConnectorEncodedPayload>)>,
     ) -> Result<Self, String> {
         let mut handles = BTreeMap::new();
         for (ordinal, handle) in targets {
@@ -95,7 +95,7 @@ impl FinalizedWriteTargetSet {
     pub(crate) fn take(
         &mut self,
         ordinal: WriteTargetOrdinal,
-    ) -> Result<ConnectorEncodedPayload, String> {
+    ) -> Result<Arc<ConnectorEncodedPayload>, String> {
         self.handles.remove(&ordinal).ok_or_else(|| {
             format!(
                 "write target ordinal {} has no finalized connector handle",

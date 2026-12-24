@@ -115,12 +115,10 @@ fn concluded_request_refusal_preserves_terminal_error_without_hiding_core_servic
 
 use crate::fixtures::attempt::*;
 use novarocks_coordination_types::{
-    AttemptFailureClass, AttemptIssueSettlement, ExecutionFailure, ExecutionFailureInput,
-    ExecutionFailureSite, QueryFailureReason,
+    AttemptFailureClass, ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite,
+    QueryFailureReason,
 };
-use novarocks_execution_types::{
-    OperationOutcome, SafeDetail, TaskFailurePhase, failure::FailureProjection,
-};
+use novarocks_execution_types::{SafeDetail, TaskFailurePhase, failure::FailureProjection};
 
 fn assert_original_failure(r: &AttemptFixture, original: &ExecutionFailure) {
     let facts = r.f.core.facts();
@@ -134,7 +132,6 @@ fn assert_original_failure(r: &AttemptFixture, original: &ExecutionFailure) {
     assert_eq!(first.activation, activation(1));
     assert!(!first.authority_open);
     assert_eq!(first.accepted_failure, Some(original.input()));
-    assert_eq!(first.node_executions, roster(1));
     assert!(!first.all_node_executions_closed);
     assert!(!first.cleanup_complete);
     assert!(!r.f.effects.iter().any(|e| matches!(
@@ -150,8 +147,7 @@ fn assert_original_failure(r: &AttemptFixture, original: &ExecutionFailure) {
 fn protocol_closed_startup_and_original_ap_failure_conclude_in_both_arrival_orders() {
     for startup_first in [true, false] {
         let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
-        let issued = r.dispatch_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
-        assert_eq!(issued.len(), roster(1).len());
+        r.f.port(AttemptToLogicalBody::HeadersReady);
         let original = backend_failure(1, "original admitted backend lost before any visible row");
         let run = r.f.run.take().unwrap();
         let completed = BackendFact::RunCompleted {
@@ -191,7 +187,7 @@ fn protocol_closed_startup_and_original_ap_failure_conclude_in_both_arrival_orde
 #[test]
 fn independent_drop_failure_is_retained_with_the_same_original_backend_report() {
     let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
-    r.dispatch_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+    r.f.port(AttemptToLogicalBody::HeadersReady);
     let original = backend_failure(
         1,
         "original AP error retained across an independent Drop failure",
@@ -234,7 +230,7 @@ fn independent_drop_failure_is_retained_with_the_same_original_backend_report() 
 fn ordinary_backend_loss_retains_the_exact_reported_process_across_all_three_failure_ingresses() {
     for ingress in 0..3 {
         let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
-        r.dispatch_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+        r.f.port(AttemptToLogicalBody::HeadersReady);
         let process = participant(1, 2).worker_process_id();
         assert_ne!(process, root(1).worker_process_id());
         let original = ExecutionFailure::from_input(ExecutionFailureInput::new(
@@ -290,7 +286,7 @@ fn coordinator_root_read_and_task_reports_cannot_guess_a_worker_process() {
         },
     ] {
         let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
-        r.dispatch_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+        r.f.port(AttemptToLogicalBody::HeadersReady);
         let original = ExecutionFailure::from_input(ExecutionFailureInput::new(
             QueryFailureReason::BackendLost.failure_fact(),
             SafeDetail::truncating("original dependency report without a backend-process author"),
@@ -319,7 +315,7 @@ fn backend_transport_and_abandonment_failures_retain_their_own_causes() {
         QueryFailureReason::TaskAbandoned,
     ] {
         let mut r = AttemptFixture::new(LogicalOutputMode::ResultStream);
-        r.dispatch_initial(AttemptIssueSettlement::Worker(OperationOutcome::Accepted));
+        r.f.port(AttemptToLogicalBody::HeadersReady);
         let original = ExecutionFailure::from_input(ExecutionFailureInput::new(
             reason.failure_fact(),
             SafeDetail::truncating("original bounded transport or lease failure"),

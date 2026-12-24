@@ -52,8 +52,6 @@ fn context() -> novarocks_connector_api::connector::ConnectorRequestContext {
     novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         novarocks_resource_api::stop::StopSource::new().view(),
-        1024,
-        4096,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("context")
@@ -1016,8 +1014,6 @@ fn admission_context() -> novarocks_connector_api::connector::ConnectorRequestCo
     novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         novarocks_resource_api::stop::StopSource::new().view(),
-        1024,
-        4096,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("context")

@@ -27,6 +27,7 @@ mod iceberg_delete_applicability;
 mod iceberg_delete_oracle;
 mod iceberg_delete_warm;
 mod iceberg_large_read;
+mod iceberg_large_schema;
 mod iceberg_manifest_pruning;
 mod iceberg_range_reads;
 #[cfg(unix)]
@@ -121,6 +122,9 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.push(Box::<iceberg_complex_defaults::IcebergComplexDefaults>::default());
     scenarios.extend(iceberg_delete_warm::scenarios());
     scenarios.extend(iceberg_large_read::scenarios());
+    scenarios.push(Box::new(
+        iceberg_large_schema::LargeSchemaStatements::default(),
+    ));
     scenarios.push(Box::new(
         iceberg_delete_applicability::IcebergDeleteApplicability::default(),
     ));

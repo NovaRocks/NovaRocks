@@ -18,7 +18,7 @@
 //! First-cut result control, independent of remote cleanup and reply consumption.
 
 use crate::{error::TaskExecutionError, graph::TaskGraph};
-use novarocks_coordination_types::{AttemptActivationIdentity, ResultNodeExecutionWithdrawal};
+use novarocks_coordination_types::AttemptActivationIdentity;
 use novarocks_execution_types::{ExchangeDeliveryRequirement, NodeExecutionRef, TaskIdentity};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -81,7 +81,7 @@ pub struct SealFacts {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SealSettlement {
-    pub result: Result<Arc<[ResultNodeExecutionWithdrawal]>, RootSealRefusal>,
+    pub result: Result<Arc<[NodeExecutionRef]>, RootSealRefusal>,
 }
 
 /// One pending request and the original root publisher's consumed state.
@@ -91,8 +91,8 @@ pub struct SealSettlement {
 pub struct RootControl {
     pending: bool,
     sealed: bool,
-    withdrawals: Arc<[ResultNodeExecutionWithdrawal]>,
-    empty: Arc<[ResultNodeExecutionWithdrawal]>,
+    withdrawals: Arc<[NodeExecutionRef]>,
+    empty: Arc<[NodeExecutionRef]>,
 }
 
 impl RootControl {
@@ -130,7 +130,7 @@ impl RootControl {
                 p.worker_process_id() != root.worker_process_id()
                     && node_execution.get(p) == Some(&true)
             })
-            .map(|&p| ResultNodeExecutionWithdrawal::new(activation, root, p))
+            .copied()
             .collect::<Arc<[_]>>();
         Ok(Self {
             pending: false,
@@ -235,11 +235,9 @@ mod tests {
         let result = control.evaluate(ready(true)).unwrap().result.unwrap();
         assert_eq!(result.len(), 1);
         assert_eq!(
-            result[0].node_execution().worker_process_id(),
+            result[0].worker_process_id(),
             crate::test_support::backend(2)
         );
-        assert_eq!(result[0].root(), graph.root_identity());
-        assert_eq!(result[0].activation(), activation);
     }
 
     #[test]

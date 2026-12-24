@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use crate::scenarios::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 
 mod coordinator_crash;
+mod data_outage;
 mod distributed_limit;
 mod limit_zero;
 pub(super) mod single_attempt;
@@ -80,6 +81,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(QueryTimeout),
         Box::new(NoEffectReadAfterBackendExit::default()),
         Box::new(worker_partition::LiveWorkerPartition::default()),
+        Box::new(data_outage::DataOutage::default()),
         Box::new(limit_zero::LimitZeroUnknownSender::default()),
         Box::new(distributed_limit::DistributedLimitStages::default()),
         Box::new(task_protocol_fences::CreateRejectedAfterApply::default()),

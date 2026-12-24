@@ -22,9 +22,6 @@ use novarocks_connector_api::connector::{ExternalMutationEffect, StatisticsSessi
 use novarocks_connector_types::{
     CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorName, LocalConnectorBindingEpoch,
 };
-use novarocks_connector_types::{
-    StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt,
-};
 use novarocks_failure_types::FailureProjection;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -122,19 +119,6 @@ struct EmptyCollectionSession {
     close_gate: Option<PublicationCloseGate>,
     phase_gates: Option<PublicationPhaseGates>,
 }
-impl EmptyCollectionSession {
-    fn receipt(&self) -> StatisticsReceipt {
-        StatisticsReceipt::try_new(
-            self.descriptor.clone(),
-            self.incarnation(),
-            self.operation_id(),
-            StatisticsDataVersion::try_new(Bytes::from_static(b"snapshot-42")).unwrap(),
-            StatisticsEvidenceRevision::try_new(Bytes::from_static(b"empty")).unwrap(),
-            Bytes::new(),
-        )
-        .unwrap()
-    }
-}
 impl AsyncStatisticsCollectionSession for EmptyCollectionSession {
     fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
@@ -184,14 +168,13 @@ impl AsyncStatisticsCollectionSession for EmptyCollectionSession {
             Ok(if self.settled {
                 StatisticsPublicationReady::Settled(ExternalMutationOutcome::KnownCommitted {
                     effect: ExternalMutationEffect::NoOp,
-                    receipt: self.receipt(),
+                    receipt: (),
                     finalization: ExternalMutationFinalization::Complete,
                     cleanup: ExternalMutationFinalization::Complete,
                 })
             } else {
                 StatisticsPublicationReady::Committed {
                     effect: ExternalMutationEffect::NoOp,
-                    receipt: self.receipt(),
                     finalization: ExternalMutationFinalization::Complete,
                 }
             })
@@ -210,7 +193,7 @@ impl AsyncStatisticsCollectionSession for EmptyCollectionSession {
             let outcome = if self.published {
                 ExternalMutationOutcome::KnownCommitted {
                     effect: ExternalMutationEffect::NoOp,
-                    receipt: self.receipt(),
+                    receipt: (),
                     finalization: ExternalMutationFinalization::Complete,
                     cleanup: ExternalMutationFinalization::Complete,
                 }
@@ -710,22 +693,35 @@ fn explicit_statistics_columns_keep_missing_duplicate_and_ambiguous_rejections()
         object_id: vec![1],
         columns: StatisticsColumnIntent::Explicit(names.into_iter().map(str::to_string).collect()),
     };
-    let a = Arc::new(Field::new("a", DataType::Int64, true));
-    for names in [vec![], vec!["missing"], vec!["a", "A"]] {
-        let error = resolve_columns(&request(names), std::slice::from_ref(&a))
-            .unwrap_err()
-            .to_query_service_error();
+    let field = |name: &str| Arc::new(Field::new(name, DataType::Int64, true));
+    let fields = [field("a"), field("b"), field("B")];
+    for (names, reason) in [
+        (vec![], "must not be empty"),
+        (vec!["missing", "b"], "'missing' does not exist"),
+        (vec!["a", "A", "missing"], "'A' is duplicated"),
+        (vec!["b", "missing"], "'b' matches multiple"),
+    ] {
+        let error = resolve_columns(&request(names), &fields).unwrap_err();
+        assert!(error.to_string().contains(reason), "{error}");
         assert_eq!(
-            error.user_error().unwrap().code().as_str(),
+            error
+                .to_query_service_error()
+                .user_error()
+                .unwrap()
+                .code()
+                .as_str(),
             "sql.analyze.invalid_analyze_property"
         );
     }
-    assert!(resolve_columns(&request(vec!["a", "A"]), std::slice::from_ref(&a)).is_err());
-    assert!(
-        resolve_columns(
-            &request(vec!["a"]),
-            &[a, Arc::new(Field::new("A", DataType::Int64, true))]
-        )
-        .is_err()
-    );
+
+    // An unrelated ambiguity cannot preempt the requested columns.
+    let mut captured = fields.to_vec();
+    let names = (0..1_025).map(|n| format!("C{n}")).collect::<Vec<_>>();
+    captured.extend(names.iter().map(|name| field(&name.to_ascii_lowercase())));
+    let requested = request(names.iter().rev().map(String::as_str).collect());
+    let resolved = resolve_columns(&requested, &captured).unwrap();
+    assert_eq!(resolved.len(), names.len());
+    for (actual, expected) in resolved.iter().zip(captured[fields.len()..].iter().rev()) {
+        assert!(Arc::ptr_eq(actual, expected));
+    }
 }

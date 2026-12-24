@@ -158,8 +158,6 @@ pub(super) fn full(
         context: ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
             novarocks_resource_api::stop::StopSource::default().view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),

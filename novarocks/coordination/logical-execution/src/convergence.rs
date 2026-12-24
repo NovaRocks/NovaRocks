@@ -18,7 +18,14 @@
 //! Attempt cleanup consumes independent remote, relay and actual-exit facts.
 //! Neither Worker closure nor the end of finite tracking proves physical exit.
 
-use crate::{LogicalActionId, stand_down::RemoteProgress};
+use crate::LogicalActionId;
+
+#[derive(Default, Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) struct RemoteProgress {
+    pub closure_confirmed: bool,
+    pub tracking_complete: bool,
+}
+
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptConvergenceMode, MonotonicInstant, QueryExecutionError,
 };

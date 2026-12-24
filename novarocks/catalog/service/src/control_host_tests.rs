@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use super::ConnectorControlHost;
 use bytes::Bytes;
+use novarocks_connector_api::connector::ConnectorDataMutationPlan;
 use novarocks_connector_api::connector::{
     ConnectorBeginScanRequest, ConnectorCatalogMutation, ConnectorCatalogMutationReceipt,
     ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
@@ -35,13 +36,13 @@ use novarocks_connector_api::connector::{
     ConnectorTableRequest, ConnectorWriteControl, ConnectorWriteReceipt, ExternalMutationOutcome,
     StatisticsReadRequest, StatisticsReader,
 };
+use novarocks_connector_types::ConnectorDataMutationReceipt;
 use novarocks_connector_types::{
     CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogProperties, CatalogProperty,
     CatalogVersion, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorName,
     ConnectorScanHandle, ConnectorTableHandle, LocalConnectorBinding, LocalConnectorBindingEpoch,
     LocalConnectorBindingKey,
 };
-use novarocks_connector_types::{ConnectorDataMutationPlan, ConnectorDataMutationReceipt};
 use novarocks_connector_types::{
     StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsRowCoverage,
 };
@@ -485,8 +486,8 @@ impl StatisticsReader for TestStatistics {
         _request: StatisticsReadRequest,
     ) -> Result<StatisticsEvidence, ConnectorError> {
         StatisticsEvidence::try_new(
-            StatisticsDataVersion::try_new(Bytes::from_static(b"data-v1"))?,
-            StatisticsEvidenceRevision::try_new(Bytes::from_static(b"evidence-v1"))?,
+            StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
+            StatisticsEvidenceRevision::new(Bytes::from_static(b"evidence-v1")),
             StatisticsRowCoverage::AllVisibleRows,
             Default::default(),
         )

@@ -30,9 +30,6 @@ use novarocks_connector_types::{
     CatalogConnectorBinding, ConnectorError, ConnectorMutationOperationId, ConnectorName,
     LocalConnectorBindingEpoch,
 };
-use novarocks_connector_types::{
-    StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt,
-};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[derive(Default)]
@@ -50,20 +47,6 @@ struct ArtifactSession {
     artifacts: Option<Vec<StatisticsArtifactDraft>>,
     observation: Arc<PublicationObservation>,
     finish_gate: Option<tokio::sync::oneshot::Receiver<()>>,
-}
-impl ArtifactSession {
-    fn receipt(&self) -> StatisticsReceipt {
-        StatisticsReceipt::try_new(
-            self.descriptor.clone(),
-            self.incarnation(),
-            self.operation_id(),
-            StatisticsDataVersion::try_new(Bytes::from_static(b"original-version-7")).unwrap(),
-            StatisticsEvidenceRevision::try_new(Bytes::from_static(b"published-artifact-1"))
-                .unwrap(),
-            Bytes::from_static(b"original publication receipt"),
-        )
-        .unwrap()
-    }
 }
 impl AsyncStatisticsCollectionSession for ArtifactSession {
     fn descriptor(&self) -> &CatalogConnectorBinding {
@@ -111,7 +94,6 @@ impl AsyncStatisticsCollectionSession for ArtifactSession {
             assert_eq!(self.observation.commits.fetch_add(1, Ordering::AcqRel), 0);
             Ok(StatisticsPublicationReady::Committed {
                 effect: ExternalMutationEffect::Applied,
-                receipt: self.receipt(),
                 finalization: ExternalMutationFinalization::Complete,
             })
         })
@@ -191,7 +173,6 @@ pub(super) async fn publish_while_cleanup_pending(run: &mut ActualStatisticsRun)
         observation: observation.clone(),
         finish_gate: Some(finish_gate),
     };
-    let expected_receipt = session.receipt();
     run.publication = Some(OriginalStatisticsPublication::new(Box::new(session), ready));
     let context = crate::connector::statement_request_context(
         QueryCancellationView::governed(
@@ -228,7 +209,6 @@ pub(super) async fn publish_while_cleanup_pending(run: &mut ActualStatisticsRun)
         original.publication().await,
         Some(StatisticsPublicationReady::Committed {
             effect: ExternalMutationEffect::Applied,
-            receipt: expected_receipt,
             finalization: ExternalMutationFinalization::Complete,
         })
     );

@@ -20,7 +20,8 @@ mod seal;
 mod withdrawal;
 fn stream_at_end_slot() -> Fixture {
     let mut f = Fixture::new(LogicalOutputMode::ResultStream);
-    f.begin();
+    f.begin_pending();
+    f.port(AttemptToLogicalBody::HeadersReady);
     f.finished_root();
     f.open(false);
     f.relay(RelayRequest::EndConsumed {
@@ -93,6 +94,7 @@ fn first_visibility_waits_the_original_schema_receipt_and_reserved_position() {
 #[test]
 fn original_end_and_success_seal_precede_slot_then_success_precedes_enqueue() {
     let mut f = stream_at_end_slot();
+    assert!(!f.core.facts().attempt().remote_tracking_ended);
     assert_eq!(f.core.facts().conclusion(), None);
     let slot = f.take(|b| {
         matches!(
@@ -759,9 +761,7 @@ fn backend_run_failure_before_success_seal_prevents_end_authorization() {
             failure: failure.clone(),
         }),
     );
-    f.port(AttemptToLogicalBody::SealResult {
-        result: Ok(std::sync::Arc::from([])),
-    });
+    f.port(AttemptToLogicalBody::SealResult { result: Ok(()) });
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
     assert_eq!(f.core.facts().failure(), Some(&failure.error));
     assert_eq!(f.core.facts().attempt().backend_run_failure, Some(&failure));

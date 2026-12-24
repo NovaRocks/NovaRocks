@@ -18,37 +18,10 @@
 //! Public-contract fixtures for the two part-three behavior axes. No legacy
 //! reducer, permit, host owner or private core state is manufactured here.
 use crate::support::*;
-use novarocks_coordination_types::AttemptIssueSettlement;
-use novarocks_execution_types::{NodeExecutionRef, TaskOperationId};
-
-pub(crate) fn operation(tag: u64) -> TaskOperationId {
-    OperationIds::new(IdSeed::new(u128::from(tag) + 1000, 100)).issue()
-}
-pub(crate) fn roster(count: u8) -> Vec<NodeExecutionRef> {
-    (1..=count)
-        .map(|i| super::node_execution(u128::from(i)))
-        .collect()
-}
-pub(crate) fn with_roster(count: u8) -> (Fixture, Vec<NodeExecutionRef>) {
-    let participants = roster(count);
-    let mut initial = start(LogicalOutputMode::CompletionOnly);
-    initial.first_attempt.node_executions = participants.clone().into_boxed_slice();
-    let mut f = Fixture::with_start(initial);
-    f.begin();
-    (f, participants)
-}
-pub(crate) fn header(
-    f: &mut Fixture,
-    p: NodeExecutionRef,
-    tag: u64,
-    settlement: AttemptIssueSettlement,
-) {
-    f.port(AttemptToLogicalBody::HeaderDispatch {
-        send: AttemptActionId::new(tag.try_into().unwrap()),
-        node_execution: p,
-        operation_id: operation(tag),
-        settlement,
-    });
+pub(crate) fn started() -> Fixture {
+    let mut f = Fixture::new(LogicalOutputMode::CompletionOnly);
+    f.begin_pending();
+    f
 }
 pub(crate) fn no_finish(f: &Fixture) {
     assert!(!f.effects.iter().any(|e| matches!(

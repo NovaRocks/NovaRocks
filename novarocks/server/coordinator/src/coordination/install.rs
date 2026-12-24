@@ -71,6 +71,7 @@ impl LogicalRuntimeInstall for Installer {
     fn install(
         &self,
         start: LogicalStart,
+        wait_caps: novarocks_execution_types::OperationWaitCaps,
         executors: LogicalExecutors,
     ) -> Result<Arc<dyn InstalledLogicalExecution>, LogicalInstallRefusal> {
         start
@@ -82,7 +83,7 @@ impl LogicalRuntimeInstall for Installer {
             .ok_or(LogicalInstallRefusal::RuntimeClosed)?;
         let activation = start.first_attempt.activation;
         let slot = ActivationSlot::new(ActivationRequest {
-            wait_caps: start.budgets.operation_wait_caps,
+            wait_caps,
             max_error_duration: start.budgets.remote_cleanup_timeout,
             statement_deadline: start.statement_deadline,
         });

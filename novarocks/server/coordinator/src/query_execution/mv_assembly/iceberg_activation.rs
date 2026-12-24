@@ -964,8 +964,6 @@ mod tests {
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             stop.view(),
-            1024,
-            8192,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -1159,8 +1157,6 @@ mod tests {
             let context = ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(60),
                 stop.view(),
-                1024,
-                8192,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
@@ -1205,14 +1201,6 @@ mod tests {
                 );
             }
             assert_eq!(actual.context.deadline(), context.deadline());
-            assert_eq!(
-                actual.context.max_handle_payload_bytes(),
-                context.max_handle_payload_bytes()
-            );
-            assert_eq!(
-                actual.context.max_total_payload_bytes(),
-                context.max_total_payload_bytes()
-            );
             let actual_marker = actual
                 .context
                 .request_scope_extension_or_insert_with::<AtomicUsize>(|| {

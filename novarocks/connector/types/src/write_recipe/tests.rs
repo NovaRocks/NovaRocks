@@ -110,7 +110,7 @@ fn borrowed_writer_projection_checks_its_real_source_field_layout() {
     let input = crate::ConnectorWriteInputRef::Data { fields: &fields };
     let result = ConnectorWriteRecipeDraft::try_new_core(
         &binding,
-        &payload,
+        super::PayloadSource::Borrowed(&payload),
         &input,
         &mut crate::owned_copy::PlainCopy,
     );

@@ -42,8 +42,6 @@ use novarocks_connector_types::{
 };
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_proto::catalog as catalog_dto;
-use novarocks_proto::connector_write as write_dto;
-use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
 
 pub const TEST_WRITE_CATALOG: &str = "write_catalog";
 const TEST_WRITE_CONNECTOR: &str = "test";
@@ -242,7 +240,7 @@ impl ConnectorWriteExecution for RecordingWriteExecution {
 }
 
 pub fn test_write_binding(
-    execution: Arc<RecordingWriteExecution>,
+    execution: Arc<impl ConnectorWriteExecution + 'static>,
 ) -> ConnectorExecutionWriteBinding {
     ConnectorExecutionWriteBinding::new(
         execution,
@@ -277,8 +275,6 @@ pub fn test_request_context() -> novarocks_connector_api::connector::ConnectorRe
     novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         never_cancelled(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         crate::connector_scan_test_support::test_support::operation_identity(),
     )
     .expect("request context")
@@ -287,7 +283,7 @@ pub fn test_request_context() -> novarocks_connector_api::connector::ConnectorRe
 pub fn test_write_scan_runtime(
     execution_id: QueryExecutionId,
     task_key: UniqueId,
-    execution: Arc<RecordingWriteExecution>,
+    execution: Arc<impl ConnectorWriteExecution + 'static>,
 ) -> novarocks_worker::ConnectorScanRuntime {
     let binding = test_write_binding(execution);
     let expected = test_write_catalog_handle();
@@ -337,15 +333,5 @@ pub fn wire_catalog_handle(name: &str) -> catalog_dto::CatalogHandle {
     catalog_dto::CatalogHandle {
         catalog_name: name.to_string(),
         version: vec![9; 32],
-    }
-}
-
-pub fn iceberg_writer_handle(value: String) -> write_dto::ConnectorWriterHandle {
-    let payload = ConnectorEncodedPayload::new(
-        synthetic_header(ConnectorCodecCategory::WriteHandle),
-        Bytes::from(value),
-    );
-    write_dto::ConnectorWriterHandle {
-        connector_payload: Some(encode_connector_payload_message(&payload)),
     }
 }

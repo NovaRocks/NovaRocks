@@ -142,3 +142,43 @@ fn destination_close_reservation_matches_frozen_control_class() {
         "no consumer remains on this edge"
     );
 }
+
+#[test]
+fn a_waiting_update_and_a_withdrawal_do_not_block_each_other() {
+    use super::operation_settlement::{accepted, branching, observe, sends};
+    use novarocks_attempt::AttemptCore;
+    for waiting_first in [true, false] {
+        let (mut run, streams, send, update) = branching();
+        if waiting_first {
+            run.send(send, lost(&update));
+        }
+        let step = run.turn(observe(&run, &streams[1], 1, TaskState::Finished));
+        let effects = run.apply(step);
+        let (close_send, close) = sends(&effects)
+            .find(|(_, op)| {
+                op.worker_process_id() == update.worker_process_id()
+                    && op.requires_control_progress()
+            })
+            .unwrap();
+        assert_ne!(close.operation_id(), update.operation_id());
+        let waiting = if waiting_first {
+            run.send(close_send, accepted(close));
+            &update
+        } else {
+            run.send(close_send, lost(close));
+            run.send(send, accepted(&update));
+            close
+        };
+        run.now = run.core.next_deadline().unwrap();
+        let retry = run.turn(AttemptInput::Timer);
+        let batch: Vec<_> = sends(&retry.effects).collect();
+        assert_eq!(batch.len(), 1);
+        let (next, op) = batch[0];
+        assert_eq!(op.operation_id(), waiting.operation_id());
+        assert_eq!(
+            op.requires_control_progress(),
+            waiting.requires_control_progress()
+        );
+        run.send(next, accepted(op));
+    }
+}

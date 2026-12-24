@@ -190,9 +190,7 @@ pub(crate) async fn observe_current_source_with_pin(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_types::{
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+
     use novarocks_mv::persistence::identity::{NativeDataVersion, ObjectIdentity};
     use novarocks_resource_api::stop::StopSource;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -258,8 +256,6 @@ mod tests {
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             StopSource::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();

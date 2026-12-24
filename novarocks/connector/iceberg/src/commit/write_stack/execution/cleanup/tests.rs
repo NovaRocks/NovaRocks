@@ -47,8 +47,6 @@ fn request(deadline: Instant, stop: &StopSource) -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         deadline,
         stop.view(),
-        1024,
-        2048,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
@@ -314,12 +312,4 @@ async fn cleanup_projection_preserves_original_scope_capabilities_and_restrictio
     assert!(projected.deadline() > cap);
     assert_eq!(projected.initiation(), original.initiation());
     assert_eq!(projected.identity(), original.identity());
-    assert_eq!(
-        projected.max_handle_payload_bytes(),
-        original.max_handle_payload_bytes()
-    );
-    assert_eq!(
-        projected.max_total_payload_bytes(),
-        original.max_total_payload_bytes()
-    );
 }

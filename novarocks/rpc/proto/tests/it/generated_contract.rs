@@ -906,21 +906,17 @@ fn the_retired_participant_role_vocabulary_stays_off_the_wire() {
 fn the_connector_write_carriers_use_connector_owned_payloads() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
-    for message_name in [
-        "novarocks.connector_write.ConnectorWriterHandle",
-        "novarocks.connector_write.ConnectorCommitFragment",
-    ] {
-        let message = pool
-            .get_message_by_name(message_name)
-            .unwrap_or_else(|| panic!("{message_name} descriptor"));
-        assert!(message.oneofs().next().is_none());
-        let payload = message.get_field_by_name("connector_payload").unwrap();
-        assert_eq!(payload.number(), 1);
-        assert_eq!(
-            payload.kind().as_message().unwrap().full_name(),
-            "novarocks.connector_common.ConnectorEncodedPayload"
-        );
-    }
+    let message_name = "novarocks.connector_write.ConnectorCommitFragment";
+    let message = pool
+        .get_message_by_name(message_name)
+        .unwrap_or_else(|| panic!("{message_name} descriptor"));
+    assert!(message.oneofs().next().is_none());
+    let payload = message.get_field_by_name("connector_payload").unwrap();
+    assert_eq!(payload.number(), 1);
+    assert_eq!(
+        payload.kind().as_message().unwrap().full_name(),
+        "novarocks.connector_common.ConnectorEncodedPayload"
+    );
 
     for private_message in [
         "IcebergPartitionValueDescriptor",

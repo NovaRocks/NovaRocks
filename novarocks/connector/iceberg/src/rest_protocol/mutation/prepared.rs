@@ -377,8 +377,6 @@ mod tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
-            64,
-            128,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()

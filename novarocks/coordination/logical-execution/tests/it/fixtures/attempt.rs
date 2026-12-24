@@ -15,12 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Exercise the original activation and exact dispatch identity through public ports.
+//! Exercise the original activation and aggregate readiness through public ports.
 use super::super::support::*;
 use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_coordination_types::{
-    AttemptIssueSettlement, ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite,
-    QueryFailureReason,
+    ExecutionFailure, ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
 };
 use novarocks_execution_types::{
     NodeExecutionRef, SafeDetail, TaskOperationId, failure::FailureProjection,
@@ -43,10 +42,6 @@ pub(crate) fn participant(attempt: u64, backend: u128) -> NodeExecutionRef {
         },
     )
 }
-pub(crate) fn roster(attempt: u64) -> Vec<NodeExecutionRef> {
-    vec![participant(attempt, 1), participant(attempt, 2)]
-}
-
 pub(crate) fn backend_failure(attempt: u64, text: &'static str) -> ExecutionFailure {
     ExecutionFailure::from_input(ExecutionFailureInput::new(
         QueryFailureReason::BackendLost.failure_fact(),
@@ -56,23 +51,15 @@ pub(crate) fn backend_failure(attempt: u64, text: &'static str) -> ExecutionFail
         },
     ))
 }
-#[derive(Clone, Copy)]
-pub(crate) struct Issued {
-    pub activation: AttemptActivationIdentity,
-    pub node_execution: NodeExecutionRef,
-    pub send: AttemptActionId,
-    pub operation: TaskOperationId,
-}
 pub(crate) struct AttemptFixture {
     pub f: Fixture,
     next: u64,
 }
 impl AttemptFixture {
     pub(crate) fn new(output: LogicalOutputMode) -> Self {
-        let mut original = start(output);
-        original.first_attempt.node_executions = roster(1).into_boxed_slice();
+        let original = start(output);
         let mut result = Self::unstarted(original);
-        result.f.begin();
+        result.f.begin_pending();
         result
     }
     pub(crate) fn unstarted(original: LogicalStart) -> Self {
@@ -88,58 +75,6 @@ impl AttemptFixture {
                 body,
             })));
     }
-    pub(crate) fn issue(
-        &mut self,
-        activation: AttemptActivationIdentity,
-        node_execution: NodeExecutionRef,
-        tag: u8,
-    ) -> Issued {
-        let issue = Issued {
-            activation,
-            node_execution,
-            send: AttemptActionId::new(NonZeroU64::new(self.next).unwrap()),
-            operation: operation(tag.into()),
-        };
-        self.settle(issue, AttemptIssueSettlement::TransportOwned)
-            .unwrap();
-        issue
-    }
-    pub(crate) fn settle(
-        &mut self,
-        issue: Issued,
-        settlement: AttemptIssueSettlement,
-    ) -> Result<(), novarocks_logical_execution::CoreFault> {
-        self.next += 1;
-        let mut sink = Sink::default();
-        self.f.core.handle(
-            self.f.now,
-            LogicalInput::AttemptPort(Box::new(AttemptToLogical {
-                activation: issue.activation,
-                body: AttemptToLogicalBody::HeaderDispatch {
-                    send: issue.send,
-                    node_execution: issue.node_execution,
-                    operation_id: issue.operation,
-                    settlement,
-                },
-            })),
-            &mut sink,
-        )?;
-        self.f.effects.extend(sink.0);
-        self.f.core.check_invariants().unwrap();
-        Ok(())
-    }
-    pub(crate) fn dispatch_initial(&mut self, settlement: AttemptIssueSettlement) -> Vec<Issued> {
-        roster(1)
-            .into_iter()
-            .enumerate()
-            .map(|(i, p)| {
-                let tag = 10 + i as u8;
-                let issued = self.issue(activation(1), p, tag);
-                self.settle(issued, settlement).unwrap();
-                issued
-            })
-            .collect()
-    }
     pub(crate) fn fail(&mut self, a: AttemptActivationIdentity, failure: ExecutionFailure) {
         self.send_port(
             a,
@@ -154,12 +89,5 @@ impl AttemptFixture {
             activation: a,
             request,
         });
-    }
-}
-#[derive(Default)]
-struct Sink(Vec<LogicalEffect>);
-impl EffectSink for Sink {
-    fn emit(&mut self, e: LogicalEffect) {
-        self.0.push(e);
     }
 }

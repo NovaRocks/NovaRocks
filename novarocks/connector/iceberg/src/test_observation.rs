@@ -858,8 +858,6 @@ mod exact_statement_tests {
             novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(5),
                 stop.view(),
-                1024,
-                4096,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap()

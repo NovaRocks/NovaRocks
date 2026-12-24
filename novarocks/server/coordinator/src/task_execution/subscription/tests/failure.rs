@@ -23,14 +23,8 @@ use super::super::{
 };
 use super::fixtures::{Backend, id, node};
 use crate::rpc::transport::{ChannelAcquisitionError, Client};
-use novarocks_attempt::{
-    ids::IdSeed,
-    input::{ObservationEvent, ObservationFailureKind},
-    observation::retry::{CoveredRetryBudget, RetryDisposition},
-};
-use novarocks_coordination_types::{
-    AttemptActionId, ExecutionFailureSite, MonotonicInstant, QueryFailureReason,
-};
+use novarocks_attempt::input::{ObservationEvent, ObservationFailureKind};
+use novarocks_coordination_types::{AttemptActionId, ExecutionFailureSite, QueryFailureReason};
 use novarocks_coordinator_rpc::subscription::{SubscriptionFailure, SubscriptionStatus};
 use novarocks_execution_types::failure::FailureProjection;
 use novarocks_rpc_codec::{TransportBudget, rpc::CoordinatorRpcLane};
@@ -50,9 +44,7 @@ async fn a_foreign_responder_retires_only_the_connection_that_opened_on_it() {
         }
         let expected = if foreign {
             b.peer.expect_covered_foreign_process(replacement);
-            ObservationFailureKind::RecoverableTransport {
-                observed_connection_loss: false,
-            }
+            ObservationFailureKind::ForeignProcess
         } else {
             b.peer
                 .expect_covered_rejection(tonic::Code::FailedPrecondition);
@@ -112,7 +104,7 @@ fn safe_projection_uses_the_open_action_and_preserves_raw_rpc_evidence() {
 }
 
 #[test]
-fn only_typed_loss_survives_retry_and_only_liveness_resets_it() {
+fn only_typed_transport_errors_supply_connection_loss() {
     use ObservationFailureKind::{RecoverableTransport, RpcRejected};
     let status = SubscriptionStatus::from_status_for_test;
     let reset = || {
@@ -120,8 +112,6 @@ fn only_typed_loss_survives_retry_and_only_liveness_resets_it() {
             std::io::ErrorKind::ConnectionReset,
         ))))
     };
-    let now = MonotonicInstant::ORIGIN;
-    let mut retry = CoveredRetryBudget::new(8, IdSeed::new(17, 1), 77).unwrap();
     for (index, error) in [
         SubscriptionFailure::Read(status(tonic::Status::unavailable("connection reset"))),
         SubscriptionFailure::Open(status(tonic::Status::deadline_exceeded("local timeout"))),
@@ -134,7 +124,6 @@ fn only_typed_loss_survives_retry_and_only_liveness_resets_it() {
     .into_iter()
     .enumerate()
     {
-        let generation = id(index as u64 + 1);
         let loss = matches!(index, 2 | 4);
         let kind = SubscriptionError::Rpc(error).kind();
         assert_eq!(
@@ -143,17 +132,7 @@ fn only_typed_loss_survives_retry_and_only_liveness_resets_it() {
                 observed_connection_loss: loss
             }
         );
-        retry.begin_generation(generation).unwrap();
-        assert!(matches!(
-            retry.failed(generation, now, loss),
-            RetryDisposition::Backoff { .. }
-        ));
-        assert_eq!(retry.typed_connection_loss(), index >= 2);
     }
-    retry.begin_generation(id(6)).unwrap();
-    assert!(retry.typed_connection_loss());
-    retry.liveness(id(6));
-    assert!(!retry.typed_connection_loss());
     for code in [tonic::Code::ResourceExhausted, tonic::Code::OutOfRange] {
         for site in [SubscriptionFailure::Open, SubscriptionFailure::Read] {
             assert_eq!(

@@ -62,20 +62,11 @@ impl DiscoveryWorkBudget {
         Ok(())
     }
 
-    fn accept_next_token(
-        &mut self,
-        token: &str,
-        max_token_bytes: usize,
-    ) -> Result<(), ConnectorError> {
+    fn accept_next_token(&mut self, token: &str) -> Result<(), ConnectorError> {
         if token.is_empty() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::CorruptData,
                 "Iceberg catalog returned an empty discovery cursor",
-            ));
-        }
-        if token.len() > max_token_bytes {
-            return Err(exhausted(
-                "Iceberg catalog discovery cursor exceeds the caller handle budget",
             ));
         }
         let digest = token_digest(token);
@@ -174,7 +165,7 @@ pub(crate) fn discover(
         }
         let next = match page_action(items.len(), page.next_page_token)? {
             DiscoveryPageAction::Continue(next) => {
-                work.accept_next_token(&next, request.context().max_handle_payload_bytes())?;
+                work.accept_next_token(&next)?;
                 if work.exhausted() {
                     return Err(exhausted(
                         "Iceberg document discovery exhausted its internal work budget before finding a managed object",
@@ -187,12 +178,12 @@ pub(crate) fn discover(
         };
         let next_cursor = match next {
             Some(token) => {
-                work.accept_next_token(&token, request.context().max_handle_payload_bytes())?;
+                work.accept_next_token(&token)?;
                 let remaining_items = request
                     .remaining_items()
                     .checked_sub(items.len())
                     .ok_or_else(|| exhausted("Iceberg discovery item budget underflowed"))?;
-                Some(encode_cursor(&token, &work, remaining_items, request)?)
+                Some(encode_cursor(&token, &work, remaining_items)?)
             }
             None => None,
         };
@@ -232,7 +223,6 @@ fn encode_cursor(
     current: &str,
     work: &DiscoveryWorkBudget,
     remaining_items: usize,
-    request: &ConnectorDocumentDiscoveryRequest,
 ) -> Result<Bytes, ConnectorError> {
     let seen_count = u32::try_from(work.seen_tokens.len())
         .map_err(|_| exhausted("Iceberg discovery cursor has too many visited pages"))?;
@@ -244,11 +234,6 @@ fn encode_cursor(
         })?)
         .and_then(|size| size.checked_add(current.len()))
         .ok_or_else(|| exhausted("Iceberg discovery cursor size overflowed"))?;
-    if encoded_len > request.context().max_handle_payload_bytes() {
-        return Err(exhausted(
-            "Iceberg discovery cursor exceeds the caller handle budget",
-        ));
-    }
     let mut bytes = Vec::with_capacity(encoded_len);
     bytes.extend_from_slice(CURSOR_MAGIC);
     bytes.extend_from_slice(&(work.remaining_pages.min(remaining_items) as u64).to_be_bytes());
@@ -269,11 +254,6 @@ fn decode_cursor(
     encoded: &Bytes,
     request: &ConnectorDocumentDiscoveryRequest,
 ) -> Result<(Option<Arc<str>>, DiscoveryWorkBudget), ConnectorError> {
-    if encoded.len() > request.context().max_handle_payload_bytes() {
-        return Err(exhausted(
-            "Iceberg document discovery cursor exceeds the caller handle budget",
-        ));
-    }
     if encoded.len() < CURSOR_FIXED_BYTES || &encoded[..CURSOR_MAGIC.len()] != CURSOR_MAGIC {
         return Err(corrupt_cursor());
     }
@@ -374,7 +354,7 @@ mod tests {
 
     use super::*;
 
-    fn request(max_handle_bytes: usize, max_items: usize) -> ConnectorDocumentDiscoveryRequest {
+    fn request(max_items: usize) -> ConnectorDocumentDiscoveryRequest {
         let catalog_name = CatalogName::parse("catalog").unwrap();
         ConnectorDocumentDiscoveryRequest::try_new(
             LocalConnectorBindingKey {
@@ -388,8 +368,6 @@ mod tests {
             ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(30),
                 novarocks_resource_api::stop::StopSource::new().view(),
-                max_handle_bytes,
-                max_handle_bytes.max(1024),
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),
@@ -412,10 +390,10 @@ mod tests {
             remaining_table_loads: 3,
             seen_tokens: HashSet::new(),
         };
-        budget.accept_next_token("page-2", 1024).unwrap();
-        budget.accept_next_token("page-3", 1024).unwrap();
+        budget.accept_next_token("page-2").unwrap();
+        budget.accept_next_token("page-3").unwrap();
         assert_eq!(
-            budget.accept_next_token("page-2", 1024).unwrap_err().kind(),
+            budget.accept_next_token("page-2").unwrap_err().kind(),
             ConnectorErrorKind::CorruptData,
         );
     }
@@ -441,22 +419,19 @@ mod tests {
 
     #[test]
     fn continuation_carries_cycle_history_and_cannot_expand_its_budget() {
-        let request = request(1024, 3);
+        let request = request(3);
         let mut work = DiscoveryWorkBudget {
             remaining_pages: 2,
             remaining_table_loads: 2,
             seen_tokens: HashSet::new(),
         };
-        work.accept_next_token("page-2", 1024).unwrap();
-        work.accept_next_token("page-3", 1024).unwrap();
-        let encoded = encode_cursor("page-3", &work, 2, &request).unwrap();
+        work.accept_next_token("page-2").unwrap();
+        work.accept_next_token("page-3").unwrap();
+        let encoded = encode_cursor("page-3", &work, 2).unwrap();
         let (_, mut decoded) = decode_cursor(&encoded, &request).unwrap();
         assert_eq!(decoded.remaining_pages, 2);
         assert_eq!(
-            decoded
-                .accept_next_token("page-2", 1024)
-                .unwrap_err()
-                .kind(),
+            decoded.accept_next_token("page-2").unwrap_err().kind(),
             ConnectorErrorKind::CorruptData,
         );
 
@@ -467,23 +442,6 @@ mod tests {
                 .unwrap_err()
                 .kind(),
             ConnectorErrorKind::InvalidRequest,
-        );
-    }
-
-    #[test]
-    fn continuation_is_sized_before_allocating_the_encoded_cursor() {
-        let request = request(64, 3);
-        let mut work = DiscoveryWorkBudget {
-            remaining_pages: 2,
-            remaining_table_loads: 2,
-            seen_tokens: HashSet::new(),
-        };
-        work.accept_next_token("page-2", 64).unwrap();
-        assert_eq!(
-            encode_cursor("page-2", &work, 2, &request)
-                .unwrap_err()
-                .kind(),
-            ConnectorErrorKind::ResourceExhausted,
         );
     }
 }

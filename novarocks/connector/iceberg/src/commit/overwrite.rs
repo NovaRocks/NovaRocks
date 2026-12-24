@@ -630,11 +630,8 @@ mod tests {
     use crate::iceberg::table::Table;
     use crate::iceberg::{Catalog, NamespaceIdent, TableCreation, TableIdent};
     use novarocks_connector_api::connector::ConnectorRequestContext;
+    use novarocks_connector_types::ConnectorWriteOperationId;
     use novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES;
-    use novarocks_connector_types::{
-        ConnectorWriteOperationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
     use novarocks_resource_api::stop::StopSource;
 
@@ -710,8 +707,6 @@ mod tests {
             ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(60),
                 stop.view(),
-                MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),
@@ -1079,10 +1074,7 @@ pub(crate) mod preparer_tests {
     };
     use crate::iceberg::{NamespaceIdent, TableIdent};
     use novarocks_connector_api::connector::ConnectorRequestContext;
-    use novarocks_connector_types::{
-        ConnectorWriteOperationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+    use novarocks_connector_types::ConnectorWriteOperationId;
     use novarocks_resource_api::stop::StopSource;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
@@ -1137,8 +1129,6 @@ pub(crate) mod preparer_tests {
                 ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(60),
                     stop.view(),
-                    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap(),

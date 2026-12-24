@@ -2783,8 +2783,6 @@ mod tests {
             ConnectorRequestContext::try_new(
                 Instant::now() + budget,
                 stop.view(),
-                64 * 1024,
-                1024 * 1024,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap()

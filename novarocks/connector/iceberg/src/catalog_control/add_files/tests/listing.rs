@@ -77,8 +77,6 @@ fn binding(config: Option<ObjectStoreConfig>, stop: &StopSource) -> IcebergReadB
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(15),
             stop.view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),

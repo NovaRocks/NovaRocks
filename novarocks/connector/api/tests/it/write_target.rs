@@ -15,15 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Frozen budgets for the distributed write data plane.
-//!
-//! Every constant here is a wire-visible budget: exceeding it is a typed
-//! rejection before any connector I/O or external side effect. The values are
-//! frozen by the NCP-6 design and must not be widened, narrowed, or traded for
-//! truncation, compression, spill, or partial commit.
+use novarocks_connector_api::connector::write_stack::{
+    target_ordinal_from_wire, target_ordinal_to_wire,
+};
 
-/// The largest total canonical encoding of all unique logical writer handles in
-/// one sealed query plan. The coordinator is the only owner of this budget: a
-/// backend sees one carrier at a time and cannot reconstruct the query-wide
-/// unique set.
-pub const MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES: usize = 64 * 1024 * 1024;
+#[test]
+fn ordinals_round_trip_through_the_signed_wire_carrier() {
+    for wire in [0, 4096, i32::MAX] {
+        let target = target_ordinal_from_wire(wire).unwrap();
+        assert_eq!(target_ordinal_to_wire(target), wire);
+    }
+    assert!(target_ordinal_from_wire(-1).is_err());
+}

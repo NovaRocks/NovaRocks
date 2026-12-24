@@ -47,8 +47,6 @@ fn expire_snapshots_v2_request_digest_retains_original_duration_unit() {
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         stop.view(),
-        64,
-        128,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();

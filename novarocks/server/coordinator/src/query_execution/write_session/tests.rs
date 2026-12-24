@@ -27,8 +27,8 @@ use novarocks_connector_api::connector::document_storage::{
 };
 use novarocks_connector_api::connector::write_stack::{
     ConnectorCommitFragment, ConnectorWriteCommitSession, ConnectorWriteProductionProof,
-    ConnectorWriterHandle, MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES, TypedConnectorWriteRuntime,
-    WriteRuntimeAdapter, WriteStatisticsArtifact, validate_write_fragment_targets,
+    ConnectorWriterHandle, TypedConnectorWriteRuntime, WriteRuntimeAdapter,
+    WriteStatisticsArtifact, validate_write_fragment_targets,
 };
 use novarocks_connector_api::connector::{
     ConnectorPayloadRetentionGuard, ConnectorWriteControl as LegacyWriteControl,
@@ -216,7 +216,7 @@ struct FakeSession {
     adapter: WriteRuntimeAdapter<FakeConnector>,
     binding_key: LocalConnectorBindingKey,
     targets: usize,
-    statistics: bool,
+    statistics_fields: Vec<Option<i32>>,
     recorded: Arc<Mutex<Recorded>>,
     finish_outcome: Mutex<Option<ExternalMutationOutcome<ConnectorWriteReceipt>>>,
 }
@@ -731,7 +731,9 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
             }
         }
         let commit = self.adapter.wrap_commit_session(FakeCommit::default());
+        // Exercise the allowed out-of-order issuance before the session indexes its targets.
         let targets = (0..self.targets)
+            .rev()
             .map(|index| {
                 let ordinal =
                     WriteTargetOrdinal::try_new(u32::try_from(index).expect("bounded ordinal"))?;
@@ -753,9 +755,9 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
                     ],
                 };
                 let target = ConnectorWriteTargetPlan::new(ordinal, handle, input.clone());
-                if !self.statistics {
+                let Some(&Some(field_id)) = self.statistics_fields.get(index) else {
                     return Ok(target);
-                }
+                };
                 let requirement = StatisticsRequiredAggregation::try_new(
                     StatisticsScanColumn::try_new(
                         0,
@@ -767,7 +769,7 @@ impl novarocks_connector_api::connector::write_stack::ConnectorWriteControl for 
                     )?,
                     "$test_stat",
                     StatisticsArtifactIdentity::try_new(
-                        vec![i32::try_from(index + 1).expect("bounded field id")],
+                        vec![field_id],
                         "test/blob",
                     )?,
                 )?;
@@ -1140,7 +1142,7 @@ fn unopened_fixture_with_encoder(
         adapter: adapter.clone(),
         binding_key,
         targets,
-        statistics: false,
+        statistics_fields: Vec::new(),
         recorded: Arc::clone(&recorded),
         finish_outcome: Mutex::new(Some(outcome)),
     });
@@ -1165,6 +1167,14 @@ fn unopened_fixture_with_encoder(
 }
 
 fn fixture_with_statistics(targets: usize) -> Fixture {
+    fixture_with_statistics_fields(
+        (1..=targets)
+            .map(|index| Some(i32::try_from(index).unwrap()))
+            .collect(),
+    )
+}
+
+fn fixture_with_statistics_fields(statistics_fields: Vec<Option<i32>>) -> Fixture {
     let adapter = adapter();
     let binding_key = LocalConnectorBindingKey {
         catalog_name: catalog_handle().catalog_name().clone(),
@@ -1174,8 +1184,8 @@ fn fixture_with_statistics(targets: usize) -> Fixture {
     let session_control = Arc::new(FakeSession {
         adapter: adapter.clone(),
         binding_key,
-        targets,
-        statistics: true,
+        targets: statistics_fields.len(),
+        statistics_fields,
         recorded: Arc::clone(&recorded),
         finish_outcome: Mutex::new(Some(ExternalMutationOutcome::KnownUncommitted {
             failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
@@ -1400,8 +1410,6 @@ pub(crate) fn request_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         novarocks_resource_api::stop::StopSource::new().view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("request context")
@@ -2374,12 +2382,10 @@ fn application_document_pending_bind_rejects_a_mismatched_intent_without_finishi
         .expect("mismatched intent leaves the exact bind available");
 }
 
-#[test]
-fn session_encoding_and_sealing_retain_the_original_codec_cause() {
+pub(crate) fn refusing_writer() -> (Fixture, novarocks_connector_types::ConnectorCodecError) {
     use novarocks_connector_types::{
         ConnectorCodecError, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath,
     };
-    use novarocks_failure_types::{FailureProjection, SharedFailureCause};
 
     struct RefusingEncoder(ConnectorCodecError);
     impl ConnectorWriteHandleWireEncoder for RefusingEncoder {
@@ -2401,20 +2407,25 @@ fn session_encoding_and_sealing_retain_the_original_codec_cause() {
         ConnectorFieldPath::root("writer"),
         ledger.charge_raw(2).unwrap_err(),
     );
-    let fact = original.failure_fact();
     let (write_stack_pin, recorded) = unopened_fixture_with_encoder(
         1,
         known_committed(),
         Arc::new(RefusingEncoder(original.clone())),
     );
     let session = begin_for_test(write_stack_pin, catalog_properties(), begin_request()).unwrap();
-    let payload_error = session
-        .encode_writer_handle_payload(session.targets()[0].handle())
-        .expect_err("actual connector encoder refuses the payload");
-    let sealed_error = session
-        .seal_write_targets()
-        .expect_err("the same encoder refuses the sealed carrier");
-    for error in [&payload_error, &sealed_error] {
+    (Fixture { session, recorded }, original)
+}
+
+#[test]
+fn session_encoding_retains_the_original_codec_cause() {
+    use novarocks_connector_types::ConnectorCodecError;
+    use novarocks_failure_types::{FailureProjection, SharedFailureCause};
+    let (Fixture { session, recorded }, original) = refusing_writer();
+    let fact = original.failure_fact();
+    for _ in 0..2 {
+        let error = &session
+            .writer_payload(session.targets()[0].ordinal())
+            .expect_err("actual connector encoder refuses the payload");
         assert_eq!(error.failure_fact(), fact);
         let mut source: &(dyn std::error::Error + 'static) = error;
         loop {
@@ -2441,28 +2452,68 @@ fn session_encoding_and_sealing_retain_the_original_codec_cause() {
 }
 
 #[test]
-fn a_session_seals_one_recipe_per_logical_target() {
-    let fixture = fixture(3, 16);
-    let sealed = fixture
-        .session
-        .seal_write_targets()
-        .expect("sealed targets");
-    assert_eq!(sealed.ordinals().collect::<Vec<_>>(), vec![0, 1, 2]);
-    assert_eq!(fixture.session.expected_targets().len(), 3);
+fn concurrent_plan_and_package_requests_encode_only_the_written_target() {
+    struct CountingEncoder {
+        calls: [AtomicUsize; 2],
+        slice: bytes::Bytes,
+    }
+    impl ConnectorWriteHandleWireEncoder for CountingEncoder {
+        fn owner(&self) -> &str {
+            "fake"
+        }
+        fn encode_writer_handle_payload(
+            &self,
+            handle: &ConnectorWriterHandle,
+        ) -> Result<ConnectorEncodedPayload, novarocks_connector_types::ConnectorCodecError>
+        {
+            let target = adapter().writer_handle(handle).unwrap().0;
+            self.calls[target as usize].fetch_add(1, Ordering::SeqCst);
+            Ok(encoded_payload(
+                ConnectorCodecCategory::WriteHandle,
+                self.slice.clone(),
+            ))
+        }
+    }
+    let encoder = Arc::new(CountingEncoder {
+        calls: Default::default(),
+        slice: bytes::Bytes::from(vec![3; 8 << 20]).slice(4..24),
+    });
+    let (pin, _) = unopened_fixture_with_encoder(2, known_committed(), encoder.clone());
+    let session = begin_for_test(pin, catalog_properties(), begin_request()).unwrap();
+    let targets = session.expected_targets();
+    assert_eq!(targets.iter().map(|n| n.get()).collect::<Vec<_>>(), [0, 1]);
+    let payload = std::thread::scope(|scope| {
+        let plan = scope.spawn(|| session.writer_payload(targets[1]).unwrap());
+        let recipe = session.writer_payload(targets[1]).unwrap();
+        assert!(Arc::ptr_eq(&plan.join().unwrap(), &recipe));
+        recipe
+    });
+    assert_eq!(payload.payload(), &encoder.slice);
+    assert_ne!(payload.payload().as_ptr(), encoder.slice.as_ptr());
+    assert_eq!(encoder.calls[0].load(Ordering::SeqCst), 0);
+    assert_eq!(encoder.calls[1].load(Ordering::SeqCst), 1);
+    let first = session.writer_payload(targets[0]).unwrap();
+    assert_eq!(first, payload);
+    assert!(!Arc::ptr_eq(&first, &payload));
+    assert_eq!(encoder.calls[0].load(Ordering::SeqCst), 1);
+    session.abort_for_test(request_context()).unwrap();
 }
 
 #[test]
-fn the_unique_handle_budget_refuses_a_query_whose_recipes_do_not_fit() {
-    // Each target's recipe is deliberately enormous, so a handful of
-    // logical targets is enough to exceed the whole-query budget.
-    let per_handle = 4 * 1024 * 1024;
-    let targets = MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES / per_handle + 1;
-    let fixture = fixture(targets, per_handle);
-    let error = fixture
-        .session
-        .seal_write_targets()
-        .expect_err("over the unique handle budget");
-    assert_eq!(error.kind(), ConnectorErrorKind::ResourceExhausted);
+fn distinct_targets_can_each_freeze_an_independent_large_recipe() {
+    let fixture = fixture(5, 13 << 20);
+    for target in fixture.session.targets() {
+        let payload = fixture.session.writer_payload(target.ordinal()).unwrap();
+        let draft = novarocks_connector_types::ConnectorWriteRecipeDraft::try_new(
+            target.handle().binding().clone(),
+            payload.clone(),
+            target.input().clone(),
+        )
+        .unwrap();
+        assert_eq!(draft.payload().payload().len(), 13 << 20);
+        assert!(Arc::ptr_eq(draft.payload(), &payload));
+    }
+    fixture.session.abort_for_test(request_context()).unwrap();
 }
 
 #[test]
@@ -2559,8 +2610,6 @@ fn computation_receiving_rejects_a_different_original_session_before_union_mutat
 
 #[test]
 fn the_coordinator_write_path_composes_from_begin_to_commit() {
-    use novarocks_plan_codec::SealedWriteTargets;
-
     let fixture = fixture_with_outcome(
         1,
         16,
@@ -2573,13 +2622,9 @@ fn the_coordinator_write_path_composes_from_begin_to_commit() {
         },
     );
 
-    // 1. The session seals one recipe per logical target, and the sealed
-    //    targets are what the plan encoder consumes.
-    let sealed: SealedWriteTargets = fixture
-        .session
-        .seal_write_targets()
-        .expect("sealed targets");
-    assert_eq!(sealed.ordinals().collect::<Vec<_>>(), vec![0]);
+    let target = fixture.session.sole_target().unwrap();
+    assert_eq!(target.ordinal().get(), 0);
+    fixture.session.writer_payload(target.ordinal()).unwrap();
 
     // 2. The backends report their fragments through the root relation.
     //    Round-trip a canonical outer fragment envelope so the decoder is
@@ -2771,6 +2816,41 @@ fn statistics_artifacts_follow_the_prepared_set_into_the_single_commit() {
     assert_eq!(recorded.statistics[0].draft().body().as_ref(), b"zero");
     assert_eq!(recorded.statistics[1].target().get(), 1);
     assert_eq!(recorded.statistics[1].draft().body().as_ref(), b"one");
+}
+
+// Exercise the session's cross-computation identity set, before Iceberg unions bodies.
+#[test]
+fn statistics_on_the_same_field_are_unique_within_each_target_across_computations() {
+    let fixture = fixture_with_statistics_fields(vec![Some(7), None, None, None, None, Some(7)]);
+    let receive = |target, body| {
+        fixture
+            .session
+            .receive_for_test(DecodedPreparedWriteSet::for_test_with_statistics(
+                2,
+                Vec::new(),
+                vec![statistics_artifact(target, 7, body)],
+            ))
+    };
+    receive(0, b"first").unwrap();
+    let duplicate = receive(0, b"duplicate").unwrap_err();
+    assert_eq!(duplicate.kind(), ConnectorErrorKind::InvalidRequest);
+    assert_eq!(fixture.session.accumulated_row_count().unwrap(), 2);
+    assert_eq!(fixture.recorded.lock().unwrap().finish, 0);
+    receive(5, b"second").unwrap();
+    let _ = fixture.session.publish_for_test(request_context());
+    let recorded = fixture.recorded.lock().unwrap();
+    assert_eq!(recorded.finish, 1);
+    assert_eq!(recorded.finish_rows, 4);
+    assert_eq!(recorded.statistics.len(), 2);
+    for (artifact, (target, body)) in recorded
+        .statistics
+        .iter()
+        .zip([(0, b"first".as_slice()), (5, b"second".as_slice())])
+    {
+        assert_eq!(artifact.target().get(), target);
+        assert_eq!(artifact.draft().identity().input_fields(), &[7]);
+        assert_eq!(artifact.draft().body().as_ref(), body);
+    }
 }
 
 #[test]
@@ -3438,8 +3518,6 @@ fn cancellation_after_publication_ready_does_not_erase_the_commit() {
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -3499,8 +3577,6 @@ fn cancellation_between_precheck_and_call_claim_retains_refusal_and_aborts_once(
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -3736,4 +3812,39 @@ fn begin_child_drop_panic_keeps_the_original_rejection_cause() {
     assert!(receiving.session().is_none());
     assert!(receiving.local_health_failure().is_some());
     assert_eq!(recorded.lock().unwrap().begin_future_drops, 1);
+}
+
+#[test]
+fn one_query_can_publish_only_the_last_target_of_a_large_session() {
+    let fixture = fixture_with_outcome(4097, 16, known_committed());
+    let last = WriteTargetOrdinal::try_new(4096).unwrap();
+    assert_eq!(fixture.session.targets().len(), 4097);
+    for (index, target) in fixture.session.targets().iter().enumerate() {
+        assert_eq!(target.ordinal().get() as usize, index);
+    }
+    fixture.session.writer_payload(last).unwrap();
+    let (_control, root, binding, capacity) =
+        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+    let prepared = DecodedPreparedWriteSet::for_test(7, vec![(last, commit_fragment_bytes())])
+        .with_test_capacity(&binding);
+    let result = fixture
+        .session
+        .computation_decode(&[last])
+        .unwrap()
+        .interpret(prepared)
+        .unwrap();
+    let accepted = fixture.session.receiving_port().accept(result).unwrap();
+    assert_eq!(accepted.row_count(), 7);
+    fixture.with_received_fragments(|fragments| {
+        assert_eq!(fragments.len(), 1);
+        assert_eq!(fragments[0].0, last);
+    });
+    drop(binding);
+    root.owner.complete();
+    root.business.release();
+    let outcome = fixture.session.publish_for_test(request_context()).unwrap();
+    assert!(matches!(outcome, novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::KnownCommitted { .. }));
+    assert_eq!(fixture.recorded.lock().unwrap().finish_fragments, 1);
+    drop(fixture);
+    assert_eq!(capacity.snapshot().held_positions, [0; 4]);
 }

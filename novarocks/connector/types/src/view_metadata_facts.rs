@@ -15,10 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::{
-    ConnectorError, ConnectorErrorKind, ConnectorViewColumn, ConnectorViewDefinition,
-    ConnectorViewIdentity,
-};
+use crate::{ConnectorError, ConnectorErrorKind, ConnectorViewDefinition, ConnectorViewIdentity};
 use std::sync::Arc;
 
 /// First registered relation in the namespace's physical table and view lists.
@@ -142,7 +139,6 @@ impl ConnectorViewMetadataValue {
         iceberg_version: Option<ConnectorIcebergViewVersion>,
         comment: Option<Arc<str>>,
         mut properties: Vec<(Arc<str>, Arc<str>)>,
-        max_total_payload_bytes: usize,
     ) -> Result<Self, ConnectorError> {
         definition
             .validate_output_declaration()
@@ -168,43 +164,6 @@ impl ConnectorViewMetadataValue {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::CorruptData,
                 "connector view metadata contains duplicate property keys",
-            ));
-        }
-        let bytes = [
-            identity.namespace.len(),
-            identity.view.len(),
-            version.len(),
-            iceberg_version.as_ref().map_or(0, std::mem::size_of_val),
-            definition.raw_sql.len(),
-            definition
-                .default_catalog
-                .as_ref()
-                .map_or(0, |value| value.len()),
-            definition.default_namespace.len(),
-            definition
-                .columns
-                .len()
-                .saturating_mul(std::mem::size_of::<ConnectorViewColumn>()),
-            definition.columns.iter().fold(0usize, |bytes, column| {
-                bytes.saturating_add(column.name.len())
-            }),
-            comment.as_ref().map_or(0, |value| value.len()),
-            properties.iter().fold(0usize, |bytes, (key, value)| {
-                bytes.saturating_add(key.len()).saturating_add(value.len())
-            }),
-        ]
-        .into_iter()
-        .fold(0usize, usize::saturating_add);
-        let bytes = definition.columns.iter().try_fold(bytes, |bytes, column| {
-            novarocks_scalar_types::owned_resources::type_representation::function_value_type_retained_bytes(
-                &column.value_type,
-            ).and_then(|value| bytes.checked_add(value))
-        }).ok_or_else(|| ConnectorError::new(ConnectorErrorKind::ResourceExhausted,
-            "connector view type representation byte count overflow"))?;
-        if bytes > max_total_payload_bytes {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "connector view metadata exceeds request total payload budget",
             ));
         }
         Ok(Self {

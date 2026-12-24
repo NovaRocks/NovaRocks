@@ -822,8 +822,6 @@ mod tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             novarocks_resource_api::stop::StopSource::new().view(),
-            1024,
-            1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("context")

@@ -1192,8 +1192,6 @@ async fn run_arrival_order_with_summary_source(
     let publication_context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         deadline,
         publication_stop.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();

@@ -802,12 +802,10 @@ mod tests {
         }]
     }
 
-    fn context(total_payload_bytes: usize) -> ConnectorRequestContext {
+    fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
             novarocks_resource_api::stop::StopSource::new().view(),
-            1,
-            total_payload_bytes,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -816,7 +814,7 @@ mod tests {
     #[test]
     fn source_projection_preserves_the_selected_snapshot_and_its_row_range_fact() {
         for has_row_range in [false, true] {
-            let context = context(4096);
+            let context = context();
             let field = novarocks_connector_api::connector::MvObservedSourceField::try_new(
                 Bytes::from_static(b"field-id"),
                 "value".into(),
@@ -923,8 +921,8 @@ mod tests {
             )
         };
         let observed = schema_validation_from_spi(
-            build(vec![(3, field.clone())], &context(1024)).unwrap(),
-            &context(1024),
+            build(vec![(3, field.clone())], &context()).unwrap(),
+            &context(),
         )
         .unwrap();
         assert_eq!(
@@ -952,13 +950,7 @@ mod tests {
         assert_eq!(observed.exact_schema().fields[0].name, "physical_name");
         assert!(observed.is_format_v3());
         assert_eq!(
-            build(vec![(3, field.clone())], &context(1))
-                .unwrap_err()
-                .kind(),
-            ConnectorErrorKind::ResourceExhausted
-        );
-        assert_eq!(
-            build(vec![(3, field.clone()), (4, field)], &context(1024))
+            build(vec![(3, field.clone()), (4, field)], &context())
                 .unwrap_err()
                 .kind(),
             ConnectorErrorKind::CorruptData
@@ -988,7 +980,7 @@ mod tests {
                 false,
             )],
             partition,
-            &context(4096),
+            &context(),
         )
         .unwrap();
 
@@ -1021,7 +1013,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             BTreeMap::new(),
-            &context(4096),
+            &context(),
         )
     }
 
@@ -1031,7 +1023,7 @@ mod tests {
             table(),
             object_id(b"base-object"),
             Some(7),
-            &context(4096),
+            &context(),
         )
         .unwrap();
         assert_eq!(observed.table(), &table());
@@ -1043,7 +1035,7 @@ mod tests {
             table(),
             object_id(b"base-object"),
             Some(-1),
-            &context(4096),
+            &context(),
         )
         .unwrap_err();
         assert_eq!(
@@ -1066,7 +1058,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             BTreeMap::new(),
-            &context(4096),
+            &context(),
         )
         .unwrap_err();
         assert_eq!(
@@ -1084,7 +1076,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             BTreeMap::new(),
-            &context(4096),
+            &context(),
         )
         .unwrap_err();
         assert_eq!(

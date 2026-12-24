@@ -676,7 +676,7 @@ pub struct ExternalMutationEvidence {
     operation_id: ConnectorMutationOperationId,
     operation_kind: Arc<str>,
     connector_payload: Bytes,
-    // An in-process owner is neither a wire fact nor an evidence identity.
+    // An in-process owner is excluded from evidence identity.
     process_local_payload: Option<ConnectorProcessLocalPayload>,
 }
 
@@ -743,7 +743,7 @@ impl ExternalMutationEvidence {
     }
 
     /// A journal stores the identity facts without a back-reference to itself.
-    /// The returned value has identical digest, wire representation and equality.
+    /// The returned value has the same digest and compares equal.
     pub fn without_process_local_payload(&self) -> Self {
         let mut detached = self.clone();
         detached.process_local_payload = None;
@@ -782,147 +782,6 @@ impl ExternalMutationEvidence {
         hasher.update([0]);
         hasher.update(self.connector_payload.as_ref());
         hasher.finalize().into()
-    }
-
-    /// Encodes only operation-specific reconciliation evidence.  This compact
-    /// wire form is deliberately owned by SPI so a durable coordinator never
-    /// reimplements connector identity parsing.
-    pub fn try_to_wire_v1(&self) -> Result<Bytes, ConnectorError> {
-        const MAGIC: &[u8; 4] = b"EME1";
-        let connector_name = self.descriptor.connector_name.as_str().as_bytes();
-        let catalog_name = self.descriptor.catalog_name.as_str().as_bytes();
-        let operation_kind = self.operation_kind.as_bytes();
-        let payload = self.connector_payload.as_ref();
-        let bounded_u16 = |value: &[u8], field: &str| {
-            u16::try_from(value.len()).map_err(|_| {
-                ConnectorError::new(
-                    ConnectorErrorKind::ResourceExhausted,
-                    format!("external mutation evidence {field} exceeds wire bound"),
-                )
-            })
-        };
-        let connector_name_len = bounded_u16(connector_name, "connector name")?;
-        let catalog_name_len = bounded_u16(catalog_name, "catalog name")?;
-        let operation_kind_len = bounded_u16(operation_kind, "operation kind")?;
-        let payload_len = u32::try_from(payload.len()).map_err(|_| {
-            ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "external mutation evidence payload exceeds wire bound",
-            )
-        })?;
-        let mut encoded = Vec::with_capacity(
-            MAGIC.len()
-                + 2
-                + 2
-                + connector_name.len()
-                + 2
-                + catalog_name.len()
-                + 16
-                + 16
-                + 2
-                + operation_kind.len()
-                + 4
-                + payload.len(),
-        );
-        encoded.extend_from_slice(MAGIC);
-        encoded.extend_from_slice(&self.schema_version.to_be_bytes());
-        encoded.extend_from_slice(&connector_name_len.to_be_bytes());
-        encoded.extend_from_slice(connector_name);
-        encoded.extend_from_slice(&catalog_name_len.to_be_bytes());
-        encoded.extend_from_slice(catalog_name);
-        encoded.extend_from_slice(&self.incarnation.to_bytes());
-        encoded.extend_from_slice(&self.operation_id.to_bytes());
-        encoded.extend_from_slice(&operation_kind_len.to_be_bytes());
-        encoded.extend_from_slice(operation_kind);
-        encoded.extend_from_slice(&payload_len.to_be_bytes());
-        encoded.extend_from_slice(payload);
-        Ok(Bytes::from(encoded))
-    }
-
-    pub fn try_from_wire_v1(bytes: &[u8]) -> Result<Self, ConnectorError> {
-        const MAGIC: &[u8; 4] = b"EME1";
-        let mut offset = 0usize;
-        let read = |offset: &mut usize, len: usize| -> Result<&[u8], ConnectorError> {
-            let end = offset.checked_add(len).ok_or_else(|| {
-                ConnectorError::new(
-                    ConnectorErrorKind::CorruptData,
-                    "external mutation evidence wire overflow",
-                )
-            })?;
-            let slice = bytes.get(*offset..end).ok_or_else(|| {
-                ConnectorError::new(
-                    ConnectorErrorKind::CorruptData,
-                    "truncated external mutation evidence wire",
-                )
-            })?;
-            *offset = end;
-            Ok(slice)
-        };
-        if read(&mut offset, MAGIC.len())? != MAGIC {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::CorruptData,
-                "unsupported external mutation evidence wire version",
-            ));
-        }
-        let read_u16 = |offset: &mut usize| -> Result<u16, ConnectorError> {
-            let raw = read(offset, 2)?;
-            Ok(u16::from_be_bytes([raw[0], raw[1]]))
-        };
-        let schema_version = read_u16(&mut offset)?;
-        let connector_name_len = read_u16(&mut offset)? as usize;
-        let connector_name =
-            std::str::from_utf8(read(&mut offset, connector_name_len)?).map_err(|_| {
-                ConnectorError::new(
-                    ConnectorErrorKind::CorruptData,
-                    "external mutation evidence connector name is not UTF-8",
-                )
-            })?;
-        let catalog_name_len = read_u16(&mut offset)? as usize;
-        let catalog_name =
-            std::str::from_utf8(read(&mut offset, catalog_name_len)?).map_err(|_| {
-                ConnectorError::new(
-                    ConnectorErrorKind::CorruptData,
-                    "external mutation evidence catalog name is not UTF-8",
-                )
-            })?;
-        let incarnation: [u8; 16] = read(&mut offset, 16)?
-            .try_into()
-            .expect("fixed-width evidence incarnation");
-        let operation_id: [u8; 16] = read(&mut offset, 16)?
-            .try_into()
-            .expect("fixed-width evidence operation ID");
-        let operation_kind_len = read_u16(&mut offset)? as usize;
-        let operation_kind =
-            std::str::from_utf8(read(&mut offset, operation_kind_len)?).map_err(|_| {
-                ConnectorError::new(
-                    ConnectorErrorKind::CorruptData,
-                    "external mutation evidence operation kind is not UTF-8",
-                )
-            })?;
-        let payload_len_raw = read(&mut offset, 4)?;
-        let payload_len = u32::from_be_bytes(
-            payload_len_raw
-                .try_into()
-                .expect("fixed-width evidence payload length"),
-        ) as usize;
-        let payload = read(&mut offset, payload_len)?;
-        if offset != bytes.len() {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::CorruptData,
-                "external mutation evidence wire has trailing bytes",
-            ));
-        }
-        Self::try_new(
-            schema_version,
-            CatalogConnectorBinding {
-                connector_name: super::ConnectorName::parse(connector_name)?,
-                catalog_name: CatalogName::parse(catalog_name)?,
-            },
-            LocalConnectorBindingEpoch::from_bytes(incarnation),
-            ConnectorMutationOperationId::from_bytes(operation_id),
-            operation_kind,
-            Bytes::copy_from_slice(payload),
-        )
     }
 }
 
@@ -2013,8 +1872,6 @@ mod tests {
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             novarocks_resource_api::stop::StopSource::new().view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -2175,8 +2032,6 @@ mod tests {
         let cleanup = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(10),
             novarocks_resource_api::stop::StopSource::new().view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -2239,18 +2094,8 @@ mod tests {
     }
 
     #[test]
-    fn external_mutation_evidence_wire_round_trips_exactly() {
-        let evidence = evidence();
-        let wire = evidence.try_to_wire_v1().expect("encode evidence");
-        let decoded = ExternalMutationEvidence::try_from_wire_v1(&wire).expect("decode evidence");
-        assert_eq!(decoded, evidence);
-        assert_eq!(decoded.digest(), evidence.digest());
-    }
-
-    #[test]
-    fn external_mutation_evidence_local_owner_preserves_wire_identity_and_exact_lifetime() {
+    fn external_mutation_evidence_local_owner_preserves_identity_and_exact_lifetime() {
         let bare = evidence();
-        let wire = bare.try_to_wire_v1().unwrap();
         let owner = LocalConnectorBindingKey {
             catalog_name: bare.descriptor().catalog_name.clone(),
             incarnation: bare.incarnation(),
@@ -2264,12 +2109,9 @@ mod tests {
         drop(content);
         assert_eq!(attached, bare);
         assert_eq!(attached.digest(), bare.digest());
-        assert_eq!(attached.try_to_wire_v1().unwrap(), wire);
         let clone = attached.clone();
-        let decoded = ExternalMutationEvidence::try_from_wire_v1(&wire).unwrap();
         let detached = attached.without_process_local_payload();
-        assert_eq!(decoded, attached);
-        assert!(decoded.process_local_payload().is_none());
+        assert_eq!(detached, attached);
         assert!(detached.process_local_payload().is_none());
         assert_eq!(
             clone
@@ -2332,18 +2174,6 @@ mod tests {
                 .kind(),
             ConnectorErrorKind::InvalidRequest
         );
-    }
-
-    #[test]
-    fn external_mutation_evidence_wire_rejects_trailing_data() {
-        let mut wire = evidence()
-            .try_to_wire_v1()
-            .expect("encode evidence")
-            .to_vec();
-        wire.push(0);
-        let error = ExternalMutationEvidence::try_from_wire_v1(&wire)
-            .expect_err("trailing bytes must not be accepted");
-        assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
     }
 
     #[test]
@@ -2674,8 +2504,6 @@ mod tests {
             context: crate::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
                 novarocks_resource_api::stop::StopSource::new().view(),
-                1024,
-                4096,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),

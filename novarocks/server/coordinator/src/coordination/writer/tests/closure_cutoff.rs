@@ -83,11 +83,6 @@ fn only_the_timely_generation_survives_expiry_and_shutdown_shortening() {
                 }
                 assert!(states.is_empty());
                 assert!(!roster.collect_due(clock.now()));
-                assert_eq!(
-                    roster.abort_receipt(target, operation, action(1)).is_some(),
-                    early
-                );
-                assert!(roster.abort_receipt(target, operation, action(2)).is_none());
                 assert_eq!(roster.transfer().is_empty(), early);
             }
         }

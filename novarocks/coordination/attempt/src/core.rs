@@ -17,6 +17,7 @@
 
 //! An ordered prefix updates the affected protocol owners. Only real external
 //! dependencies (including publication) may delay the next protocol action.
+mod closing;
 mod observations;
 mod sends;
 mod subscriptions;
@@ -33,24 +34,20 @@ use crate::{
     graph::TaskGraph,
     ids::OperationIds,
     input::*,
-    port_output::{
-        AbortIssueSettlement, AttemptTerminal, AttemptToLogical, AttemptToLogicalBody as Output,
-    },
+    port_output::{AttemptTerminal, AttemptToLogical, AttemptToLogicalBody as Output},
     publication::{
         ProtocolMembership,
         protocol_cursor::{ProtocolPublicationCursor, PublicationApplyDisposition},
     },
     root_control::{RootControl, RootSealRefusal},
     start::*,
-    terminal::{
-        OriginalHorizon, TerminalController, TerminalDirective, TerminalFacts, TerminalWake,
-    },
+    terminal::{TerminalController, TerminalDirective, TerminalFacts, TerminalWake},
 };
 use novarocks_coordination_types::{
     AttemptActionId as Action, AttemptActivationIdentity, AttemptConvergenceMode as Mode,
-    AttemptIssueSettlement as Settlement, AttemptNodeExecutionConvergence as Evidence,
-    AttemptRequestToken as Token, AttemptRootFailure, AttemptRootProjection, CounterObservation,
-    LogicalToAttemptBody as Command, MonotonicInstant as Time,
+    AttemptNodeExecutionConvergence as Evidence, AttemptRequestToken as Token, AttemptRootFailure,
+    AttemptRootProjection, CounterObservation, LogicalToAttemptBody as Command,
+    MonotonicInstant as Time,
 };
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, NodeExecutionRef as Part, OperationEnvelope,
@@ -74,7 +71,7 @@ fn protocol(err: Error) -> AttemptFailure {
 #[derive(Debug)]
 pub struct AttemptStep {
     pub stop_producing: bool,
-    /// Transfer in order. Record HeaderDispatch before the matching SendBatch.
+    /// Transfer effects in order.
     pub effects: Vec<AttemptEffect>,
     pub diagnostic_failure: Option<AttemptFailure>,
     pub round_result: Option<Result<(), AttemptFailure>>,
@@ -82,9 +79,7 @@ pub struct AttemptStep {
 #[derive(Debug)]
 struct Header {
     material: FrozenHeader,
-    operation: Op,
     pending: BTreeSet<Task>,
-    replay: Option<Vec<Task>>,
 }
 #[derive(Debug)]
 pub struct Core {
@@ -107,13 +102,10 @@ pub struct Core {
     headers: BTreeMap<Part, Header>,
     confirmed_headers: BTreeSet<Part>,
     dispatch: Dispatch,
-    retries: BTreeMap<Op, OperationIntent>,
-    aborts: BTreeMap<Op, Action>,
-    late_aborts: BTreeMap<(Action, Op), Action>,
-    header_owner: BTreeMap<Op, Part>,
-    closure_started: BTreeMap<Part, Time>,
+    remaining_headers: usize,
     closed_business: bool,
-    normal_release_permitted: bool,
+    business_succeeded: bool,
+    closing: Option<Mode>,
     expected_sent: bool,
     counters_closed: bool,
     failure_counters: bool,
@@ -169,7 +161,6 @@ impl Core {
             wait_caps,
             max_error_duration,
             statement_deadline,
-            coordination,
             transport,
             retry,
             pumps,
@@ -220,12 +211,8 @@ impl Core {
             activation.policy.observe_task_summaries,
             graph.tasks().map(|task| task.identity()),
         );
-        let subscriptions = Subscriptions::new(
-            graph.node_executions().copied(),
-            ids,
-            coordination.status_subscription_error_budget,
-        )?;
-
+        let subscriptions =
+            Subscriptions::new(graph.node_executions().copied(), ids, max_error_duration);
         let convergence = crate::convergence::RemoteConvergence::new(&graph);
         let mut execution = QueryTaskExecution::new(
             graph,
@@ -257,15 +244,7 @@ impl Core {
             if !material.has_runtime_filter {
                 execution.diagnostic_sources.observe_info(p, true, None)?;
             }
-            projected.insert(
-                p,
-                Header {
-                    material,
-                    operation: execution.issue_operation_id(),
-                    pending,
-                    replay: None,
-                },
-            );
+            projected.insert(p, Header { material, pending });
         }
         Ok(Self {
             activation: activation.identity,
@@ -284,16 +263,13 @@ impl Core {
             publication,
             last_root: None,
             observe_dev_root,
-            header_owner: projected.iter().map(|(&p, h)| (h.operation, p)).collect(),
+            remaining_headers: projected.len(),
             headers: projected,
-            late_aborts: BTreeMap::new(),
             confirmed_headers: BTreeSet::new(),
             dispatch: Dispatch::new(wait_caps, max_error_duration, retry, statement_deadline),
-            retries: BTreeMap::new(),
-            aborts: BTreeMap::new(),
-            closure_started: BTreeMap::new(),
             closed_business: false,
-            normal_release_permitted: false,
+            business_succeeded: false,
+            closing: None,
             expected_sent: false,
             counters_closed: false,
             failure_counters: false,
@@ -347,12 +323,16 @@ impl Core {
     }
 
     fn fail(&mut self, failure: AttemptFailure) {
+        self.fail_until(failure, None)
+    }
+    fn fail_until(&mut self, failure: AttemptFailure, header_deadline: Option<Time>) {
         if self.closed_business {
             self.diagnostic_failure.get_or_insert(failure);
         } else {
             // Preserve every decision in arrival order. A later definite
             // result can settle an earlier, still uncertain creation.
-            self.terminal.record_original_failure(failure.clone());
+            self.terminal
+                .record_original_failure(failure.clone(), header_deadline);
             self.failure.get_or_insert(failure);
         }
     }

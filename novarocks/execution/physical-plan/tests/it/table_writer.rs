@@ -142,7 +142,7 @@ fn invalid_table_writer_fragment(
             },
             kind: NodeKind::TableWriter {
                 target: WriterTarget {
-                    handle: encoded(&binding, ConnectorCodecCategory::WriteHandle, 7),
+                    handle: encoded(&binding, ConnectorCodecCategory::WriteHandle, 7).into(),
                     write_target_ordinal: write_target_ordinal(0),
                     input: Box::from([if matches!(fixture, TableWriterFixture::InputPort) {
                         output_value

@@ -257,11 +257,7 @@ struct PhysicalPredicate {
     literal: String,
 }
 
-fn encode_payload(
-    payload: &impl Serialize,
-    subject: &str,
-    max_payload_bytes: usize,
-) -> Result<Bytes, ConnectorError> {
+fn encode_payload(payload: &impl Serialize, subject: &str) -> Result<Bytes, ConnectorError> {
     serde_json::to_vec(payload)
         .map_err(|error| {
             ConnectorError::new(
@@ -269,15 +265,7 @@ fn encode_payload(
                 format!("serialize fixture {subject}: {error}"),
             )
         })
-        .and_then(|payload| {
-            if payload.len() > max_payload_bytes {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::ResourceExhausted,
-                    format!("fixture {subject} exceeds the request payload budget"),
-                ));
-            }
-            Ok(Bytes::from(payload))
-        })
+        .map(Bytes::from)
 }
 
 fn decode_payload<T: for<'de> Deserialize<'de>>(
@@ -613,7 +601,6 @@ impl ConnectorScanPlanning for Fixture {
                     required_physical_columns,
                 },
                 "scan handle",
-                request.context.max_handle_payload_bytes(),
             )?,
         )?;
         let output_schema = Arc::new(Schema::new(fields));
@@ -630,7 +617,7 @@ impl ConnectorScanPlanning for Fixture {
     fn plan_splits(
         &self,
         scan: &ConnectorScanHandle,
-        request: ConnectorSplitPlanningRequest,
+        _request: ConnectorSplitPlanningRequest,
     ) -> Result<ConnectorSplitPlanningResult, ConnectorError> {
         let scan: ScanPayload = decode_payload(scan.payload(), "scan handle")?;
         // A frozen allow-list wins over whatever the registration prepared.
@@ -670,7 +657,6 @@ impl ConnectorScanPlanning for Fixture {
                             required_physical_columns: scan.required_physical_columns.clone(),
                         },
                         "split",
-                        request.context.max_handle_payload_bytes(),
                     )?,
                     estimated_bytes,
                 )
@@ -756,7 +742,6 @@ impl ConnectorMetadata for Fixture {
                     vec![],
                     vec![],
                     vec![],
-                    request.context.max_total_payload_bytes(),
                 )?,
                 definition_facts: novarocks_connector_types::ConnectorTableDefinitionFacts::empty(),
                 version: None,
@@ -766,7 +751,6 @@ impl ConnectorMetadata for Fixture {
                     encode_payload(
                         &payload,
                         "table handle",
-                        request.context.max_handle_payload_bytes(),
                     )?,
                 )?,
             },
@@ -923,13 +907,12 @@ pub fn register_planned_table_files_fixture(
 pub(crate) fn freeze_explicit_files(
     table: &ConnectorTableHandle,
     files: Vec<FixtureScanFile>,
-    context: &ConnectorRequestContext,
 ) -> Result<ConnectorTableHandle, ConnectorError> {
     let mut payload: TablePayload = decode_payload(table.payload(), "table handle")?;
     payload.explicit_files = Some(files);
     ConnectorTableHandle::try_new(
         table.owner().clone(),
-        encode_payload(&payload, "table handle", context.max_handle_payload_bytes())?,
+        encode_payload(&payload, "table handle")?,
     )
 }
 
@@ -1015,8 +998,7 @@ mod tests {
             limit: None,
             batch: ConnectorBatchBudget {
                 max_rows: NonZeroUsize::new(4096).expect("nonzero rows"),
-                max_bytes: NonZeroUsize::new(context.max_handle_payload_bytes())
-                    .expect("nonzero bytes"),
+                max_bytes: NonZeroUsize::new(16 << 20).expect("nonzero bytes"),
             },
             context,
         }
@@ -1349,11 +1331,9 @@ mod tests {
     fn a_frozen_allow_list_replaces_the_prepared_units() {
         let lease = lease(vec![FixtureScanFile::new("s3://fixture/current.parquet")]);
         let metadata = load(&lease, "orders");
-        let context = crate::connector::test_request_context();
         let frozen = freeze_explicit_files(
             &metadata.table,
             vec![FixtureScanFile::new("s3://fixture/snapshot-11.parquet")],
-            &context,
         )
         .expect("freeze an explicit allow-list");
 
@@ -1476,8 +1456,6 @@ mod tests {
         let cancelled = ConnectorRequestContext::try_new(
             live.deadline(),
             stop.view(),
-            live.max_handle_payload_bytes(),
-            live.max_total_payload_bytes(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("cancelled connector request context");

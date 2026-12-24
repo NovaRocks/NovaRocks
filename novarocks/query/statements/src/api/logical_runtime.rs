@@ -186,6 +186,7 @@ pub trait LogicalRuntimeInstall: Send + Sync {
     fn install(
         &self,
         start: LogicalStart,
+        wait_caps: novarocks_execution_types::OperationWaitCaps,
         executors: LogicalExecutors,
     ) -> Result<Arc<dyn InstalledLogicalExecution>, LogicalInstallRefusal>;
 }

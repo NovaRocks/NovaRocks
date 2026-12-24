@@ -25,21 +25,19 @@ use super::{
 use novarocks_attempt::{
     failure::HostProjectedFailure,
     input::{
-        ExecutorFact, ObservationEvent, ObservationFact, ObservationOpening, ReadPauseCoverage,
-        ReadProgressSnapshot, ReadStateSnapshot, ReceivedObservation, ReceptionCoverage,
+        ExecutorFact, ObservationEvent, ObservationOpening, ReceivedObservation,
         SubscriptionPhaseSnapshot,
     },
     observation::SubscriptionRequest,
 };
 use novarocks_coordination_types::{
-    AttemptActionId, AttemptRequestToken, ExecutionFailureInput, LogicalToAttempt, MonotonicClock,
-    MonotonicInstant,
+    AttemptActionId, ExecutionFailureInput, LogicalToAttempt, MonotonicClock, MonotonicInstant,
 };
 use novarocks_execution_types::NodeExecutionRef;
 use novarocks_resource_api::stop::StopSource;
 use parking_lot::Mutex;
-use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc, task::Poll, time::Duration};
-use tokio::sync::{Notify, oneshot};
+use std::{collections::BTreeMap, num::NonZeroU64, sync::Arc, task::Poll};
+use tokio::sync::oneshot;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub(crate) struct StreamKey {
@@ -103,92 +101,21 @@ struct ReadRecord {
     stop: StopSource,
     started_at: Option<MonotonicInstant>,
     opened_at: Option<MonotonicInstant>,
-    last_liveness: MonotonicInstant,
-    catch_up: bool,
-    bookmark: u64,
-    paused_since: Option<MonotonicInstant>,
-    paused: Duration,
-    resume_revision: u64,
     closed: bool,
     polling: bool,
     position: Option<MonotonicInstant>,
-    awaiting_snapshot: bool,
 }
 
 impl ReadRecord {
-    fn new(effect: AttemptActionId, at: MonotonicInstant) -> Self {
+    fn new(effect: AttemptActionId) -> Self {
         Self {
             effect,
             stop: StopSource::new(),
             started_at: None,
             opened_at: None,
-            last_liveness: at,
-            catch_up: false,
-            bookmark: 0,
-            paused_since: None,
-            paused: Duration::ZERO,
-            resume_revision: 0,
             closed: false,
             polling: false,
             position: None,
-            awaiting_snapshot: false,
-        }
-    }
-
-    fn receive(&mut self, key: StreamKey, received_at: MonotonicInstant, event: &ObservationEvent) {
-        match event {
-            ObservationEvent::Fact {
-                fact: ObservationFact::CatchUpComplete { generation, .. },
-                ..
-            } if *generation == key.generation.get() && !self.catch_up => self.catch_up = true,
-            ObservationEvent::Fact {
-                fact:
-                    ObservationFact::Bookmark {
-                        generation,
-                        sequence,
-                        ..
-                    },
-                ..
-            } if *generation == key.generation.get() && *sequence > self.bookmark => {
-                self.bookmark = *sequence
-            }
-            ObservationEvent::Fact { .. } => return,
-            ObservationEvent::Closed | ObservationEvent::Failed(_) => {
-                self.closed = true;
-                return;
-            }
-        }
-        self.last_liveness = received_at;
-        self.paused = Duration::ZERO;
-    }
-
-    fn snapshot(
-        &self,
-        key: StreamKey,
-        request: AttemptRequestToken,
-        at: MonotonicInstant,
-    ) -> ReadStateSnapshot {
-        let current = self
-            .paused_since
-            .map_or(Duration::ZERO, |from| at.saturating_duration_since(from));
-        ReadStateSnapshot {
-            request,
-            node_execution: key.node_execution,
-            generation: key.generation,
-            snapshot_at: at,
-            opening_started_at: self.started_at,
-            opened_at: self.opened_at,
-            had_liveness: self.catch_up || self.bookmark != 0,
-            last_liveness_at: self.last_liveness,
-            pauses: ReadPauseCoverage {
-                from: self.last_liveness,
-                through: at,
-                paused: self.paused.saturating_add(current),
-            },
-            reading_paused: self.paused_since.is_some(),
-            resume_revision: self.resume_revision,
-            closed: self.closed,
-            received_through_snapshot: ReceptionCoverage::Complete,
         }
     }
 }
@@ -214,7 +141,6 @@ pub(crate) struct Reception {
     state: Mutex<State>,
     clock: Arc<dyn MonotonicClock>,
     emit: Box<dyn Fn(SubscriptionEvent) + Send + Sync>,
-    changed: Notify,
 }
 
 impl Reception {
@@ -226,7 +152,6 @@ impl Reception {
             state: Mutex::default(),
             clock,
             emit: Box::new(emit),
-            changed: Notify::new(),
         })
     }
 
@@ -240,7 +165,7 @@ impl Reception {
             generation: request.generation,
         };
         let mut state = self.state.lock();
-        let record = ReadRecord::new(effect, self.clock.now());
+        let record = ReadRecord::new(effect);
         let stop = record.stop.view();
         state.streams.insert(key, record);
         Reader::new(self.clone(), effect, key, request.resume, stop)
@@ -272,17 +197,15 @@ impl Reception {
         (self.emit)(SubscriptionEvent::Position(key));
     }
 
-    fn end_poll(&self, state: &mut State, key: StreamKey) -> bool {
+    fn end_poll(&self, state: &mut State, key: StreamKey) {
         let record = state.stream(key);
         record.polling = false;
-        let wake = std::mem::take(&mut record.awaiting_snapshot);
         state.polling -= 1;
         if state.polling == 0 {
             for control in state.deferred.drain(..) {
                 (self.emit)(SubscriptionEvent::RootControl(control));
             }
         }
-        wake
     }
 
     pub(super) fn poll_open<T, E>(
@@ -293,13 +216,12 @@ impl Reception {
         let first = self.begin_poll(key, true);
         let result = poll();
         let at = self.clock.now();
-        let (phase, wake) = {
+        let phase = {
             let mut state = self.state.lock();
             let record = state.stream(key);
             match &result {
                 Poll::Ready(Ok(_)) => {
                     record.opened_at = Some(at);
-                    record.last_liveness = at;
                 }
                 Poll::Ready(Err(_)) => self.reserve(record, key, at),
                 Poll::Pending => {}
@@ -310,11 +232,9 @@ impl Reception {
                 opening_started_at: record.started_at.expect("first opening poll"),
                 opened_at: record.opened_at,
             });
-            (phase, self.end_poll(&mut state, key))
+            self.end_poll(&mut state, key);
+            phase
         };
-        if wake {
-            self.changed.notify_one();
-        }
         if let Some(phase) = phase {
             (self.emit)(SubscriptionEvent::Progress(phase));
         }
@@ -325,16 +245,13 @@ impl Reception {
         self.begin_poll(key, false);
         let result = poll();
         let at = self.clock.now();
-        let wake = {
+        {
             let mut state = self.state.lock();
             if result.is_ready() {
                 self.reserve(state.stream(key), key, at);
             }
             self.end_poll(&mut state, key)
         };
-        if wake {
-            self.changed.notify_one();
-        }
         result
     }
 
@@ -352,25 +269,19 @@ impl Reception {
         } else {
             (None, None)
         };
-        let (opening, received_at, wake) = {
+        let (opening, received_at) = {
             let mut state = self.state.lock();
             let record = state.stream(key);
             let opening = ObservationOpening {
                 started_at: record.started_at.expect("first opening poll"),
                 opened_at: record.opened_at,
             };
-            let paused_since = permit.as_ref().map(|_| self.clock.now());
             let received_at = record
                 .position
                 .take()
                 .expect("position precedes decoded content");
-            record.receive(key, received_at, &event);
-            record.paused_since = paused_since;
-            (
-                opening,
-                received_at,
-                std::mem::take(&mut record.awaiting_snapshot),
-            )
+            record.closed = permit.is_none();
+            (opening, received_at)
         };
         (self.emit)(SubscriptionEvent::Content(Box::new(
             FrameContent::Observation {
@@ -385,9 +296,6 @@ impl Reception {
                 permit,
             },
         )));
-        if wake {
-            self.changed.notify_one();
-        }
         wait
     }
 
@@ -420,56 +328,11 @@ impl Reception {
         }
     }
 
-    /// The writer retains the original request token until it gets a complete
-    /// answer. One wake suffices to resample every deferred confirmation.
-    pub(crate) fn confirm(
-        &self,
-        key: StreamKey,
-        request: AttemptRequestToken,
-    ) -> Option<ReadStateSnapshot> {
-        let mut state = self.state.lock();
-        let record = state.stream(key);
-        if record.polling || record.position.is_some() {
-            record.awaiting_snapshot = true;
-            return None;
-        }
-        Some(record.snapshot(key, request, self.clock.now()))
-    }
-
-    pub(crate) async fn changed(&self) {
-        self.changed.notified().await;
-    }
-
-    /// The writer applies this fact before handing the permit back to the reader.
-    pub(crate) fn resume(&self, key: StreamKey) -> ReadProgressSnapshot {
-        let mut state = self.state.lock();
-        let record = state.stream(key);
-        let resumed_at = self.clock.now();
-        let from = record
-            .paused_since
-            .take()
-            .expect("each read permit ends one pause");
-        record.paused = record
-            .paused
-            .saturating_add(resumed_at.saturating_duration_since(from));
-        record.resume_revision = record
-            .resume_revision
-            .checked_add(1)
-            .expect("read resume revision exhausted");
-        ReadProgressSnapshot {
-            node_execution: key.node_execution,
-            generation: key.generation,
-            resumed_at,
-            resume_revision: NonZeroU64::new(record.resume_revision)
-                .expect("positive resume revision"),
-        }
-    }
-
     /// Called once by the writer after the real join. A panicking poll keeps
     /// its gate until the failure has a position. A panicking decoder already
     /// has that position. Neither path authorizes an ordinary reconnect.
     pub(crate) fn settle(&self, key: StreamKey, panicked: bool) -> ReaderExit {
-        let (effect, wake) = {
+        let effect = {
             let mut state = self.state.lock();
             let record = state.stream(key);
             if record.closed {
@@ -485,12 +348,10 @@ impl Reception {
             let effect = record.effect;
             record.closed = true;
             record.position = None;
-            let wake = if record.polling {
-                self.end_poll(&mut state, key)
-            } else {
-                std::mem::take(&mut record.awaiting_snapshot)
-            };
-            (effect, wake)
+            if record.polling {
+                self.end_poll(&mut state, key);
+            }
+            effect
         };
         let (cause, original) = reader_failure(effect, panicked);
         (self.emit)(SubscriptionEvent::Content(Box::new(
@@ -500,9 +361,6 @@ impl Reception {
                 original,
             },
         )));
-        if wake {
-            self.changed.notify_one();
-        }
         ReaderExit::FailureQueued
     }
 

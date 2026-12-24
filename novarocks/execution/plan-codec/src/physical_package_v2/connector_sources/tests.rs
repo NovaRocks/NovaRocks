@@ -1046,7 +1046,7 @@ fn project(
                     sources.payload_inputs().len(),
                     sources.read_inputs().len()
                 ),
-                (1, 2, 0)
+                (1, 1, 0)
             );
             assert_eq!(
                 (
@@ -1058,10 +1058,10 @@ fn project(
                 (0, 0, 0, 1)
             );
             assert_eq!(target.handle, *recipe.payload());
-            assert!(!std::ptr::eq(&target.handle, recipe.payload()));
+            assert!(std::sync::Arc::ptr_eq(&target.handle, recipe.payload()));
             let target_id = payload_id(sources.payload_inputs(), &target.handle);
             let draft_id = payload_id(sources.payload_inputs(), recipe.payload());
-            assert_ne!(target_id, draft_id);
+            assert_eq!(target_id, draft_id);
             assert_eq!(
                 payloads.source_id_observed(&target.handle, &mut work)?,
                 target_id
@@ -1195,6 +1195,47 @@ fn actual_checked_data_and_metadata_read_sources_preserve_all_outer_payloads_and
         project(&package, &Control::default(), limits()).unwrap();
     }
 }
+#[test]
+fn equal_writer_bytes_from_distinct_targets_keep_distinct_definitions() {
+    let first = checked_writer();
+    let second = checked_writer();
+    let left = first.writes().values().next().unwrap().payload();
+    let right = second.writes().values().next().unwrap().payload();
+    assert_eq!(left, right);
+    assert!(!Arc::ptr_eq(left, right));
+
+    let control = Control::default();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode).unwrap();
+    let mut admit = |_: &TypeViewFacts| Ok(());
+    let mut budget = TypeViewBudget::new_in(&first, SOURCE, limits(), &mut admit, &work).unwrap();
+    let views = collect_package_type_views_in(&mut budget, &mut work).unwrap();
+    let writers = views.writer_sources_in(&mut budget, &mut work).unwrap();
+    let mut sources = collect_connector_sources_in(
+        &first,
+        &views,
+        &writers,
+        source_limits(),
+        &mut budget,
+        &mut work,
+    )
+    .unwrap();
+    let first_id = sources.payload(left, &mut work).unwrap();
+    let second_id = sources.payload(right, &mut work).unwrap();
+    assert_ne!(first_id, second_id);
+    assert_eq!(sources.payload(right, &mut work).unwrap(), second_id);
+    work.finish().unwrap();
+
+    let encoded = physical_connector_payload_v2::encode_connector_payloads(
+        sources.payload_inputs(),
+        SOURCE,
+        payload_limits(),
+        &control,
+    )
+    .unwrap();
+    assert_eq!(encoded.as_wire().len(), 2);
+    assert_eq!(encoded.as_wire()[0].payload, encoded.as_wire()[1].payload);
+}
+
 #[test]
 fn actual_checked_data_writer_preserves_node_handle_draft_and_large_field_loans() {
     project(&checked_writer(), &Control::default(), limits()).unwrap();

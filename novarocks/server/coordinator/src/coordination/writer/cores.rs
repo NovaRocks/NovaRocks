@@ -176,17 +176,13 @@ impl Writer {
                 ..
             }
         );
-        let message = port_projection::project_attempt_message(
-            &original,
-            &mut |id| {
-                self.failures
-                    .originals
-                    .get(&id)
-                    .cloned()
-                    .or_else(|| self.failures.sends.project_failure(id))
-            },
-            &mut |node, op, generation| active.roster.abort_receipt(node, op, generation),
-        )
+        let message = port_projection::project_attempt_message(&original, &mut |id| {
+            self.failures
+                .originals
+                .get(&id)
+                .cloned()
+                .or_else(|| self.failures.sends.project_failure(id))
+        })
         .map_err(attempt_fault)?;
         self.logical_input(LogicalInput::AttemptPort(Box::new(message)))?;
         if let Some(observation) = convergence {

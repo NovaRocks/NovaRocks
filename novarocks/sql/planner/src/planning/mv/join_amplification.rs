@@ -163,7 +163,7 @@ mod tests {
         key: &str,
         distinct: Option<(f64, StatisticsBasisRelation)>,
     ) -> StatisticsEvidence {
-        let version = StatisticsDataVersion::try_new(Bytes::from_static(version)).unwrap();
+        let version = StatisticsDataVersion::new(Bytes::from_static(version));
         let count = StatisticsMetricObservation::new(
             StatisticsMetricValue::U64(rows),
             version.clone(),
@@ -179,7 +179,7 @@ mod tests {
             let basis = if relation == StatisticsBasisRelation::Identical {
                 version.clone()
             } else {
-                StatisticsDataVersion::try_new(Bytes::from_static(b"unrelated")).unwrap()
+                StatisticsDataVersion::new(Bytes::from_static(b"unrelated"))
             };
             metrics.insert(
                 StatisticsMetric::ThetaNdv {
@@ -196,7 +196,7 @@ mod tests {
         }
         StatisticsEvidence::try_new(
             version,
-            StatisticsEvidenceRevision::try_new(Bytes::from_static(b"original-revision")).unwrap(),
+            StatisticsEvidenceRevision::new(Bytes::from_static(b"original-revision")),
             StatisticsRowCoverage::AllVisibleRows,
             metrics,
         )

@@ -24,16 +24,13 @@ use crate::resources::IcebergMetadataResources;
 use novarocks_connector_types::CreatePolicy;
 use novarocks_connector_types::{
     CatalogHandle, CatalogName, CatalogVersion, ConnectorMutationOperationId, ConnectorName,
-    ConnectorTableIdentity, ConnectorTableObjectId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    ConnectorTableIdentity, ConnectorTableObjectId,
 };
 
 fn context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + std::time::Duration::from_secs(60),
         novarocks_resource_api::stop::StopSource::new().view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("valid request context")
@@ -958,8 +955,6 @@ fn stage_preparation_waits_obey_the_original_deadline_and_stop_before_any_post()
                         std::time::Duration::from_millis(50)
                     },
                 stop.view(),
-                MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();

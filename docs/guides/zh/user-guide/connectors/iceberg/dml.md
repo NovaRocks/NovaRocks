@@ -257,6 +257,13 @@ v3 的 lineage 能力由格式版本决定。
 返回 `TABLE_ALREADY_EXISTS`。确定拒绝时清理本语句拥有的对象，结果未知时按
 [lake publication](lake-publication.md#不确定提交) 核对。
 
+## 大表定义与内部请求大小
+
+即使只插入一行，字段说明、列类型和分区信息也可能占用大量传输空间。读写请求携带的表定义不同，
+写入成功的表在读取时仍可能超过内部请求限制。遇到此类错误时，请核对投影列和完整任务请求的大小。
+如需调整 `novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes`，
+请同时核对 Coordinator 和各 Worker 的配置与可用内存。
+
 ## ✅ TRUNCATE TABLE
 
 发布目标 ref 的清空 snapshot，将所有 data / delete / DV 逻辑条目标为 DELETED，保留 schema 和历史

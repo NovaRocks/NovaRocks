@@ -382,8 +382,6 @@ impl TaskUpdateTransport for SplitDesk {
             ))));
         };
         let outcome = match flight.outcome.take()? {
-            // The attempt owns the retry of the unchanged operation.
-            SplitDeliverySettlement::Unknown(_) => return None,
             SplitDeliverySettlement::Accepted(node) => Ok(TaskUpdateOutcome::Accepted(node)),
             SplitDeliverySettlement::Rejected { reason, detail } => {
                 Ok(TaskUpdateOutcome::Rejected { reason, detail })

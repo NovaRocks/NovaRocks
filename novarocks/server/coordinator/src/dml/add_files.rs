@@ -205,31 +205,19 @@ fn finish(
 ) -> Result<u32, DmlError> {
     match engine.execute_add_files(prepared.handle.as_ref(), byte_author) {
         AddFilesOutcome::KnownCommitted {
-            receipt,
+            file_count,
             finalization,
             ..
-        } => committed(attempt, receipt.summary.file_count, finalization),
-        AddFilesOutcome::CommitUnknown {
-            failure: _,
-            evidence,
-        } => {
+        } => committed(attempt, file_count, finalization),
+        AddFilesOutcome::CommitUnknown { failure: original } => {
             let capability = attempt.begin_adjudication().map_err(DmlError::executor)?;
-            match engine.adjudicate_add_files(prepared.handle.as_ref(), &evidence) {
+            match engine.adjudicate_add_files(prepared.handle.as_ref()) {
                 AddFilesOutcome::KnownCommitted {
-                    receipt,
+                    file_count,
                     finalization,
                     ..
-                } => committed_after_adjudication(
-                    attempt,
-                    capability,
-                    receipt.summary.file_count,
-                    finalization,
-                ),
-                AddFilesOutcome::CommitUnknown { failure, .. }
-                | AddFilesOutcome::KnownUncommitted { failure }
-                | AddFilesOutcome::ContractFailure { failure, .. } => {
-                    unknown_after_adjudication(attempt, capability, failure)
-                }
+                } => committed_after_adjudication(attempt, capability, file_count, finalization),
+                _ => unknown_after_adjudication(attempt, capability, original),
             }
         }
         AddFilesOutcome::KnownUncommitted { failure }

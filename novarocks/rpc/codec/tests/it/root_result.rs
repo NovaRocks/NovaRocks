@@ -135,3 +135,24 @@ fn semantic_root_checks_client_source_width_profile_and_purpose() {
         assert!(root_result::decode_root_contract(&invalid, 2, FieldPath::root("root")).is_err());
     }
 }
+
+use novarocks_rpc_codec::root_write_commit_codec::{
+    WriteCommitCodecError, WriteCommitRecordHeader,
+};
+
+#[test]
+fn root_records_preserve_signed_target_ordinals() {
+    for target in [0, 4096, i32::MAX] {
+        let header = WriteCommitRecordHeader::fragment(target, 1).unwrap();
+        assert_eq!(
+            WriteCommitRecordHeader::parse(&header.bytes())
+                .unwrap()
+                .target(),
+            target
+        );
+    }
+    assert_eq!(
+        WriteCommitRecordHeader::fragment(-1, 1),
+        Err(WriteCommitCodecError::Target)
+    );
+}

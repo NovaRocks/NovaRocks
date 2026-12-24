@@ -218,7 +218,7 @@ fn table_rows(
         StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsMissing,
         StatisticsMissingKind, StatisticsNumericNature, StatisticsRowCoverage,
     };
-    let basis = StatisticsDataVersion::try_new(bytes::Bytes::from_static(b"cte-version")).unwrap();
+    let basis = StatisticsDataVersion::new(bytes::Bytes::from_static(b"cte-version"));
     let metrics = need
         .metrics()
         .iter()
@@ -249,8 +249,7 @@ fn table_rows(
         columns: table.columns.clone(),
         evidence: StatisticsEvidence::try_new(
             basis,
-            StatisticsEvidenceRevision::try_new(bytes::Bytes::from_static(b"cte-revision"))
-                .unwrap(),
+            StatisticsEvidenceRevision::new(bytes::Bytes::from_static(b"cte-revision")),
             StatisticsRowCoverage::AllVisibleRows,
             metrics,
         )

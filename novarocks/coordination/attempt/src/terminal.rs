@@ -29,26 +29,6 @@ use novarocks_coordination_types::{
     AttemptRequestToken, AttemptStopReason, MonotonicInstant, SelectedTaskTermination,
 };
 use novarocks_execution_types::{OperationKind, OperationOutcome};
-use std::time::Duration;
-
-/// Current SAME original owner/operation window. The Core constructs this
-/// directly from its protocol owner, never from a later ACK/renewed duration.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct OriginalHorizon {
-    observation: WorkerProcessId,
-    remaining: Option<Duration>,
-}
-impl OriginalHorizon {
-    pub(crate) fn new(observation: WorkerProcessId, remaining: Option<Duration>) -> Self {
-        Self {
-            observation,
-            remaining,
-        }
-    }
-    fn open(self) -> bool {
-        self.remaining.is_some_and(|remaining| !remaining.is_zero())
-    }
-}
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TerminalWake {
     /// A newly completed original round, including moved/notify/process-change
@@ -61,7 +41,6 @@ pub(crate) enum TerminalWake {
 pub(crate) struct TerminalFacts<'a> {
     pub(crate) success_ready: bool,
     pub(crate) selected_task: Option<&'a SelectedTaskTermination>,
-    pub(crate) horizon: Option<OriginalHorizon>,
     pub(crate) wake: TerminalWake,
 }
 #[derive(Clone, Debug)]
@@ -100,6 +79,7 @@ struct Pending {
     failure: AttemptFailure,
     observation: Option<WorkerProcessId>,
     allows_task: bool,
+    header_deadline: Option<MonotonicInstant>,
 }
 #[derive(Clone, Debug)]
 struct Stop {
@@ -163,7 +143,11 @@ impl TerminalController {
     }
     /// Only the first pending failure wins, except exact pre-ready Unknown
     /// may refine to a definite original failure. No string/class inference.
-    pub(crate) fn record_original_failure(&mut self, failure: AttemptFailure) -> bool {
+    pub(crate) fn record_original_failure(
+        &mut self,
+        failure: AttemptFailure,
+        header_deadline: Option<MonotonicInstant>,
+    ) -> bool {
         if self.selected.is_some() {
             return false;
         }
@@ -211,7 +195,8 @@ impl TerminalController {
                         error.as_ref(),
                         TaskExecutionError::NodeExecutionUnobservable {
                             state: NodeExecutionObservationFailure::ConnectionLost
-                                | NodeExecutionObservationFailure::Transport(_),
+                                | NodeExecutionObservationFailure::Transport(_)
+                                | NodeExecutionObservationFailure::Subscription(..),
                             ..
                         }
                     ),
@@ -233,22 +218,9 @@ impl TerminalController {
             failure,
             observation,
             allows_task,
+            header_deadline,
         });
         true
-    }
-    fn horizon(
-        &self,
-        view: Option<OriginalHorizon>,
-    ) -> Result<Option<OriginalHorizon>, TaskExecutionError> {
-        match self.observation() {
-            None => Ok(None),
-            Some(observation) => match view {
-                Some(view) if view.observation == observation => Ok(Some(view)),
-                _ => Err(TaskExecutionError::Schedule(
-                    "pre-ready decision lacks its same original operation horizon".into(),
-                )),
-            },
-        }
     }
     fn close_observation(&mut self) {
         if let Some(pending) = self.pending.as_mut() {
@@ -306,7 +278,6 @@ impl TerminalController {
             self.phase = ObservationPhase::Dormant;
             return Ok(self.publish(AttemptTerminal::Completed));
         }
-        let horizon = self.horizon(facts.horizon)?;
         // Cancellation wins over an unknown outcome but cannot overwrite
         // an original definitive rejection accepted in the same input cut.
         if !original_decision_turn
@@ -334,10 +305,8 @@ impl TerminalController {
             );
         }
         if let ObservationPhase::Waiting { expires_at } = self.phase {
-            let window = horizon.expect("checked original horizon");
             if facts.wake != TerminalWake::Round
                 && !now.has_reached(expires_at)
-                && window.open()
                 && self.stop.is_none()
             {
                 return Ok(TerminalDirective::Wait);
@@ -382,7 +351,6 @@ impl TerminalController {
         original: WorkerProcessId,
         sampled_at: MonotonicInstant,
         observation: MembershipObservation,
-        window: OriginalHorizon,
     ) -> Result<ReplyDisposition, TaskExecutionError> {
         let Some(flight) = self.sample else {
             return Ok(ReplyDisposition::Stale);
@@ -390,11 +358,7 @@ impl TerminalController {
         if flight.request != request {
             return Ok(ReplyDisposition::Stale);
         }
-        if flight.observation != original
-            || sampled_at < flight.issued_at
-            || sampled_at > now
-            || window.observation != flight.observation
-        {
+        if flight.observation != original || sampled_at < flight.issued_at || sampled_at > now {
             return Err(TaskExecutionError::Schedule(
                 "pre-ready process sample differs from its original request/timeline".into(),
             ));
@@ -415,12 +379,15 @@ impl TerminalController {
                 replacement,
             };
             self.close_observation();
-        } else if !window.open() {
-            self.close_observation();
+        } else if let Some(expires_at) = self
+            .pending
+            .as_ref()
+            .and_then(|p| p.header_deadline)
+            .filter(|&end| now < end)
+        {
+            self.phase = ObservationPhase::Waiting { expires_at };
         } else {
-            self.phase = ObservationPhase::Waiting {
-                expires_at: now.saturating_add(window.remaining.expect("open original horizon")),
-            };
+            self.close_observation();
         }
         Ok(ReplyDisposition::Applied)
     }

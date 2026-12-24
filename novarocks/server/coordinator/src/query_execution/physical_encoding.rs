@@ -2653,7 +2653,7 @@ mod tests {
     fn insert_candidate(
         columns: &[novarocks_catalog_types::schema::ColumnDef],
         token: impl Fn(usize) -> novarocks_connector_types::ConnectorWriteFieldToken,
-        handle: novarocks_connector_types::ConnectorEncodedPayload,
+        handle: std::sync::Arc<novarocks_connector_types::ConnectorEncodedPayload>,
         catalog: &str,
     ) -> novarocks_query::preparation::CompletedPhysicalPlanCandidate {
         use novarocks_plan_codec::physical_package_v2::CONSTANT_POLICY_FIXTURE;
@@ -2797,9 +2797,7 @@ mod tests {
             logical_type: None,
         };
         let target = &session.targets()[0];
-        let handle = session
-            .encode_writer_handle_payload(target.handle())
-            .unwrap();
+        let handle = session.writer_payload(target.ordinal()).unwrap();
         let candidate = insert_candidate(
             &[column],
             |_| ConnectorWriteFieldToken::from_bytes([1; 32]),
@@ -2872,7 +2870,7 @@ mod tests {
             bytes::Bytes::from_static(b"wide-statistics-owned-test-handle"),
         );
         let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
-        let candidate = insert_candidate(&columns, token, handle.clone(), "statistics");
+        let candidate = insert_candidate(&columns, token, handle.clone().into(), "statistics");
         let recipe = ConnectorWriteRecipeDraft::try_new(
             binding,
             handle,

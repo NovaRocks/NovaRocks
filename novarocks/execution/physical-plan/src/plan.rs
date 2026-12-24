@@ -585,7 +585,7 @@ pub enum SetOperationKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WriterTarget {
     /// Connector-private write handle with an exact public binding header.
-    pub handle: ConnectorEncodedPayload,
+    pub handle: std::sync::Arc<ConnectorEncodedPayload>,
     pub write_target_ordinal: WriteTargetOrdinal,
     pub input: Box<[ValueId]>,
     pub required_distribution: Distribution,

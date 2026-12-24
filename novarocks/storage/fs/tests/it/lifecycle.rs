@@ -209,9 +209,7 @@ fn terminal_reader_starts_no_new_io() {
 }
 
 use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_connector_types::{
-    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-};
+
 use novarocks_resource_api::stop::StopSource;
 
 #[tokio::test]
@@ -226,8 +224,6 @@ fn connector_request_cancellation_and_deadline_reach_file_operations() {
     let request = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         upstream.view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("request");
@@ -243,8 +239,6 @@ fn connector_request_cancellation_and_deadline_reach_file_operations() {
     let expired = ConnectorRequestContext::try_new(
         Instant::now() - Duration::from_millis(1),
         StopSource::new().view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("expired request");
@@ -263,8 +257,6 @@ async fn admitted_connector_stop_wakes_file_waiter() {
     let request = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         owner.view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("request");
@@ -288,8 +280,6 @@ async fn original_deadline_wakes_file_waiter_without_a_stop_request() {
     let request = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_millis(10),
         StopSource::new().view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("request");
@@ -306,8 +296,6 @@ async fn local_file_stop_wakes_waiter_without_stopping_connector_parent() {
     let request = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         owner.view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("request");

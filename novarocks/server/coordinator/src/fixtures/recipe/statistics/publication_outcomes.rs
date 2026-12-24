@@ -16,7 +16,7 @@
 // under the License.
 
 //! Nonempty decoded payloads use the original statistics publication author.
-//! The finite session authors explicit verdicts; missing receipts are not facts.
+//! The finite session supplies the original verdict and cleanup status.
 
 use super::*;
 use crate::statistics::attempt_executor::publication_fixture::OriginalStatisticsPublication;
@@ -30,9 +30,6 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::{
     CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId,
     ConnectorName, LocalConnectorBindingEpoch,
-};
-use novarocks_connector_types::{
-    StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt,
 };
 use novarocks_failure_types::FailureProjection;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -143,19 +140,7 @@ fn original_verdicts(
         PublicationOutcomeCase::CommittedFinalizationFailed => {
             ExternalMutationOutcome::KnownCommitted {
                 effect: ExternalMutationEffect::Applied,
-                receipt: StatisticsReceipt::try_new(
-                    descriptor.clone(),
-                    LocalConnectorBindingEpoch::from_bytes([41; 16]),
-                    ConnectorMutationOperationId::from_bytes([42; 16]),
-                    StatisticsDataVersion::try_new(Bytes::from_static(b"original-version-7"))
-                        .unwrap(),
-                    StatisticsEvidenceRevision::try_new(Bytes::from_static(
-                        b"original-finalization-1",
-                    ))
-                    .unwrap(),
-                    Bytes::from_static(b"same committed receipt"),
-                )
-                .unwrap(),
+                receipt: (),
                 finalization: ExternalMutationFinalization::Failed(cause.clone()),
                 cleanup: ExternalMutationFinalization::Complete,
             }
@@ -180,12 +165,10 @@ fn original_verdicts(
     let ready = match &outcome {
         ExternalMutationOutcome::KnownCommitted {
             effect,
-            receipt,
             finalization,
             ..
         } => StatisticsPublicationReady::Committed {
             effect: *effect,
-            receipt: receipt.clone(),
             finalization: finalization.clone(),
         },
         _ => StatisticsPublicationReady::Settled(outcome.clone()),

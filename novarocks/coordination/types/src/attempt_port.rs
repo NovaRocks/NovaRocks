@@ -22,7 +22,7 @@
 use crate::{AttemptActivationIdentity, MonotonicInstant, SelectedTaskTermination};
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::root_result::RootResultEnd;
-use novarocks_execution_types::{NodeExecutionRef, OperationOutcome, TaskIdentity, TaskStatus};
+use novarocks_execution_types::{NodeExecutionRef, TaskIdentity, TaskStatus};
 use std::num::NonZeroU64;
 
 /// Process-local request identity in the original activation.
@@ -136,17 +136,6 @@ pub enum AttemptRootFailure {
 pub struct AttemptRootProjection {
     pub status: TaskStatus,
     pub failure: AttemptRootFailure,
-}
-
-pub const ABORT_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AttemptIssueSettlement {
-    TransportOwned,
-    DefinitelyUnsent,
-    TransportUnknown,
-    PreWorkerRejected,
-    Worker(OperationOutcome),
 }
 
 /// Exact contribution references selected by the original attempt Core.

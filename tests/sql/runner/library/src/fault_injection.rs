@@ -836,6 +836,12 @@ where
                     deadline_cancel_sent = true;
                 }
                 drop(server);
+                // The local timeout bounds fault injection. Once it has fired,
+                // run_observed enforces the statement's own deadline. Only a
+                // shared deadline also covers completion and terminal cleanup.
+                let Some(deadline) = shared_deadline else {
+                    return Ok(());
+                };
                 loop {
                     if worker_fault_state.query_is_done() {
                         return Ok(());
@@ -1576,6 +1582,53 @@ mod tests {
         assert_eq!(
             &events[query_start..],
             &["query:start", "marker:fresh", "kill", "query:end"]
+        );
+    }
+
+    #[test]
+    fn injected_kill_does_not_cancel_a_statement_after_the_marker_timeout() {
+        let state = Arc::new((Mutex::new(ActiveQueryState::default()), Condvar::new()));
+        let cluster: Arc<Mutex<Box<dyn TestClusterOwner>>> =
+            Arc::new(Mutex::new(Box::new(ActiveQueryServerHandle {
+                state: Arc::clone(&state),
+            })));
+        let requests = Arc::new((Mutex::new(CancelQueryState::default()), Condvar::new()));
+        let (slot, http) = cancel_slot_for_test(requests.clone());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let outcome = execute_with_post_fragment_start_fault(
+            &kill_be_after_marker_meta(),
+            &cluster,
+            Some(slot.clone()),
+            None,
+            || {
+                let (lock, wake) = state.as_ref();
+                let mut query = lock.lock().unwrap();
+                query.fragment_started = true;
+                wake.notify_all();
+                let (query, _) = wake
+                    .wait_timeout_while(query, POST_FRAGMENT_START_TIMEOUT, |q| !q.killed)
+                    .unwrap();
+                assert!(query.killed);
+                drop(query);
+                let (lock, wake) = requests.as_ref();
+                let (observed, _) = wake
+                    .wait_timeout_while(
+                        lock.lock().unwrap(),
+                        POST_FRAGMENT_START_TIMEOUT + POST_FRAGMENT_START_POLL_INTERVAL,
+                        |s| !s.cancelled,
+                    )
+                    .unwrap();
+                observed.cancelled
+            },
+        );
+        // Retire the test HTTP listener with its expected DELETE.
+        if !requests.0.lock().unwrap().cancelled {
+            slot.cancel_until(deadline).unwrap();
+        }
+        http.join();
+        assert!(
+            !outcome.unwrap(),
+            "marker timeout cancelled the original query"
         );
     }
 
