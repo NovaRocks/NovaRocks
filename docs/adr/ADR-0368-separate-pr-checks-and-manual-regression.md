@@ -5,6 +5,10 @@ domain: [test-capabilities]
 status: active
 supersedes: [ADR-0188, ADR-0189]
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0384
+    scope: "Decision 2 on limiting PR documentation checks to committed files"
+    link: "ADR-0384-rebuild-generated-references-on-pull-requests.md"
 partially-supersedes:
   - id: ADR-0186
     scope: "PR admission, layer membership and disposition policy"
