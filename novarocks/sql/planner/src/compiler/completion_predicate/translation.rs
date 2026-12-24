@@ -32,6 +32,9 @@ use crate::common::BooleanOp;
 use crate::common::binary_operator::{
     permits_equality_substitution, typed_comparison, typed_in_list, typed_operands,
 };
+use crate::common::preimage::{self, Predicate};
+use crate::compiler::SqlFunctionCatalog;
+use novarocks_functions::preimage::Value;
 
 /// Exact carrier domains in which a connector scan can use ordinary comparison
 /// of its own column against a checked non-NULL constant.
@@ -44,6 +47,7 @@ fn supports_connector_scan_comparison(ty: &novarocks_physical_plan::ValueType) -
             return matches!(
                 temporal,
                 TemporalType::Time(_)
+                    | TemporalType::TimeWithTimeZone(_)
                     | TemporalType::Timestamp(_)
                     | TemporalType::TimestampWithTimeZone(_)
             );
@@ -82,13 +86,25 @@ mod tests;
 pub(in crate::compiler) struct Extraction {
     pub(in crate::compiler) summary: TupleDomain<u32>,
     pub(in crate::compiler) exact: bool,
+    pub(super) read_atom: bool,
 }
 
 impl Extraction {
+    /// A boolean or lexical wrapper can retain a precise domain without
+    /// being an eligible read atom itself.
+    fn wrapped(outcome: TranslationOutcome<Self>) -> Translation<Self> {
+        let Translated(mut extraction) = outcome else {
+            return Ok(Capacity);
+        };
+        extraction.read_atom = false;
+        Ok(Translated(extraction))
+    }
+
     fn unknown() -> Self {
         Self {
             summary: TupleDomain::all(),
             exact: false,
+            read_atom: false,
         }
     }
 }
@@ -106,9 +122,15 @@ pub(super) fn translate_connector(
     scan: &PlanScanNode,
     columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
     predicate: &TypedExpr,
+    functions: Option<&dyn SqlFunctionCatalog>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Translation<Extraction> {
-    Resolver::Connector { scan, columns }.translate(predicate, false, None, work)
+    Resolver::Connector {
+        scan,
+        columns,
+        functions,
+    }
+    .translate(predicate, false, None, work)
 }
 
 pub(in crate::compiler) fn translate_system(
@@ -129,6 +151,7 @@ type SystemLiteral<'a> =
 
 enum Resolver<'a> {
     Connector {
+        functions: Option<&'a dyn SqlFunctionCatalog>,
         scan: &'a PlanScanNode,
         columns: &'a BTreeMap<ColumnId, ConnectorPredicateColumn>,
     },
@@ -177,7 +200,7 @@ impl Resolver<'_> {
     ) -> Translation<Extraction> {
         work.step()?;
         if let Some(operand) = crate::common::negation::typed_boolean_operand(predicate) {
-            return self.translate(operand, !negated, env, work);
+            return Extraction::wrapped(self.translate(operand, !negated, env, work)?);
         }
         match &predicate.kind {
             ExprKind::Nested(inner) => self.translate(inner, negated, env, work),
@@ -185,7 +208,7 @@ impl Resolver<'_> {
                 let Some((expr, defining)) = resolve(predicate, env) else {
                     return Ok(Translated(Extraction::unknown()));
                 };
-                self.translate(expr, negated, defining, work)
+                Extraction::wrapped(self.translate(expr, negated, defining, work)?)
             }
             ExprKind::Let {
                 binding,
@@ -197,7 +220,7 @@ impl Resolver<'_> {
                     initializer,
                     defining: env,
                 };
-                self.translate(body, negated, Some(&scope), work)
+                Extraction::wrapped(self.translate(body, negated, Some(&scope), work)?)
             }
             ExprKind::BooleanConnective { left, op, right } => {
                 if (*op == BooleanOp::Or) != negated {
@@ -215,6 +238,7 @@ impl Resolver<'_> {
                 Ok(Translated(Extraction {
                     summary,
                     exact: a.exact && b.exact,
+                    read_atom: false,
                 }))
             }
             _ => {
@@ -266,6 +290,7 @@ impl Resolver<'_> {
             return Ok(Translated(Extraction {
                 summary: TupleDomain::all(),
                 exact: all_exact,
+                read_atom: false,
             }));
         }
         // Test the original branches. Intermediate column unions may have
@@ -304,6 +329,7 @@ impl Resolver<'_> {
         Ok(Translated(Extraction {
             summary: branches.pop().unwrap_or_else(TupleDomain::none),
             exact,
+            read_atom: false,
         }))
     }
 
@@ -312,9 +338,9 @@ impl Resolver<'_> {
         expression: &TypedExpr,
         env: Environment<'_>,
     ) -> Option<ConnectorPredicateColumn> {
-        let (expression, env) = resolve(expression, env)?;
+        let (expression, _) = resolve(expression, env)?;
         match self {
-            Self::Connector { scan, columns } => lower_column(scan, columns, expression, env),
+            Self::Connector { scan, columns, .. } => lower_column(scan, columns, expression),
             Self::System { column, .. } => column(expression),
         }
     }
@@ -357,6 +383,94 @@ impl Resolver<'_> {
         }
     }
 
+    fn preimage_atom(
+        &self,
+        predicate: &TypedExpr,
+        env: Environment<'_>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Translation<Option<AtomDomain>> {
+        let Self::Connector {
+            scan,
+            columns,
+            functions: Some(functions),
+        } = self
+        else {
+            return Ok(Translated(None));
+        };
+        let Some(analysis) = preimage::typed(
+            predicate,
+            env,
+            resolve,
+            |source| lower_column(scan, columns, source),
+            *functions,
+            work,
+        )?
+        else {
+            return Ok(Translated(None));
+        };
+        let column = analysis.leaf;
+        let ty = column.value_type;
+        let value = |v| -> Result<ConnectorValue, SqlCompileError> {
+            match (ty, v) {
+                (ConnectorValueType::Date, Value::Date(d)) => Ok(ConnectorValue::Date(d)),
+                (ConnectorValueType::BigInt, Value::BigInt(n)) => Ok(ConnectorValue::BigInt(n)),
+                (ConnectorValueType::Temporal(data_type), Value::Temporal(value)) => {
+                    Ok(ConnectorValue::Temporal { data_type, value })
+                }
+                _ => Err(SqlCompileError::Compilation(
+                    "preimage endpoint differs from the scan column type".into(),
+                )),
+            }
+        };
+        let null_check = matches!(analysis.predicate, Predicate::Null { .. });
+        let domain = match analysis.predicate {
+            Predicate::Null { negated: true } => Domain::not_null(ty),
+            Predicate::Null { negated: false } => Domain::only_null(ty),
+            Predicate::Values(set) => {
+                let bound = |b| -> Result<Bound, SqlCompileError> {
+                    Ok(match b {
+                        std::ops::Bound::Unbounded => Bound::Unbounded,
+                        std::ops::Bound::Included(v) => Bound::Inclusive(value(v)?),
+                        std::ops::Bound::Excluded(v) => Bound::Exclusive(value(v)?),
+                    })
+                };
+                if set.ranges().len() > MAX_VALUE_SET_RANGES {
+                    return Ok(Capacity);
+                }
+                let mut ranges = Vec::with_capacity(set.ranges().len());
+                for r in set.ranges() {
+                    work.step()?;
+                    ranges.push(
+                        Range::try_new(ty, bound(r.low)?, bound(r.high)?)
+                            .map_err(connector_error)?,
+                    );
+                }
+                Domain::new(
+                    ValueSet::of_ranges(ty, ranges).map_err(connector_error)?,
+                    false,
+                )
+            }
+            Predicate::Points(points) => {
+                let mut values = Vec::with_capacity(points.len());
+                for point in points {
+                    work.step()?;
+                    values.push(value(point)?);
+                }
+                Domain::new(
+                    ValueSet::of_values(ty, values).map_err(connector_error)?,
+                    false,
+                )
+            }
+        };
+        Ok(Translated(Some(AtomDomain {
+            column: column.ordinal,
+            domain,
+            exact_true_set: analysis.exact,
+            read_atom: !null_check,
+            null_check,
+        })))
+    }
+
     fn lower_atom_with_literal(
         &self,
         predicate: &TypedExpr,
@@ -366,7 +480,7 @@ impl Resolver<'_> {
         let connector = matches!(self, Self::Connector { .. });
         if let ExprKind::IsNull { expr, negated } = &predicate.kind {
             let Some(column) = self.column(expr, env) else {
-                return Ok(Translated(None));
+                return self.preimage_atom(predicate, env, work);
             };
             return Ok(Translated(Some(AtomDomain {
                 column: column.ordinal,
@@ -377,12 +491,15 @@ impl Resolver<'_> {
                 },
                 exact_true_set: true,
                 null_check: true,
+                read_atom: true,
             })));
         }
         let ExprKind::FunctionCall { binding, .. } = &predicate.kind else {
             return Ok(Translated(None));
         };
-        let (column, domain) = if let Some((op, [left, right])) = typed_comparison(predicate) {
+        let (column, domain, read_atom) = if let Some((op, [left, right])) =
+            typed_comparison(predicate)
+        {
             let Some((operator, _)) = typed_operands(predicate) else {
                 return Ok(Translated(None));
             };
@@ -405,7 +522,7 @@ impl Resolver<'_> {
             } else if let Some(column) = self.column(right, env) {
                 (column, reverse_comparison(op), left)
             } else {
-                return Ok(Translated(None));
+                return self.preimage_atom(predicate, env, work);
             };
             if !column.value_type.is_orderable() && !matches!(op, BinOp::Eq | BinOp::Ne) {
                 return Ok(Translated(None));
@@ -419,6 +536,14 @@ impl Resolver<'_> {
             (
                 column,
                 comparison_domain(column.value_type, op, value).map_err(connector_error)?,
+                left.value_type.data_type() == right.value_type.data_type()
+                    && left.value_type.value_type().temporal()
+                        == right.value_type.value_type().temporal()
+                    && !literal.value_type.nullable()
+                    && matches!(
+                        unnest(literal).kind,
+                        ExprKind::Literal(_) | ExprKind::Constant(_)
+                    ),
             )
         } else if let Some((probe, candidates)) = typed_in_list(predicate) {
             // typed_in_list has established the operator identity. Check the
@@ -447,14 +572,14 @@ impl Resolver<'_> {
             {
                 return Ok(Translated(None));
             }
-            let Some(column) = self.column(probe, env) else {
-                return Ok(Translated(None));
-            };
             if candidates.len() > MAX_VALUE_SET_DISCRETE_VALUES
                 || candidates.len() > MAX_VALUE_SET_RANGES
             {
                 return Ok(Capacity);
             }
+            let Some(column) = self.column(probe, env) else {
+                return self.preimage_atom(predicate, env, work);
+            };
             let mut values = Vec::with_capacity(candidates.len());
             let mut nullable = false;
             for candidate in candidates {
@@ -489,7 +614,7 @@ impl Resolver<'_> {
                 return Ok(Translated(None));
             }
             let set = ValueSet::of_values(column.value_type, values).map_err(connector_error)?;
-            (column, Domain::new(set, false))
+            (column, Domain::new(set, false), !nullable)
         } else {
             return Ok(Translated(None));
         };
@@ -498,6 +623,7 @@ impl Resolver<'_> {
             domain,
             exact_true_set: true,
             null_check: false,
+            read_atom,
         })))
     }
 }
@@ -507,6 +633,7 @@ struct AtomDomain {
     domain: Domain,
     exact_true_set: bool,
     null_check: bool,
+    read_atom: bool,
 }
 
 impl AtomDomain {
@@ -533,6 +660,7 @@ impl AtomDomain {
         Ok(Translated(Extraction {
             summary,
             exact: self.exact_true_set,
+            read_atom: self.read_atom,
         }))
     }
 }

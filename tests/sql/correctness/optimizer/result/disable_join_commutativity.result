@@ -24,7 +24,7 @@ PLAN FRAGMENT 1
     3:SCAN ${case_db}.lineorder (alias=lo) stats={rows=20000}
          TABLE: ${case_db}.lineorder
          connector-filter scan=cr0 disposition=pruning-only
-           connector-constraint occurrence=0 column=lo_datekey ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+           connector-constraint occurrence=0 column=lo_datekey ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
          columns: lo_orderkey, lo_datekey
          min-max stats
          predicates: lo.lo_datekey IS NOT NULL
@@ -40,7 +40,7 @@ PLAN FRAGMENT 2
 5:SCAN ${case_db}.date_dim (alias=d) stats={rows=2}
      TABLE: ${case_db}.date_dim
      connector-filter scan=cr1 disposition=pruning-only
-       connector-constraint occurrence=0 column=d_datekey ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=d_datekey ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: d_datekey, d_year
      min-max stats
      predicates: d.d_datekey IS NOT NULL
@@ -71,7 +71,7 @@ PLAN FRAGMENT 1
     3:SCAN ${case_db}.date_dim (alias=d) stats={rows=2}
          TABLE: ${case_db}.date_dim
          connector-filter scan=cr0 disposition=pruning-only
-           connector-constraint occurrence=0 column=d_datekey ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+           connector-constraint occurrence=0 column=d_datekey ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
          columns: d_datekey, d_year
          min-max stats
          predicates: d.d_datekey IS NOT NULL
@@ -87,7 +87,7 @@ PLAN FRAGMENT 2
 5:SCAN ${case_db}.lineorder (alias=lo) stats={rows=20000}
      TABLE: ${case_db}.lineorder
      connector-filter scan=cr1 disposition=pruning-only
-       connector-constraint occurrence=0 column=lo_datekey ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=lo_datekey ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: lo_orderkey, lo_datekey
      min-max stats
      predicates: lo.lo_datekey IS NOT NULL

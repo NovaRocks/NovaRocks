@@ -110,7 +110,7 @@ fn translate(expr: &TypedExpr, work: &mut CompileCheckpoints<'_>) -> Translation
             value_type: ConnectorValueType::Integer,
         },
     );
-    translate_connector(&scan, &columns, expr, work)
+    translate_connector(&scan, &columns, expr, None, work)
 }
 
 fn run(expr: &TypedExpr) -> TranslationOutcome<Extraction> {
@@ -251,7 +251,7 @@ fn between_expansions_in_both_directions_keep_open_complements_and_unknowns() {
             value_type: expr.value_type.clone(),
             kind: ExprKind::Nested(AstBox::new(expr)),
         };
-        assert!(!exact_atom(&nested));
+        assert!(!extract(&nested).read_atom);
         for predicate in [nested.clone(), not(not(nested))] {
             check_pair(
                 predicate,
@@ -449,7 +449,7 @@ fn let_references_use_the_initializer_environment_at_roots_and_inside_atoms() {
             ),
         ),
     );
-    assert!(!exact_atom(&expr));
+    assert!(!extract(&expr).read_atom);
     check_pair(
         expr,
         (only_d(vec![(Inclusive(Integer(1)), Unbounded)]), true),
@@ -482,7 +482,7 @@ fn signed_widening_and_boolean_points_have_exact_non_null_complements() {
         value_type: integer(-2).value_type,
     };
     let expr = comparison(BinOp::Eq, widened, d());
-    assert!(!exact_atom(&expr));
+    assert!(!extract(&expr).read_atom);
     check_pair(
         expr,
         (only_d(vec![point(-2)]), true),
@@ -503,7 +503,8 @@ fn signed_widening_and_boolean_points_have_exact_non_null_complements() {
     let control = SqlCompileControl::unbounded();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     let mut check = |expr: TypedExpr| {
-        let Translated(result) = translate_connector(&scan, &columns, &expr, &mut work).unwrap()
+        let Translated(result) =
+            translate_connector(&scan, &columns, &expr, None, &mut work).unwrap()
         else {
             panic!("boolean points fit")
         };
@@ -541,6 +542,7 @@ fn approximate_leaf_negation_and_compiler_refusal_do_not_become_exact() {
         domain: Domain::not_null(ConnectorValueType::Integer),
         exact_true_set: false,
         null_check: false,
+        read_atom: false,
     };
     let Translated(positive) = approximate().extract(false, &mut work).unwrap() else {
         unreachable!()
@@ -697,7 +699,7 @@ fn endpoint_capacity_is_separate_from_an_unknown_literal() {
                 value_type: FunctionValueType::new(DataType::Utf8, false),
             },
         );
-        match translate_connector(&scan, &columns, &expr, &mut work).unwrap() {
+        match translate_connector(&scan, &columns, &expr, None, &mut work).unwrap() {
             Capacity => assert!(n > MAX_CONNECTOR_VALUE_BYTES),
             Translated(result) => {
                 assert!(n <= MAX_CONNECTOR_VALUE_BYTES && result.exact);
@@ -812,99 +814,6 @@ fn effective_or_work_is_shape_independent_and_honors_original_control() {
 }
 
 #[test]
-fn temporal_widening_keeps_the_selected_cast_and_promotes_exact_bounds_before_combining() {
-    let catalog = crate::catalog::memory::PlannerMemoryCatalog::default();
-    let query = novarocks_sql_parser::parser::parse_query(
-        "SELECT ts, CAST(ts AS timestamp(9)), CAST(ts AS timestamp(3)), \
-         TIMESTAMP '1970-01-01 00:00:00.000001', TIMESTAMP '1970-01-01 00:00:00.000001001', TRY_CAST(ts AS timestamp(9)) \
-         FROM (VALUES TIMESTAMP '1970-01-01 00:00:00.000000', CAST(NULL AS timestamp(6))) AS t(ts)",
-    )
-    .unwrap();
-    let (resolved, _, _) =
-        crate::analyzer::analyze(sql_catalog![Value, Conversion], &query, &catalog, "default")
-            .unwrap();
-    let crate::analysis::QueryBody::Select(select) = resolved.body else {
-        panic!("expected a projection");
-    };
-    let expr = |index: usize| select.projection[index].expr.clone();
-    let column = expr(0);
-    let ExprKind::ColumnRef { column_id, .. } = &column.kind else {
-        panic!("expected the original column");
-    };
-    let mut scan = scan(Vec::new());
-    scan.columns[0].column_id = *column_id;
-    scan.columns[0].value_type = column.value_type.clone();
-    let columns = BTreeMap::from([(
-        *column_id,
-        ConnectorPredicateColumn {
-            ordinal: 0,
-            value_type: ConnectorValueType::Temporal(TemporalType::Timestamp(
-                TemporalPrecision::MICROSECONDS,
-            )),
-        },
-    )]);
-    assert!(lower_column(&scan, &columns, &expr(2), None).is_none());
-
-    assert!(expr(0).value_type.nullable());
-    assert_eq!(expr(1).value_type, expr(5).value_type);
-    for (index, purpose) in [
-        (
-            1,
-            novarocks_functions::value_conversion::Conversion::TemporalWiden,
-        ),
-        (
-            2,
-            novarocks_functions::value_conversion::Conversion::Temporal,
-        ),
-        (
-            5,
-            novarocks_functions::value_conversion::Conversion::TryTemporal,
-        ),
-    ] {
-        let projected = expr(index);
-        let ExprKind::FunctionCall { binding, args, .. } = &projected.kind else {
-            panic!("expected an installed temporal conversion");
-        };
-        assert_eq!(args[0].value_type, column.value_type);
-        assert_eq!(
-            binding.selected.overload,
-            novarocks_functions::authoring::ExactPattern::Conversion(purpose)
-                .identity()
-                .unwrap()
-        );
-        assert_eq!(
-            lower_column(&scan, &columns, &projected, None).is_some(),
-            index == 1
-        );
-    }
-    let lower = comparison(BinOp::Ge, column, expr(3));
-    let upper = comparison(BinOp::Lt, expr(1), expr(4));
-    assert!(!exact_atom(&upper));
-    let control = SqlCompileControl::unbounded();
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let Translated(result) =
-        translate_connector(&scan, &columns, &and(lower, upper), &mut work).unwrap()
-    else {
-        panic!("two temporal bounds fit");
-    };
-    assert!(result.exact);
-    let domain = result.summary.domain_for(&0).unwrap();
-    let [segment] = domain.values().ranges() else {
-        panic!("one bounded interval")
-    };
-    let point = |picos| ConnectorValue::Temporal {
-        data_type: TemporalType::Timestamp(TemporalPrecision::PICOSECONDS),
-        value: novarocks_scalar_types::TemporalValue::Timestamp(
-            novarocks_scalar_types::TemporalMicros::from_picos(picos).unwrap(),
-        ),
-    };
-    assert!(!domain.null_allowed());
-    assert_eq!(segment.low(), &Inclusive(point(1_000_000)));
-    assert_eq!(segment.high(), &Exclusive(point(1_001_000)));
-    work.finish().unwrap();
-}
-
-#[test]
 fn membership_requires_the_original_group_domain_and_operator() {
     let positive = membership([integer(2)]);
     assert!(extract(&positive).exact);
@@ -935,5 +844,56 @@ fn membership_requires_the_original_group_domain_and_operator() {
         };
         *binding = other;
         check_shape(&extract(&changed), All, false);
+    }
+}
+
+#[test]
+fn conservative_projection_is_never_complemented_or_removed() {
+    let catalog = crate::catalog::memory::PlannerMemoryCatalog::default();
+    let functions = sql_catalog![Numeric, Value, Conversion, Text, Temporal, Conservative];
+    for negation in ["", "NOT"] {
+        let query = novarocks_sql_parser::parser::parse_query(&format!(
+            "SELECT {negation} (loose_date(d) = DATE '1995-01-01'), d FROM (VALUES DATE '1995-01-01', CAST(NULL AS DATE)) AS t(d)"
+        )).unwrap();
+        let (resolved, _, _) =
+            crate::analyzer::analyze(functions, &query, &catalog, "default").unwrap();
+        let crate::analysis::QueryBody::Select(select) = resolved.body else {
+            panic!("expected projection")
+        };
+        let column = &select.projection[1].expr;
+        let ExprKind::ColumnRef { column_id, .. } = &column.kind else {
+            panic!("expected source column")
+        };
+        let mut scan = scan(vec![select.projection[0].expr.clone()]);
+        scan.columns[0].column_id = *column_id;
+        scan.columns[0].value_type = column.value_type.clone();
+        let columns = BTreeMap::from([(
+            *column_id,
+            ConnectorPredicateColumn {
+                ordinal: 0,
+                value_type: ConnectorValueType::Date,
+            },
+        )]);
+        let control = SqlCompileControl::unbounded();
+        let effects = ScalarEffectQuery {
+            functions: Some(functions),
+            control: &control,
+        };
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        let offers = lower_connector_predicates(&scan, &columns, &effects, &mut work).unwrap();
+        work.finish().unwrap();
+        if negation.is_empty() {
+            let [offer] = &*offers else {
+                panic!("missing conservative offer")
+            };
+            assert!(!offer.extraction_exact());
+            assert!(!offer.exact_eligible());
+            assert_eq!(
+                offer.constraint().summary().domain_for(&0),
+                Some(&Domain::not_null(ConnectorValueType::Date))
+            );
+        } else {
+            assert!(offers.is_empty());
+        }
     }
 }

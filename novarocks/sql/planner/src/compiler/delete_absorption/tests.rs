@@ -30,7 +30,7 @@ use arrow::datatypes::DataType;
 use novarocks_catalog_types::schema::ColumnDef;
 
 fn probe(predicate: &str) -> DeleteAbsorption {
-    let installation = installation![Numeric, Value, Conversion, Text];
+    let installation = installation![Numeric, Value, Conversion, Text, Temporal, Conservative];
 
     let control = SqlCompileControl::unbounded();
     let request = SqlDmlCatalogPreparation::try_new(
@@ -181,6 +181,37 @@ fn delete_probes_accept_actual_values_from_nullable_constants() {
         assert_eq!(
             need.filter().summary().domain_for(&column.ordinal()),
             Some(&Domain::single_value(value).unwrap()),
+            "{predicate}"
+        );
+    }
+}
+
+#[test]
+fn calendar_delete_requires_every_original_predicate_and_an_exact_preimage() {
+    for predicate in ["year(dt)=1995", "year(dt) IN (1995,1997)", "year(dt)<>1995"] {
+        let DeleteAbsorption::Filter(need) = probe(predicate) else {
+            panic!("expected exact filter for {predicate}")
+        };
+        assert!(!need.predicates().is_empty());
+        assert!(
+            need.predicates()
+                .iter()
+                .all(|offer| offer.extraction_exact() && offer.exact_eligible())
+        );
+    }
+    assert!(matches!(
+        probe("date_trunc('month',dt)=DATE '1995-01-15'"),
+        DeleteAbsorption::Empty
+    ));
+    for predicate in [
+        "loose_date(dt)=DATE '1995-01-01'",
+        "id=1 AND loose_date(dt)=DATE '1995-01-01'",
+        "(id=1 AND year(dt)=1995) OR (id=2 AND year(dt)=1997)",
+        "year(dt)=1995 AND id%2=0",
+        "year(dt) NOT IN (1995,NULL)",
+    ] {
+        assert!(
+            matches!(probe(predicate), DeleteAbsorption::RowLevel),
             "{predicate}"
         );
     }

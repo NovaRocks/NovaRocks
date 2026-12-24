@@ -640,6 +640,7 @@ impl fmt::Debug for ConnectorReadRelationNeed {
 pub struct ConnectorReadPredicateNeed {
     occurrence: ConnectorPredicateOccurrenceId,
     constraint: Constraint<u32>,
+    extraction_exact: bool,
     exact_eligible: bool,
 }
 
@@ -647,17 +648,20 @@ impl ConnectorReadPredicateNeed {
     pub(super) const fn new(
         occurrence: ConnectorPredicateOccurrenceId,
         constraint: Constraint<u32>,
+        extraction_exact: bool,
+        exact_eligible: bool,
     ) -> Self {
         Self {
             occurrence,
             constraint,
-            exact_eligible: true,
+            extraction_exact,
+            exact_eligible,
         }
     }
 
-    pub(super) const fn with_exact_eligibility(mut self, exact_eligible: bool) -> Self {
-        self.exact_eligible = exact_eligible;
-        self
+    /// Whether the translated domain represents the original TRUE set.
+    pub const fn extraction_exact(&self) -> bool {
+        self.extraction_exact
     }
 
     pub const fn exact_eligible(&self) -> bool {
@@ -678,6 +682,7 @@ impl fmt::Debug for ConnectorReadPredicateNeed {
         formatter
             .debug_struct("ConnectorReadPredicateNeed")
             .field("occurrence", &self.occurrence)
+            .field("extraction_exact", &self.extraction_exact)
             .field("exact_eligible", &self.exact_eligible)
             .field(
                 "summary_columns",
@@ -2238,6 +2243,7 @@ pub(crate) struct ConnectorFilterDisplay {
 #[derive(Debug, Eq, PartialEq)]
 pub(crate) struct ConnectorConstraintDisplay {
     pub(crate) constraint: Constraint<u32>,
+    pub(crate) extraction_exact: bool,
     pub(crate) exact_eligible: bool,
     pub(crate) guarantee: ScanFilterDecision,
 }
@@ -2305,6 +2311,7 @@ impl SqlDisplayAnnotation {
                         occurrence,
                         ConnectorConstraintDisplay {
                             constraint: predicate.constraint,
+                            extraction_exact: predicate.extraction_exact,
                             exact_eligible: predicate.exact_eligible,
                             guarantee: guarantees[&occurrence],
                         },
@@ -3905,7 +3912,7 @@ pub mod fixtures {
         occurrence: super::ConnectorPredicateOccurrenceId,
         constraint: super::Constraint<u32>,
     ) -> super::ConnectorReadPredicateNeed {
-        super::ConnectorReadPredicateNeed::new(occurrence, constraint)
+        super::ConnectorReadPredicateNeed::new(occurrence, constraint, true, true)
     }
 
     pub fn connector_read_column_need(

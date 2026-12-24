@@ -200,7 +200,7 @@ PLAN FRAGMENT 1
       5:SCAN ${case_db}.topn_outer_left (alias=l) stats={rows=90000}
            TABLE: ${case_db}.topn_outer_left
            connector-filter scan=cr0 disposition=pruning-only
-             connector-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+             connector-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
            columns: id, score
            min-max stats
            predicates: l.id IS NOT NULL
@@ -216,7 +216,7 @@ PLAN FRAGMENT 2
 7:SCAN ${case_db}.topn_outer_right (alias=r) stats={rows=900}
      TABLE: ${case_db}.topn_outer_right
      connector-filter scan=cr1 disposition=pruning-only
-       connector-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: id, payload
      min-max stats
      predicates: r.id IS NOT NULL

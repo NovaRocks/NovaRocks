@@ -17,7 +17,7 @@
 
 //! Pure lowering of scan predicate occurrences into connector needs.
 //! Column identity comes from the original scan projection or declaration.
-//! Only a separate proof on the physical root can authorize its removal.
+//! The original root shape determines read eligibility independently of extraction precision.
 
 mod translation;
 use super::SqlCompileError;
@@ -79,7 +79,7 @@ fn lower_connector_conjunction(
             continue;
         }
         let TranslationOutcome::Translated(extracted) =
-            translate_connector(scan, columns, predicate, work)?
+            translate_connector(scan, columns, predicate, effects.functions, work)?
         else {
             continue;
         };
@@ -94,15 +94,14 @@ fn lower_connector_conjunction(
         let occurrence = u32::try_from(ordinal)
             .map_err(|_| SqlCompileError::Compilation("scan predicate ordinal overflow".into()))?;
         // The DELETE probe has a separate proof for complete source coverage.
-        // A read may only eliminate the executable root of a physical atom.
-        let eligible = extracted.exact && (delete_probe || exact_atom(predicate));
-        predicates.push(
-            ConnectorReadPredicateNeed::new(
-                ConnectorPredicateOccurrenceId::new(occurrence),
-                Constraint::of_summary(extracted.summary),
-            )
-            .with_exact_eligibility(eligible),
-        );
+        // A read may only eliminate the executable root of an eligible atom.
+        let eligible = extracted.exact && (delete_probe || extracted.read_atom);
+        predicates.push(ConnectorReadPredicateNeed::new(
+            ConnectorPredicateOccurrenceId::new(occurrence),
+            Constraint::of_summary(extracted.summary),
+            extracted.exact,
+            eligible,
+        ));
         accepted = combined;
     }
     Ok(predicates.into_boxed_slice())
@@ -167,56 +166,11 @@ fn complete_datetime_offer(
     ))
 }
 
-/// Prove that the original expression, rather than its transported domain,
-/// has the closed comparison or intrinsic shape accepted by physical plans.
-fn exact_atom(predicate: &TypedExpr) -> bool {
-    let predicate = unnest(predicate);
-    let is_column = |expr: &TypedExpr| matches!(unnest(expr).kind, ExprKind::ColumnRef { .. });
-    let is_literal = |expr: &TypedExpr| {
-        !expr.value_type.nullable()
-            && matches!(
-                unnest(expr).kind,
-                ExprKind::Literal(_) | ExprKind::Constant(_)
-            )
-    };
-    if let Some((_, [left, right])) = crate::common::binary_operator::typed_comparison(predicate) {
-        return left.value_type.data_type() == right.value_type.data_type()
-            && left.value_type.value_type().temporal() == right.value_type.value_type().temporal()
-            && ((is_column(left) && is_literal(right)) || (is_literal(left) && is_column(right)));
-    }
-    if let Some((probe, candidates)) = crate::common::binary_operator::typed_in_list(predicate) {
-        return is_column(probe) && candidates.iter().all(is_literal);
-    }
-    match &predicate.kind {
-        ExprKind::IsNull { expr, .. } => is_column(expr),
-        _ => false,
-    }
-}
-
 fn lower_column(
     scan: &PlanScanNode,
     columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
-    expression: &TypedExpr,
-    env: Environment<'_>,
+    source: &TypedExpr,
 ) -> Option<ConnectorPredicateColumn> {
-    let expression = unnest(expression);
-    let (source, widened) = if let ExprKind::FunctionCall { binding, args, .. } = &expression.kind {
-        let [source] = &args[..] else { return None };
-        let original = source.value_type.value_type().temporal()?;
-        let widened = expression.value_type.value_type().temporal()?;
-        use novarocks_functions::value_conversion as owner;
-        if !owner::is_lossless_temporal_widening(
-            &binding.function_id,
-            &binding.selected,
-            &source.value_type,
-            &expression.value_type,
-        ) {
-            return None;
-        }
-        (resolve(source, env)?.0, Some((original, widened)))
-    } else {
-        (expression, None)
-    };
     let ExprKind::ColumnRef { column_id, .. } = &source.kind else {
         return None;
     };
@@ -231,13 +185,7 @@ fn lower_column(
     // vocabulary cannot represent even an IS NULL domain over that type.
     // Keep the exact SQL predicate as an engine residual instead of emitting
     // a constraint that the RPC decoder must reject.
-    let mut column = *columns.get(column_id)?;
-    if let Some((original, widened)) = widened {
-        if column.value_type != ConnectorValueType::Temporal(original) {
-            return None;
-        }
-        column.value_type = ConnectorValueType::Temporal(widened);
-    }
+    let column = *columns.get(column_id)?;
     column.value_type.is_comparable().then_some(column)
 }
 

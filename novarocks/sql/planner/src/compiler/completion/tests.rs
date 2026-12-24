@@ -253,6 +253,8 @@ fn connector_need_named(
             ConnectorReadPredicateNeed::new(
                 ConnectorPredicateOccurrenceId::new(*occurrence),
                 predicate_constraint(i64::from(*occurrence)),
+                true,
+                true,
             )
         })
         .collect::<Vec<_>>();
@@ -812,6 +814,8 @@ fn connector_need_builds_one_exact_combined_filter_from_occurrences() {
                 )]))
                 .unwrap(),
             ),
+            true,
+            true,
         )],
         None,
     );

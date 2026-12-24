@@ -3547,13 +3547,14 @@ pub(super) fn render_connector_filter(
     ))?;
     for (position, predicate) in &filter.predicates {
         let occurrence = position.get();
+        let extracted = predicate.extraction_exact;
         let exact = predicate.exact_eligible;
         let guarantee = scan_filter_decision(predicate.guarantee);
         let summary = predicate.constraint.summary();
         if summary.is_none() || summary.is_all() {
             let kind = if summary.is_none() { "none" } else { "all" };
             lines.push(format_args!(
-                "{pad}  connector-constraint occurrence={occurrence} summary={kind} exact_eligible={exact} sql_guarantee={guarantee}"
+                "{pad}  connector-constraint occurrence={occurrence} summary={kind} exact_eligible={exact} sql_guarantee={guarantee} extraction_exact={extracted}"
             ))?;
             continue;
         }
@@ -3564,7 +3565,7 @@ pub(super) fn render_connector_filter(
                 )
             })?;
             lines.push(format_args!(
-                "{pad}  connector-constraint occurrence={occurrence} column={} ordinal={ordinal} values={} null_allowed={} exact_eligible={exact} sql_guarantee={guarantee}",
+                "{pad}  connector-constraint occurrence={occurrence} column={} ordinal={ordinal} values={} null_allowed={} exact_eligible={exact} sql_guarantee={guarantee} extraction_exact={extracted}",
                 ConstraintColumn(name), ConstraintValues(domain.values()), domain.null_allowed(),
             ))?;
         }

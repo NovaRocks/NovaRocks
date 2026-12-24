@@ -36,6 +36,7 @@ fn raw_exact_can_retain_every_original_expression_including_an_empty_summary() {
     let scan = ConnectorReadOccurrenceId::new(5);
     let original = |summary, exact_eligible| ConnectorConstraintDisplay {
         constraint: Constraint::of_summary(summary),
+        extraction_exact: true,
         exact_eligible,
         guarantee: ScanFilterDecision::PruningOnly,
     };
@@ -75,14 +76,12 @@ fn raw_exact_can_retain_every_original_expression_including_an_empty_summary() {
         "{lines:?}"
     );
     assert!(lines[2].contains("occurrence=4 column=qty ordinal=1 values=[42,42]"));
-    assert!(
-        lines[1..3]
-            .iter()
-            .all(|line| line.ends_with("exact_eligible=false sql_guarantee=pruning-only"))
-    );
+    assert!(lines[1..3].iter().all(|line| {
+        line.ends_with("exact_eligible=false sql_guarantee=pruning-only extraction_exact=true")
+    }));
     assert!(
         lines[3]
-            .ends_with("occurrence=12 summary=none exact_eligible=true sql_guarantee=pruning-only")
+            .ends_with("occurrence=12 summary=none exact_eligible=true sql_guarantee=pruning-only extraction_exact=true")
     );
 }
 
