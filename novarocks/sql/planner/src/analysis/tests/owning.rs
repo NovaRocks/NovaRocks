@@ -528,7 +528,11 @@ fn output() -> AnalyzedOutputField {
 fn query(body: QueryBody) -> ResolvedQuery {
     ResolvedQuery {
         body,
-        order_by: vec![sort(marker())],
+        order_by: vec![QuerySortItem {
+            key: QuerySortKey::Computed(marker()),
+            asc: false,
+            nulls_first: true,
+        }],
         limit: Some(7),
         offset: Some(2),
         output_columns: vec![output()],
@@ -630,7 +634,10 @@ fn check_output(query: &ResolvedQuery) {
     assert!(!field.is_internal);
     assert_eq!(query.order_by.len(), 1);
     assert!(!query.order_by[0].asc && query.order_by[0].nulls_first);
-    check_marker(&query.order_by[0].expr);
+    let QuerySortKey::Computed(key) = &query.order_by[0].key else {
+        panic!("the computed sort key")
+    };
+    check_marker(key);
 }
 fn query_child(slot: usize, query: &ResolvedQuery) -> &ResolvedQuery {
     check_output(query);

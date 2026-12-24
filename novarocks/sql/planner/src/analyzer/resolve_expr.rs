@@ -301,12 +301,6 @@ impl<'a> super::AnalyzerContext<'a> {
             _ => None,
         };
         if let Some(binding) = binding {
-            // An MV scope probe may know the type before its selected
-            // environment can be admitted. The chosen scope must consume the
-            // deferred refusal before the expression can leave analysis.
-            if self.effects.has_deferred_environment(binding.resolved()) {
-                return Ok(resolved);
-            }
             self.function_catalog
                 .admit_authored_environment_observed(binding, self.control)
                 .map_err(|error| {
@@ -1915,18 +1909,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 func.span,
             ));
         }
-        let original_input = if func.filter.is_some()
-            && func.window.is_none()
-            && (is_aggregate_function(self.function_catalog, &original_name)
-                || analyzer_aggregate_alias(&original_name).is_some())
-        {
-            self.grouping_scope
-                .borrow()
-                .as_ref()
-                .and_then(|state| state.from_scope.borrow().clone())
-        } else {
-            None
-        };
         let mut call = if original_name == "grouping" {
             self.analyze_grouping_function(func, scope)?
         } else {
@@ -1941,7 +1923,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 },
                 original_name,
                 original_arguments,
-                original_input.as_ref().unwrap_or(scope),
+                scope,
             )?
         };
         if let Some(predicate) = &func.filter {
@@ -2029,12 +2011,7 @@ impl<'a> super::AnalyzerContext<'a> {
         if let Some(error) = check.error {
             return Err(error);
         }
-        let from_scope = self
-            .grouping_scope
-            .borrow()
-            .as_ref()
-            .and_then(|state| state.from_scope.borrow().clone());
-        let typed = self.analyze_expr(predicate, from_scope.as_ref().unwrap_or(scope))?;
+        let typed = self.analyze_expr(predicate, scope)?;
         self.require_boolean(
             typed,
             predicate.span(),

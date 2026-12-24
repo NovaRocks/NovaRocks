@@ -19,6 +19,17 @@ use crate::analysis::*;
 use crate::planner::logical::*;
 use crate::planner::payload::*;
 
+pub(super) fn column_ref(column: &OutputColumn) -> TypedExpr {
+    TypedExpr {
+        kind: ExprKind::ColumnRef {
+            column_id: column.column_id,
+            qualifier: None,
+            column: column.name.clone(),
+        },
+        value_type: column.value_type.clone(),
+    }
+}
+
 pub(crate) fn plan_output_columns(plan: &LogicalPlanNode) -> Result<Vec<OutputColumn>, String> {
     match &plan.kind {
         LogicalPlanKind::Scan(node) => Ok(node.columns.clone()),

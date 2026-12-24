@@ -54,10 +54,6 @@ pub(super) fn deep_expression(shape: &str) -> String {
     }
 }
 
-#[expect(
-    clippy::disallowed_methods,
-    reason = "Deep SQL compiles on a bounded stack and the enclosing scope joins the thread."
-)]
 fn on_scoped_deep_stack<'scope>(
     scope: &'scope std::thread::Scope<'scope, '_>,
     check: impl FnOnce() + Send + 'scope,

@@ -17,6 +17,7 @@
 
 //! Observe the public completion protocol before handing any external facts to SQL.
 
+mod output_names;
 mod packages;
 mod query_shapes;
 mod views;

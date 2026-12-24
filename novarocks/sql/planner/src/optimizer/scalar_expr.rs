@@ -17,7 +17,7 @@
 // under the License.
 
 use std::collections::HashSet;
-use std::fmt::{self, Write as _};
+use std::fmt;
 
 use arrow::datatypes::DataType;
 

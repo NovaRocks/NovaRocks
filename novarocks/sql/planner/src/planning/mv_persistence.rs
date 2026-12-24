@@ -36,9 +36,7 @@ use novarocks_scalar_types::{
 };
 use novarocks_sql_parser::ast::AstVec;
 
-use crate::analysis::{
-    ExprKind, LiteralValue, QueryBody, Relation, ResolvedQuery, SortItem, TypedExpr,
-};
+use crate::analysis::{ExprKind, LiteralValue, QueryBody, Relation, ResolvedQuery, TypedExpr};
 use crate::analyze_error::AnalyzeError;
 use crate::binding::SqlTableBindingId;
 use crate::column_id::ColumnId;
@@ -1278,7 +1276,10 @@ fn replacement_sources(
         if query.limit.is_some()
             || query.offset.is_some()
             || !query.local_cte_ids.is_empty()
-            || query.order_by.iter().any(|item| !row_local(&item.expr))
+            || query
+                .order_by
+                .iter()
+                .any(|item| !row_local(&query.sort_key_expr(item)))
         {
             return false;
         }
@@ -1789,11 +1790,18 @@ fn collect_query_field_uses(
 
     let position = |index| u32_from_usize("MV source use ordinal", index);
     let child_path = |step| [query_path, &[step]].concat();
+    for (index, item) in query.order_by.iter().enumerate() {
+        let key = query.sort_key_expr(item);
+        append_field_use(
+            &key,
+            Location::OrderBy(position(index)?),
+            query_path,
+            builder,
+            uses,
+        )?;
+    }
     let mut use_expression =
         |expr, location| append_field_use(expr, location, query_path, builder, uses);
-    for (index, item) in query.order_by.iter().enumerate() {
-        use_expression(&item.expr, Location::OrderBy(position(index)?))?;
-    }
     match &query.body {
         QueryBody::Select(select) => {
             for (index, item) in select.projection.iter().enumerate() {
@@ -1948,7 +1956,9 @@ fn collect_query_semantics(
         let query_occurrences = query_relation_occurrence_ids(query, builder)?;
         let branch_ordinal =
             branch_ordinal_for_occurrences(&query_occurrences, branch_occurrences)?;
-        collect_sort_item_references(item, branch_ordinal, builder)?;
+        let key = query.sort_key_expr(item);
+        collect_expression_references(&key, builder)?;
+        collect_aggregates(&key, branch_ordinal, None, builder)?;
     }
     Ok(())
 }
@@ -2016,15 +2026,6 @@ fn collect_relation_expression_references(
         }
     }
     Ok(())
-}
-
-fn collect_sort_item_references(
-    item: &SortItem,
-    branch_ordinal: Option<u32>,
-    builder: &mut ProjectionBuilder,
-) -> Result<(), AnalyzeError> {
-    collect_expression_references(&item.expr, builder)?;
-    collect_aggregates(&item.expr, branch_ordinal, None, builder)
 }
 
 /// A projection can carry a source path without consuming the surrounding

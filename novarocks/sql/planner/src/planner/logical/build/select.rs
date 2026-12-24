@@ -15,7 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use std::collections::HashMap;
+
 use crate::analysis::cte::CTERegistry;
+use crate::analysis::walk::{Visit, rewrite_expression, walk_expression};
 use crate::analysis::*;
 use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::compiler::SqlCompileError;
@@ -24,9 +27,10 @@ use crate::planner::payload::*;
 use novarocks_scalar_types::PureCompileControl;
 
 use super::aggregate::{
-    collect_non_agg_column_refs, dedup_group_by_exprs, prepare_repeat_input,
+    collect_non_agg_column_refs, contains_aggregate, dedup_group_by_exprs, prepare_repeat_input,
     project_aggregate_inputs, project_raw_aggregate_group_keys, split_projection_for_aggregate,
 };
+use super::output::{column_ref, plan_output_columns};
 use super::relation::plan_relation_scoped;
 use super::subquery::{wrap_predicate_applies, wrap_scalar_applies};
 use super::window::build_window_and_project;
@@ -38,6 +42,8 @@ pub(super) struct PlanningSelect {
     pub group_by: Vec<TypedExpr>,
     pub having: Option<TypedExpr>,
     pub projection: Vec<ProjectItem>,
+    /// Computed ORDER BY keys, which read SELECT outputs and their input.
+    pub sort_keys: Vec<TypedExpr>,
     pub has_aggregation: bool,
     pub distinct: bool,
     pub repeat: Option<RepeatInfo>,
@@ -57,6 +63,7 @@ impl From<ResolvedSelect> for PlanningSelect {
                 .into_iter()
                 .map(AnalyzedProjectItem::into_planner)
                 .collect(),
+            sort_keys: Vec::new(),
             has_aggregation: select.has_aggregation,
             distinct: select.distinct,
             repeat: select.repeat,
@@ -70,23 +77,22 @@ impl From<ResolvedSelect> for PlanningSelect {
 // SELECT planning
 // ---------------------------------------------------------------------------
 
+/// Plan one SELECT with the ORDER BY keys that are computed over it. The plan
+/// outputs the SELECT items, then the input columns that only the keys read.
+/// The returned keys read those outputs.
 pub(super) fn plan_select_scoped(
     select: ResolvedSelect,
-    cte_registry: &CTERegistry,
-    factory: &mut ColumnRefFactory,
-    control: &dyn PureCompileControl,
-) -> Result<LogicalPlanNode, SqlCompileError> {
-    plan_select_scoped_with_source(select, None, cte_registry, factory, control)
-}
-
-pub(super) fn plan_select_scoped_with_source(
-    select: ResolvedSelect,
+    sort_keys: Vec<TypedExpr>,
     source: Option<LogicalPlanNode>,
     cte_registry: &CTERegistry,
     factory: &mut ColumnRefFactory,
     control: &dyn PureCompileControl,
-) -> Result<LogicalPlanNode, SqlCompileError> {
+) -> Result<(LogicalPlanNode, Vec<TypedExpr>), SqlCompileError> {
     let mut select = PlanningSelect::from(select);
+    let mut outputs =
+        OutputPositions::new(select.projection.iter().map(|item| item.output_column_id));
+    select.has_aggregation |= sort_keys.iter().any(contains_aggregate);
+    select.sort_keys = sort_keys;
     const REPEAT_GROUP_QUALIFIER: &str = "__repeat_group";
 
     // Keep the analyzer-owned occurrence identities before Repeat/Aggregate
@@ -234,6 +240,16 @@ pub(super) fn plan_select_scoped_with_source(
                 !matches!(&expr.kind, ExprKind::ColumnRef { column_id, .. } if post_aggregate_apply_columns.contains(column_id))
             }));
         }
+        let sort_keys_start = aggregate_projection.len();
+        for (index, key) in select.sort_keys.iter().enumerate() {
+            let name = format!("__sort_key_{index}");
+            let id = factory.create(None, name.clone(), key.value_type.clone());
+            aggregate_projection.push(ProjectItem {
+                expr: key.clone(),
+                output_name: name,
+                output_column_id: id,
+            });
+        }
         let mut aggregate_group_by = dedup_group_by_exprs(&select.group_by, control)?;
         let (mut project_items, mut agg_calls, output_columns, rewritten_having) =
             split_projection_for_aggregate(
@@ -244,6 +260,10 @@ pub(super) fn plan_select_scoped_with_source(
                 control,
             )?;
 
+        select.sort_keys = project_items
+            .drain(sort_keys_start..)
+            .map(|item| item.expr)
+            .collect();
         for (index, item) in mark_projection_inputs
             .into_iter()
             .zip(project_items.drain(projected_count..))
@@ -313,6 +333,7 @@ pub(super) fn plan_select_scoped_with_source(
         )?;
 
         transfer_projection_provenance(&analyzed_projection_facts, &mut project_items, factory)?;
+        outputs.add_sort_inputs(&select.sort_keys, &mut project_items, &current)?;
         current = build_window_and_project(current, project_items, factory)?;
     } else {
         // Projection placement (non-aggregated branch).
@@ -326,7 +347,9 @@ pub(super) fn plan_select_scoped_with_source(
             control,
         )?;
 
-        current = build_window_and_project(current, select.projection.clone(), factory)?;
+        let mut project_items = select.projection.clone();
+        outputs.add_sort_inputs(&select.sort_keys, &mut project_items, &current)?;
+        current = build_window_and_project(current, project_items, factory)?;
     }
 
     debug_assert!(
@@ -344,7 +367,76 @@ pub(super) fn plan_select_scoped_with_source(
         current = build_distinct(current, select.projection.len())?;
     }
 
-    Ok(current)
+    outputs.bind(&mut select.sort_keys, &plan_output_columns(&current)?);
+    Ok((current, select.sort_keys))
+}
+
+/// Where a plan outputs the columns that computed sort keys read. Planning
+/// can give an output a new id but keeps its position.
+pub(super) struct OutputPositions(HashMap<ColumnId, usize>);
+
+impl OutputPositions {
+    pub(super) fn new(ids: impl Iterator<Item = ColumnId>) -> Self {
+        let mut positions = HashMap::new();
+        for (position, id) in ids.enumerate() {
+            if id != ColumnId::UNSET {
+                positions.entry(id).or_insert(position);
+            }
+        }
+        Self(positions)
+    }
+
+    /// Output the columns of `input` that only the sort keys read. A column of
+    /// an enclosing query stays in the key.
+    fn add_sort_inputs(
+        &mut self,
+        keys: &[TypedExpr],
+        items: &mut Vec<ProjectItem>,
+        input: &LogicalPlanNode,
+    ) -> Result<(), String> {
+        if keys.is_empty() {
+            return Ok(());
+        }
+        let columns: HashMap<ColumnId, OutputColumn> = plan_output_columns(input)?
+            .into_iter()
+            .map(|column| (column.column_id, column))
+            .collect();
+        for key in keys {
+            walk_expression(key, &mut |expr| {
+                if let ExprKind::ColumnRef { column_id, .. } = &expr.kind
+                    && !self.0.contains_key(column_id)
+                    && let Some(column) = columns.get(column_id)
+                {
+                    let projected = items.iter().position(|item| {
+                        matches!(&item.expr.kind, ExprKind::ColumnRef { column_id: id, .. } if id == column_id)
+                    });
+                    self.0.insert(*column_id, projected.unwrap_or(items.len()));
+                    if projected.is_none() {
+                        items.push(ProjectItem {
+                            expr: column_ref(column),
+                            output_name: column.name.clone(),
+                            output_column_id: *column_id,
+                        });
+                    }
+                }
+                Visit::Continue
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn bind(&self, keys: &mut [TypedExpr], outputs: &[OutputColumn]) {
+        for key in keys {
+            rewrite_expression(key, &mut |expr| {
+                if let ExprKind::ColumnRef { column_id, .. } = &expr.kind
+                    && let Some(output) = self.0.get(column_id).and_then(|at| outputs.get(*at))
+                {
+                    *expr = column_ref(output);
+                }
+                true
+            });
+        }
+    }
 }
 
 /// The rewrite functions preserve each complete projected value and ordinal.

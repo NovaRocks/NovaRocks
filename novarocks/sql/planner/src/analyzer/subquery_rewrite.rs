@@ -130,7 +130,6 @@ fn value_form_marker_query(
             group_by: Vec::new(),
             having: None,
             projection: vec![ProjectItem {
-                field_name: Some(marker_col_name.clone()),
                 expr: TypedExpr {
                     kind: ExprKind::AggregateCall {
                         occurrence: crate::analysis::AggregateOccurrence::new(),
@@ -1139,7 +1138,6 @@ impl<'a> AnalyzerContext<'a> {
         if let QueryBody::Select(ref mut sel) = modified_sub.body {
             sel.distinct = true;
             sel.projection.push(ProjectItem {
-                field_name: Some(match_col.clone()),
                 expr: TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Int(1)),
                     value_type: novarocks_scalar_types::FunctionValueType::new(
@@ -1322,7 +1320,6 @@ impl<'a> AnalyzerContext<'a> {
             sel.distinct = false;
             sel.projection.clear();
             sel.projection.push(ProjectItem {
-                field_name: Some(match_col.clone()),
                 expr: TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Int(1)),
                     value_type: novarocks_scalar_types::FunctionValueType::new(
@@ -1708,7 +1705,6 @@ impl<'a> AnalyzerContext<'a> {
             sel.distinct = false;
             sel.projection.clear();
             sel.projection.push(ProjectItem {
-                field_name: Some(match_col.clone()),
                 expr: TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Int(1)),
                     value_type: novarocks_scalar_types::FunctionValueType::new(
@@ -2128,7 +2124,6 @@ impl<'a> AnalyzerContext<'a> {
             });
             if let QueryBody::Select(ref mut sel) = modified_sub.body {
                 sel.projection.push(ProjectItem {
-                    field_name: Some(match_col_name.clone()),
                     expr: TypedExpr {
                         kind: ExprKind::ColumnRef {
                             column_id: sub_output_col.column_id,
@@ -2956,7 +2951,7 @@ impl<'a> AnalyzerContext<'a> {
     // -----------------------------------------------------------------------
 
     /// Analyze a query with outer scope, also returning the inner scope.
-    fn analyze_query_in_scope_with_inner(
+    pub(super) fn analyze_query_in_scope_with_inner(
         &self,
         query: &ast::Query,
         outer_scope: &AnalyzerScope,
@@ -3029,19 +3024,20 @@ impl<'a> AnalyzerContext<'a> {
         };
         let ctx = maybe_child_ctx.as_ref().unwrap_or(self);
 
-        let body = query.body.as_ref();
-        let select = match body {
+        let set_expr = query.body.as_ref();
+        let select = match set_expr {
             ast::SetExpr::Select(select) => Some(select.as_ref()),
             _ => None,
         };
-        let result = ctx.with_grouping_scope(select, |ctx| match body {
+        let sorted = modifiers.order_by.is_some();
+        let result = ctx.with_grouping_scope(select, sorted, |ctx| match set_expr {
             ast::SetExpr::Select(s) => {
                 let (sel, cols, inner_scope) =
                     ctx.analyze_select_with_outer_scope(s, outer_scope)?;
                 let mut body = QueryBody::Select(sel);
 
                 let mut order_by =
-                    ctx.analyze_order_by(modifiers.order_by.as_ref(), select, &cols, &body)?;
+                    ctx.analyze_order_by(modifiers.order_by.as_ref(), set_expr, &cols, &body)?;
                 if let QueryBody::Select(select) = &mut body {
                     ctx.rewrite_order_aggregate_subqueries(select, &mut order_by)?;
                     ctx.validate_grouping_calls(&select.group_by)?;
@@ -3062,9 +3058,9 @@ impl<'a> AnalyzerContext<'a> {
                 ))
             }
             _ => {
-                let (body, cols) = ctx.analyze_set_expr(body)?;
+                let (body, cols) = ctx.analyze_set_expr(set_expr)?;
                 let order_by =
-                    ctx.analyze_order_by(modifiers.order_by.as_ref(), select, &cols, &body)?;
+                    ctx.analyze_order_by(modifiers.order_by.as_ref(), set_expr, &cols, &body)?;
                 let limit = super::helpers::extract_limit(modifiers, ctx.prepared_parameters)?;
                 let offset = super::helpers::extract_offset(modifiers, ctx.prepared_parameters)?;
 
@@ -3217,6 +3213,7 @@ impl<'a> AnalyzerContext<'a> {
             predicate_apply_specs: (Vec::new()).into(),
         };
 
+        self.retain_select_items(&resolved_select.projection);
         // Rewrite nested subqueries within this SELECT if any were collected
         let nested_sqs: Vec<SubqueryInfo> =
             self.collected_subqueries.borrow_mut().drain(..).collect();
@@ -3282,7 +3279,6 @@ impl<'a> AnalyzerContext<'a> {
                 is_internal: false,
             });
             extra_projection.push(ProjectItem {
-                field_name: Some(col_name.clone()),
                 expr: inner_col.clone(),
                 output_name: col_name.clone(),
                 output_column_id: corr_col_id,
@@ -3930,13 +3926,15 @@ fn relation_node_references_outer_scope(
 }
 
 fn sort_items_reference_outer_scope(
-    items: &[SortItem],
+    items: &[QuerySortItem],
     inner_scope: &AnalyzerScope,
     outer_scope: &AnalyzerScope,
 ) -> bool {
-    items
-        .iter()
-        .any(|item| expr_references_outer_scope(&item.expr, inner_scope, outer_scope))
+    items.iter().any(|item| match &item.key {
+        // The SELECT list already accounts for its own references.
+        QuerySortKey::Output(_) => false,
+        QuerySortKey::Computed(key) => expr_references_outer_scope(key, inner_scope, outer_scope),
+    })
 }
 
 fn is_placeholder_top_level_and_conjunct(expr: &TypedExpr, id: usize) -> bool {

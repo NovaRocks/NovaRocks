@@ -47,12 +47,44 @@ use crate::planner::table::TableDef;
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedQuery {
     pub body: QueryBody,
-    pub order_by: Vec<SortItem>,
+    pub order_by: Vec<QuerySortItem>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
     pub output_columns: Vec<AnalyzedOutputField>,
     /// CTE ids declared by this query block's WITH clause, in declaration order.
     pub local_cte_ids: Vec<cte::CteId>,
+}
+
+/// One key of a query-level ORDER BY.
+#[derive(Clone, Debug)]
+pub(crate) struct QuerySortItem {
+    pub key: QuerySortKey,
+    pub asc: bool,
+    pub nulls_first: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum QuerySortKey {
+    /// The query output at this zero-based position.
+    Output(usize),
+    /// A value computed after the SELECT list. A column reference reads either
+    /// a query output by its id or a column that the SELECT list could read.
+    Computed(TypedExpr),
+}
+
+impl ResolvedQuery {
+    /// The key as an expression over the query outputs and their input.
+    pub(crate) fn sort_key_expr<'a>(
+        &'a self,
+        item: &'a QuerySortItem,
+    ) -> std::borrow::Cow<'a, TypedExpr> {
+        match &item.key {
+            QuerySortKey::Output(ordinal) => {
+                std::borrow::Cow::Owned(self.output_columns[*ordinal].column_ref())
+            }
+            QuerySortKey::Computed(expr) => std::borrow::Cow::Borrowed(expr),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]

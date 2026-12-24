@@ -64,6 +64,8 @@ pub(super) struct AnalyzerScope {
     /// `COALESCE(left.id, right.id)` so that null-padding on either side
     /// still produces the correct merged value.
     computed_columns: HashMap<String, crate::analysis::TypedExpr>,
+    /// Unqualified names that read a query output, in an ORDER BY scope.
+    output_names: HashSet<String>,
     lambda_frames: RefCell<Vec<Vec<LambdaParam>>>,
     next_lambda_slot: Rc<Cell<i32>>,
 }
@@ -77,6 +79,7 @@ impl AnalyzerScope {
             ordered: Vec::new(),
             canonical_qualifier: HashMap::new(),
             computed_columns: HashMap::new(),
+            output_names: HashSet::new(),
             lambda_frames: RefCell::default(),
             next_lambda_slot: Rc::default(),
         }
@@ -353,6 +356,21 @@ impl AnalyzerScope {
         );
     }
 
+    /// Let one unqualified name read an output column instead of the input.
+    pub(super) fn add_output_name(
+        &mut self,
+        name: &str,
+        column_id: ColumnId,
+        value_type: FunctionValueType,
+    ) {
+        let name = name.to_lowercase();
+        self.computed_columns.remove(&name);
+        self.canonical_qualifier.remove(&name);
+        self.unqualified
+            .insert(name.clone(), (column_id, value_type));
+        self.output_names.insert(name);
+    }
+
     /// Bind a field for explicit lookup without contributing to star expansion.
     pub(super) fn add_hidden_field(
         &mut self,
@@ -504,6 +522,9 @@ impl AnalyzerScope {
             return Ok(());
         }
         let name_lower = name.to_lowercase();
+        if qualifier.is_none() && self.output_names.contains(&name_lower) {
+            return Ok(());
+        }
         let qualifier = qualifier.map(str::to_lowercase);
         let mut matches = self.ordered.iter().filter_map(|(owner, _, id, _, field)| {
             (marked.contains(id)

@@ -394,19 +394,7 @@ impl AnalyzerContext<'_> {
             novarocks_functions::ConstantError,
         >,
     ) -> Result<TypedExpr, AnalyzeError> {
-        if self.effects.observe_caller_session(span)? {
-            // This declaration can guide scope selection without projecting a
-            // caller value. An adopted attempt is refused before it escapes.
-            let name = "<caller session>";
-            return Ok(TypedExpr {
-                kind: ExprKind::ColumnRef {
-                    column_id: self.alloc_column_id(None, name.into(), value_type.clone()),
-                    qualifier: None,
-                    column: name.into(),
-                },
-                value_type,
-            });
-        }
+        self.effects.observe_caller_session(span)?;
         let session = self.sql_semantics.statement_session().ok_or_else(|| {
             AnalyzeError::unsupported_expression(
                 "Session expressions require an admitted caller session",

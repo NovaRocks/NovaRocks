@@ -143,10 +143,6 @@ fn dedicated_grouping_reuses_original_repeat_and_public_type_author() {
         actual.projection[0].expr.value_type,
         expected.projection[0].expr.value_type
     );
-    assert_eq!(
-        actual.projection[0].field_name,
-        expected.projection[0].field_name
-    );
     let actual = actual.repeat.unwrap();
     let expected = expected.repeat.unwrap();
     assert_eq!(actual.grouping_ids, vec![0, 1]);
@@ -462,8 +458,10 @@ fn parenthesized_query_retains_each_suffix_and_original_output_identity() {
     assert_eq!(passthrough.projection[0].output_column_id, field.column_id);
     assert_eq!(resolved.output_columns[0].field_name, field.field_name);
     assert_eq!(resolved.output_columns[0].value_type, field.value_type);
-    assert!(matches!(&resolved.order_by[0].expr.kind,
-            ExprKind::ColumnRef { column_id, .. } if *column_id == field.column_id));
+    assert!(matches!(
+        resolved.order_by[0].key,
+        crate::analysis::QuerySortKey::Output(0)
+    ));
     crate::planner::plan_query(
         resolved,
         ctes,
@@ -522,7 +520,7 @@ fn table_column_lists_remain_relation_local_in_order_by_rebuild() {
         panic!("right scan")
     };
     assert!(
-        matches!(resolved.order_by[0].expr.kind, ExprKind::ColumnRef {column_id, ..} if column_id == right.column_ids[0])
+        matches!(resolved.sort_key_expr(&resolved.order_by[0]).kind, ExprKind::ColumnRef {column_id, ..} if column_id == right.column_ids[0])
     );
 }
 
@@ -2786,7 +2784,6 @@ fn table_query_body_reuses_original_scan_fields_full_types_and_column_ids() {
     };
     assert_eq!(actual.projection.len(), expected.projection.len());
     for (actual, expected) in actual.projection.iter().zip(&expected.projection) {
-        assert_eq!(actual.field_name, expected.field_name);
         assert_eq!(actual.output_column_id, expected.output_column_id);
         assert_eq!(actual.expr.value_type, expected.expr.value_type);
         assert!(
@@ -3355,7 +3352,11 @@ fn select_aliases_are_not_columns_of_their_own_select() {
         let error = analyze(catalog, &parse_query(sql).unwrap(), &TestCatalog, "default")
             .err()
             .unwrap_or_else(|| panic!("{sql} must not resolve the alias"));
-        assert_eq!(error.kind(), AnalyzeErrorKind::UnknownColumn, "{sql}");
+        assert_eq!(
+            error.kind(),
+            crate::analyze_error::AnalyzeErrorKind::UnknownColumn,
+            "{sql}"
+        );
         assert!(
             error.to_string().contains("'l' cannot be resolved"),
             "{sql}: {error}"
@@ -3367,8 +3368,8 @@ fn select_aliases_are_not_columns_of_their_own_select() {
 fn a_from_column_answers_a_name_shared_with_an_alias() {
     let resolved = parse_raw_and_analyze(
         sql_catalog![Numeric, Aggregate],
-        "SELECT o_orderkey % 2 AS o_orderkey, o_orderkey + 1 AS n FROM orders \
-         GROUP BY o_orderkey HAVING o_orderkey > 0",
+        "SELECT -o_orderkey AS o_orderkey, o_orderkey + 1 AS n FROM orders \
+         GROUP BY o_orderkey HAVING o_orderkey IS NOT NULL",
     )
     .unwrap();
     let select = select_body(&resolved);
@@ -3376,7 +3377,7 @@ fn a_from_column_answers_a_name_shared_with_an_alias() {
         panic!("GROUP BY reads the FROM column");
     };
     for expr in [&select.projection[1].expr, select.having.as_ref().unwrap()] {
-        assert!(crate::analysis::any_expression(expr, |expr| matches!(
+        assert!(crate::analysis::any_expression(expr, &|expr| matches!(
             &expr.kind,
             ExprKind::ColumnRef { column_id, .. } if column_id == key
         )));
@@ -3429,7 +3430,6 @@ fn empty_grouping_sets_keep_exact_repeat_multiplicity_and_count_binding() {
         let projection = &select.projection[0];
         let output = &query.output_columns[0];
         assert_eq!(projection.output_name, "cnt");
-        assert_eq!(projection.field_name.as_deref(), Some("cnt"));
         assert_eq!(output.field_name.as_deref(), Some("cnt"));
         assert_eq!(projection.output_column_id, output.column_id);
         assert_eq!(projection.expr.value_type, count_type);
@@ -4008,7 +4008,7 @@ fn same_location_selects_do_not_borrow_enclosing_grouping_keys() {
         collected_subqueries: Default::default(),
         cte_registry: std::cell::RefCell::new(crate::analysis::cte::CTERegistry::new()),
     };
-    ctx.with_grouping_scope(Some(outer_select), |ctx| {
+    ctx.with_grouping_scope(Some(outer_select), false, |ctx| {
         let enclosing = ctx.grouping_scope.borrow().clone().unwrap();
         let (body, columns) = ctx.analyze_set_expr(inner.body.as_ref())?;
         assert_eq!(columns.len(), 2);
@@ -4084,7 +4084,7 @@ fn grouping_arity_error_and_query_boundaries_are_original_and_local() {
 fn grouping_order_by_late_call_keeps_distinct_default_mask_and_user_literal() {
     let resolved = parse_raw_and_analyze(
         sql_catalog![Numeric],
-        "SELECT -9000, a FROM (VALUES (1)) t(a) GROUP BY ROLLUP(a) ORDER BY grouping(a)",
+        "SELECT -9000, a FROM (VALUES (1)) t(a) GROUP BY ROLLUP(a) ORDER BY grouping(t.a)",
     )
     .unwrap();
     let QueryBody::Select(select) = &resolved.body else {
@@ -4094,7 +4094,13 @@ fn grouping_order_by_late_call_keeps_distinct_default_mask_and_user_literal() {
     assert_eq!(repeat.grouping_fn_ids.len(), 2);
     assert_ne!(repeat.grouping_fn_ids[0].0, repeat.grouping_fn_ids[1].0);
     assert_ne!(repeat.grouping_fn_ids[0].1, repeat.grouping_fn_ids[1].1);
-    assert!(find_grouping_ref_id(&resolved.order_by[0].expr, "__grouping_fn_1").is_some());
+    assert!(
+        find_grouping_ref_id(
+            &resolved.sort_key_expr(&resolved.order_by[0]),
+            "__grouping_fn_1"
+        )
+        .is_some()
+    );
     assert!(matches!(
         select.projection[0].expr.kind,
         ExprKind::Literal(crate::analysis::LiteralValue::Int(-9000))
@@ -5156,7 +5162,8 @@ fn metadata_order_by_hidden_column_reuses_scan_column_id() {
             .iter()
             .position(|column| column.name == "committed_at")
             .expect("committed_at metadata column");
-        let ExprKind::ColumnRef { column_id, .. } = &resolved.order_by[0].expr.kind else {
+        let key = resolved.sort_key_expr(&resolved.order_by[0]);
+        let ExprKind::ColumnRef { column_id, .. } = &key.kind else {
             panic!("expected ORDER BY column reference");
         };
         assert_eq!(

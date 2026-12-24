@@ -403,16 +403,13 @@ fn expanded_view_retains_explicit_and_dependent_time_zone_semantics() {
 }
 
 #[test]
-fn order_by_scope_fallback_commits_only_the_adopted_effects() {
-    // The projection shadows the input stamp. In its scope, to_unixtime
-    // entails a session-zone conversion before the qualified tie is resolved.
-    // The FROM scope resolves both names using its already zoned stamp.
-    let deterministic = "SELECT TIMESTAMP '2024-01-01 00:00:00' AS stamp         FROM (VALUES (TIMESTAMP '2024-01-01 00:00:00 UTC', 2)) t(stamp, tie)         ORDER BY to_unixtime(stamp) + t.tie";
+fn a_sort_key_has_the_effects_of_the_output_column_it_names() {
+    // The output stamp hides the input stamp. Only the zoned one converts
+    // without the session zone.
+    let deterministic = "SELECT TIMESTAMP '2024-01-01 00:00:00 UTC' AS stamp         FROM (VALUES (TIMESTAMP '2024-01-01 00:00:00', 2)) t(stamp, tie)         ORDER BY to_unixtime(stamp) + t.tie";
     analyze_definition(installed![Numeric, Temporal, Conversion], deterministic).unwrap();
 
-    // Reverse the timestamp types. Only the FROM-scope attempt can resolve
-    // t.tie, so its implicit conversion controls the verdict.
-    let dependent = "SELECT TIMESTAMP '2024-01-01 00:00:00 UTC' AS stamp         FROM (VALUES (TIMESTAMP '2024-01-01 00:00:00', 2)) t(stamp, tie)         ORDER BY to_unixtime(stamp) + t.tie";
+    let dependent = "SELECT TIMESTAMP '2024-01-01 00:00:00' AS stamp         FROM (VALUES (TIMESTAMP '2024-01-01 00:00:00 UTC', 2)) t(stamp, tie)         ORDER BY to_unixtime(stamp) + t.tie";
     let error = assert_effect(
         analyze_definition(installed![Numeric, Temporal, Conversion], dependent).unwrap_err(),
         SESSION_ZONE,

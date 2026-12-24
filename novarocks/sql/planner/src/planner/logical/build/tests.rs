@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::aggregate::*;
 use super::output::*;
 use super::query::*;
 use crate::analysis::cte::CTERegistry;
@@ -381,61 +380,6 @@ fn column_ref_id(expr: &TypedExpr) -> ColumnId {
         panic!("expected ColumnRef, got {:?}", expr.kind);
     };
     *column_id
-}
-
-#[test]
-fn planner_group_by_targets_ignore_aggregate_public_output_order() {
-    fn col(id: u32, name: &str) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: ColumnId(id),
-                qualifier: None,
-                column: name.to_string(),
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-        }
-    }
-
-    fn output(id: u32, name: &str) -> OutputColumn {
-        OutputColumn {
-            column_id: ColumnId(id),
-            name: name.to_string(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-
-            is_internal: false,
-        }
-    }
-
-    let aggregate = LogicalAggregateNode {
-        group_by: vec![col(1, "k"), col(2, "region")],
-        aggregates: vec![AggregateCall {
-            name: "count".to_string(),
-            distinct: false,
-            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-            output_column_id: ColumnId(30),
-            source: crate::binding::AggregateArgumentSource::uncertified(
-                Vec::new(),
-                Vec::new(),
-                crate::functions::test_resolved_aggregate("count", &[], false),
-            ),
-        }],
-        output_columns: vec![output(30, "sum(v)"), output(1, "k"), output(2, "region")],
-        already_pushed: false,
-    };
-
-    let targets = planner_aggregate_group_by_targets(
-        &aggregate,
-        &crate::compiler::SqlCompileControl::unbounded(),
-    )
-    .unwrap();
-
-    assert_eq!(
-        targets
-            .iter()
-            .map(|target| target.column_id)
-            .collect::<Vec<_>>(),
-        vec![ColumnId(1), ColumnId(2)]
-    );
 }
 
 fn root_project_over_window(plan: &LogicalPlanNode) -> (&PlanProjectNode, &PlanWindowNode) {
@@ -2115,60 +2059,18 @@ fn build_distinct_preserves_output_column_id_from_projection() {
     );
 }
 
-// -----------------------------------------------------------------------
-// Bug C regression: apply_query_modifiers strip-project must reuse inner ids
-// -----------------------------------------------------------------------
-
-/// Bug C: apply_query_modifiers built a strip-projection by calling
-/// factory.create(...) for each item, minting fresh ColumnIds that
-/// disconnected the outer Project from the inner Project's output ids.
-/// The Phase-1 tagging pass then saw a double-Project barrier where the
-/// outer Project's items used ids that didn't match anything the inner
-/// Project produced, causing it to compute child_needed = {} and drop all
-/// inner columns.
-///
-/// Fix: reuse the inner project item's existing output_column_id for the
-/// strip-project item instead of minting a fresh one.
-///
-/// This test uses a query with an ORDER BY column that is NOT in the SELECT
-/// output (triggering extra_items and the strip-projection path), then
-/// verifies that the outer Project's items carry the same ColumnIds as the
-/// inner Project's items at the corresponding positions.
+/// ORDER BY a column that the SELECT list omits needs a Project above the
+/// Sort. It must keep the ids of the SELECT items: column pruning matches them
+/// between the two Projects, and drops every column of the inner one otherwise.
 #[test]
 fn apply_query_modifiers_strip_project_reuses_inner_output_column_ids() {
-    // ORDER BY o_custkey is not in the SELECT output (only o_orderkey is),
-    // so collect_extra_sort_items returns o_custkey as an extra.
-    // apply_query_modifiers then builds:
-    //   outer strip-Project (items: [o_orderkey]) <-- Sort <-- inner Project (items: [o_orderkey__nr_sel_0, o_custkey_extra])
     let plan = parse_analyze_and_plan(
         sql_catalog![Identity],
         "SELECT o_orderkey FROM orders ORDER BY o_custkey",
     )
     .expect("planner should succeed");
 
-    // Walk down to find the outer and inner Projects.
-    // Shape: outer-Project? <- Sort <- inner-Project <- Scan
-    let outer_proj = match &plan.kind {
-        LogicalPlanKind::Project(p) => p,
-        other => {
-            // If there is no outer Project (no extra items triggered), skip.
-            // The test is only meaningful when the strip-projection was built.
-            let shape = format!("{other:?}");
-            if shape.contains("Sort") {
-                return; // no extra items path — test not applicable
-            }
-            panic!("expected Project or Sort root, got {shape}");
-        }
-    };
-
-    let sort_plan = plan.unary_input();
-    let inner_proj = match &sort_plan.kind {
-        LogicalPlanKind::Sort(_) => match &sort_plan.unary_input().kind {
-            LogicalPlanKind::Project(p) => p,
-            other => panic!("expected inner Project under Sort, got {other:?}"),
-        },
-        other => panic!("expected Sort under outer Project, got {other:?}"),
-    };
+    let (outer_proj, _, inner_proj) = root_strip_sort_inner_project(&plan);
 
     // The outer strip-project has one user-visible item (o_orderkey).
     // Its output_column_id and expr ColumnRef column_id must match the
@@ -2230,7 +2132,7 @@ fn sort_only_expression_extra_uses_traceable_output_column_id() {
     let extra_item = inner_proj
         .items
         .iter()
-        .find(|item| item.output_name.starts_with("abs("))
+        .find(|item| matches!(item.expr.kind, ExprKind::FunctionCall { .. }))
         .expect("expected sort-only expression item");
     assert_ne!(
         extra_item.output_column_id,
@@ -2315,16 +2217,9 @@ fn p2_order_by_select_alias_extra_path_preserves_inner_output_id() {
         ColumnId::UNSET,
         "inner select alias output must have a real ColumnId"
     );
-    let ExprKind::ColumnRef {
-        column_id, column, ..
-    } = &sort.items[0].expr.kind
-    else {
-        panic!("sort key should be a ColumnRef to the remapped select alias");
+    let ExprKind::ColumnRef { column_id, .. } = &sort.items[0].expr.kind else {
+        panic!("sort key should be a ColumnRef to the select alias");
     };
-    assert_eq!(
-        column, "__nr_sel_0",
-        "ORDER BY alias should remap to the synthetic inner Project label"
-    );
     assert_eq!(
         *column_id, inner_output_id,
         "ORDER BY alias remap must preserve the inner Project output ColumnId"
@@ -2378,8 +2273,9 @@ fn p2_order_by_derived_values_extra_preserves_source_column_id() {
     .expect("planner should succeed");
 
     let (_, _, inner_proj) = root_strip_sort_inner_project(&plan);
-    let inner_proj_plan = plan.unary_input().unary_input();
-    let child_output_columns = plan_output_columns(inner_proj_plan.unary_input())
+    // The key is computed above the SELECT items, which carry its input.
+    let select_items = plan.unary_input().unary_input().unary_input();
+    let child_output_columns = plan_output_columns(select_items.unary_input())
         .expect("VALUES child output should be known");
     assert_eq!(
         child_output_columns.len(),
@@ -2417,8 +2313,9 @@ fn p2_order_by_generate_series_extra_preserves_source_column_id() {
     .expect("planner should succeed");
 
     let (_, _, inner_proj) = root_strip_sort_inner_project(&plan);
-    let inner_proj_plan = plan.unary_input().unary_input();
-    let child_output_columns = plan_output_columns(inner_proj_plan.unary_input())
+    // The key is computed above the SELECT items, which carry its input.
+    let select_items = plan.unary_input().unary_input().unary_input();
+    let child_output_columns = plan_output_columns(select_items.unary_input())
         .expect("GenerateSeries child output should be known");
     assert_eq!(
         child_output_columns.len(),
@@ -2658,15 +2555,14 @@ fn grouping_input_source_and_repeat_key(plan: &LogicalPlanNode) -> (ColumnId, Co
 }
 
 fn grouping_input_expr_column_ids(expr: &TypedExpr) -> std::collections::HashSet<ColumnId> {
-    let mut ids = std::collections::HashSet::new();
-    if let ExprKind::ColumnRef { column_id, .. } = &expr.kind {
-        ids.insert(*column_id);
-    }
     // These assertions inspect scalar argument trees or expressions whose
     // aggregate calls have already been replaced by result ColumnRefs.
-    let _ = rewrite_expr_children(expr, |child| {
-        ids.extend(grouping_input_expr_column_ids(child));
-        child.clone()
+    let mut ids = std::collections::HashSet::new();
+    crate::analysis::walk::walk_expression(expr, &mut |expr| {
+        if let ExprKind::ColumnRef { column_id, .. } = &expr.kind {
+            ids.insert(*column_id);
+        }
+        crate::analysis::walk::Visit::Continue
     });
     ids
 }
