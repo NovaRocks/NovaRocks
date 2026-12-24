@@ -135,7 +135,6 @@ fn fixture() -> (
             column: column.clone(),
             ty: ValueType::new(DataType::Int32, true),
         }]),
-        predicate_guarantees: Box::default(),
         provided_properties: PhysicalProperties {
             distribution: Distribution::Unconstrained,
             row_multiplicity: RowMultiplicity::SingleCopy,

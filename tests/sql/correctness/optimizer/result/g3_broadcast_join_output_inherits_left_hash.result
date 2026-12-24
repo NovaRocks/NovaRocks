@@ -44,7 +44,7 @@ PLAN FRAGMENT 2
 9:SCAN ${case_db}.g3_bj_left (alias=a) stats={rows=2}
      TABLE: ${case_db}.g3_bj_left
      connector-filter scan=cr0 disposition=pruning-only
-       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: k, v, _file, _pos, _spec_id, _partition
      predicates: a.k IS NOT NULL
 PLAN FRAGMENT 3
@@ -58,7 +58,7 @@ PLAN FRAGMENT 3
 10:SCAN ${case_db}.g3_bj_right (alias=b) stats={rows=2}
      TABLE: ${case_db}.g3_bj_right
      connector-filter scan=cr1 disposition=pruning-only
-       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: k, w, _file, _pos, _spec_id, _partition
      predicates: b.k IS NOT NULL
 PLAN FRAGMENT 4
@@ -72,6 +72,6 @@ PLAN FRAGMENT 4
 11:SCAN ${case_db}.g3_bj_small (alias=s) stats={rows=1}
      TABLE: ${case_db}.g3_bj_small
      connector-filter scan=cr2 disposition=pruning-only
-       connector-constraint occurrence=0 column=s ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=s ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: s, x, _file, _pos, _spec_id, _partition
      predicates: s.s IS NOT NULL

@@ -97,7 +97,7 @@ pub(crate) struct ScalarEffectQuery<'a> {
 
 type Result<T> = std::result::Result<T, SqlCompileError>;
 
-impl ScalarEffectQuery<'_> {
+impl<'catalog> ScalarEffectQuery<'catalog> {
     pub(crate) fn scalar_call(
         &self,
         binding: &SqlFunctionBinding,
@@ -108,10 +108,10 @@ impl ScalarEffectQuery<'_> {
         self.selected_call(binding.resolved())
     }
 
-    pub(crate) fn selected_call(
+    pub(crate) fn selected_declaration(
         &self,
         binding: &ResolvedFunctionBinding,
-    ) -> Result<Option<StaticScalarCallEffects>> {
+    ) -> Result<Option<novarocks_functions::PureOverloadDeclaration<'catalog>>> {
         let Some(functions) = self.functions else {
             return Ok(None);
         };
@@ -132,6 +132,16 @@ impl ScalarEffectQuery<'_> {
                     novarocks_failure_types::SharedFailureCause::new(error),
                 ));
             }
+        };
+        Ok(Some(declaration))
+    }
+
+    pub(crate) fn selected_call(
+        &self,
+        binding: &ResolvedFunctionBinding,
+    ) -> Result<Option<StaticScalarCallEffects>> {
+        let Some(declaration) = self.selected_declaration(binding)? else {
+            return Ok(None);
         };
         match declaration.static_scalar_effects_observed(
             &binding.function_id,

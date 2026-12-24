@@ -73,3 +73,26 @@ files
 -- types	bigint
 remaining
 0
+
+-- query 41
+-- types	bigint
+files
+1
+
+-- query 44
+-- types	bigint
+id
+1
+2
+5
+6
+
+-- query 48
+-- types	bigint
+id
+4
+
+-- query 51
+-- types	bigint
+id
+4

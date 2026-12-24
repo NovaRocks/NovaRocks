@@ -115,6 +115,7 @@ fn register_predicate(
             ))?,
             result_type: Some(result_type),
             static_row_error: if equality { Some(equality_error) } else { None },
+            preimage: None,
             refine_effects: None,
             implementation: ScalarImplementation::Row(RowKernelFactory::comparison(Predicate(
                 operator,

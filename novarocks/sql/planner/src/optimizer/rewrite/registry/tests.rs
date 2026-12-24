@@ -105,6 +105,7 @@ fn query_pipeline_uses_expected_stage_order_and_rules() {
             "PushSemiAntiRightOnlyCondition",
             "QuantifiedApplyToJoin",
             "RankingWindowPredicatePushdown",
+            "RewriteCalendarPreimage",
             "ScalarApplyToJoin",
             "TagRequiredColumns",
             "UnionDistinctToAggregate",
@@ -159,6 +160,7 @@ fn rewrite_registry_recognizes_migrated_query_rules() {
     assert!(is_known_rewrite_rule_name("UnionDistinctToAggregate"));
     // Constant folding (LogicalNormalize, before any structural rewrite).
     assert!(is_known_rewrite_rule_name("FoldConstant"));
+    assert!(is_known_rewrite_rule_name("RewriteCalendarPreimage"));
 }
 
 fn assert_default_phase_trace(ctx: &RewriteContext) {

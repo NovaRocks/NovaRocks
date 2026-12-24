@@ -19,7 +19,7 @@ use novarocks_connector_types::{
     ConnectorEncodedPayload, ConnectorReadBinding, ConnectorReadRelationPayload,
 };
 
-use crate::{IdentityError, PhysicalProperties, RootOrdinal, ValueType, stable_identity};
+use crate::{IdentityError, PhysicalProperties, ValueType, stable_identity};
 
 pub use novarocks_connector_types::ConnectorReadInputVersion as ExactInputVersion;
 
@@ -48,62 +48,6 @@ pub struct RelationField {
     pub ty: ValueType,
 }
 
-/// Exact carrier domains in which a connector scan can use ordinary comparison
-/// of its own column against a checked non-NULL constant.
-pub fn supports_connector_scan_comparison(ty: &ValueType) -> bool {
-    use arrow_schema::{DataType, TimeUnit};
-    use novarocks_scalar_types::{TemporalType, ValueKind, ValueLogicalType};
-
-    match ty.value_type().kind() {
-        ValueKind::Temporal(temporal) => {
-            return matches!(
-                temporal,
-                TemporalType::Time(_)
-                    | TemporalType::Timestamp(_)
-                    | TemporalType::TimestampWithTimeZone(_)
-            );
-        }
-        ValueKind::BoundedCharacter(_) => return false,
-        _ => {}
-    }
-    ty.logical_type() == ValueLogicalType::Physical
-        && match ty.data_type() {
-            DataType::Boolean
-            | DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::Date32
-            | DataType::Time64(TimeUnit::Microsecond)
-            | DataType::Timestamp(
-                TimeUnit::Millisecond | TimeUnit::Microsecond | TimeUnit::Nanosecond,
-                None,
-            )
-            | DataType::Utf8
-            | DataType::Utf8View
-            | DataType::Binary
-            | DataType::BinaryView => true,
-            DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Nanosecond, Some(zone)) => {
-                zone.eq_ignore_ascii_case("UTC")
-            }
-            _ => false,
-        }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PredicateGuaranteeKind {
-    /// Every returned row satisfies the predicate.
-    Exact,
-    /// The predicate only prunes candidate work; execution must evaluate it.
-    PruningOnly,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PredicateGuarantee {
-    pub predicate: RootOrdinal,
-    pub kind: PredicateGuaranteeKind,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct DataRelation {
     pub read: ConnectorReadReference,
@@ -111,9 +55,6 @@ pub struct DataRelation {
     /// Digest of the exact frozen row/split selection represented by this scan.
     pub selection_digest: [u8; 32],
     pub schema: Box<[RelationField]>,
-    /// Connector guarantees for exact scan-owned predicate occurrences.
-    /// `PruningOnly` never transfers row-level evaluation responsibility.
-    pub predicate_guarantees: Box<[PredicateGuarantee]>,
     pub provided_properties: PhysicalProperties,
 }
 
@@ -143,9 +84,6 @@ pub struct MetadataRelation {
     /// Digest of the exact frozen metadata selection represented by this scan.
     pub selection_digest: [u8; 32],
     pub schema: Box<[RelationField]>,
-    /// Connector guarantees for exact scan-owned predicate occurrences.
-    /// `PruningOnly` never transfers row-level evaluation responsibility.
-    pub predicate_guarantees: Box<[PredicateGuarantee]>,
     pub provided_properties: PhysicalProperties,
     pub coverage_evidence: Box<[u8]>,
 }
@@ -168,13 +106,6 @@ impl Relation {
         match self {
             Self::Data(relation) => &relation.schema,
             Self::Metadata(relation) => &relation.schema,
-        }
-    }
-
-    pub fn predicate_guarantees(&self) -> &[PredicateGuarantee] {
-        match self {
-            Self::Data(relation) => &relation.predicate_guarantees,
-            Self::Metadata(relation) => &relation.predicate_guarantees,
         }
     }
 

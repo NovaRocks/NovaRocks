@@ -24,8 +24,8 @@ use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload}
 
 use crate::{
     AggregatePhase, ConnectorColumnReference, ConnectorReadReference, Distribution, Fragment,
-    FrozenCallError, FunctionKind, NodeId, NodeKind, PhysicalNode, Relation, RootOrdinal,
-    RowMultiplicity, ValueDef, ValueId, ValueOrigin,
+    FunctionKind, NodeId, NodeKind, PhysicalNode, Relation, RootOrdinal, RowMultiplicity, ValueDef,
+    ValueId, ValueOrigin,
 };
 
 pub(crate) fn writer_result_proof_matches_finish(
@@ -839,7 +839,7 @@ pub(crate) fn validate_node_semantics(
             residuals,
             ..
         } => {
-            validate_relation(fragment, node, relation, path, errors);
+            validate_relation(fragment, relation, path, errors);
             if connector_outputs.len() != relation.schema().len() {
                 errors.push(ValidationError::new(
                     path,
@@ -871,7 +871,7 @@ pub(crate) fn validate_node_semantics(
             for residual in residuals {
                 require_boolean_expression(fragment, node, *residual, path, errors);
             }
-            validate_scan_predicate_contract(fragment, node.id, relation, residuals, path, errors);
+            validate_scan_predicate_contract(fragment, node.id, residuals, path, errors);
         }
         NodeKind::Filter { predicates } => {
             if predicates.is_empty() {
@@ -2801,7 +2801,6 @@ fn validate_writer_statistics_targets(
 
 pub(crate) fn validate_relation(
     fragment: &Fragment,
-    node: &PhysicalNode,
     relation: &Relation,
     path: &str,
     errors: &mut ValidationContext,
@@ -2818,9 +2817,6 @@ pub(crate) fn validate_relation(
     }
     for field in relation.schema() {
         validate_column_reference(Some(relation.read()), &field.column, path, errors);
-    }
-    for guarantee in relation.predicate_guarantees() {
-        require_boolean_expression(fragment, node, guarantee.predicate, path, errors);
     }
     validate_distribution(
         fragment,
@@ -2844,59 +2840,10 @@ pub(crate) fn validate_relation(
 pub(crate) fn validate_scan_predicate_contract(
     fragment: &Fragment,
     scan: NodeId,
-    relation: &Relation,
     residuals: &[RootOrdinal],
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    let mut guarantees = BTreeMap::new();
-    for guarantee in relation.predicate_guarantees() {
-        match guarantees.entry(guarantee.predicate) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(guarantee.kind);
-            }
-            std::collections::btree_map::Entry::Occupied(entry) => {
-                let message = if *entry.get() == guarantee.kind {
-                    "relation contains a duplicate guarantee for one predicate"
-                } else {
-                    "relation contains conflicting guarantees for one predicate"
-                };
-                errors.push(ValidationError::new(path, message));
-            }
-        }
-        if fragment
-            .root_expression(scan, guarantee.predicate)
-            .is_none()
-        {
-            errors.push(ValidationError::new(
-                path,
-                "relation predicate guarantee is not a root of its scan",
-            ));
-        }
-        if errors.checks_output_and_effect_proofs() {
-            let deterministic = fragment
-                .unit(scan)
-                .ok_or(FrozenCallError::InvalidSite)
-                .and_then(|unit| {
-                    crate::frozen_calls::replica::root_calls_are_replica_equivalent(
-                        unit,
-                        guarantee.predicate,
-                    )
-                });
-            match deterministic {
-                Ok(true) => {}
-                Ok(false) => errors.push(ValidationError::new(
-                    path,
-                    "relation predicate guarantee must be replica deterministic",
-                )),
-                Err(_) => errors.push(ValidationError::unsupported_capability(
-                    path,
-                    "legacy predicate guarantee requires original binding metadata",
-                )),
-            }
-        }
-    }
-
     let mut residual_set = BTreeSet::new();
     for residual in residuals {
         if !residual_set.insert(*residual) {
@@ -2909,16 +2856,6 @@ pub(crate) fn validate_scan_predicate_contract(
             errors.push(ValidationError::new(
                 path,
                 "scan residual predicate is not a root of its scan",
-            ));
-        }
-    }
-
-    for (predicate, kind) in guarantees {
-        if kind == crate::PredicateGuaranteeKind::PruningOnly && !residual_set.contains(&predicate)
-        {
-            errors.push(ValidationError::new(
-                path,
-                "pruning-only relation predicate must be evaluated by the scan residual",
             ));
         }
     }

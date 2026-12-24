@@ -57,9 +57,6 @@ impl PreparedRelationMaterialization<'_, '_, '_, '_> {
             let mut next = *next;
             next.definition_count = next.definition_count.max(floor.definition_count);
             next.schema_field_count = next.schema_field_count.max(floor.schema_field_count);
-            next.predicate_guarantee_count = next
-                .predicate_guarantee_count
-                .max(floor.predicate_guarantee_count);
             next.metadata_kind_bytes = next.metadata_kind_bytes.max(floor.metadata_kind_bytes);
             next.coverage_bytes = next.coverage_bytes.max(floor.coverage_bytes);
             next.allocation_requests_upper_bound = next

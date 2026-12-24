@@ -25,9 +25,10 @@ use novarocks_connector_types::{
     ConnectorTablePlanningFacts,
 };
 use novarocks_physical_plan::{
-    ConnectorColumnReference, ConnectorReadReference, ExactInputVersion, PredicateGuaranteeKind,
+    ConnectorColumnReference, ConnectorReadReference, ExactInputVersion,
 };
 use novarocks_sql::binding::SqlTableBindingAllocator;
+use novarocks_sql::compiler::ScanFilterDecision;
 use novarocks_sql::compiler::{
     CatalogRelationFact, ConnectorReadColumnFact, ConnectorReadFact, ConnectorReadLimitFact,
     ConnectorReadNeed, ConnectorReadPredicateFact, ConnectorReadRequestBinding,
@@ -264,9 +265,9 @@ fn encoded(
 
 pub fn connector_contract(need: &ConnectorReadNeed) -> ConnectorReadStaticContract {
     let guarantee = if need.predicates().iter().all(|p| p.exact_eligible()) {
-        PredicateGuaranteeKind::Exact
+        ScanFilterDecision::Exact
     } else {
-        PredicateGuaranteeKind::PruningOnly
+        ScanFilterDecision::PruningOnly
     };
     let binding = connector_binding();
     ConnectorReadStaticContract {

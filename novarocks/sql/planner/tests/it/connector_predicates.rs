@@ -20,15 +20,16 @@
 use std::sync::Arc;
 
 use arrow::datatypes::{DataType, Field, Schema};
-use novarocks_catalog_types::schema::ColumnDef;
+use novarocks_catalog_types::schema::{ColumnDef, SqlType};
 use novarocks_connector_api::connector::read_stack::negotiation::ReadPushdownDisposition as Answer;
 use novarocks_connector_types::{
     Bound, ConnectorEncodedPayload, ConnectorReadRelationPayload, ConnectorReadSelector,
     ConnectorTablePlanningFacts, ConnectorValue, ConnectorValueType, Domain,
     MAX_CONNECTOR_VALUE_BYTES, MAX_VALUE_SET_RANGES, Range, ValueSet,
 };
-use novarocks_physical_plan::{NodeKind, PredicateGuaranteeKind};
+use novarocks_physical_plan::NodeKind;
 use novarocks_sql::binding::SqlTableBindingAllocator;
+use novarocks_sql::compiler::ScanFilterDecision;
 use novarocks_sql::compiler::{
     CatalogRelationFact, ConnectorReadFact, ConnectorReadNeed, ConnectorReadPredicateFact,
     ExplainLevel, ExplainRenderBudget, SessionOptimizerSettings, SqlCompileControl,
@@ -49,23 +50,41 @@ fn compile(
     compile_with(
         sql,
         intent,
-        &["k", "qty"].map(|name| Field::new(name, DataType::Int32, true)),
+        &["k", "qty"].map(|name| column(name, DataType::Int32)),
         installed![Value],
         true,
+        false,
         answer,
     )
+}
+
+fn column(name: &str, data_type: DataType) -> ColumnDef {
+    ColumnDef {
+        name: name.into(),
+        data_type,
+        nullable: true,
+        write_default: None,
+        logical_type: None,
+    }
 }
 
 fn compile_with(
     sql: &str,
     intent: SqlCompileIntent,
-    fields: &[Field],
+    fields: &[ColumnDef],
     authors: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     fold: bool,
+    disable_calendar: bool,
     mut answer: impl FnMut(&ConnectorReadNeed) -> Option<Answer>,
 ) -> SqlCompletedPlan {
     let control = SqlCompileControl::unbounded();
     let mut session = crate::fixtures::session(Default::default(), fold);
+    if disable_calendar {
+        session
+            .optimizer_settings
+            .disabled_rules
+            .push("RewriteCalendarPreimage".into());
+    }
     session.current_catalog = Some("lakehouse".into());
     let request = crate::fixtures::plan_request(
         authors,
@@ -92,18 +111,14 @@ fn compile_with(
                             catalog: relation.catalog.clone(),
                             namespace: relation.namespace.clone(),
                             table: relation.table.clone(),
-                            columns: fields
-                                .iter()
-                                .map(|field| ColumnDef {
-                                    name: field.name().clone(),
-                                    data_type: field.data_type().clone(),
-                                    nullable: field.is_nullable(),
-                                    write_default: None,
-                                    logical_type: None,
-                                })
-                                .collect(),
+                            columns: fields.to_vec(),
                             iceberg_row_lineage_metadata_columns: Vec::new(),
-                            schema: Arc::new(Schema::new(fields.to_vec())),
+                            schema: Arc::new(Schema::new(
+                                fields
+                                    .iter()
+                                    .map(|c| Field::new(&c.name, c.data_type.clone(), c.nullable))
+                                    .collect::<Vec<_>>(),
+                            )),
                             binding: bindings.allocate().unwrap(),
                             selector: ConnectorReadSelector::Current,
                             planning_facts: ConnectorTablePlanningFacts::empty(),
@@ -159,9 +174,9 @@ fn compile_with(
                                 ConnectorReadPredicateFact::new(
                                     predicate.occurrence(),
                                     if exact {
-                                        PredicateGuaranteeKind::Exact
+                                        ScanFilterDecision::Exact
                                     } else {
-                                        PredicateGuaranteeKind::PruningOnly
+                                        ScanFilterDecision::PruningOnly
                                     },
                                 )
                             })
@@ -302,7 +317,6 @@ fn explain_separates_raw_filter_answers_engine_guarantees_and_absent_offers() {
             "{text}"
         );
         assert_eq!(text.contains("residual root="), guarantee != "exact");
-        assert!(text.contains("connector-guarantee root="));
         assert!(
             !plan
                 .plan()
@@ -339,6 +353,31 @@ fn explain_separates_raw_filter_answers_engine_guarantees_and_absent_offers() {
     )
     .unwrap();
     assert!(!bare.iter().any(|line| line.contains("connector-filter")));
+}
+
+#[test]
+fn exact_answer_removes_only_the_offered_roots() {
+    let completed = compile(
+        "SELECT qty FROM orders WHERE k = 7 AND qty > k",
+        explain(ExplainLevel::Contract),
+        |need| {
+            assert_eq!(need.predicates().len(), 1);
+            Some(Answer::Exact)
+        },
+    );
+    let text = completed.render_explain_lines().unwrap().join("\n");
+    assert!(text.contains("sql_guarantee=exact"), "{text}");
+    assert_eq!(text.matches("residual root=").count(), 1, "{text}");
+    for fragment in completed.plan().fragments().values() {
+        for node in fragment.nodes().values() {
+            if let NodeKind::Scan { residuals, .. } = &node.kind {
+                assert_eq!(residuals.len(), 1);
+                let unit = fragment.unit(node.id).unwrap();
+                assert_eq!(unit.roots().len(), 1);
+                assert!(unit.root(residuals[0]).is_some());
+            }
+        }
+    }
 }
 
 #[test]
@@ -496,7 +535,6 @@ fn exact_connector_answer_cannot_eliminate_a_cross_column_or() {
         "{text}"
     );
     assert!(text.contains("residual root="), "{text}");
-    assert!(!text.contains("connector-guarantee root="), "{text}");
 }
 
 #[test]
@@ -537,13 +575,14 @@ fn check_offer(predicate: &str, fold: bool, name: &str, expected: &Domain) -> St
         ("v", DataType::BinaryView),
         ("s", DataType::Utf8View),
     ]
-    .map(|(name, ty)| Field::new(name, ty, true));
+    .map(|(name, ty)| column(name, ty));
     let plan = compile_with(
         &format!("SELECT k FROM orders WHERE {predicate}"),
         explain(ExplainLevel::Contract),
         &fields,
         installed![Value, Conversion, Temporal, Text, Numeric],
         fold,
+        false,
         |need| {
             let summary = need.filter().summary();
             let column = need.columns().iter().find(|c| c.name() == name).unwrap();
@@ -733,5 +772,170 @@ fn unusable_endpoints_leave_an_independent_conjunct_available() {
             "{predicate}"
         );
         assert!(text.contains("values=(-inf,11)"), "{predicate}");
+    }
+}
+
+fn calendar_offer(predicate: &str, mut inspect: impl FnMut(&ConnectorReadNeed)) -> String {
+    use novarocks_scalar_types::{TemporalPrecision, TemporalType};
+    let ts = TemporalType::Timestamp(TemporalPrecision::MICROSECONDS);
+    let fields = [
+        column("k", DataType::Int32),
+        column("d", DataType::Date32),
+        ColumnDef {
+            logical_type: Some(SqlType::Temporal(ts)),
+            ..column("ts", ts.carrier())
+        },
+    ];
+    let mut observed = false;
+    let plan = compile_with(
+        &format!("SELECT k FROM orders WHERE {predicate}"),
+        explain(ExplainLevel::Contract),
+        &fields,
+        installed![Value, Conversion, Temporal, Text, Numeric],
+        true,
+        true,
+        |need| {
+            observed = true;
+            inspect(need);
+            (!need.predicates().is_empty()).then_some(Answer::Exact)
+        },
+    );
+    assert!(observed, "{predicate}");
+    plan.render_explain_lines().unwrap().join("\n")
+}
+
+#[test]
+fn scan_derives_calendar_ranges_without_expression_rewrite() {
+    use ConnectorValue::Date;
+    for (predicate, years, eligible) in [
+        ("year(d) = 1995", [false, true, false, false], true),
+        ("1995 = year(d)", [false, true, false, false], true),
+        ("year(d) <> 1995", [true, false, true, true], true),
+        ("year(d) IN (1995,1997)", [false, true, false, true], true),
+        (
+            "year(d) NOT IN (1995,1997)",
+            [true, false, true, false],
+            false,
+        ),
+        (
+            "year(d) < 1995 OR year(d) > 1995",
+            [true, false, true, true],
+            false,
+        ),
+    ] {
+        let text = calendar_offer(predicate, |need| {
+            let [atom] = need.predicates() else {
+                panic!("{predicate}: {:?}", need.predicates())
+            };
+            assert!(atom.extraction_exact(), "{predicate}");
+            assert_eq!(atom.exact_eligible(), eligible, "{predicate}");
+            let domain = need.filter().summary().domain_for(&1).unwrap();
+            assert!(!domain.null_allowed());
+            for (matches, (first, last)) in
+                years
+                    .into_iter()
+                    .zip([(8766, 9130), (9131, 9495), (9496, 9861), (9862, 10226)])
+            {
+                for day in [first, last] {
+                    assert_eq!(
+                        domain.values().contains_value(&Date(day)).unwrap(),
+                        matches,
+                        "{predicate} at {day}"
+                    );
+                }
+            }
+        });
+        assert_eq!(text.contains("residual root="), !eligible, "{text}");
+    }
+}
+
+#[test]
+fn scan_distinguishes_precise_null_tests_from_correlated_disjunctions() {
+    for (predicate, precise) in [
+        ("year(d) IS NULL", true),
+        ("(k=1 AND year(d)=1995) OR (k=2 AND year(d)=1997)", false),
+    ] {
+        let text = calendar_offer(predicate, |need| {
+            let [atom] = need.predicates() else {
+                panic!("{predicate}: {:?}", need.predicates())
+            };
+            assert_eq!(atom.extraction_exact(), precise, "{predicate}");
+            assert!(!atom.exact_eligible());
+            let domain = need.filter().summary().domain_for(&1).unwrap();
+            assert_eq!(domain.null_allowed(), precise);
+            if precise {
+                assert_eq!(*domain, Domain::only_null(ConnectorValueType::Date));
+            } else {
+                assert_eq!(need.filter().summary().columns().count(), 2);
+            }
+        });
+        assert!(text.contains("residual root="), "{text}");
+    }
+}
+
+#[test]
+fn scan_rounds_to_source_steps_before_promoting_temporal_bounds() {
+    use novarocks_scalar_types::{TemporalMicros, TemporalPrecision, TemporalType, TemporalValue};
+    let data_type = TemporalType::Timestamp(TemporalPrecision::PICOSECONDS);
+    let point = |picos| ConnectorValue::Temporal {
+        data_type,
+        value: TemporalValue::Timestamp(TemporalMicros::from_picos(picos).unwrap()),
+    };
+    for (predicate, lower, upper) in [
+        (
+            "ts >= TIMESTAMP '1970-01-01 00:00:00.000001' AND CAST(ts AS timestamp(9)) < TIMESTAMP '1970-01-01 00:00:00.000001001'",
+            Bound::Inclusive(point(1_000_000)),
+            2_000_000,
+        ),
+        (
+            "CAST(date_trunc('month', ts) AS timestamp(7)) < TIMESTAMP '1970-01-01 00:00:00.0000001'",
+            Bound::Unbounded,
+            31 * 86400 * 1_000_000_000_000i128,
+        ),
+    ] {
+        calendar_offer(predicate, |need| {
+            assert!(!need.predicates().is_empty(), "{predicate}");
+            assert!(
+                need.predicates()
+                    .iter()
+                    .all(|atom| atom.extraction_exact() && atom.exact_eligible())
+            );
+            let expected = interval(
+                ConnectorValueType::Temporal(data_type),
+                lower.clone(),
+                Bound::Exclusive(point(upper)),
+            );
+            let ts = need.columns().iter().find(|c| c.name() == "ts").unwrap();
+            assert_eq!(
+                need.filter().summary().domain_for(&ts.ordinal()),
+                Some(&expected),
+                "{predicate}"
+            );
+        });
+    }
+}
+
+#[test]
+fn scan_keeps_unsupported_calendar_roots_and_still_offers_independent_atoms() {
+    let candidates = (0..=MAX_VALUE_SET_RANGES)
+        .map(|i| i.to_string())
+        .collect::<Vec<_>>()
+        .join(",");
+    for predicate in [
+        "year(d) NOT IN (1995, NULL)",
+        "year(d) IN (1995, NULL)",
+        "CAST(ts AS timestamp(3)) < TIMESTAMP '1970-01-01 00:00:00.001'",
+        "TRY_CAST(ts AS timestamp(9)) < TIMESTAMP '1970-01-01 00:00:00.000000001'",
+        "TRY(year(d)=1995)",
+        &format!("year(d) IN ({candidates})"),
+    ] {
+        let text = calendar_offer(&format!("k=7 AND ({predicate})"), |need| {
+            assert_eq!(need.predicates().len(), 1, "{predicate}");
+            assert_eq!(
+                need.filter().summary().domain_for(&0),
+                Some(&Domain::single_value(ConnectorValue::Integer(7)).unwrap())
+            );
+        });
+        assert!(text.contains("residual root="), "{text}");
     }
 }

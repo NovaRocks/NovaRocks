@@ -120,6 +120,7 @@ pub(super) fn register(
                     },
                     result_type: None,
                     static_row_error: None,
+                    preimage: None,
                     refine_effects: None,
                     dependencies: vec![],
                     may_raise_invocation_data: false,

@@ -20,7 +20,7 @@ PLAN FRAGMENT 1
   2:SCAN ${case_db}.cost_model_explain_t stats={rows=1000 cpu=10064 memory=0 network=0}
        TABLE: ${case_db}.cost_model_explain_t
        connector-filter scan=cr0 disposition=pruning-only
-         connector-constraint occurrence=0 column=v ordinal=1 values=(10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+         connector-constraint occurrence=0 column=v ordinal=1 values=(10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
        columns: k, v
        predicates: 10 < v
 
@@ -47,7 +47,7 @@ PLAN FRAGMENT 1
     3:SCAN ${case_db}.cost_model_explain_t stats={rows=1000 cpu=10020 memory=0 network=0}
          TABLE: ${case_db}.cost_model_explain_t
          connector-filter scan=cr0 disposition=pruning-only
-           connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+           connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
          columns: k, v
          predicates: k IS NOT NULL
     4:BROADCAST EXCHANGE stats={rows=100 cpu=16777216 memory=45 network=2700}

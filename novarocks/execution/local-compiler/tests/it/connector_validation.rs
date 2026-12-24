@@ -156,7 +156,6 @@ fn add_scan(
                             ty: integer(),
                         })
                         .collect(),
-                    predicate_guarantees: Box::default(),
                     provided_properties: properties(),
                 })),
                 connector_outputs: output

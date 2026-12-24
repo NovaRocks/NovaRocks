@@ -550,10 +550,6 @@ fn scan_relation() -> (Relation, ConnectorColumnReference) {
             column: column.clone(),
             ty: ty(),
         }]),
-        predicate_guarantees: Box::new([PredicateGuarantee {
-            predicate: r(77),
-            kind: PredicateGuaranteeKind::Exact,
-        }]),
         provided_properties: properties(),
     });
     (relation, column)
@@ -571,14 +567,6 @@ fn scan() -> Fragment {
         BTreeMap::new(),
     )
 }
-#[test]
-fn scan_residual_fields_do_not_enumerate_connector_guarantees() {
-    assert_eq!(
-        projected(&scan()).unwrap(),
-        vec![(r(9), EvaluationDemand::TruthOnly, RootScope::Port(0))]
-    );
-}
-
 struct Control;
 impl novarocks_scalar_types::PureCompileControl for Control {
     fn checkpoint(
@@ -596,7 +584,6 @@ fn actual_scan_unit_checks_residual_occurrence_and_ordinal() {
     let mut parts = scan().into_parts();
     let node = parts.nodes.get_mut(&id()).unwrap();
     let NodeKind::Scan {
-        relation,
         connector_outputs,
         residuals,
         ..
@@ -604,10 +591,6 @@ fn actual_scan_unit_checks_residual_occurrence_and_ordinal() {
     else {
         unreachable!()
     };
-    let Relation::Data(relation) = relation.as_mut() else {
-        unreachable!()
-    };
-    relation.predicate_guarantees = Box::default();
     *residuals = Box::new([r(0)]);
     parts.values.insert(
         v(0),

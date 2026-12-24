@@ -1,0 +1,15 @@
+-- query 3
+-- types	bigint
+mixed_files
+1
+
+-- query 8
+-- types	varchar	varchar
+operation	parent_operation
+delete	append
+
+-- query 9
+-- types	bigint	date	bigint
+id	d	value
+3	1996-01-01	30
+4	1995-10-11	40

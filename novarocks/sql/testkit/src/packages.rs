@@ -158,7 +158,6 @@ pub fn frozen_reads_with_explicit_source_shape(
                 }
                 // Residual definitions remain in the original physical Scan.
                 // This fixture supplies no connector predicate guarantees.
-                assert!(relation.predicate_guarantees().is_empty());
                 assert_eq!(
                     relation.provided_properties().distribution,
                     Distribution::Unconstrained
@@ -230,15 +229,6 @@ fn frozen_reads_with_declared_fields(
                     node.id,
                     residuals
                 );
-                // The fixture offers exact coverage. Composite roots can only
-                // prune, so the same occurrence must survive in the Scan.
-                for guarantee in relation.predicate_guarantees() {
-                    assert_eq!(
-                        residuals.contains(&guarantee.predicate),
-                        guarantee.kind == PredicateGuaranteeKind::PruningOnly,
-                        "the engine rechecks exactly the pruning-only guarantees"
-                    );
-                }
                 assert_eq!(relation.schema().len(), connector_outputs.len());
                 if let Some(declared) = declared_fields {
                     assert_eq!(relation.schema().len(), declared.len());

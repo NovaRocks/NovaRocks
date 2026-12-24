@@ -391,7 +391,6 @@ fn package(read: FrozenConnectorRead) -> Result<bytes::Bytes> {
                         ty: bigint(),
                     })
                     .collect(),
-                predicate_guarantees: Box::default(),
                 provided_properties: PhysicalProperties {
                     distribution: Distribution::Unconstrained,
                     row_multiplicity: RowMultiplicity::SingleCopy,

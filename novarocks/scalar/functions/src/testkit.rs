@@ -23,6 +23,7 @@ mod control;
 mod counting_allocator;
 pub mod custody;
 pub mod invocation;
+pub mod preimage;
 pub mod scalar;
 pub mod selected_copy;
 
@@ -193,6 +194,7 @@ pub fn identity_scalar(
                     })
                 }),
                 static_row_error: None,
+                preimage: None,
                 refine_effects: None,
                 implementation: ScalarImplementation::Row(RowKernelFactory::new(Identity)),
             }],
@@ -288,6 +290,7 @@ pub fn text_identity_definition() -> crate::FunctionDefinition {
                     })
                 }),
                 static_row_error: None,
+                preimage: None,
                 refine_effects: None,
                 implementation: ScalarImplementation::Row(RowKernelFactory::new(Identity)),
             }],
