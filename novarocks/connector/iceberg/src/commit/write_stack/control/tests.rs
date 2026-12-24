@@ -221,12 +221,14 @@ async fn write_statistics_merge_target_sketches_into_one_blob_per_field() {
     .unwrap()
     .unwrap();
     assert_eq!(file.blob_metadata.len(), 1);
-    assert_eq!(StatsLoader::load_ndv_from_metadata(&file).unwrap()[&7], 3.0);
-    let bodies = StatsLoader::load_theta_bodies_from_file(&file.statistics_path, &io)
+    assert_eq!(
+        file.blob_metadata[0].properties[crate::stats_loader::NDV_PROPERTY],
+        "3"
+    );
+    let bodies = StatsLoader::load_theta_blobs(&file.statistics_path, &[7].into(), &io)
         .await
         .unwrap();
-    assert_eq!(bodies.len(), 1);
-    assert_eq!(estimate_compact_theta(&bodies[&7]).unwrap(), 3.0);
+    assert_eq!(estimate_compact_theta(bodies[&7].data()).unwrap(), 3.0);
 }
 
 fn theta(values: [i32; 2]) -> bytes::Bytes {

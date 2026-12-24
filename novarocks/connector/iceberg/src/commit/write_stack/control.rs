@@ -537,8 +537,18 @@ async fn artifacts_for_staged_metadata(
         // whole-table coverage for that field after append.
         return Ok(Vec::new());
     };
-    let parent_bodies = crate::stats_loader::StatsLoader::load_theta_bodies_from_file(
+    let registered = parent_statistics
+        .blob_metadata
+        .iter()
+        .filter(|blob| blob.r#type == crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1)
+        .filter_map(|blob| match blob.fields.as_slice() {
+            [field] => Some(*field),
+            _ => None,
+        })
+        .collect();
+    let parent_bodies = crate::stats_loader::StatsLoader::load_theta_blobs(
         &parent_statistics.statistics_path,
+        &registered,
         file_io,
     )
     .await
@@ -578,7 +588,7 @@ async fn artifacts_for_staged_metadata(
             continue;
         };
         let body = novarocks_iceberg_functions::union_compact_theta([
-            parent_body.as_slice(),
+            parent_body.data(),
             artifact.body().as_ref(),
         ])
         .map_err(|error| corrupt(error.to_string()))?;

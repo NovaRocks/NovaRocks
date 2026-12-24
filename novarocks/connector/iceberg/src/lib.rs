@@ -66,6 +66,8 @@ pub mod document_storage;
 mod execution_authority;
 pub use execution_authority::IcebergExecutionRestAuthority;
 pub mod file_reader;
+#[cfg(test)]
+mod fixtures;
 pub mod fs_io;
 
 pub mod connector_types;
@@ -103,7 +105,7 @@ pub mod schema_facts;
 pub mod schema_mapping;
 mod snapshot_history;
 mod source_type;
-pub mod statistics_ancestry;
+mod statistics_ancestry;
 pub mod statistics_basis;
 pub mod statistics_codec;
 pub mod stats_assembler;
