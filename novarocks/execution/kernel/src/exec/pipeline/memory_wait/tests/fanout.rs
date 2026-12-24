@@ -456,7 +456,11 @@ fn only_the_recovered_task_wakes_when_the_pool_remains_full() {
         for _ in 0..2 {
             let mut ready = shared.queue.lock().unwrap().pop_front().unwrap();
             assert_eq!(ready.process_for_test(TURN), DriverState::Finished);
-            ready.driver_finished();
+            assert!(
+                ready
+                    .exit_step(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                    .is_ready()
+            );
         }
         assert_eq!(completion.conclusion(), Some(Ok(())));
         assert!(polls.iter().all(|seen| seen.load(Ordering::Acquire) == 2));

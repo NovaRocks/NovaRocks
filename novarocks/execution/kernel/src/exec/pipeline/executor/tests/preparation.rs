@@ -262,7 +262,7 @@ impl OperatorFactory for StopDuringPreparation {
             TypedFailureSource {
                 error: self.error.clone(),
                 during_activation: false,
-                failure_signals: Arc::default(),
+                exits: ExitReasons::default(),
             },
         ))
     }

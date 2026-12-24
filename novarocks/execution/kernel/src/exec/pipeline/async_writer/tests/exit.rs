@@ -18,6 +18,7 @@
 //! Terminal publication and the actor's real return.
 
 use super::*;
+use crate::exec::pipeline::operator_exit::test_support::ExitProbe;
 
 fn terminal_observation_owner() -> AsyncWriterOwner<u64> {
     AsyncWriterOwner::new(
@@ -295,25 +296,16 @@ fn worker_consumes_actor_join_failure_before_exit_is_ready() {
             });
             let abort = handle.abort_handle();
             owner.install_terminal_actor_for_test(handle);
-            assert!(matches!(
-                owner.observe_actor_exit(),
-                ExitObservation {
-                    progress: ExitProgress::Pending(_),
-                    ..
-                }
-            ));
+            let probe = ExitProbe::new();
+            assert!(owner.poll_exit(&mut probe.context()).is_pending());
             if panic {
                 exit.send(()).unwrap();
             } else {
                 abort.abort();
             }
             tokio::task::yield_now().await;
-            let ExitObservation {
-                progress: ExitProgress::Exited,
-                failure: Some(ExitFailure::Cleanup(error)),
-                ..
-            } = owner.observe_actor_exit()
-            else {
+            assert!(probe.wakes() > 0, "a failed join wakes the exit");
+            let Poll::Ready(Err(error)) = owner.poll_exit(&mut probe.context()) else {
                 panic!("a failed join is one returned exit error");
             };
             assert!(
@@ -321,10 +313,8 @@ fn worker_consumes_actor_join_failure_before_exit_is_ready() {
                 if matches!(source.cause(), WriterFailure::Panicked { .. }) == panic)
             );
             for _ in 0..3 {
-                let observed = owner.observe_actor_exit();
-                assert!(matches!(observed.progress, ExitProgress::Exited));
                 assert!(
-                    observed.failure.is_none(),
+                    matches!(owner.poll_exit(&mut probe.context()), Poll::Ready(Ok(()))),
                     "worker consumes original join failure once"
                 );
             }
@@ -370,25 +360,16 @@ fn worker_retains_successful_actor_exit_only_after_its_actual_return() {
         );
         assert!(!owner.actor_exited());
         assert!(!returned.load(Ordering::Acquire));
-        assert!(matches!(
-            owner.observe_actor_exit(),
-            ExitObservation {
-                progress: ExitProgress::Pending(_),
-                ..
-            }
-        ));
+        let probe = ExitProbe::new();
+        assert!(owner.poll_exit(&mut probe.context()).is_pending());
         release.send(()).unwrap();
         while !owner.actor_exited() {
             tokio::task::yield_now().await;
         }
         for _ in 0..3 {
             assert!(matches!(
-                owner.observe_actor_exit(),
-                ExitObservation {
-                    progress: ExitProgress::Exited,
-                    failure: None,
-                    ..
-                }
+                owner.poll_exit(&mut probe.context()),
+                Poll::Ready(Ok(()))
             ));
             assert!(returned.load(Ordering::Acquire));
         }
@@ -519,48 +500,33 @@ fn never_polled_executor_cancellation_releases_the_accepted_queue_and_typed_fund
 
 #[test]
 fn pending_exit_wakes_its_caller_when_the_actor_returns() {
-    struct Woken(AtomicUsize);
-    impl std::task::Wake for Woken {
-        fn wake(self: Arc<Self>) {
-            self.0.fetch_add(1, Ordering::Release);
-        }
-    }
     let runtime = tokio::runtime::Builder::new_current_thread()
         .build()
         .unwrap();
     runtime.block_on(async {
-        for legacy in [false, true] {
-            let mut owner = terminal_observation_owner();
-            let (release, wait) = tokio::sync::oneshot::channel::<()>();
-            owner.install_terminal_actor_for_test(tokio::spawn(async move {
-                wait.await.unwrap();
-            }));
-            let observable = owner.observable();
-            let generation = observable.generation();
-            let woken = Arc::new(Woken(AtomicUsize::new(0)));
-            let waker = Waker::from(woken.clone());
-            if legacy {
-                assert!(matches!(
-                    owner.observe_actor_exit().progress,
-                    ExitProgress::Pending(_)
-                ));
-            } else {
-                assert!(
-                    owner
-                        .poll_exit(&mut Context::from_waker(&waker))
-                        .is_pending()
-                );
-            }
-            release.send(()).unwrap();
-            while !owner.actor_exited() {
-                tokio::task::yield_now().await;
-            }
-            assert_eq!(woken.0.load(Ordering::Acquire), usize::from(!legacy));
-            assert_eq!(observable.generation() != generation, legacy);
-            assert!(matches!(
-                owner.poll_exit(&mut Context::from_waker(&waker)),
-                Poll::Ready(Ok(()))
-            ));
+        let mut owner = terminal_observation_owner();
+        let (release, wait) = tokio::sync::oneshot::channel::<()>();
+        owner.install_terminal_actor_for_test(tokio::spawn(async move {
+            wait.await.unwrap();
+        }));
+        let observable = owner.observable();
+        let generation = observable.generation();
+        let probe = ExitProbe::new();
+        assert!(owner.poll_exit(&mut probe.context()).is_pending());
+        let wakes = probe.wakes();
+        release.send(()).unwrap();
+        while !owner.actor_exited() {
+            tokio::task::yield_now().await;
         }
+        assert_eq!(probe.wakes(), wakes + 1);
+        assert_eq!(
+            observable.generation(),
+            generation,
+            "the exit does not signal the data path"
+        );
+        assert!(matches!(
+            owner.poll_exit(&mut probe.context()),
+            Poll::Ready(Ok(()))
+        ));
     });
 }

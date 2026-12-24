@@ -41,7 +41,6 @@ use super::*;
 use crate::exec::operators::table_writer::tests::{
     catalog_handle, request_context, target, writer_handle,
 };
-use crate::exec::pipeline::operator::ExitProgress;
 use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::{ExecutionRuntime, ExecutionRuntimeConfig};
 
@@ -366,15 +365,15 @@ fn wait_until(predicate: impl Fn() -> bool) {
 /// Wait for the actor's return and take the one failure its exit delivers.
 fn joined_failure<O: Send + 'static>(owner: &mut AsyncWriterOwner<O>) -> Option<ExecutionFailure> {
     wait_until(|| owner.actor_exited());
-    let first = owner.observe_actor_exit();
-    assert!(matches!(first.progress, ExitProgress::Exited));
-    let next = owner.observe_actor_exit();
-    assert!(matches!(next.progress, ExitProgress::Exited));
-    assert!(next.failure.is_none(), "an exit failure is delivered once");
-    first.failure.map(|failure| match failure {
-        ExitFailure::Cleanup(failure) => failure,
-        ExitFailure::Required(_) => panic!("an exit failure is always cleanup"),
-    })
+    let mut cx = Context::from_waker(std::task::Waker::noop());
+    let Poll::Ready(first) = owner.poll_exit(&mut cx) else {
+        panic!("a returned actor has exited");
+    };
+    assert!(
+        matches!(owner.poll_exit(&mut cx), Poll::Ready(Ok(()))),
+        "an exit failure is delivered once"
+    );
+    first.err()
 }
 
 fn abort_error_kind(failure: &ExecutionFailure) -> ConnectorErrorKind {
@@ -1218,22 +1217,7 @@ fn compiled_writer_source_loan(connector: bool) {
         actual.last_alias.take().unwrap()
     };
     owner.request_finish().unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let observation = owner.observe_actor_exit();
-        assert!(observation.failure.is_none());
-        match observation.progress {
-            ExitProgress::Exited => break,
-            ExitProgress::Unresolved(_) => unreachable!("a writer always exits"),
-            ExitProgress::Pending(_) => {
-                assert!(
-                    Instant::now() < deadline,
-                    "actual writer join did not complete"
-                );
-                std::thread::sleep(Duration::from_millis(5));
-            }
-        }
-    }
+    assert!(joined_failure(&mut owner).is_none());
     assert!(owner.join.is_none());
     assert_eq!(owner.take_output(), Some(3));
     assert_eq!(calls.opened.load(Ordering::SeqCst), 1);

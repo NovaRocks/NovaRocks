@@ -20,7 +20,7 @@
 //! producer was started before the kernel could be constructed.
 use crate::root_result_session::RpcRootPreparation;
 use novarocks_execution::runtime::{
-    task::{ExecutionFailure, ExecutionResult, PreparedTaskExecution, io::RootWorkExitProgress},
+    task::{ExecutionFailure, ExecutionResult, PreparedTaskExecution},
     task_control::TaskExecutionControl,
 };
 use novarocks_execution_types::{
@@ -205,14 +205,8 @@ impl PreparedResources {
             kernel.rollback();
         }
         if let Some(root) = state.root {
-            loop {
-                match root.poll_exit() {
-                    RootWorkExitProgress::Pending => wait(),
-                    RootWorkExitProgress::Exited => break,
-                    RootWorkExitProgress::Unresolved => {
-                        panic!("Root preparation exit remains unresolved")
-                    }
-                }
+            while root.poll_exit().is_pending() {
+                wait();
             }
         }
     }

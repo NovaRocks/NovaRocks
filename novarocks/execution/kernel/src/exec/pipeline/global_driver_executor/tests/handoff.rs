@@ -44,7 +44,7 @@ struct Group {
     batch: DriverBatch,
     original: Vec<Identity>,
     wakes: Vec<Arc<Observable>>,
-    pending: Arc<AtomicBool>,
+    works: Vec<Arc<PendingWork>>,
     completion: Arc<DriverGroupCompletion>,
 }
 
@@ -53,16 +53,16 @@ fn group(key: i64, count: usize) -> Group {
     let runtime = Arc::new(RuntimeState::default());
     let ctx = Arc::new(TaskContext::new(None, runtime.clone(), key, None, None));
     let completion = DriverGroupCompletion::new(count, runtime.error_state());
-    let pending = Arc::new(AtomicBool::new(false));
+    let works: Vec<_> = (0..count).map(|_| PendingWork::new(false)).collect();
     let wakes: Vec<_> = (0..count).map(|_| Arc::new(Observable::new())).collect();
     let runners = wakes
         .iter()
+        .zip(&works)
         .enumerate()
-        .map(|(i, wake)| {
+        .map(|(i, (wake, work))| {
             let source = PendingAbortOperator {
-                pending: pending.clone(),
-                observed: Arc::new(AtomicBool::new(false)),
-                cancel_requested: Arc::new(AtomicBool::new(false)),
+                work: work.clone(),
+                exit_wait: ExitWait::default(),
                 only_after_cancel: true,
                 awaiting_cancel: wake.clone(),
             };
@@ -97,7 +97,7 @@ fn group(key: i64, count: usize) -> Group {
         batch,
         original,
         wakes,
-        pending,
+        works,
         completion,
     }
 }
@@ -123,7 +123,7 @@ fn take(shared: &ExecutorShared) -> Box<DriverRunner> {
 fn finish(executor: &GlobalDriverExecutor) {
     let shared = &executor.shared;
     while !shared.queue.lock().unwrap().is_empty() {
-        assert!(take(shared).finish_due_to_abort().is_none());
+        assert!(take(shared).exit_step_on_worker().is_ready());
     }
     assert_eq!(shared.live_drivers.load(Ordering::Acquire), 0);
     assert_eq!(executor.event_dispatcher.registered_scheduler_count(), 0);
@@ -187,9 +187,9 @@ fn notified_boxes_follow_the_remaining_batch_in_wake_order() {
         assert!(executor.submit_owned(&b.batch, false));
         assert_eq!(ready(shared), b.original);
         for expected in &b.original[..taken] {
-            let task = take(shared);
+            let mut task = take(shared);
             assert_eq!(&identity(&task), expected);
-            assert!(task.finish_due_to_abort().is_none());
+            assert!(task.exit_step_on_worker().is_ready());
         }
         let mut expected = b.original[taken..].to_vec();
         let capacity = shared.queue.lock().unwrap().capacity();
@@ -218,7 +218,7 @@ fn notified_boxes_follow_the_remaining_batch_in_wake_order() {
 }
 
 #[test]
-fn yield_and_immediate_finish_recheck_return_the_original_box() {
+fn a_yield_and_an_exit_wake_return_the_original_box() {
     let executor = manual_executor();
     let shared = &executor.shared;
     let a = group(1, 1);
@@ -230,14 +230,19 @@ fn yield_and_immediate_finish_recheck_return_the_original_box() {
         ExecutorShared::push_ready(&mut queue, task, ReadyEnqueueCause::Yield);
     }
     assert_eq!(ready(shared), a.original);
-    a.pending.store(true, Ordering::Release);
-    let task = take(shared).finish_due_to_abort().expect("pending owner");
+    a.works[0].pending.store(true, Ordering::Release);
+    let mut task = take(shared);
+    assert!(task.exit_step_on_worker().is_pending());
     assert_eq!(identity(&task), a.original[0]);
     let scheduler = task.task_ctx().event_scheduler();
-    let mut slot = Some(task);
-    a.pending.store(false, Ordering::Release);
-    assert!(scheduler.add_pending_finish(&mut slot).unwrap());
-    assert!(slot.is_none());
+    // The work ends before the runner parks.
+    a.works[0].finish();
+    scheduler.park_exit(task);
+    assert!(wait_until(Duration::from_secs(2), || {
+        !shared.queue.lock().unwrap().is_empty()
+    }));
     assert_eq!(ready(shared), a.original);
     finish(&executor);
+    assert_eq!(a.works[0].begins(), [ExitReason::Canceled]);
+    assert_eq!(a.works[0].exits(), 1);
 }

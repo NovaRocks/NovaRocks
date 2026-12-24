@@ -49,17 +49,16 @@ use crate::runtime::task::{ExecutionFailure, ExecutionResult, PipelineOperation}
 use novarocks_value_arrays::decode::ValueConversionContext;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
-use super::operator::{BlockedReason, DriverBlockDeadline, ExitProgress, FinishWatch, Operator};
+use super::operator::{BlockedReason, DriverBlockDeadline, ExitReason, Operator};
 use super::{
     driver_failure::DriverFailure,
-    driver_retirement::{
-        DriverExitCustody, EdgeRetirement, ProcessPanicCustody, RetainedDriverOwners,
-    },
     driver_step::{DriverStep, DriverTurn, WorkPages, memory_wait},
     input::RawInput,
-    instance::{BufferedInputAdmission, EdgePull, OperatorInstance},
+    instance::{BufferedInputAdmission, OperatorInstance},
+    operator_exit::{exit_waker, release},
     shape::{ControlStep, SourceDrain, StepOperator},
     step::{AdmissionNext, InputResult, NextStep, UpstreamPull, WaitFact},
 };
@@ -73,9 +72,7 @@ use crate::runtime::node_memory::{
 use crate::runtime::profile::Profiler;
 use crate::runtime::profile::{CounterRef, OperatorProfiles, ProfileUnit, clamp_u128_to_i64};
 use crate::runtime::runtime_state::RuntimeState;
-use crate::runtime::task::io::{
-    NoopTaskEventSink, RootInputPermit, TaskEvent, TaskEventSink, TaskProgress,
-};
+use crate::runtime::task::io::{NoopTaskEventSink, TaskEvent, TaskEventSink, TaskProgress};
 use novarocks_cluster_types::{UniqueId, format_uuid};
 use std::num::NonZeroU64;
 use tracing::{debug, error};
@@ -101,7 +98,6 @@ pub enum DriverState {
     Ready,
     Running,
     Blocked(BlockedReason),
-    PendingFinish,
     Finished,
     Canceled,
     Failed(ExecutionFailure),
@@ -151,7 +147,6 @@ enum WorkerBlockDecision {
 pub(crate) struct DriverScheduleState {
     in_blocked: AtomicBool,
     readiness_observables: Mutex<Vec<Weak<Observable>>>,
-    finish_observables: Mutex<Vec<Weak<Observable>>>,
 }
 
 impl DriverScheduleState {
@@ -159,7 +154,6 @@ impl DriverScheduleState {
         Self {
             in_blocked: AtomicBool::new(false),
             readiness_observables: Mutex::new(Vec::new()),
-            finish_observables: Mutex::new(Vec::new()),
         }
     }
 
@@ -177,10 +171,6 @@ impl DriverScheduleState {
         observable: &Arc<Observable>,
     ) -> bool {
         Self::try_mark_observer(&self.readiness_observables, observable)
-    }
-
-    pub(crate) fn try_mark_finish_observer_registered(&self, observable: &Arc<Observable>) -> bool {
-        Self::try_mark_observer(&self.finish_observables, observable)
     }
 
     fn try_mark_observer(
@@ -214,19 +204,6 @@ fn is_exchange_receiver_operator_name(name: &str) -> bool {
 
 fn is_exchange_sender_operator_name(name: &str) -> bool {
     name.starts_with("DATA_STREAM_SINK") || name.starts_with("EXCHANGE_SINK")
-}
-
-/// What a driver in `PendingFinish` waits for.
-///
-/// `generation` was sampled on the driver's finish observable before its
-/// operators were asked about pending work, so a completion after that
-/// question always shows up as a newer generation.
-#[derive(Clone)]
-pub(crate) struct PendingFinishWait {
-    pub(crate) observable: Arc<Observable>,
-    pub(crate) generation: u64,
-    /// Earliest recheck asked for by an owner without a completion event.
-    pub(crate) recheck_at: Option<Instant>,
 }
 
 #[derive(Clone, Copy)]
@@ -346,18 +323,28 @@ pub struct Driver {
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
     cleanup_memory: Option<DriverCleanupMemory>,
     task_key: Option<(i64, i64)>,
-    event_sink: Option<std::mem::ManuallyDrop<Arc<dyn TaskEventSink>>>,
+    event_sink: Option<Arc<dyn TaskEventSink>>,
     progress: ProgressEndpoint,
     measurement_phase: DriverMeasurementPhase,
     task_input_pipeline: bool,
     state: DriverState,
     blocked_since: Option<(Instant, DriverBlockedKind)>,
-    closed: bool,
-    exit_started: bool,
-    cleanup_unavailable: bool,
-    cleanup_diagnostics: Vec<novarocks_execution_types::SafeDetail>,
-    cleanup_diagnostics_dropped: u64,
     activated: bool,
+    /// The first terminal verdict. Once set, the driver only exits.
+    terminal: Option<DriverState>,
+    exit_reason: ExitReason,
+    exit_started: bool,
+    /// Woken by every operator exit that is still pending.
+    exit_wake: Arc<Observable>,
+    exit_waker: Waker,
+    /// Sampled before the last exit poll, so a completion racing with that
+    /// poll shows up as a newer generation.
+    exit_generation: u64,
+    _exit_stop: Option<crate::runtime::observable::ObserverSubscription>,
+    prefix_exit_pending: bool,
+    /// The last exit poll already ran under a stopped Task.
+    exit_saw_stop: bool,
+    cleanup_scope_reported: bool,
     schedule_state: Arc<DriverScheduleState>,
     blocked_observable: Option<(Arc<Observable>, u64, Option<DriverBlockDeadline>)>,
     control_wait_observables: Option<ControlWatch>,
@@ -382,37 +369,37 @@ pub struct Driver {
     source_backpressure: bool,
     /// The last pull attempt found source output the downstream did not need.
     source_output_refused: bool,
-    pending_finish_state: Option<DriverState>,
-    /// Notified by every operator finish watch the driver has waited on.
-    finish_observable: Arc<Observable>,
-    /// Finish observables already forwarded to `finish_observable`.
-    finish_watched: Vec<(
-        Weak<Observable>,
-        crate::runtime::observable::ObserverSubscription,
-    )>,
-    operator_terminal_signal: Option<DriverState>,
 
+    /// Each slot owns at most one input, together with the Root position it
+    /// will fill.
     edge_chunks: Vec<Option<RawInput>>,
-    edge_retirement: Vec<EdgeRetirement>,
-    exit_custody: Arc<DriverExitCustody>,
-    process_panic: ProcessPanicCustody,
-    // Keep the original grant on the edge even if the producer panics.
-    // Once a Chunk exists, its RawInput owns the grant through edge custody.
-    edge_root_input: Option<(usize, RootInputPermit)>,
     edge_closed: Vec<bool>,
     operator_finishing_set: Vec<bool>,
-    /// Data-retired prefix; operator positions and physical exit owners remain
-    /// stable until the complete driver retires.
+    /// Operators before this position are leaving. Positions stay stable
+    /// until the complete driver exits.
     retired_prefix_len: usize,
 }
 
-/// The execution facts that survive transfer through the original retirement.
+/// Which measurement a leaving driver settles.
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub(super) enum DriverMeasurementPhase {
     Prepared,
     Queued,
     Running,
     Completed,
+}
+
+impl DriverState {
+    pub(crate) fn label(&self) -> &'static str {
+        match self {
+            Self::Ready => "ready",
+            Self::Running => "running",
+            Self::Blocked(_) => "blocked",
+            Self::Finished => "finished",
+            Self::Canceled => "canceled",
+            Self::Failed(_) => "failed",
+        }
+    }
 }
 
 impl DriverMeasurementPhase {
@@ -519,7 +506,6 @@ fn turn_end(state: &DriverState) -> Option<DriverTurnEnd> {
     match state {
         DriverState::Ready => Some(DriverTurnEnd::Slice),
         DriverState::Blocked(_) => Some(DriverTurnEnd::Wait),
-        DriverState::PendingFinish => Some(DriverTurnEnd::PendingFinish),
         DriverState::Finished => Some(DriverTurnEnd::Finished),
         DriverState::Failed(_) | DriverState::Canceled => Some(DriverTurnEnd::FailureOrCancel),
         DriverState::Running => None,
@@ -665,6 +651,7 @@ impl Driver {
             let (turn, observation) = turn_work.connector_binding();
             op.bind_connector_turn(turn, observation);
         }
+        let exit_wake = Arc::new(Observable::new());
         let driver = Self {
             driver_id,
             operators,
@@ -682,18 +669,23 @@ impl Driver {
             query_memory,
             cleanup_memory,
             task_key,
-            event_sink: Some(std::mem::ManuallyDrop::new(event_sink)),
+            event_sink: Some(event_sink),
             progress,
             measurement_phase: DriverMeasurementPhase::Prepared,
             task_input_pipeline,
             state: DriverState::Ready,
             blocked_since: None,
-            closed: false,
-            exit_started: false,
-            cleanup_unavailable: false,
-            cleanup_diagnostics: Vec::new(),
-            cleanup_diagnostics_dropped: 0,
             activated: false,
+            terminal: None,
+            exit_reason: ExitReason::Canceled,
+            exit_started: false,
+            exit_waker: exit_waker(&exit_wake),
+            exit_generation: exit_wake.generation(),
+            exit_wake,
+            _exit_stop: None,
+            prefix_exit_pending: false,
+            exit_saw_stop: false,
+            cleanup_scope_reported: false,
             schedule_state: Arc::new(DriverScheduleState::new()),
             blocked_observable: None,
             control_wait_observables: None,
@@ -711,16 +703,8 @@ impl Driver {
             blocked_terminal: None,
             source_backpressure: false,
             source_output_refused: false,
-            pending_finish_state: None,
-            finish_observable: Arc::new(Observable::new()),
-            finish_watched: Vec::new(),
-            operator_terminal_signal: None,
 
             edge_chunks: (0..edge_count).map(|_| None).collect(),
-            edge_retirement: (0..edge_count).map(|_| EdgeRetirement::new()).collect(),
-            exit_custody: DriverExitCustody::new(),
-            process_panic: ProcessPanicCustody::new(),
-            edge_root_input: None,
             edge_closed: vec![false; edge_count],
             operator_finishing_set: vec![false; operator_count],
             retired_prefix_len: 0,
@@ -802,236 +786,55 @@ impl Driver {
         }
     }
 
-    pub(crate) fn exit_custody(&self) -> Arc<DriverExitCustody> {
-        self.exit_custody.clone()
+    /// The terminal verdict, once the driver stopped running data.
+    pub(crate) fn terminal(&self) -> Option<&DriverState> {
+        self.terminal.as_ref()
     }
 
-    pub(crate) fn has_pending_finish(&mut self) -> bool {
-        let mut pending = !self.edge_exit_watches().is_empty();
-        for index in 0..self.operators.len() {
-            pending |= !self.observe_operator_exit(index).is_empty();
-        }
-        pending
+    /// What a leaving driver parks on: its exit wake with the generation
+    /// sampled before the last poll. Operators and the Task's stop event both
+    /// notify it.
+    pub(crate) fn exit_wait(&self) -> (Arc<Observable>, u64) {
+        (Arc::clone(&self.exit_wake), self.exit_generation)
     }
 
-    pub(crate) fn has_pending_finish_on_worker(&mut self) -> bool {
-        let Some(memory) = self.cleanup_memory.clone() else {
-            return self.has_pending_finish();
-        };
-        match memory.run(|| self.has_pending_finish()) {
-            Ok(pending) => pending,
-            Err(cause) => {
-                self.cleanup_scope_unavailable(cause);
-                true
-            }
-        }
+    /// Whether the last exit poll already ran under a stopped Task. Another
+    /// stop event would change nothing.
+    pub(crate) fn exit_saw_stop(&self) -> bool {
+        self.exit_saw_stop
     }
 
-    /// Consume authored events once, while retaining every physical wait.
-    /// A ready sibling may close without waiting for another unresolved owner.
-    fn observe_operator_exit(&mut self, index: usize) -> Vec<FinishWatch> {
-        let control = self.runtime_state.error_state();
-        let mut watches = Vec::new();
-        self.operators[index].visit_exits(
-            &mut |observation| match observation.report_to(&control) {
-                ExitProgress::Pending(watch) | ExitProgress::Unresolved(watch) => {
-                    watches.push(watch)
-                }
-                ExitProgress::Exited => {}
-            },
-        );
-        if (self.exit_started || self.operators[index].exit_has_started())
-            && self.operators[index].owner_exit_observed()
-            && !self.operators[index].close_was_started()
-        {
-            self.close_operator(index);
-            // Close may initiate its own actual asynchronous exit. Its normal
-            // return, including a returned diagnostic, is not exit evidence.
-            self.operators[index].visit_exits(&mut |observation| match observation
-                .report_to(&control)
-            {
-                ExitProgress::Pending(watch) | ExitProgress::Unresolved(watch) => {
-                    watches.push(watch)
-                }
-                ExitProgress::Exited => {}
-            });
-        }
-        if (self.exit_started || self.operators[index].exit_has_started())
-            && self.operators[index].owner_exit_observed()
-        {
-            self.operators[index].dispose_after_observed_exit();
-            // Destruction may itself lose physical exit. Observe its original
-            // scope after the attempt; a caught destructor is no exit receipt.
-            self.operators[index].visit_exits(&mut |observation| match observation
-                .report_to(&control)
-            {
-                ExitProgress::Pending(watch) | ExitProgress::Unresolved(watch) => {
-                    watches.push(watch)
-                }
-                ExitProgress::Exited => {}
-            });
-        }
-        watches
+    pub(crate) fn exit_waker(&self) -> Waker {
+        self.exit_waker.clone()
     }
 
-    pub(crate) fn try_mark_finish_observer_registered(&self, observable: &Arc<Observable>) -> bool {
-        self.schedule_state
-            .try_mark_finish_observer_registered(observable)
-    }
-
-    /// Whether the operators already received the driver's terminal signal
-    /// (cancellation or failure). A driver past that point only waits for
-    /// its asynchronous owners; another abort turn would change nothing.
-    pub(crate) fn operator_terminal_signal_delivered(&self) -> bool {
-        self.operator_terminal_signal.is_some()
-    }
-
-    /// Asks every operator about pending finish work and returns what the
-    /// driver must wait for, or `None` when nothing is pending. Called when
-    /// the driver parks; turns only ask [`Self::has_pending_finish`].
-    ///
-    /// The driver's finish observable generation is sampled before the first
-    /// question. A finish observable seen for the first time is forwarded to
-    /// the driver's before its owner is asked again, so a completion between
-    /// the two questions is observed directly and one after them notifies.
-    pub(crate) fn pending_finish_wait_on_worker(
-        &mut self,
-    ) -> Result<Option<PendingFinishWait>, crate::runtime::observable::ObservableCapacityError>
-    {
-        let Some(memory) = self.cleanup_memory.clone() else {
-            return self.pending_finish_wait_in_scope();
-        };
-        match memory.run(|| self.pending_finish_wait_in_scope()) {
-            Ok(wait) => wait,
-            Err(cause) => {
-                self.cleanup_scope_unavailable(cause);
-                Ok(Some(PendingFinishWait {
-                    generation: self.finish_observable.generation(),
-                    observable: self.finish_observable.clone(),
-                    recheck_at: None,
-                }))
-            }
-        }
-    }
-
-    fn pending_finish_wait_in_scope(
-        &mut self,
-    ) -> Result<Option<PendingFinishWait>, crate::runtime::observable::ObservableCapacityError>
-    {
-        let generation = self.finish_observable.generation();
-        let mut now = None;
-        let mut pending = false;
-        let mut recheck_at: Option<Instant> = None;
-        // These are only cold exit-watch snapshots, never retained payloads.
-        let mut watches = self.collect_exit_watches();
-        loop {
-            let mut added = false;
-            for watch in &watches {
-                if let FinishWatch::Notify(observable) = watch
-                    && !self.is_finish_watched(observable)
-                {
-                    let target = Arc::downgrade(&self.finish_observable);
-                    let subscription = observable.try_subscribe(Arc::new(move || {
-                        if let Some(target) = target.upgrade() {
-                            target.notify_observers();
-                        }
-                    }))?;
-                    self.finish_watched
-                        .push((Arc::downgrade(observable), subscription));
-                    added = true;
-                }
-            }
-            if !added {
-                break;
-            }
-            watches = self.collect_exit_watches();
-        }
-        for watch in watches {
-            pending = true;
-            if let FinishWatch::RecheckAfter(interval) = watch {
-                let at = *now.get_or_insert_with(Instant::now) + interval;
-                recheck_at = Some(recheck_at.map_or(at, |earliest| earliest.min(at)));
-            }
-        }
-        Ok(pending.then(|| PendingFinishWait {
-            observable: Arc::clone(&self.finish_observable),
-            generation,
-            recheck_at,
-        }))
-    }
-
-    fn collect_exit_watches(&mut self) -> Vec<FinishWatch> {
-        let mut watches = self.edge_exit_watches();
-        for index in 0..self.operators.len() {
-            watches.extend(self.observe_operator_exit(index));
-        }
-        watches
-    }
-
-    fn is_finish_watched(&mut self, observable: &Arc<Observable>) -> bool {
-        let candidate = Arc::downgrade(observable);
-        self.finish_watched
-            .retain(|(watched, _)| watched.strong_count() != 0);
-        self.finish_watched
+    /// Operators that have not left yet, with their positions.
+    pub(crate) fn pending_exits(&self) -> impl Iterator<Item = &str> {
+        self.operators
             .iter()
-            .any(|(watched, _)| Weak::ptr_eq(watched, &candidate))
+            .filter(|operator| operator.is_live())
+            .map(OperatorInstance::name)
     }
 
-    fn cancel_operators(&mut self) {
-        self.release_edge_buffers();
-        for op in &mut self.operators {
-            op.cancel();
-        }
-    }
-
-    /// Run terminal operator cancellation before an externally cancelled task
-    /// is dropped by the global executor.
-    ///
-    /// The executor can observe a fragment abort while a driver is parked and
-    /// discard that task without another `process` turn.  Cancellation must
-    /// still reach source-owned resources such as connector reader groups.
-    pub(crate) fn cancel_for_task_abort(&mut self) -> DriverState {
-        // An externally aborted parked task does not receive another normal
-        // `process` turn before the executor accounts it as complete. Route it
-        // through the same PendingFinish latch as in-driver cancellation so an
-        // async owner can finish its bounded cooperative abort first.
-        self.finish_with_state(DriverState::Canceled)
-    }
-
-    /// The executor catches a panic around `process`. Route it through the
-    /// same operator cleanup and PendingFinish latch as an ordinary failure.
-    pub(crate) fn capture_process_panic(
-        &mut self,
-        payload: Box<dyn std::any::Any + Send>,
-        publish: impl FnOnce(ExecutionFailure),
-    ) -> DriverState {
-        let control = self.runtime_state.error_state();
-        let cause = self.process_panic.capture(payload, &control, publish);
-        // The originating cause was already accepted before payload disposal.
-        // Mark the terminal signal before foreign stop hooks; never re-enter
-        // ordinary data work or publish the same caught event a second time.
-        let state = self
-            .operator_terminal_signal
-            .get_or_insert_with(|| DriverState::Failed(cause))
-            .clone();
-        let cleanup = |driver: &mut Self| {
-            driver.fail_operators();
-            driver.finish_with_state_after_operator_signal(state)
+    /// Run cleanup under the Task's own memory scope. If the scope cannot be
+    /// bound, report that once and clean up outside it: the memory is
+    /// released either way. The slot lets the cleanup drop the driver itself.
+    pub(super) fn in_cleanup_scope<T>(
+        slot: &mut Option<Self>,
+        mut cleanup: impl FnMut(&mut Option<Self>) -> T,
+    ) -> T {
+        let driver = slot.as_mut().expect("driver before its cleanup");
+        let Some(memory) = driver.cleanup_memory.clone() else {
+            return cleanup(slot);
         };
-        match self.cleanup_memory.clone() {
-            Some(memory) => match memory.run(|| cleanup(self)) {
-                Ok(state) => state,
-                Err(cause) => self.cleanup_scope_unavailable(cause),
-            },
-            None => cleanup(self),
+        let mut done = None;
+        if let Err(cause) = memory.run(|| done = Some(cleanup(slot)))
+            && let Some(driver) = slot.as_mut()
+            && !std::mem::replace(&mut driver.cleanup_scope_reported, true)
+        {
+            driver.runtime_state.error_state().report_cleanup(&cause);
         }
-    }
-
-    fn fail_operators(&mut self) {
-        self.release_edge_buffers();
-        for op in &mut self.operators {
-            op.on_driver_failure();
-        }
+        done.unwrap_or_else(|| cleanup(slot))
     }
 
     pub fn process(&mut self, time_slice: Duration) -> DriverState {
@@ -1142,32 +945,6 @@ impl Driver {
         if let Err(error) = self.check_live_limit() {
             return self.finish_with_state(DriverState::Failed(error));
         }
-        if self.activated && self.pending_finish_state.is_some() {
-            let generation = self.sample_control_generation();
-            match self.poll_operator_controls(generation, true, guard) {
-                Ok(_) => {}
-                Err(error) => {
-                    return self.finish_with_state(DriverState::Failed(error));
-                }
-            }
-        }
-        if let Some(final_state) = self.pending_finish_state.clone() {
-            if self.has_pending_finish() {
-                self.state = DriverState::PendingFinish;
-                return self.state.clone();
-            }
-            self.pending_finish_state = None;
-            // An output-producing async processor can finish its background
-            // work while still holding a final page for its downstream. Resume
-            // the dataflow before completing a successful driver; terminal
-            // failure/cancellation still keeps its original first-wins state.
-            if matches!(final_state, DriverState::Finished) && !self.is_finished() {
-                self.state = DriverState::Running;
-            } else {
-                return self.finish_with_state_after_operator_signal(final_state);
-            }
-        }
-
         if !self.activated {
             // A queued driver has passed executor admission. Never activate a
             // prepared driver which was rejected, failed, or cancelled first.
@@ -1193,26 +970,22 @@ impl Driver {
             // Sample before `is_finished`: an early finish published after this
             // point must still wake the driver if this turn parks below.
             let control_generation = self.sample_control_generation();
-            let controls = match self.poll_operator_controls(control_generation, false, guard) {
+            let controls = match self.poll_operator_controls(control_generation, guard) {
                 Ok(progress) => progress,
                 Err(error) => {
                     return self.finish_with_state(DriverState::Failed(error));
                 }
             };
-            if let Err(error) = self.retire_finished_prefix() {
-                return self.finish_with_state(DriverState::Failed(error));
-            }
+            self.retire_finished_prefix();
             if self.is_finished() {
                 if let Err(error) = self.check_live_limit() {
                     return self.finish_with_state(DriverState::Failed(error));
                 }
                 return self.finish_with_state(DriverState::Finished);
             }
-            // Observe exit failures promptly, but an outstanding physical
-            // owner cannot freeze another operator's required data/EOS work.
-            // Once the terminal sink finishes, the normal exit latch waits for
-            // every remaining owner before reporting driver completion.
-            self.has_pending_finish();
+            // The retired prefix leaves beside the remaining data work and
+            // never holds it up.
+            self.poll_prefix_exit();
             if let Some(error) = self.runtime_state.error() {
                 return self.finish_with_state(DriverState::Failed(error));
             }
@@ -1244,15 +1017,6 @@ impl Driver {
                     return self.finish_with_state(DriverState::Failed(err));
                 }
             };
-            if self
-                .edge_retirement
-                .iter()
-                .any(EdgeRetirement::grant_return_unresolved)
-            {
-                // Cleanup health is not an originating execution failure. Stop
-                // data work while original edge/operator exit duties remain.
-                return self.finish_with_state_after_operator_signal(DriverState::Finished);
-            }
             self.sync_source_backpressure();
             if let Some(error) = self.runtime_state.error() {
                 return self.finish_with_state(DriverState::Failed(error));
@@ -1280,34 +1044,13 @@ impl Driver {
                     }
                 }
                 WorkerBlockDecision::Retry | WorkerBlockDecision::Runnable => {}
-                WorkerBlockDecision::NoBlocker => match self.pending_finish_wait_on_worker() {
-                    Ok(Some(wait)) => {
-                        let deadline = wait.recheck_at.map(|at| {
-                            DriverBlockDeadline::new(at, self.turn_work.generation().get())
-                        });
-                        if let Some(state) = self.try_block_on_observable(
-                            BlockedReason::InputEmpty,
-                            wait.observable,
-                            wait.generation,
-                            deadline,
-                        ) {
-                            return state;
-                        }
-                    }
-                    Ok(None) if self.control_changed() => {}
-                    Ok(None) => {
-                        let failure = DriverFailure::NoProgressObligation {
-                            driver_id: self.driver_id,
-                        };
-                        return self.finish_with_state(DriverState::Failed(failure.into()));
-                    }
-                    Err(_) => {
-                        let failure = DriverFailure::MissingObservable {
-                            driver_id: self.driver_id,
-                        };
-                        return self.finish_with_state(DriverState::Failed(failure.into()));
-                    }
-                },
+                WorkerBlockDecision::NoBlocker if self.control_changed() => {}
+                WorkerBlockDecision::NoBlocker => {
+                    let failure = DriverFailure::NoProgressObligation {
+                        driver_id: self.driver_id,
+                    };
+                    return self.finish_with_state(DriverState::Failed(failure.into()));
+                }
             }
         }
     }
@@ -1382,7 +1125,6 @@ impl Driver {
     fn poll_operator_controls(
         &mut self,
         generation: u64,
-        draining: bool,
         guard: &mut Option<&mut novarocks_memory::MemoryContextGuard<'_>>,
     ) -> ExecutionResult<ControlProgress> {
         let first = ControlPass {
@@ -1395,7 +1137,7 @@ impl Driver {
         }
         let control = self.runtime_state.error_state();
         while let Some(operator) = self.operators.get_mut(pass.next_operator) {
-            let allow_page = draining || !self.turn_work.slice_expired_after_step(Instant::now());
+            let allow_page = !self.turn_work.slice_expired_after_step(Instant::now());
             let start = Instant::now();
             let (result, visited) = {
                 let mut conversions = ValueConversionContext::default();
@@ -1452,7 +1194,6 @@ impl Driver {
             .unwrap_or("unknown")
     }
 
-    #[cfg(novarocks_dev_controls)]
     pub(crate) fn sink_name(&self) -> &str {
         self.operators
             .last()
@@ -1593,7 +1334,7 @@ impl Driver {
             self.source_drains.resize(self.operators.len(), None);
             let disposition = self.operators[index].source_drain()?;
             if matches!(disposition, Some(SourceDrain::Finished)) {
-                self.retire_prefix_through(index)?;
+                self.retire_prefix_through(index);
                 *made_progress = true;
             }
             self.source_drains[index] = disposition;
@@ -1633,7 +1374,7 @@ impl Driver {
             .into());
         }
         if matches!(step.next, NextStep::Finished) {
-            self.retire_prefix_through(index)?;
+            self.retire_prefix_through(index);
         }
         *made_progress = true;
         Ok(())
@@ -1760,6 +1501,14 @@ impl Driver {
                 }
                 Some(NextStep::NeedInput | NextStep::Runnable | NextStep::Finished) | None => {}
             }
+        }
+        if self.prefix_exit_pending {
+            self.frontier_waits.push(WaitFact {
+                reason: super::step::WaitReason::Finish,
+                observable: Arc::clone(&self.exit_wake),
+                observed_generation: self.exit_generation,
+                deadline: None,
+            });
         }
         if let Some(drain) = &self.memory_drain {
             let notification = drain.wait.notification();
@@ -1981,7 +1730,7 @@ impl Driver {
             .as_ref()
             .expect("the driver owns its progress holder");
         self.progress.record(
-            (**sink).as_ref(),
+            sink.as_ref(),
             TaskEvent::Progress(
                 TaskProgress::new(UniqueId::new(hi, lo), 0, 0, 0)
                     .with_operator_sample(sample_operators),
@@ -2104,240 +1853,152 @@ impl Driver {
         }
     }
 
-    fn finish_with_state(&mut self, state: DriverState) -> DriverState {
-        let Some(memory) = self.cleanup_memory.clone() else {
-            return self.finish_in_scope(state);
-        };
-        match memory.run(|| self.finish_in_scope(state)) {
-            Ok(state) => state,
-            Err(cause) => self.cleanup_scope_unavailable(cause),
-        }
-    }
-
-    fn cleanup_scope_unavailable(&mut self, cause: ExecutionFailure) -> DriverState {
-        if !self.cleanup_unavailable {
-            self.cleanup_unavailable = true;
-            let control = self.runtime_state.error_state();
-            control.report_cleanup(&cause);
-            control.report_unresolved_exit(&cause);
-        }
-        self.state = DriverState::PendingFinish;
-        self.state.clone()
-    }
-
-    fn finish_in_scope(&mut self, state: DriverState) -> DriverState {
-        // Failure/cancellation signals are first-wins and reach each operator
-        // exactly once. A driver can be revisited while an asynchronous owner
-        // is still pending, so a later scheduling turn must not replay these
-        // callbacks.
-        let state = match (&self.operator_terminal_signal, &state) {
-            (
-                Some(existing),
-                DriverState::Finished | DriverState::Canceled | DriverState::Failed(_),
-            ) => existing.clone(),
-            (None, DriverState::Canceled) => {
-                self.operator_terminal_signal = Some(state.clone());
-                self.cancel_operators();
-                state
-            }
-            (None, DriverState::Failed(error)) => {
-                // Publish the originating failure before cleanup hooks can
-                // fail, panic, or park on an asynchronous owner's actual exit.
+    /// End data work with `state`. Only the first verdict takes effect; the
+    /// runner's exit step then lets every operator leave.
+    pub(crate) fn finish_with_state(&mut self, state: DriverState) -> DriverState {
+        if self.terminal.is_none() {
+            let state = match (state, self.runtime_state.error()) {
+                (DriverState::Finished, Some(error)) => DriverState::Failed(error),
+                (state, _) => state,
+            };
+            if let DriverState::Failed(error) = &state {
+                // Siblings must stop on the originating failure, before any
+                // operator's exit can fail or wait.
                 self.runtime_state.error_state().set_error(error.clone());
-                self.operator_terminal_signal = Some(state.clone());
-                self.fail_operators();
-                state
             }
-            _ => state,
-        };
-        self.finish_with_state_after_operator_signal(state)
-    }
-
-    fn finish_with_state_after_operator_signal(&mut self, mut state: DriverState) -> DriverState {
-        self.finish_blocked_interval();
-        if !self.exit_started {
-            self.observe_memory_activity_state(MemoryActivityState::Exiting);
-            self.exit_started = true;
-            // No data work remains after accepting this terminal transition.
-            // Retire its edge custody and data-only wake registrations before
-            // starting physical exits; control/exit observation stays active.
-            self.frontier_watch = None;
-            self.frontier_waits.clear();
-            self.memory_drain = None;
-            self.source_drains.clear();
-            self.release_edge_buffers();
-            for index in 0..self.operators.len() {
-                if let Err(error) = self.operators[index].begin_exit() {
-                    self.runtime_state.error_state().report_cleanup(&error);
-                }
-            }
+            let reason = match &state {
+                DriverState::Finished => ExitReason::Finished,
+                DriverState::Failed(_) => ExitReason::Failed,
+                _ => ExitReason::Canceled,
+            };
+            self.exit_reason = reason;
+            self.terminal = Some(state);
         }
-        if matches!(
-            state,
-            DriverState::Finished | DriverState::Canceled | DriverState::Failed(_)
-        ) && self.has_pending_finish()
-        {
-            self.pending_finish_state = Some(state.clone());
-            self.state = DriverState::PendingFinish;
-            return self.state.clone();
-        }
-        if matches!(state, DriverState::Finished)
-            && let Some(error) = self.runtime_state.error()
-        {
-            state = DriverState::Failed(error);
-        }
-        self.close_operators();
-        if matches!(state, DriverState::Finished)
-            && let Some(error) = self.runtime_state.error()
-        {
-            state = DriverState::Failed(error);
-        }
-        // A synchronous hook cannot certify an asynchronous owner. Even an
-        // exceptional hook which initiated exit remains owned until observed.
-        if self.has_pending_finish() {
-            self.pending_finish_state = Some(state);
-            self.state = DriverState::PendingFinish;
-            return self.state.clone();
-        }
-        match &state {
-            DriverState::Finished => {
-                let last_op = self
-                    .operators
-                    .last()
-                    .map(|op| op.name())
-                    .unwrap_or("unknown");
-                if let Some((hi, lo)) = self.task_key {
-                    debug!(
-                        "Driver finished: task_key={} driver_id={} last_op={}",
-                        format_uuid(hi, lo),
-                        self.driver_id,
-                        last_op
-                    );
-                } else {
-                    debug!(
-                        "Driver finished: driver_id={} last_op={}",
-                        self.driver_id, last_op
-                    );
-                }
-            }
-            DriverState::Canceled => {
-                if let Some((hi, lo)) = self.task_key {
-                    debug!(
-                        "Driver canceled: task_key={} driver_id={}",
-                        format_uuid(hi, lo),
-                        self.driver_id
-                    );
-                } else {
-                    debug!("Driver canceled: driver_id={}", self.driver_id);
-                }
-            }
-            DriverState::Failed(err) => {
-                if let Some((hi, lo)) = self.task_key {
-                    error!(
-                        "Driver failed: task_key={} driver_id={} error={}",
-                        format_uuid(hi, lo),
-                        self.driver_id,
-                        err
-                    );
-                } else {
-                    error!("Driver failed: driver_id={} error={}", self.driver_id, err);
-                }
-            }
-            _ => {}
-        }
-        match state {
-            DriverState::Finished | DriverState::Canceled | DriverState::Failed(_) => {
-                self.close_operators();
-            }
-            _ => {}
-        }
-        if matches!(state, DriverState::Finished) {
-            self.measurement_phase = DriverMeasurementPhase::Completed;
-        }
-        self.state = state;
+        self.state = self.terminal.clone().expect("recorded terminal verdict");
         self.state.clone()
     }
 
-    fn close_operators(&mut self) {
-        if self.closed {
+    fn start_exit(&mut self) {
+        if std::mem::replace(&mut self.exit_started, true) {
             return;
         }
-        self.release_edge_buffers();
-        // Each owner closes after its own real exit proof. A pending sibling
-        // neither delays a safe close nor permits one across a live borrow.
-        for idx in (0..self.operators.len()).rev() {
-            self.observe_operator_exit(idx);
-        }
-        self.closed = self
-            .operators
-            .iter()
-            .all(OperatorInstance::close_was_started);
-        if self.profiler.is_some() {
-            for idx in 0..self.operator_counters.len() {
-                self.update_operator_mem_counters(idx);
-            }
+        self.finish_blocked_interval();
+        self.observe_memory_activity_state(MemoryActivityState::Exiting);
+        // Edges go first: data the downstream gave up must not keep holding
+        // its producer's budget while an operator leaves.
+        self.frontier_watch = None;
+        self.frontier_waits.clear();
+        self.control_wait_observables = None;
+        self.blocked_terminal = None;
+        self.memory_drain = None;
+        self.source_drains.clear();
+        // Subscribed before the first exit poll samples the wake.
+        let control = self.runtime_state.error_state();
+        self._exit_stop = Some(subscribe_control(
+            &control.stop_observable(),
+            &self.exit_wake,
+        ));
+        self.release_edges(self.edge_chunks.len());
+        for index in 0..self.operators.len() {
+            let start = Instant::now();
+            self.operators[index].begin_exit(self.exit_reason);
+            self.record_exit_time(index, start);
         }
     }
-    fn close_operator(&mut self, idx: usize) {
-        if self.operators[idx].close_was_started() {
-            return;
+
+    /// Start every operator's exit once, then advance those that have not
+    /// left. A sibling still waiting does not delay the others.
+    pub(crate) fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        debug_assert!(self.terminal.is_some(), "exit starts with a verdict");
+        self.start_exit();
+        let control = self.runtime_state.error_state();
+        if !control.is_stopped()
+            && let Some(elapsed) = self
+                .runtime_state
+                .query_options()
+                .and_then(|options| options.elapsed_query_failure())
+        {
+            control.set_error(elapsed);
         }
-        let start = Instant::now();
-        if let Err(error) = self.operators[idx].close() {
-            let diagnostic = error.safe_detail();
-            self.runtime_state.error_state().report_cleanup(&error);
-            if self.cleanup_diagnostics.len() < 4 {
-                self.cleanup_diagnostics.push(diagnostic);
-            } else {
-                self.cleanup_diagnostics_dropped =
-                    self.cleanup_diagnostics_dropped.saturating_add(1);
+        self.exit_generation = self.exit_wake.generation();
+        self.exit_saw_stop = control.is_stopped();
+        if self.poll_operator_exits(self.operators.len(), cx) {
+            return Poll::Pending;
+        }
+        self.record_exit();
+        Poll::Ready(())
+    }
+
+    /// Returns whether an operator before `end` is still leaving.
+    fn poll_operator_exits(&mut self, end: usize, cx: &mut Context<'_>) -> bool {
+        let mut pending = false;
+        for index in 0..end {
+            if self.operators[index].is_live() {
+                let start = Instant::now();
+                pending |= self.operators[index].poll_exit(cx).is_pending();
+                self.record_exit_time(index, start);
             }
         }
+        pending
+    }
+
+    /// The retired prefix leaves beside the operators that still run. A parked
+    /// driver also waits for a prefix that has not left.
+    fn poll_prefix_exit(&mut self) {
+        let end = self.retired_prefix_len;
+        self.prefix_exit_pending = false;
+        if self.operators[..end].iter().any(OperatorInstance::is_live) {
+            self.exit_generation = self.exit_wake.generation();
+            let waker = self.exit_waker.clone();
+            self.prefix_exit_pending =
+                self.poll_operator_exits(end, &mut Context::from_waker(&waker));
+        }
+    }
+
+    fn record_exit_time(&self, index: usize, start: Instant) {
         if self.profiler.is_some() {
             let elapsed_ns = i64::try_from(start.elapsed().as_nanos()).unwrap_or(i64::MAX);
-            self.operator_counters[idx].close_time.add(elapsed_ns);
-            self.operator_counters[idx]
-                .operator_total_time
-                .add(elapsed_ns);
+            let counters = &self.operator_counters[index];
+            counters.close_time.add(elapsed_ns);
+            counters.operator_total_time.add(elapsed_ns);
         }
     }
 
-    fn release_edge_buffers(&mut self) {
-        // Move every original carrier into its already-installed exit slot
-        // before invoking any input destructor.
-        for (edge, input) in self.edge_retirement.iter_mut().zip(&mut self.edge_chunks) {
-            edge.retain_raw(input);
+    fn record_exit(&mut self) {
+        for index in 0..self.operator_counters.len() {
+            self.update_operator_mem_counters(index);
         }
-        if let Some((index, permit)) = self.edge_root_input.take() {
-            self.edge_retirement[index].retain_upstream(permit);
-        }
-        let control = self.runtime_state.error_state();
-        for edge in &mut self.edge_retirement {
-            edge.retire(&control);
+        let task_key = self.task_key.map(|(hi, lo)| format_uuid(hi, lo));
+        match self.terminal.as_ref().expect("recorded terminal verdict") {
+            DriverState::Finished => {
+                if self.runtime_state.error().is_none() {
+                    self.measurement_phase = DriverMeasurementPhase::Completed;
+                }
+                debug!(
+                    "Driver finished: task_key={task_key:?} driver_id={} last_op={}",
+                    self.driver_id,
+                    self.sink_name()
+                );
+            }
+            DriverState::Failed(cause) => error!(
+                "Driver failed: task_key={task_key:?} driver_id={} error={cause}",
+                self.driver_id
+            ),
+            _ => debug!(
+                "Driver canceled: task_key={task_key:?} driver_id={}",
+                self.driver_id
+            ),
         }
     }
-    fn edge_exit_watches(&mut self) -> Vec<FinishWatch> {
+
+    /// Drop the input of every edge before `end`.
+    fn release_edges(&mut self, end: usize) {
         let control = self.runtime_state.error_state();
-        let mut watches = Vec::new();
-        self.process_panic
-            .visit(&mut |observation| match observation.report_to(&control) {
-                ExitProgress::Pending(watch) | ExitProgress::Unresolved(watch) => {
-                    watches.push(watch)
-                }
-                ExitProgress::Exited => {}
-            });
-        for edge in &mut self.edge_retirement {
-            edge.visit(
-                &control,
-                &mut |observation| match observation.report_to(&control) {
-                    ExitProgress::Pending(watch) | ExitProgress::Unresolved(watch) => {
-                        watches.push(watch)
-                    }
-                    ExitProgress::Exited => {}
-                },
-            );
+        for edge in &mut self.edge_chunks[..end] {
+            if let Some(input) = edge.take() {
+                release(&control, || drop(input));
+            }
         }
-        watches
     }
 
     fn update_operator_mem_counters(&self, operator_idx: usize) {
@@ -2368,14 +2029,6 @@ impl Driver {
     ) -> ExecutionResult<DataflowRound> {
         let edges = self.edge_chunks.len();
         loop {
-            if self.dataflow_position == DataflowPosition::Pull(edges)
-                && self
-                    .edge_retirement
-                    .iter()
-                    .any(EdgeRetirement::grant_return_unresolved)
-            {
-                break;
-            }
             let Some((action, successor)) =
                 self.dataflow_position
                     .next(self.operators.len(), edges, self.source_drains.len())
@@ -2408,27 +2061,18 @@ impl Driver {
                 DataflowAction::Terminal => self.operators.len() - 1,
             };
             let result = match action {
-                DataflowAction::Finish(ordinal) => self
-                    .set_operator_finishing(ordinal, made_progress)
-                    .map(|()| false),
-                DataflowAction::DrainSource(index) => {
-                    self.drain_source(index, made_progress).map(|()| false)
+                DataflowAction::Finish(ordinal) => {
+                    self.set_operator_finishing(ordinal, made_progress)
                 }
-                DataflowAction::Push(edge) => {
-                    self.drive_push_edge(edge, made_progress).map(|()| false)
-                }
-                DataflowAction::Terminal => self.drive_terminal(made_progress).map(|()| false),
+                DataflowAction::DrainSource(index) => self.drain_source(index, made_progress),
+                DataflowAction::Push(edge) => self.drive_push_edge(edge, made_progress),
+                DataflowAction::Terminal => self.drive_terminal(made_progress),
                 DataflowAction::Pull(edge) => self.drive_pull_edge(edge, made_progress),
             };
             let boundary = self.check_step_boundary(guard, ordinal, start.elapsed());
-            let end_round = result?;
-            if !end_round {
-                self.dataflow_position = successor;
-            }
+            result?;
+            self.dataflow_position = successor;
             boundary?;
-            if end_round {
-                break;
-            }
         }
         self.dataflow_position = DataflowPosition::FIRST;
         Ok(DataflowRound::Complete)
@@ -2480,41 +2124,25 @@ impl Driver {
         }
     }
 
-    fn retire_finished_prefix(&mut self) -> ExecutionResult<()> {
+    fn retire_finished_prefix(&mut self) {
         let completed = self.operators[self.retired_prefix_len..]
             .iter()
             .rposition(OperatorInstance::is_finished)
             .map(|relative| self.retired_prefix_len + relative);
-        match completed {
-            Some(index) => self.retire_prefix_through(index),
-            None => Ok(()),
+        if let Some(index) = completed {
+            self.retire_prefix_through(index);
         }
     }
 
     /// The completed operator needs no more input. Its outgoing last output is
     /// still demanded and must drain before EOS; all earlier edges are no
-    /// longer demanded. Physical exits can progress beside the surviving suffix.
-    fn retire_prefix_through(&mut self, index: usize) -> ExecutionResult<()> {
+    /// longer demanded. The prefix leaves beside the surviving suffix.
+    fn retire_prefix_through(&mut self, index: usize) {
         let end = index + 1;
         if end <= self.retired_prefix_len {
-            return Ok(());
+            return;
         }
-        let control = self.runtime_state.error_state();
-        for edge in 0..index {
-            self.edge_retirement[edge].retain_raw(&mut self.edge_chunks[edge]);
-        }
-        if self
-            .edge_root_input
-            .as_ref()
-            .is_some_and(|(edge, _)| *edge < end)
-        {
-            let (edge, permit) = self.edge_root_input.take().expect("retired upstream grant");
-            self.edge_retirement[edge].retain_upstream(permit);
-            self.edge_retirement[edge].retire(&control);
-        }
-        for edge in &mut self.edge_retirement[..index] {
-            edge.retire(&control);
-        }
+        self.release_edges(index);
         let start = std::mem::replace(&mut self.retired_prefix_len, end);
         for ordinal in start..end {
             // An earlier Settle can no longer run once the source has
@@ -2525,12 +2153,8 @@ impl Driver {
             // Retired sources have no synthetic input EOS. Surviving receivers
             // still receive EOS only after their incoming last output drains.
             self.operator_finishing_set[ordinal] = true;
-            if let Err(error) = self.operators[ordinal].retire_data() {
-                let error = error.at_operator(ordinal, PipelineOperation::Control);
-                self.runtime_state.error_state().report_cleanup(&error);
-            }
+            self.operators[ordinal].end_demand();
         }
-        Ok(())
     }
 
     fn drive_terminal(&mut self, made_progress: &mut bool) -> ExecutionResult<()> {
@@ -2567,7 +2191,7 @@ impl Driver {
             return Err(DriverFailure::TerminalOutput.into());
         }
         if matches!(step.next, NextStep::Finished) {
-            self.retire_prefix_through(idx)?;
+            self.retire_prefix_through(idx);
         }
         *made_progress = true;
         Ok(())
@@ -2588,7 +2212,7 @@ impl Driver {
         }
         let downstream_idx = e + 1;
         if self.operators[downstream_idx].is_finished() {
-            self.retire_prefix_through(downstream_idx)?;
+            self.retire_prefix_through(downstream_idx);
             return Ok(());
         }
         if !self.can_push_edge(e) {
@@ -2663,14 +2287,14 @@ impl Driver {
             }
         }
         if self.operators[downstream_idx].is_finished() {
-            self.retire_prefix_through(downstream_idx)?;
+            self.retire_prefix_through(downstream_idx);
         }
         Ok(())
     }
 
-    fn drive_pull_edge(&mut self, e: usize, made_progress: &mut bool) -> ExecutionResult<bool> {
+    fn drive_pull_edge(&mut self, e: usize, made_progress: &mut bool) -> ExecutionResult<()> {
         if self.edge_chunks[e].is_some() {
-            return Ok(false);
+            return Ok(());
         }
         let upstream_idx = e;
         let downstream_idx = e + 1;
@@ -2679,7 +2303,7 @@ impl Driver {
             if e == 0 {
                 self.source_output_refused = self.operators[0].has_continuation();
             }
-            return Ok(false);
+            return Ok(());
         }
         let draining_source = matches!(self.source_drains.get(e), Some(Some(SourceDrain::Ready)));
         let (left, right) = self.operators.split_at_mut(downstream_idx);
@@ -2707,14 +2331,14 @@ impl Driver {
             // A newly recorded wait changes what the source may do. Give it
             // one intake-free observation before freezing the frontier.
             *made_progress |= matches!(admission, UpstreamPull::Wait(_));
-            return Ok(false);
+            return Ok(());
         }
-        if let UpstreamPull::Root(input) = admission {
-            if self.edge_root_input.is_some() {
-                return Err(DriverFailure::DuplicateRootGrant.into());
-            }
-            self.edge_root_input = Some((e, input));
-        }
+        // An unused position returns with this local owner, also when the
+        // producer fails or panics.
+        let mut permit = match admission {
+            UpstreamPull::Root(permit) => Some(permit),
+            _ => None,
+        };
 
         let (before_io, before_wait, before_recv_total, before_net) = if self.profiler.is_some() {
             (
@@ -2753,49 +2377,9 @@ impl Driver {
                         .map(crate::runtime::query_memory::QueryMemoryBinding::memory_context),
                 )
                 .with_source_drain(draining_source);
-        let maybe = match upstream.drive_edge(&mut context) {
-            Ok(EdgePull::Complete(step)) => {
-                if let Some(handoff) = step.exchange_handoff {
-                    self.edge_retirement[e].retain_exchange_handoff(handoff);
-                    *made_progress = true;
-                }
-                if matches!(
-                    step.next,
-                    NextStep::NeedInput | NextStep::Finished | NextStep::Runnable
-                ) {
-                    *made_progress = true;
-                }
-                Ok(step.output)
-            }
-            Ok(EdgePull::PublicationRefused { step, failure }) => {
-                let edge = &mut self.edge_retirement[e];
-                edge.retain_exchange_handoff(
-                    step.exchange_handoff
-                        .expect("refused exchange candidate owns its prefix"),
-                );
-                if let Some(chunk) = step.output {
-                    let permit = self
-                        .edge_root_input
-                        .take_if(|(index, _)| *index == e)
-                        .map(|(_, permit)| permit);
-                    self.edge_chunks[e] = Some(RawInput::new(chunk, permit));
-                }
-                context.report_failure(failure.clone());
-                Err(failure)
-            }
-            Err(error) => Err(error),
-        };
-        if !matches!(&maybe, Ok(Some(_)))
-            && self
-                .edge_root_input
-                .as_ref()
-                .is_some_and(|(edge, _)| *edge == e)
-        {
-            let (_, permit) = self
-                .edge_root_input
-                .take()
-                .expect("original unused Root grant");
-            self.edge_retirement[e].return_unused_grant(&control, permit);
+        let pulled = upstream.drive_edge(&mut context);
+        if !matches!(&pulled, Ok(step) if step.output.is_some()) {
+            release(&control, || drop(permit.take()));
         }
         let elapsed = start.elapsed();
         if self.profiler.is_some() {
@@ -2841,16 +2425,14 @@ impl Driver {
             counters.pull_total_time.add(elapsed_ns);
             counters.operator_total_time.add(active_ns);
         }
-        let maybe = match maybe {
-            Ok(value) => value,
-            Err(err) => {
-                return Err(err.at_operator(upstream_idx, PipelineOperation::Pull));
-            }
-        };
-        if self.edge_retirement[e].is_unresolved() {
-            return Ok(true);
-        }
-        if let Some(chunk) = maybe {
+        let step =
+            pulled.map_err(|error| error.at_operator(upstream_idx, PipelineOperation::Pull))?;
+        *made_progress |= step.exchange_handoff.is_some()
+            || matches!(
+                step.next,
+                NextStep::NeedInput | NextStep::Finished | NextStep::Runnable
+            );
+        if let Some(chunk) = step.output {
             // The input pipeline contributes once at its original source
             // edge. Local continuations and subsequent operator pulls
             // cannot add those positions again.
@@ -2870,25 +2452,19 @@ impl Driver {
                     .pull_row_num
                     .add(i64::try_from(rows).unwrap_or(i64::MAX));
             }
-            let permit = if self
-                .edge_root_input
-                .as_ref()
-                .is_some_and(|(edge, _)| *edge == e)
-            {
-                self.edge_root_input.take().map(|(_, permit)| permit)
-            } else {
-                None
-            };
             self.edge_chunks[e] = Some(RawInput::new(chunk, permit));
             *made_progress = true;
         }
-        self.edge_retirement[e]
-            .publish_exchange_handoff(&control)
-            .map_err(|error| error.at_operator(upstream_idx, PipelineOperation::Pull))?;
-        if self.operators[upstream_idx].is_finished() {
-            self.retire_prefix_through(upstream_idx)?;
+        // The rows are on the edge now, so the receiver may forget them.
+        if let Some(handoff) = step.exchange_handoff {
+            handoff
+                .publish()
+                .map_err(|error| error.at_operator(upstream_idx, PipelineOperation::Pull))?;
         }
-        Ok(false)
+        if self.operators[upstream_idx].is_finished() {
+            self.retire_prefix_through(upstream_idx);
+        }
+        Ok(())
     }
 
     fn propagate_edge_closure(&mut self, made_progress: &mut bool) -> ExecutionResult<()> {
@@ -2973,61 +2549,10 @@ impl Driver {
     }
 }
 
-impl Driver {
-    fn drop_in_scope(&mut self) {
-        self.memory_drain = None;
-        self.frontier_watch = None;
-        self.finish_blocked_interval();
-        if !self.exit_started {
-            self.exit_started = true;
-            self.cancel_operators();
-            for operator in &mut self.operators {
-                if let Err(cause) = operator.begin_exit() {
-                    self.runtime_state.error_state().report_cleanup(&cause);
-                }
-            }
-        }
-        self.close_operators();
-        if self.has_pending_finish() {
-            let control = self.runtime_state.error_state();
-            let cause = DriverFailure::DroppedWithPendingExit.into();
-            self.retain_unresolved_owners();
-            // Original resource custody is installed before any reporting.
-            control.report_unresolved_exit(&cause);
-            control.report_cleanup(&cause);
-        }
-        if let Some(sink) = self.event_sink.take() {
-            self.progress
-                .retire(std::mem::ManuallyDrop::into_inner(sink));
-        }
-    }
-    fn retain_unresolved_owners(&mut self) {
-        self.exit_custody.retain(RetainedDriverOwners {
-            _process_panic: std::mem::take(&mut self.process_panic),
-            _operators: std::mem::take(&mut self.operators),
-            _edges: std::mem::take(&mut self.edge_retirement),
-            _edge_inputs: std::mem::take(&mut self.edge_chunks),
-            _upstream_grant: self.edge_root_input.take(),
-            _runtime: self.runtime_state.clone(),
-            _query_memory: self.query_memory.take(),
-            _event_sink: std::mem::ManuallyDrop::into_inner(
-                self.event_sink
-                    .take()
-                    .expect("the original progress holder transfers with unresolved work"),
-            ),
-        });
-    }
-}
-
 impl Drop for Driver {
     fn drop(&mut self) {
-        if let Some(memory) = self.cleanup_memory.clone() {
-            if let Err(cause) = memory.run(|| self.drop_in_scope()) {
-                self.retain_unresolved_owners();
-                self.cleanup_scope_unavailable(cause);
-            }
-        } else {
-            self.drop_in_scope();
+        if let Some(sink) = self.event_sink.take() {
+            self.progress.retire(sink);
         }
     }
 }
@@ -3077,6 +2602,7 @@ mod tests;
 
 #[cfg(test)]
 mod terminal_signal_tests {
+    use crate::exec::pipeline::operator_exit::test_support::poll_driver_exit;
     use crate::exec::pipeline::step::{StepResult, WaitReason};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
@@ -3673,8 +3199,7 @@ mod terminal_signal_tests {
 
     struct SignalCountingOperator {
         pending: Arc<AtomicBool>,
-        cancel_count: Arc<AtomicUsize>,
-        failure_count: Arc<AtomicUsize>,
+        exits: Arc<Mutex<Vec<ExitReason>>>,
     }
 
     impl OperatorLifecycle for SignalCountingOperator {
@@ -3682,18 +3207,17 @@ mod terminal_signal_tests {
             "SIGNAL_COUNTING"
         }
 
-        fn cancel(&mut self) {
-            self.cancel_count.fetch_add(1, Ordering::SeqCst);
+        fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+            self.exits.lock().unwrap().push(reason);
+            Ok(())
         }
 
-        fn on_driver_failure(&mut self) {
-            self.failure_count.fetch_add(1, Ordering::SeqCst);
-        }
-
-        fn pending_finish(&self) -> Option<FinishWatch> {
-            self.pending
-                .load(Ordering::SeqCst)
-                .then_some(FinishWatch::RecheckAfter(Duration::from_millis(1)))
+        fn poll_exit(&mut self, _: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+            if self.pending.load(Ordering::SeqCst) {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(()))
+            }
         }
     }
 
@@ -3707,17 +3231,12 @@ mod terminal_signal_tests {
     }
     fn signal_counting_driver(
         pending: Arc<AtomicBool>,
-        cancel_count: Arc<AtomicUsize>,
-        failure_count: Arc<AtomicUsize>,
+        exits: Arc<Mutex<Vec<ExitReason>>>,
     ) -> Driver {
         Driver::new(
             1,
             vec![Box::new(crate::exec::pipeline::shape::Source::new(
-                SignalCountingOperator {
-                    pending,
-                    cancel_count,
-                    failure_count,
-                },
+                SignalCountingOperator { pending, exits },
             ))],
             None,
             Vec::new(),
@@ -4226,60 +3745,51 @@ mod terminal_signal_tests {
         assert_eq!(count.load(Ordering::SeqCst), 1);
 
         let mut rejected = new_driver();
-        assert_eq!(rejected.cancel_for_task_abort(), DriverState::Canceled);
+        assert_eq!(
+            rejected.finish_with_state(DriverState::Canceled),
+            DriverState::Canceled
+        );
         assert_eq!(count.load(Ordering::SeqCst), 1);
     }
 
     #[test]
-    fn repeated_abort_signals_operators_once_while_finish_is_pending() {
+    fn repeated_abort_signals_operators_once_while_the_exit_is_pending() {
         let pending = Arc::new(AtomicBool::new(true));
-        let cancel_count = Arc::new(AtomicUsize::new(0));
-        let failure_count = Arc::new(AtomicUsize::new(0));
-        let mut driver = signal_counting_driver(
-            Arc::clone(&pending),
-            Arc::clone(&cancel_count),
-            Arc::clone(&failure_count),
-        );
-
-        assert_eq!(driver.cancel_for_task_abort(), DriverState::PendingFinish);
-        assert_eq!(driver.cancel_for_task_abort(), DriverState::PendingFinish);
-        assert_eq!(cancel_count.load(Ordering::SeqCst), 1);
-        assert_eq!(failure_count.load(Ordering::SeqCst), 0);
+        let exits = Arc::new(Mutex::new(Vec::new()));
+        let mut driver = signal_counting_driver(pending.clone(), exits.clone());
+        for _ in 0..2 {
+            assert_eq!(
+                driver.finish_with_state(DriverState::Canceled),
+                DriverState::Canceled
+            );
+            assert!(poll_driver_exit(&mut driver).is_pending());
+        }
+        assert_eq!(*exits.lock().unwrap(), [ExitReason::Canceled]);
 
         pending.store(false, Ordering::SeqCst);
-        assert_eq!(driver.process(Duration::ZERO), DriverState::Canceled);
-        assert_eq!(cancel_count.load(Ordering::SeqCst), 1);
+        assert!(poll_driver_exit(&mut driver).is_ready());
+        assert_eq!(*exits.lock().unwrap(), [ExitReason::Canceled]);
     }
 
     #[test]
     fn pending_failure_is_not_replaced_or_resignaled_by_abort() {
         let pending = Arc::new(AtomicBool::new(true));
-        let cancel_count = Arc::new(AtomicUsize::new(0));
-        let failure_count = Arc::new(AtomicUsize::new(0));
-        let mut driver = signal_counting_driver(
-            Arc::clone(&pending),
-            Arc::clone(&cancel_count),
-            Arc::clone(&failure_count),
-        );
-
+        let exits = Arc::new(Mutex::new(Vec::new()));
+        let mut driver = signal_counting_driver(pending.clone(), exits.clone());
         let original = ExecutionFailure::from(novarocks_functions::KernelFailure::Internal(
             novarocks_functions::KernelDiagnostic::new("first failure"),
         ));
-        assert_eq!(
-            driver.finish_with_state(DriverState::Failed(original.clone())),
-            DriverState::PendingFinish
-        );
-        assert_eq!(driver.cancel_for_task_abort(), DriverState::PendingFinish);
-        assert_eq!(failure_count.load(Ordering::SeqCst), 1);
-        assert_eq!(cancel_count.load(Ordering::SeqCst), 0);
-
+        for state in [DriverState::Failed(original.clone()), DriverState::Canceled] {
+            assert_eq!(
+                driver.finish_with_state(state),
+                DriverState::Failed(original.clone())
+            );
+            assert!(poll_driver_exit(&mut driver).is_pending());
+        }
         pending.store(false, Ordering::SeqCst);
-        assert_eq!(
-            driver.cancel_for_task_abort(),
-            DriverState::Failed(original)
-        );
-        assert_eq!(failure_count.load(Ordering::SeqCst), 1);
-        assert_eq!(cancel_count.load(Ordering::SeqCst), 0);
+        assert!(poll_driver_exit(&mut driver).is_ready());
+        assert_eq!(driver.terminal(), Some(&DriverState::Failed(original)));
+        assert_eq!(*exits.lock().unwrap(), [ExitReason::Failed]);
     }
 
     struct TypedErrorSink(ExecutionFailure, PipelineOperation);
@@ -4381,34 +3891,26 @@ mod terminal_signal_tests {
     }
 
     #[test]
-    fn typed_failure_pending_finish_keeps_first_kernel_cause_and_single_signal() {
-        use ExecutionFailure;
+    fn a_pending_exit_keeps_the_first_kernel_cause_and_a_single_signal() {
         let pending = Arc::new(AtomicBool::new(true));
-        let cancel_count = Arc::new(AtomicUsize::new(0));
-        let failure_count = Arc::new(AtomicUsize::new(0));
-        let mut driver = signal_counting_driver(
-            Arc::clone(&pending),
-            Arc::clone(&cancel_count),
-            Arc::clone(&failure_count),
-        );
+        let exits = Arc::new(Mutex::new(Vec::new()));
+        let mut driver = signal_counting_driver(pending.clone(), exits.clone());
         let first: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
-        assert_eq!(
-            driver.finish_with_state(DriverState::Failed(first.clone())),
-            DriverState::PendingFinish
-        );
-        assert_eq!(
-            driver.finish_with_state(DriverState::Failed(
-                novarocks_functions::KernelFailure::Cancelled.into()
-            )),
-            DriverState::PendingFinish
-        );
-        assert_eq!(driver.cancel_for_task_abort(), DriverState::PendingFinish);
-        assert_eq!(failure_count.load(Ordering::SeqCst), 1);
-        assert_eq!(cancel_count.load(Ordering::SeqCst), 0);
+        for state in [
+            DriverState::Failed(first.clone()),
+            DriverState::Failed(novarocks_functions::KernelFailure::Cancelled.into()),
+            DriverState::Canceled,
+        ] {
+            assert_eq!(
+                driver.finish_with_state(state),
+                DriverState::Failed(first.clone())
+            );
+            assert!(poll_driver_exit(&mut driver).is_pending());
+        }
         pending.store(false, Ordering::SeqCst);
-        assert_eq!(driver.process(Duration::ZERO), DriverState::Failed(first));
-        assert_eq!(failure_count.load(Ordering::SeqCst), 1);
-        assert_eq!(cancel_count.load(Ordering::SeqCst), 0);
+        assert!(poll_driver_exit(&mut driver).is_ready());
+        assert_eq!(driver.terminal(), Some(&DriverState::Failed(first)));
+        assert_eq!(*exits.lock().unwrap(), [ExitReason::Failed]);
     }
 
     struct RootCancelledDuringFailure(Arc<AtomicBool>);
@@ -4453,7 +3955,8 @@ mod terminal_signal_tests {
             "RunPeerDuringFailure"
         }
 
-        fn on_driver_failure(&mut self) {
+        fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+            assert_eq!(reason, ExitReason::Failed);
             self.cancelled.store(true, Ordering::SeqCst);
             // Record facts only. The engine catches hook panics, so assertions
             // here could be swallowed without failing the test thread.
@@ -4475,6 +3978,7 @@ mod terminal_signal_tests {
                     peer_conclusion,
                     after: self.completion.conclusion(),
                 });
+            Ok(())
         }
     }
 
@@ -4535,6 +4039,7 @@ mod terminal_signal_tests {
             origin.finish_with_state(DriverState::Failed(original.clone())),
             DriverState::Failed(original.clone())
         );
+        assert!(poll_driver_exit(&mut origin).is_ready());
         let observations = observations.lock().unwrap();
         assert_eq!(observations.len(), 1, "the actual cleanup hook ran once");
         let observed = &observations[0];
@@ -4606,6 +4111,7 @@ mod terminal_signal_tests {
             origin.finish_with_state(DriverState::Failed(original.clone())),
             DriverState::Failed(original.clone())
         );
+        assert!(poll_driver_exit(&mut origin).is_ready());
         // These assertions execute outside the engine's catchable hook.
         let observed = observations.lock().unwrap();
         assert_eq!(
@@ -5174,8 +4680,7 @@ mod root_grant_retirement_tests {
         accepted: AtomicUsize,
         source_drop: AtomicUsize,
         sink_drop: AtomicUsize,
-        begins: AtomicUsize,
-        closes: AtomicUsize,
+        exits: AtomicUsize,
     }
     struct RootSource {
         waiting: Option<WaitFact>,
@@ -5195,12 +4700,8 @@ mod root_grant_retirement_tests {
         fn name(&self) -> &str {
             "REAL_ROOT_QUANTUM_SOURCE"
         }
-        fn begin_exit(&mut self) -> ExecutionResult<()> {
-            self.counts.begins.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-        fn close(&mut self) -> ExecutionResult<()> {
-            self.counts.closes.fetch_add(1, Ordering::SeqCst);
+        fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
+            self.counts.exits.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
     }
@@ -5443,10 +4944,10 @@ mod root_grant_retirement_tests {
         assert!(!f.driver.can_pull_edge(0));
         f.driver.source_drains.push(Some(SourceDrain::Ready));
         let mut progress = false;
-        assert!(!f.driver.drive_pull_edge(0, &mut progress).unwrap());
+        f.driver.drive_pull_edge(0, &mut progress).unwrap();
         assert!(!progress);
         assert!(f.authority.is_available());
-        assert!(f.driver.edge_root_input.is_none());
+        assert!(f.driver.edge_chunks[0].is_none());
         assert_eq!(f.generations.lock().unwrap().as_slice(), &[1]);
         assert_eq!(f.counts.pulls.load(Ordering::SeqCst), 1);
         f.driver.refresh_source_drain(&mut progress).unwrap();
@@ -5602,7 +5103,6 @@ mod root_grant_retirement_tests {
             f.driver.drive_pull_edge(0, &mut false).unwrap();
             assert_eq!(f.counts.accepted.load(Ordering::SeqCst), 0);
             assert_eq!(f.driver.edge_chunks[0].is_some(), output);
-            assert!(!f.driver.edge_retirement[0].has_exchange_handoff());
             assert!(matches!(
                 pin.poll_unit(1, None, &control).unwrap(),
                 ExchangeUnitPoll::Finished(_)
@@ -5612,7 +5112,7 @@ mod root_grant_retirement_tests {
     }
 
     #[test]
-    fn exchange_output_publication_refusal_keeps_original_candidate_and_prefix() {
+    fn a_refused_exchange_output_is_dropped_without_advancing_its_stream() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
         use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
         use std::alloc::{GlobalAlloc, Layout, System};
@@ -5649,8 +5149,9 @@ mod root_grant_retirement_tests {
             assert!(state.error().unwrap().same_occurrence(&failure));
             assert_eq!(f.counts.pulls.load(Ordering::SeqCst), 1);
             assert_eq!(f.counts.accepted.load(Ordering::SeqCst), 0);
-            assert!(f.driver.edge_chunks[0].is_some());
-            assert!(f.driver.edge_retirement[0].has_exchange_handoff());
+            assert!(f.driver.edge_chunks[0].is_none());
+            assert!(f.arrays.lock().unwrap()[0].upgrade().is_none());
+            assert!(f.authority.is_available());
             assert!(pin.complete_input_consumption(1).is_err());
         }
     }

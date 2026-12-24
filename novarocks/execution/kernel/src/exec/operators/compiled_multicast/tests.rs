@@ -16,22 +16,22 @@
 // under the License.
 
 use super::*;
-use crate::{
-    exec::pipeline::{
-        input::RawInput,
-        operator::{ExitObservation, ExitProgress, FinishWatch, OperatorLifecycle},
-        shape::{
-            ControlStep, SinkKernel, SinkStep, StepOperator, Transform,
-            fanout::test_support::{context, prepare, typed_i32, until_wait_or_input},
-        },
-        step::{InputResult, NextStep},
+use crate::exec::pipeline::{
+    input::RawInput,
+    operator_exit::test_support::{ExitProbe, exit_now},
+    shape::{
+        ControlStep, SinkKernel, SinkStep, StepOperator, Transform,
+        fanout::test_support::{context, prepare, typed_i32, until_wait_or_input},
     },
-    runtime::observable::Observable,
+    step::{InputResult, NextStep},
 };
 use arrow::array::Int32Array;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+use std::{
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
+    time::Duration,
 };
 
 #[derive(Default)]
@@ -43,7 +43,7 @@ struct BranchFacts {
     exit_started: AtomicBool,
     controls: AtomicUsize,
     measure_data_visit: bool,
-    closes: AtomicUsize,
+    exits: AtomicUsize,
     ends: AtomicUsize,
     activation_failure: Option<ExecutionFailure>,
 }
@@ -60,7 +60,14 @@ impl BranchFacts {
     }
 }
 
-struct Branch(Arc<BranchFacts>);
+struct Branch(Arc<BranchFacts>, ExitWait);
+
+fn branch(facts: &Arc<BranchFacts>) -> Box<dyn Operator> {
+    Box::new(Transform::hydrating(Branch(
+        facts.clone(),
+        ExitWait::default(),
+    )))
+}
 
 impl OperatorLifecycle for Branch {
     fn name(&self) -> &str {
@@ -74,23 +81,20 @@ impl OperatorLifecycle for Branch {
         Ok(())
     }
 
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.0.exit_started.store(true, Ordering::Release);
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
+        assert!(!self.0.exit_started.swap(true, Ordering::AcqRel));
         Ok(())
     }
 
-    fn observe_exit(&mut self) -> ExitObservation {
-        if self.0.exit_started.load(Ordering::Acquire) && !self.0.may_exit.load(Ordering::Acquire) {
-            ExitObservation::pending(FinishWatch::Notify(self.0.observable.clone()))
-        } else {
-            ExitObservation::exited()
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        let facts = &self.0;
+        let exit = self.1.poll(&facts.observable, cx, || {
+            Ok(facts.may_exit.load(Ordering::Acquire))
+        });
+        if exit.is_ready() {
+            assert_eq!(facts.exits.fetch_add(1, Ordering::AcqRel), 0);
         }
-    }
-
-    fn close(&mut self) -> ExecutionResult<()> {
-        assert!(self.0.may_exit.load(Ordering::Acquire));
-        assert_eq!(self.0.closes.fetch_add(1, Ordering::AcqRel), 0);
-        Ok(())
+        exit
     }
 }
 
@@ -140,10 +144,7 @@ impl SinkKernel for Branch {
 }
 
 fn fanout<const N: usize>(facts: &[Arc<BranchFacts>; N]) -> Fanout<MulticastRouter> {
-    let branches = facts
-        .iter()
-        .map(|branch| Box::new(Transform::hydrating(Branch(branch.clone()))) as Box<dyn Operator>)
-        .collect();
+    let branches = facts.iter().map(branch).collect();
     let mut fanout = Fanout::new(
         NAME.into(),
         branches,
@@ -178,19 +179,14 @@ fn withdrawn_branch_exits_while_sibling_keeps_its_input_and_end() {
         context(|ctx| fanout.poll_control(ctx)).unwrap(),
         ControlStep::Runnable,
     ));
-    let mut pending = false;
-    fanout.visit_exits(&mut |exit| pending |= matches!(exit.progress, ExitProgress::Pending(_)));
-    assert!(pending);
-    assert_eq!(abandoned.closes.load(Ordering::Acquire), 0);
+    assert!(abandoned.exit_started.load(Ordering::Acquire));
+    assert!(!surviving.exit_started.load(Ordering::Acquire));
 
     assert!(matches!(
         until_wait_or_input(&mut fanout),
         NextStep::NeedInput
     ));
     send(&mut fanout, vec![-7, 9]);
-    abandoned.finish_exit();
-    fanout.visit_exits(&mut |_| {});
-    assert_eq!(abandoned.closes.load(Ordering::Acquire), 1);
     assert_eq!(abandoned.rows.lock().unwrap().as_slice(), &[3, 5, 3]);
     assert_eq!(surviving.rows.lock().unwrap().as_slice(), &[3, 5, 3, -7, 9]);
 
@@ -205,9 +201,18 @@ fn withdrawn_branch_exits_while_sibling_keeps_its_input_and_end() {
     ));
     assert_eq!(abandoned.ends.load(Ordering::Acquire), 0);
     assert_eq!(surviving.ends.load(Ordering::Acquire), 1);
-    fanout.begin_exit().unwrap();
-    fanout.visit_exits(&mut |_| {});
-    assert_eq!(surviving.closes.load(Ordering::Acquire), 1);
+
+    // The fanout leaves with its last branch, not with the one that ended.
+    let probe = ExitProbe::new();
+    fanout.begin_exit(ExitReason::Finished).unwrap();
+    assert!(probe.poll(&mut fanout).is_pending());
+    assert_eq!(surviving.exits.load(Ordering::Acquire), 1);
+    assert_eq!(abandoned.exits.load(Ordering::Acquire), 0);
+    let wakes = probe.wakes();
+    abandoned.finish_exit();
+    assert!(probe.wakes() > wakes);
+    assert_eq!(probe.poll(&mut fanout), Poll::Ready(Ok(())));
+    assert_eq!(abandoned.exits.load(Ordering::Acquire), 1);
 }
 
 fn control_page<T>(action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
@@ -297,13 +302,6 @@ fn wide_fanout_keeps_control_progress_and_withdraws_before_delivery() {
     assert!(withdrawn.rows.lock().unwrap().is_empty());
     assert_eq!(withdrawn.ends.load(Ordering::Acquire), 0);
 
-    let mut pending = false;
-    fanout.visit_exits(&mut |exit| pending |= matches!(exit.progress, ExitProgress::Pending(_)));
-    assert!(pending);
-    withdrawn.finish_exit();
-    fanout.visit_exits(&mut |_| {});
-    assert_eq!(withdrawn.closes.load(Ordering::Acquire), 1);
-
     control_page(|ctx| fanout.finish(ctx)).unwrap();
     let mut finished = false;
     for _ in 0..(branches.len() * 8) {
@@ -320,6 +318,19 @@ fn wide_fanout_keeps_control_progress_and_withdraws_before_delivery() {
         assert_eq!(branch.ends.load(Ordering::Acquire), 1);
     }
     assert_eq!(withdrawn.ends.load(Ordering::Acquire), 0);
+
+    let probe = ExitProbe::new();
+    fanout.begin_exit(ExitReason::Finished).unwrap();
+    assert!(probe.poll(&mut fanout).is_pending());
+    let wakes = probe.wakes();
+    withdrawn.finish_exit();
+    assert!(probe.wakes() > wakes);
+    assert_eq!(probe.poll(&mut fanout), Poll::Ready(Ok(())));
+    assert!(
+        branches
+            .iter()
+            .all(|branch| branch.exits.load(Ordering::Acquire) == 1)
+    );
 }
 
 #[test]
@@ -331,8 +342,8 @@ fn cte_retained_lanes_allow_coupled_end_before_the_reader_pulls() {
     let reader = state.reader_factory(0, ExchangeEdgeId::from_physical_ordinal(4).unwrap(), 1);
     let branches: [Arc<BranchFacts>; 2] = std::array::from_fn(|_| Arc::default());
 
-    for (lane, branch) in branches.iter().enumerate() {
-        let coupled = Box::new(Transform::hydrating(Branch(branch.clone()))) as Box<dyn Operator>;
+    for (lane, facts) in branches.iter().enumerate() {
+        let coupled = branch(facts);
         let mut producer = Fanout::new(
             NAME.into(),
             vec![coupled, append.create(2, lane as i32)],
@@ -353,9 +364,8 @@ fn cte_retained_lanes_allow_coupled_end_before_the_reader_pulls() {
             until_wait_or_input(&mut producer),
             NextStep::Finished
         ));
-        assert_eq!(branch.ends.load(Ordering::Acquire), 1);
-        producer.begin_exit().unwrap();
-        producer.visit_exits(&mut |_| {});
+        assert_eq!(facts.ends.load(Ordering::Acquire), 1);
+        exit_now(&mut producer, ExitReason::Finished).unwrap();
     }
 
     assert_eq!(branches[0].rows.lock().unwrap().as_slice(), &[5, 8, 13, 5]);
@@ -385,14 +395,120 @@ fn cte_retained_lanes_allow_coupled_end_before_the_reader_pulls() {
         let step = context(|ctx| source.drive(ctx)).unwrap();
         assert!(matches!(step.next, NextStep::Finished));
         assert!(step.output.is_none());
-        source.begin_exit().unwrap();
-        assert!(matches!(
-            source.observe_exit().progress,
-            ExitProgress::Exited
-        ));
+        exit_now(source.as_mut(), ExitReason::Finished).unwrap();
     }
     assert_eq!(state.lane(0).snapshot(None).unwrap().cursor_capacity, 0);
     assert_eq!(state.lane(1).snapshot(None).unwrap().cursor_capacity, 0);
+}
+
+fn retained_producer(state: &Arc<RetainedMulticast>) -> Fanout<MulticastRouter> {
+    let mut producer = Fanout::new(
+        NAME.into(),
+        vec![state.append_factory(Arc::from([0])).create(1, 0)],
+        MulticastRouter { branch_count: 1 },
+        None,
+    );
+    prepare(&mut producer);
+    assert!(matches!(
+        until_wait_or_input(&mut producer),
+        NextStep::NeedInput
+    ));
+    producer
+}
+
+fn retained_reader(state: &Arc<RetainedMulticast>, reader: usize) -> Box<dyn Operator> {
+    state
+        .reader_factory(reader, ExchangeEdgeId::from_physical_ordinal(4).unwrap(), 1)
+        .create(1, 0)
+}
+
+fn read_rest(reader: &mut dyn Operator) -> Vec<i32> {
+    let mut rows = Vec::new();
+    for _ in 0..16 {
+        let step = context(|ctx| reader.drive(ctx)).unwrap();
+        if let Some(batch) = step.output {
+            let values = batch.columns()[0]
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap();
+            rows.extend_from_slice(values.values());
+        }
+        if matches!(step.next, NextStep::Finished) {
+            return rows;
+        }
+    }
+    panic!("the retained reader did not reach its end")
+}
+
+#[test]
+fn a_sealed_writer_stops_unread_data_only_when_its_task_stops() {
+    for (reason, unread) in [
+        (ExitReason::Finished, vec![5, 8, 13]),
+        (ExitReason::DemandEnded, vec![5, 8, 13]),
+        (ExitReason::Canceled, vec![]),
+        (ExitReason::Failed, vec![]),
+    ] {
+        let state =
+            RetainedMulticast::prepare(NonZeroUsize::MIN, 1, WorkPages::ENGINE, None).unwrap();
+        let mut producer = retained_producer(&state);
+        send(&mut producer, vec![5, 8]);
+        send(&mut producer, vec![13]);
+        context(|ctx| producer.finish(ctx)).unwrap();
+        assert!(matches!(
+            until_wait_or_input(&mut producer),
+            NextStep::Finished
+        ));
+        exit_now(&mut producer, reason).unwrap();
+        drop(producer);
+
+        let lane = state.lane(0);
+        assert_eq!(
+            lane.snapshot(Some(0)).unwrap().reader_lag,
+            (!unread.is_empty()).then_some(2),
+            "{reason:?}"
+        );
+        let mut reader = retained_reader(&state, 0);
+        assert_eq!(read_rest(reader.as_mut()), unread, "{reason:?}");
+        exit_now(reader.as_mut(), ExitReason::Finished).unwrap();
+        assert_eq!(lane.snapshot(None).unwrap().queued_batches, 0);
+    }
+}
+
+#[test]
+fn an_unsealed_writer_stops_its_readers_even_without_a_failure() {
+    let state = RetainedMulticast::prepare(NonZeroUsize::MIN, 1, WorkPages::ENGINE, None).unwrap();
+    let mut producer = retained_producer(&state);
+    send(&mut producer, vec![5, 8]);
+    exit_now(&mut producer, ExitReason::DemandEnded).unwrap();
+    // A partial contribution must not look like a complete one.
+    assert_eq!(state.lane(0).snapshot(Some(0)).unwrap().reader_lag, None);
+    assert!(read_rest(retained_reader(&state, 0).as_mut()).is_empty());
+}
+
+#[test]
+fn a_reader_without_demand_withdraws_only_itself() {
+    let state = RetainedMulticast::prepare(NonZeroUsize::MIN, 2, WorkPages::ENGINE, None).unwrap();
+    let lane = state.lane(0);
+    let mut producer = retained_producer(&state);
+    let mut leaving = retained_reader(&state, 0);
+    let mut staying = retained_reader(&state, 1);
+    send(&mut producer, vec![5, 8]);
+    assert!(context(|ctx| leaving.drive(ctx)).unwrap().output.is_some());
+    exit_now(leaving.as_mut(), ExitReason::DemandEnded).unwrap();
+    assert_eq!(lane.snapshot(Some(0)).unwrap().reader_lag, None);
+    assert_eq!(lane.snapshot(Some(1)).unwrap().reader_lag, Some(1));
+    assert!(lane.has_demand());
+
+    send(&mut producer, vec![13]);
+    context(|ctx| producer.finish(ctx)).unwrap();
+    assert!(matches!(
+        until_wait_or_input(&mut producer),
+        NextStep::Finished
+    ));
+    exit_now(&mut producer, ExitReason::Finished).unwrap();
+    assert_eq!(read_rest(staying.as_mut()), [5, 8, 13]);
+    exit_now(staying.as_mut(), ExitReason::Finished).unwrap();
+    assert_eq!(lane.snapshot(None).unwrap().queued_batches, 0);
 }
 
 #[test]
@@ -437,7 +553,7 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
             "Retained cleanup sibling"
         }
 
-        fn begin_exit(&mut self) -> ExecutionResult<()> {
+        fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
             self.record(SiblingStep::Exit)
         }
     }
@@ -500,14 +616,14 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
         // Leave the lane open. The original exit continuations must
         // finish cleanup without another input, grant, or producer End.
         let failure = cancel.then(|| ExecutionFailure::from(KernelFailure::Cancelled));
-        let branch = Arc::new(BranchFacts {
+        let facts = Arc::new(BranchFacts {
             activation_failure: failure.clone(),
             ..BranchFacts::default()
         });
         if !cancel {
-            branch.withdraw();
+            facts.withdraw();
         }
-        branch.finish_exit();
+        facts.finish_exit();
 
         let task_key = Some((fixture_id, fixture_id + 1));
         let context = Arc::new(TaskContext::new(
@@ -541,13 +657,7 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
         let reader = state.reader_factory(0, ExchangeEdgeId::from_physical_ordinal(4).unwrap(), 1);
         let executor = GlobalDriverExecutor::new(1);
         assert!(executor.submit(vec![
-            runner(
-                0,
-                vec![
-                    reader.create(1, 0),
-                    Box::new(Transform::hydrating(Branch(branch.clone())))
-                ],
-            ),
+            runner(0, vec![reader.create(1, 0), branch(&facts)]),
             runner(1, vec![Box::new(sibling)]),
         ]));
 
@@ -580,7 +690,7 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
         assert_eq!(settled.queued_batches, 0);
         assert_eq!(settled.directory_capacity, 0);
         assert_eq!(settled.cursor_capacity, 0);
-        assert!(branch.rows.lock().unwrap().is_empty());
+        assert!(facts.rows.lock().unwrap().is_empty());
         executor.shutdown().unwrap();
     }
 }
@@ -601,9 +711,9 @@ fn all_destinations_withdrawing_retires_upstream_without_end() {
         assert_eq!(branch.ends.load(Ordering::Acquire), 0);
         branch.finish_exit();
     }
-    fanout.visit_exits(&mut |_| {});
-    assert_eq!(first.closes.load(Ordering::Acquire), 1);
-    assert_eq!(second.closes.load(Ordering::Acquire), 1);
+    exit_now(&mut fanout, ExitReason::DemandEnded).unwrap();
+    assert_eq!(first.exits.load(Ordering::Acquire), 1);
+    assert_eq!(second.exits.load(Ordering::Acquire), 1);
 }
 
 #[test]
@@ -611,7 +721,7 @@ fn a_single_visit_page_resumes_nested_control_without_recharging_the_outer_branc
     let leaf = Arc::new(BranchFacts::default());
     let inner = Fanout::new(
         NAME.into(),
-        vec![Box::new(Transform::hydrating(Branch(leaf.clone())))],
+        vec![branch(&leaf)],
         MulticastRouter { branch_count: 1 },
         None,
     );
@@ -644,7 +754,7 @@ fn a_single_visit_page_can_offer_a_route_and_run_its_nested_leaf() {
     });
     let inner = Fanout::new(
         NAME.into(),
-        vec![Box::new(Transform::hydrating(Branch(leaf.clone())))],
+        vec![branch(&leaf)],
         MulticastRouter { branch_count: 1 },
         None,
     );

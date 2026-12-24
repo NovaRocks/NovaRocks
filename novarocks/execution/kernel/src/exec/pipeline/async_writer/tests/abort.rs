@@ -556,9 +556,12 @@ fn abort_deadline_reports_failure_without_discarding_actual_exit() {
         std::thread::sleep(5 * timeout);
         assert!(!owner.is_done());
         assert!(!owner.actor_exited());
-        let observed = owner.observe_actor_exit();
-        assert!(matches!(observed.progress, ExitProgress::Pending(_)));
-        assert!(observed.failure.is_none(), "the deadline is only logged");
+        assert!(
+            owner
+                .poll_exit(&mut Context::from_waker(std::task::Waker::noop()))
+                .is_pending(),
+            "the deadline is only logged"
+        );
         assert!(owner.shared.abort_failure.lock().unwrap().is_none());
         assert!(
             error.error().is_none(),

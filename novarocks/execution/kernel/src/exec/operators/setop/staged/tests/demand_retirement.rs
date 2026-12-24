@@ -19,11 +19,22 @@ use super::{
     super::frame::Phase,
     fixtures::{Fixture, TEST_TAIL_ROWS, turn},
 };
-use crate::exec::{pipeline::step::NextStep, shared_stage::tail_ranges::TailClaim};
+use crate::exec::{
+    pipeline::{
+        operator::ExitReason,
+        operator_exit::test_support::{ExitProbe, exit_now},
+        step::NextStep,
+        test_driver::TestDriver,
+    },
+    shared_stage::tail_ranges::TailClaim,
+};
 use arrow::{array::Int32Array, datatypes::DataType};
 use novarocks_local_program::SetOpKind;
 use novarocks_scalar_types::FunctionValueType;
-use std::sync::Arc;
+use std::{
+    sync::{Arc, Mutex, mpsc},
+    time::Duration,
+};
 
 #[test]
 fn missing_probe_seal_is_distinct_from_released_output_demand() {
@@ -106,4 +117,76 @@ fn released_handoff_retires_pending_k_workers_and_probe_slots() {
             .unwrap(),
         TailClaim::Withdrawn
     ));
+}
+
+#[test]
+fn a_finalizer_exit_waits_until_its_sibling_has_withdrawn_the_shared_build() {
+    for reason in [ExitReason::Finished, ExitReason::Canceled] {
+        let fixture = Fixture::new(
+            SetOpKind::Intersect,
+            &FunctionValueType::new(DataType::Int32, false),
+            1,
+        );
+        fixture.input(0, Arc::new(Int32Array::from_iter_values(0..4500)));
+        fixture.input(1, Arc::new(Int32Array::from_iter_values(2000..6500)));
+        let mut finalizers: [_; 3] =
+            std::array::from_fn(|slot| fixture.finalize_operator(slot as i32));
+        'install: for _ in 0..5000 {
+            for operator in &mut finalizers {
+                let mut driver = TestDriver::new(operator.as_mut(), &fixture.runtime);
+                assert!(!matches!(driver.drive().unwrap().next, NextStep::Finished));
+                if matches!(fixture.frame.observe(false).unwrap(), Phase::Bitmap(_)) {
+                    break 'install;
+                }
+            }
+        }
+        assert!(matches!(
+            fixture.frame.observe(false).unwrap(),
+            Phase::Bitmap(_)
+        ));
+        fixture.handoff.close_consumer(0);
+        fixture.handoff.close_consumer(1);
+
+        // Withdrawing the bitmap notifies before the build counts as retired.
+        // Holding that notification keeps the sibling inside its local work.
+        let (entered, reached) = mpsc::channel();
+        let (resume, held) = mpsc::channel::<()>();
+        let once = Mutex::new(Some((entered, held)));
+        let changed = fixture.frame.completion.observable();
+        let _hold = changed.subscribe(Arc::new(move || {
+            let taken = once.lock().unwrap().take();
+            if let Some((entered, held)) = taken {
+                entered.send(()).unwrap();
+                let _ = held.recv();
+            }
+        }));
+        let [mut first, mut second, mut third] = finalizers;
+        let probe = ExitProbe::new();
+        std::thread::scope(|scope| {
+            let sibling = scope.spawn(|| first.begin_exit(reason));
+            reached.recv_timeout(Duration::from_secs(10)).unwrap();
+            assert!(matches!(
+                fixture.frame.observe(false).unwrap(),
+                Phase::Retiring
+            ));
+            second.begin_exit(reason).unwrap();
+            assert!(probe.poll(second.as_mut()).is_pending(), "{reason:?}");
+            assert_eq!(probe.wakes(), 0);
+            drop(resume);
+            sibling.join().unwrap().unwrap();
+        });
+        assert!(probe.wakes() > 0, "{reason:?}");
+        assert!(matches!(
+            fixture.frame.observe(false).unwrap(),
+            Phase::Retired
+        ));
+        assert!(matches!(
+            probe.poll(second.as_mut()),
+            std::task::Poll::Ready(Ok(()))
+        ));
+        exit_now(third.as_mut(), reason).unwrap();
+        assert!(ExitProbe::new().poll(first.as_mut()).is_ready());
+        fixture.frame.completion.check().unwrap();
+        assert!(fixture.runtime.error().is_none());
+    }
 }

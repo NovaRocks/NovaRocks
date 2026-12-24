@@ -1638,25 +1638,22 @@ fn the_task_aggregate_guard_rejects_compiled_statistics_work() {
         "no page reaches the connector writer"
     );
 
-    // Retire the failed Task's real writer before starting an independent
-    // Task scope for the final-merge fault.
-    writer.on_driver_failure();
-    writer.begin_exit().unwrap();
+    // The failed driver already began the exit. Retire the failed Task's real
+    // writer before starting an independent Task scope for the final-merge
+    // fault, polling only when the exit itself asks for it.
+    let probe = crate::exec::pipeline::operator_exit::test_support::ExitProbe::new();
     let deadline = Instant::now() + Duration::from_secs(10);
-    loop {
-        let mut pending = false;
-        writer.visit_exits(&mut |exit| match exit.report_to(&state.error_state()) {
-            crate::exec::pipeline::operator::ExitProgress::Pending(_)
-            | crate::exec::pipeline::operator::ExitProgress::Unresolved(_) => pending = true,
-            crate::exec::pipeline::operator::ExitProgress::Exited => {}
-        });
-        if !pending {
-            break;
+    let exit = loop {
+        let wakes = probe.wakes();
+        if let std::task::Poll::Ready(exit) = probe.poll(writer.as_mut()) {
+            break exit;
         }
-        assert!(Instant::now() < deadline, "failed writer actually exits");
-        std::thread::sleep(Duration::from_millis(2));
-    }
-    if let Err(failure) = writer.close() {
+        while probe.wakes() == wakes {
+            assert!(Instant::now() < deadline, "failed writer actually exits");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    if let Err(failure) = exit {
         state.error_state().report_cleanup(&failure);
     }
     assert!(state.error().unwrap().same_occurrence(&error));

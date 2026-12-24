@@ -255,6 +255,5 @@ fn compiled_grouped_topn_later_emission_refusal_keeps_published_prefix_and_disca
         first
     );
     assert_eq!(calls.signal_eos().unwrap_err(), first);
-    calls.operator_mut().cancel();
-    calls.operator_mut().close().unwrap();
+    exit_now(calls.operator_mut(), ExitReason::Failed).unwrap();
 }

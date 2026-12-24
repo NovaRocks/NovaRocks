@@ -30,7 +30,9 @@ use super::family_fixture::{FixtureControl, cell, int64};
 use super::*;
 use crate::exec::chunk::ChunkSchema;
 use crate::exec::operators::compiled_aggregate::AggregationOperatorFactory;
-use crate::exec::pipeline::test_driver::TestDriver;
+use crate::exec::pipeline::{
+    operator::ExitReason, operator_exit::test_support::exit_now, test_driver::TestDriver,
+};
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::ExecutionFailureCause;
@@ -988,8 +990,7 @@ fn compiled_grouped_topn_cancel_destroys_live_owners_and_keeps_the_first_cause()
         first
     );
     assert_eq!(processor.signal_eos().unwrap_err(), first);
-    processor.operator_mut().cancel();
-    processor.operator_mut().close().unwrap();
+    exit_now(processor.operator_mut(), ExitReason::Failed).unwrap();
 }
 
 /// Independent declared scalar values. No Arrow row encoding or candidate

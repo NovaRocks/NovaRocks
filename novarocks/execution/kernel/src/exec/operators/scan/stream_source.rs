@@ -31,7 +31,7 @@
 
 #[cfg(test)]
 use crate::exec::chunk::Chunk;
-use crate::exec::pipeline::operator::OperatorLifecycle;
+use crate::exec::pipeline::operator::{ExitReason, OperatorLifecycle};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -50,9 +50,7 @@ use super::output_filter::{
 };
 use crate::exec::node::scan::{ScanOp, ScanOutputStream, ScanStreamSource};
 use crate::exec::operators::runtime_filter::{CompiledRuntimeFilterConsumers, RuntimeFilterGate};
-use crate::exec::pipeline::operator::{
-    ExitFailure, ExitObservation, FinishWatch, Operator, forward_observable,
-};
+use crate::exec::pipeline::operator::{Operator, forward_observable};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::exec::pipeline::shape::{Source, SourceKernel};
@@ -240,12 +238,6 @@ enum StreamStage {
     Ended,
 }
 
-/// The shared driver still asks for this marker; no scan raises it.
-enum ScanExitUnwind {}
-pub(crate) fn is_scan_exit_unwind(payload: &(dyn std::any::Any + Send)) -> bool {
-    payload.is::<ScanExitUnwind>()
-}
-
 /// A panic while the scan ends. It is a cleanup error, and the scan has
 /// exited all the same.
 #[derive(Clone, Copy, Debug)]
@@ -342,15 +334,12 @@ impl StreamScanSourceOperator {
 
     /// Polls the close future, the only evidence that the scan exited. A
     /// panic ends it like any other error.
-    fn poll_close(&mut self) -> Poll<ExecutionResult<()>> {
+    fn poll_close(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
         let Some(closing) = self.closing.as_mut() else {
             return Poll::Ready(Ok(()));
         };
-        let waker = self.readiness.waker();
-        let mut context = Context::from_waker(&waker);
-        let result = match catch_exit_panic(ScanExitFault::ClosePoll, || {
-            closing.as_mut().poll(&mut context)
-        }) {
+        let result = match catch_exit_panic(ScanExitFault::ClosePoll, || closing.as_mut().poll(cx))
+        {
             Ok(Poll::Pending) => return Poll::Pending,
             Ok(Poll::Ready(result)) => result,
             Err(cause) => Err(cause),
@@ -426,11 +415,12 @@ impl OperatorLifecycle for StreamScanSourceOperator {
         Ok(())
     }
 
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
         let abandoned_delivery = !matches!(self.stage, StreamStage::Ended);
-        // Cancellation and failure have already ended delivery through cancel().
+        let stopped = matches!(reason, ExitReason::Canceled | ExitReason::Failed);
         // An open scan retired by the downstream prefix has no further demand.
         if abandoned_delivery
+            && !stopped
             && self
                 .runtime_error
                 .as_ref()
@@ -439,42 +429,16 @@ impl OperatorLifecycle for StreamScanSourceOperator {
             self.op.finish_demand();
         }
         self.end_delivery();
-        if abandoned_delivery {
+        // Termination stops what the stream does not own itself, such as
+        // queued work.
+        if abandoned_delivery || stopped {
             self.request_termination()?;
         }
         Ok(())
     }
-    fn close(&mut self) -> ExecutionResult<()> {
-        Ok(())
-    }
 
-    /// Ends delivery and starts the scan's terminal cleanup, which stops
-    /// what its stream does not own itself, such as queued work.
-    fn cancel(&mut self) {
-        self.end_delivery();
-        if let Err(cause) = self.request_termination() {
-            self.report_cleanup(&cause);
-        }
-    }
-
-    /// An ended stream is observed until its close completed, so its driver
-    /// completes only after the scan's exit and reports its error.
-    fn pending_finish(&self) -> Option<FinishWatch> {
-        self.closing
-            .is_some()
-            .then(|| FinishWatch::Notify(self.readiness.observable()))
-    }
-
-    fn observe_exit(&mut self) -> ExitObservation {
-        match self.poll_close() {
-            Poll::Pending => {
-                ExitObservation::pending(FinishWatch::Notify(self.readiness.observable()))
-            }
-            Poll::Ready(Ok(())) => ExitObservation::exited(),
-            Poll::Ready(Err(cause)) => {
-                ExitObservation::exited().with_failure(ExitFailure::Cleanup(cause))
-            }
-        }
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        self.poll_close(cx)
     }
 }
 

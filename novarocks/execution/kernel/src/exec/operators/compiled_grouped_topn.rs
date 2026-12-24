@@ -675,20 +675,6 @@ impl OperatorLifecycle for GroupedTopNOperator {
         self.control.bind_runtime_memory(state);
         Ok(())
     }
-
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.release_owned();
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
-    }
-    fn cancel(&mut self) {
-        self.release_owned();
-    }
-    fn on_driver_failure(&mut self) {
-        self.release_owned();
-    }
 }
 impl InputEncodingPolicy for GroupedTopNOperator {}
 impl TransformKernel for GroupedTopNOperator {

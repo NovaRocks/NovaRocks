@@ -18,7 +18,7 @@
 mod preparation;
 
 use crate::exec::chunk::Chunk;
-use crate::exec::pipeline::operator::OperatorLifecycle;
+use crate::exec::pipeline::operator::{ExitReason, OperatorLifecycle};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
@@ -95,17 +95,20 @@ fn test_runtime_state_with_construction_owner(_label: &'static str) -> Arc<Runti
     ))
 }
 
+/// Every reason one operator was asked to leave with, in order.
+type ExitReasons = Arc<std::sync::Mutex<Vec<ExitReason>>>;
+
 struct ParkedSourceOperator {
     observable: Arc<Observable>,
     ready: Arc<AtomicBool>,
-    cancel_calls: Arc<AtomicUsize>,
+    exits: ExitReasons,
 }
 
 struct PanicOperator;
 
 struct ActivationProbe {
     activations: Arc<AtomicUsize>,
-    cancels: Arc<AtomicUsize>,
+    exits: ExitReasons,
 }
 
 impl OperatorLifecycle for ActivationProbe {
@@ -118,8 +121,9 @@ impl OperatorLifecycle for ActivationProbe {
         Ok(())
     }
 
-    fn cancel(&mut self) {
-        self.cancels.fetch_add(1, Ordering::SeqCst);
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+        self.exits.lock().unwrap().push(reason);
+        Ok(())
     }
 }
 
@@ -136,8 +140,9 @@ impl OperatorLifecycle for ParkedSourceOperator {
         "ParkedSourceOperator"
     }
 
-    fn cancel(&mut self) {
-        self.cancel_calls.fetch_add(1, Ordering::SeqCst);
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+        self.exits.lock().unwrap().push(reason);
+        Ok(())
     }
 }
 
@@ -210,7 +215,7 @@ fn manually_prepared_execution(
 struct TypedFailureSource {
     error: ExecutionFailure,
     during_activation: bool,
-    failure_signals: Arc<AtomicUsize>,
+    exits: ExitReasons,
 }
 impl OperatorLifecycle for TypedFailureSource {
     fn name(&self) -> &str {
@@ -223,8 +228,9 @@ impl OperatorLifecycle for TypedFailureSource {
             Ok(())
         }
     }
-    fn on_driver_failure(&mut self) {
-        self.failure_signals.fetch_add(1, Ordering::SeqCst);
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+        self.exits.lock().unwrap().push(reason);
+        Ok(())
     }
 }
 impl crate::exec::pipeline::shape::SourceKernel for TypedFailureSource {
@@ -239,7 +245,7 @@ fn run_typed_failure_source(error: ExecutionFailure, during_activation: bool) ->
     use crate::exec::operators::NoopSinkOperatorFactory;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
     let runtime_state = test_runtime_state();
-    let failure_signals = Arc::new(AtomicUsize::new(0));
+    let exits = ExitReasons::default();
     let driver = Driver::new(
         7,
         vec![
@@ -247,7 +253,7 @@ fn run_typed_failure_source(error: ExecutionFailure, during_activation: bool) ->
                 TypedFailureSource {
                     error: error.clone(),
                     during_activation,
-                    failure_signals: Arc::clone(&failure_signals),
+                    exits: Arc::clone(&exits),
                 },
             )),
             NoopSinkOperatorFactory::new().create(1, 7),
@@ -260,7 +266,7 @@ fn run_typed_failure_source(error: ExecutionFailure, during_activation: bool) ->
     let running = manually_prepared_execution(driver, Arc::clone(&runtime_state), None).start();
     let original = running.join().expect_err("the actual operator failed");
     assert_eq!(original.cause(), error.cause());
-    assert_eq!(failure_signals.load(Ordering::SeqCst), 1);
+    assert_eq!(*exits.lock().unwrap(), [ExitReason::Failed]);
     assert_eq!(running.conclusion(), Some(Err(original.clone())));
     assert_eq!(
         running
@@ -285,7 +291,7 @@ fn run_typed_failure_source(error: ExecutionFailure, during_activation: bool) ->
             .same_occurrence(&previous)
     );
     assert_eq!(running.join(), Err(original.clone()));
-    assert_eq!(failure_signals.load(Ordering::SeqCst), 1);
+    assert_eq!(*exits.lock().unwrap(), [ExitReason::Failed]);
     original
 }
 #[test]
@@ -309,14 +315,14 @@ fn check_deferred_initial_failure(refuse: bool) {
             control.clone(),
         )),
     ));
-    let cancels = Arc::new(AtomicUsize::new(0));
+    let exits = ExitReasons::default();
     let driver = Driver::new(
         1,
         vec![Box::new(crate::exec::pipeline::shape::Source::new(
             ParkedSourceOperator {
                 observable: Arc::new(Observable::new()),
                 ready: Arc::new(AtomicBool::new(false)),
-                cancel_calls: cancels.clone(),
+                exits: exits.clone(),
             },
         ))],
         None,
@@ -346,7 +352,13 @@ fn check_deferred_initial_failure(refuse: bool) {
         "a normally returned handoff releases start work and permits actual driver exit"
     );
     assert!(running.join().unwrap_err().same_occurrence(&original));
-    assert_eq!(cancels.load(Ordering::SeqCst), 1);
+    // Whether the driver met the stop inside its turn or before one decides
+    // the reason; it leaves once either way.
+    let exits = exits.lock().unwrap();
+    assert!(
+        matches!(exits[..], [ExitReason::Canceled | ExitReason::Failed]),
+        "{exits:?}"
+    );
     owner.advance_all();
     assert!(
         owner
@@ -1072,13 +1084,13 @@ fn refused_ready_storage_reports_original_resource_failure_without_activation() 
 fn check_start_without_activation(refuse: bool) {
     let runtime_state = test_runtime_state();
     let activations = Arc::new(AtomicUsize::new(0));
-    let cancels = Arc::new(AtomicUsize::new(0));
+    let exits = ExitReasons::default();
     let driver = Driver::new(
         1,
         vec![Box::new(crate::exec::pipeline::shape::Source::new(
             ActivationProbe {
                 activations: Arc::clone(&activations),
-                cancels: Arc::clone(&cancels),
+                exits: Arc::clone(&exits),
             },
         ))],
         None,
@@ -1117,7 +1129,7 @@ fn check_start_without_activation(refuse: bool) {
         );
     }
     assert_eq!(activations.load(Ordering::SeqCst), 0);
-    assert_eq!(cancels.load(Ordering::SeqCst), 1);
+    assert_eq!(*exits.lock().unwrap(), [ExitReason::Canceled]);
 }
 
 #[test]
@@ -1125,14 +1137,14 @@ fn running_pipeline_cancel_wakes_local_driver_and_drains() {
     let runtime_state = test_runtime_state();
     let observable = Arc::new(Observable::try_bounded(1).unwrap());
     let ready = Arc::new(AtomicBool::new(false));
-    let cancel_calls = Arc::new(AtomicUsize::new(0));
+    let exits = ExitReasons::default();
     let driver = Driver::new(
         1,
         vec![Box::new(crate::exec::pipeline::shape::Source::new(
             ParkedSourceOperator {
                 observable: Arc::clone(&observable),
                 ready,
-                cancel_calls: Arc::clone(&cancel_calls),
+                exits: Arc::clone(&exits),
             },
         ))],
         None,
@@ -1172,8 +1184,8 @@ fn running_pipeline_cancel_wakes_local_driver_and_drains() {
         "cancel must remain a fragment-local terminal result after the submitted driver drains"
     );
     assert_eq!(
-        cancel_calls.load(Ordering::SeqCst),
-        1,
+        *exits.lock().unwrap(),
+        [ExitReason::Canceled],
         "an externally cancelled parked driver must cancel its operators before drop"
     );
     let _released = observable
@@ -1214,14 +1226,14 @@ fn assert_query_deadline_wakes_driver(replay: bool, carries_session_run_time: bo
     ));
     let observable = Arc::new(Observable::try_bounded(1).unwrap());
     let ready = Arc::new(AtomicBool::new(false));
-    let cancel_calls = Arc::new(AtomicUsize::new(0));
+    let exits = ExitReasons::default();
     let driver = Driver::new(
         3,
         vec![Box::new(crate::exec::pipeline::shape::Source::new(
             ParkedSourceOperator {
                 observable: Arc::clone(&observable),
                 ready: Arc::clone(&ready),
-                cancel_calls,
+                exits: exits.clone(),
             },
         ))],
         None,
@@ -1274,6 +1286,7 @@ fn assert_query_deadline_wakes_driver(replay: bool, carries_session_run_time: bo
     let fact = stopped.expect("the deadline must wake the driver and obtain actual exit");
     let result = running.join();
     assert_eq!(fact.conclusion(), result);
+    assert_eq!(exits.lock().unwrap().len(), 1);
     let detail = query_max_run_time_ms
         .map(|timeout_ms| format!("query timed out after {timeout_ms} ms"))
         .unwrap_or_else(|| "query deadline elapsed".to_owned());

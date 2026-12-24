@@ -32,7 +32,7 @@
 
 pub(crate) mod logical_input;
 
-use crate::exec::pipeline::operator::OperatorLifecycle;
+use crate::exec::pipeline::operator::{ExitReason, OperatorLifecycle};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 
 use super::table_finish_failure::{
@@ -49,6 +49,7 @@ fn finish_connector(source: novarocks_connector_types::ConnectorError) -> Execut
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Instant;
 
 use arrow::array::{
@@ -600,18 +601,6 @@ impl TableFinishOperator {
         self.aggregate = Some(child);
         Ok(())
     }
-    fn begin_aggregate_exit(&mut self) -> ExecutionResult<()> {
-        if let Some(aggregate) = self.aggregate.as_mut() {
-            aggregate.begin_exit()?;
-        }
-        Ok(())
-    }
-    fn close_aggregate(&mut self) -> ExecutionResult<()> {
-        if let Some(aggregate) = self.aggregate.as_mut() {
-            aggregate.close()?;
-        }
-        Ok(())
-    }
 
     #[cfg(test)]
     fn install_statistics_rows(
@@ -651,16 +640,7 @@ impl TableFinishOperator {
         self.input = None;
         self.fragments.clear();
         self.prefix_output = None;
-        if let Some(grouped) = self.statistics_rows.as_mut() {
-            grouped.child.cancel();
-        }
-        if self.phase != FinishPhase::Failed {
-            self.phase = FinishPhase::Failed;
-            if let Some(aggregate) = self.aggregate.as_mut() {
-                aggregate.cancel();
-            }
-        }
-        // Preserve both original child owners until their actual exits.
+        // Both child operators stay until this operator exits.
         self.aggregate_coverage.clear();
         self.final_groups_seen.clear();
     }
@@ -1047,49 +1027,36 @@ impl OperatorLifecycle for TableFinishOperator {
         Ok(())
     }
 
-    fn cancel(&mut self) {
-        self.release_buffer();
-        self.phase = FinishPhase::Failed;
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+        if reason != ExitReason::Finished {
+            self.release_buffer();
+            self.phase = FinishPhase::Failed;
+        }
         self.finish_final_aggregate_blocked_interval();
         self.sync_metrics();
-    }
-
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        let aggregate = self.begin_aggregate_exit();
+        let aggregate = self
+            .aggregate
+            .as_mut()
+            .map_or(Ok(()), |aggregate| aggregate.begin_exit(reason));
         let grouped = self
             .statistics_rows
             .as_mut()
-            .map(|grouped| grouped.child.begin_exit())
-            .unwrap_or(Ok(()));
-        // Ordinary child cleanup failures were consumed by each exact binding;
-        // even a binding invariant cannot prevent the sibling hook attempt.
+            .map_or(Ok(()), |grouped| grouped.child.begin_exit(reason));
         aggregate.and(grouped)
     }
-    fn visit_exits(
-        &mut self,
-        visit: &mut dyn FnMut(crate::exec::pipeline::operator::ExitObservation),
-    ) {
-        if let Some(aggregate) = self.aggregate.as_mut() {
-            aggregate.visit_exits(visit);
-        }
-        if let Some(grouped) = self.statistics_rows.as_mut() {
-            grouped.child.visit_exits(visit);
-        }
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.finish_final_aggregate_blocked_interval();
-        self.sync_metrics();
-        let aggregate = self.close_aggregate();
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        let aggregate = self
+            .aggregate
+            .as_mut()
+            .map_or(Poll::Ready(()), |aggregate| aggregate.poll_exit(cx));
         let grouped = self
             .statistics_rows
             .as_mut()
-            .map(|grouped| grouped.child.close())
-            .unwrap_or(Ok(()));
-        aggregate.and(grouped)
-    }
-
-    fn on_driver_failure(&mut self) {
-        self.cancel();
+            .map_or(Poll::Ready(()), |grouped| grouped.child.poll_exit(cx));
+        if aggregate.is_pending() || grouped.is_pending() {
+            return Poll::Pending;
+        }
+        Poll::Ready(Ok(()))
     }
 }
 

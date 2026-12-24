@@ -205,6 +205,15 @@ impl RuntimeErrorState {
             }
         }
     }
+    /// Cleanup errors reported to a local execution scope.
+    #[cfg(test)]
+    pub(crate) fn local_cleanup_count(&self) -> u64 {
+        let RuntimeFailureControl::Local(local) = &self.control else {
+            panic!("a Task owner keeps its own cleanup errors")
+        };
+        let cleanup = local.cleanup.lock().unwrap();
+        cleanup.facts.iter().flatten().count() as u64 + cleanup.dropped
+    }
     pub fn report_unresolved_exit(&self, cause: &ExecutionFailure) {
         match &self.control {
             RuntimeFailureControl::Task(owner) => owner.report_unresolved_exit(cause),

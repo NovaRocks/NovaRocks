@@ -16,15 +16,14 @@
 // under the License.
 
 //! Driver-owned Fanout exit and cancellation.
-//! Unknown Driver Drop assertions require real production owner custody.
 use super::super::{Driver, DriverState};
 use crate::exec::pipeline::{
     driver_step::DriverStep,
     input::PreparedInput,
     operator::{
-        ExitFailure, ExitObservation, FinishWatch, InputConstructionFactory, InputEncodingPolicy,
-        Operator, OperatorLifecycle,
+        ExitReason, InputConstructionFactory, InputEncodingPolicy, Operator, OperatorLifecycle,
     },
+    operator_exit::test_support::poll_driver_exit,
     shape::{
         Source, SourceKernel, SourceStart,
         fanout::{Fanout, FanoutRouter, RouteStep},
@@ -44,12 +43,15 @@ use novarocks_execution_types::{
 };
 use novarocks_failure_types::FailureFact;
 use std::{
+    future::Future,
     mem::ManuallyDrop,
+    pin::Pin,
     sync::{
         Arc, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
     },
-    time::{Duration, Instant},
+    task::{Context, Poll},
+    time::Duration,
 };
 
 struct ExitRouter;
@@ -174,43 +176,31 @@ impl Drop for Primary {
 enum HookFault {
     None,
     BeginError,
-    CloseError,
+    PollError,
     BeginOpaque,
-    CloseOpaque,
+    PollOpaque,
 }
 impl HookFault {
     fn opaque(self) -> bool {
-        matches!(self, Self::BeginOpaque | Self::CloseOpaque)
-    }
-}
-struct Wake(Arc<Observable>);
-impl futures::task::ArcWake for Wake {
-    fn wake_by_ref(this: &Arc<Self>) {
-        this.0.notify_observers();
+        matches!(self, Self::BeginOpaque | Self::PollOpaque)
     }
 }
 struct BranchOwner {
     index: usize,
     begins: Arc<Vec<AtomicUsize>>,
-    closes: Arc<Vec<AtomicUsize>>,
+    exits: Arc<Vec<AtomicUsize>>,
     job: Option<tokio::task::JoinHandle<()>>,
-    has_job: bool,
-    joined: Arc<AtomicBool>,
-    event: Arc<Observable>,
     fault: HookFault,
     error: Option<ExecutionFailure>,
     opaque: Option<Box<dyn std::any::Any + Send>>,
-    required: Option<ExecutionFailure>,
-    emits: Arc<AtomicUsize>,
-    // This plain owner field is not ManuallyDrop: the unknown Driver must
-    // actually retain its original boxed operator, not just leak a payload.
     _owner_resource: Option<Arc<Resource>>,
 }
 impl OperatorLifecycle for BranchOwner {
     fn name(&self) -> &str {
         "FANOUT_ACTUAL_EXIT_OWNER"
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+        assert_eq!(reason, ExitReason::Canceled);
         self.begins[self.index].fetch_add(1, Ordering::SeqCst);
         if matches!(self.fault, HookFault::BeginOpaque) {
             std::panic::resume_unwind(self.opaque.take().unwrap());
@@ -220,48 +210,20 @@ impl OperatorLifecycle for BranchOwner {
         }
         Ok(())
     }
-    fn close(&mut self) -> ExecutionResult<()> {
-        if self.has_job {
-            assert!(
-                self.joined.load(Ordering::Acquire),
-                "pending branch cannot close across actual task borrow"
-            );
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        if let Some(job) = self.job.as_mut() {
+            std::task::ready!(Pin::new(job).poll(cx)).expect("branch task returned");
+            self.job = None;
         }
-        self.closes[self.index].fetch_add(1, Ordering::SeqCst);
-        if matches!(self.fault, HookFault::CloseOpaque) {
+        self.exits[self.index].fetch_add(1, Ordering::SeqCst);
+        if matches!(self.fault, HookFault::PollOpaque) {
             std::panic::resume_unwind(self.opaque.take().unwrap());
         }
-        if matches!(self.fault, HookFault::CloseError) {
-            return Err(self.error.take().unwrap());
-        }
-        Ok(())
-    }
-    fn observe_exit(&mut self) -> ExitObservation {
-        use std::{
-            future::Future,
-            task::{Context, Poll},
-        };
-        if let Some(job) = self.job.as_mut() {
-            let wake = Arc::new(Wake(self.event.clone()));
-            let waker = futures::task::waker_ref(&wake);
-            let mut cx = Context::from_waker(&waker);
-            match std::pin::Pin::new(job).poll(&mut cx) {
-                Poll::Pending => {
-                    return ExitObservation::pending(FinishWatch::Notify(self.event.clone()));
-                }
-                Poll::Ready(result) => {
-                    result.expect("real accepted branch task returned");
-                    self.job = None;
-                    self.joined.store(true, Ordering::Release);
-                }
-            }
-        }
-        if let Some(required) = self.required.take() {
-            self.emits.fetch_add(1, Ordering::SeqCst);
-            ExitObservation::exited().with_failure(ExitFailure::Required(required))
+        Poll::Ready(if matches!(self.fault, HookFault::PollError) {
+            Err(self.error.take().unwrap())
         } else {
-            ExitObservation::exited()
-        }
+            Ok(())
+        })
     }
 }
 impl SourceKernel for BranchOwner {
@@ -283,9 +245,7 @@ struct Fixture {
     port: Arc<Port>,
     gate: Release,
     begins: Arc<Vec<AtomicUsize>>,
-    closes: Arc<Vec<AtomicUsize>>,
-    joined: Arc<AtomicBool>,
-    emits: Arc<AtomicUsize>,
+    exits: Arc<Vec<AtomicUsize>>,
     task_resource: Weak<Resource>,
     task_drops: Arc<AtomicUsize>,
     owner_resource: Weak<Resource>,
@@ -295,18 +255,12 @@ struct Fixture {
     primary: Arc<AtomicUsize>,
     secondary: Arc<AtomicUsize>,
 }
-fn fixture(
-    runtime: &tokio::runtime::Runtime,
-    mode: HookFault,
-    required: Option<ExecutionFailure>,
-) -> Fixture {
+fn fixture(runtime: &tokio::runtime::Runtime, mode: HookFault) -> Fixture {
     let (port, state) = state();
     let gate = Release(Arc::new(tokio::sync::Semaphore::new(0)));
     let task_gate = gate.0.clone();
     let begins = Arc::new(vec![AtomicUsize::new(0), AtomicUsize::new(0)]);
-    let closes = Arc::new(vec![AtomicUsize::new(0), AtomicUsize::new(0)]);
-    let joined = Arc::new(AtomicBool::new(false));
-    let emits = Arc::new(AtomicUsize::new(0));
+    let exits = Arc::new(vec![AtomicUsize::new(0), AtomicUsize::new(0)]);
     let owner_drops = Arc::new(AtomicUsize::new(0));
     let owner_resource = Arc::new(Resource {
         values: vec![2, 3, 5],
@@ -343,35 +297,25 @@ fn fixture(
     let first = BranchOwner {
         index: 0,
         begins: begins.clone(),
-        closes: closes.clone(),
+        exits: exits.clone(),
         job: None,
-        has_job: false,
-        joined: Arc::new(AtomicBool::new(true)),
-        event: Arc::new(Observable::new()),
         fault: mode,
         error: Some(cleanup),
         opaque,
-        required,
-        emits: emits.clone(),
         _owner_resource: Some(owner_resource),
     };
     let second = BranchOwner {
         index: 1,
         begins: begins.clone(),
-        closes: closes.clone(),
+        exits: exits.clone(),
         job: Some(runtime.spawn(async move {
             let original = task_resource;
             task_gate.acquire().await.unwrap().forget();
             assert_eq!(original.values, [7, 11, 19]);
         })),
-        has_job: true,
-        joined: joined.clone(),
-        event: Arc::new(Observable::new()),
         fault: HookFault::None,
         error: None,
         opaque: None,
-        required: None,
-        emits: emits.clone(),
         _owner_resource: None,
     };
     let branches: Vec<Box<dyn Operator>> =
@@ -384,9 +328,7 @@ fn fixture(
         port,
         gate,
         begins,
-        closes,
-        joined,
-        emits,
+        exits,
         task_resource: task_weak,
         task_drops,
         owner_resource: owner_weak,
@@ -397,153 +339,83 @@ fn fixture(
         secondary,
     }
 }
-fn wait_for_actual_join(fixture: &mut Fixture) -> DriverState {
-    let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let result = fixture.driver.process(Duration::ZERO);
-        if fixture.joined.load(Ordering::Acquire) {
-            return result;
+/// Park on the driver's exit wake, as a runner does.
+fn wait_for_exit(driver: &mut Driver) {
+    while poll_driver_exit(driver).is_pending() {
+        let (wake, observed) = driver.exit_wait();
+        let (woken, parked) = std::sync::mpsc::channel();
+        let _subscription = wake.subscribe(Arc::new(move || {
+            let _ = woken.send(());
+        }));
+        if wake.generation() == observed {
+            parked
+                .recv_timeout(Duration::from_secs(5))
+                .expect("the returned sibling job wakes the exit");
         }
-        assert!(
-            Instant::now() < deadline,
-            "real accepted sibling job must join"
-        );
-        std::thread::yield_now();
     }
 }
 
 #[test]
-fn fanout_cleanup_error_or_opaque_panic_keeps_peer_and_closes_safe_actual_join_once() {
+fn a_failed_branch_exit_keeps_the_peer_conclusion_and_waits_for_the_sibling_job() {
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(1)
         .build()
         .unwrap();
     for mode in [
+        HookFault::None,
         HookFault::BeginError,
-        HookFault::CloseError,
+        HookFault::PollError,
         HookFault::BeginOpaque,
-        HookFault::CloseOpaque,
+        HookFault::PollOpaque,
     ] {
-        let mut f = fixture(&runtime, mode, None);
+        let mut f = fixture(&runtime, mode);
         f.port
             .submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
         let peer = f.port.accepted().unwrap();
         assert_eq!(
             f.driver.finish_with_state(DriverState::Canceled),
-            DriverState::PendingFinish
+            DriverState::Canceled
         );
+        assert!(poll_driver_exit(&mut f.driver).is_pending());
         for begin in f.begins.iter() {
             assert_eq!(begin.load(Ordering::SeqCst), 1);
         }
-        assert_eq!(
-            f.closes[0].load(Ordering::SeqCst),
-            1,
-            "ready owner closes independently, including after its Begin unknown"
+        // A branch that panicked in its first hook is not asked again.
+        let first_exits = usize::from(!matches!(mode, HookFault::BeginOpaque));
+        assert_eq!(f.exits[0].load(Ordering::SeqCst), first_exits);
+        assert_eq!(f.exits[1].load(Ordering::SeqCst), 0);
+        assert!(
+            f.owner_resource.upgrade().is_none(),
+            "the ready branch leaves before its sibling"
         );
-        assert_eq!(
-            f.closes[1].load(Ordering::SeqCst),
-            0,
-            "real gated sibling must not close early"
-        );
-        assert!(!f.joined.load(Ordering::Acquire));
+        assert_eq!(f.owner_drops.load(Ordering::SeqCst), 1);
         assert_eq!(f.task_resource.upgrade().unwrap().values, [7, 11, 19]);
         assert_eq!(f.task_drops.load(Ordering::SeqCst), 0);
-        assert!(Arc::ptr_eq(&peer, &f.port.accepted().unwrap()));
+
         f.gate.0.add_permits(1);
-        let outcome = wait_for_actual_join(&mut f);
+        wait_for_exit(&mut f.driver);
         assert!(f.task_resource.upgrade().is_none());
         assert_eq!(f.task_drops.load(Ordering::SeqCst), 1);
-        assert_eq!(f.closes[1].load(Ordering::SeqCst), 1);
+        assert_eq!(f.exits[0].load(Ordering::SeqCst), first_exits);
+        assert_eq!(f.exits[1].load(Ordering::SeqCst), 1);
+        for begin in f.begins.iter() {
+            assert_eq!(begin.load(Ordering::SeqCst), 1);
+        }
+        assert_eq!(f.driver.terminal(), Some(&DriverState::Canceled));
         assert!(Arc::ptr_eq(&peer, &f.port.accepted().unwrap()));
+        assert!(f.port.health.is_healthy());
+        assert_eq!(
+            f.port.cleanups.load(Ordering::SeqCst),
+            usize::from(!matches!(mode, HookFault::None)),
+            "one branch reports one cleanup error"
+        );
         if mode.opaque() {
-            assert_eq!(outcome, DriverState::PendingFinish);
-            assert!(!f.port.health.is_healthy());
-            let health = f.port.health.failure();
+            // The payload's own destructor panicked: that second payload is
+            // leaked rather than run through the driver.
             assert_eq!(f.primary.load(Ordering::SeqCst), 1);
             assert_eq!(f.secondary.load(Ordering::SeqCst), 0);
             assert_eq!(f.opaque_resource.upgrade().unwrap().values, [31, 37, 41]);
-            for _ in 0..3 {
-                assert_eq!(f.driver.process(Duration::ZERO), DriverState::PendingFinish);
-            }
-            assert_eq!(f.port.health.failure(), health);
-        } else {
-            assert_eq!(outcome, DriverState::Canceled);
-            assert!(f.port.health.is_healthy());
-        }
-        for begin in f.begins.iter() {
-            assert_eq!(begin.load(Ordering::SeqCst), 1);
-        }
-        for close in f.closes.iter() {
-            assert_eq!(close.load(Ordering::SeqCst), 1);
-        }
-        assert!(f.port.cleanups.load(Ordering::SeqCst) > 0);
-        assert_eq!(f.emits.load(Ordering::SeqCst), 0);
-        // This is a real facade Drop, not a test ManuallyDrop/forget. The
-        // production unknown Driver custody is a required integration gate.
-        drop(f.driver);
-        if mode.opaque() {
-            assert_eq!(
-                f.owner_resource
-                    .upgrade()
-                    .expect("original unknown Fanout branch Box remains in Driver custody")
-                    .values,
-                [2, 3, 5]
-            );
-            assert_eq!(f.owner_drops.load(Ordering::SeqCst), 0);
-            assert_eq!(f.opaque_resource.upgrade().unwrap().values, [31, 37, 41]);
             assert_eq!(f.opaque_drops.load(Ordering::SeqCst), 0);
-            assert_eq!(f.secondary.load(Ordering::SeqCst), 0);
-        } else {
-            assert!(f.owner_resource.upgrade().is_none());
-            assert_eq!(f.owner_drops.load(Ordering::SeqCst), 1);
         }
-        assert!(Arc::ptr_eq(&peer, &f.port.accepted().unwrap()));
     }
-}
-
-#[test]
-fn fanout_required_event_refines_peer_once_before_independent_actual_sibling_join() {
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(1)
-        .build()
-        .unwrap();
-    let original: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
-    let mut f = fixture(&runtime, HookFault::None, Some(original.clone()));
-    f.port
-        .submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
-    let peer = f.port.accepted().unwrap();
-    assert_eq!(
-        f.driver.finish_with_state(DriverState::Finished),
-        DriverState::PendingFinish
-    );
-    let accepted = f.port.accepted().unwrap();
-    assert!(!Arc::ptr_eq(&peer, &accepted));
-    assert!(
-        accepted
-            .originating_failure()
-            .unwrap()
-            .same_occurrence(&original)
-    );
-    assert_eq!(f.emits.load(Ordering::SeqCst), 1);
-    assert_eq!(f.closes[0].load(Ordering::SeqCst), 1);
-    assert_eq!(f.closes[1].load(Ordering::SeqCst), 0);
-    assert_eq!(f.task_drops.load(Ordering::SeqCst), 0);
-    for _ in 0..3 {
-        assert_eq!(f.driver.process(Duration::ZERO), DriverState::PendingFinish);
-        assert!(Arc::ptr_eq(&accepted, &f.port.accepted().unwrap()));
-    }
-    f.gate.0.add_permits(1);
-    let DriverState::Failed(actual) = wait_for_actual_join(&mut f) else {
-        panic!("actual Required event prevents success");
-    };
-    assert!(actual.same_occurrence(&original));
-    assert_eq!(f.emits.load(Ordering::SeqCst), 1);
-    assert_eq!(f.closes[1].load(Ordering::SeqCst), 1);
-    assert!(f.task_resource.upgrade().is_none());
-    assert_eq!(f.task_drops.load(Ordering::SeqCst), 1);
-    assert!(Arc::ptr_eq(&accepted, &f.port.accepted().unwrap()));
-    assert!(f.port.health.is_healthy());
-    drop(f.driver);
-    assert!(f.owner_resource.upgrade().is_none());
-    assert_eq!(f.owner_drops.load(Ordering::SeqCst), 1);
 }

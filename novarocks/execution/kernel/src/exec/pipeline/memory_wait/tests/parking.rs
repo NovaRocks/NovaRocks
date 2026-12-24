@@ -64,7 +64,11 @@ fn sole_memory_publication_between_freeze_and_park_is_delivered() {
     wait_until(|| !shared.queue.lock().unwrap().is_empty());
     let mut ready = shared.queue.lock().unwrap().pop_front().unwrap();
     assert_eq!(ready.process_for_test(TURN), DriverState::Finished);
-    ready.driver_finished();
+    assert!(
+        ready
+            .exit_step(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+            .is_ready()
+    );
     assert_eq!(source.polls.load(Ordering::Acquire), 2);
     assert_eq!(source.event.num_observers(), 0);
     let _released = source.event.try_subscribe(Arc::new(|| {})).unwrap();
@@ -392,7 +396,13 @@ fn last_refund_or_expansion_survives_every_driver_handoff() {
                     wait_until(|| !shared.queue.lock().unwrap().is_empty());
                     let mut ready = shared.queue.lock().unwrap().pop_front().unwrap();
                     assert_eq!(ready.process_for_test(TURN), DriverState::Finished);
-                    ready.driver_finished();
+                    assert!(
+                        ready
+                            .exit_step(
+                                &mut std::task::Context::from_waker(std::task::Waker::noop())
+                            )
+                            .is_ready()
+                    );
                     assert_eq!(completion.conclusion(), Some(Ok(())));
                     assert!(dispatcher.close_and_drain().is_empty());
                 }

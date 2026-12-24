@@ -42,7 +42,8 @@ use crate::exec::operators::{
     LocalExchangeSinkOperatorFactory, LocalExchangeSourceOperatorFactory,
 };
 use crate::exec::pipeline::driver::{Driver, DriverState};
-use crate::exec::pipeline::operator::{BlockedReason, ExitProgress};
+use crate::exec::pipeline::operator::BlockedReason;
+use crate::exec::pipeline::operator_exit::test_support::{ExitProbe, poll_driver_exit};
 
 fn one_row(value: i32) -> Chunk {
     let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)]));
@@ -86,6 +87,7 @@ struct StreamControl {
     close_finished: AtomicBool,
     exit: crate::exec::node::scan::TestScanExit,
     terminations: AtomicUsize,
+    demand_ends: AtomicUsize,
 }
 
 impl StreamControl {
@@ -223,6 +225,13 @@ impl ScanOp for StreamScanOp {
                 check();
             }
         }
+    }
+
+    fn finish_demand(&self) {
+        self.source
+            .control
+            .demand_ends
+            .fetch_add(1, Ordering::AcqRel);
     }
 
     fn terminate(&self) -> crate::runtime::task::ExecutionResult<()> {
@@ -388,18 +397,16 @@ fn scan_exit_fact(code: u16) -> novarocks_failure_types::FailureFact {
     )
 }
 
-/// The error of a scan that exited, which its driver consumes once.
+/// The error of a scan that left without waiting. Its owner consumes it once.
 fn exit_error(scan: &mut Box<dyn Operator>) -> ExecutionFailure {
-    let exit = scan.observe_exit();
-    assert!(matches!(exit.progress, ExitProgress::Exited), "{exit:?}");
-    assert!(exit.unresolved_exit.is_none());
-    let Some(ExitFailure::Cleanup(cause)) = exit.failure else {
-        panic!("the close error is a cleanup error: {:?}", exit.failure);
+    let probe = ExitProbe::new();
+    let Poll::Ready(Err(cause)) = probe.poll(scan.as_mut()) else {
+        panic!("the scan leaves with its error");
     };
-    assert!(scan.pending_finish().is_none());
-    let again = scan.observe_exit();
-    assert!(matches!(again.progress, ExitProgress::Exited));
-    assert!(again.failure.is_none(), "the error is handed over once");
+    assert!(
+        matches!(probe.poll(scan.as_mut()), Poll::Ready(Ok(()))),
+        "the error is handed over once"
+    );
     cause
 }
 
@@ -417,15 +424,52 @@ fn a_failed_close_is_an_exit_with_its_error() {
     let state = RuntimeState::default();
     let (mut scan, _, _) = observed_stream_scan_source_in(&control, &state);
     scan.drive_for_test(&state).expect("open the stream");
-    scan.begin_exit().expect("begin exit");
-    let pending = scan.observe_exit();
-    assert!(matches!(pending.progress, ExitProgress::Pending(_)));
-    assert!(pending.failure.is_none());
-    assert!(scan.pending_finish().is_some());
+    let readiness = scan.control_observable().expect("the scan's readiness");
+    scan.begin_exit(ExitReason::Finished).expect("begin exit");
+    let probe = ExitProbe::new();
+    assert!(probe.poll(scan.as_mut()).is_pending());
+    let (wakes, reads) = (probe.wakes(), readiness.generation());
 
     operation.request_stop();
+    assert!(probe.wakes() > wakes, "the close wakes the exit's waker");
+    assert_eq!(
+        readiness.generation(),
+        reads,
+        "a leaving scan has no reader to wake"
+    );
     assert!(exit_error(&mut scan).same_occurrence(&original));
     assert!(state.error().is_none(), "a close error is not a read error");
+}
+
+#[test]
+fn only_a_scan_that_is_no_longer_needed_ends_its_connector_demand() {
+    for (reason, demand_ends) in [
+        (ExitReason::DemandEnded, 1),
+        (ExitReason::Canceled, 0),
+        (ExitReason::Failed, 0),
+    ] {
+        let state = RuntimeState::default();
+        let control = Arc::new(StreamControl::default());
+        let (mut scan, _, _) = observed_stream_scan_source_in(&control, &state);
+        scan.drive_for_test(&state).expect("open the stream");
+        scan.begin_exit(reason).expect("begin exit");
+        assert_eq!(
+            control.demand_ends.load(Ordering::Acquire),
+            demand_ends,
+            "{reason:?}"
+        );
+        assert!(control.close_requested.load(Ordering::Acquire));
+        assert_eq!(
+            control.terminations.load(Ordering::Acquire),
+            1,
+            "{reason:?}"
+        );
+        assert!(matches!(
+            ExitProbe::new().poll(scan.as_mut()),
+            Poll::Ready(Ok(()))
+        ));
+        assert!(control.close_finished.load(Ordering::Acquire));
+    }
 }
 
 #[test]
@@ -435,7 +479,8 @@ fn a_close_construction_panic_is_an_exit_with_an_error_and_still_stops_the_scan(
     let (mut scan, _, _) = observed_stream_scan_source_in(&control, &state);
     scan.drive_for_test(&state).expect("open the stream");
     *control.close_check.lock().unwrap() = Some(Box::new(|| panic!("close construction")));
-    scan.begin_exit().expect("the panic is the close's error");
+    scan.begin_exit(ExitReason::Finished)
+        .expect("the panic is the close's error");
     assert_eq!(control.terminations.load(Ordering::Acquire), 1);
     assert_eq!(exit_error(&mut scan).failure_fact(), scan_exit_fact(580));
     assert!(state.error_state().local_exit_fault().is_none());
@@ -456,7 +501,7 @@ fn a_close_poll_panic_is_an_exit_with_an_error_and_is_not_polled_again() {
     )));
     let (mut scan, _, _) = observed_stream_scan_source_in(&control, &state);
     scan.drive_for_test(&state).expect("open the stream");
-    scan.begin_exit().expect("begin exit");
+    scan.begin_exit(ExitReason::Finished).expect("begin exit");
     assert_eq!(exit_error(&mut scan).failure_fact(), scan_exit_fact(581));
     assert_eq!(calls.load(Ordering::Acquire), 1);
     assert_eq!(Arc::strong_count(&calls), 1, "the close future is dropped");
@@ -485,7 +530,7 @@ fn a_close_destruction_panic_does_not_hide_the_close_error() {
         *control.close_future.lock().unwrap() = Some(Box::pin(CloseDropPanic(result)));
         let (mut scan, _, _) = observed_stream_scan_source_in(&control, &state);
         scan.drive_for_test(&state).expect("open the stream");
-        scan.begin_exit().expect("begin exit");
+        scan.begin_exit(ExitReason::Finished).expect("begin exit");
         exit_error(&mut scan)
     };
     assert!(exit_with(Err(original.clone())).same_occurrence(&original));
@@ -501,13 +546,15 @@ fn a_termination_unwind_does_not_retry_or_replace_the_original_execution_cause()
     let original: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
     state.error_state().set_error(original.clone());
     *control.termination_check.lock().unwrap() = Some(Box::new(|| panic!("termination")));
-    let error = scan.begin_exit().expect_err("the termination panicked");
+    let error = scan
+        .begin_exit(ExitReason::Failed)
+        .expect_err("the termination panicked");
     assert_eq!(error.failure_fact(), scan_exit_fact(585));
-    scan.begin_exit().expect("terminated already");
+    assert!(
+        matches!(ExitProbe::new().poll(scan.as_mut()), Poll::Ready(Ok(()))),
+        "the close itself succeeded"
+    );
     assert_eq!(control.terminations.load(Ordering::Acquire), 1);
-    let exit = scan.observe_exit();
-    assert!(matches!(exit.progress, ExitProgress::Exited));
-    assert!(exit.failure.is_none(), "the close itself succeeded");
     assert!(state.error().unwrap().same_occurrence(&original));
 }
 
@@ -519,8 +566,12 @@ fn a_backpressure_release_panic_does_not_skip_the_termination_of_an_unclaimed_sc
     scan.on_downstream_backpressure(true);
     *control.backpressure_release_check.lock().unwrap() =
         Some(Box::new(|| panic!("backpressure release")));
-    scan.begin_exit().expect("the panic is reported as cleanup");
-    assert!(matches!(scan.observe_exit().progress, ExitProgress::Exited));
+    scan.begin_exit(ExitReason::Finished)
+        .expect("the panic is reported as cleanup");
+    assert!(matches!(
+        ExitProbe::new().poll(scan.as_mut()),
+        Poll::Ready(Ok(()))
+    ));
     assert_eq!(source.claims.load(Ordering::Acquire), 0);
     assert_eq!(control.terminations.load(Ordering::Acquire), 1);
     assert!(state.error().is_none());
@@ -542,6 +593,7 @@ fn emit_then_stop_preserves_the_real_last_chunk_when_close_construction_unwinds(
     assert_eq!(control.polls.load(Ordering::Acquire), 1);
     assert_eq!(control.terminations.load(Ordering::Acquire), 1);
     assert!(state.error().is_none());
+    scan.begin_exit(ExitReason::Finished).expect("begin exit");
     assert_eq!(exit_error(&mut scan).failure_fact(), scan_exit_fact(580));
 }
 
@@ -566,6 +618,7 @@ fn originating_read_error_is_returned_unchanged_when_close_construction_unwinds(
     assert!(returned.same_occurrence(&original));
     assert!(state.error().unwrap().same_occurrence(&original));
     assert_eq!(control.polls.load(Ordering::Acquire), 1);
+    scan.begin_exit(ExitReason::Failed).expect("begin exit");
     assert_eq!(control.terminations.load(Ordering::Acquire), 1);
     assert_eq!(exit_error(&mut scan).failure_fact(), scan_exit_fact(580));
 }
@@ -629,15 +682,17 @@ fn originating_read_failure_is_visible_before_close_and_keeps_its_step_location(
     }));
     let exit = pipeline.control.exit.hold();
     *pipeline.control.error.lock().unwrap() = Some(original);
-    assert_eq!(pipeline.driver.process(TURN), DriverState::PendingFinish);
+    assert_eq!(
+        pipeline.driver.process(TURN),
+        DriverState::Failed(expected.clone()),
+        "the failure does not wait for the close"
+    );
     assert!(checked.load(Ordering::Acquire));
     assert_eq!(error_state.error(), Some(expected.clone()));
     assert_eq!(pipeline.source.claims.load(Ordering::Acquire), 1);
+    assert!(poll_driver_exit(&mut pipeline.driver).is_pending());
     exit.request_stop();
-    assert_eq!(
-        pipeline.driver.process(TURN),
-        DriverState::Failed(expected.clone())
-    );
+    assert!(poll_driver_exit(&mut pipeline.driver).is_ready());
     assert_eq!(error_state.error(), Some(expected));
 }
 
@@ -691,29 +746,30 @@ fn a_wake_after_the_poll_moves_past_the_parked_generation() {
 }
 
 #[test]
-fn end_of_stream_waits_for_the_sources_exit_before_the_driver_ends() {
+fn end_of_stream_ends_the_driver_whose_exit_waits_for_the_source() {
     let mut pipeline = pipeline();
     let ticket = pipeline.control.exit.hold();
     pipeline.control.push(one_row(3));
     pipeline.control.ended.store(true, Ordering::Release);
 
     let state = run_until_parked(&mut pipeline.driver);
-    assert!(matches!(state, DriverState::PendingFinish), "{state:?}");
+    assert_eq!(state, DriverState::Finished);
     assert!(
         pipeline.control.close_requested.load(Ordering::Acquire),
         "end of stream closes the stream, which stops its operations"
     );
     assert_eq!(*pipeline.values.lock().expect("values"), vec![3]);
-    assert!(matches!(
-        pipeline.driver.process(TURN),
-        DriverState::PendingFinish
-    ));
+    assert!(poll_driver_exit(&mut pipeline.driver).is_pending());
+    assert!(poll_driver_exit(&mut pipeline.driver).is_pending());
+    let (wake, generation) = pipeline.driver.exit_wait();
+    assert_eq!(wake.generation(), generation);
 
     ticket.request_stop();
-    assert!(matches!(
-        pipeline.driver.process(TURN),
-        DriverState::Finished
-    ));
+    assert!(
+        wake.generation() > generation,
+        "the source wakes the leaving driver"
+    );
+    assert!(poll_driver_exit(&mut pipeline.driver).is_ready());
 }
 
 #[test]
@@ -738,6 +794,7 @@ fn pending_source_close_does_not_prevent_downstream_eos() {
     control.push(one_row(3));
     control.ended.store(true, Ordering::Release);
     assert_eq!(run_until_parked(&mut driver), DriverState::Finished);
+    assert!(poll_driver_exit(&mut driver).is_ready());
     assert_eq!(*values.lock().unwrap(), vec![3]);
     assert_eq!(finishes.load(Ordering::Acquire), 1);
     assert!(control.close_requested.load(Ordering::Acquire));
@@ -748,7 +805,7 @@ fn pending_source_close_does_not_prevent_downstream_eos() {
 }
 
 #[test]
-fn beginning_exit_without_observing_it_still_stops_the_stream() {
+fn beginning_exit_without_polling_it_still_stops_the_stream() {
     let control = Arc::new(StreamControl::default());
     let (mut scan, _source) = stream_scan_source(&control);
     let _ticket = control.exit.hold();
@@ -756,13 +813,12 @@ fn beginning_exit_without_observing_it_still_stops_the_stream() {
     assert!(step.output.is_none());
     assert!(matches!(step.next, NextStep::Wait(_)));
 
-    scan.begin_exit().expect("begin exit");
-    scan.close().expect("close");
+    scan.begin_exit(ExitReason::Finished).expect("begin exit");
     drop(scan);
     assert!(control.close_requested.load(Ordering::Acquire));
     assert!(
         control.exit.is_requested(),
-        "the stop was requested; the original stream still owns its close"
+        "beginning the exit already asked the stream to stop"
     );
 }
 
@@ -811,11 +867,8 @@ fn a_compiled_scan_source_hands_every_chunk_on_as_read() {
     }
     control.ended.store(true, Ordering::Release);
 
-    let mut state = run_until_parked(&mut driver);
-    if matches!(state, DriverState::PendingFinish) {
-        state = driver.process(TURN);
-    }
-    assert!(matches!(state, DriverState::Finished), "{state:?}");
+    assert_eq!(run_until_parked(&mut driver), DriverState::Finished);
+    assert!(poll_driver_exit(&mut driver).is_ready());
     assert_eq!(*values.lock().expect("values"), vec![4, 5, 6]);
     assert_eq!(source.claims.load(Ordering::Acquire), 1);
 }
@@ -824,7 +877,7 @@ fn a_compiled_scan_source_hands_every_chunk_on_as_read() {
 fn cancelling_a_stream_scan_starts_its_scan_s_terminal_cleanup() {
     let control = Arc::new(StreamControl::default());
     let (mut scan, _source) = stream_scan_source(&control);
-    scan.cancel();
+    scan.begin_exit(ExitReason::Canceled).expect("begin exit");
     assert_eq!(control.terminations.load(Ordering::Acquire), 1);
     let ended = scan.drive_for_test(&RuntimeState::default()).unwrap();
     assert!(ended.output.is_none());

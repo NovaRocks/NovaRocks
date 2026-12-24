@@ -914,20 +914,6 @@ pub(crate) fn project_chunk_with_source_observer(
         })
 }
 impl OperatorLifecycle for ProjectOperator {
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.discard_instances();
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.discard_instances();
-        Ok(())
-    }
-    fn cancel(&mut self) {
-        self.discard_instances();
-    }
-    fn on_driver_failure(&mut self) {
-        self.discard_instances();
-    }
     #[cfg(any(test, novarocks_dev_controls))]
     fn prepared_schema_for_test(&self) -> Option<ChunkSchemaRef> {
         self.output.clone()
@@ -981,11 +967,6 @@ impl OperatorLifecycle for ProjectOperator {
 
     fn name(&self) -> &str {
         &self.name
-    }
-}
-impl ProjectOperator {
-    fn discard_instances(&mut self) {
-        self.instances = None;
     }
 }
 impl InputEncodingPolicy for ProjectOperator {
@@ -1326,12 +1307,6 @@ struct FilterOperator {
     control: RuntimeKernelControl,
 }
 impl FilterOperator {
-    fn release(&mut self) {
-        self.body.instance = None;
-        self.mask = None;
-        self.output.clear();
-    }
-
     fn advance(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         let pages = ctx.pages();
         let mut visited = 0;
@@ -1399,20 +1374,6 @@ impl OperatorLifecycle for FilterOperator {
         self.control.bind_construction_factory(factory);
     }
 
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.release();
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.release();
-        Ok(())
-    }
-    fn cancel(&mut self) {
-        self.release();
-    }
-    fn on_driver_failure(&mut self) {
-        self.release();
-    }
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.control.bind_runtime_memory(state);
         Ok(())

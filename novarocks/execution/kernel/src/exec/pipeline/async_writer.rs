@@ -25,11 +25,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use super::owned_queue as mpsc;
-use crate::exec::pipeline::operator::{ExitFailure, ExitObservation, FinishWatch};
 use arrow::record_batch::RecordBatch;
 use novarocks_connector_api::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
@@ -736,6 +735,7 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
     }
 
     /// A terminal result can be published before the sink-I/O task returns.
+    #[cfg(test)]
     pub(crate) fn actor_exited(&self) -> bool {
         self.join.as_ref().is_none_or(JoinHandle::is_finished)
     }
@@ -759,17 +759,6 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
             )),
             Err(_) => Err(WriterFailure::ActorInterrupted.into()),
         })
-    }
-
-    pub(crate) fn observe_actor_exit(&mut self) -> ExitObservation {
-        let waker = Waker::from(Arc::new(ExitWake(self.observable())));
-        match self.poll_exit(&mut Context::from_waker(&waker)) {
-            Poll::Pending => ExitObservation::pending(FinishWatch::Notify(self.observable())),
-            Poll::Ready(Ok(())) => ExitObservation::exited(),
-            Poll::Ready(Err(failure)) => {
-                ExitObservation::exited().with_failure(ExitFailure::Cleanup(failure))
-            }
-        }
     }
 
     #[cfg(test)]
@@ -864,18 +853,6 @@ impl<O: Send + 'static> Drop for AsyncWriterOwner<O> {
         if let (Some(signal), Poll::Ready(Err(failure))) = (signal, self.poll_exit(&mut context)) {
             signal.report_cleanup(&failure);
         }
-    }
-}
-
-/// Turns the executor's real completion wake of a joined actor into the
-/// readiness event its operator already parks on.
-struct ExitWake(Arc<Observable>);
-impl std::task::Wake for ExitWake {
-    fn wake(self: Arc<Self>) {
-        self.0.notify_observers();
-    }
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.0.notify_observers();
     }
 }
 

@@ -20,7 +20,6 @@
 
 use super::*;
 use crate::runtime::dispatch_metrics::ReadyEnqueueCause;
-use crate::runtime::execution_services::run_with_memory_observation;
 use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::ExecutionReason;
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection, FailureReason};
@@ -170,7 +169,7 @@ impl Phase {
 
 enum Work {
     Prepared(ManuallyDrop<Box<DriverRunner>>),
-    Retiring(Box<Retirement>),
+    Retiring(ManuallyDrop<Box<DriverRunner>>),
     Transferred,
 }
 struct Slot {
@@ -205,7 +204,6 @@ struct State {
     loaned: Vec<bool>,
     drain_started: bool,
     retirement_done: Vec<bool>,
-    retirement_unresolved: bool,
     busy: usize,
     metadata: [Option<Phase>; 8],
     initial_failure: Option<ManuallyDrop<ExecutionFailure>>,
@@ -259,7 +257,6 @@ impl DriverBatch {
                     loaned: flags()?,
                     drain_started: false,
                     retirement_done: flags()?,
-                    retirement_unresolved: false,
                     busy: 0,
                     slots,
                     metadata: std::array::from_fn(|_| Some(Phase::new())),
@@ -338,8 +335,9 @@ impl DriverBatch {
             .iter()
             .filter_map(Option::as_ref)
             .find_map(|slot| match &slot.work {
-                Work::Prepared(runner) => Some(runner.completion.control.clone()),
-                Work::Retiring(r) => r.control.as_deref().cloned(),
+                Work::Prepared(runner) | Work::Retiring(runner) => {
+                    Some(runner.completion.control.clone())
+                }
                 Work::Transferred => None,
             })
     }
@@ -615,7 +613,7 @@ impl DriverBatch {
         // already retired batch again after the final poll released it.
         self.inner.pin();
         if self.inner.poll_batch(shutdown_failure) == Poll::Pending {
-            rejected_driver_reaper().enqueue_entry(ReaperEntry::Batch {
+            rejected_driver_reaper().enqueue_entry(ReaperEntry {
                 owner: self.inner.clone(),
                 shutdown_failure,
             });
@@ -707,17 +705,26 @@ impl BatchOwner {
             else {
                 unreachable!("matched original prepared slot")
             };
-            slot.work = Work::Retiring(Box::new(Retirement::new(
-                ManuallyDrop::into_inner(runner),
-                shutdown_failure,
-            )));
+            let mut runner = ManuallyDrop::into_inner(runner);
+            if shutdown_failure && !runner.should_abort() {
+                runner.fail(crate::exec::pipeline::driver_failure::DriverFailure::ExecutorShutdown);
+            }
+            slot.work = Work::Retiring(ManuallyDrop::new(runner));
         }
-        let Work::Retiring(retirement) = &mut slot.work else {
+        let Work::Retiring(runner) = &mut slot.work else {
             return Poll::Exited;
         };
-        let result = retirement.tick();
+        let result =
+            match runner.exit_step(&mut std::task::Context::from_waker(std::task::Waker::noop())) {
+                std::task::Poll::Pending => Poll::Pending,
+                std::task::Poll::Ready(()) => Poll::Exited,
+            };
         if result == Poll::Exited {
-            slot.work = Work::Transferred;
+            let Work::Retiring(runner) = std::mem::replace(&mut slot.work, Work::Transferred)
+            else {
+                unreachable!("matched original retiring slot")
+            };
+            drop(ManuallyDrop::into_inner(runner));
             if slot.empty()
                 && !slot.attachment.unknown
                 && !slot.activate.unknown
@@ -746,7 +753,6 @@ impl BatchOwner {
             if result != Poll::Pending {
                 let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
                 state.retirement_done[index] = true;
-                state.retirement_unresolved |= result == Poll::Unresolved;
             }
         }
         // A single sweep also covers the reaper's last returned loan.
@@ -754,8 +760,6 @@ impl BatchOwner {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if state.retirement_done.iter().any(|done| !done) {
             Poll::Pending
-        } else if state.retirement_unresolved {
-            Poll::Unresolved
         } else {
             Poll::Exited
         }
@@ -782,363 +786,18 @@ impl Drop for Loan<'_> {
 pub(crate) enum Poll {
     Pending,
     Exited,
-    Unresolved,
-}
-
-pub(crate) struct Retirement {
-    runner: Option<ManuallyDrop<Box<DriverRunner>>>,
-    measurement_phase: super::super::driver::DriverMeasurementPhase,
-    completion: Option<ManuallyDrop<Arc<DriverGroupCompletion>>>,
-    context: Option<ManuallyDrop<Arc<TaskContext>>>,
-    live_guard: Option<ManuallyDrop<Option<LiveDriverGuard>>>,
-    phases: [Phase; 13],
-    control: Option<ManuallyDrop<Arc<RuntimeErrorState>>>,
-    health: crate::runtime::task_control::ExecutionExitReporter,
-    custody: Arc<super::super::driver_retirement::DriverExitCustody>,
-    proposal: Option<ManuallyDrop<ExecutionFailure>>,
-    scheduler: Option<ManuallyDrop<Arc<super::super::schedule::event_scheduler::EventScheduler>>>,
-    last: bool,
-    shutdown_failure: bool,
-    unresolved: bool,
-}
-impl Retirement {
-    fn new(runner: Box<DriverRunner>, shutdown_failure: bool) -> Self {
-        let scheduler = runner.task_ctx.event_scheduler();
-        let custody = runner.driver.exit_custody();
-        let control = runner.completion.control.clone();
-        let health = control.exit_health_reporter();
-        Self {
-            control: Some(ManuallyDrop::new(control)),
-            health,
-            custody,
-            proposal: None,
-            scheduler: Some(ManuallyDrop::new(scheduler)),
-            last: false,
-            runner: Some(ManuallyDrop::new(runner)),
-            measurement_phase: super::super::driver::DriverMeasurementPhase::Prepared,
-            completion: None,
-            context: None,
-            live_guard: None,
-            phases: std::array::from_fn(|_| Phase::new()),
-            shutdown_failure,
-            unresolved: false,
-        }
-    }
-    pub(super) fn on_worker_shutdown(runner: Box<DriverRunner>) -> Option<Box<DriverRunner>> {
-        Self::on_worker_inner(runner, true, None, true)
-    }
-    pub(super) fn on_worker(
-        runner: Box<DriverRunner>,
-        abort: bool,
-        proposal: Option<ExecutionFailure>,
-    ) -> Option<Box<DriverRunner>> {
-        Self::on_worker_inner(runner, abort, proposal, false)
-    }
-    fn on_worker_inner(
-        runner: Box<DriverRunner>,
-        abort: bool,
-        proposal: Option<ExecutionFailure>,
-        shutdown_failure: bool,
-    ) -> Option<Box<DriverRunner>> {
-        let mut retirement = Self::new(runner, shutdown_failure);
-        retirement.proposal = proposal.map(ManuallyDrop::new);
-        if retirement.proposal.is_none() && !shutdown_failure {
-            retirement.phases[0].started = true;
-            retirement.phases[0].returned = true;
-        }
-        if !abort {
-            retirement.phases[1].started = true;
-            retirement.phases[1].returned = true;
-        }
-        match retirement.tick() {
-            Poll::Exited => None,
-            Poll::Pending if retirement.can_return_pending() => Some(retirement.into_pending()),
-            progress => {
-                let custody = retirement.custody.clone();
-                custody.retain_driver_exit(retirement);
-                if progress == Poll::Pending {
-                    rejected_driver_reaper().enqueue_entry(ReaperEntry::Driver(custody));
-                }
-                None
-            }
-        }
-    }
-    fn can_return_pending(&self) -> bool {
-        self.runner.is_some()
-            && self.proposal.is_none()
-            && !self.phases.iter().any(|phase| phase.unknown)
-    }
-    fn into_pending(mut self) -> Box<DriverRunner> {
-        let runner = ManuallyDrop::into_inner(self.runner.take().expect("intact pending driver"));
-        // These redundant clones cannot be last: the intact task above owns
-        // the same exact context/control. No foreign capture can retire here.
-        drop(ManuallyDrop::into_inner(self.control.take().unwrap()));
-        drop(ManuallyDrop::into_inner(self.scheduler.take().unwrap()));
-        runner
-    }
-    pub(crate) fn tick(&mut self) -> Poll {
-        if self.unresolved {
-            return Poll::Unresolved;
-        }
-        let control: &RuntimeErrorState = self.control.as_ref().expect("original control holder");
-        let observation = self
-            .runner
-            .as_ref()
-            .map(|runner| &runner.task_ctx)
-            .or(self.context.as_deref())
-            .and_then(|context| context.runtime_state().memory_observation())
-            .cloned();
-        let observation = observation.as_ref();
-        if !self.phases[0].started {
-            let context = &self.runner.as_ref().expect("intact driver").task_ctx;
-            // A hint: a delayed stop only causes an extra losing proposal.
-            // Repeated handoff preserves this retirement's causal exit order.
-            let needs_failure = self.shutdown_failure && !control.is_stopped();
-            // The original source is stored before cloning it for the one
-            // accepted owner. A rejected candidate cannot destroy it inline.
-            let proposal = self.proposal.as_deref().cloned();
-            let reason = if proposal.is_some() {
-                ExecutionReason::DriverRetirementFailureFinish.code().get()
-            } else {
-                ExecutionReason::DriverRetirementFinish.code().get()
-            };
-            self.phases[0].run(control, reason, || {
-                if let Some(proposal) = proposal {
-                    context.set_final_status(proposal);
-                } else if needs_failure {
-                    context.set_final_status(
-                        crate::exec::pipeline::driver_failure::DriverFailure::ExecutorShutdown,
-                    );
-                }
-            });
-        }
-        if let Some(proposal) = self.proposal.take() {
-            self.phases[11].run(
-                control,
-                ExecutionReason::DriverRetirementFailureDrop.code().get(),
-                || {
-                    run_with_memory_observation(observation, || {
-                        drop(ManuallyDrop::into_inner(proposal))
-                    })
-                },
-            );
-        }
-        if !self.phases[1].started {
-            let driver = &mut self.runner.as_mut().expect("original driver").driver;
-            self.phases[1].run(
-                control,
-                ExecutionReason::DriverRetirementSchedulerForget
-                    .code()
-                    .get(),
-                || {
-                    run_with_memory_observation(observation, || {
-                        driver.cancel_for_task_abort();
-                    });
-                },
-            );
-        }
-        if self.phases[1].unknown {
-            self.unresolved = true;
-            return Poll::Unresolved;
-        }
-        if let Some(runner) = self.runner.as_mut() {
-            let driver = &mut runner.driver;
-            match self.phases[2].run(
-                control,
-                ExecutionReason::DriverRetirementPendingFinish.code().get(),
-                || {
-                    run_with_memory_observation(observation, || {
-                        driver.has_pending_finish_on_worker()
-                    })
-                },
-            ) {
-                Some(true) => {
-                    self.phases[2].reset_observation();
-                    return Poll::Pending;
-                }
-                Some(false) => {}
-                None => {
-                    self.unresolved = true;
-                    return Poll::Unresolved;
-                }
-            }
-            // Only now has the original worker lost the option to requeue.
-            // Transfer each remaining owner to its once-only disposal phase.
-            let DriverRunner {
-                driver,
-                completion,
-                task_ctx,
-                driver_live_guard,
-                ..
-            } = *ManuallyDrop::into_inner(self.runner.take().expect("original driver"));
-            self.completion = Some(ManuallyDrop::new(completion));
-            self.context = Some(ManuallyDrop::new(task_ctx));
-            self.live_guard = Some(ManuallyDrop::new(driver_live_guard));
-            let driver = ManuallyDrop::new(driver);
-            self.measurement_phase = driver.measurement_phase();
-            self.phases[3].run(
-                control,
-                ExecutionReason::DriverRetirementDriverDrop.code().get(),
-                || {
-                    run_with_memory_observation(observation, || {
-                        drop(ManuallyDrop::into_inner(driver))
-                    })
-                },
-            );
-        }
-        if self.phases[3].unknown {
-            self.unresolved = true;
-            return Poll::Unresolved;
-        }
-        match self.phases[10].run(
-            control,
-            ExecutionReason::DriverRetirementRetainedWork.code().get(),
-            || !self.custody.has_retained_work(),
-        ) {
-            Some(true) => {}
-            Some(false) => {
-                self.phases[10].unknown = true;
-                self.phases[10].report(
-                    control,
-                    ExecutionReason::DriverRetirementRetainedWork.code().get(),
-                );
-                self.unresolved = true;
-                return Poll::Unresolved;
-            }
-            None => {
-                self.unresolved = true;
-                return Poll::Unresolved;
-            }
-        }
-        if let Some(context) = self.context.take() {
-            self.phases[4].run(
-                control,
-                ExecutionReason::DriverRetirementContextDrop.code().get(),
-                || {
-                    run_with_memory_observation(observation, || {
-                        drop(ManuallyDrop::into_inner(context))
-                    })
-                },
-            );
-        }
-        if self.phases[4].unknown {
-            self.unresolved = true;
-            return Poll::Unresolved;
-        }
-        if self.phases[11].unknown || (self.phases[0].unknown && !control.is_stopped()) {
-            // This hint may lag adjudication. Conservatively retain the
-            // original completion/lease instead of fabricating local exit.
-            self.unresolved = true;
-            return Poll::Unresolved;
-        }
-        if let Some(driver_live_guard) = self.live_guard.take() {
-            self.phases[5].run(
-                control,
-                ExecutionReason::DriverRetirementLeaseDrop.code().get(),
-                || drop(ManuallyDrop::into_inner(driver_live_guard)),
-            );
-        }
-        if self.phases[5].unknown {
-            self.unresolved = true;
-            return Poll::Unresolved;
-        }
-        // This is not ordinary Drop: the real driver and its context/lease
-        // already returned from their explicit once destructors.
-        let completion = self.completion.as_ref().expect("original completion");
-        let measurement_phase = self.measurement_phase;
-        if let Some(last) = self.phases[6].run(
-            control,
-            ExecutionReason::DriverRetirementCompletion.code().get(),
-            || {
-                measurement_phase.retire(control);
-                completion.driver_finished()
-            },
-        ) {
-            self.last = last;
-        }
-        if self.phases[6].unknown {
-            self.unresolved = true;
-            return Poll::Unresolved;
-        }
-        if self.last {
-            let scheduler = self
-                .scheduler
-                .as_ref()
-                .expect("original scheduler metadata");
-            self.phases[7].run(
-                control,
-                ExecutionReason::DriverRetirementSchedulerShutdown
-                    .code()
-                    .get(),
-                || scheduler.shutdown(),
-            );
-        }
-        if let Some(scheduler) = self.scheduler.take() {
-            self.phases[8].run(
-                control,
-                ExecutionReason::DriverRetirementSchedulerDrop.code().get(),
-                || drop(ManuallyDrop::into_inner(scheduler)),
-            );
-        }
-        let completion = self
-            .completion
-            .take()
-            .expect("original completion metadata");
-        self.phases[9].run(
-            control,
-            ExecutionReason::DriverRetirementCompletionDrop.code().get(),
-            || drop(ManuallyDrop::into_inner(completion)),
-        );
-        // Last control/source/observer captures are a separate metadata role.
-        // Its failure cannot revoke the already frozen actual work receipt.
-        let control = self
-            .control
-            .take()
-            .expect("one final original control drop");
-        self.phases[12].run_metadata(
-            &self.health,
-            ExecutionReason::DriverRetirementControlDrop.code().get(),
-            || drop(ManuallyDrop::into_inner(control)),
-        );
-        self.unresolved = self.phases.iter().any(|phase| phase.unknown);
-        if self.unresolved {
-            Poll::Unresolved
-        } else {
-            Poll::Exited
-        }
-    }
 }
 
 /// One continuation for one original accepted batch, not one per driver or
 /// poll. Removing this scheduling entry never releases an Unknown original
 /// slot, executor lease, Task remaining count or resource responsibility.
-pub(super) enum ReaperEntry {
-    Batch {
-        owner: Arc<BatchOwner>,
-        shutdown_failure: bool,
-    },
-    Driver(Arc<super::super::driver_retirement::DriverExitCustody>),
+pub(super) struct ReaperEntry {
+    owner: Arc<BatchOwner>,
+    shutdown_failure: bool,
 }
 impl ReaperEntry {
-    pub(super) fn from_pending(runner: Box<DriverRunner>) -> Self {
-        let mut retirement = Retirement::new(runner, false);
-        retirement.phases[0].started = true;
-        retirement.phases[0].returned = true;
-        // This is already PendingFinish, never a new cancellation author.
-        retirement.phases[1].started = true;
-        retirement.phases[1].returned = true;
-        let custody = retirement.custody.clone();
-        custody.retain_driver_exit(retirement);
-        Self::Driver(custody)
-    }
     pub(super) fn poll(&self) -> Poll {
-        match self {
-            Self::Batch {
-                owner,
-                shutdown_failure,
-            } => owner.poll_batch(*shutdown_failure),
-            Self::Driver(custody) => custody.poll_driver_exit(),
-        }
+        self.owner.poll_batch(self.shutdown_failure)
     }
 }
 
@@ -1147,7 +806,8 @@ mod tests {
     use super::*;
     use crate::exec::pipeline::{
         driver_step::DriverStep,
-        operator::{FinishWatch, OperatorLifecycle},
+        operator::{ExitReason, OperatorLifecycle},
+        operator_exit::ExitWait,
         shape::{Source, SourceKernel},
         step::{NextStep, StepResult},
     };
@@ -1192,14 +852,9 @@ mod tests {
     }
     struct Primary {
         data: Option<Arc<Data>>,
-        control: Arc<RuntimeErrorState>,
     }
     impl Drop for Primary {
         fn drop(&mut self) {
-            assert!(
-                self.control.local_exit_fault().is_some(),
-                "health precedes opaque disposal"
-            );
             std::panic::panic_any(Secondary {
                 _data: self.data.take().unwrap(),
             });
@@ -1209,8 +864,7 @@ mod tests {
     struct StorageSink {
         gate: Option<ContextGate>,
         data: Option<Arc<Data>>,
-        unknown: bool,
-        control: Arc<RuntimeErrorState>,
+        drop_panics: bool,
     }
     impl TaskEventSink for StorageSink {
         fn record(&self, _: TaskEvent) {}
@@ -1225,10 +879,9 @@ mod tests {
                     state = gate.1.wait(state).unwrap();
                 }
             }
-            if self.unknown {
+            if self.drop_panics {
                 std::panic::panic_any(Primary {
                     data: self.data.take(),
-                    control: self.control.clone(),
                 });
             }
             drop(self.data.take());
@@ -1240,6 +893,7 @@ mod tests {
         observed: Arc<AtomicBool>,
         drops: Arc<AtomicUsize>,
         observable: Arc<Observable>,
+        exit_wait: ExitWait,
     }
     impl Drop for Kernel {
         fn drop(&mut self) {
@@ -1250,14 +904,19 @@ mod tests {
         fn name(&self) -> &str {
             "owned_batch_actual_kernel"
         }
-        fn cancel(&mut self) {
-            self.cancelled.store(true, Ordering::SeqCst);
+        fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+            self.cancelled
+                .store(reason == ExitReason::Canceled, Ordering::SeqCst);
+            Ok(())
         }
-        fn pending_finish(&self) -> Option<FinishWatch> {
+        fn poll_exit(
+            &mut self,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<ExecutionResult<()>> {
             self.observed.store(true, Ordering::SeqCst);
-            self.pending
-                .load(Ordering::SeqCst)
-                .then(|| FinishWatch::Notify(self.observable.clone()))
+            self.exit_wait.poll(&self.observable, cx, || {
+                Ok(!self.pending.load(Ordering::SeqCst))
+            })
         }
     }
     impl SourceKernel for Kernel {
@@ -1278,28 +937,20 @@ mod tests {
     fn fixture(
         id: i32,
         completion: Arc<DriverGroupCompletion>,
-        unknown: bool,
+        drop_panics: bool,
         pending: bool,
     ) -> Fixture {
-        fixture_options(id, completion, unknown, pending, None, None)
+        fixture_options(id, completion, drop_panics, pending, None)
     }
     fn fixture_options(
         id: i32,
         completion: Arc<DriverGroupCompletion>,
-        unknown: bool,
+        drop_panics: bool,
         pending: bool,
         gate: Option<ContextGate>,
-        observable: Option<Arc<Observable>>,
     ) -> Fixture {
         let control = completion.control.clone();
-        let runtime = Arc::new(RuntimeState::new(
-            None,
-            None,
-            None,
-            None,
-            None,
-            control.clone(),
-        ));
+        let runtime = Arc::new(RuntimeState::new(None, None, None, None, None, control));
         let data_drops = Arc::new(AtomicUsize::new(0));
         let data = Arc::new(Data {
             bytes: vec![7; 4096],
@@ -1309,8 +960,7 @@ mod tests {
         let sink: Arc<dyn TaskEventSink> = Arc::new(StorageSink {
             gate,
             data: Some(data),
-            unknown,
-            control,
+            drop_panics,
         });
         let context = Arc::new(TaskContext::new_report_neutral(
             None,
@@ -1322,13 +972,14 @@ mod tests {
         let cancelled = Arc::new(AtomicBool::new(false));
         let observed = Arc::new(AtomicBool::new(false));
         let kernel_drops = Arc::new(AtomicUsize::new(0));
-        let observable = observable.unwrap_or_else(|| Arc::new(Observable::new()));
+        let observable = Arc::new(Observable::new());
         let kernel = Kernel {
             pending: pending.clone(),
             cancelled: cancelled.clone(),
             observed: observed.clone(),
             drops: kernel_drops.clone(),
             observable: observable.clone(),
+            exit_wait: ExitWait::default(),
         };
         let driver = Driver::new(
             id,
@@ -1387,7 +1038,7 @@ mod tests {
     }
 
     #[test]
-    fn unknown_context_payload_keeps_original_slot_while_pending_sibling_really_exits() {
+    fn a_context_drop_panic_returns_its_slot_while_a_pending_sibling_really_exits() {
         let executor = GlobalDriverExecutor::new(1);
         executor.shutdown().unwrap();
         let control = Arc::new(RuntimeErrorState::default());
@@ -1418,31 +1069,28 @@ mod tests {
         let no_forged_stop = completion.stopped_fact().is_none();
         pending.store(false, Ordering::SeqCst);
         observable.notify_observers();
-        let sibling_exited = until(|| {
-            second_kernel.load(Ordering::SeqCst) == 1 && second_drops.load(Ordering::SeqCst) == 1
+        let both_exited = until(|| {
+            completion.stopped_fact().is_some()
+                && batch
+                    .inner
+                    .state
+                    .lock()
+                    .unwrap()
+                    .slots
+                    .iter()
+                    .all(Option::is_none)
         });
-        assert!(refused && requested && no_forged_stop && sibling_exited);
+        assert!(refused && requested && no_forged_stop && both_exited);
         assert_eq!(first_kernel.load(Ordering::SeqCst), 1);
+        assert_eq!(second_kernel.load(Ordering::SeqCst), 1);
+        assert_eq!(second_drops.load(Ordering::SeqCst), 1);
+        assert!(released.upgrade().is_none());
+        // The second panic payload is leaked with the data it holds.
         assert!(held.upgrade().is_some());
         assert_eq!(held_drops.load(Ordering::SeqCst), 0);
-        assert!(released.upgrade().is_none());
-        assert!(completion.stopped_fact().is_none());
+        assert_eq!(completion.remaining_drivers(), 0);
         assert!(control.error().unwrap().same_occurrence(&original));
-        assert_eq!(
-            control.local_exit_fault().unwrap().fact().reason(),
-            StartFault(ExecutionReason::DriverRetirementContextDrop.code().get())
-                .failure_fact()
-                .reason()
-        );
-        let state = batch.inner.state.lock().unwrap();
-        let Work::Retiring(unknown) = &state.slots[0].as_ref().unwrap().work else {
-            panic!("original unknown slot retains its retirement")
-        };
-        assert!(unknown.unresolved && unknown.completion.is_some() && unknown.live_guard.is_some());
-        assert!(
-            state.slots[1].is_none(),
-            "healthy sibling's original cell actually retired"
-        );
+        assert!(control.local_exit_fault().is_none());
     }
 
     #[test]
@@ -1553,6 +1201,7 @@ mod tests {
         minimum_observations: usize,
         storage: Option<Arc<Data>>,
         observable: Arc<Observable>,
+        exit_wait: ExitWait,
     }
     impl Drop for CleanupDependency {
         fn drop(&mut self) {
@@ -1566,18 +1215,26 @@ mod tests {
         fn name(&self) -> &str {
             "rejected_batch_cleanup_dependency"
         }
-        fn cancel(&mut self) {
-            self.cancelled.store(true, Ordering::SeqCst);
+        fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+            self.cancelled
+                .store(reason == ExitReason::Canceled, Ordering::SeqCst);
+            Ok(())
         }
-        fn pending_finish(&self) -> Option<FinishWatch> {
+        fn poll_exit(
+            &mut self,
+            cx: &mut std::task::Context<'_>,
+        ) -> std::task::Poll<ExecutionResult<()>> {
+            // Nothing notifies: only the reaper's repeated sweep over the
+            // original slots can finish this rejected driver.
             let observation = self.observations.fetch_add(1, Ordering::SeqCst) + 1;
-            let dependency_pending = self
-                .dependency
-                .as_ref()
-                .is_some_and(|closed| !closed.load(Ordering::SeqCst));
-            (!self.release_all.load(Ordering::SeqCst)
-                && (dependency_pending || observation < self.minimum_observations))
-                .then(|| FinishWatch::Notify(self.observable.clone()))
+            self.exit_wait.poll(&self.observable, cx, || {
+                let dependency_done = self
+                    .dependency
+                    .as_ref()
+                    .is_none_or(|closed| closed.load(Ordering::SeqCst));
+                Ok(self.release_all.load(Ordering::SeqCst)
+                    || (dependency_done && observation >= self.minimum_observations))
+            })
         }
     }
     impl SourceKernel for CleanupDependency {
@@ -1635,6 +1292,7 @@ mod tests {
             minimum_observations,
             storage: Some(data),
             observable: Arc::new(Observable::new()),
+            exit_wait: ExitWait::default(),
         };
         let driver = Driver::new(
             id,
@@ -1793,14 +1451,7 @@ mod tests {
             storage,
             data_drops,
             ..
-        } = fixture_options(
-            1,
-            completion.clone(),
-            false,
-            false,
-            Some(gate.clone()),
-            None,
-        );
+        } = fixture_options(1, completion.clone(), false, false, Some(gate.clone()));
         let Fixture {
             runner: second,
             data_drops: sibling_drop,
@@ -1832,67 +1483,63 @@ mod tests {
     }
 
     #[test]
-    fn cold_context_drop_unknown_keeps_original_real_lease_and_caller_continues_sibling() {
+    fn a_cold_context_drop_panic_returns_its_lease_and_the_caller_continues_its_sibling() {
         let shared = Arc::new(ExecutorShared::new());
         let control = Arc::new(RuntimeErrorState::default());
         let original: ExecutionFailure =
             novarocks_functions::KernelFailure::ResourceExhausted.into();
         control.set_error(original.clone());
         let completion = DriverGroupCompletion::new(2, control.clone());
+        let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         let Fixture {
             mut runner,
             storage,
             data_drops,
+            kernel_drops,
             ..
         } = fixture(1, completion.clone(), true, false);
         runner.driver_live_guard = Some(LiveDriverGuard::acquire(&shared));
-        let returned = catch_unwind(AssertUnwindSafe(|| runner.driver_finished())).is_ok();
-        let original_kept = shared.live_drivers.load(Ordering::SeqCst) == 1
-            && completion.remaining_drivers() == 2
-            && completion.stopped_fact().is_none()
-            && storage.upgrade().is_some()
-            && data_drops.load(Ordering::SeqCst) == 0;
+        assert!(runner.exit_step(&mut cx).is_ready());
+        assert_eq!(kernel_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(shared.live_drivers.load(Ordering::SeqCst), 0);
+        assert_eq!(completion.remaining_drivers(), 1);
+        assert!(completion.stopped_fact().is_none());
+        // The second panic payload is leaked with the data it holds.
+        assert!(storage.upgrade().is_some());
+        assert_eq!(data_drops.load(Ordering::SeqCst), 0);
+        // A repeated step or the final drop cannot count this driver again.
+        assert!(runner.exit_step(&mut cx).is_ready());
+        drop(runner);
+        assert_eq!(completion.remaining_drivers(), 1);
         let Fixture {
             mut runner,
             data_drops: sibling_drop,
             ..
         } = fixture(2, completion.clone(), false, false);
         runner.driver_live_guard = Some(LiveDriverGuard::acquire(&shared));
-        runner.driver_finished();
-        assert!(returned && original_kept);
+        assert!(runner.exit_step(&mut cx).is_ready());
         assert_eq!(sibling_drop.load(Ordering::SeqCst), 1);
-        assert_eq!(shared.live_drivers.load(Ordering::SeqCst), 1);
-        assert_eq!(completion.remaining_drivers(), 1);
-        assert!(completion.stopped_fact().is_none());
+        assert_eq!(shared.live_drivers.load(Ordering::SeqCst), 0);
+        assert_eq!(completion.remaining_drivers(), 0);
+        assert!(completion.stopped_fact().is_some());
         assert!(control.error().unwrap().same_occurrence(&original));
-        assert_eq!(
-            control.local_exit_fault().unwrap().fact().reason(),
-            StartFault(ExecutionReason::DriverRetirementContextDrop.code().get())
-                .failure_fact()
-                .reason()
-        );
-        // This proves the real cold entry, not an entire worker-pool restart.
-        // No worker thread was created and no retained count is edited.
+        assert!(control.local_exit_fault().is_none());
     }
 
     #[test]
-    fn typed_park_capacity_refusal_keeps_real_input_until_close_and_worker_progresses() {
+    fn a_parked_exit_keeps_its_original_owner_and_the_only_worker_progresses() {
         let executor = GlobalDriverExecutor::new(1);
         let control = Arc::new(RuntimeErrorState::default());
         let completion = DriverGroupCompletion::new(2, control.clone());
-        let observable = Arc::new(Observable::try_bounded(1).unwrap());
-        observable.add_observer(Arc::new(|| {}));
         let Fixture {
-            mut runner,
+            runner,
             storage,
             data_drops,
             pending,
+            observed,
+            observable,
             ..
-        } = fixture_options(1, completion.clone(), false, true, None, Some(observable));
-        let typed_refusal = matches!(
-            runner.refresh_pending_finish_wait(),
-            Err(crate::runtime::observable::ObservableCapacityError::CapacityExceeded)
-        );
+        } = fixture(1, completion.clone(), false, true);
         let Fixture {
             runner: second,
             data_drops: sibling_drop,
@@ -1903,6 +1550,7 @@ mod tests {
         // receipt. Wait for that real retirement before inspecting both slots.
         let sibling_progress = until(|| {
             sibling_drop.load(Ordering::SeqCst) == 1
+                && observed.load(Ordering::SeqCst)
                 && executor.shared.live_drivers.load(Ordering::SeqCst) == 1
                 && completion.remaining_drivers() == 1
         });
@@ -1914,26 +1562,22 @@ mod tests {
         let no_fabricated_failure =
             control.error().is_none() && control.local_exit_fault().is_none();
         pending.store(false, Ordering::SeqCst);
+        observable.notify_observers();
         let actual_exit =
             until(|| data_drops.load(Ordering::SeqCst) == 1 && completion.stopped_fact().is_some());
         executor
             .shutdown()
-            .expect("real worker and dispatcher join after actual close");
+            .expect("real worker and dispatcher join after the actual exit");
         assert!(
-            typed_refusal
-                && sibling_progress
-                && original_owned
-                && no_fabricated_failure
-                && actual_exit,
-            "typed_refusal={typed_refusal} sibling_progress={sibling_progress} original_owned={original_owned} no_fabricated_failure={no_fabricated_failure} actual_exit={actual_exit}"
+            sibling_progress && original_owned && no_fabricated_failure && actual_exit,
+            "sibling_progress={sibling_progress} original_owned={original_owned} no_fabricated_failure={no_fabricated_failure} actual_exit={actual_exit}"
         );
         assert!(storage.upgrade().is_none());
     }
 
     struct LastControlSource {
         data: Option<Arc<Data>>,
-        health: crate::runtime::task_control::ExecutionExitReporter,
-        secondary_unknown: bool,
+        secondary_panics: bool,
     }
     impl std::fmt::Debug for LastControlSource {
         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1953,27 +1597,19 @@ mod tests {
     }
     struct LastControlPrimary {
         data: Option<Arc<Data>>,
-        health: crate::runtime::task_control::ExecutionExitReporter,
-        secondary_unknown: bool,
+        secondary_panics: bool,
     }
     impl Drop for LastControlSource {
         fn drop(&mut self) {
             std::panic::panic_any(LastControlPrimary {
                 data: self.data.take(),
-                health: self.health.clone(),
-                secondary_unknown: self.secondary_unknown,
+                secondary_panics: self.secondary_panics,
             });
         }
     }
     impl Drop for LastControlPrimary {
         fn drop(&mut self) {
-            assert_eq!(
-                self.health.failure().unwrap().fact().reason(),
-                StartFault(ExecutionReason::DriverRetirementControlDrop.code().get())
-                    .failure_fact()
-                    .reason()
-            );
-            if self.secondary_unknown {
+            if self.secondary_panics {
                 std::panic::panic_any(Secondary {
                     _data: self.data.take().unwrap(),
                 });
@@ -1981,7 +1617,7 @@ mod tests {
             drop(self.data.take());
         }
     }
-    fn last_control_case(secondary_unknown: bool) {
+    fn last_control_case(secondary_panics: bool) {
         let executor = GlobalDriverExecutor::new(1);
         let control = Arc::new(RuntimeErrorState::default());
         let health = control.exit_health_reporter();
@@ -1993,8 +1629,7 @@ mod tests {
         let source_weak = Arc::downgrade(&data);
         control.set_error(ExecutionFailure::from_domain(LastControlSource {
             data: Some(data),
-            health: health.clone(),
-            secondary_unknown,
+            secondary_panics,
         }));
         let completion = DriverGroupCompletion::new(1, control.clone());
         let receipt = Arc::new(AtomicUsize::new(0));
@@ -2008,14 +1643,8 @@ mod tests {
             });
         }
         let gate = Arc::new((Mutex::new((false, false)), Condvar::new()));
-        let Fixture { runner: first, .. } = fixture_options(
-            1,
-            completion.clone(),
-            false,
-            false,
-            Some(gate.clone()),
-            None,
-        );
+        let Fixture { runner: first, .. } =
+            fixture_options(1, completion.clone(), false, false, Some(gate.clone()));
         let weak_control = Arc::downgrade(&control);
         let weak_completion = Arc::downgrade(&completion);
         drop(control);
@@ -2039,36 +1668,30 @@ mod tests {
         let progressed = until(|| {
             receipt.load(Ordering::SeqCst) == 1
                 && sibling_drop.load(Ordering::SeqCst) == 1
-                && health.failure().is_some()
                 && sibling_completion.stopped_fact().is_some()
         });
         executor
             .shutdown()
-            .expect("metadata fault does not retain real task lease or kill worker");
+            .expect("a control drop panic does not retain the task lease or kill the worker");
         assert!(entered && progressed);
         assert_eq!(
             observed_reason.lock().unwrap().unwrap().reason(),
             StartFault(645).failure_fact().reason()
         );
         assert!(weak_control.upgrade().is_none() && weak_completion.upgrade().is_none());
-        assert_eq!(
-            health.failure().unwrap().fact().reason(),
-            StartFault(ExecutionReason::DriverRetirementControlDrop.code().get())
-                .failure_fact()
-                .reason()
-        );
+        assert!(health.failure().is_none());
         assert_eq!(
             source_drops.load(Ordering::SeqCst),
-            usize::from(!secondary_unknown)
+            usize::from(!secondary_panics)
         );
-        assert_eq!(source_weak.upgrade().is_some(), secondary_unknown);
+        assert_eq!(source_weak.upgrade().is_some(), secondary_panics);
     }
     #[test]
-    fn last_local_control_source_drop_is_supervised_after_real_work_exit() {
+    fn a_last_control_source_drop_panic_is_contained_after_real_work_exit() {
         last_control_case(false);
     }
     #[test]
-    fn last_local_control_secondary_unknown_keeps_only_original_metadata_and_worker_progresses() {
+    fn a_last_control_secondary_panic_leaks_only_its_payload_and_the_worker_progresses() {
         last_control_case(true);
     }
 }

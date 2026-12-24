@@ -30,6 +30,7 @@
 
 #[cfg(test)]
 use crate::exec::pipeline::operator::OperatorLifecycle;
+use crate::runtime::execution_services::run_with_memory_observation;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
@@ -38,16 +39,19 @@ use std::collections::{TryReserveError, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::task::{Context, Poll, ready};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use super::driver::{Driver, DriverState, PendingFinishWait};
+use super::driver::{Driver, DriverState};
 use super::operator::{BlockedReason, DriverBlockDeadline};
+use super::operator_exit::{dispose_payload, isolate, release};
 use super::schedule::event_scheduler::EventDispatcher;
 use super::task_context::TaskContext;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::runtime::dispatch_metrics::{
-    DispatchTransition, ReadyEnqueueCause, observe_dispatch, observe_ready_enqueue,
+    DispatchTransition, DriverTurnEnd, ReadyEnqueueCause, observe_dispatch, observe_driver_turn,
+    observe_ready_enqueue,
 };
 use tracing::error;
 
@@ -57,20 +61,6 @@ pub(crate) mod stop_callback;
 #[path = "driver_batch.rs"]
 mod driver_batch;
 pub(crate) use driver_batch::DriverBatch;
-pub(crate) use driver_batch::{Poll as RetirementPoll, Retirement};
-pub(crate) struct ParkingPhase {
-    phases: [driver_batch::Phase; 2],
-}
-impl ParkingPhase {
-    fn new() -> Self {
-        Self {
-            phases: std::array::from_fn(|_| driver_batch::Phase::new()),
-        }
-    }
-    fn is_unknown(&self) -> bool {
-        self.phases.iter().any(driver_batch::Phase::is_unknown)
-    }
-}
 use driver_batch::{Poll as ReaperPoll, ReaperEntry};
 
 pub(crate) const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -329,12 +319,14 @@ pub(crate) type DriverRunners = Vec<Box<DriverRunner>>;
 
 /// Schedulable driver task containing execution context and completion hooks.
 pub struct DriverRunner {
-    driver: Driver,
+    /// Taken once every operator left.
+    driver: Option<Driver>,
     completion: Arc<DriverGroupCompletion>,
-    task_ctx: Arc<TaskContext>,
+    task_ctx: Option<Arc<TaskContext>>,
     time_slice: Duration,
     /// Held from admission until the task is dropped.
     driver_live_guard: Option<LiveDriverGuard>,
+    exited: bool,
     /// When the task last entered the ready queue.
     queued_at: Option<Instant>,
 }
@@ -386,20 +378,21 @@ impl DriverRunner {
             "driver completion must use its runtime's exact failure owner"
         );
         Box::new(Self {
-            driver,
+            driver: Some(driver),
             completion,
-            task_ctx,
+            task_ctx: Some(task_ctx),
             time_slice,
             driver_live_guard: None,
+            exited: false,
             queued_at: None,
         })
     }
 
     /// Stamps the task entering the ready queue.
     fn mark_queued(&mut self) {
-        self.driver.mark_initial_queue();
+        self.driver_mut().mark_initial_queue();
         self.queued_at = Some(Instant::now());
-        self.driver.observe_memory_activity_state(
+        self.driver().observe_memory_activity_state(
             crate::runtime::node_memory::MemoryActivityState::Queued,
         );
     }
@@ -412,16 +405,16 @@ impl DriverRunner {
     }
 
     pub(crate) fn driver_id(&self) -> i32 {
-        self.driver.driver_id()
+        self.driver().driver_id()
     }
 
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn mark_probe_dependency(&self) -> bool {
-        self.driver.mark_probe_dependency()
+        self.driver().mark_probe_dependency()
     }
 
     pub(crate) fn source_name(&self) -> &str {
-        self.driver.source_name()
+        self.driver().source_name()
     }
 
     #[cfg(novarocks_dev_controls)]
@@ -433,39 +426,34 @@ impl DriverRunner {
         String,
     )> {
         crate::runtime::writer_diagnostics::WriterDiagnostics::from_runtime(
-            self.task_ctx.runtime_state(),
+            self.task_ctx().runtime_state(),
         )
         .map(|scope| {
             (
                 scope,
-                self.driver.source_name().to_owned(),
-                self.driver.sink_name().to_owned(),
+                self.driver().source_name().to_owned(),
+                self.driver().sink_name().to_owned(),
             )
         })
     }
 
     pub(crate) fn task_key(&self) -> Option<(i64, i64)> {
-        self.driver.task_key()
+        self.driver().task_key()
     }
 
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn exchange_test_observer(
         &self,
     ) -> Option<Arc<dyn crate::runtime::exchange::TestEventObserver>> {
-        self.task_ctx.runtime_state().exchange_test_observer()
+        self.task_ctx().runtime_state().exchange_test_observer()
     }
 
     pub(crate) fn task_ctx(&self) -> &Arc<TaskContext> {
-        &self.task_ctx
+        self.task_ctx.as_ref().expect("live runner context")
     }
 
     pub(crate) fn should_abort(&self) -> bool {
         self.completion.should_abort()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn has_pending_finish(&mut self) -> bool {
-        self.driver.has_pending_finish_on_worker()
     }
 
     pub(crate) fn should_abort_immediately(&self) -> bool {
@@ -478,107 +466,166 @@ impl DriverRunner {
         if self.should_abort_immediately() {
             return None;
         }
-        self.task_ctx
+        self.task_ctx()
             .runtime_state()
             .query_options()?
             .query_deadline
             .as_ref()
     }
 
-    pub(crate) fn finish_due_to_abort(self: Box<Self>) -> Option<Box<Self>> {
-        Retirement::on_worker(self, true, None)
+    fn driver(&self) -> &Driver {
+        self.driver.as_ref().expect("live runner driver")
     }
-    fn finish_abort_with_failure(
-        self: Box<Self>,
-        cause: Option<ExecutionFailure>,
-    ) -> Option<Box<Self>> {
-        Retirement::on_worker(self, true, cause)
+
+    fn driver_mut(&mut self) -> &mut Driver {
+        self.driver.as_mut().expect("live runner driver")
     }
-    #[cfg(test)]
-    pub(crate) fn reject_due_to_executor_shutdown(self: Box<Self>) -> Option<Box<Self>> {
-        Retirement::on_worker_shutdown(self)
+
+    /// Submit the cause that ends this runner before it starts to exit.
+    fn fail(&mut self, cause: impl Into<ExecutionFailure>) {
+        self.task_ctx().set_final_status(cause);
     }
-    fn finish_abort_for_control(self: Box<Self>, executor_closed: bool) -> Option<Box<Self>> {
-        if executor_closed {
-            Retirement::on_worker_shutdown(self)
-        } else {
-            self.finish_due_to_abort()
+
+    /// Leave: every operator's exit, then the driver, its Task context, the
+    /// executor place and finally this runner's share of the driver group.
+    /// Executor workers and the execution job advance the same step.
+    ///
+    /// A driver without a verdict of its own is canceled.
+    pub(crate) fn exit_step(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        if self.exited {
+            return Poll::Ready(());
         }
-    }
-    pub(crate) fn driver_finished(self: Box<Self>) {
-        if let Some(task) = Retirement::on_worker(self, false, None) {
-            park_pending_finish(task);
+        let control = Arc::clone(&self.completion.control);
+        let observation = self
+            .task_ctx()
+            .runtime_state()
+            .memory_observation()
+            .cloned();
+        let measurement_phase = ready!(run_with_memory_observation(observation.as_ref(), || {
+            let driver = &mut self.driver;
+            Driver::in_cleanup_scope(driver, |driver| {
+                let live = driver.as_mut().expect("live runner driver");
+                live.finish_with_state(DriverState::Canceled);
+                ready!(live.poll_exit(cx));
+                let measurement_phase = live.measurement_phase();
+                // The driver's memory returns under the scope that charged it.
+                release(&control, || drop(driver.take()));
+                Poll::Ready(measurement_phase)
+            })
+        }));
+        let scheduler = self.task_ctx().event_scheduler();
+        let context = self.task_ctx.take();
+        release(&control, || {
+            run_with_memory_observation(observation.as_ref(), || drop(context))
+        });
+        // The executor may close before the group reports that it stopped.
+        drop(self.driver_live_guard.take());
+        self.exited = true;
+        measurement_phase.retire(&control);
+        if self.completion.driver_finished() {
+            scheduler.shutdown();
         }
+        Poll::Ready(())
     }
-    fn finish_with_failure(self: Box<Self>, cause: ExecutionFailure) {
-        if let Some(task) = Retirement::on_worker(self, false, Some(cause)) {
-            park_pending_finish(task);
+
+    /// The driver only has its exit left.
+    fn is_exiting(&self) -> bool {
+        self.driver().terminal().is_some()
+    }
+
+    /// Wake through the exit wake the event scheduler parks on.
+    fn exit_step_on_worker(&mut self) -> Poll<()> {
+        let started = Instant::now();
+        let waker = self.driver().exit_waker();
+        let progress = self.exit_step(&mut Context::from_waker(&waker));
+        if progress.is_pending() {
+            observe_driver_turn(DriverTurnEnd::PendingFinish, started.elapsed(), 0);
         }
+        progress
+    }
+
+    pub(crate) fn exit_wait(&self) -> (Arc<Observable>, u64) {
+        self.driver().exit_wait()
+    }
+
+    pub(crate) fn exit_saw_stop(&self) -> bool {
+        self.driver().exit_saw_stop()
+    }
+
+    /// The operators a parked exit still waits for.
+    pub(crate) fn log_parked_exit(&self) {
+        let driver = self.driver();
+        tracing::info!(
+            task = ?self.completion.control.task_identity(),
+            driver_id = driver.driver_id(),
+            verdict = driver.terminal().map(DriverState::label),
+            operators = ?driver.pending_exits().collect::<Vec<_>>(),
+            "driver waits for its operators to leave"
+        );
     }
 
     pub(crate) fn blocked_observable_snapshot(
         &self,
     ) -> Option<(Arc<Observable>, u64, Option<DriverBlockDeadline>)> {
-        self.driver.blocked_observable_snapshot()
+        self.driver().blocked_observable_snapshot()
     }
 
     pub(crate) fn blocked_terminal_snapshot(&self) -> Option<(Arc<Observable>, u64)> {
-        self.driver.blocked_terminal_snapshot()
+        self.driver().blocked_terminal_snapshot()
     }
 
     pub(crate) fn try_mark_readiness_observer_registered(
         &self,
         observable: &Arc<Observable>,
     ) -> bool {
-        self.driver
+        self.driver()
             .try_mark_readiness_observer_registered(observable)
     }
 
     #[cfg(novarocks_dev_controls)]
     pub(crate) fn pending_growth(&self) -> Vec<Arc<super::driver_step::GrowthTrace>> {
-        self.driver.pending_growth()
+        self.driver().pending_growth()
     }
 
     pub(crate) fn begin_memory_park(&mut self) {
-        self.driver.begin_memory_park();
+        self.driver_mut().begin_memory_park();
     }
 
     pub(crate) fn set_in_blocked(&self, value: bool) {
         if value {
-            self.driver.observe_memory_activity_state(
+            self.driver().observe_memory_activity_state(
                 crate::runtime::node_memory::MemoryActivityState::Waiting,
             );
         }
-        self.driver.set_in_blocked(value);
-    }
-
-    /// Asks the driver's operators about pending finish work; see
-    /// [`Driver::pending_finish_wait_on_worker`].
-    pub(crate) fn refresh_pending_finish_wait(
-        &mut self,
-    ) -> Result<Option<PendingFinishWait>, crate::runtime::observable::ObservableCapacityError>
-    {
-        let observation = self.task_ctx.runtime_state().memory_observation();
-        crate::runtime::execution_services::run_with_memory_observation(observation, || {
-            self.driver.pending_finish_wait_on_worker()
-        })
-    }
-
-    pub(crate) fn operator_terminal_signal_delivered(&self) -> bool {
-        self.driver.operator_terminal_signal_delivered()
-    }
-
-    pub(crate) fn try_mark_finish_observer_registered(&self, observable: &Arc<Observable>) -> bool {
-        self.driver.try_mark_finish_observer_registered(observable)
+        self.driver().set_in_blocked(value);
     }
 
     pub(crate) fn set_ready(&mut self) {
-        self.driver.set_ready();
+        self.driver_mut().set_ready();
     }
 
     #[cfg(test)]
     pub(crate) fn process_for_test(&mut self, time_slice: Duration) -> DriverState {
-        self.driver.process(time_slice)
+        self.driver_mut().process(time_slice)
+    }
+}
+
+impl Drop for DriverRunner {
+    /// Last resort for a runner discarded before it left. Its group must
+    /// still stop.
+    fn drop(&mut self) {
+        if self.exited {
+            return;
+        }
+        error!(
+            task = ?self.completion.control.task_identity(),
+            driver_id = self.driver.as_ref().map(Driver::driver_id),
+            "driver runner was discarded before its exit completed"
+        );
+        isolate(|| drop(self.driver.take()));
+        isolate(|| drop(self.task_ctx.take()));
+        drop(self.driver_live_guard.take());
+        self.completion.driver_finished();
     }
 }
 
@@ -876,7 +923,7 @@ impl GlobalDriverExecutor {
                         }
                         _ => {}
                     }
-                    task.driver.print_pipeline_structure();
+                    task.driver().print_pipeline_structure();
                 });
             }
             let admission = self
@@ -1094,9 +1141,6 @@ struct RejectedDriverReaper {
 }
 
 impl RejectedDriverReaper {
-    fn enqueue(&self, task: Box<DriverRunner>) {
-        self.enqueue_entry(ReaperEntry::from_pending(task));
-    }
     fn enqueue_entry(&self, entry: ReaperEntry) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         // Original admission bounds accepted work. Blocking on a second,
@@ -1149,7 +1193,7 @@ fn run_rejected_driver_reaper(reaper: Arc<RejectedDriverReaper>) {
         while let Some(entry) = pending.pop_front() {
             match entry.poll() {
                 ReaperPoll::Pending => still_pending.push_back(entry),
-                ReaperPoll::Exited | ReaperPoll::Unresolved => {
+                ReaperPoll::Exited => {
                     // Only this batch's poll-entry has exited. Unknown slots
                     // retain their original holders and completion obligations.
                 }
@@ -1164,47 +1208,21 @@ fn run_rejected_driver_reaper(reaper: Arc<RejectedDriverReaper>) {
     }
 }
 
-/// Parks a driver whose asynchronous owners still hold finish work on its
-/// fragment's event scheduler until one of their finish watches fires.
-fn park_pending_finish(task: Box<DriverRunner>) {
-    let scheduler = task.task_ctx().event_scheduler();
-    let custody = task.driver.exit_custody();
-    if !custody.try_begin_parking() {
-        rejected_driver_reaper().enqueue(task);
-        return;
+/// Advances a runner that has no data work left, and parks it while an
+/// operator still leaves.
+fn exit_on_worker(mut task: Box<DriverRunner>, shared: &ExecutorShared) {
+    if shared.admission_closed.load(Ordering::Acquire) && !task.should_abort() {
+        task.fail(super::driver_failure::DriverFailure::ExecutorShutdown);
     }
-    let control = std::mem::ManuallyDrop::new(task.completion.control.clone());
-    let health = control.exit_health_reporter();
-    let mut slot = std::mem::ManuallyDrop::new(Some(task));
-    let mut phase = ParkingPhase::new();
-    phase.phases[0].run(
-        &control,
-        crate::runtime::task::ExecutionReason::DriverParking
-            .code()
-            .get(),
-        || {
-            if let Err(refusal) = scheduler.add_pending_finish(&mut slot) {
-                // Known capacity remains a typed cleanup/resource fact. An actual
-                // diagnostic callback panic is separately supervised by this role.
-                control.report_cleanup(&ExecutionFailure::from_domain(refusal));
-            }
-        },
-    );
-    if let Some(task) = slot.take() {
-        rejected_driver_reaper().enqueue(task);
+    if task.exit_step_on_worker().is_pending() {
+        task.log_parked_exit();
+        let scheduler = task.task_ctx().event_scheduler();
+        scheduler.park_exit(task);
+    } else {
+        // This can be the last holder of the Task's failure source. Its
+        // destructor is foreign and must not end the worker.
+        isolate(|| drop(task));
     }
-    // A concurrent ready worker may already have retired the original task.
-    // Last control/capture Drop has its detached same-health reporter.
-    phase.phases[1].run_metadata(
-        &health,
-        crate::runtime::task::ExecutionReason::DriverParkingControlDrop
-            .code()
-            .get(),
-        || drop(std::mem::ManuallyDrop::into_inner(control)),
-    );
-    // Captures installed above contain weak scheduler/observable state plus
-    // immutable driver identity. The saved roles contain no Task/control field.
-    custody.finish_parking(phase.is_unknown().then_some(phase));
 }
 
 fn worker_loop(shared: Arc<ExecutorShared>) {
@@ -1232,128 +1250,72 @@ fn worker_loop(shared: Arc<ExecutorShared>) {
         };
         task.observe_worker_start();
 
-        // Stop is a hint, not a verdict about a just-handed-off proposal.
-        // A delayed stop takes the ordinary failure retirement below, handing
-        // off the same occurrence again before its own physical exit.
-        if shared.admission_closed.load(Ordering::Acquire) || task.completion.should_abort() {
-            if let Some(task) =
-                task.finish_abort_for_control(shared.admission_closed.load(Ordering::Acquire))
-            {
-                park_pending_finish(task);
-            }
+        if shared.admission_closed.load(Ordering::Acquire)
+            || task.should_abort()
+            || task.is_exiting()
+        {
+            exit_on_worker(task, &shared);
             continue;
         }
 
-        let observation = task.task_ctx.runtime_state().memory_observation();
+        let observation = task
+            .task_ctx()
+            .runtime_state()
+            .memory_observation()
+            .cloned();
         let running = RunningDriver::enter(&shared.running_drivers);
-        let state =
-            crate::runtime::execution_services::run_with_memory_observation(observation, || {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    task.driver.process(task.time_slice)
-                }))
-                .unwrap_or_else(|payload| {
-                    if crate::exec::operators::scan::is_scan_exit_unwind(payload.as_ref()) {
-                        // No output is held in a local Scan frame at this marker.
-                        // Its once cleanup/health state is already saved. The next
-                        // turn advances the original EOS and actual-exit observers.
-                        return DriverState::Ready;
-                    }
-                    let context = Arc::clone(&task.task_ctx);
-                    task.driver.capture_process_panic(payload, |cause| {
-                        context.set_final_status(cause);
-                    })
-                })
-            });
+        let time_slice = task.time_slice;
+        let state = run_with_memory_observation(observation.as_ref(), || {
+            catch_unwind(AssertUnwindSafe(|| task.driver_mut().process(time_slice))).unwrap_or_else(
+                |payload| {
+                    let cause: ExecutionFailure =
+                        super::driver_failure::DriverFailure::from_panic(payload.as_ref()).into();
+                    // Siblings stop on the original cause before this
+                    // driver's operators leave.
+                    task.fail(cause.clone());
+                    dispose_payload(payload);
+                    task.driver_mut()
+                        .finish_with_state(DriverState::Failed(cause))
+                },
+            )
+        });
         drop(running);
 
-        if shared.admission_closed.load(Ordering::Acquire) || task.completion.should_abort() {
-            if let Some(task) =
-                task.finish_abort_for_control(shared.admission_closed.load(Ordering::Acquire))
-            {
-                park_pending_finish(task);
-            }
+        if shared.admission_closed.load(Ordering::Acquire) || task.should_abort() {
+            exit_on_worker(task, &shared);
             continue;
         }
-
         if matches!(
             state,
-            DriverState::Ready
-                | DriverState::Running
-                | DriverState::Blocked(_)
-                | DriverState::PendingFinish
+            DriverState::Ready | DriverState::Running | DriverState::Blocked(_)
         ) {
-            task.driver.report_exec_state_if_necessary();
+            task.driver_mut().report_exec_state_if_necessary();
         }
 
         match state {
             DriverState::Ready | DriverState::Running => {
-                if shared.admission_closed.load(Ordering::Acquire) || task.completion.should_abort()
-                {
-                    if let Some(task) = task
-                        .finish_abort_for_control(shared.admission_closed.load(Ordering::Acquire))
-                    {
-                        park_pending_finish(task);
-                    }
-                    continue;
-                }
                 let mut queue = shared.queue.lock().expect("global executor queue lock");
                 shared.reserve_queue(&mut queue, 1);
                 ExecutorShared::push_ready(&mut queue, task, ReadyEnqueueCause::Yield);
                 shared.cv.notify_one();
             }
             DriverState::Blocked(reason) => {
-                if task.should_abort_immediately() {
-                    if let Some(task) = task.finish_due_to_abort() {
-                        park_pending_finish(task);
-                    }
-                    continue;
-                }
-                match reason {
-                    BlockedReason::InputEmpty
-                    | BlockedReason::OutputFull
-                    | BlockedReason::Memory => {
-                        let scheduler = task.task_ctx().event_scheduler();
-                        match scheduler.add_blocked(task, reason.clone()) {
-                            Ok(()) => {}
-                            Err(task) => {
-                                let err = super::driver_failure::DriverFailure::MissingObservable {
-                                    driver_id: task.driver_id(),
-                                };
-                                if let Some(task) = task.finish_abort_with_failure(Some(err.into()))
-                                {
-                                    park_pending_finish(task);
-                                }
-                            }
+                let dependency = matches!(reason, BlockedReason::Dependency(_));
+                let scheduler = task.task_ctx().event_scheduler();
+                if let Err(mut task) = scheduler.add_blocked(task, reason) {
+                    let driver_id = task.driver_id();
+                    task.fail(if dependency {
+                        super::driver_failure::DriverFailure::DependencyScheduleRefused {
+                            driver_id,
                         }
-                    }
-                    BlockedReason::Dependency(_) => {
-                        let scheduler = task.task_ctx().event_scheduler();
-                        match scheduler.add_blocked(task, reason.clone()) {
-                            Ok(()) => {}
-                            Err(task) => {
-                                let err = super::driver_failure::DriverFailure::DependencyScheduleRefused { driver_id: task.driver_id() };
-                                if let Some(task) = task.finish_abort_with_failure(Some(err.into()))
-                                {
-                                    park_pending_finish(task);
-                                }
-                            }
-                        }
-                    }
+                    } else {
+                        super::driver_failure::DriverFailure::MissingObservable { driver_id }
+                    });
+                    exit_on_worker(task, &shared);
                 }
             }
-            DriverState::PendingFinish => {
-                park_pending_finish(task);
-            }
-            DriverState::Finished => {
-                task.driver_finished();
-            }
-            DriverState::Canceled => {
-                task.finish_with_failure(
-                    super::driver_failure::DriverFailure::UnrequestedCancellation.into(),
-                );
-            }
-            DriverState::Failed(err) => {
-                task.finish_with_failure(err);
+            DriverState::Finished | DriverState::Canceled | DriverState::Failed(_) => {
+                exit_on_worker(task, &shared);
             }
         }
     }

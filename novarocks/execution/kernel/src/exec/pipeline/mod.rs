@@ -41,10 +41,9 @@ mod owned_queue;
 pub mod task_context;
 #[cfg(test)]
 pub(crate) use instance::OperatorInstance;
-mod driver_retirement;
 pub mod driver_step;
 pub mod operator;
-mod operator_exit;
+pub(crate) mod operator_exit;
 pub mod operator_factory;
 #[expect(
     clippy::module_inception,

@@ -1329,8 +1329,8 @@ fn projected_input(program: &LocalProgram, lists: Vec<Option<Vec<Option<i64>>>>)
 fn unnest_keeps_ranges_across_work_pages_and_releases_the_tail_on_withdrawal() {
     use crate::exec::operators::compiled_table_function::TableFunctionOperatorFactory;
     use crate::exec::pipeline::{
-        driver_step::WorkPages, operator_factory::OperatorFactory, step::NextStep,
-        test_driver::TestDriver,
+        driver_step::WorkPages, operator::ExitReason, operator_exit::test_support::exit_now,
+        operator_factory::OperatorFactory, step::NextStep, test_driver::TestDriver,
     };
     let program = single_program(&rows(), &Spec::unnest(false), false).unwrap();
     let state = RuntimeState::for_local_execution(None, None, None, None, None);
@@ -1377,7 +1377,10 @@ fn unnest_keeps_ranges_across_work_pages_and_releases_the_tail_on_withdrawal() {
         [10, 20, 21, 22].map(|child| vec![Some(7), Some(child)])
     );
     assert!(source.upgrade().is_some());
-    calls.operator_mut().cancel();
+    drop(calls);
+    exit_now(operator.as_mut(), ExitReason::DemandEnded).unwrap();
+    // The Runner destroys an operator as soon as its exit ends.
+    drop(operator);
     assert!(source.upgrade().is_none());
 }
 

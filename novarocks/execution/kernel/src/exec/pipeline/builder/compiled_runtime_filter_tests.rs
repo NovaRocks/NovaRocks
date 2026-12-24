@@ -57,6 +57,8 @@ use crate::exec::pipeline::executor::{
     PreparedPipelineExecution, prepare_compiled_program_pipeline_execution,
     prepare_compiled_program_pipeline_execution_with_profiler,
 };
+use crate::exec::pipeline::operator::ExitReason;
+use crate::exec::pipeline::operator_exit::test_support::{ExitProbe, exit_now};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::ExecutionResult;
@@ -2276,8 +2278,7 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
             frame.completion.withdraw(0).unwrap();
             frame.completion.withdraw(1).unwrap();
             for input in &mut inputs {
-                input.begin_exit().unwrap();
-                input.close().unwrap();
+                exit_now(input.as_mut(), ExitReason::DemandEnded).unwrap();
             }
             let events = recording.events.lock().unwrap();
             assert!(
@@ -2373,8 +2374,7 @@ fn b3_each_actual_input_contributes_and_the_empty_input_closes_its_own_rf_partit
             "E/RF completion does not manufacture K Ready"
         );
         for input in &mut inputs {
-            input.begin_exit().unwrap();
-            input.close().unwrap();
+            exit_now(input.as_mut(), ExitReason::Finished).unwrap();
         }
         assert!(runtime.error().is_none());
     }
@@ -2390,7 +2390,7 @@ fn b3_input_keeps_required_key_row_failure_and_fails_rf_without_empty_completion
         },
         rpc_runtime_filter::WorkerRuntimeFilterProducerFactory,
     };
-    use crate::exec::pipeline::{operator::ExitProgress, test_driver::TestDriver};
+    use crate::exec::pipeline::test_driver::TestDriver;
     use std::num::NonZeroUsize;
     let mut packages = packages(&overflow_plan(Overflow::BuildKey));
     let base = compile(packages.remove(&SINGLE).unwrap(), 1, true);
@@ -2454,12 +2454,11 @@ fn b3_input_keeps_required_key_row_failure_and_fails_rf_without_empty_completion
         "{original}"
     );
     drop(driver);
-    input.begin_exit().unwrap();
-    assert!(matches!(
-        input.observe_exit().progress,
-        ExitProgress::Exited
-    ));
-    input.close().unwrap();
+    // The failed driver already began this exit.
+    assert_eq!(
+        ExitProbe::new().poll(input.as_mut()),
+        std::task::Poll::Ready(Ok(()))
+    );
     assert_eq!(frame.completion.check().unwrap_err(), original);
     assert_eq!(runtime.error().unwrap(), original);
     assert_eq!(
@@ -2621,7 +2620,7 @@ fn live_batch_outputs(
     driver.signal_eos().unwrap();
     output.extend(driver.collect_until_finished().unwrap());
     drop(driver);
-    operator.close().unwrap();
+    exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
     assert_eq!(session.subscribed.lock().unwrap().as_slice(), &[contract]);
     assert!(!subscription.polls.lock().unwrap().is_empty());
     output

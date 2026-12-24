@@ -17,6 +17,7 @@
 
 use super::*;
 use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
+use crate::exec::pipeline::operator_exit::test_support::ExitProbe;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use arrow::array::{
@@ -155,6 +156,7 @@ fn make_test_operator(fixture: &Fixture) -> DataStreamSinkOperator {
         recipe: None,
         prepared: false,
         exiting: false,
+        exit_wait: ExitWait::default(),
         compiled_control: None,
     }
 }
@@ -306,6 +308,25 @@ fn blocked_eos_sink(
     (sink, transmitter, entered_rx, release_tx)
 }
 
+/// Polls only after a wake, as a parked runner does.
+fn wait_for_exit<T>(probe: &ExitProbe, mut poll: impl FnMut(&mut Context<'_>) -> Poll<T>) -> T {
+    loop {
+        let wakes = probe.wakes();
+        if let Poll::Ready(exit) = poll(&mut probe.context()) {
+            return exit;
+        }
+        wait_for_wake(probe, wakes);
+    }
+}
+
+fn wait_for_wake(probe: &ExitProbe, seen: u64) {
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while probe.wakes() == seen {
+        assert!(Instant::now() < deadline, "the exit was never woken");
+        std::thread::yield_now();
+    }
+}
+
 #[test]
 fn normal_eos_does_not_finish_until_blocked_transmit_returns() {
     let fixture = Fixture::new();
@@ -314,22 +335,11 @@ fn normal_eos_does_not_finish_until_blocked_transmit_returns() {
     entered
         .recv_timeout(Duration::from_secs(2))
         .expect("EOS transmit started");
-    sink.begin_exit().expect("observe the real send owner");
-    assert!(matches!(
-        sink.observe_exit().progress,
-        ExitProgress::Pending(_)
-    ));
+    let probe = ExitProbe::new();
+    sink.begin_exit(ExitReason::Finished).unwrap();
+    assert!(sink.poll_exit(&mut probe.context()).is_pending());
     release.send(()).expect("release real EOS transmit");
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match sink.observe_exit().progress {
-            ExitProgress::Exited => break,
-            ExitProgress::Pending(_) | ExitProgress::Unresolved(_) => {
-                assert!(Instant::now() < deadline, "EOS transmit exit deadline");
-                std::thread::yield_now();
-            }
-        }
-    }
+    wait_for_exit(&probe, |cx| sink.poll_exit(cx)).unwrap();
     assert_eq!(transmitter.calls.load(Ordering::Acquire), 1);
 }
 
@@ -341,26 +351,103 @@ fn cancellation_revokes_eos_debt_but_waits_for_blocked_transmit() {
     entered
         .recv_timeout(Duration::from_secs(2))
         .expect("EOS transmit started");
-    sink.cancel();
-    sink.begin_exit()
-        .expect("retain the inflight send after cancellation");
-    assert!(matches!(
-        sink.observe_exit().progress,
-        ExitProgress::Pending(_)
-    ));
+    let probe = ExitProbe::new();
+    sink.begin_exit(ExitReason::Canceled).unwrap();
+    assert!(sink.poll_exit(&mut probe.context()).is_pending());
     assert!(!sink.input_admissible());
     release.send(()).expect("release real EOS transmit");
-    let deadline = Instant::now() + Duration::from_secs(2);
-    loop {
-        match sink.observe_exit().progress {
-            ExitProgress::Exited => break,
-            ExitProgress::Pending(_) | ExitProgress::Unresolved(_) => {
-                assert!(Instant::now() < deadline, "cancelled send exit deadline");
-                std::thread::yield_now();
-            }
-        }
+    wait_for_exit(&probe, |cx| sink.poll_exit(cx)).unwrap();
+    assert_eq!(transmitter.calls.load(Ordering::Acquire), 1);
+}
+
+#[test]
+fn the_last_local_call_wakes_every_driver_that_shares_the_senders() {
+    let fixture = Fixture::new();
+    let (mut first, transmitter, entered, release) = blocked_eos_sink(&fixture);
+    let mut second = make_test_operator(&fixture);
+    second.driver_id = 1;
+    share_factory_binding(&first, &mut second);
+    prepare_test_operator(&fixture, &mut second);
+    finish_without_wait(&mut first, &fixture);
+    finish_without_wait(&mut second, &fixture);
+    entered
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the last driver's EOS transmit started");
+
+    let mut drivers = [(first, ExitProbe::new()), (second, ExitProbe::new())];
+    for (sink, probe) in &mut drivers {
+        sink.begin_exit(ExitReason::Canceled).unwrap();
+        assert!(sink.poll_exit(&mut probe.context()).is_pending());
+    }
+    let seen = drivers.each_ref().map(|(_, probe)| probe.wakes());
+    release.send(()).expect("release real EOS transmit");
+    for ((sink, probe), seen) in drivers.iter_mut().zip(seen) {
+        wait_for_wake(probe, seen);
+        wait_for_exit(probe, |cx| sink.poll_exit(cx)).unwrap();
     }
     assert_eq!(transmitter.calls.load(Ordering::Acquire), 1);
+}
+
+/// A sink that published one batch and its End to a peer without credit.
+fn sink_with_unsent_tail(fixture: &Fixture) -> DataStreamSinkOperator {
+    fixture.transport().withhold_grants();
+    let mut sink = make_test_operator(fixture);
+    sink.input.destinations = vec![make_test_destination(fixture)];
+    prepare_test_operator(fixture, &mut sink);
+    push_batch(&mut sink, fixture, typed_int64_chunk(2));
+    finish_without_wait(&mut sink, fixture);
+    assert!(sink.send_buffer.snapshot().0 > 0);
+    assert!(fixture.transport().frames().is_empty());
+    sink
+}
+
+#[test]
+fn a_normal_exit_waits_until_the_peer_takes_the_tail() {
+    let fixture = Fixture::new();
+    let transport = fixture.transport();
+    let mut sink = sink_with_unsent_tail(&fixture);
+    let probe = ExitProbe::new();
+    sink.begin_exit(ExitReason::Finished).unwrap();
+    assert!(sink.poll_exit(&mut probe.context()).is_pending());
+    assert!(sink.send_buffer.snapshot().0 > 0);
+    let wakes = probe.wakes();
+    transport.grant_pending();
+    assert!(probe.wakes() > wakes);
+    assert_eq!(sink.poll_exit(&mut probe.context()), Poll::Ready(Ok(())));
+    let frames = transport.take_frames();
+    assert_eq!(frames.len(), 1);
+    assert_eq!(
+        decoded_int64_rows(&sink, &frames[0].receiver.units[0].payload),
+        [0, 1]
+    );
+    assert_eq!(transport.take_ends().len(), 1);
+}
+
+#[test]
+fn a_task_stop_ends_a_normal_exit_that_still_waits_for_the_peer() {
+    let fixture = Fixture::new();
+    let mut sink = sink_with_unsent_tail(&fixture);
+    let probe = ExitProbe::new();
+    sink.begin_exit(ExitReason::Finished).unwrap();
+    assert!(sink.poll_exit(&mut probe.context()).is_pending());
+    fixture
+        .state()
+        .error_state()
+        .set_error(novarocks_functions::KernelFailure::Cancelled);
+    assert_eq!(sink.poll_exit(&mut probe.context()), Poll::Ready(Ok(())));
+    assert_eq!(sink.send_buffer.snapshot().0, 0);
+    assert!(fixture.transport().frames().is_empty());
+}
+
+#[test]
+fn a_cancelled_exit_does_not_wait_for_the_peer() {
+    let fixture = Fixture::new();
+    let mut sink = sink_with_unsent_tail(&fixture);
+    let probe = ExitProbe::new();
+    sink.begin_exit(ExitReason::Canceled).unwrap();
+    assert_eq!(sink.poll_exit(&mut probe.context()), Poll::Ready(Ok(())));
+    assert_eq!(sink.send_buffer.snapshot().0, 0);
+    assert!(fixture.transport().frames().is_empty());
 }
 
 #[test]
@@ -399,24 +486,18 @@ fn task_shutdown_waits_for_the_inflight_send_before_publishing_stopped() {
             .same_occurrence(&submitted_failure)
     );
     let context = Arc::new(TaskContext::new(None, state, None, None, None));
-    let task = DriverRunner::new(
+    let mut task = DriverRunner::new(
         driver,
         Arc::clone(&completion),
         context,
         Duration::from_millis(10),
     );
-    let mut task = task
-        .finish_due_to_abort()
-        .expect("blocked transmit keeps task pending");
+    let probe = ExitProbe::new();
+    assert!(task.exit_step(&mut probe.context()).is_pending());
     assert!(completion.stopped_fact().is_none());
 
     release.send(()).expect("release real EOS transmit");
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while task.has_pending_finish() && Instant::now() < deadline {
-        std::thread::yield_now();
-    }
-    assert!(!task.has_pending_finish());
-    assert!(task.finish_due_to_abort().is_none());
+    wait_for_exit(&probe, |cx| task.exit_step(cx));
     assert!(completion.stopped_fact().is_some());
     assert_eq!(transmitter.calls.load(Ordering::Acquire), 1);
 }
@@ -933,12 +1014,14 @@ fn broadcast_to_a_fenced_stream_stops_once_and_waits_for_task_exit() {
         );
         assert!(!sink.input_admissible());
     }
-    sink.cancel();
+    sink.begin_exit(ExitReason::Canceled).unwrap();
     assert!(sink.inflight.is_none());
     assert!(sink.held.is_empty());
     assert_eq!(sink.send_buffer.snapshot().0, 0);
-    sink.begin_exit().unwrap();
-    assert!(matches!(sink.observe_exit().progress, ExitProgress::Exited));
+    assert_eq!(
+        sink.poll_exit(&mut ExitProbe::new().context()),
+        Poll::Ready(Ok(()))
+    );
 }
 
 #[test]
@@ -1221,11 +1304,11 @@ fn multicast_routes_keep_whole_input_backing_and_release_source_after_sparse_cop
     finish_without_wait(&mut broadcast, &fixture);
     let frames = fixture.transport().take_frames();
     assert_eq!(fixture.transport().take_ends().len(), 1);
-    broadcast.begin_exit().unwrap();
-    assert!(matches!(
-        broadcast.observe_exit().progress,
-        crate::exec::pipeline::operator::ExitProgress::Exited
-    ));
+    broadcast.begin_exit(ExitReason::Finished).unwrap();
+    assert_eq!(
+        broadcast.poll_exit(&mut ExitProbe::new().context()),
+        Poll::Ready(Ok(()))
+    );
     assert_eq!(
         source.current(),
         0,
@@ -1972,8 +2055,11 @@ fn shared_limit_sends_each_claimed_row_before_end_or_releases_it_on_exact_withdr
             assert_eq!(end.end_offset, last_offset);
         }
         for sink in [&mut holding, &mut last_claim] {
-            sink.begin_exit().unwrap();
-            assert!(matches!(sink.observe_exit().progress, ExitProgress::Exited));
+            sink.begin_exit(ExitReason::Finished).unwrap();
+            assert_eq!(
+                sink.poll_exit(&mut ExitProbe::new().context()),
+                Poll::Ready(Ok(()))
+            );
         }
         drop(frames);
         assert_eq!(transport.call_count(), 0, "exit cannot send more frames");

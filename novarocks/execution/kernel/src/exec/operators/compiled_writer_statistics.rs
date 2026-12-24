@@ -876,19 +876,6 @@ impl OperatorLifecycle for WriterPartialOperator {
     fn name(&self) -> &str {
         &self.name
     }
-
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.input = None;
-        self.states = None;
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
-    }
-    fn cancel(&mut self) {
-        self.input = None;
-        self.states = None;
-    }
 }
 
 impl InputEncodingPolicy for WriterPartialOperator {
@@ -1678,19 +1665,6 @@ impl OperatorLifecycle for WriterFinalAggregationOperator {
     }
     fn name(&self) -> &str {
         &self.name
-    }
-
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.states = None;
-        self.groups.clear();
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
-    }
-    fn cancel(&mut self) {
-        self.states = None;
-        self.groups.clear();
     }
 }
 

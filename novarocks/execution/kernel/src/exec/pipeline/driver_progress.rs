@@ -14,13 +14,12 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Repeated progress notification with finite, independent metadata custody.
+//! Repeated progress notification.
 //!
-//! Progress never supplies work-exit proof. A notification fault disables this
-//! endpoint; it does not fail the Task or turn a stopped driver into pending work.
-//! Opaque unwind payloads remain in this original endpoint. This cannot recover
-//! panic=abort or hidden double panics inside a foreign destructor.
+//! A notification fault disables this endpoint and is reported once per call
+//! site. It neither fails the Task nor delays the driver's exit.
 
+use super::super::operator_exit::dispose_payload;
 use crate::runtime::{
     runtime_state::RuntimeErrorState,
     task::{
@@ -30,13 +29,10 @@ use crate::runtime::{
 };
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection};
 use std::{
-    any::Any,
-    mem::ManuallyDrop,
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::{Arc, Mutex, OnceLock},
+    sync::Arc,
 };
 
-type Payload = ManuallyDrop<Box<dyn Any + Send>>;
 #[derive(Clone, Copy, Debug)]
 enum Phase {
     Call,
@@ -61,77 +57,36 @@ impl FailureProjection for ProgressFailure {
         )
     }
 }
-struct Custody {
-    payloads: Mutex<[[Option<Payload>; 3]; 2]>,
-    retained: OnceLock<Arc<Self>>,
-}
-impl Custody {
-    fn save(
-        self: &Arc<Self>,
-        phase: Phase,
-        payload: Box<dyn Any + Send>,
-        control: &RuntimeErrorState,
-    ) {
-        let index = phase as usize;
-        {
-            let mut slots = self.payloads.lock().unwrap_or_else(|e| e.into_inner());
-            assert!(
-                slots[index][0].is_none(),
-                "each progress fault has one original slot"
-            );
-            slots[index][0] = Some(ManuallyDrop::new(payload));
-        }
-        // Install original custody before either foreign diagnostic endpoint.
-        self.retained.get_or_init(|| self.clone());
-        let cause = ExecutionFailure::from_domain(ProgressFailure(phase));
-        for (ordinal, report) in [
-            RuntimeErrorState::report_cleanup as fn(&RuntimeErrorState, &ExecutionFailure),
-            RuntimeErrorState::report_unresolved_exit,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| report(control, &cause))) {
-                self.payloads.lock().unwrap_or_else(|e| e.into_inner())[index][ordinal + 1] =
-                    Some(ManuallyDrop::new(payload));
-            }
-        }
-    }
-}
 
 pub(super) struct ProgressEndpoint {
     disabled: bool,
-    custody: Arc<Custody>,
     control: Arc<RuntimeErrorState>,
 }
 impl ProgressEndpoint {
     pub(super) fn new(control: Arc<RuntimeErrorState>) -> Self {
         Self {
             disabled: false,
-            custody: Arc::new(Custody {
-                payloads: Mutex::new([[None, None, None], [None, None, None]]),
-                retained: OnceLock::new(),
-            }),
             control,
         }
     }
     pub(super) fn record(&mut self, sink: &dyn TaskEventSink, event: TaskEvent) {
-        if self.disabled {
-            return;
-        }
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| sink.record(event))) {
-            self.disabled = true;
-            self.custody.save(Phase::Call, payload, &self.control);
+        if !self.disabled {
+            self.disabled = !self.supervise(Phase::Call, || sink.record(event));
         }
     }
-    /// The driver invokes this only for its original progress holder. An
-    /// unresolved work capsule instead retains that same holder without Drop.
+    /// The driver gives up its progress holder when it is destroyed.
     pub(super) fn retire(&mut self, sink: Arc<dyn TaskEventSink>) {
         self.disabled = true;
-        if let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(sink))) {
-            self.custody
-                .save(Phase::CaptureDrop, payload, &self.control);
-        }
+        self.supervise(Phase::CaptureDrop, || drop(sink));
+    }
+    fn supervise(&self, phase: Phase, call: impl FnOnce()) -> bool {
+        let Err(payload) = catch_unwind(AssertUnwindSafe(call)) else {
+            return true;
+        };
+        self.control
+            .report_cleanup(&ExecutionFailure::from_domain(ProgressFailure(phase)));
+        dispose_payload(payload);
+        false
     }
 }
 
@@ -215,7 +170,7 @@ mod tests {
         assert!(control.local_exit_fault().is_none());
     }
     #[test]
-    fn progress_fault_disables_only_metadata_and_keeps_original_opaque_payload() {
+    fn a_progress_panic_disables_only_the_endpoint_and_releases_its_payload() {
         for (call_panic, drop_panic) in [(true, false), (false, true), (true, true)] {
             let control = Arc::new(RuntimeErrorState::default());
             let calls = Arc::new(AtomicUsize::new(0));
@@ -239,20 +194,20 @@ mod tests {
             endpoint.retire(sink);
             drop(endpoint);
             assert_eq!(drops.load(Ordering::SeqCst), 1);
-            assert_eq!(payload_drops.load(Ordering::SeqCst), 0);
-            assert!(
-                weak.upgrade().is_some(),
-                "the original opaque owner was not discarded"
+            assert_eq!(
+                payload_drops.load(Ordering::SeqCst),
+                usize::from(call_panic) + usize::from(drop_panic)
             );
+            assert!(weak.upgrade().is_none(), "a caught payload is released");
             assert!(
                 control.error().is_none(),
                 "progress never accepts a Task failure"
             );
-            assert!(control.local_exit_fault().is_some());
+            assert!(control.local_exit_fault().is_none());
             drop(control);
             assert!(
                 weak_control.upgrade().is_none(),
-                "opaque metadata custody does not retain the Task control"
+                "the endpoint does not retain the Task control"
             );
         }
     }

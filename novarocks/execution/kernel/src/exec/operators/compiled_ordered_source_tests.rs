@@ -23,7 +23,8 @@ use crate::exec::node::scan::{ScanChunkStream, ScanOp, ScanOutputStream, ScanStr
 use crate::exec::operators::scan::StreamScanSourceOperatorFactory;
 use crate::exec::pipeline::OperatorInstance;
 use crate::exec::pipeline::driver_step::{DriverStep, DriverTurn};
-use crate::exec::pipeline::operator::FinishWatch;
+use crate::exec::pipeline::operator::ExitReason;
+use crate::exec::pipeline::operator_exit::test_support::ExitProbe;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::shape::StepOperator;
 use crate::runtime::task::ExecutionResult;
@@ -170,6 +171,8 @@ struct SourceCase {
     _factory: StreamScanSourceOperatorFactory,
     operator: OperatorInstance,
     turn: DriverTurn,
+    exit: ExitProbe,
+    exiting: bool,
 }
 impl SourceCase {
     fn new(consumer: Consumer, limit: Option<usize>) -> Self {
@@ -230,6 +233,8 @@ impl SourceCase {
             _factory: factory,
             operator: OperatorInstance::new(0, operator, runtime_error),
             turn,
+            exit: ExitProbe::new(),
+            exiting: false,
         }
     }
     fn bind(&mut self) {
@@ -241,15 +246,29 @@ impl SourceCase {
     fn push_original(&self) {
         self.source.pages.push(self.consumer.fixture.input.clone());
     }
-    fn poll_exit(&mut self) {
-        use crate::exec::pipeline::operator::ExitProgress;
-        let observation = self.operator.observe_exit();
-        assert!(observation.failure.is_none());
-        assert!(observation.unresolved_exit.is_none());
-        assert!(
-            !matches!(observation.progress, ExitProgress::Unresolved(_)),
-            "the scripted connector has no unresolved exit"
-        );
+    // Both call the operator itself: its owner would only report an error.
+    fn begin_exit(&mut self, reason: ExitReason) {
+        self.exiting = true;
+        (*self.operator).begin_exit(reason).unwrap();
+    }
+    fn poll_exit(&mut self) -> Poll<()> {
+        self.exit
+            .poll(&mut *self.operator)
+            .map(|result| result.expect("the scripted close succeeds"))
+    }
+    fn end_demand(&mut self) {
+        self.exiting = true;
+        self.operator.end_demand();
+    }
+    /// The begun exit waits for the held operation and is woken by its end.
+    fn exit_waits_for(&mut self, operation: novarocks_resource_api::stop::StopSource) {
+        assert!(self.poll_exit().is_pending());
+        assert!(self.source.pages.exit.is_requested());
+        assert!(!self.source.pages.exit.is_exited());
+        let wakes = self.exit.wakes();
+        operation.request_stop();
+        assert!(self.exit.wakes() > wakes, "the close wakes the exit");
+        assert!(self.poll_exit().is_ready());
     }
     fn pull(&mut self) -> ExecutionResult<Option<Chunk>> {
         self.turn.begin_turn_at(
@@ -262,17 +281,16 @@ impl SourceCase {
             &mut self.turn,
             &mut novarocks_value_arrays::decode::ValueConversionContext::default(),
         ))?;
-        if self.operator.is_finished() {
-            self.poll_exit();
-        }
         Ok(step.output)
     }
     fn finish(mut self) {
-        self.poll_exit();
+        if !self.exiting {
+            self.begin_exit(ExitReason::Finished);
+        }
+        assert!(self.poll_exit().is_ready());
         assert_eq!(self.source.claims.load(Ordering::SeqCst), 1);
         assert_eq!(self.source.pages.closes.load(Ordering::SeqCst), 1);
         assert!(self.source.pages.exit.is_exited());
-        assert!(self.operator.pending_finish().is_none());
         let tracker = self.consumer.tracker.clone();
         drop(self);
         assert_eq!(tracker.current(), 0);
@@ -313,15 +331,9 @@ fn compiled_ordered_source_updated_rows_effect_and_original_stream_exit_are_real
     drop(output);
     assert!(source.pull().unwrap().is_none());
     assert!(source.operator.is_finished());
-    assert!(matches!(
-        source.operator.pending_finish(),
-        Some(FinishWatch::Notify(_))
-    ));
     assert!(source.source.pages.exit.is_requested());
-    assert!(!source.source.pages.exit.is_exited());
-    ticket.request_stop();
-    source.poll_exit();
-    assert!(source.operator.pending_finish().is_none());
+    source.begin_exit(ExitReason::Finished);
+    source.exit_waits_for(ticket);
     source.finish();
 }
 
@@ -439,9 +451,10 @@ fn compiled_ordered_source_limit_slices_after_filter_and_keeps_the_last_values_b
     );
     drop(effects);
     assert!(source.operator.is_finished());
-    assert!(source.operator.pending_finish().is_none());
     assert_eq!(source.source.pages.closes.load(Ordering::SeqCst), 1);
     assert!(source.pull().unwrap().is_none());
+    source.begin_exit(ExitReason::Finished);
+    assert!(source.poll_exit().is_ready());
     let data = output.columns()[0].to_data();
     let last = data.buffers()[1].clone();
     drop(data);
@@ -547,16 +560,9 @@ fn compiled_ordered_source_query_failure_keeps_the_first_cause_and_closes_real_o
                 .len(),
             1
         );
-        source.operator.cancel();
+        source.begin_exit(ExitReason::Canceled);
         assert_eq!(source.source.pages.stops.load(Ordering::SeqCst), 1);
-        assert!(source.source.pages.exit.is_requested());
-        assert!(matches!(
-            source.operator.pending_finish(),
-            Some(FinishWatch::Notify(_))
-        ));
-        ticket.request_stop();
-        source.poll_exit();
-        assert!(source.operator.pending_finish().is_none());
+        source.exit_waits_for(ticket);
         source.finish();
     }
 }
@@ -610,10 +616,9 @@ fn compiled_ordered_source_bind_refusal_never_claims_a_stream_and_refunds_its_pr
         assert_eq!(source.source.claims.load(Ordering::SeqCst), 0);
         assert_eq!(source.source.pages.polls.load(Ordering::SeqCst), 0);
         assert!(source.consumer.effects.0.lock().unwrap().is_empty());
-        source.operator.retire_data().unwrap();
-        source.poll_exit();
+        source.end_demand();
         assert!(source.operator.is_finished());
-        assert!(source.operator.pending_finish().is_none());
+        assert!(source.poll_exit().is_ready());
         assert_eq!(
             source.source.pages.closes.load(Ordering::SeqCst),
             0,
@@ -871,15 +876,8 @@ fn compiled_ordered_source_required_residual_row_error_precedes_invalid_live_sna
         "the invalid live snapshot was never polled"
     );
     assert!(source.consumer.effects.0.lock().unwrap().is_empty());
-    source.operator.retire_data().unwrap();
-    source.poll_exit();
-    assert!(matches!(
-        source.operator.pending_finish(),
-        Some(FinishWatch::Notify(_))
-    ));
-    ticket.request_stop();
-    source.poll_exit();
-    assert!(source.operator.pending_finish().is_none());
+    source.end_demand();
+    source.exit_waits_for(ticket);
     source.finish();
 }
 

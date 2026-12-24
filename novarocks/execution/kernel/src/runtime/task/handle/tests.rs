@@ -292,7 +292,6 @@ pub(super) struct BoundedRootSession {
     input: Mutex<Option<crate::runtime::task::io::RootResultInput>>,
     finishing: AtomicBool,
     exited: AtomicBool,
-    exit_observable: Arc<crate::runtime::observable::Observable>,
     exit_waker: Mutex<Option<std::task::Waker>>,
     pub(super) aborts: Mutex<Vec<ResultAbort>>,
 }
@@ -342,7 +341,6 @@ impl BoundedRootSession {
             input: Mutex::new(None),
             finishing: AtomicBool::new(false),
             exited: AtomicBool::new(false),
-            exit_observable: Arc::new(crate::runtime::observable::Observable::new()),
             exit_waker: Mutex::new(None),
             aborts: Mutex::new(Vec::new()),
         })
@@ -359,7 +357,6 @@ impl BoundedRootSession {
         }
         self.exited.store(true, Ordering::Release);
         let exit_waker = self.exit_waker.lock().unwrap().clone();
-        self.exit_observable.notify_observers();
         if let Some(waker) = exit_waker {
             waker.wake();
         }
@@ -455,29 +452,12 @@ impl crate::runtime::task::io::RootResultSession for BoundedRootSession {
             RootProducerState::Accepting
         }
     }
-    fn producer_exit_observable(&self) -> Arc<crate::runtime::observable::Observable> {
-        self.exit_observable.clone()
-    }
-    fn poll_producer_exit(
-        &self,
-        waker: &std::task::Waker,
-    ) -> crate::runtime::task::io::RootWorkExitProgress {
-        use crate::runtime::task::io::RootWorkExitProgress;
-        let mut registered = self.exit_waker.lock().unwrap();
-        if let Some(previous) = registered.as_ref() {
-            if !previous.will_wake(waker) {
-                return RootWorkExitProgress::Unresolved;
-            }
+    fn poll_producer_exit(&self, waker: &std::task::Waker) -> std::task::Poll<()> {
+        self.exit_waker.lock().unwrap().replace(waker.clone());
+        if self.exited.load(Ordering::Acquire) {
+            std::task::Poll::Ready(())
         } else {
-            *registered = Some(waker.clone());
-        }
-        let issuer = self.authority.input_exit_progress();
-        if issuer == RootWorkExitProgress::Unresolved {
-            RootWorkExitProgress::Unresolved
-        } else if self.exited.load(Ordering::Acquire) && issuer == RootWorkExitProgress::Exited {
-            RootWorkExitProgress::Exited
-        } else {
-            RootWorkExitProgress::Pending
+            std::task::Poll::Pending
         }
     }
     fn abort(&self, reason: ResultAbort) {
