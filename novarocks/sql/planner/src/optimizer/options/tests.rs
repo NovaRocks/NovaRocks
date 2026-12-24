@@ -193,6 +193,14 @@ fn join_preferences_reach_the_optimizer_and_separate_compilation_digests() {
             cost_estimation_worker_count: Some(16),
             ..settings.clone()
         },
+        SessionOptimizerSettings {
+            join_reordering_strategy: Some(JoinReorderingStrategy::None),
+            ..settings.clone()
+        },
+        SessionOptimizerSettings {
+            max_reordered_joins: Some(2),
+            ..settings.clone()
+        },
     ] {
         assert_ne!(override_settings.stable_digest_material(), digest);
         let opts = OptimizerOptions::from_session(&override_settings);
@@ -204,7 +212,25 @@ fn join_preferences_reach_the_optimizer_and_separate_compilation_digests() {
             Some(opts.cost_options.join_max_broadcast_table_size_bytes),
             override_settings.join_max_broadcast_table_size_bytes
         );
+        assert_eq!(
+            Some(opts.join_reordering_strategy),
+            override_settings.join_reordering_strategy
+        );
+        assert_eq!(
+            Some(opts.max_reordered_joins),
+            override_settings.max_reordered_joins
+        );
     }
+}
+
+#[test]
+fn join_reordering_defaults_apply_without_session_overrides() {
+    let opts = OptimizerOptions::from_session(&SessionOptimizerSettings::default());
+    assert_eq!(
+        opts.join_reordering_strategy,
+        JoinReorderingStrategy::Automatic
+    );
+    assert_eq!(opts.max_reordered_joins, 8);
 }
 
 #[test]

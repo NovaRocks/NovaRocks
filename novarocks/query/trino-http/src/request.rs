@@ -1006,14 +1006,14 @@ mod tests {
             registry
                 .prepare_sql(
                     "NOVAROCKS_DISABLE_OPTIMIZER_RULES",
-                    SessionPropertyValue::Varchar("new_rule".into()),
+                    SessionPropertyValue::Varchar("FoldConstant".into()),
                 )
                 .unwrap(),
         );
         let headers = session_effect_headers(&effects).unwrap();
         assert_eq!(
             headers["x-trino-set-session"],
-            "novarocks_disable_optimizer_rules=new_rule"
+            "novarocks_disable_optimizer_rules=FoldConstant"
         );
         assert!(!headers.contains_key("x-trino-clear-session"));
     }
