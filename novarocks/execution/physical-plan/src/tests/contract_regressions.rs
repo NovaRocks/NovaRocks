@@ -75,26 +75,13 @@ fn local_required_scope_fixture() -> (Fragment, RuntimeFilter, NodeId) {
     });
     producer.target = RuntimeFilterProducerTarget::JoinBuildPresence;
     producer.endpoint.values = Box::default();
-    let witness = producer.witness;
     filter.domain = RuntimeFilterDomain::Membership {
         ty: ty(DataType::Boolean, false),
         null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
     };
     filter.equality_witnesses = Box::default();
-    let all_of = RuntimeFilterCoverage {
-        nodes: Box::new([
-            RuntimeFilterCoverageNode::Witness(witness),
-            RuntimeFilterCoverageNode::AllOf {
-                children: Box::new([0]),
-            },
-        ]),
-        root: 1,
-    };
-    filter.availability_coverage = all_of.clone();
-    filter.terminal_coverage = all_of;
     filter.consumers[0].endpoint.values = Box::default();
-    filter.consumers[0].target =
-        RuntimeFilterConsumerTarget::RequiredScopeScan { producer: witness };
+    filter.consumers[0].target = RuntimeFilterConsumerTarget::RequiredScopeScan;
     filter.consumers[0].activation = RuntimeFilterConsumerActivation::BlockingSnapshot;
     (parts.into(), filter, probe)
 }

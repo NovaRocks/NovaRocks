@@ -27,32 +27,6 @@ use arrow_schema::DataType;
 use novarocks_connector_types::ConnectorCodecCategory;
 use novarocks_expression_types::ExprKind;
 
-pub fn coverage(
-    witnesses: impl IntoIterator<Item = RuntimeFilterWitnessId>,
-    all_of: bool,
-) -> RuntimeFilterCoverage {
-    let witnesses = witnesses.into_iter().collect::<Vec<_>>();
-    let mut nodes = witnesses
-        .iter()
-        .copied()
-        .map(RuntimeFilterCoverageNode::Witness)
-        .collect::<Vec<_>>();
-    let children = (0..u32::try_from(witnesses.len()).unwrap()).collect::<Vec<_>>();
-    nodes.push(if all_of {
-        RuntimeFilterCoverageNode::AllOf {
-            children: children.into_boxed_slice(),
-        }
-    } else {
-        RuntimeFilterCoverageNode::AnyOf {
-            children: children.into_boxed_slice(),
-        }
-    });
-    RuntimeFilterCoverage {
-        root: u32::try_from(nodes.len() - 1).unwrap(),
-        nodes: nodes.into_boxed_slice(),
-    }
-}
-
 pub fn append_literal(
     builder: &mut FragmentBuilder,
     nullable: bool,
@@ -467,7 +441,6 @@ pub fn scan_filter(
             crate::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let witness = RuntimeFilterWitnessId::new(101);
     let equality = RuntimeFilterEqualityWitnessId::new(101);
     let filter = RuntimeFilter {
         id: filter_id,
@@ -475,8 +448,6 @@ pub fn scan_filter(
             ty: ty(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        availability_coverage: coverage([witness], false),
-        terminal_coverage: coverage([witness], false),
         equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
             id: equality,
             fragment: fragment_id,
@@ -485,7 +456,6 @@ pub fn scan_filter(
             domain_side: JoinSide::Right,
         }]),
         producers: Box::from([RuntimeFilterProducer {
-            witness,
             endpoint: RuntimeFilterEndpoint {
                 fragment: fragment_id,
                 node: join,
@@ -662,8 +632,6 @@ pub fn cross_fragment_scan_filter_plan(
     plan.add_fragment(destination).unwrap();
 
     filter.consumers[0].endpoint.fragment = probe_id;
-    filter.availability_coverage = coverage([filter.producers[0].witness], true);
-    filter.terminal_coverage = filter.availability_coverage.clone();
     plan.add_runtime_filter(filter).unwrap();
     (
         crate::testkit::constant_fixture::publish_plan(plan, fixture_constants).unwrap(),
@@ -828,7 +796,6 @@ fn aggregate_topn_filter_fixture(indirect: bool) -> (Fragment, RuntimeFilter) {
             crate::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let witness = RuntimeFilterWitnessId::new(105);
     let filter = RuntimeFilter {
         id: filter_id,
         domain: RuntimeFilterDomain::Ordered {
@@ -840,11 +807,8 @@ fn aggregate_topn_filter_fixture(indirect: bool) -> (Fragment, RuntimeFilter) {
             inclusive: true,
             comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        availability_coverage: coverage([witness], true),
-        terminal_coverage: coverage([witness], true),
         equality_witnesses: Box::default(),
         producers: Box::from([RuntimeFilterProducer {
-            witness,
             endpoint: RuntimeFilterEndpoint {
                 fragment: fragment_id,
                 node: aggregate,
@@ -873,7 +837,7 @@ fn aggregate_topn_filter_fixture(indirect: bool) -> (Fragment, RuntimeFilter) {
             activation: RuntimeFilterConsumerActivation::NonBlockingLive {
                 late_apply: LateApplyGranularity::Batch,
             },
-            target: RuntimeFilterConsumerTarget::AggregateTopNScanField { producer: witness },
+            target: RuntimeFilterConsumerTarget::AggregateTopNScan,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,

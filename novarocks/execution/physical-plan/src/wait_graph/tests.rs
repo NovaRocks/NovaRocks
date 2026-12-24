@@ -29,10 +29,9 @@ use crate::{
     EdgePartitioning, EdgeSource, FragmentBuilder, FragmentOutputPort, FragmentSink,
     HashJoinCondition, JoinDistribution, JoinKey, JoinKind, JoinSide, NestLoopJoinDistribution,
     OutputRole, PhysicalProperties, PipelineDopDomain, RequiredInputs, RowMultiplicity,
-    RuntimeFilterArtifactCapability, RuntimeFilterConsumer, RuntimeFilterCoverage,
-    RuntimeFilterCoverageNode, RuntimeFilterDomain, RuntimeFilterEndpoint,
-    RuntimeFilterEqualityWitnessId, RuntimeFilterNullSemantics, RuntimeFilterPolicy,
-    RuntimeFilterProducer, RuntimeFilterWitnessId, StagePlacementPolicy, ValueType,
+    RuntimeFilterArtifactCapability, RuntimeFilterConsumer, RuntimeFilterDomain,
+    RuntimeFilterEndpoint, RuntimeFilterEqualityWitnessId, RuntimeFilterNullSemantics,
+    RuntimeFilterPolicy, RuntimeFilterProducer, StagePlacementPolicy, ValueType,
 };
 use arrow_schema::DataType;
 
@@ -303,22 +302,14 @@ fn operator(fragment: u32, node: u32) -> OperatorRef {
 
 fn membership_filter(id: u32, producer: OperatorRef, consumer: OperatorRef) -> RuntimeFilter {
     let equality = RuntimeFilterEqualityWitnessId::new(id);
-    let witness = RuntimeFilterWitnessId::new(id);
-    let coverage = RuntimeFilterCoverage {
-        nodes: Box::from([RuntimeFilterCoverageNode::Witness(witness)]),
-        root: 0,
-    };
     RuntimeFilter {
         id: RuntimeFilterId::new(id),
         domain: RuntimeFilterDomain::Membership {
             ty: ValueType::new(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        availability_coverage: coverage.clone(),
-        terminal_coverage: coverage,
         equality_witnesses: Box::default(),
         producers: Box::from([RuntimeFilterProducer {
-            witness,
             endpoint: RuntimeFilterEndpoint {
                 fragment: producer.fragment,
                 node: producer.node,

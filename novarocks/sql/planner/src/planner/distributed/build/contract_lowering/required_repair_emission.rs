@@ -122,19 +122,14 @@ impl RequiredRepairEmission {
         let id = self
             .filter
             .ok_or_else(|| invalid_write("Required scope has no attached channel".into()))?;
-        let witness = RuntimeFilterWitnessId::new(id.get());
-        let coverage = all_of_runtime_filter_witness(witness);
         Ok(RuntimeFilter {
             id,
             domain: RuntimeFilterDomain::Membership {
                 ty: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
                 null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
             },
-            availability_coverage: coverage.clone(),
-            terminal_coverage: coverage,
             equality_witnesses: Box::default(),
             producers: Box::new([RuntimeFilterProducer {
-                witness,
                 endpoint: RuntimeFilterEndpoint {
                     fragment: join_fragment,
                     node: join_node,
@@ -159,7 +154,7 @@ impl RequiredRepairEmission {
                         RuntimeFilterArtifactCapability::EmptyDomain,
                     ]),
                     activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-                    target: RuntimeFilterConsumerTarget::RequiredScopeScan { producer: witness },
+                    target: RuntimeFilterConsumerTarget::RequiredScopeScan,
                 })
                 .collect(),
             policy: RuntimeFilterPolicy {

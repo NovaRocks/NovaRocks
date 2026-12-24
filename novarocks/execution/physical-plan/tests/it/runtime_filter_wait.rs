@@ -174,7 +174,7 @@ fn blocking_runtime_filter_rejects_multicast_backpressure_cycle() {
     let filter = filter(
         filter_id,
         Box::from([equality(420, probe_fragment_id, join)]),
-        Box::from([producer(420, 420, probe_fragment_id, join, build.1)]),
+        Box::from([producer(420, probe_fragment_id, join, build.1)]),
         Box::from([blocking_consumer(420, probe_fragment_id, join, probe.1)]),
     );
 
@@ -396,7 +396,6 @@ fn nested_runtime_filter_consumer_cannot_borrow_another_joins_equality_witness()
                 ]),
                 Box::from([producer(
                     outer.equality,
-                    outer.equality,
                     outer.fragment,
                     outer.join,
                     outer.build,
@@ -447,7 +446,6 @@ fn nested_unicast_joins_keep_their_own_blocking_or_late_runtime_filter_contracts
                             Box::from([equality(join.equality, join.fragment, join.join)]),
                             Box::from([producer(
                                 join.equality,
-                                join.equality,
                                 join.fragment,
                                 join.join,
                                 join.build,
@@ -466,7 +464,7 @@ fn nested_unicast_joins_keep_their_own_blocking_or_late_runtime_filter_contracts
             },
             &mut fixture_constants,
         )
-        .expect("each nested join owns one exact producer, consumer, and coverage witness")
+        .expect("each nested join owns one exact producer and consumer")
     };
     let blocking = make(RuntimeFilterConsumerActivation::BlockingSnapshot);
     let late = make(

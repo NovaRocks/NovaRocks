@@ -22,32 +22,32 @@ use std::{alloc::Layout, sync::Mutex};
 const B: usize = 1 << 20;
 
 #[test]
-fn content_demand_keeps_its_zero_ordinal_and_scan_witness() {
+fn content_demand_keeps_its_zero_ordinal() {
     let producer = p::RuntimeFilterProducerTarget::ContentDemand { content_ordinal: 0 };
     assert_eq!(
         read_producer_target(&encode_producer_target(&producer)).unwrap(),
         producer
     );
-    let consumer = p::RuntimeFilterConsumerTarget::ContentDemandScanField {
-        producer: p::RuntimeFilterWitnessId::new(31),
-    };
-    let wire = encode_consumer_target(&consumer);
-    assert_eq!(decode_consumer_target(&wire).unwrap(), consumer);
 }
 #[test]
-fn required_scope_wire_preserves_the_fieldless_targets() {
+fn filter_wire_preserves_the_fieldless_targets() {
     use prost::Message;
     let producer = p::RuntimeFilterProducerTarget::JoinBuildPresence;
     let bytes = encode_producer_target(&producer).encode_to_vec();
     let restored = wire::RuntimeFilterProducerTarget::decode(bytes.as_slice()).unwrap();
     assert_eq!(read_producer_target(&restored).unwrap(), producer);
 
-    let consumer = p::RuntimeFilterConsumerTarget::RequiredScopeScan {
-        producer: p::RuntimeFilterWitnessId::new(31),
-    };
-    let bytes = encode_consumer_target(&consumer).encode_to_vec();
-    let restored = wire::RuntimeFilterConsumerTarget::decode(bytes.as_slice()).unwrap();
-    assert_eq!(decode_consumer_target(&restored).unwrap(), consumer);
+    // An empty message still selects its case, so none of these reads back
+    // as an absent target or as another one.
+    for consumer in [
+        p::RuntimeFilterConsumerTarget::RequiredScopeScan,
+        p::RuntimeFilterConsumerTarget::AggregateTopNScan,
+        p::RuntimeFilterConsumerTarget::ContentDemandScan,
+    ] {
+        let bytes = encode_consumer_target(&consumer).encode_to_vec();
+        let restored = wire::RuntimeFilterConsumerTarget::decode(bytes.as_slice()).unwrap();
+        assert_eq!(decode_consumer_target(&restored).unwrap(), consumer);
+    }
 }
 const CAUSES: [CompileControlError; 3] = [
     CompileControlError::Cancelled,
@@ -407,7 +407,6 @@ fn filter() -> p::FragmentRuntimeFilter {
             domain_side: p::JoinSide::Right,
         }]),
         producers: Box::from([p::FragmentRuntimeFilterProducer {
-            witness: p::RuntimeFilterWitnessId::new(0),
             endpoint: endpoint(),
             apply_point: p::RuntimeFilterApplyPoint::NodeInput { input_ordinal: 5 },
             binding_id: std::num::NonZeroU32::new(u32::MAX).unwrap(),
@@ -435,9 +434,7 @@ fn filter() -> p::FragmentRuntimeFilter {
                 activation: p::RuntimeFilterConsumerActivation::NonBlockingLive {
                     late_apply: p::LateApplyGranularity::File,
                 },
-                target: p::RuntimeFilterConsumerTarget::AggregateTopNScanField {
-                    producer: p::RuntimeFilterWitnessId::new(u32::MAX),
-                },
+                target: p::RuntimeFilterConsumerTarget::AggregateTopNScan,
             },
         }]),
     }
@@ -457,12 +454,10 @@ fn runtime_filter_endpoints_preserve_sparse_unsigned_binding_ids_and_targets() {
         f.consumers[0].endpoint.as_ref().unwrap().value_ids,
         [0, u32::MAX, 0]
     );
-    let target = f.consumers[0].target.as_ref().unwrap();
-    let Some(wire::runtime_filter_consumer_target::Kind::AggregateTopnScanField(t)) = &target.kind
-    else {
-        panic!("wrong target")
-    };
-    assert_eq!(t.producer_witness_id, Some(u32::MAX));
+    assert!(matches!(
+        f.consumers[0].target.as_ref().unwrap().kind,
+        Some(wire::runtime_filter_consumer_target::Kind::AggregateTopnScan(_))
+    ));
     let Some(wire::runtime_filter_producer_target::Kind::AggregateTopnKey(t)) =
         &f.producers[0].target.as_ref().unwrap().kind
     else {

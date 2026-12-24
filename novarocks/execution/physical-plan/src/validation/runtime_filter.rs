@@ -108,7 +108,6 @@ pub(crate) fn validate_runtime_filters(
                     errors,
                     work,
                 )?;
-                validate_runtime_filter_join_coverage(fragment, filter, producer, &path, errors);
             }
         }
         for consumer in &filter.consumers {
@@ -121,10 +120,7 @@ pub(crate) fn validate_runtime_filters(
                 &path,
                 errors,
             );
-            if !matches!(
-                consumer.target,
-                crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
-            ) {
+            if !consumer.is_required_scope_scan() {
                 validate_runtime_filter_endpoint(
                     plan,
                     &consumer.endpoint,
@@ -330,9 +326,9 @@ pub(crate) fn validate_runtime_filter_shape(
         .filter_map(|consumer| match &consumer.target {
             crate::RuntimeFilterConsumerTarget::JoinProbeKey { equality }
             | crate::RuntimeFilterConsumerTarget::ScanField { equality } => Some(*equality),
-            crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
-            | crate::RuntimeFilterConsumerTarget::ContentDemandScanField { .. }
-            | crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => None,
+            crate::RuntimeFilterConsumerTarget::AggregateTopNScan
+            | crate::RuntimeFilterConsumerTarget::ContentDemandScan
+            | crate::RuntimeFilterConsumerTarget::RequiredScopeScan => None,
         })
         .collect::<BTreeSet<_>>();
     if !consumer_equalities.is_subset(&producer_equalities) {
@@ -363,37 +359,6 @@ pub(crate) fn validate_runtime_filter_shape(
             "runtime filter contribution budget exceeds its artifact budget",
         ));
     }
-    let producer_witnesses = filter
-        .producers
-        .iter()
-        .map(|producer| producer.witness)
-        .collect::<BTreeSet<_>>();
-    if producer_witnesses.len() != filter.producers.len() {
-        errors.push(ValidationError::new(
-            path,
-            "runtime filter producer witnesses are not unique",
-        ));
-    }
-    let (availability, availability_safe) = validate_runtime_filter_coverage(
-        &filter.availability_coverage,
-        "availability",
-        path,
-        errors,
-    );
-    if availability != producer_witnesses {
-        errors.push(ValidationError::new(
-            path,
-            "runtime filter availability coverage differs from its producer witnesses",
-        ));
-    }
-    let (terminal, terminal_safe) =
-        validate_runtime_filter_coverage(&filter.terminal_coverage, "terminal", path, errors);
-    if !terminal.is_subset(&producer_witnesses) {
-        errors.push(ValidationError::new(
-            path,
-            "runtime filter terminal coverage references an unknown producer witness",
-        ));
-    }
     for consumer in &filter.consumers {
         if consumer.capabilities.is_empty() {
             errors.push(ValidationError::new(
@@ -402,13 +367,12 @@ pub(crate) fn validate_runtime_filter_shape(
             ));
         }
     }
-    validate_runtime_filter_matrix(filter, availability_safe && terminal_safe, path, errors);
+    validate_runtime_filter_matrix(filter, path, errors);
     true
 }
 
 pub(crate) fn validate_runtime_filter_matrix(
     filter: &crate::RuntimeFilter,
-    coverage_comparison_safe: bool,
     path: &str,
     errors: &mut ValidationContext,
 ) {
@@ -424,35 +388,21 @@ pub(crate) fn validate_runtime_filter_matrix(
     }) && (filter.producers.len() != 1
         || filter.consumers.len() != 1
         || !filter.equality_witnesses.is_empty()
-        || !coverage_is_all_of_only(&filter.availability_coverage)
-        || !matches!(
-            filter.consumers[0].target,
-            crate::RuntimeFilterConsumerTarget::ContentDemandScanField { producer }
-                if producer == filter.producers[0].witness
-        ))
+        || filter.consumers[0].target != crate::RuntimeFilterConsumerTarget::ContentDemandScan)
     {
         errors.push(ValidationError::new(
             path,
-            "content demand requires one producer, one target field and complete AllOf coverage",
+            "content demand requires one producer and one target scan field",
         ));
     }
     let (required_capabilities, exact_capabilities) = match &filter.domain {
-        crate::RuntimeFilterDomain::Membership { .. } => {
-            if coverage_comparison_safe && filter.availability_coverage != filter.terminal_coverage
-            {
-                errors.push(ValidationError::new(
-                    path,
-                    "membership runtime filter has different availability and terminal coverage",
-                ));
-            }
-            (
-                BTreeSet::from([
-                    crate::RuntimeFilterArtifactCapability::Membership,
-                    crate::RuntimeFilterArtifactCapability::EmptyDomain,
-                ]),
-                false,
-            )
-        }
+        crate::RuntimeFilterDomain::Membership { .. } => (
+            BTreeSet::from([
+                crate::RuntimeFilterArtifactCapability::Membership,
+                crate::RuntimeFilterArtifactCapability::EmptyDomain,
+            ]),
+            false,
+        ),
         crate::RuntimeFilterDomain::Ordered { .. } => (
             BTreeSet::from([crate::RuntimeFilterArtifactCapability::OrderedRange]),
             true,
@@ -492,172 +442,6 @@ pub(crate) fn validate_runtime_filter_matrix(
             ));
         }
     }
-}
-
-pub(crate) fn coverage_is_all_of_only(coverage: &crate::RuntimeFilterCoverage) -> bool {
-    let Some(crate::RuntimeFilterCoverageNode::AllOf { .. }) = usize::try_from(coverage.root)
-        .ok()
-        .and_then(|root| coverage.nodes.get(root))
-    else {
-        return false;
-    };
-    let mut pending = vec![coverage.root];
-    let mut visited = BTreeSet::new();
-    while let Some(current) = pending.pop() {
-        if !visited.insert(current) {
-            continue;
-        }
-        match usize::try_from(current)
-            .ok()
-            .and_then(|index| coverage.nodes.get(index))
-        {
-            Some(crate::RuntimeFilterCoverageNode::Witness(_)) => {}
-            Some(crate::RuntimeFilterCoverageNode::AllOf { children }) => {
-                pending.extend(children.iter().copied());
-            }
-            Some(crate::RuntimeFilterCoverageNode::AnyOf { .. }) | None => return false,
-        }
-    }
-    true
-}
-
-pub(crate) fn validate_runtime_filter_coverage(
-    coverage: &crate::RuntimeFilterCoverage,
-    label: &str,
-    path: &str,
-    errors: &mut ValidationContext,
-) -> (BTreeSet<crate::RuntimeFilterWitnessId>, bool) {
-    if coverage.nodes.is_empty()
-        || coverage.nodes.len() > errors.limits().runtime_filter_coverage_nodes
-    {
-        errors.push(ValidationError::new(
-            path,
-            format!(
-                "runtime filter {label} coverage requires 1..={} arena nodes",
-                errors.limits().runtime_filter_coverage_nodes
-            ),
-        ));
-        return (BTreeSet::new(), false);
-    }
-    let Ok(root) = usize::try_from(coverage.root) else {
-        errors.push(ValidationError::new(
-            path,
-            format!("runtime filter {label} coverage root is outside its arena"),
-        ));
-        return (BTreeSet::new(), false);
-    };
-    if root >= coverage.nodes.len() {
-        errors.push(ValidationError::new(
-            path,
-            format!("runtime filter {label} coverage root is outside its arena"),
-        ));
-        return (BTreeSet::new(), false);
-    }
-
-    let mut witnesses = Vec::new();
-    let mut safe = true;
-    let mut depths = Vec::with_capacity(coverage.nodes.len());
-    let mut child_references = 0_usize;
-    for (index, node) in coverage.nodes.iter().enumerate() {
-        match node {
-            crate::RuntimeFilterCoverageNode::Witness(_) => depths.push(1_usize),
-            crate::RuntimeFilterCoverageNode::AllOf { children }
-            | crate::RuntimeFilterCoverageNode::AnyOf { children } => {
-                if children.is_empty() {
-                    errors.push(ValidationError::new(
-                        path,
-                        format!("runtime filter {label} coverage has an empty composite"),
-                    ));
-                }
-                child_references = child_references.saturating_add(children.len());
-                if child_references > errors.limits().runtime_filter_coverage_nodes {
-                    safe = false;
-                    errors.push(ValidationError::resource_limit(
-                        path,
-                        format!(
-                            "runtime filter {label} coverage exceeds {} child references",
-                            errors.limits().runtime_filter_coverage_nodes
-                        ),
-                    ));
-                    break;
-                }
-                if children.windows(2).any(|pair| pair[0] >= pair[1]) {
-                    errors.push(ValidationError::new(
-                        path,
-                        format!(
-                            "runtime filter {label} coverage children are not strictly ordered"
-                        ),
-                    ));
-                }
-                let child_depth = children
-                    .iter()
-                    .filter_map(|child| usize::try_from(*child).ok())
-                    .filter_map(|child| depths.get(child))
-                    .copied()
-                    .max()
-                    .unwrap_or(0);
-                if children
-                    .iter()
-                    .any(|child| usize::try_from(*child).map_or(true, |child| child >= index))
-                {
-                    safe = false;
-                    errors.push(ValidationError::new(
-                        path,
-                        format!(
-                            "runtime filter {label} coverage child does not precede its parent"
-                        ),
-                    ));
-                }
-                let depth = child_depth.saturating_add(1);
-                if depth > errors.limits().runtime_filter_coverage_depth {
-                    safe = false;
-                    errors.push(ValidationError::resource_limit(
-                        path,
-                        format!(
-                            "runtime filter {label} coverage exceeds semantic depth {}",
-                            errors.limits().runtime_filter_coverage_depth
-                        ),
-                    ));
-                }
-                depths.push(depth);
-            }
-        }
-    }
-    let mut reachable = BTreeSet::new();
-    let mut pending = vec![coverage.root];
-    while let Some(current) = pending.pop() {
-        if !reachable.insert(current) {
-            continue;
-        }
-        match usize::try_from(current)
-            .ok()
-            .and_then(|index| coverage.nodes.get(index))
-        {
-            Some(crate::RuntimeFilterCoverageNode::Witness(witness)) => {
-                witnesses.push(*witness);
-            }
-            Some(crate::RuntimeFilterCoverageNode::AllOf { children })
-            | Some(crate::RuntimeFilterCoverageNode::AnyOf { children }) => {
-                pending.extend(children.iter().copied());
-            }
-            None => safe = false,
-        }
-    }
-    if reachable.len() != coverage.nodes.len() {
-        safe = false;
-        errors.push(ValidationError::new(
-            path,
-            format!("runtime filter {label} coverage arena contains unreachable nodes"),
-        ));
-    }
-    let unique = witnesses.iter().copied().collect::<BTreeSet<_>>();
-    if unique.len() != witnesses.len() {
-        errors.push(ValidationError::new(
-            path,
-            format!("runtime filter {label} coverage repeats a producer witness"),
-        ));
-    }
-    (unique, safe)
 }
 
 pub(crate) fn validate_runtime_filter_endpoint(
@@ -1076,14 +860,14 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
                 crate::LateApplyGranularity::Row | crate::LateApplyGranularity::Batch
             ),
             crate::RuntimeFilterDomain::Ordered { .. } => match consumer.target {
-                crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => false,
+                crate::RuntimeFilterConsumerTarget::RequiredScopeScan => false,
                 crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. } => matches!(
                     late_apply,
                     crate::LateApplyGranularity::Row | crate::LateApplyGranularity::Batch
                 ),
                 crate::RuntimeFilterConsumerTarget::ScanField { .. }
-                | crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
-                | crate::RuntimeFilterConsumerTarget::ContentDemandScanField { .. } => matches!(
+                | crate::RuntimeFilterConsumerTarget::AggregateTopNScan
+                | crate::RuntimeFilterConsumerTarget::ContentDemandScan => matches!(
                     late_apply,
                     crate::LateApplyGranularity::Batch
                         | crate::LateApplyGranularity::RowGroup
@@ -1103,39 +887,30 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
     // Only the complete plan can connect scan references to remote producers.
     // A join probe always references a local witness, even in a fragment.
     let references_match = plan_producers.is_none_or(|producers| match &consumer.target {
-        crate::RuntimeFilterConsumerTarget::RequiredScopeScan { producer } => {
-            producers.iter().any(|candidate| {
-                candidate.witness == *producer
-                    && candidate.target == crate::RuntimeFilterProducerTarget::JoinBuildPresence
-            })
-        }
+        crate::RuntimeFilterConsumerTarget::RequiredScopeScan => producers.iter().any(|producer| {
+            producer.target == crate::RuntimeFilterProducerTarget::JoinBuildPresence
+        }),
         crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. } => true,
         crate::RuntimeFilterConsumerTarget::ScanField { equality } => {
             runtime_filter_equality_witness(witnesses, *equality).is_some()
         }
-        crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { producer } => {
-            producers.iter().any(|candidate| {
-                candidate.witness == *producer
-                    && matches!(
-                        candidate.target,
-                        crate::RuntimeFilterProducerTarget::AggregateTopNKey { .. }
-                    )
-            })
-        }
-        crate::RuntimeFilterConsumerTarget::ContentDemandScanField { producer } => {
-            producers.iter().any(|candidate| {
-                candidate.witness == *producer
-                    && matches!(
-                        candidate.target,
-                        crate::RuntimeFilterProducerTarget::ContentDemand { .. }
-                    )
-            })
-        }
+        crate::RuntimeFilterConsumerTarget::AggregateTopNScan => producers.iter().any(|producer| {
+            matches!(
+                producer.target,
+                crate::RuntimeFilterProducerTarget::AggregateTopNKey { .. }
+            )
+        }),
+        crate::RuntimeFilterConsumerTarget::ContentDemandScan => producers.iter().any(|producer| {
+            matches!(
+                producer.target,
+                crate::RuntimeFilterProducerTarget::ContentDemand { .. }
+            )
+        }),
     });
     let local_match = match &consumer.target {
-        crate::RuntimeFilterConsumerTarget::RequiredScopeScan { producer } => {
+        crate::RuntimeFilterConsumerTarget::RequiredScopeScan => {
             required_scope::presence_domain(domain)
-                && required_scope::exact_consumer(consumer, *producer)
+                && required_scope::exact_consumer(consumer)
                 && fragment
                     .nodes()
                     .get(&consumer.endpoint.node)
@@ -1161,11 +936,11 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
             })
         }
         crate::RuntimeFilterConsumerTarget::ScanField { .. }
-        | crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
-        | crate::RuntimeFilterConsumerTarget::ContentDemandScanField { .. } => {
+        | crate::RuntimeFilterConsumerTarget::AggregateTopNScan
+        | crate::RuntimeFilterConsumerTarget::ContentDemandScan => {
             let requires_root = matches!(
                 &consumer.target,
-                crate::RuntimeFilterConsumerTarget::ContentDemandScanField { .. }
+                crate::RuntimeFilterConsumerTarget::ContentDemandScan
             );
             consumer.apply_point == crate::RuntimeFilterApplyPoint::ScanSource
                 && (!requires_root || consumer.endpoint.node == fragment.root())
@@ -1184,13 +959,13 @@ pub(crate) fn validate_runtime_filter_consumer_semantics(
     };
     if !references_match || !local_match {
         let detail = match &consumer.target {
-            crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => {
+            crate::RuntimeFilterConsumerTarget::RequiredScopeScan => {
                 "required scope consumer must name the exact prepared connector scan"
             }
-            crate::RuntimeFilterConsumerTarget::AggregateTopNScanField { .. } => {
-                "runtime filter Aggregate TopN consumer has no exact producer witness or scan field"
+            crate::RuntimeFilterConsumerTarget::AggregateTopNScan => {
+                "runtime filter Aggregate TopN consumer needs a group-key producer and one scan field"
             }
-            crate::RuntimeFilterConsumerTarget::ContentDemandScanField { .. } => {
+            crate::RuntimeFilterConsumerTarget::ContentDemandScan => {
                 "runtime filter content demand consumer must name the corresponding target scan field"
             }
             crate::RuntimeFilterConsumerTarget::JoinProbeKey { .. }

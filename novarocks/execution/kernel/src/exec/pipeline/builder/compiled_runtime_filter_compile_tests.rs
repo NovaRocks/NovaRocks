@@ -72,7 +72,6 @@ const JOIN: NodeId = NodeId::new(13);
 const VALUES: NodeId = NodeId::new(30);
 const FILTER: RuntimeFilterId = RuntimeFilterId::new(31);
 const EQUALITY: RuntimeFilterEqualityWitnessId = RuntimeFilterEqualityWitnessId::new(41);
-const WITNESS: RuntimeFilterWitnessId = RuntimeFilterWitnessId::new(51);
 /// The fragment's slice of the plan numbering: the producer, then the
 /// consumer.
 const PRODUCER_BINDING: u32 = 1;
@@ -322,19 +321,12 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
             .collect(),
     })
     .unwrap();
-    // A singleton join has one build, so one producer witness covers it.
-    let coverage = RuntimeFilterCoverage {
-        nodes: Box::from([RuntimeFilterCoverageNode::Witness(WITNESS)]),
-        root: 0,
-    };
     plan.add_runtime_filter(RuntimeFilter {
         id: FILTER,
         domain: RuntimeFilterDomain::Membership {
             ty: int64(),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        availability_coverage: coverage.clone(),
-        terminal_coverage: coverage,
         equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
             id: EQUALITY,
             fragment: FRAGMENT,
@@ -343,7 +335,6 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
             domain_side: JoinSide::Right,
         }]),
         producers: Box::from([RuntimeFilterProducer {
-            witness: WITNESS,
             endpoint: RuntimeFilterEndpoint {
                 fragment: FRAGMENT,
                 node: JOIN,

@@ -31,7 +31,6 @@ use novarocks_physical_plan::*;
 use std::sync::Mutex;
 
 pub(super) const FILTER: RuntimeFilterId = RuntimeFilterId::new(31);
-const WITNESS: RuntimeFilterWitnessId = RuntimeFilterWitnessId::new(51);
 
 pub(super) fn physical_filter(
     fragment: FragmentId,
@@ -45,15 +44,6 @@ pub(super) fn physical_filter(
     null_ordering: NullOrdering,
     limit: u64,
 ) -> RuntimeFilter {
-    let bound = RuntimeFilterCoverage {
-        nodes: Box::from([
-            RuntimeFilterCoverageNode::Witness(WITNESS),
-            RuntimeFilterCoverageNode::AllOf {
-                children: Box::from([0]),
-            },
-        ]),
-        root: 1,
-    };
     RuntimeFilter {
         id: FILTER,
         domain: RuntimeFilterDomain::Ordered {
@@ -65,11 +55,8 @@ pub(super) fn physical_filter(
             inclusive: true,
             comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        availability_coverage: bound.clone(),
-        terminal_coverage: bound,
         equality_witnesses: Box::default(),
         producers: Box::from([RuntimeFilterProducer {
-            witness: WITNESS,
             endpoint: RuntimeFilterEndpoint {
                 fragment,
                 node: aggregate,
@@ -98,7 +85,7 @@ pub(super) fn physical_filter(
             activation: RuntimeFilterConsumerActivation::NonBlockingLive {
                 late_apply: LateApplyGranularity::Batch,
             },
-            target: RuntimeFilterConsumerTarget::AggregateTopNScanField { producer: WITNESS },
+            target: RuntimeFilterConsumerTarget::AggregateTopNScan,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,

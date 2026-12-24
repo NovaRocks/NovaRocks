@@ -439,8 +439,8 @@ impl WaitGraph {
                 graph.add_edge(gate, filter_node, WaitEdgeKind::FilterWait(consumer_ref));
                 if matches!(
                     consumer.target,
-                    RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
-                        | RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
+                    RuntimeFilterConsumerTarget::AggregateTopNScan
+                        | RuntimeFilterConsumerTarget::RequiredScopeScan
                 ) {
                     graph.non_downgradable.insert(consumer_ref);
                 }

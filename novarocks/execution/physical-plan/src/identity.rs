@@ -41,7 +41,6 @@ pub use novarocks_expression_types::{ExprId, ValueId};
 numeric_id!(AggregateCallId);
 numeric_id!(EdgeId);
 numeric_id!(RuntimeFilterId);
-numeric_id!(RuntimeFilterWitnessId);
 numeric_id!(RuntimeFilterEqualityWitnessId);
 numeric_id!(LimitSequenceId);
 numeric_id!(ConnectorReadOccurrenceId);

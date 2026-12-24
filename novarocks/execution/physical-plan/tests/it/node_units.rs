@@ -450,7 +450,6 @@ fn fragment_checks_the_callers_semantic_depth_against_an_already_sealed_unit() {
         &plan,
         PlanLimits {
             expression_semantic_depth: 2,
-            ..PlanLimits::FROZEN
         },
     )
     .unwrap_err();

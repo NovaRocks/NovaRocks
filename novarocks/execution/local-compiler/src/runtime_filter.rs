@@ -530,16 +530,16 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
     let binding_id = bound.binding_id;
     match consumer.target {
         // Scope admission is FE-owned. This channel is not a scan value predicate.
-        RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => {
+        RuntimeFilterConsumerTarget::RequiredScopeScan => {
             work.step()?;
             return Ok(());
         }
         RuntimeFilterConsumerTarget::ScanField { .. }
-        | RuntimeFilterConsumerTarget::ContentDemandScanField { .. } => {}
+        | RuntimeFilterConsumerTarget::ContentDemandScan => {}
         RuntimeFilterConsumerTarget::JoinProbeKey { .. } => {
             return plan_join_consumer(package, filter, bound, planned, factory, work);
         }
-        RuntimeFilterConsumerTarget::AggregateTopNScanField { .. } => {
+        RuntimeFilterConsumerTarget::AggregateTopNScan => {
             return ordered::plan_consumer(
                 package,
                 filter,

@@ -23,8 +23,7 @@ use novarocks_physical_plan::testkit::runtime_filter::{
     aggregate_topn_filter, indirect_aggregate_topn_filter, local_runtime_filter_cuts,
 };
 use novarocks_physical_plan::testkit::runtime_filter::{
-    append_literal, append_literal_with_distribution, coverage, cross_fragment_scan_filter_plan,
-    scan_filter,
+    append_literal, append_literal_with_distribution, cross_fragment_scan_filter_plan, scan_filter,
 };
 use novarocks_physical_plan::testkit::unit_fixture::DefinitionFixture;
 use novarocks_physical_plan::*;
@@ -255,7 +254,6 @@ fn null_safe_join_filter(
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let witness = RuntimeFilterWitnessId::new(1);
     let equality = RuntimeFilterEqualityWitnessId::new(1);
     let filter = RuntimeFilter {
         id: filter_id,
@@ -263,8 +261,6 @@ fn null_safe_join_filter(
             ty: value_type,
             null_semantics,
         },
-        availability_coverage: coverage([witness], false),
-        terminal_coverage: coverage([witness], false),
         equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
             id: equality,
             fragment: fragment_id,
@@ -273,7 +269,6 @@ fn null_safe_join_filter(
             domain_side: JoinSide::Right,
         }]),
         producers: Box::from([RuntimeFilterProducer {
-            witness,
             endpoint: RuntimeFilterEndpoint {
                 fragment: fragment_id,
                 node: join,
@@ -386,20 +381,19 @@ fn aggregate_topn_runtime_filter_requires_the_direct_parent_and_exact_ordering()
 }
 
 #[test]
-fn aggregate_topn_runtime_filter_consumer_requires_its_exact_producer_witness() {
+fn an_aggregate_topn_scan_accepts_only_a_group_key_producer() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter) = aggregate_topn_filter();
-    let RuntimeFilterConsumerTarget::AggregateTopNScanField { producer } =
-        &mut filter.consumers[0].target
-    else {
-        unreachable!();
-    };
-    *producer = RuntimeFilterWitnessId::new(10_105);
+    let (fragment, topn) = aggregate_topn_filter();
+    let topn_target = topn.consumers[0].target.clone();
+    assert_runtime_filter_plan_accepted(fragment, topn, &mut fixture_constants);
+
+    let (fragment, mut join, _) = scan_filter(false, false, false, false, &mut fixture_constants);
+    join.consumers[0].target = topn_target;
     assert_runtime_filter_rejected_by_plan(
         fragment,
-        filter,
-        "runtime filter Aggregate TopN consumer has no exact producer witness",
+        join,
+        "runtime filter Aggregate TopN consumer needs a group-key producer and one scan field",
         &mut fixture_constants,
     );
 }
@@ -598,9 +592,9 @@ fn runtime_filter_consumer_requires_a_producer_for_its_exact_equality_witness() 
     match &mut filter.consumers[0].target {
         RuntimeFilterConsumerTarget::JoinProbeKey { equality }
         | RuntimeFilterConsumerTarget::ScanField { equality } => *equality = second.id,
-        RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
-        | RuntimeFilterConsumerTarget::ContentDemandScanField { .. }
-        | RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => {
+        RuntimeFilterConsumerTarget::AggregateTopNScan
+        | RuntimeFilterConsumerTarget::ContentDemandScan
+        | RuntimeFilterConsumerTarget::RequiredScopeScan => {
             panic!("null-safe join fixture must use a join equality target")
         }
     }
@@ -672,55 +666,6 @@ fn assert_runtime_filter_rejected_by_plan(
     assert!(
         whole_plan.to_string().contains(expected),
         "expected '{expected}' in {whole_plan}"
-    );
-}
-
-#[test]
-fn membership_coverage_requires_the_same_boolean_shape_not_only_the_same_leaves() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter, _) = null_safe_join_filter(
-        RuntimeFilterNullSemantics::NullSafeEqual,
-        &mut fixture_constants,
-    );
-    let witness = filter.producers[0].witness;
-    filter.terminal_coverage = coverage([witness], true);
-
-    assert_runtime_filter_rejected_by_plan(
-        fragment,
-        filter,
-        "membership runtime filter has different availability and terminal coverage",
-        &mut fixture_constants,
-    );
-}
-
-#[test]
-fn runtime_filter_coverage_depth_is_bounded_without_recursive_values() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let (fragment, mut filter, _) = null_safe_join_filter(
-        RuntimeFilterNullSemantics::NullSafeEqual,
-        &mut fixture_constants,
-    );
-    let witness = filter.producers[0].witness;
-    let mut nodes = vec![RuntimeFilterCoverageNode::Witness(witness)];
-    for child in 0..PlanLimits::FROZEN.runtime_filter_coverage_depth {
-        nodes.push(RuntimeFilterCoverageNode::AllOf {
-            children: Box::from([u32::try_from(child).unwrap()]),
-        });
-    }
-    let coverage = RuntimeFilterCoverage {
-        root: u32::try_from(nodes.len() - 1).unwrap(),
-        nodes: nodes.into_boxed_slice(),
-    };
-    filter.availability_coverage = coverage.clone();
-    filter.terminal_coverage = coverage;
-
-    assert_runtime_filter_rejected_by_plan(
-        fragment,
-        filter,
-        "runtime filter availability coverage exceeds semantic depth",
-        &mut fixture_constants,
     );
 }
 

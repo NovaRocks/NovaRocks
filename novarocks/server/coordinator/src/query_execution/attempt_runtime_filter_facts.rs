@@ -26,8 +26,8 @@ use std::sync::Arc;
 use novarocks_physical_plan::wait_graph::{CycleWitness, OperatorRef, WaitGraph, WaitGraphError};
 use novarocks_physical_plan::{
     FragmentId as PhysicalFragmentId, JoinDistribution, NodeId, NodeKind, PhysicalPlan,
-    RuntimeFilter, RuntimeFilterCoverage, RuntimeFilterCoverageNode, RuntimeFilterId,
-    RuntimeFilterProducer, RuntimeFilterProducerTarget as PhysicalProducerTarget,
+    RuntimeFilter, RuntimeFilterId, RuntimeFilterProducer,
+    RuntimeFilterProducerTarget as PhysicalProducerTarget,
 };
 use novarocks_plan_codec::{PhysicalEncodeError, runtime_filter_comparator_digest};
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
@@ -114,8 +114,6 @@ pub(crate) enum AttemptRuntimeFilterConsumerTarget {
 pub(crate) struct AttemptRuntimeFilterChannelFacts {
     pub channel_id: u32,
     pub logical_domain: AttemptRuntimeFilterLogicalDomainFacts,
-    pub availability_coverage: AttemptRuntimeFilterCoverageFacts,
-    pub terminal_coverage: AttemptRuntimeFilterCoverageFacts,
     pub producer_wait: RuntimeFilterProducerWait,
     pub required_consumer_capabilities: Vec<AttemptRuntimeFilterArtifactCapability>,
     pub policy: AttemptRuntimeFilterPolicyFacts,
@@ -129,12 +127,6 @@ pub(crate) enum RuntimeFilterProducerWait {
     /// Each producer task sees its own part, so all of them must finish.
     AllTasks,
 }
-#[derive(Clone, Debug)]
-pub(crate) enum AttemptRuntimeFilterCoverageFacts {
-    LeafWitnessId(u32),
-    AllOf(Vec<AttemptRuntimeFilterCoverageFacts>),
-    AnyOf(Vec<AttemptRuntimeFilterCoverageFacts>),
-}
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct AttemptRuntimeFilterPolicyFacts {
     pub max_contribution_bytes: u64,
@@ -146,7 +138,6 @@ pub(crate) struct AttemptRuntimeFilterDeploymentBindingFacts {
     pub channel_id: u32,
     pub fragment_id: u32,
     pub node_id: i32,
-    pub coverage_witness_id: Option<u32>,
     pub role: AttemptRuntimeFilterBindingRoleFacts,
     pub feedback_wait: Option<CoordinatorRuntimeFilterFeedbackWaitEligibility>,
     pub content_demand: bool,
@@ -182,35 +173,50 @@ impl AttemptRuntimeFilterFacts {
         let mut deployment_bindings = Vec::new();
         for binding in bindings {
             let filter = &plan.runtime_filters()[&binding.filter];
-            let (role, witness) = match binding.role {
+            let role = match binding.role {
                 novarocks_physical_plan::RuntimeFilterBindingRole::Producer(index) => {
-                    let producer = &filter.producers[index];
-                    (
-                        completed_producer_role(filter, producer)?,
-                        Some(producer.witness.get()),
-                    )
+                    completed_producer_role(filter, &filter.producers[index])?
                 }
                 novarocks_physical_plan::RuntimeFilterBindingRole::Consumer(index) => {
                     let consumer = &filter.consumers[index];
                     let scan_type = match consumer.target {
-                        novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField { .. }
-                        | novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
-                        | novarocks_physical_plan::RuntimeFilterConsumerTarget::ContentDemandScanField { .. } => {
+                        novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField {
+                            ..
+                        }
+                        | novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScan
+                        | novarocks_physical_plan::RuntimeFilterConsumerTarget::ContentDemandScan =>
+                        {
                             let value = consumer.endpoint.values.first().ok_or_else(|| {
-                                format!("runtime filter {} scan consumer has no value", filter.id.get())
+                                format!(
+                                    "runtime filter {} scan consumer has no value",
+                                    filter.id.get()
+                                )
                             })?;
-                            let fragment = plan.fragments().get(&consumer.endpoint.fragment).ok_or_else(|| {
-                                format!("runtime filter {} scan consumer names an absent fragment", filter.id.get())
-                            })?;
+                            let fragment = plan
+                                .fragments()
+                                .get(&consumer.endpoint.fragment)
+                                .ok_or_else(|| {
+                                    format!(
+                                        "runtime filter {} scan consumer names an absent fragment",
+                                        filter.id.get()
+                                    )
+                                })?;
                             let value = fragment.values().get(value).ok_or_else(|| {
-                                format!("runtime filter {} scan consumer names an absent value", filter.id.get())
+                                format!(
+                                    "runtime filter {} scan consumer names an absent value",
+                                    filter.id.get()
+                                )
                             })?;
                             Some(&value.ty)
                         }
-                        novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey { .. }
-                        | novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan { .. } => None,
+                        novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey {
+                            ..
+                        }
+                        | novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan => {
+                            None
+                        }
                     };
-                    (completed_consumer_role(consumer, scan_type)?, None)
+                    completed_consumer_role(consumer, scan_type)?
                 }
             };
             deployment_bindings.push(AttemptRuntimeFilterDeploymentBindingFacts {
@@ -218,19 +224,20 @@ impl AttemptRuntimeFilterFacts {
                 channel_id: filter.id.get(),
                 fragment_id: binding.fragment.get(),
                 node_id: wire_node_id(binding.node.get())?,
-                coverage_witness_id: witness,
                 role,
                 feedback_wait: None,
                 content_demand: match binding.role {
-                    novarocks_physical_plan::RuntimeFilterBindingRole::Consumer(index) =>
-                        matches!(filter.consumers[index].target,
-                            novarocks_physical_plan::RuntimeFilterConsumerTarget::ContentDemandScanField { .. }),
+                    novarocks_physical_plan::RuntimeFilterBindingRole::Consumer(index) => matches!(
+                        filter.consumers[index].target,
+                        novarocks_physical_plan::RuntimeFilterConsumerTarget::ContentDemandScan
+                    ),
                     novarocks_physical_plan::RuntimeFilterBindingRole::Producer(_) => false,
                 },
                 required_scope: match binding.role {
-                    novarocks_physical_plan::RuntimeFilterBindingRole::Consumer(index) =>
-                        matches!(filter.consumers[index].target,
-                            novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan { .. }),
+                    novarocks_physical_plan::RuntimeFilterBindingRole::Consumer(index) => matches!(
+                        filter.consumers[index].target,
+                        novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan
+                    ),
                     novarocks_physical_plan::RuntimeFilterBindingRole::Producer(_) => false,
                 },
             });
@@ -361,8 +368,6 @@ fn completed_channel(
     Ok(AttemptRuntimeFilterChannelFacts {
         channel_id: filter.id.get(),
         logical_domain,
-        availability_coverage: coverage_tree(&filter.availability_coverage)?,
-        terminal_coverage: coverage_tree(&filter.terminal_coverage)?,
         producer_wait: producer_wait(plan, filter)?,
         required_consumer_capabilities: completed_consumer_capabilities(filter),
         policy: AttemptRuntimeFilterPolicyFacts {
@@ -397,57 +402,6 @@ fn completed_consumer_capabilities(
     .enumerate()
     .filter_map(|(index, capability)| seen[index].then_some(capability))
     .collect()
-}
-
-/// Expand one coverage arena into the tree its consumer reads.
-///
-/// The arena is bounded and non-recursive, and every composite child precedes
-/// its parent, so this walk terminates without a visited set.
-fn coverage_tree(
-    coverage: &RuntimeFilterCoverage,
-) -> Result<AttemptRuntimeFilterCoverageFacts, String> {
-    fn expand(
-        coverage: &RuntimeFilterCoverage,
-        index: u32,
-    ) -> Result<AttemptRuntimeFilterCoverageFacts, String> {
-        let node = coverage
-            .nodes
-            .get(index as usize)
-            .ok_or_else(|| format!("runtime filter coverage names absent node {index}"))?;
-        Ok(match node {
-            RuntimeFilterCoverageNode::Witness(witness) => {
-                AttemptRuntimeFilterCoverageFacts::LeafWitnessId(witness.get())
-            }
-            RuntimeFilterCoverageNode::AllOf { children } => AttemptRuntimeFilterCoverageFacts::AllOf(
-                children
-                    .iter()
-                    .map(|child| {
-                        if *child >= index {
-                            return Err(format!(
-                                "runtime filter coverage node {index} names child {child} that does not precede it"
-                            ));
-                        }
-                        expand(coverage, *child)
-                    })
-                    .collect::<Result<Vec<_>, String>>()?,
-            ),
-            RuntimeFilterCoverageNode::AnyOf { children } => AttemptRuntimeFilterCoverageFacts::AnyOf(
-                children
-                    .iter()
-                    .map(|child| {
-                        if *child >= index {
-                            return Err(format!(
-                                "runtime filter coverage node {index} names child {child} that does not precede it"
-                            ));
-                        }
-                        expand(coverage, *child)
-                    })
-                    .collect::<Result<Vec<_>, String>>()?,
-            ),
-        })
-    }
-
-    expand(coverage, coverage.root)
 }
 
 fn completed_producer_role(
@@ -526,7 +480,7 @@ fn validate_consumer_target(
                 Err("a join probe runtime filter applies to a named join input".to_string())
             }
         },
-        PhysicalConsumerTarget::RequiredScopeScan { .. } => {
+        PhysicalConsumerTarget::RequiredScopeScan => {
             if scan_type.is_some() || consumer.apply_point != PhysicalApplyPoint::ScanSource {
                 return Err(
                     "required aggregate group scope must name the source without a scan field"
@@ -536,8 +490,8 @@ fn validate_consumer_target(
             Ok(())
         }
         PhysicalConsumerTarget::ScanField { .. }
-        | PhysicalConsumerTarget::ContentDemandScanField { .. }
-        | PhysicalConsumerTarget::AggregateTopNScanField { .. } => {
+        | PhysicalConsumerTarget::ContentDemandScan
+        | PhysicalConsumerTarget::AggregateTopNScan => {
             scan_type.ok_or_else(|| {
                 "a completed scan runtime filter has no pinned output type".to_string()
             })?;
@@ -565,9 +519,9 @@ fn consumer_target_facts(
             }
         },
         PhysicalConsumerTarget::ScanField { .. }
-        | PhysicalConsumerTarget::ContentDemandScanField { .. }
-        | PhysicalConsumerTarget::AggregateTopNScanField { .. }
-        | PhysicalConsumerTarget::RequiredScopeScan { .. } => {
+        | PhysicalConsumerTarget::ContentDemandScan
+        | PhysicalConsumerTarget::AggregateTopNScan
+        | PhysicalConsumerTarget::RequiredScopeScan => {
             AttemptRuntimeFilterConsumerTarget::SourceBoundary
         }
     }
@@ -756,24 +710,14 @@ mod tests {
     use novarocks_physical_plan::{
         JoinSide, RuntimeFilterApplyPoint as PhysicalApplyPoint, RuntimeFilterConsumer,
         RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterEqualityWitness,
-        RuntimeFilterEqualityWitnessId, RuntimeFilterNullSemantics, RuntimeFilterPolicy,
-        RuntimeFilterWitnessId, ValueId, ValueType,
+        RuntimeFilterEqualityWitnessId, RuntimeFilterNullSemantics, RuntimeFilterPolicy, ValueId,
+        ValueType,
     };
 
     use super::*;
 
-    fn witness_coverage(witness: u32) -> RuntimeFilterCoverage {
-        RuntimeFilterCoverage {
-            nodes: Box::from([RuntimeFilterCoverageNode::Witness(
-                RuntimeFilterWitnessId::new(witness),
-            )]),
-            root: 0,
-        }
-    }
-
     fn join_build_producer() -> RuntimeFilterProducer {
         RuntimeFilterProducer {
-            witness: RuntimeFilterWitnessId::new(1),
             endpoint: RuntimeFilterEndpoint {
                 fragment: PhysicalFragmentId::new(1),
                 node: NodeId::new(7),
@@ -793,8 +737,6 @@ mod tests {
                 ty: ValueType::new(DataType::Int64, false),
                 null_semantics: RuntimeFilterNullSemantics::NeverMatches,
             },
-            availability_coverage: witness_coverage(1),
-            terminal_coverage: witness_coverage(1),
             equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
                 id: RuntimeFilterEqualityWitnessId::new(1),
                 fragment: PhysicalFragmentId::new(1),
@@ -963,50 +905,5 @@ mod tests {
                 .unwrap_err()
                 .contains("is not on a hash join")
         );
-    }
-
-    /// Coverage is carried as an arena and read as a tree.
-    #[test]
-    fn coverage_expands_from_its_arena_in_the_order_it_was_written() {
-        let coverage = RuntimeFilterCoverage {
-            nodes: Box::from([
-                RuntimeFilterCoverageNode::Witness(RuntimeFilterWitnessId::new(4)),
-                RuntimeFilterCoverageNode::Witness(RuntimeFilterWitnessId::new(5)),
-                RuntimeFilterCoverageNode::AnyOf {
-                    children: Box::from([0, 1]),
-                },
-            ]),
-            root: 2,
-        };
-        let tree = coverage_tree(&coverage).expect("children precede their parent");
-        let AttemptRuntimeFilterCoverageFacts::AnyOf(children) = tree else {
-            panic!("the root is an any-of");
-        };
-        assert_eq!(children.len(), 2);
-        assert!(matches!(
-            children[0],
-            AttemptRuntimeFilterCoverageFacts::LeafWitnessId(4)
-        ));
-        assert!(matches!(
-            children[1],
-            AttemptRuntimeFilterCoverageFacts::LeafWitnessId(5)
-        ));
-    }
-
-    /// A composite that names a node at or after itself is refused rather
-    /// than walked, because walking it need not terminate.
-    #[test]
-    fn coverage_that_names_a_child_after_its_parent_is_refused() {
-        let coverage = RuntimeFilterCoverage {
-            nodes: Box::from([
-                RuntimeFilterCoverageNode::AllOf {
-                    children: Box::from([1]),
-                },
-                RuntimeFilterCoverageNode::Witness(RuntimeFilterWitnessId::new(6)),
-            ]),
-            root: 0,
-        };
-        let error = coverage_tree(&coverage).expect_err("a forward child is not walkable");
-        assert!(error.contains("does not precede it"), "{error}");
     }
 }

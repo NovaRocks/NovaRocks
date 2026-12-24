@@ -2029,7 +2029,7 @@ fn ordered_aggregate_topn_compile_preserves_exact_endpoints() {
                 let consumer = &filter.consumers[0];
                 assert!(matches!(
                     consumer.target,
-                    RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
+                    RuntimeFilterConsumerTarget::AggregateTopNScan
                 ));
                 let scan_fragment = &plan.fragments()[&consumer.endpoint.fragment];
                 let scan = &scan_fragment.nodes()[&consumer.endpoint.node];

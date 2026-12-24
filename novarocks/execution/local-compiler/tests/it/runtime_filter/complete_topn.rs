@@ -260,8 +260,7 @@ fn complete_cross_fragment() -> (Arc<FragmentPackage>, Arc<FragmentPackage>) {
     );
     filter.consumers[0].endpoint.fragment = PROBE;
     filter.consumers[0].endpoint.values = Box::from([keys[0]]);
-    filter.consumers[0].target =
-        RuntimeFilterConsumerTarget::AggregateTopNScanField { producer: WITNESS };
+    filter.consumers[0].target = RuntimeFilterConsumerTarget::AggregateTopNScan;
     let mut plan = PlanBuilder::new(PlanVersionId::try_new([7; 16]).unwrap());
     plan.add_fragment(scan_fragment).unwrap();
     plan.add_fragment(aggregate_fragment).unwrap();
@@ -471,7 +470,7 @@ fn complete_multi_scan_union(local_groups: bool) -> Arc<FragmentPackage> {
         let mut consumer = filter.consumers[0].clone();
         consumer.endpoint.node = node;
         consumer.endpoint.values = Box::from([scan_keys[ordinal]]);
-        consumer.target = RuntimeFilterConsumerTarget::AggregateTopNScanField { producer: WITNESS };
+        consumer.target = RuntimeFilterConsumerTarget::AggregateTopNScan;
         consumers.push(consumer);
     }
     filter.consumers = consumers.into_boxed_slice();

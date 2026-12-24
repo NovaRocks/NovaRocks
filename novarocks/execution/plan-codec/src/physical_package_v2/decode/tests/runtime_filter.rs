@@ -153,29 +153,13 @@ fn test_hash_scheme(seed: u8) -> novarocks_physical_plan::HashPartitionScheme {
     }
 }
 
-fn test_runtime_filter_coverage(
-    witness: novarocks_physical_plan::RuntimeFilterWitnessId,
-) -> novarocks_physical_plan::RuntimeFilterCoverage {
-    use novarocks_physical_plan::RuntimeFilterCoverageNode;
-
-    novarocks_physical_plan::RuntimeFilterCoverage {
-        nodes: Box::from([
-            RuntimeFilterCoverageNode::Witness(witness),
-            RuntimeFilterCoverageNode::AllOf {
-                children: Box::from([0]),
-            },
-        ]),
-        root: 1,
-    }
-}
-
 pub(super) fn finish_join_build_filter_plan() -> PhysicalPlan {
     use novarocks_physical_plan::{
         EdgeDestination, EdgePartitioning, EdgeSource, RuntimeFilter, RuntimeFilterApplyPoint,
         RuntimeFilterArtifactCapability, RuntimeFilterConsumer, RuntimeFilterConsumerActivation,
         RuntimeFilterConsumerTarget, RuntimeFilterDomain, RuntimeFilterEqualityWitness,
         RuntimeFilterEqualityWitnessId, RuntimeFilterId, RuntimeFilterPolicy,
-        RuntimeFilterProducer, RuntimeFilterProducerTarget, RuntimeFilterWitnessId,
+        RuntimeFilterProducer, RuntimeFilterProducerTarget,
     };
 
     let left_fragment = FragmentId::new(40);
@@ -372,7 +356,6 @@ pub(super) fn finish_join_build_filter_plan() -> PhysicalPlan {
         )
         .unwrap();
 
-    let witness = RuntimeFilterWitnessId::new(40);
     let equality = RuntimeFilterEqualityWitnessId::new(40);
     let filter = RuntimeFilter {
         id: filter_id,
@@ -380,8 +363,6 @@ pub(super) fn finish_join_build_filter_plan() -> PhysicalPlan {
             ty: ty.clone(),
             null_semantics: novarocks_physical_plan::RuntimeFilterNullSemantics::NeverMatches,
         },
-        availability_coverage: test_runtime_filter_coverage(witness),
-        terminal_coverage: test_runtime_filter_coverage(witness),
         equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
             id: equality,
             fragment: join_fragment,
@@ -390,7 +371,6 @@ pub(super) fn finish_join_build_filter_plan() -> PhysicalPlan {
             domain_side: JoinSide::Right,
         }]),
         producers: Box::from([RuntimeFilterProducer {
-            witness,
             endpoint: novarocks_physical_plan::RuntimeFilterEndpoint {
                 fragment: join_fragment,
                 node: join,

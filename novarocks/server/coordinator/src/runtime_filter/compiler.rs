@@ -9,7 +9,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use crate::query_execution::artifact::RuntimeFilterScheduledView;
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::query_execution::preparation::runtime_filter_view::{
-    RuntimeFilterArtifactCapability, RuntimeFilterConsumerActivation, RuntimeFilterCoverageFacts,
+    RuntimeFilterArtifactCapability, RuntimeFilterConsumerActivation,
     RuntimeFilterDeploymentBindingRoleFacts, RuntimeFilterDeploymentFactsView,
     RuntimeFilterLateApplyGranularity,
 };
@@ -66,8 +66,6 @@ struct ChannelSpec {
     channel_id: u32,
     logical_domain: filter::RuntimeFilterLogicalDomain,
     membership_schema_digest: Option<[u8; 32]>,
-    availability_coverage: filter::RuntimeFilterCoverage,
-    terminal_coverage: filter::RuntimeFilterCoverage,
     producer_wait: RuntimeFilterProducerWait,
     required_capabilities: BTreeSet<Capability>,
     policy: filter::RuntimeFilterPolicyRequirement,
@@ -79,7 +77,6 @@ struct BindingSpec {
     channel_id: u32,
     fragment_id: u32,
     node_id: i32,
-    witness: Option<u32>,
     role: BindingRole,
     feedback_wait: Option<CoordinatorRuntimeFilterFeedbackWaitEligibility>,
     content_demand: bool,
@@ -362,8 +359,6 @@ fn materialize_channels(
 
             execution_types: Some(encoded_domain.execution_types()),
         };
-        let availability_coverage = coverage(fact.availability_coverage())?;
-        let terminal_coverage = coverage(fact.terminal_coverage())?;
         let required_capabilities = unique_capabilities(fact.required_consumer_capabilities())?;
         let policy = fact.policy();
         if policy.max_contribution_bytes == 0 || policy.max_artifact_bytes == 0 {
@@ -375,8 +370,6 @@ fn materialize_channels(
             channel_id,
             logical_domain,
             membership_schema_digest: encoded_domain.membership_schema_digest(),
-            availability_coverage,
-            terminal_coverage,
             producer_wait: fact.producer_wait(),
             required_capabilities,
             policy: filter::RuntimeFilterPolicyRequirement {
@@ -440,41 +433,23 @@ fn materialize_bindings(
             )));
         }
         let role = match fact.role() {
-            RuntimeFilterDeploymentBindingRoleFacts::Producer => {
-                require_nonzero(
-                    fact.coverage_witness_id().ok_or_else(|| {
-                        compilation_error(format!(
-                            "runtime filter producer binding {binding_id} has no coverage witness"
-                        ))
-                    })?,
-                    "coverage witness id",
-                )?;
-                BindingRole::Producer
-            }
+            RuntimeFilterDeploymentBindingRoleFacts::Producer => BindingRole::Producer,
             RuntimeFilterDeploymentBindingRoleFacts::Consumer {
                 capabilities,
                 activation,
                 feedback_scan_type,
                 ..
-            } => {
-                if fact.coverage_witness_id().is_some() {
-                    return Err(compilation_error(format!(
-                        "runtime filter consumer binding {binding_id} unexpectedly carries a coverage witness"
-                    )));
-                }
-                BindingRole::Consumer {
-                    capabilities: unique_capabilities(capabilities)?,
-                    activation: activation_wire(activation),
-                    feedback_scan_type,
-                }
-            }
+            } => BindingRole::Consumer {
+                capabilities: unique_capabilities(capabilities)?,
+                activation: activation_wire(activation),
+                feedback_scan_type,
+            },
         };
         let spec = BindingSpec {
             binding_id,
             channel_id,
             fragment_id: fact.fragment_id(),
             node_id: fact.node_id(),
-            witness: fact.coverage_witness_id(),
             role,
             feedback_wait: fact.feedback_wait(),
             content_demand: fact.content_demand(),
@@ -500,13 +475,10 @@ fn validate_channel_bindings(
     bindings: &ChannelBindings<'_>,
 ) -> Result<(), DistributedQueryError> {
     for (&channel_id, channel) in channels {
-        let mut producers = BTreeSet::new();
-        let mut consumers = BTreeSet::new();
+        let (mut producers, mut consumers) = (0_usize, 0_usize);
         for binding in bindings.get(&channel_id).into_iter().flatten() {
             match &binding.role {
-                BindingRole::Producer => {
-                    producers.insert(binding.witness.expect("producer witness validated"));
-                }
+                BindingRole::Producer => producers += 1,
                 BindingRole::Consumer { capabilities, .. } => {
                     if !channel.required_capabilities.is_subset(capabilities) {
                         return Err(compilation_error(format!(
@@ -514,27 +486,13 @@ fn validate_channel_bindings(
                             binding.binding_id
                         )));
                     }
-                    consumers.insert(binding.binding_id);
+                    consumers += 1;
                 }
             }
         }
-        if producers.is_empty() || consumers.is_empty() {
+        if producers != 1 || consumers == 0 {
             return Err(compilation_error(format!(
-                "runtime filter channel {channel_id} lacks a producer or consumer binding"
-            )));
-        }
-        let mut leaves = BTreeSet::new();
-        coverage_leaves(&channel.availability_coverage, &mut leaves)?;
-        if leaves != producers {
-            return Err(compilation_error(format!(
-                "runtime filter channel {channel_id} availability coverage does not match producer witnesses"
-            )));
-        }
-        let mut terminal = BTreeSet::new();
-        coverage_leaves(&channel.terminal_coverage, &mut terminal)?;
-        if !terminal.is_subset(&producers) {
-            return Err(compilation_error(format!(
-                "runtime filter channel {channel_id} terminal coverage references an unknown witness"
+                "runtime filter channel {channel_id} needs one producer and at least one consumer binding, found {producers} and {consumers}"
             )));
         }
     }
@@ -938,14 +896,6 @@ fn core_channel(
     }
     let mut producers = Vec::new();
     for binding_id in producer_ids {
-        let binding = bindings
-            .get(&binding_id)
-            .expect("role bindings come from sealed bindings");
-        let witness = binding.witness.ok_or_else(|| {
-            compilation_error(format!(
-                "runtime filter producer binding {binding_id} lacks a witness"
-            ))
-        })?;
         let mut expected = BTreeSet::new();
         if role.aggregator == Some(participant) {
             for (_, tasks) in instances.range(
@@ -968,7 +918,6 @@ fn core_channel(
         }
         producers.push(filter::RuntimeFilterProducerDeployment {
             binding_id,
-            coverage_witness_id: witness,
             expected_tasks: expected.into_iter().map(unique_id_wire).collect(),
         });
     }
@@ -1051,8 +1000,6 @@ fn core_channel(
     Ok(filter::RuntimeFilterChannelDeployment {
         channel_id: channel.channel_id,
         logical_domain: Some(channel.logical_domain.clone()),
-        availability_coverage: Some(channel.availability_coverage.clone()),
-        terminal_coverage: Some(channel.terminal_coverage.clone()),
         policy: Some(channel.policy),
         producers,
         consumers,
@@ -1194,74 +1141,6 @@ fn routing_edge(
         peer: Some(peer),
         allowed_kinds,
     })
-}
-
-fn coverage(
-    value: RuntimeFilterCoverageFacts,
-) -> Result<filter::RuntimeFilterCoverage, DistributedQueryError> {
-    use filter::runtime_filter_coverage::Kind;
-    let kind = match value {
-        RuntimeFilterCoverageFacts::LeafWitnessId(id) => {
-            Kind::LeafWitnessId(require_nonzero(id, "coverage witness id")?)
-        }
-        RuntimeFilterCoverageFacts::AllOf(children) => {
-            if children.is_empty() {
-                return Err(compilation_error(
-                    "runtime filter AllOf coverage must be nonempty",
-                ));
-            }
-            Kind::AllOf(filter::RuntimeFilterCoverageAllOf {
-                children: children
-                    .into_iter()
-                    .map(coverage)
-                    .collect::<Result<_, _>>()?,
-            })
-        }
-        RuntimeFilterCoverageFacts::AnyOf(children) => {
-            if children.is_empty() {
-                return Err(compilation_error(
-                    "runtime filter AnyOf coverage must be nonempty",
-                ));
-            }
-            Kind::AnyOf(filter::RuntimeFilterCoverageAnyOf {
-                children: children
-                    .into_iter()
-                    .map(coverage)
-                    .collect::<Result<_, _>>()?,
-            })
-        }
-    };
-    Ok(filter::RuntimeFilterCoverage { kind: Some(kind) })
-}
-
-fn coverage_leaves(
-    coverage: &filter::RuntimeFilterCoverage,
-    output: &mut BTreeSet<u32>,
-) -> Result<(), DistributedQueryError> {
-    match coverage
-        .kind
-        .as_ref()
-        .ok_or_else(|| compilation_error("runtime filter coverage is missing its kind"))?
-    {
-        filter::runtime_filter_coverage::Kind::LeafWitnessId(id) => {
-            if !output.insert(require_nonzero(*id, "coverage witness id")?) {
-                return Err(compilation_error(format!(
-                    "runtime filter coverage repeats witness {id}"
-                )));
-            }
-        }
-        filter::runtime_filter_coverage::Kind::AllOf(all) => {
-            for child in &all.children {
-                coverage_leaves(child, output)?;
-            }
-        }
-        filter::runtime_filter_coverage::Kind::AnyOf(any) => {
-            for child in &any.children {
-                coverage_leaves(child, output)?;
-            }
-        }
-    }
-    Ok(())
 }
 
 fn unique_capabilities(
@@ -1470,8 +1349,6 @@ mod tests {
                 execution_types: None,
             },
             membership_schema_digest,
-            availability_coverage: filter::RuntimeFilterCoverage::default(),
-            terminal_coverage: filter::RuntimeFilterCoverage::default(),
             producer_wait: RuntimeFilterProducerWait::AllTasks,
             required_capabilities: BTreeSet::new(),
             policy: filter::RuntimeFilterPolicyRequirement::default(),
@@ -1479,21 +1356,10 @@ mod tests {
     }
 
     fn broadcast_channel(id: u32) -> ChannelSpec {
-        use filter::{
-            RuntimeFilterCoverage, RuntimeFilterCoverageAnyOf, runtime_filter_coverage::Kind,
-        };
         let mut channel = membership_channel(Some([9; 32]));
         channel.channel_id = id;
         channel.policy.max_contribution_bytes = 4096;
         channel.producer_wait = RuntimeFilterProducerWait::AnyReplica;
-        channel.terminal_coverage = RuntimeFilterCoverage {
-            kind: Some(Kind::AnyOf(RuntimeFilterCoverageAnyOf {
-                children: vec![RuntimeFilterCoverage {
-                    kind: Some(Kind::LeafWitnessId(7)),
-                }],
-            })),
-        };
-        channel.availability_coverage = channel.terminal_coverage.clone();
         channel
     }
 
@@ -1503,7 +1369,6 @@ mod tests {
             channel_id,
             fragment_id: binding_id,
             node_id: 1,
-            witness: producer.then_some(7),
             role: if producer {
                 BindingRole::Producer
             } else {
@@ -1602,9 +1467,6 @@ mod tests {
 
     #[test]
     fn temporal_scan_wait_is_checked_only_for_required_scope() {
-        use filter::{
-            RuntimeFilterCoverage, RuntimeFilterCoverageAllOf, runtime_filter_coverage::Kind,
-        };
         use novarocks_scalar_types::{
             FunctionValueType, TemporalPrecision, TemporalType, ValueKind, ValueLayout,
             ValueTypeRef, ValueTypeStorageLifetime,
@@ -1650,14 +1512,6 @@ mod tests {
 
         scan.required_scope = true;
         let mut channel = broadcast_channel(7);
-        channel.terminal_coverage = RuntimeFilterCoverage {
-            kind: Some(Kind::AllOf(RuntimeFilterCoverageAllOf {
-                children: vec![RuntimeFilterCoverage {
-                    kind: Some(Kind::LeafWitnessId(7)),
-                }],
-            })),
-        };
-        channel.availability_coverage = channel.terminal_coverage.clone();
         channel.producer_wait = RuntimeFilterProducerWait::AllTasks;
         assert!(
             compile(channel.clone(), scan.clone())
@@ -1679,18 +1533,7 @@ mod tests {
 
     #[test]
     fn direct_and_aggregated_routes_project_only_the_participants_actual_edges() {
-        use filter::{
-            RuntimeFilterCoverage, RuntimeFilterCoverageAllOf, runtime_filter_coverage::Kind,
-        };
         let mut aggregate = broadcast_channel(13);
-        aggregate.availability_coverage = RuntimeFilterCoverage {
-            kind: Some(Kind::AllOf(RuntimeFilterCoverageAllOf {
-                children: vec![RuntimeFilterCoverage {
-                    kind: Some(Kind::LeafWitnessId(7)),
-                }],
-            })),
-        };
-        aggregate.terminal_coverage = aggregate.availability_coverage.clone();
         aggregate.producer_wait = RuntimeFilterProducerWait::AllTasks;
         let channels = BTreeMap::from([(7, broadcast_channel(7)), (13, aggregate)]);
         let mut bindings = BTreeMap::new();
@@ -1889,28 +1732,7 @@ mod tests {
 
     /// One filter as `materialize_channels` and `materialize_bindings` state it.
     fn sourced_channel(source: Source) -> (ChannelSpec, BindingSpec, BindingSpec) {
-        use filter::{
-            RuntimeFilterCoverage, RuntimeFilterCoverageAllOf, runtime_filter_coverage::Kind,
-        };
         let mut channel = broadcast_channel(7);
-        let leaf = RuntimeFilterCoverage {
-            kind: Some(Kind::LeafWitnessId(7)),
-        };
-        match source {
-            Source::BroadcastJoin => {}
-            Source::ColocatedJoin | Source::SingletonJoin => channel.terminal_coverage = leaf,
-            Source::PartitionedJoin
-            | Source::ContentDemand
-            | Source::RequiredScope
-            | Source::AggregateTopN => {
-                channel.terminal_coverage = RuntimeFilterCoverage {
-                    kind: Some(Kind::AllOf(RuntimeFilterCoverageAllOf {
-                        children: vec![leaf],
-                    })),
-                };
-            }
-        }
-        channel.availability_coverage = channel.terminal_coverage.clone();
         if !matches!(source, Source::BroadcastJoin) {
             channel.producer_wait = RuntimeFilterProducerWait::AllTasks;
         }

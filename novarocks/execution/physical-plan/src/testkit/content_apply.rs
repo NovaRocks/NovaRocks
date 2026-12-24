@@ -273,26 +273,13 @@ pub fn runtime_filter_content_apply_fixture() -> (Fragment, RuntimeFilter) {
     let NodeKind::ContentApply(spec) = &apply.kind else {
         unreachable!()
     };
-    let witness = RuntimeFilterWitnessId::new(1);
-    let coverage = RuntimeFilterCoverage {
-        nodes: Box::new([
-            RuntimeFilterCoverageNode::Witness(witness),
-            RuntimeFilterCoverageNode::AllOf {
-                children: Box::new([0]),
-            },
-        ]),
-        root: 1,
-    };
     let filter = RuntimeFilter {
         id: RuntimeFilterId::new(1),
         domain: RuntimeFilterDomain::Membership {
             ty: ty(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
         },
-        availability_coverage: coverage.clone(),
-        terminal_coverage: coverage,
         producers: Box::new([RuntimeFilterProducer {
-            witness,
             endpoint: RuntimeFilterEndpoint {
                 fragment: fragment.id(),
                 node: apply.id,
@@ -313,7 +300,7 @@ pub fn runtime_filter_content_apply_fixture() -> (Fragment, RuntimeFilter) {
                 RuntimeFilterArtifactCapability::Membership,
                 RuntimeFilterArtifactCapability::EmptyDomain,
             ]),
-            target: RuntimeFilterConsumerTarget::ContentDemandScanField { producer: witness },
+            target: RuntimeFilterConsumerTarget::ContentDemandScan,
         }]),
         equality_witnesses: Box::default(),
         policy: RuntimeFilterPolicy {

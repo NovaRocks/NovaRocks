@@ -98,22 +98,6 @@ message RuntimeFilterQueryLifecycleOptions {
   uint64 transport_deadline_ms = 5;
 }
 
-message RuntimeFilterCoverage {
-  oneof kind {
-    uint32 leaf_witness_id = 1;
-    RuntimeFilterCoverageAllOf all_of = 2;
-    RuntimeFilterCoverageAnyOf any_of = 3;
-  }
-}
-
-message RuntimeFilterCoverageAllOf {
-  repeated RuntimeFilterCoverage children = 1;
-}
-
-message RuntimeFilterCoverageAnyOf {
-  repeated RuntimeFilterCoverage children = 1;
-}
-
 message RuntimeFilterPolicyRequirement {
   uint64 max_contribution_bytes = 1;
   uint64 max_artifact_bytes = 2;
@@ -139,7 +123,8 @@ message RuntimeFilterConsumerArtifactProfile {
 
 message RuntimeFilterProducerDeployment {
   uint32 binding_id = 1;
-  uint32 coverage_witness_id = 2;
+  reserved 2;
+  reserved "coverage_witness_id";
   repeated novarocks.common.UniqueId expected_tasks = 3;
 }
 
@@ -190,11 +175,10 @@ message RuntimeFilterLogicalDomain {
 message RuntimeFilterChannelDeployment {
   uint32 channel_id = 1;
   RuntimeFilterLogicalDomain logical_domain = 2;
-  reserved 3, 6, 7, 8, 10, 11;
-  reserved "lifecycle", "reduction", "allowed_contribution_kinds", "completion_requirement",
-      "core_budget", "materialization_policy";
-  RuntimeFilterCoverage availability_coverage = 4;
-  RuntimeFilterCoverage terminal_coverage = 5;
+  reserved 3, 4, 5, 6, 7, 8, 10, 11;
+  reserved "lifecycle", "availability_coverage", "terminal_coverage", "reduction",
+      "allowed_contribution_kinds", "completion_requirement", "core_budget",
+      "materialization_policy";
   RuntimeFilterPolicyRequirement policy = 9;
   repeated RuntimeFilterProducerDeployment producers = 12;
   repeated RuntimeFilterConsumerDeployment consumers = 13;

@@ -211,9 +211,7 @@ fn with_scope_gate(
     gate.consumers[0].binding_id = NonZeroU32::new(40).unwrap();
     let consumer = &mut gate.consumers[0].consumer;
     consumer.endpoint.values = Box::default();
-    consumer.target = RuntimeFilterConsumerTarget::RequiredScopeScan {
-        producer: RuntimeFilterWitnessId::new(35),
-    };
+    consumer.target = RuntimeFilterConsumerTarget::RequiredScopeScan;
     input.cuts.runtime_filters = Box::from([input.cuts.runtime_filters[0].clone(), gate]);
     FragmentPackage::try_new(input, ADMISSION, &FixtureControl).unwrap()
 }

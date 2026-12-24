@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inspect the internal coverage matrix and change attachment order in private plan parts.
+//! Inspect the internal target matrix and change attachment order in private plan parts.
 
 use crate::testkit::runtime_filter_binding::legacy_v1_numbering;
 use crate::testkit::runtime_filter_binding::{
@@ -26,22 +26,21 @@ use crate::*;
 use std::collections::BTreeMap;
 
 #[test]
-fn content_demand_binding_rejects_any_producer_coverage() {
+fn content_demand_binding_rejects_an_ordinary_scan_field() {
     let (_, mut filter) = crate::testkit::content_apply::runtime_filter_content_apply_fixture();
     let mut errors = crate::validation::ValidationContext::new();
-    crate::validation::validate_runtime_filter_matrix(&filter, true, "content demand", &mut errors);
+    crate::validation::validate_runtime_filter_matrix(&filter, "content demand", &mut errors);
     assert!(errors.into_vec().is_empty());
-    filter.availability_coverage.nodes[1] = RuntimeFilterCoverageNode::AnyOf {
-        children: Box::new([0]),
+    filter.consumers[0].target = RuntimeFilterConsumerTarget::ScanField {
+        equality: RuntimeFilterEqualityWitnessId::new(1),
     };
-    filter.terminal_coverage = filter.availability_coverage.clone();
     let mut errors = crate::validation::ValidationContext::new();
-    crate::validation::validate_runtime_filter_matrix(&filter, true, "content demand", &mut errors);
+    crate::validation::validate_runtime_filter_matrix(&filter, "content demand", &mut errors);
     assert!(
         errors
             .into_vec()
             .iter()
-            .any(|error| error.message().contains("AllOf coverage"))
+            .any(|error| error.message().contains("one target scan field"))
     );
 }
 

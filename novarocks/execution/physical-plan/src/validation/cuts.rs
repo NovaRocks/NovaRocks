@@ -212,7 +212,6 @@ pub(crate) fn local_filter(
                 let producer = &source.producers[i];
                 producers.push(crate::FragmentRuntimeFilterProducer {
                     binding_id,
-                    witness: producer.witness,
                     endpoint: producer.endpoint.clone(),
                     apply_point: producer.apply_point,
                     target: producer.target,
@@ -1550,10 +1549,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                     "runtime filter consumer belongs to another fragment",
                 ));
             } else {
-                if matches!(
-                    consumer.target,
-                    crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
-                ) {
+                if consumer.is_required_scope_scan() {
                     if !scope_scans.insert(consumer.endpoint.node) {
                         errors.push(ValidationError::new(
                             path,
@@ -1597,48 +1593,4 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
         }
     }
     work.flush()
-}
-
-pub(crate) fn validate_runtime_filter_join_coverage(
-    fragment: &Fragment,
-    filter: &crate::RuntimeFilter,
-    producer: &crate::RuntimeFilterProducer,
-    path: &str,
-    errors: &mut ValidationContext,
-) {
-    if !matches!(
-        producer.target,
-        crate::RuntimeFilterProducerTarget::JoinBuildKey { .. }
-    ) {
-        return;
-    }
-    let Some(node) = fragment.nodes().get(&producer.endpoint.node) else {
-        return;
-    };
-    let NodeKind::HashJoin { distribution, .. } = node.kind else {
-        return;
-    };
-    let matches_shape = |coverage: &crate::RuntimeFilterCoverage| match distribution {
-        crate::JoinDistribution::BroadcastBuild => matches!(
-            coverage.nodes.as_ref(),
-            [crate::RuntimeFilterCoverageNode::Witness(witness), crate::RuntimeFilterCoverageNode::AnyOf { children }]
-                if *witness == producer.witness && children.as_ref() == [0] && coverage.root == 1
-        ),
-        crate::JoinDistribution::Partitioned => matches!(
-            coverage.nodes.as_ref(),
-            [crate::RuntimeFilterCoverageNode::Witness(witness), crate::RuntimeFilterCoverageNode::AllOf { children }]
-                if *witness == producer.witness && children.as_ref() == [0] && coverage.root == 1
-        ),
-        crate::JoinDistribution::Colocated | crate::JoinDistribution::Singleton => matches!(
-            coverage.nodes.as_ref(),
-            [crate::RuntimeFilterCoverageNode::Witness(witness)]
-                if *witness == producer.witness && coverage.root == 0
-        ),
-    };
-    if !matches_shape(&filter.availability_coverage) || !matches_shape(&filter.terminal_coverage) {
-        errors.push(ValidationError::new(
-            path,
-            "runtime filter coverage shape differs from its exact join execution mode",
-        ));
-    }
 }

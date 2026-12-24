@@ -219,14 +219,6 @@ impl RuntimeFilterChannelDeploymentFacts<'_> {
         RuntimeFilterLogicalDomainFacts::from_attempt(&self.channel.logical_domain)
     }
 
-    pub fn availability_coverage(self) -> RuntimeFilterCoverageFacts {
-        RuntimeFilterCoverageFacts::from_attempt(&self.channel.availability_coverage)
-    }
-
-    pub fn terminal_coverage(self) -> RuntimeFilterCoverageFacts {
-        RuntimeFilterCoverageFacts::from_attempt(&self.channel.terminal_coverage)
-    }
-
     pub(crate) fn producer_wait(self) -> attempt_facts::RuntimeFilterProducerWait {
         self.channel.producer_wait
     }
@@ -263,28 +255,6 @@ impl RuntimeFilterNullSemantics {
     }
 }
 
-pub enum RuntimeFilterCoverageFacts {
-    LeafWitnessId(u32),
-    AllOf(Vec<RuntimeFilterCoverageFacts>),
-    AnyOf(Vec<RuntimeFilterCoverageFacts>),
-}
-
-impl RuntimeFilterCoverageFacts {
-    fn from_attempt(coverage: &attempt_facts::AttemptRuntimeFilterCoverageFacts) -> Self {
-        match coverage {
-            attempt_facts::AttemptRuntimeFilterCoverageFacts::LeafWitnessId(witness) => {
-                Self::LeafWitnessId(*witness)
-            }
-            attempt_facts::AttemptRuntimeFilterCoverageFacts::AllOf(children) => {
-                Self::AllOf(children.iter().map(Self::from_attempt).collect())
-            }
-            attempt_facts::AttemptRuntimeFilterCoverageFacts::AnyOf(children) => {
-                Self::AnyOf(children.iter().map(Self::from_attempt).collect())
-            }
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub struct RuntimeFilterPolicyFacts {
     pub max_contribution_bytes: u64,
@@ -311,10 +281,6 @@ impl RuntimeFilterDeploymentBindingFacts<'_> {
 
     pub fn node_id(self) -> i32 {
         self.binding.node_id
-    }
-
-    pub fn coverage_witness_id(self) -> Option<u32> {
-        self.binding.coverage_witness_id
     }
 
     pub(crate) fn feedback_wait(

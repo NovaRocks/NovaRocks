@@ -46,23 +46,6 @@ pub fn single_copy() -> PhysicalProperties {
     }
 }
 
-pub fn any_of(witnesses: &[RuntimeFilterWitnessId]) -> RuntimeFilterCoverage {
-    let mut nodes = witnesses
-        .iter()
-        .copied()
-        .map(RuntimeFilterCoverageNode::Witness)
-        .collect::<Vec<_>>();
-    nodes.push(RuntimeFilterCoverageNode::AnyOf {
-        children: (0..u32::try_from(witnesses.len()).unwrap())
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-    });
-    RuntimeFilterCoverage {
-        root: u32::try_from(nodes.len() - 1).unwrap(),
-        nodes: nodes.into_boxed_slice(),
-    }
-}
-
 pub fn append_single_copy_literal(
     builder: &mut FragmentBuilder,
     fixture_constants: &mut crate::testkit::constant_fixture::ConstantFixture,
@@ -246,14 +229,12 @@ pub fn equality(id: u32, fragment: FragmentId, join: NodeId) -> RuntimeFilterEqu
 }
 
 pub fn producer(
-    witness: u32,
     equality: u32,
     fragment: FragmentId,
     join: NodeId,
     build_value: ValueId,
 ) -> RuntimeFilterProducer {
     RuntimeFilterProducer {
-        witness: RuntimeFilterWitnessId::new(witness),
         endpoint: RuntimeFilterEndpoint {
             fragment,
             node: join,
@@ -296,19 +277,12 @@ pub fn filter(
     producers: Box<[RuntimeFilterProducer]>,
     consumers: Box<[RuntimeFilterConsumer]>,
 ) -> RuntimeFilter {
-    let witnesses = producers
-        .iter()
-        .map(|producer| producer.witness)
-        .collect::<Vec<_>>();
-    let coverage = any_of(&witnesses);
     RuntimeFilter {
         id,
         domain: RuntimeFilterDomain::Membership {
             ty: ty(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        availability_coverage: coverage.clone(),
-        terminal_coverage: coverage,
         equality_witnesses: equalities,
         producers,
         consumers,
@@ -445,7 +419,7 @@ pub fn acyclic_cross_fragment_fixture(
     let filter = filter(
         filter_id,
         Box::from([equality(410, target_fragment, join)]),
-        Box::from([producer(410, 410, target_fragment, join, build.1)]),
+        Box::from([producer(410, target_fragment, join, build.1)]),
         Box::from([blocking_consumer(410, target_fragment, join, probe.1)]),
     );
 

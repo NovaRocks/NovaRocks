@@ -888,15 +888,8 @@ fn count_star_join_with(
         }]),
     })
     .unwrap();
-    plan.add_runtime_filter(join_filter(
-        Rf::blocking(),
-        JoinDistribution::BroadcastBuild,
-        PROBE,
-        imported,
-        PROBE,
-        scan[0],
-    ))
-    .unwrap();
+    plan.add_runtime_filter(join_filter(Rf::blocking(), PROBE, imported, PROBE, scan[0]))
+        .unwrap();
     let plan = plan
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the COUNT(*) runtime-filter plan validates: {error:?}"));

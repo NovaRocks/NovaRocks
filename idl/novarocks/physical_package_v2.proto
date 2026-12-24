@@ -1362,23 +1362,15 @@ message RuntimeFilterConsumerTarget {
   oneof kind {
     uint32 join_probe_equality_id = 1;
     RuntimeFilterScanField scan_field = 2;
-    RuntimeFilterAggregateTopNScanField aggregate_topn_scan_field = 3;
-    RuntimeFilterContentDemandScanField content_demand_scan_field = 4;
-    uint32 required_scope_scan_witness_id = 5;
+    novarocks.physical_control_v2.Empty aggregate_topn_scan = 6;
+    novarocks.physical_control_v2.Empty content_demand_scan = 7;
+    novarocks.physical_control_v2.Empty required_scope_scan = 8;
   }
+  reserved 3, 4, 5;
+  reserved "aggregate_topn_scan_field", "content_demand_scan_field", "required_scope_scan_witness_id";
 }
 message RuntimeFilterScanField {
   optional uint32 equality_id = 1;
-  reserved 2;
-  reserved "lineage";
-}
-message RuntimeFilterAggregateTopNScanField {
-  optional uint32 producer_witness_id = 1;
-  reserved 2;
-  reserved "lineage";
-}
-message RuntimeFilterContentDemandScanField {
-  optional uint32 producer_witness_id = 1;
   reserved 2;
   reserved "lineage";
 }
@@ -1390,11 +1382,10 @@ message RuntimeFilterEqualityWitness {
   JoinSide domain_side = 5;
 }
 message RuntimeFilterProducer {
-  optional uint32 witness_id = 1;
   RuntimeFilterEndpoint endpoint = 2;
   RuntimeFilterApplyPoint apply_point = 3;
-  reserved 4, 5, 6;
-  reserved "contribution_kinds", "completion", "progress";
+  reserved 1, 4, 5, 6;
+  reserved "witness_id", "contribution_kinds", "completion", "progress";
   RuntimeFilterProducerTarget target = 7;
   optional uint32 binding_id = 8;
 }

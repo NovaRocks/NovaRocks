@@ -99,7 +99,6 @@ fn runtime_filter_wait_cycle_downgrades_only_the_cyclic_consumer() {
     let outer_node = fragment.nodes().get(&fragment.root()).unwrap();
     let inner_node = fragment.nodes().get(&outer_node.inputs[0]).unwrap();
     let filter_id = RuntimeFilterId::new(44);
-    let witness = RuntimeFilterWitnessId::new(44);
     let equality = RuntimeFilterEqualityWitnessId::new(44);
     let mut filters = vec![RuntimeFilter {
         id: filter_id,
@@ -107,11 +106,8 @@ fn runtime_filter_wait_cycle_downgrades_only_the_cyclic_consumer() {
             ty: novarocks_physical_plan::ValueType::new(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        availability_coverage: leaf_runtime_filter_witness(witness),
-        terminal_coverage: leaf_runtime_filter_witness(witness),
         equality_witnesses: Box::default(),
         producers: Box::from([RuntimeFilterProducer {
-            witness,
             endpoint: RuntimeFilterEndpoint {
                 fragment: ROOT_FRAGMENT_ID,
                 node: outer_node.id,
@@ -352,7 +348,6 @@ fn runtime_filter_placement_preserves_mixed_scan_and_join_consumers() {
         node: NodeId::new(2),
         key_ordinal: 0,
         build_side: ContractJoinSide::Right,
-        execution_mode: JoinExecutionMode::Singleton,
         build_value: ValueId::new(1),
         probe_value: ValueId::new(2),
         null_semantics: RuntimeFilterNullSemantics::NeverMatches,

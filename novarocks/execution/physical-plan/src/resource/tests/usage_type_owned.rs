@@ -537,14 +537,6 @@ fn filter() -> RuntimeFilter {
             ty: ty(),
             null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
         },
-        availability_coverage: RuntimeFilterCoverage {
-            nodes: Box::default(),
-            root: 0,
-        },
-        terminal_coverage: RuntimeFilterCoverage {
-            nodes: Box::default(),
-            root: 0,
-        },
         equality_witnesses: Box::default(),
         producers: Box::default(),
         consumers: Box::default(),

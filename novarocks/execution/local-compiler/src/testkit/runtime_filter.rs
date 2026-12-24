@@ -108,7 +108,6 @@ pub const RECEIVER: NodeId = NodeId::new(20);
 pub const VALUES: NodeId = NodeId::new(30);
 pub const FILTER: RuntimeFilterId = RuntimeFilterId::new(31);
 const EQUALITY: RuntimeFilterEqualityWitnessId = RuntimeFilterEqualityWitnessId::new(41);
-pub const WITNESS: RuntimeFilterWitnessId = RuntimeFilterWitnessId::new(51);
 
 pub fn dop() -> PipelineDopDomain {
     PipelineDopDomain {
@@ -515,34 +514,6 @@ pub fn add_join(
         .unwrap();
 }
 
-/// The single-producer coverage each join mode requires.
-fn coverage(distribution: JoinDistribution) -> RuntimeFilterCoverage {
-    match distribution {
-        JoinDistribution::BroadcastBuild => RuntimeFilterCoverage {
-            nodes: Box::from([
-                RuntimeFilterCoverageNode::Witness(WITNESS),
-                RuntimeFilterCoverageNode::AnyOf {
-                    children: Box::from([0]),
-                },
-            ]),
-            root: 1,
-        },
-        JoinDistribution::Partitioned => RuntimeFilterCoverage {
-            nodes: Box::from([
-                RuntimeFilterCoverageNode::Witness(WITNESS),
-                RuntimeFilterCoverageNode::AllOf {
-                    children: Box::from([0]),
-                },
-            ]),
-            root: 1,
-        },
-        JoinDistribution::Colocated | JoinDistribution::Singleton => RuntimeFilterCoverage {
-            nodes: Box::from([RuntimeFilterCoverageNode::Witness(WITNESS)]),
-            root: 0,
-        },
-    }
-}
-
 /// Which consumer the join's filter has.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Consumer {
@@ -582,7 +553,6 @@ impl Rf {
 /// and its one consumer, built from the build-side equality witness.
 pub fn join_filter(
     rf: Rf,
-    distribution: JoinDistribution,
     producer_fragment: FragmentId,
     build_value: ValueId,
     consumer_fragment: FragmentId,
@@ -642,7 +612,6 @@ pub fn join_filter(
             target: RuntimeFilterConsumerTarget::ScanField { equality: EQUALITY },
         },
     };
-    let coverage = coverage(distribution);
     RuntimeFilter {
         id: FILTER,
         domain: RuntimeFilterDomain::Membership {
@@ -653,8 +622,6 @@ pub fn join_filter(
                 RuntimeFilterNullSemantics::NeverMatches
             },
         },
-        availability_coverage: coverage.clone(),
-        terminal_coverage: coverage,
         equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
             id: EQUALITY,
             fragment: producer_fragment,
@@ -663,7 +630,6 @@ pub fn join_filter(
             domain_side: JoinSide::Right,
         }]),
         producers: Box::from([RuntimeFilterProducer {
-            witness: WITNESS,
             endpoint: RuntimeFilterEndpoint {
                 fragment: producer_fragment,
                 node: JOIN,
@@ -787,15 +753,8 @@ pub fn broadcast(rf: Rf) -> Arc<FragmentPackage> {
     .unwrap();
     plan.set_result_port(result_port(GATHER, RECEIVER, &received))
         .unwrap();
-    plan.add_runtime_filter(join_filter(
-        rf,
-        JoinDistribution::BroadcastBuild,
-        PROBE,
-        imported,
-        PROBE,
-        scan[0],
-    ))
-    .unwrap();
+    plan.add_runtime_filter(join_filter(rf, PROBE, imported, PROBE, scan[0]))
+        .unwrap();
     let plan = plan
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the broadcast runtime-filter plan validates: {error:?}"));
@@ -848,15 +807,6 @@ pub fn ordered_filter(
     null_ordering: NullOrdering,
     limit: u64,
 ) -> RuntimeFilter {
-    let bound = RuntimeFilterCoverage {
-        nodes: Box::from([
-            RuntimeFilterCoverageNode::Witness(WITNESS),
-            RuntimeFilterCoverageNode::AllOf {
-                children: Box::from([0]),
-            },
-        ]),
-        root: 1,
-    };
     RuntimeFilter {
         id: FILTER,
         domain: RuntimeFilterDomain::Ordered {
@@ -868,11 +818,8 @@ pub fn ordered_filter(
             inclusive: true,
             comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        availability_coverage: bound.clone(),
-        terminal_coverage: bound,
         equality_witnesses: Box::default(),
         producers: Box::from([RuntimeFilterProducer {
-            witness: WITNESS,
             endpoint: RuntimeFilterEndpoint {
                 fragment,
                 node: aggregate,
@@ -901,7 +848,7 @@ pub fn ordered_filter(
             activation: RuntimeFilterConsumerActivation::NonBlockingLive {
                 late_apply: LateApplyGranularity::Batch,
             },
-            target: RuntimeFilterConsumerTarget::AggregateTopNScanField { producer: WITNESS },
+            target: RuntimeFilterConsumerTarget::AggregateTopNScan,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
@@ -1090,7 +1037,6 @@ pub fn partitioned_packages() -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
         .unwrap();
     plan.add_runtime_filter(join_filter(
         Rf::blocking(),
-        JoinDistribution::Partitioned,
         JOINER,
         build_columns[0],
         PROBE,

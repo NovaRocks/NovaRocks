@@ -1630,7 +1630,6 @@ pub struct FragmentRuntimeFilter {
 #[derive(Clone, Debug, PartialEq)]
 pub struct FragmentRuntimeFilterProducer {
     pub binding_id: std::num::NonZeroU32,
-    pub witness: crate::RuntimeFilterWitnessId,
     pub endpoint: RuntimeFilterEndpoint,
     pub apply_point: RuntimeFilterApplyPoint,
     pub target: RuntimeFilterProducerTarget,
@@ -1666,25 +1665,6 @@ pub enum RuntimeFilterDomain {
         inclusive: bool,
         comparator: novarocks_scalar_types::OrderedComparisonAlgorithm,
     },
-}
-
-/// One node in a bounded, non-recursive runtime-filter coverage expression.
-/// Composite children are arena indices in canonical strictly increasing
-/// order and must precede their parent.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum RuntimeFilterCoverageNode {
-    Witness(crate::RuntimeFilterWitnessId),
-    AllOf { children: Box<[u32]> },
-    AnyOf { children: Box<[u32]> },
-}
-
-/// Static proof that a runtime-filter completion condition covers its exact
-/// producer set. The flat arena keeps untrusted depth away from Rust call
-/// stacks during clone, comparison, transport and destruction.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeFilterCoverage {
-    pub nodes: Box<[RuntimeFilterCoverageNode]>,
-    pub root: u32,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1755,21 +1735,17 @@ pub enum RuntimeFilterConsumerActivation {
 pub enum RuntimeFilterConsumerTarget {
     /// Gate an exclusive probe scan on the exact complete build's presence.
     /// No connector field is named. The FE owns this mandatory activation.
-    RequiredScopeScan {
-        producer: crate::RuntimeFilterWitnessId,
-    },
+    RequiredScopeScan,
     JoinProbeKey {
         equality: crate::RuntimeFilterEqualityWitnessId,
     },
     ScanField {
         equality: crate::RuntimeFilterEqualityWitnessId,
     },
-    AggregateTopNScanField {
-        producer: crate::RuntimeFilterWitnessId,
-    },
-    ContentDemandScanField {
-        producer: crate::RuntimeFilterWitnessId,
-    },
+    /// Skip scan units by the group key's current ordered bound.
+    AggregateTopNScan,
+    /// Read only target rows whose content the refresh changes.
+    ContentDemandScan,
 }
 
 /// Recomputable proof anchor tying one runtime-filter domain to one exact
@@ -1785,7 +1761,6 @@ pub struct RuntimeFilterEqualityWitness {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RuntimeFilterProducer {
-    pub witness: crate::RuntimeFilterWitnessId,
     pub endpoint: RuntimeFilterEndpoint,
     pub apply_point: RuntimeFilterApplyPoint,
     pub target: RuntimeFilterProducerTarget,
@@ -1812,10 +1787,7 @@ impl RuntimeFilterConsumer {
     /// Its original cut names the scan, with no connector column or task-local
     /// consumer binding.
     pub const fn is_required_scope_scan(&self) -> bool {
-        matches!(
-            self.target,
-            RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
-        )
+        matches!(self.target, RuntimeFilterConsumerTarget::RequiredScopeScan)
     }
 
     /// Exclude source activation gates from the connector's column projection.
@@ -1840,8 +1812,6 @@ pub struct RuntimeFilterPolicy {
 pub struct RuntimeFilter {
     pub id: RuntimeFilterId,
     pub domain: RuntimeFilterDomain,
-    pub availability_coverage: RuntimeFilterCoverage,
-    pub terminal_coverage: RuntimeFilterCoverage,
     pub equality_witnesses: Box<[RuntimeFilterEqualityWitness]>,
     pub producers: Box<[RuntimeFilterProducer]>,
     pub consumers: Box<[RuntimeFilterConsumer]>,
