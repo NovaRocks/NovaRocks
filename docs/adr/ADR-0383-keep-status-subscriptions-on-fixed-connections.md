@@ -1,5 +1,5 @@
 ---
-id: ADR-0381
+id: ADR-0383
 title: "Keep status subscriptions on fixed connections without a stream limit"
 domain: [distributed-query-lifecycle, runtime-role]
 status: active

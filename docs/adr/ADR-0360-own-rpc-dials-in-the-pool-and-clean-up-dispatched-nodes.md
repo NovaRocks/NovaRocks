@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0381
+  - id: ADR-0383
     scope: "Only the clause in decision 2 that lets a long subscription take a returned stream position first. Keep runtime placement and dial ownership."
-    link: "ADR-0381-keep-status-subscriptions-on-fixed-connections.md"
+    link: "ADR-0383-keep-status-subscriptions-on-fixed-connections.md"
 partially-supersedes:
   - id: ADR-0355
     scope: "Decision 3 only. The pool owns initial connection work. Caller withdrawal or expiry no longer triggers another election."

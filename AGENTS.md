@@ -353,7 +353,7 @@ SQL client
   `effect.rs::requires_control_progress` 决定控制推进，Task 更新一次只做一种业务，撤回目的端经控制路径独立推进。
   普通发送在原期限内等连接就绪，按原参与发送历史中止。`novarocks/rpc/coordinator/src/data_runtime.rs`
   让长订阅轮流使用固定的 4 条连接，不限制每条连接的流数，短观察独立。订阅依源修订号续接，见
-  ADR-0315、ADR-0328、ADR-0350 和 [ADR-0381](docs/adr/ADR-0381-keep-status-subscriptions-on-fixed-connections.md)。
+  ADR-0315、ADR-0328、ADR-0350 和 [ADR-0383](docs/adr/ADR-0383-keep-status-subscriptions-on-fixed-connections.md)。
   Worker 接管后按实际准备线程排队。停止通知与慢析构分离，Accepted 不代表安装。
   同版 Root 支持不依赖各角色本地容量相等。监听描述符耗尽后由原 TcpAcceptor 退避重试。
 

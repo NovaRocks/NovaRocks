@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0381
+  - id: ADR-0383
     scope: "Default keepalive values in decision 3 and subscription expansion in decision 4. Keep liveness per node execution, grouped connections, withdrawable waits and the pre-submission check."
-    link: "ADR-0381-keep-status-subscriptions-on-fixed-connections.md"
+    link: "ADR-0383-keep-status-subscriptions-on-fixed-connections.md"
 partially-supersedes:
   - id: ADR-0161
     scope: "Rules 3, 5, 10 and 12 on participation setup, tickets, normal close and retirement evidence. Accepted before installation, domain ordering and actual exit remain active."
