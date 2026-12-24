@@ -55,7 +55,7 @@ FE 与三个 BE 共享宿主机资源。Docker Desktop 中的存储、REST 和 S
 | ready.json、ssb.json 和 register 文件 | 注册成功时 | 每张表的 metadata_uri、行数、当前快照 ID 相同 |
 | 四张输入表的 `.stats` 和计划里的统计来源 | 比较前 | 同一份统计，组间不执行 ANALYZE。customer 已登记但 Q2.1 不读 |
 | 各 BE 的文件缓存开关、命中和占用 | 预热前后及计时结束后 | 按[分角色采样](../administration/observations.md#每轮采样比较什么)保存。即使 BE 文件缓存关闭，操作系统和 MinIO 仍可能已预热 |
-| 会话实际值、结果、计划和各轮耗时 | 每组运行时 | 唯一有意改变的条件是搜索阈值。保留三轮时间 |
+| 会话实际值、结果、计划和各轮耗时 | 每组运行时 | 唯一有意改变的条件是连接次序策略。保留三轮时间 |
 
 ## 2. 准备 SSB SF1
 
@@ -206,20 +206,20 @@ sql=("${client[@]}" --catalog iceberg --schema "$NS")
 
 ### 先检查查询结果
 
-[Q2.1](../../../../../tests/sql/correctness/ssb/sql/q2.1.sql) 把 `lineorder` 与日期、商品、供应商连接，按年份和品牌汇总收入。下面只改变[重排阈值](../configuration/session.md#系统)，先核对当前默认值为 4，对照会话为 3。若默认值不同，记录版本及实际值并重新选择唯一变量。不要把 3 当成推荐配置。
+[Q2.1](../../../../../tests/sql/correctness/ssb/sql/q2.1.sql) 把 `lineorder` 与日期、商品、供应商连接，按年份和品牌汇总收入。下面只改变[连接次序策略](../configuration/session-usage.md#join_reordering_strategy)，先核对当前默认值为 `AUTOMATIC`，对照会话为 `NONE`，即按 SQL 的书写次序连接。若默认值不同，记录版本及实际值。`NONE` 只用来对照，不是推荐配置。
 
 ```bash
 Q=$(cat tests/sql/correctness/ssb/sql/q2.1.sql)
-alt=(--session novarocks_cbo_max_reorder_node_use_exhaustive=3)
-prop="SHOW SESSION LIKE 'novarocks_cbo_max_reorder_node_use_exhaustive'"
+alt=(--session join_reordering_strategy=NONE)
+prop="SHOW SESSION LIKE 'join_reordering_strategy'"
 "${sql[@]}" --output-format TSV --execute "$prop"
 "${sql[@]}" "${alt[@]}" --output-format TSV --execute "$prop"
 tail -n +4 tests/sql/correctness/ssb/result/q2.1.result > "$RUN/expected.tsv"
 "${sql[@]}" --output-format TSV --execute "$Q" > "$RUN/default.tsv"
-"${sql[@]}" "${alt[@]}" --output-format TSV --execute "$Q" > "$RUN/threshold3.tsv"
+"${sql[@]}" "${alt[@]}" --output-format TSV --execute "$Q" > "$RUN/written.tsv"
 diff -u "$RUN/expected.tsv" "$RUN/default.tsv"
-diff -u "$RUN/expected.tsv" "$RUN/threshold3.tsv"
-wc -l "$RUN/default.tsv" "$RUN/threshold3.tsv"
+diff -u "$RUN/expected.tsv" "$RUN/written.tsv"
+wc -l "$RUN/default.tsv" "$RUN/written.tsv"
 ```
 
 两次都应返回 280 行，两个 `diff` 都没有输出。若不一致，先核对数据集、表版本、客户端格式和排序，停止比较耗时。
@@ -232,16 +232,16 @@ for table in lineorder dates part supplier; do
 done
 plan="EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT' $Q"
 "${sql[@]}" --output-format TSV --execute "$plan" > "$RUN/default.plan"
-"${sql[@]}" "${alt[@]}" --output-format TSV --execute "$plan" > "$RUN/threshold3.plan"
-diff -u "$RUN/default.plan" "$RUN/threshold3.plan" > "$RUN/q21.diff" || test "$?" -eq 1
-grep -E 'HASH JOIN|PORT 1 |SCAN .*\.lineorder ' "$RUN/default.plan" "$RUN/threshold3.plan"
+"${sql[@]}" "${alt[@]}" --output-format TSV --execute "$plan" > "$RUN/written.plan"
+diff -u "$RUN/default.plan" "$RUN/written.plan" > "$RUN/q21.diff" || test "$?" -eq 1
+grep -E 'HASH JOIN|PORT 1 |SCAN .*\.lineorder ' "$RUN/default.plan" "$RUN/written.plan"
 ```
 
 1. 从 `SCAN …lineorder` 沿树向上读。用 `PORT 1`、连接键和输入引用辨认每一层的另一侧，必要时跨 fragment 追踪。记录实际连接顺序、广播或分区方式和估算行数。
 2. `p_category = 'MFGR#12'` 与 `s_region = 'AMERICA'` 分别过滤商品和供应商，日期表没有过滤。结合统计和[实际执行](README.md#核对实际执行)检查每一步淘汰的行数。只看 SQL 中表的顺序无法推断实际顺序。
 3. `diff` 也会列出计划 ID 等变化。若树形、连接键和分布相同，记录“本次未改变连接计划”，避免将耗时差归因于重排。
 
-例如，一次本机 dev 构建的 SF1 实验中，默认计划从事实表开始依次连接 `dates → part → supplier`，对照计划为 `part → supplier → dates`。判断依据是从内到外的连接键依次为 `d_datekey → p_partkey → s_suppkey` 和 `p_partkey → s_suppkey → d_datekey`。实际顺序随统计和优化器版本变化。
+例如，一次本机 dev 构建的 SF1 实验中，默认计划从事实表开始依次连接 `part → supplier → dates`，对照计划为 `dates → part → supplier`。判断依据是从内到外的连接键依次为 `p_partkey → s_suppkey → d_datekey` 和 `d_datekey → p_partkey → s_suppkey`。实际顺序随统计和优化器版本变化。
 
 详见[逐层还原连接工作量](join-order.md)，包括实际行数和恢复默认值后的第三轮。
 
@@ -261,7 +261,7 @@ for table in json.loads((root / 'ssb.json').read_text())['tables']:
     assert reg['metadata-location'] == table['metadata_uri']
     print(name, table['rows'], reg['metadata']['current-snapshot-id'])
 expected = (root / 'expected.tsv').read_bytes()
-for group in ('default', 'threshold3'):
+for group in ('default', 'written'):
     assert (root / (group + '.tsv')).read_bytes() == expected
 print(len(expected.splitlines()))
 PY
@@ -278,9 +278,9 @@ PY
   set -e
   TIMEFORMAT='%3R'
   for round in 1 2 3; do
-    for label in default threshold3; do
+    for label in default written; do
       opts=()
-      if [ "$label" = threshold3 ]; then opts=("${alt[@]}"); fi
+      if [ "$label" = written ]; then opts=("${alt[@]}"); fi
       prefix="$RUN/$label-$round"
       { time "${sql[@]}" "${opts[@]}" --output-format TSV --execute "$Q" > "$prefix.tsv"; } 2> "$prefix.time"
       diff -u "$RUN/expected.tsv" "$prefix.tsv"

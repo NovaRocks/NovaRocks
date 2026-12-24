@@ -60,23 +60,23 @@ DROP TABLE sales;
 3. 运行 `EXPLAIN ANALYZE Q`。按键和树的位置匹配 `stats={rows=…}` 和 `act={rows=…}`。保留查询 ID，不能把两个请求的计划 ID 当成一个。
 
 ```sql
-SHOW SESSION LIKE 'novarocks_cbo_max_reorder_node_use_exhaustive';
+SHOW SESSION LIKE 'join_reordering_strategy';
 -- 完成第一轮后才执行以下两句
-SET SESSION novarocks_cbo_max_reorder_node_use_exhaustive = 3;
-SHOW SESSION LIKE 'novarocks_cbo_max_reorder_node_use_exhaustive';
+SET SESSION join_reordering_strategy = 'NONE';
+SHOW SESSION LIKE 'join_reordering_strategy';
 -- 完成第二轮后复原，再做第三轮
-RESET SESSION novarocks_cbo_max_reorder_node_use_exhaustive;
-SHOW SESSION LIKE 'novarocks_cbo_max_reorder_node_use_exhaustive';
+RESET SESSION join_reordering_strategy;
+SHOW SESSION LIKE 'join_reordering_strategy';
 ```
 
-本次 `SHOW SESSION` 当前值依次 4、3、4，默认值始终为 4。REST 注册前后的元数据位置一致。未做新的统计收集，`TABLE STATS` 指出行数来自 `IcebergManifest`，置信度为 `Exact`。表总行数精确不代表 WHERE 选择率精确。用 `SHOW STATS FOR part` 核对列的不同值数、空值率和上下界，缺项记未知。即使知道不同值数，也推不出单个分类出现的频率和跨表相关性。
+本次 `SHOW SESSION` 当前值依次为 `AUTOMATIC`、`NONE`、`AUTOMATIC`，默认值始终为 `AUTOMATIC`。[`NONE`](../configuration/session-usage.md#join_reordering_strategy) 保留 SQL 写出的连接次序。未做新的统计收集，`TABLE STATS` 指出行数来自 `IcebergManifest`，置信度为 `Exact`。表总行数精确不代表 WHERE 选择率精确。用 `SHOW STATS FOR part` 核对列的不同值数、空值率和上下界，缺项记未知。即使知道不同值数，也推不出单个分类出现的频率和跨表相关性。
 
-| 表 | 快照 | 总行数 | 扫描估计 → 实际 | 接收侧合计 |
-| --- | --- | ---: | ---: | ---: |
-| lineorder | 8526506148028478191 | 6,001,171 | 4,374,854 → 6,001,171 | 探测输入 |
-| part | 3952534025560919393 | 200,000 | 45,000 → 7,883 | 23,649 |
-| supplier | 4074322315666617822 | 2,000 | 450 → 378 | 1,134 |
-| dates | 2216240776962686806 | 2,556 | 2,300 → 2,556 | 7,668 |
+| 表 | 总行数 | 扫描估计 → 实际 | 接收侧合计 |
+| --- | ---: | ---: | ---: |
+| lineorder | 6,001,171 | 6,001,171 → 6,001,171 | 探测输入 |
+| part | 200,000 | 8,000 → 7,883 | 23,649 |
+| supplier | 2,000 | 400 → 378 | 1,134 |
+| dates | 2,556 | 2,556 → 2,556 | 7,668 |
 
 ## 比较哪一步先缩小输入
 
@@ -84,17 +84,17 @@ SHOW SESSION LIKE 'novarocks_cbo_max_reorder_node_use_exhaustive';
 
 | 次序 | 第一层估计 → 实际 | 第二层估计 → 实际 | 第三层估计 → 实际 |
 | --- | --- | --- | --- |
-| 默认与复原 | d_datekey 4,182,840 → 6,001,171 | p_partkey 945,669 → 236,816 | s_suppkey 212,775 → 44,575 |
-| 阈值 3 | p_partkey 989,080 → 236,816 | s_suppkey 222,543 → 44,575 | d_datekey 212,775 → 44,575 |
+| 默认与复原 | p_partkey 241,202 → 236,816 | s_suppkey 48,240 → 44,575 | d_datekey 48,240 → 44,575 |
+| `NONE` | d_datekey 6,001,171 → 6,001,171 | p_partkey 241,202 → 236,816 | s_suppkey 48,240 → 44,575 |
 
-日期维没有额外条件。先连日期，第二层仍要探测全部 6,001,171 行。先连商品，`p_category = 'MFGR#12'` 的筛选先体现到事实行上，再连 `s_region = 'AMERICA'` 的供应商，最后只需为 44,575 行补年份。按年份、品牌聚合后都是 280 行。实际读量按[扫描检查](scan-layout.md)核对，三轮考虑和展开均 15 个文件，读 15 个分片和 15 个行组，整文件和行组跳过均为零。
+日期维没有额外条件。`NONE` 按 SQL 的写法先连日期，第二层仍要探测全部 6,001,171 行。默认策略先连商品，`p_category = 'MFGR#12'` 的筛选先体现到事实行上，再连 `s_region = 'AMERICA'` 的供应商，最后只需为 44,575 行补年份。按年份、品牌聚合后都是 280 行。实际读量按[扫描检查](scan-layout.md)核对，三轮考虑和展开均 15 个文件，读 15 个分片和 15 个行组，整文件和行组跳过均为零。
 
-| 重排阈值 | 原查询客户端 ms | 另一次 Planning ms | 另一次 Execution s |
+| 连接次序策略 | 原查询客户端 s | 另一次 Planning ms | 另一次 Execution s |
 | --- | ---: | ---: | ---: |
-| 4 | 5,819.11 | 54.2 | 5.94 |
-| 3 | 2,294.79 | 35.8 | 3.07 |
-| 复原 4 | 6,205.50 | 41.9 | 5.92 |
+| `AUTOMATIC` | 4.07 | 33.3 | 3.42 |
+| `NONE` | 5.95 | 54.2 | 6.36 |
+| 复原 `AUTOMATIC` | 2.92 | 29.7 | 2.80 |
 
-这里用 HTTP 完整取页，与 SSB 页包含 JVM 启动的计时分开。事实表下游工作量的变化能解释差异方向。没有分离构建哈希表耗时、缓存和并发噪声，不能把秒数全部归给某一项。若新版本两次树形相同，记录重排没改变计划，接着检查分发、键频和每个任务的行数。不要把本次的 3 当作集群配置建议。
+这里用 HTTP 完整取页，与 SSB 页包含 JVM 启动的计时分开。事实表下游工作量的变化能解释差异方向。测量时本机还有编译任务，两轮默认策略的耗时也有差别。没有分离构建哈希表耗时、缓存和并发噪声，不能把秒数全部归给某一项。若新版本两次树形相同，记录重排没改变计划，接着检查分发、键频和每个任务的行数。`NONE` 在这里只用于对照，不是集群配置建议。
 
 确认会话已复原，再按 [SSB 第六节](ssb.md)撤销注册，保留共享文件。
