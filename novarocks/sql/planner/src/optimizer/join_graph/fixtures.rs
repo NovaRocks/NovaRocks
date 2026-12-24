@@ -139,9 +139,7 @@ fn truth(arena: &ScalarArena, expr: ScalarId, row: &Row) -> Option<bool> {
     if let ScalarNode::BooleanConnective { op, left, right } = arena.node(expr) {
         let sides = [truth(arena, *left, row), truth(arena, *right, row)];
         let deciding = match op {
-            BooleanOp::And
-            | BooleanOp::ExpandedConjunction
-            | BooleanOp::ExpandedNegatedConjunction => false,
+            BooleanOp::And | BooleanOp::ExpandedConjunction => false,
             BooleanOp::Or => true,
         };
         return if sides.contains(&Some(deciding)) {

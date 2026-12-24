@@ -700,6 +700,7 @@ fn remap_select_alias_refs(
     }
 }
 
+#[recursive::recursive]
 fn rewrite_project_output_refs_to_item_expr(
     expr: &TypedExpr,
     project_items: &[ProjectItem],

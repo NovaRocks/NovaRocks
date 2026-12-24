@@ -46,7 +46,8 @@ use crate::optimizer::rewrite::rule::{LogicalRewriteRule, RewriteTraversal};
 use crate::optimizer::rewrite::rules::utils::{
     collect_output_ids_opt, collect_output_ids_ordered_opt,
 };
-use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
+use crate::optimizer::scalar::ScalarArena;
+use crate::optimizer::scalar_expr::collect_column_ids;
 
 // ---------------------------------------------------------------------------
 // Entry point
@@ -198,104 +199,6 @@ fn tag_generate_series(mut expr: OptExpr, parent_needed: Option<HashSet<ColumnId
 // Unary handlers
 // ---------------------------------------------------------------------------
 
-fn collect_scalar_column_id_refs(arena: &ScalarArena, expr: ScalarId) -> HashSet<ColumnId> {
-    let mut out = HashSet::new();
-    collect_scalar_column_id_refs_inner(arena, expr, &mut out);
-    out
-}
-
-fn collect_scalar_column_id_refs_inner(
-    arena: &ScalarArena,
-    expr: ScalarId,
-    out: &mut HashSet<ColumnId>,
-) {
-    match arena.node(expr) {
-        ScalarNode::ColumnRef(column_id) => {
-            if *column_id != ColumnId::UNSET {
-                out.insert(*column_id);
-            }
-        }
-        ScalarNode::StaticMark
-        | ScalarNode::LocalValue(_)
-        | ScalarNode::LambdaParamRef { .. }
-        | ScalarNode::Literal(_)
-        | ScalarNode::Constant(_) => {}
-        ScalarNode::BooleanConnective { left, right, .. }
-        | ScalarNode::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            collect_scalar_column_id_refs_inner(arena, *left, out);
-            collect_scalar_column_id_refs_inner(arena, *right, out);
-        }
-        ScalarNode::Cast { child, .. }
-        | ScalarNode::IsNull { child, .. }
-        | ScalarNode::Nested(child) => collect_scalar_column_id_refs_inner(arena, *child, out),
-        ScalarNode::FunctionCall { args, .. } => {
-            for arg in args {
-                collect_scalar_column_id_refs_inner(arena, *arg, out);
-            }
-        }
-        ScalarNode::LambdaFunction { body, .. } | ScalarNode::Lambda { body, .. } => {
-            collect_scalar_column_id_refs_inner(arena, *body, out);
-        }
-        ScalarNode::AggregateCall {
-            args,
-            order_by,
-            filter,
-            ..
-        } => {
-            if let Some(predicate) = filter {
-                collect_scalar_column_id_refs_inner(arena, *predicate, out);
-            }
-            for arg in args {
-                collect_scalar_column_id_refs_inner(arena, *arg, out);
-            }
-            for item in order_by {
-                collect_scalar_column_id_refs_inner(arena, item.expr, out);
-            }
-        }
-        ScalarNode::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            if let Some(operand) = operand {
-                collect_scalar_column_id_refs_inner(arena, *operand, out);
-            }
-            for (when, then) in when_then {
-                collect_scalar_column_id_refs_inner(arena, *when, out);
-                collect_scalar_column_id_refs_inner(arena, *then, out);
-            }
-            if let Some(else_expr) = else_expr {
-                collect_scalar_column_id_refs_inner(arena, *else_expr, out);
-            }
-        }
-        ScalarNode::WindowCall {
-            args,
-            function_order_by,
-            partition_by,
-            order_by,
-            ..
-        } => {
-            for arg in args {
-                collect_scalar_column_id_refs_inner(arena, *arg, out);
-            }
-            for item in function_order_by {
-                collect_scalar_column_id_refs_inner(arena, item.expr, out);
-            }
-            for item in partition_by {
-                collect_scalar_column_id_refs_inner(arena, *item, out);
-            }
-            for item in order_by {
-                collect_scalar_column_id_refs_inner(arena, item.expr, out);
-            }
-        }
-    }
-}
-
 fn tag_project(
     mut expr: OptExpr,
     arena: &ScalarArena,
@@ -324,7 +227,7 @@ fn tag_project(
                     || crate::optimizer::scalar_expr::must_retain_projection(arena, item.expr)
             }
         })
-        .flat_map(|item| collect_scalar_column_id_refs(arena, item.expr))
+        .flat_map(|item| collect_column_ids(arena, item.expr))
         .collect();
     let mut children = expr.children;
     let input = children.remove(0);
@@ -350,7 +253,7 @@ fn tag_filter(
     // predicate refs.
     let child_needed = parent_needed.as_ref().map(|needed| {
         let mut child = needed.clone();
-        child.extend(collect_scalar_column_id_refs(arena, node.predicate));
+        child.extend(collect_column_ids(arena, node.predicate));
         child
     });
     let mut children = expr.children;
@@ -376,10 +279,10 @@ fn tag_sort(
     let child_needed = parent_needed.as_ref().map(|needed| {
         let mut child = needed.clone();
         for item in &node.items {
-            child.extend(collect_scalar_column_id_refs(arena, item.expr));
+            child.extend(collect_column_ids(arena, item.expr));
         }
         for &sid in &node.analytic_partition_exprs {
-            child.extend(collect_scalar_column_id_refs(arena, sid));
+            child.extend(collect_column_ids(arena, sid));
         }
         child
     });
@@ -426,7 +329,7 @@ fn tag_aggregate(
     let child_needed: Option<HashSet<ColumnId>> = effective_parent_needed.as_ref().map(|needed| {
         let mut required_inputs: HashSet<ColumnId> = HashSet::new();
         for &gb in &node.group_by {
-            required_inputs.extend(collect_scalar_column_id_refs(arena, gb));
+            required_inputs.extend(collect_column_ids(arena, gb));
         }
         for (agg, state) in node.aggregates.iter().zip(&node.state_inputs) {
             if needed.contains(&agg.output_column_id) {
@@ -439,14 +342,14 @@ fn tag_aggregate(
                     if let Some(column) = agg.source.projected_argument(ordinal) {
                         required_inputs.insert(column);
                     } else {
-                        required_inputs.extend(collect_scalar_column_id_refs(arena, arg));
+                        required_inputs.extend(collect_column_ids(arena, arg));
                     }
                 }
                 for (ordinal, item) in agg.source.order_by().iter().enumerate() {
                     if let Some(column) = agg.source.projected_order_key(ordinal) {
                         required_inputs.insert(column);
                     } else {
-                        required_inputs.extend(collect_scalar_column_id_refs(arena, item.expr));
+                        required_inputs.extend(collect_column_ids(arena, item.expr));
                     }
                 }
             }
@@ -528,11 +431,11 @@ fn tag_change_event_expand(
     let mut child_needed = HashSet::new();
     for event in &node.events {
         if let Some(predicate) = event.predicate {
-            child_needed.extend(collect_scalar_column_id_refs(arena, predicate));
+            child_needed.extend(collect_column_ids(arena, predicate));
         }
         for assignment in &event.assignments {
             if let Some(expr) = assignment.expr {
-                child_needed.extend(collect_scalar_column_id_refs(arena, expr));
+                child_needed.extend(collect_column_ids(arena, expr));
             }
         }
     }
@@ -586,12 +489,12 @@ fn tag_join(
         None => (None, None),
         Some(mut combined) => {
             if let Some(cond_id) = node.condition {
-                combined.extend(collect_scalar_column_id_refs(arena, cond_id));
+                combined.extend(collect_column_ids(arena, cond_id));
             }
             if let Some(author) = &node.naa_author {
-                combined.extend(collect_scalar_column_id_refs(arena, author.comparison));
+                combined.extend(collect_column_ids(arena, author.comparison));
                 if let Some(eligibility) = author.eligibility {
-                    combined.extend(collect_scalar_column_id_refs(arena, eligibility));
+                    combined.extend(collect_column_ids(arena, eligibility));
                 }
             }
             let left_outputs = collect_output_ids_opt(expr.left());

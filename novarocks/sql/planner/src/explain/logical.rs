@@ -25,7 +25,9 @@ use super::completed::{ExplainRenderBudget, ExplainRenderOutput, RenderDiagnosti
 use super::{ExplainLevel, PlanNodeExplainStage};
 use crate::analysis::{ExprKind, JoinKind, LiteralValue, ProjectItem, SortItem, TypedExpr};
 use crate::common::ApplyKind;
-use crate::common::negation::{typed_operand, typed_operand_has_lower_precedence, write_negation};
+use crate::common::negation::{
+    NegatedOperand, typed_operand, typed_operand_has_lower_precedence, write_negation,
+};
 use crate::planner::logical::{LogicalPlanKind, LogicalPlanNode};
 use crate::planner::payload::{PlanAssertOneRowNode, PlanRowCountAssertion, WindowExpr};
 use crate::planner::table::{
@@ -79,8 +81,6 @@ fn visit(
             "logical EXPLAIN exceeds its 64-level rendering depth".into(),
         ));
     }
-    validate_node_expressions(&plan.kind)
-        .map_err(crate::compiler::SqlCompileError::InvalidRequest)?;
     let pad = Indent(depth);
     let verbose = matches!(
         level,
@@ -166,13 +166,7 @@ fn visit(
                             if aggregate.distinct {
                                 out.write_str("DISTINCT ")?;
                             }
-                            expressions(
-                                out,
-                                aggregate.source.arguments(),
-                                ", ",
-                                0,
-                                Some(diagnostic),
-                            )?;
+                            expressions(out, aggregate.source.arguments(), ", ", Some(diagnostic))?;
                             out.write_char(')')?;
                             if let Some(predicate) = aggregate.source.filter() {
                                 out.write_str(" FILTER (WHERE ")?;
@@ -180,7 +174,6 @@ fn visit(
                                     out,
                                     std::slice::from_ref(predicate),
                                     "",
-                                    0,
                                     Some(diagnostic),
                                 )?;
                                 out.write_char(')')?;
@@ -533,7 +526,7 @@ impl fmt::Display for ScanLabel<'_> {
 pub(super) struct Expression<'a>(pub &'a TypedExpr, pub Option<&'a RenderDiagnostic<'a>>);
 impl fmt::Display for Expression<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        expression(out, self.0, 0, self.1)
+        expression(out, self.0, self.1)
     }
 }
 
@@ -544,7 +537,7 @@ struct Expressions<'a>(
 );
 impl fmt::Display for Expressions<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        expressions(out, self.0, self.1, 0, self.2)
+        expressions(out, self.0, self.1, self.2)
     }
 }
 
@@ -552,12 +545,11 @@ fn expressions(
     out: &mut dyn fmt::Write,
     items: &[TypedExpr],
     delimiter: &str,
-    depth: usize,
     diagnostic: Option<&RenderDiagnostic<'_>>,
 ) -> fmt::Result {
     for (index, item) in items.iter().enumerate() {
         separator(out, index, delimiter)?;
-        expression(out, item, depth, diagnostic)?;
+        expression(out, item, diagnostic)?;
     }
     Ok(())
 }
@@ -602,7 +594,7 @@ fn project(
             offset: 0,
             equal: true,
         };
-        expression(&mut comparison, &item.expr, 0, diagnostic)?;
+        expression(&mut comparison, &item.expr, diagnostic)?;
         comparison.equal && comparison.offset == comparison.name.len()
     };
     if !equal {
@@ -628,7 +620,7 @@ fn sort_items(
 ) -> fmt::Result {
     for (index, item) in items.iter().enumerate() {
         separator(out, index, ", ")?;
-        expression(out, &item.expr, 0, diagnostic)?;
+        expression(out, &item.expr, diagnostic)?;
         write!(out, " {}", if item.asc { "ASC" } else { "DESC" })?;
         if nulls {
             out.write_str(if item.nulls_first {
@@ -648,13 +640,13 @@ fn window_expr(
     diagnostic: Option<&RenderDiagnostic<'_>>,
 ) -> fmt::Result {
     write!(out, "{}(", window.name)?;
-    expressions(out, &window.args, ", ", 0, diagnostic)?;
+    expressions(out, &window.args, ", ", diagnostic)?;
     out.write_char(')')?;
     if stage == PlanNodeExplainStage::Logical {
         out.write_str(" OVER (")?;
         if !window.partition_by.is_empty() {
             out.write_str("PARTITION BY ")?;
-            expressions(out, &window.partition_by, ", ", 0, diagnostic)?;
+            expressions(out, &window.partition_by, ", ", diagnostic)?;
         }
         if !window.order_by.is_empty() {
             if !window.partition_by.is_empty() {
@@ -668,16 +660,12 @@ fn window_expr(
     Ok(())
 }
 
+#[recursive::recursive]
 fn expression(
     out: &mut dyn fmt::Write,
     expr: &TypedExpr,
-    depth: usize,
     diagnostic: Option<&RenderDiagnostic<'_>>,
 ) -> fmt::Result {
-    if depth >= MAX_DEPTH {
-        return Err(fmt::Error);
-    }
-    let next = depth + 1;
     if let Some((operator, mut operands)) = crate::common::binary_operator::typed_operands(expr) {
         if matches!(
             operator,
@@ -698,7 +686,7 @@ fn expression(
             if parens {
                 out.write_str("(")?;
             }
-            expression(out, operand, next, diagnostic)?;
+            expression(out, operand, diagnostic)?;
             if parens {
                 out.write_str(")")?;
             }
@@ -707,15 +695,24 @@ fn expression(
     }
     if let Some(operand) = crate::common::negation::typed_boolean_operand(expr) {
         out.write_str("NOT (")?;
-        expression(out, operand, next, diagnostic)?;
+        expression(out, operand, diagnostic)?;
         return out.write_str(")");
     }
     if let Some(operand) = typed_operand(expr) {
-        let needs_parentheses = typed_operand_has_lower_precedence(operand)
-            || matches!(operand.kind, ExprKind::Nested(_));
-        return write_negation(out, needs_parentheses, |out| {
-            expression(out, operand, next, diagnostic)
-        });
+        let position = match &operand.kind {
+            _ if typed_operand_has_lower_precedence(operand)
+                || typed_operand(operand).is_some() =>
+            {
+                NegatedOperand::Grouped
+            }
+            ExprKind::Nested(_) => NegatedOperand::Grouped,
+            ExprKind::ColumnRef { .. }
+            | ExprKind::LambdaParamRef { .. }
+            | ExprKind::Constant(_)
+            | ExprKind::Literal(_) => NegatedOperand::Leaf,
+            _ => NegatedOperand::Prefixed,
+        };
+        return write_negation(out, position, |out| expression(out, operand, diagnostic));
     }
     match &expr.kind {
         ExprKind::ColumnRef {
@@ -732,9 +729,9 @@ fn expression(
             body,
         } => {
             write!(out, "LET v{} = ", binding.0)?;
-            expression(out, initializer, next, diagnostic)?;
+            expression(out, initializer, diagnostic)?;
             out.write_str(" IN (")?;
-            expression(out, body, next, diagnostic)?;
+            expression(out, body, diagnostic)?;
             out.write_str(")")
         }
         ExprKind::LocalValue(binding) => write!(out, "v{}", binding.0),
@@ -760,9 +757,9 @@ fn expression(
             }
         },
         ExprKind::BooleanConnective { left, op, right } => {
-            expression(out, left, next, diagnostic)?;
+            expression(out, left, diagnostic)?;
             write!(out, " {} ", op.sql())?;
-            expression(out, right, next, diagnostic)
+            expression(out, right, diagnostic)
         }
         ExprKind::FunctionCall {
             name,
@@ -780,12 +777,12 @@ fn expression(
             if *distinct {
                 out.write_str("DISTINCT ")?;
             }
-            expressions(out, args, ", ", next, diagnostic)?;
+            expressions(out, args, ", ", diagnostic)?;
             out.write_char(')')
         }
         ExprKind::WindowCall { name, args, .. } => {
             write!(out, "{name}(")?;
-            expressions(out, args, ", ", next, diagnostic)?;
+            expressions(out, args, ", ", diagnostic)?;
             out.write_char(')')
         }
         ExprKind::LambdaFunction { params, body } => {
@@ -795,7 +792,7 @@ fn expression(
                 out.write_str(&param.name)?;
             }
             out.write_str(") -> ")?;
-            expression(out, body, next, diagnostic)
+            expression(out, body, diagnostic)
         }
         ExprKind::Lambda { params, body } => {
             if params.len() != 1 {
@@ -809,18 +806,18 @@ fn expression(
                 out.write_char(')')?;
             }
             out.write_str(" -> ")?;
-            expression(out, body, next, diagnostic)
+            expression(out, body, diagnostic)
         }
         ExprKind::Cast { expr, target, .. } => {
             // Arrow Debug recursively walks child types; validate its bounded
             // depth before asking that third-party formatter to descend.
             validate_type_depth(target, 0)?;
             out.write_str("CAST(")?;
-            expression(out, expr, next, diagnostic)?;
+            expression(out, expr, diagnostic)?;
             write!(out, " AS {target:?})")
         }
         ExprKind::IsNull { expr, negated } => {
-            expression(out, expr, next, diagnostic)?;
+            expression(out, expr, diagnostic)?;
             out.write_str(if *negated { " IS NOT NULL" } else { " IS NULL" })
         }
         ExprKind::Case {
@@ -832,136 +829,24 @@ fn expression(
             out.write_str("CASE")?;
             if let Some(operand) = operand {
                 out.write_char(' ')?;
-                expression(out, operand, next, diagnostic)?;
+                expression(out, operand, diagnostic)?;
             }
             for (when, then) in when_then {
                 out.write_str(" WHEN ")?;
-                expression(out, when, next, diagnostic)?;
+                expression(out, when, diagnostic)?;
                 out.write_str(" THEN ")?;
-                expression(out, then, next, diagnostic)?;
+                expression(out, then, diagnostic)?;
             }
             if let Some(otherwise) = else_expr {
                 out.write_str(" ELSE ")?;
-                expression(out, otherwise, next, diagnostic)?;
+                expression(out, otherwise, diagnostic)?;
             }
             out.write_str(" END")
         }
-        ExprKind::Nested(inner) => expression(out, inner, next, diagnostic),
+        ExprKind::Nested(inner) => expression(out, inner, diagnostic),
         ExprKind::StaticMark => write!(out, "<static mark>"),
         ExprKind::SubqueryPlaceholder { id, .. } => write!(out, "<subquery_{id}>"),
     }
-}
-
-// A borrowed structural walk keeps deep expressions and Arrow Debug types out
-// of formatting recursion. Its bounded work performs no render or allocation.
-fn validate_node_expressions(kind: &LogicalPlanKind) -> Result<(), String> {
-    let mut visited = 0;
-    let mut check = |expr: &TypedExpr| {
-        validate_expression_depth(expr, 0, &mut visited).map_err(|_| {
-            "logical EXPLAIN expression exceeds its depth or structural work bound".to_owned()
-        })
-    };
-    match kind {
-        LogicalPlanKind::Scan(node) => {
-            for expr in &node.predicates {
-                check(expr)?;
-            }
-        }
-        LogicalPlanKind::Filter(node) => check(&node.predicate)?,
-        LogicalPlanKind::Project(node) => {
-            for item in &node.items {
-                check(&item.expr)?;
-            }
-        }
-        LogicalPlanKind::Sort(node) => {
-            for item in &node.items {
-                check(&item.expr)?;
-            }
-        }
-        LogicalPlanKind::Window(node) => {
-            for window in &node.window_exprs {
-                for expr in window.args.iter().chain(&window.partition_by) {
-                    check(expr)?;
-                }
-                for item in &window.order_by {
-                    check(&item.expr)?;
-                }
-            }
-        }
-        LogicalPlanKind::Aggregate(node) => {
-            for expr in &node.group_by {
-                check(expr)?;
-            }
-            for aggregate in &node.aggregates {
-                for expr in aggregate
-                    .source
-                    .arguments()
-                    .iter()
-                    .chain(aggregate.source.order_by().iter().map(|item| &item.expr))
-                    .chain(aggregate.source.filter())
-                {
-                    check(expr)?;
-                }
-            }
-        }
-        LogicalPlanKind::Join(node) => {
-            if let Some(condition) = &node.condition {
-                check(condition)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
-}
-
-fn validate_expression_depth(expr: &TypedExpr, depth: usize, visited: &mut usize) -> fmt::Result {
-    if depth >= MAX_DEPTH || *visited >= 65_536 {
-        return Err(fmt::Error);
-    }
-    *visited += 1;
-    let next = depth + 1;
-    match &expr.kind {
-        ExprKind::BooleanConnective { left, right, .. } => {
-            validate_expression_depth(left, next, visited)?;
-            validate_expression_depth(right, next, visited)?;
-        }
-        ExprKind::IsNull { expr, .. } | ExprKind::Nested(expr) => {
-            validate_expression_depth(expr, next, visited)?
-        }
-        ExprKind::Cast { expr, target, .. } => {
-            validate_type_depth(target, 0)?;
-            validate_expression_depth(expr, next, visited)?;
-        }
-        ExprKind::FunctionCall { args, .. }
-        | ExprKind::AggregateCall { args, .. }
-        | ExprKind::WindowCall { args, .. } => {
-            for expr in args {
-                validate_expression_depth(expr, next, visited)?;
-            }
-        }
-        ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
-            validate_expression_depth(body, next, visited)?
-        }
-        ExprKind::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            if let Some(expr) = operand {
-                validate_expression_depth(expr, next, visited)?;
-            }
-            for (when, then) in when_then {
-                validate_expression_depth(when, next, visited)?;
-                validate_expression_depth(then, next, visited)?;
-            }
-            if let Some(expr) = else_expr {
-                validate_expression_depth(expr, next, visited)?;
-            }
-        }
-        _ => {}
-    }
-    Ok(())
 }
 
 fn validate_type_depth(data_type: &DataType, depth: usize) -> fmt::Result {

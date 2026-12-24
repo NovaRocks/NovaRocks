@@ -32,6 +32,7 @@ use crate::optimizer::operator::{
     AggStage, LogicalAggregateOp, Operator, ProjectOp, ScalarAggregateSpec, ScanOp,
 };
 use crate::optimizer::opt_expr::OptExpr;
+use crate::optimizer::scalar::walk::any_scalar;
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode, SortKey};
 use crate::optimizer::scalar_expr;
 use crate::planner::table::TableDef;
@@ -549,12 +550,11 @@ fn inputs_agg_ids(inputs: &[SpjgOutput]) -> Vec<ColumnId> {
 }
 
 fn references_any(arena: &ScalarArena, expr: ScalarId, ids: &[ColumnId]) -> bool {
-    match arena.node(expr) {
-        ScalarNode::ColumnRef(column_id) => ids.contains(column_id),
-        node => scalar_children(node)
-            .into_iter()
-            .any(|child| references_any(arena, child, ids)),
-    }
+    any_scalar(
+        arena,
+        expr,
+        &|_, node| matches!(node, ScalarNode::ColumnRef(column_id) if ids.contains(column_id)),
+    )
 }
 
 fn has_unhandled_aggregate_channels(agg: &LogicalAggregateOp) -> bool {
@@ -897,6 +897,7 @@ fn column_id_set(columns: &[OutputColumn]) -> HashSet<ColumnId> {
     columns.iter().map(|c| c.column_id).collect()
 }
 
+#[recursive::recursive]
 pub(crate) fn substitute_scalar(
     arena: &mut ScalarArena,
     expr: ScalarId,
@@ -1059,55 +1060,6 @@ pub(crate) fn substitute_scalar(
         },
     };
     arena.intern_observed(rewritten, arena.value_type(expr).clone(), control)
-}
-
-fn scalar_children(node: &ScalarNode) -> Vec<ScalarId> {
-    match node {
-        ScalarNode::ColumnRef(_)
-        | ScalarNode::StaticMark
-        | ScalarNode::LocalValue(_)
-        | ScalarNode::LambdaParamRef { .. }
-        | ScalarNode::Literal(_)
-        | ScalarNode::Constant(_) => {
-            vec![]
-        }
-        ScalarNode::BooleanConnective { left, right, .. }
-        | ScalarNode::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => vec![*left, *right],
-        ScalarNode::Cast { child, .. }
-        | ScalarNode::IsNull { child, .. }
-        | ScalarNode::Nested(child) => vec![*child],
-        ScalarNode::FunctionCall { args, .. } | ScalarNode::AggregateCall { args, .. } => {
-            args.clone()
-        }
-        ScalarNode::LambdaFunction { body, .. } | ScalarNode::Lambda { body, .. } => vec![*body],
-        ScalarNode::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            let mut out = Vec::with_capacity(operand.iter().count() + when_then.len() * 2 + 1);
-            out.extend(operand.iter().copied());
-            for (when, then) in when_then {
-                out.push(*when);
-                out.push(*then);
-            }
-            out.extend(else_expr.iter().copied());
-            out
-        }
-        ScalarNode::WindowCall {
-            args, partition_by, ..
-        } => {
-            let mut out = Vec::with_capacity(args.len() + partition_by.len());
-            out.extend(args.iter().copied());
-            out.extend(partition_by.iter().copied());
-            out
-        }
-    }
 }
 
 pub(crate) fn column_ref(

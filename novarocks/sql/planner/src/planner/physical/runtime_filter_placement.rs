@@ -10,6 +10,7 @@
 //! belongs in the RF baseline / producer arcs.
 
 use crate::analysis::scalar_effects::ScalarEffectQuery;
+use crate::analysis::walk::{Visit, walk_expression};
 use crate::analysis::{ExprKind, OutputColumn, TypedExpr};
 use crate::column_id::ColumnId;
 use crate::common::JoinKind;
@@ -172,79 +173,14 @@ pub(crate) fn rf_sides_for_join(
 }
 
 fn collect_typed_expr_column_ids(expr: &TypedExpr, out: &mut Vec<ColumnId>) {
-    match &expr.kind {
-        ExprKind::ColumnRef { column_id, .. } => {
-            if *column_id != ColumnId::UNSET {
-                out.push(*column_id);
-            }
+    walk_expression(expr, &mut |expr| {
+        if let ExprKind::ColumnRef { column_id, .. } = &expr.kind
+            && *column_id != ColumnId::UNSET
+        {
+            out.push(*column_id);
         }
-        ExprKind::BooleanConnective { left, right, .. }
-        | ExprKind::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            collect_typed_expr_column_ids(left, out);
-            collect_typed_expr_column_ids(right, out);
-        }
-        ExprKind::Cast { expr, .. } | ExprKind::IsNull { expr, .. } | ExprKind::Nested(expr) => {
-            collect_typed_expr_column_ids(expr, out)
-        }
-        ExprKind::FunctionCall { args, .. } => {
-            for arg in args {
-                collect_typed_expr_column_ids(arg, out);
-            }
-        }
-        ExprKind::LambdaFunction { body, .. } => collect_typed_expr_column_ids(body, out),
-        ExprKind::AggregateCall { args, order_by, .. } => {
-            for arg in args {
-                collect_typed_expr_column_ids(arg, out);
-            }
-            for item in order_by {
-                collect_typed_expr_column_ids(&item.expr, out);
-            }
-        }
-        ExprKind::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            if let Some(op) = operand {
-                collect_typed_expr_column_ids(op, out);
-            }
-            for (when, then) in when_then {
-                collect_typed_expr_column_ids(when, out);
-                collect_typed_expr_column_ids(then, out);
-            }
-            if let Some(el) = else_expr {
-                collect_typed_expr_column_ids(el, out);
-            }
-        }
-        ExprKind::WindowCall {
-            args,
-            partition_by,
-            order_by,
-            ..
-        } => {
-            for arg in args {
-                collect_typed_expr_column_ids(arg, out);
-            }
-            for item in partition_by {
-                collect_typed_expr_column_ids(item, out);
-            }
-            for item in order_by {
-                collect_typed_expr_column_ids(&item.expr, out);
-            }
-        }
-        ExprKind::Lambda { body, .. } => collect_typed_expr_column_ids(body, out),
-        ExprKind::Literal(_)
-        | ExprKind::Constant(_)
-        | ExprKind::StaticMark
-        | ExprKind::LocalValue(_)
-        | ExprKind::LambdaParamRef { .. }
-        | ExprKind::SubqueryPlaceholder { .. } => {}
-    }
+        Visit::Continue
+    });
 }
 
 fn column_id_vec(expr: &TypedExpr) -> Vec<ColumnId> {
@@ -409,6 +345,7 @@ fn bind_expression_to_columns(
         }
     }
 
+    #[recursive::recursive]
     fn bind(
         expression: &TypedExpr,
         columns_by_id: &HashMap<ColumnId, &OutputColumn>,
@@ -612,6 +549,7 @@ fn place_probe(node: &mut PhysicalPlanNode, filter_id: i32, members: &[TypedExpr
     true
 }
 
+#[recursive::recursive]
 fn direct_column_id(expr: &TypedExpr) -> Option<ColumnId> {
     match &expr.kind {
         ExprKind::ColumnRef { column_id, .. } => Some(*column_id),

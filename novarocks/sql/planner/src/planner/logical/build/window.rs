@@ -17,6 +17,7 @@
 
 use novarocks_scalar_types::FunctionValueType;
 
+use crate::analysis::walk::{Visit, walk_expression};
 use crate::analysis::*;
 use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::planner::logical::*;
@@ -201,34 +202,11 @@ fn logical_sort_satisfies_window_ordering(
 }
 
 fn has_window_call(expr: &TypedExpr) -> bool {
-    match &expr.kind {
-        ExprKind::WindowCall { .. } => true,
-        ExprKind::BooleanConnective { left, right, .. }
-        | ExprKind::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => has_window_call(left) || has_window_call(right),
-        ExprKind::FunctionCall { args, .. } | ExprKind::AggregateCall { args, .. } => {
-            args.iter().any(has_window_call)
-        }
-        ExprKind::Cast { expr, .. } => has_window_call(expr),
-        ExprKind::IsNull { expr, .. } => has_window_call(expr),
-        ExprKind::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            operand.as_deref().is_some_and(has_window_call)
-                || when_then
-                    .iter()
-                    .any(|(when, then)| has_window_call(when) || has_window_call(then))
-                || else_expr.as_deref().is_some_and(has_window_call)
-        }
-        ExprKind::Nested(inner) => has_window_call(inner),
-        _ => false,
-    }
+    !walk_expression(expr, &mut |expr| match &expr.kind {
+        ExprKind::WindowCall { .. } => Visit::Stop,
+        ExprKind::Lambda { .. } | ExprKind::LambdaFunction { .. } => Visit::SkipChildren,
+        _ => Visit::Continue,
+    })
 }
 
 /// Extract window function calls from the projection items.
@@ -304,16 +282,16 @@ impl WindowOutputIdAllocator<'_> {
     }
 }
 
-fn is_exact_window_call(expr: &TypedExpr) -> bool {
-    match &expr.kind {
-        ExprKind::WindowCall { .. } => true,
-        ExprKind::Nested(inner) => is_exact_window_call(inner),
-        _ => false,
+fn is_exact_window_call(mut expr: &TypedExpr) -> bool {
+    while let ExprKind::Nested(inner) = &expr.kind {
+        expr = inner;
     }
+    matches!(expr.kind, ExprKind::WindowCall { .. })
 }
 
 /// Recursively rewrite an expression tree, replacing each WindowCall node
 /// with a ColumnRef that points to the window function's output column.
+#[recursive::recursive]
 fn rewrite_window_calls(
     expr: &TypedExpr,
     base_name: &str,

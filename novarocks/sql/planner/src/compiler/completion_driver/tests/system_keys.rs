@@ -348,6 +348,7 @@ fn folded_nullable_text_constrains_snapshot_keys_only_when_present() {
             &sql,
             SqlCompileIntent::Query,
             17,
+            SqlCompileControl::unbounded(),
         );
         let declaration = incomplete(
             SqlCompiler::start(

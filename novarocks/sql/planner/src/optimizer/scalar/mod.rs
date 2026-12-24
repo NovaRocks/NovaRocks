@@ -28,6 +28,7 @@
 
 mod effects;
 mod interner;
+pub(crate) mod walk;
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};

@@ -19,109 +19,221 @@
 
 use crate::explain::completed::{complete_sql_progress, completed_sql};
 use novarocks_sql::compiler::{
-    SqlCompileError, SqlCompileIntent, SqlCompileProgress, SqlCompileProgressError,
+    SqlCancellationObservation, SqlCompileControl, SqlCompileError, SqlCompileIntent,
+    SqlCompileProgress, SqlCompileProgressError, SqlCompiler,
 };
+use novarocks_sql::testkit::completion::display_request;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::{Arc, LazyLock};
 
-/// Deep legal source must exit through the original compiler result or its
-/// existing physical expression-depth admission, including ordinary drop.
-#[test]
-fn deep_scalar_source_returns_a_plan_or_the_existing_physical_depth_error() {
-    use novarocks_expression_types::UnitError;
-    use novarocks_failure_types::{FailureClass, FailureProjection, domain};
-    use novarocks_physical_plan::{ValidationErrorCategory, ValidationErrors};
-    use novarocks_scalar_types::ExpressionControlFlowError;
-    use novarocks_sql::compiler::CompletionProtocolError;
+/// Nesting that every expression shape and statement position must survive.
+const DEPTH: usize = 5_000;
 
-    fn original_depth_rejection(message: &str) -> bool {
-        let prefix = "physical plan retains 1 validation error(s); [resource-limit] fragments[";
-        let Some(rest) = message.strip_prefix(prefix) else {
-            return false;
-        };
-        let Some((fragment, detail)) = rest.split_once("].expressions: ") else {
-            return false;
-        };
-        !fragment.is_empty()
-            && fragment.bytes().all(|byte| byte.is_ascii_digit())
-            && detail
-                == format!(
-                    "expression semantic depth exceeds {}",
-                    novarocks_physical_plan::PlanLimits::FROZEN.expression_semantic_depth
-                )
+/// Every deep compilation runs on this stack, so an unguarded recursion fails.
+const DEEP_STACK: usize = 2 * 1024 * 1024;
+
+/// One expression of [`DEPTH`] levels over the integer column `x`.
+pub(super) fn deep_expression(shape: &str) -> String {
+    let around =
+        |open: &str, close: &str| format!("{}x{}", open.repeat(DEPTH), close.repeat(DEPTH));
+    match shape {
+        "add" => format!("x{}", " + x".repeat(DEPTH)),
+        "abs" => around("abs(", ")"),
+        "concat" => format!("CAST(x AS VARCHAR){}", " || 'a'".repeat(DEPTH)),
+        "case" => around("CASE WHEN x > 0 THEN ", " ELSE 0 END"),
+        "if" => around("if(x > 0, ", ", 0)"),
+        "cast" => format!(
+            "{}x{}",
+            "CAST(CAST(".repeat(DEPTH / 2),
+            " AS BIGINT) AS INTEGER)".repeat(DEPTH / 2)
+        ),
+        "coalesce" => around("coalesce(", ", 0)"),
+        "negation" => around("-abs(", ")"),
+        "parentheses" => around("(", ")"),
+        _ => unreachable!("unknown shape {shape}"),
     }
+}
 
-    const DEPTH: usize = 5_000;
-    let baseline = completed_sql(
-        "SELECT abs(x) AS result FROM (VALUES (1)) AS t(x)",
+#[expect(
+    clippy::disallowed_methods,
+    reason = "Deep SQL compiles on a bounded stack and the enclosing scope joins the thread."
+)]
+fn on_scoped_deep_stack<'scope>(
+    scope: &'scope std::thread::Scope<'scope, '_>,
+    check: impl FnOnce() + Send + 'scope,
+) {
+    std::thread::Builder::new()
+        .stack_size(DEEP_STACK)
+        .spawn_scoped(scope, check)
+        .expect("spawn");
+}
+
+pub(super) fn on_deep_stack(check: impl FnOnce() + Send) {
+    std::thread::scope(|scope| on_scoped_deep_stack(scope, check));
+}
+
+fn start_deep(
+    sql: &str,
+    control: &SqlCompileControl,
+) -> Result<SqlCompileProgress, SqlCompileProgressError> {
+    static INSTALLATION: LazyLock<Arc<novarocks_functions::PureEngineFunctionCatalog>> =
+        LazyLock::new(|| installed![Numeric, Value, Aggregate, Text, Conversion]);
+    // A self-contained query already compiles while the request is prepared.
+    let request = display_request(
+        Arc::clone(&INSTALLATION),
+        sql,
         SqlCompileIntent::Query,
         7,
-    );
-    let expected = baseline.plan().result_port().expect("baseline result port");
-    assert_eq!(expected.fields.len(), 1);
-    assert_eq!(expected.fields[0].alias.as_deref(), Some("result"));
-    let sql = format!(
-        "SELECT {}x{} AS result FROM (VALUES (1)) AS t(x)",
-        "abs(".repeat(DEPTH),
-        ")".repeat(DEPTH),
-    );
-    // A self-contained query can reach physical validation while preparing
-    // the first completion step, before start consumes that step.
-    let result = complete_sql_progress(&sql, SqlCompileIntent::Query, 7);
+        control.clone(),
+    )
+    .try_into_completion()
+    .map_err(SqlCompileProgressError::Compile)?;
+    SqlCompiler::start(request, control)
+}
+
+/// A deep source either completes or reports a typed resource refusal.
+pub(super) fn assert_plan_or_resource_refusal(
+    name: &str,
+    result: Result<SqlCompileProgress, SqlCompileProgressError>,
+) {
+    use novarocks_failure_types::{FailureClass, FailureProjection};
+    use novarocks_sql::compiler::CompletionProtocolError;
+
     match result {
         Ok(SqlCompileProgress::Complete(completed)) => {
-            let actual = completed.plan().result_port().expect("deep result port");
-            assert_eq!(actual.fields.len(), expected.fields.len());
-            assert_eq!(actual.fields[0].alias, expected.fields[0].alias);
-            assert_eq!(actual.fields[0].ty, expected.fields[0].ty);
-            eprintln!(
-                "Deep source completed with {} fragment(s)",
-                completed.plan().fragments().len()
-            );
-            drop(completed);
+            let port = completed.plan().result_port().expect("deep result port");
+            assert_eq!(port.fields.len(), 1, "{name}");
         }
+        Ok(SqlCompileProgress::Incomplete(_)) => panic!("{name} requires no external facts"),
         Err(SqlCompileProgressError::Compile(SqlCompileError::CompilationSource(source))) => {
-            let unit_depth = ExpressionControlFlowError::TooDeep.failure_fact();
-            if source.failure_fact() == unit_depth {
-                return;
-            }
-            if matches!(
-                source.downcast_ref::<UnitError>(),
-                Some(UnitError::Resource(
-                    "expression semantic depth exceeds the caller limit"
-                ))
-            ) {
-                assert_eq!(source.failure_fact().class(), FailureClass::Resource);
-                assert_eq!(
-                    source.failure_fact().reason().domain(),
-                    domain::EXPRESSION_CONTRACT.get()
-                );
-                return;
-            }
-            let errors = source
-                .downcast_ref::<ValidationErrors>()
-                .unwrap_or_else(|| panic!("unexpected deep-source compiler cause: {source:?}"));
-            let [error] = errors.errors() else {
-                panic!("expected one original physical depth refusal: {errors}");
-            };
-            assert_eq!(error.category(), ValidationErrorCategory::ResourceLimit);
-            assert_eq!(source.failure_fact().class(), FailureClass::Resource);
             assert_eq!(
-                source.failure_fact().reason().domain(),
-                domain::PHYSICAL_PLAN.get()
+                source.failure_fact().class(),
+                FailureClass::Resource,
+                "{name}: {source:?}"
             );
-            assert!(original_depth_rejection(&errors.to_string()), "{errors}");
         }
+        Err(SqlCompileProgressError::Compile(SqlCompileError::ResourceExhausted)) => {}
         Err(SqlCompileProgressError::Protocol(CompletionProtocolError::PlanValidation(
             message,
-        ))) => {
-            assert!(original_depth_rejection(&message), "{message}");
-            eprintln!("Deep source rejected at original physical admission: {message}");
-        }
-        Ok(SqlCompileProgress::Incomplete(_)) => {
-            panic!("self-contained source requires no external facts")
-        }
-        Err(error) => panic!("unexpected deep-source compiler error: {error}"),
+        ))) => assert!(message.contains("[resource-limit]"), "{name}: {message}"),
+        Err(error) => panic!("{name}: unexpected compiler error: {error}"),
     }
-    drop(baseline);
+}
+
+/// Cancels at one exact observation and counts how many were made.
+struct CancelAt {
+    observations: AtomicUsize,
+    limit: usize,
+}
+
+impl SqlCancellationObservation for CancelAt {
+    fn is_cancelled(&self) -> bool {
+        self.observations.fetch_add(1, Relaxed) >= self.limit
+    }
+}
+
+fn cancel_at(limit: usize) -> (Arc<CancelAt>, SqlCompileControl) {
+    let cancellation = Arc::new(CancelAt {
+        observations: AtomicUsize::new(0),
+        limit,
+    });
+    let control = SqlCompileControl::new(None, Arc::clone(&cancellation) as _);
+    (cancellation, control)
+}
+
+/// Compile one shape, then stop the same compilation at several stages so
+/// that every partially built tree is released on the same small stack.
+fn check_deep_shape(shape: &str) {
+    on_deep_stack(|| {
+        let sql = format!(
+            "SELECT {} AS result FROM (VALUES (1)) AS t(x)",
+            deep_expression(shape)
+        );
+        let (observed, control) = cancel_at(usize::MAX);
+        assert_plan_or_resource_refusal(shape, start_deep(&sql, &control));
+        let total = observed.observations.load(Relaxed);
+        for quarter in 0..4 {
+            let (_, control) = cancel_at(total * quarter / 4);
+            assert!(
+                matches!(
+                    start_deep(&sql, &control),
+                    Err(SqlCompileProgressError::Compile(SqlCompileError::Cancelled))
+                ),
+                "{shape} cancelled after {quarter}/4 of {total} observations"
+            );
+        }
+    });
+}
+
+macro_rules! deep_shapes {
+    ($($test:ident => $shape:literal,)+) => {
+        $(#[test]
+        fn $test() {
+            check_deep_shape($shape);
+        })+
+    };
+}
+
+deep_shapes! {
+    deep_addition_compiles_or_is_refused_on_a_small_stack => "add",
+    deep_function_calls_compile_or_are_refused_on_a_small_stack => "abs",
+    deep_concatenation_compiles_or_is_refused_on_a_small_stack => "concat",
+    deep_case_compiles_or_is_refused_on_a_small_stack => "case",
+    deep_if_compiles_or_is_refused_on_a_small_stack => "if",
+    deep_casts_compile_or_are_refused_on_a_small_stack => "cast",
+    deep_coalesce_compiles_or_is_refused_on_a_small_stack => "coalesce",
+    deep_negations_compile_or_are_refused_on_a_small_stack => "negation",
+    deep_parentheses_compile_or_are_refused_on_a_small_stack => "parentheses",
+}
+
+/// Each statement position reaches different analysis and planning code.
+fn check_deep_positions(shape: &str) {
+    const POSITIONS: [(&str, &str); 7] = [
+        ("WHERE", "SELECT x FROM (VALUES (1)) AS t(x) WHERE {} > 0"),
+        (
+            "JOIN ON",
+            "SELECT x FROM (VALUES (1)) AS t(x) JOIN (VALUES (1)) AS s(y) ON {} = y",
+        ),
+        (
+            "GROUP BY",
+            "SELECT count(*) FROM (VALUES (1)) AS t(x) GROUP BY {}",
+        ),
+        (
+            "HAVING",
+            "SELECT x FROM (VALUES (1)) AS t(x) GROUP BY x HAVING {} > 0",
+        ),
+        ("ORDER BY", "SELECT x FROM (VALUES (1)) AS t(x) ORDER BY {}"),
+        (
+            "window partition",
+            "SELECT sum(x) OVER (PARTITION BY {}) FROM (VALUES (1)) AS t(x)",
+        ),
+        (
+            "window order",
+            "SELECT sum(x) OVER (ORDER BY {}) FROM (VALUES (1)) AS t(x)",
+        ),
+    ];
+    let expression = deep_expression(shape);
+    std::thread::scope(|scope| {
+        for (position, template) in POSITIONS {
+            let sql = template.replace("{}", &expression);
+            on_scoped_deep_stack(scope, move || {
+                assert_plan_or_resource_refusal(
+                    position,
+                    start_deep(&sql, &SqlCompileControl::unbounded()),
+                );
+            });
+        }
+    });
+}
+
+#[test]
+fn deep_addition_compiles_or_is_refused_in_every_query_position() {
+    check_deep_positions("add");
+}
+
+#[test]
+fn deep_case_compiles_or_is_refused_in_every_query_position() {
+    check_deep_positions("case");
 }
 
 /// Shapes that generated SQL actually produces at scale.

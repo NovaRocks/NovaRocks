@@ -16,6 +16,7 @@
 // under the License.
 
 use crate::analysis::expr_display::{agg_call_display_name_from_parts, typed_expr_display_name};
+use crate::analysis::walk::{Visit, walk_expression_observed};
 use crate::analysis::*;
 use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::compiler::SqlCompileError;
@@ -223,6 +224,7 @@ struct RepeatSubstitution {
     replacement: TypedExpr,
 }
 
+#[recursive::recursive]
 fn substitute_expr_in_place(
     expr: &mut TypedExpr,
     substitutions: &[RepeatSubstitution],
@@ -547,6 +549,7 @@ pub(super) fn split_projection_for_aggregate(
     Ok((project_items, agg_calls, output_columns, rewritten_having))
 }
 
+#[recursive::recursive]
 fn direct_column_ref_id(expr: &TypedExpr) -> Option<ColumnId> {
     match &expr.kind {
         ExprKind::ColumnRef { column_id, .. } if *column_id != ColumnId::UNSET => Some(*column_id),
@@ -851,6 +854,7 @@ pub(super) struct GroupByRewriteTarget {
     display_name: String,
 }
 
+#[recursive::recursive]
 pub(super) fn rewrite_agg_calls_to_refs(
     expr: &TypedExpr,
     agg_calls: &[AggregateCall],
@@ -880,6 +884,7 @@ pub(super) fn rewrite_agg_calls_to_refs(
     })
 }
 
+#[recursive::recursive]
 pub(super) fn rewrite_group_by_expr_refs(
     expr: &TypedExpr,
     targets: &[GroupByRewriteTarget],
@@ -1130,6 +1135,7 @@ fn aggregate_call_matches(
 pub(super) use crate::analysis::expr_identity::typed_expr_semantically_eq;
 
 /// Recursively collect AggregateCall from a TypedExpr tree.
+#[recursive::recursive]
 pub(super) fn collect_aggregates(
     expr: &TypedExpr,
     out: &mut Vec<AggregateCall>,
@@ -1268,91 +1274,36 @@ pub(super) fn collect_non_agg_column_refs(
     out: &mut Vec<TypedExpr>,
     control: &dyn PureCompileControl,
 ) -> Result<(), SqlCompileError> {
-    collect_non_agg_column_refs_inner(expr, group_by, out, false, control)?;
-    Ok(())
-}
-
-fn collect_non_agg_column_refs_inner(
-    expr: &TypedExpr,
-    group_by: &[TypedExpr],
-    out: &mut Vec<TypedExpr>,
-    inside_agg: bool,
-    control: &dyn PureCompileControl,
-) -> Result<(), SqlCompileError> {
-    if !inside_agg {
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
+    walk_expression_observed(expr, &mut work, &mut |expr| {
         for gb in group_by {
             if typed_expr_semantically_eq(expr, gb, control)? {
-                return Ok(());
+                return Ok(Visit::SkipChildren);
             }
         }
-    }
-
-    match &expr.kind {
-        ExprKind::AggregateCall { .. } => {
-            // Don't recurse into aggregate calls — columns inside aggregates
-            // are handled by the aggregate function itself, not as pass-through keys.
-        }
-        ExprKind::ColumnRef {
-            qualifier, column, ..
-        } => {
-            if !inside_agg {
-                // Check if this column is already in group_by
-                let already_grouped = group_by.iter().any(|gb| {
-                    matches!(&gb.kind, ExprKind::ColumnRef { qualifier: gq, column: gc, .. }
-                        if gc == column && gq == qualifier)
-                });
-                // Check if already collected
-                let already_collected = out.iter().any(|o| {
-                    matches!(&o.kind, ExprKind::ColumnRef { qualifier: oq, column: oc, .. }
-                        if oc == column && oq == qualifier)
-                });
-                if !already_grouped && !already_collected {
+        match &expr.kind {
+            ExprKind::ColumnRef {
+                qualifier, column, ..
+            } => {
+                let same_name = |known: &TypedExpr| {
+                    matches!(&known.kind, ExprKind::ColumnRef { qualifier: q, column: c, .. }
+                        if c == column && q == qualifier)
+                };
+                if !group_by.iter().any(same_name) && !out.iter().any(same_name) {
                     out.push(expr.clone());
                 }
+                Ok(Visit::Continue)
             }
+            // Columns inside aggregates are handled by the aggregate function
+            // itself, not as pass-through keys.
+            ExprKind::AggregateCall { .. }
+            | ExprKind::Lambda { .. }
+            | ExprKind::LambdaFunction { .. }
+            | ExprKind::WindowCall { .. } => Ok(Visit::SkipChildren),
+            _ => Ok(Visit::Continue),
         }
-        ExprKind::BooleanConnective { left, right, .. }
-        | ExprKind::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            collect_non_agg_column_refs_inner(left, group_by, out, inside_agg, control)?;
-            collect_non_agg_column_refs_inner(right, group_by, out, inside_agg, control)?;
-        }
-        ExprKind::FunctionCall { args, .. } => {
-            for arg in args {
-                collect_non_agg_column_refs_inner(arg, group_by, out, inside_agg, control)?;
-            }
-        }
-        ExprKind::Cast { expr: inner, .. } => {
-            collect_non_agg_column_refs_inner(inner, group_by, out, inside_agg, control)?;
-        }
-        ExprKind::Nested(inner) => {
-            collect_non_agg_column_refs_inner(inner, group_by, out, inside_agg, control)?;
-        }
-        ExprKind::IsNull { expr: inner, .. } => {
-            collect_non_agg_column_refs_inner(inner, group_by, out, inside_agg, control)?;
-        }
-        ExprKind::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            if let Some(op) = operand {
-                collect_non_agg_column_refs_inner(op, group_by, out, inside_agg, control)?;
-            }
-            for (w, t) in when_then {
-                collect_non_agg_column_refs_inner(w, group_by, out, inside_agg, control)?;
-                collect_non_agg_column_refs_inner(t, group_by, out, inside_agg, control)?;
-            }
-            if let Some(e) = else_expr {
-                collect_non_agg_column_refs_inner(e, group_by, out, inside_agg, control)?;
-            }
-        }
-        _ => {}
-    }
+    })?;
+    work.finish()?;
     Ok(())
 }
 

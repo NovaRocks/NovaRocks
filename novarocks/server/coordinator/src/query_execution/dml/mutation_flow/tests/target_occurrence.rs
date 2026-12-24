@@ -112,13 +112,19 @@ fn mutation_targets_keep_their_binding_and_offer_equivalent_folded_endpoints() {
     assert_eq!(merge("t.d = TRY_CAST('2020-06-01' AS DATE)"), literal);
 }
 
-fn target_scan_domains(
+/// The reads one mutation requests, with the bindings of `t` and `s`.
+struct MutationScans {
+    needs: Box<[novarocks_sql::compiler::ConnectorReadNeed]>,
+    target: novarocks_sql::binding::SqlTableBindingId,
+    source: novarocks_sql::binding::SqlTableBindingId,
+}
+
+fn compile_mutation_scans(
     sealed: &Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    label: &str,
     query: ast::Query,
     kind: DmlChangeStreamKind,
     assertion: Option<DmlPreExpandKeyedAssert>,
-) -> TupleDomain<String> {
+) -> Result<MutationScans, novarocks_sql::compiler::SqlCompileError> {
     use novarocks_catalog_types::naming::DEFAULT_DATABASE;
     use novarocks_connector_api::connector::ConnectorMutationRouteInput;
     use novarocks_connector_api::connector::write_stack::{
@@ -300,10 +306,8 @@ fn target_scan_domains(
         None,
         crate::application::test_constant_policy(),
         control.clone(),
-    ))
-    .unwrap_or_else(|error| panic!("{label} analysis: {error}"))
-    .into_pending()
-    .unwrap();
+    ))?
+    .into_pending()?;
     let statistics_targets = routes
         .iter()
         .map(|route| DmlChangeStreamStatisticsTarget {
@@ -331,8 +335,116 @@ fn target_scan_domains(
             shape: DmlWritePlanShape::Dataflow,
         },
         novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-    )
-    .unwrap_or_else(|error| panic!("{label} optimization: {error}"));
+    )?;
+    Ok(MutationScans {
+        needs,
+        target: target_id,
+        source: source_id,
+    })
+}
+
+/// An expression of 5,000 levels, far beyond what a 2 MiB stack holds.
+fn deep_mutation_expression(shape: &str, column: &str) -> String {
+    const DEPTH: usize = 5_000;
+    match shape {
+        "add" => format!("{column}{}", format!(" + {column}").repeat(DEPTH)),
+        "case" => format!(
+            "{}{column}{}",
+            format!("CASE WHEN {column} > 0 THEN ").repeat(DEPTH),
+            " ELSE 0 END".repeat(DEPTH)
+        ),
+        _ => unreachable!("unknown shape {shape}"),
+    }
+}
+
+/// Every user expression position of UPDATE and MERGE either plans or
+/// reports a typed resource refusal without exhausting the planning stack.
+#[test]
+fn deep_mutation_expressions_plan_or_are_refused_on_a_small_stack() {
+    use crate::fixtures::functions::{Conversion, Numeric, Value, installed};
+    use novarocks_failure_types::{FailureClass, FailureProjection};
+    use novarocks_sql::compiler::SqlCompileError;
+
+    fn check(position: &str, sql: &str) {
+        let sealed = installed(&[&Numeric, &Value, &Conversion]);
+        let columns = mutation_columns();
+        let mut target = iceberg_target();
+        target.catalog = "default_catalog".into();
+        target.namespace = novarocks_catalog_types::naming::DEFAULT_DATABASE.into();
+        let (query, kind, assertion) = if sql.starts_with("UPDATE") {
+            build_update_mor_producer(&target, &prepared_update(sql), None, &columns, "main")
+        } else {
+            let stmt = prepared_merge(sql);
+            let inserts =
+                resolve_merge_insert_columns(&stmt.not_matched.as_ref().unwrap().action, &columns)
+                    .unwrap();
+            build_merge_mor_producer(&target, &stmt, None, &columns, Some(&inserts), "main")
+        }
+        .unwrap();
+        match compile_mutation_scans(&sealed, query, kind, assertion) {
+            Ok(scans) => assert!(!scans.needs.is_empty(), "{position}"),
+            Err(SqlCompileError::ResourceExhausted) => {}
+            Err(SqlCompileError::CompilationSource(source)) => assert_eq!(
+                source.failure_fact().class(),
+                FailureClass::Resource,
+                "{position}: {source:?}"
+            ),
+            Err(error) => panic!("{position}: {error}"),
+        }
+    }
+
+    std::thread::scope(|scope| {
+        for shape in ["add", "case"] {
+            let target = deep_mutation_expression(shape, "v");
+            let source = deep_mutation_expression(shape, "src.v");
+            let merge = |on: &str, when: &str, value: &str| {
+                format!(
+                    "MERGE INTO t AS t USING (SELECT id, v, d FROM s) AS src ON t.id = src.id{on} \
+                     WHEN NOT MATCHED{when} THEN INSERT VALUES (src.id, {value}, src.d)"
+                )
+            };
+            for (position, sql) in [
+                (
+                    "UPDATE SET",
+                    format!("UPDATE t SET v = {target} WHERE id = 1"),
+                ),
+                (
+                    "UPDATE WHERE",
+                    format!("UPDATE t SET v = 1 WHERE {target} > 0"),
+                ),
+                (
+                    "MERGE ON",
+                    merge(&format!(" AND {source} > 0"), "", "src.v"),
+                ),
+                (
+                    "MERGE WHEN",
+                    merge("", &format!(" AND {source} > 0"), "src.v"),
+                ),
+                ("MERGE INSERT", merge("", "", &source)),
+            ] {
+                std::thread::Builder::new()
+                    .stack_size(2 * 1024 * 1024)
+                    .spawn_scoped(scope, move || check(&format!("{shape} {position}"), &sql))
+                    .unwrap();
+            }
+        }
+    });
+}
+
+fn target_scan_domains(
+    sealed: &Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    label: &str,
+    query: ast::Query,
+    kind: DmlChangeStreamKind,
+    assertion: Option<DmlPreExpandKeyedAssert>,
+) -> TupleDomain<String> {
+    let is_merge = matches!(&kind, DmlChangeStreamKind::Merge { .. });
+    let MutationScans {
+        needs,
+        target: target_id,
+        source: source_id,
+    } = compile_mutation_scans(sealed, query, kind, assertion)
+        .unwrap_or_else(|error| panic!("{label}: {error}"));
     assert_eq!(needs.len(), if is_merge { 2 } else { 1 }, "{label}");
     let domains = |table: &str, binding| {
         let need = needs

@@ -25,7 +25,7 @@
 //! recognized IMV delta algebra rewrites are accepted by shape-specific
 //! predicates.
 
-use crate::analysis::{ExprKind, JoinKind, OutputColumn, ProjectItem, TypedExpr};
+use crate::analysis::{ExprKind, JoinKind, OutputColumn, ProjectItem, TypedExpr, any_expression};
 use crate::compiler::SqlCompileError;
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::rewrite::context::RewriteContext;
@@ -219,69 +219,13 @@ fn project_filter_contains_state_all_zero(plan: &LogicalPlanNode) -> bool {
     expr_contains_function(&filter.predicate, "state_all_zero")
 }
 
-fn expr_contains_function(expr: &TypedExpr, name: &str) -> bool {
-    match &expr.kind {
-        ExprKind::FunctionCall {
-            name: func, args, ..
-        }
-        | ExprKind::AggregateCall {
-            name: func, args, ..
-        } => {
-            func.eq_ignore_ascii_case(name)
-                || args.iter().any(|arg| expr_contains_function(arg, name))
-        }
-        ExprKind::BooleanConnective { left, right, .. }
-        | ExprKind::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => expr_contains_function(left, name) || expr_contains_function(right, name),
-        ExprKind::Cast { expr, .. } | ExprKind::IsNull { expr, .. } => {
-            expr_contains_function(expr, name)
-        }
-        ExprKind::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            operand
-                .as_deref()
-                .is_some_and(|expr| expr_contains_function(expr, name))
-                || when_then.iter().any(|(when_expr, then_expr)| {
-                    expr_contains_function(when_expr, name)
-                        || expr_contains_function(then_expr, name)
-                })
-                || else_expr
-                    .as_deref()
-                    .is_some_and(|expr| expr_contains_function(expr, name))
-        }
-        ExprKind::LambdaFunction { body, .. } => expr_contains_function(body, name),
-        ExprKind::Nested(expr) | ExprKind::Lambda { body: expr, .. } => {
-            expr_contains_function(expr, name)
-        }
-        ExprKind::WindowCall {
-            args,
-            partition_by,
-            order_by,
-            ..
-        } => {
-            args.iter().any(|arg| expr_contains_function(arg, name))
-                || partition_by
-                    .iter()
-                    .any(|expr| expr_contains_function(expr, name))
-                || order_by
-                    .iter()
-                    .any(|item| expr_contains_function(&item.expr, name))
-        }
-        ExprKind::ColumnRef { .. }
-        | ExprKind::StaticMark
-        | ExprKind::LocalValue(_)
-        | ExprKind::LambdaParamRef { .. }
-        | ExprKind::Literal(_)
-        | ExprKind::Constant(_)
-        | ExprKind::SubqueryPlaceholder { .. } => false,
-    }
+pub(super) fn expr_contains_function(expr: &TypedExpr, name: &str) -> bool {
+    any_expression(expr, &|expr| {
+        matches!(&expr.kind,
+            ExprKind::FunctionCall { name: called, .. }
+            | ExprKind::AggregateCall { name: called, .. }
+                if called.eq_ignore_ascii_case(name))
+    })
 }
 
 fn contains_join_kind(plan: &LogicalPlanNode, join_type: JoinKind) -> bool {

@@ -34,95 +34,9 @@ use crate::optimizer::rewrite::context::RewriteContext;
 use crate::optimizer::rewrite::phase::RewritePhase;
 use crate::optimizer::rewrite::result::RewriteResult;
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
-use crate::optimizer::scalar::{self, ScalarNode};
+use crate::optimizer::scalar_expr::collect_column_ids;
 
 pub(crate) struct PruneScanColumns;
-
-/// Collect all ColumnIds referenced by a scalar expression tree rooted at `id`.
-/// Walks the scalar arena transitively.
-fn collect_scalar_column_ids(
-    arena: &scalar::ScalarArena,
-    id: scalar::ScalarId,
-    out: &mut HashSet<ColumnId>,
-) {
-    match arena.node(id) {
-        ScalarNode::ColumnRef(column_id) => {
-            out.insert(*column_id);
-        }
-        ScalarNode::Literal(_) | ScalarNode::Constant(_) => {}
-        ScalarNode::BooleanConnective { left, right, .. }
-        | ScalarNode::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            collect_scalar_column_ids(arena, *left, out);
-            collect_scalar_column_ids(arena, *right, out);
-        }
-        ScalarNode::FunctionCall { args, .. } => {
-            for &arg in args {
-                collect_scalar_column_ids(arena, arg, out);
-            }
-        }
-        ScalarNode::LambdaFunction { body, .. } => {
-            collect_scalar_column_ids(arena, *body, out);
-        }
-        ScalarNode::AggregateCall { args, order_by, .. } => {
-            for &arg in args {
-                collect_scalar_column_ids(arena, arg, out);
-            }
-            for key in order_by {
-                collect_scalar_column_ids(arena, key.expr, out);
-            }
-        }
-        ScalarNode::Cast { child, .. } => {
-            collect_scalar_column_ids(arena, *child, out);
-        }
-        ScalarNode::IsNull { child, .. } => {
-            collect_scalar_column_ids(arena, *child, out);
-        }
-        ScalarNode::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            if let Some(op) = operand {
-                collect_scalar_column_ids(arena, *op, out);
-            }
-            for &(when, then) in when_then {
-                collect_scalar_column_ids(arena, when, out);
-                collect_scalar_column_ids(arena, then, out);
-            }
-            if let Some(e) = else_expr {
-                collect_scalar_column_ids(arena, *e, out);
-            }
-        }
-        ScalarNode::Nested(child) => {
-            collect_scalar_column_ids(arena, *child, out);
-        }
-        ScalarNode::WindowCall {
-            args,
-            partition_by,
-            order_by,
-            ..
-        } => {
-            for &arg in args {
-                collect_scalar_column_ids(arena, arg, out);
-            }
-            for &pb in partition_by {
-                collect_scalar_column_ids(arena, pb, out);
-            }
-            for key in order_by {
-                collect_scalar_column_ids(arena, key.expr, out);
-            }
-        }
-        ScalarNode::Lambda { body, .. } => {
-            collect_scalar_column_ids(arena, *body, out);
-        }
-        ScalarNode::LambdaParamRef { .. } | ScalarNode::StaticMark | ScalarNode::LocalValue(_) => {}
-    }
-}
 
 impl LogicalRewriteRule for PruneScanColumns {
     fn name(&self) -> &'static str {
@@ -176,7 +90,7 @@ impl LogicalRewriteRule for PruneScanColumns {
             let arena = arena_rc.borrow();
             let mut ids = HashSet::new();
             for &pred_id in &node.predicates {
-                collect_scalar_column_ids(&arena, pred_id, &mut ids);
+                ids.extend(collect_column_ids(&arena, pred_id));
             }
             ids
         };

@@ -146,6 +146,7 @@ pub(crate) fn parse_datetime_string_to_nanos(s: &str) -> Result<i64, String> {
 }
 
 /// Convert an expression to a Literal for INSERT VALUES.
+#[recursive::recursive]
 pub fn expr_to_literal(expr: &ast::Expr) -> Result<Literal, LiteralFailure> {
     match expr {
         ast::Expr::Literal(literal) => literal_to_literal(literal),

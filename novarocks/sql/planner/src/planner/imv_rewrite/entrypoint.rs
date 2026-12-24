@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
+use crate::analysis::walk::{Visit, walk_expression};
 use crate::analysis::{ExprKind, OutputColumn, SortItem, TypedExpr};
 use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::compiler::SqlCompileError;
@@ -499,71 +500,12 @@ fn collect_sort_items(items: &[SortItem], max_id: &mut u32) {
 }
 
 fn collect_expr_column_ids(expr: &TypedExpr, max_id: &mut u32) {
-    match &expr.kind {
-        ExprKind::ColumnRef { column_id, .. } => collect_column_id(*column_id, max_id),
-        ExprKind::BooleanConnective { left, right, .. }
-        | ExprKind::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            collect_expr_column_ids(left, max_id);
-            collect_expr_column_ids(right, max_id);
+    walk_expression(expr, &mut |expr| {
+        if let ExprKind::ColumnRef { column_id, .. } = &expr.kind {
+            collect_column_id(*column_id, max_id);
         }
-        ExprKind::Cast { expr, .. }
-        | ExprKind::IsNull { expr, .. }
-        | ExprKind::Nested(expr)
-        | ExprKind::Lambda { body: expr, .. }
-        | ExprKind::LambdaFunction { body: expr, .. } => collect_expr_column_ids(expr, max_id),
-        ExprKind::FunctionCall { args, .. } => {
-            for arg in args {
-                collect_expr_column_ids(arg, max_id);
-            }
-        }
-        ExprKind::AggregateCall { args, order_by, .. } => {
-            for arg in args {
-                collect_expr_column_ids(arg, max_id);
-            }
-            collect_sort_items(order_by, max_id);
-        }
-        ExprKind::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            if let Some(operand) = operand {
-                collect_expr_column_ids(operand, max_id);
-            }
-            for (when_expr, then_expr) in when_then {
-                collect_expr_column_ids(when_expr, max_id);
-                collect_expr_column_ids(then_expr, max_id);
-            }
-            if let Some(else_expr) = else_expr {
-                collect_expr_column_ids(else_expr, max_id);
-            }
-        }
-        ExprKind::WindowCall {
-            args,
-            partition_by,
-            order_by,
-            ..
-        } => {
-            for arg in args {
-                collect_expr_column_ids(arg, max_id);
-            }
-            for expr in partition_by {
-                collect_expr_column_ids(expr, max_id);
-            }
-            collect_sort_items(order_by, max_id);
-        }
-        ExprKind::StaticMark
-        | ExprKind::LocalValue(_)
-        | ExprKind::LambdaParamRef { .. }
-        | ExprKind::Literal(_)
-        | ExprKind::Constant(_)
-        | ExprKind::SubqueryPlaceholder { .. } => {}
-    }
+        Visit::Continue
+    });
 }
 
 fn collect_column_id(column_id: ColumnId, max_id: &mut u32) {

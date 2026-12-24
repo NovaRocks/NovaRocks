@@ -3569,6 +3569,7 @@ dependencies = [
  "parquet",
  "prometheus",
  "prost 0.13.5",
+ "recursive",
  "serde",
  "serde_json",
  "sha2 0.10.9",

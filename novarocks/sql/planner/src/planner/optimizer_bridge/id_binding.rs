@@ -481,6 +481,7 @@ fn verify_distribution(
     Ok(())
 }
 
+#[recursive::recursive]
 fn verify_expr(expr: &TypedExpr, input: &HashSet<ColumnId>, context: &str) -> Result<(), String> {
     match &expr.kind {
         ExprKind::ColumnRef {

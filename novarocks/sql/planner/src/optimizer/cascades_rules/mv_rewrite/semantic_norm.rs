@@ -25,6 +25,7 @@ use novarocks_functions::{ConstantError, ConstantValue};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
 };
+use novarocks_sql_parser::ast::AstVec;
 use std::{
     collections::HashMap,
     collections::hash_map::DefaultHasher,
@@ -50,11 +51,11 @@ pub(crate) enum NormExpr {
         name: String,
         value_type: FunctionValueType,
         distinct: bool,
-        args: Vec<NormExpr>,
+        args: AstVec<NormExpr>,
         binding: Option<crate::binding::SqlFunctionBinding>,
         decimal_overflow_policy: Option<novarocks_scalar_types::DecimalOverflowPolicy>,
         cast_mode: Option<novarocks_scalar_types::TrinoCastMode>,
-        order_by: Vec<NormSortKey>,
+        order_by: AstVec<NormSortKey>,
         argument_order: NormArgumentOrder,
     },
 }
@@ -141,6 +142,7 @@ fn normalize_order(
     }
     Ok(Some(out))
 }
+#[recursive::recursive]
 fn normalize_inner(
     arena: &ScalarArena,
     expr: ScalarId,
@@ -155,11 +157,11 @@ fn normalize_inner(
         argument_order: NormArgumentOrder::Ordered,
         name: name.to_string(),
         distinct: false,
-        args,
+        args: args.into(),
         binding: None,
         decimal_overflow_policy: None,
         cast_mode: None,
-        order_by: vec![],
+        order_by: AstVec::new(),
     };
     Ok(Some(match arena.node(expr) {
         ScalarNode::Let {
@@ -243,11 +245,11 @@ fn normalize_inner(
                 argument_order,
                 name: name.to_owned(),
                 distinct: false,
-                args: vec![left, right],
+                args: vec![left, right].into(),
                 binding: None,
                 decimal_overflow_policy: None,
                 cast_mode: None,
-                order_by: vec![],
+                order_by: AstVec::new(),
             }
         }
         ScalarNode::FunctionCall {
@@ -272,8 +274,8 @@ fn normalize_inner(
             binding: Some(binding.clone()),
             decimal_overflow_policy: None,
             cast_mode: None,
-            order_by: vec![],
-            args: required!(normalize_args(arena, args, base_names, control, work)?),
+            order_by: AstVec::new(),
+            args: required!(normalize_args(arena, args, base_names, control, work)?).into(),
         },
         ScalarNode::AggregateCall {
             name,
@@ -291,8 +293,9 @@ fn normalize_inner(
             binding: Some(resolved.clone()),
             decimal_overflow_policy: None,
             cast_mode: None,
-            order_by: required!(normalize_order(arena, order_by, base_names, control, work)?),
-            args: required!(normalize_args(arena, args, base_names, control, work)?),
+            order_by: required!(normalize_order(arena, order_by, base_names, control, work)?)
+                .into(),
+            args: required!(normalize_args(arena, args, base_names, control, work)?).into(),
         },
         ScalarNode::AggregateCall { .. } => return Ok(None),
         ScalarNode::Cast {
@@ -316,11 +319,12 @@ fn normalize_inner(
                 distinct: false,
                 args: vec![required!(normalize_inner(
                     arena, *child, base_names, control, work
-                )?)],
+                )?)]
+                .into(),
                 binding: None,
                 decimal_overflow_policy: Some(*decimal_overflow_policy),
                 cast_mode: *cast_mode,
-                order_by: vec![],
+                order_by: AstVec::new(),
             }
         }
         ScalarNode::IsNull { child, negated } => call(
@@ -411,6 +415,7 @@ fn bytes_equal(
     }
     Ok(true)
 }
+#[recursive::recursive]
 fn fingerprint(
     expr: &NormExpr,
     control: &dyn PureCompileControl,
@@ -507,6 +512,7 @@ fn fingerprint(
     }
     Ok(hash.finish())
 }
+#[recursive::recursive]
 fn equal(
     a: &NormExpr,
     b: &NormExpr,

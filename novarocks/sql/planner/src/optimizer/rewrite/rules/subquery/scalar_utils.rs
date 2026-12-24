@@ -261,6 +261,7 @@ pub(super) fn orient_eq(
     }
 }
 
+#[recursive::recursive]
 pub(super) fn is_column_ref(arena: &ScalarArena, expr: ScalarId) -> Option<ColumnId> {
     match arena.node(expr) {
         ScalarNode::ColumnRef(column_id) if *column_id != ColumnId::UNSET => Some(*column_id),
@@ -318,6 +319,7 @@ macro_rules! candidate_or_none {
     };
 }
 
+#[recursive::recursive]
 pub(super) fn replace_column_ref(
     arena: &mut ScalarArena,
     expr: ScalarId,
@@ -335,6 +337,7 @@ pub(super) fn replace_column_ref(
         control,
     )
 }
+#[recursive::recursive]
 pub(super) fn remap_column_refs<F>(
     arena: &mut ScalarArena,
     expr: ScalarId,

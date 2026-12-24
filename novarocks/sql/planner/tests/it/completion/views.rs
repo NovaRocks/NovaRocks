@@ -604,3 +604,32 @@ fn missing_definer_identity_is_a_contract_error() {
     );
     assert!(error.message().contains("Missing owner identity"));
 }
+
+#[test]
+fn deep_view_definitions_compile_or_are_refused_on_a_small_stack() {
+    use super::query_shapes::{assert_plan_or_resource_refusal, deep_expression, on_deep_stack};
+
+    for shape in ["add", "case"] {
+        on_deep_stack(|| {
+            let request = driver_request(
+                installed![Numeric, Value, Conversion],
+                "SELECT x FROM v0",
+                SqlCompileIntent::Query,
+                false,
+                SqlCompileControl::unbounded(),
+                DEFAULT_COMPLETION_LIMITS,
+            );
+            let Ok(SqlCompileProgress::Incomplete(compilation)) = SqlCompiler::start(
+                request.try_into_completion().unwrap(),
+                &SqlCompileControl::unbounded(),
+            ) else {
+                panic!("view need");
+            };
+            let sql = format!(
+                "SELECT {} AS x FROM (VALUES (1)) AS t(x)",
+                deep_expression(shape)
+            );
+            assert_plan_or_resource_refusal(shape, answer(compilation, &sql));
+        });
+    }
+}

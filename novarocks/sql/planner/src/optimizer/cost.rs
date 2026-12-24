@@ -517,6 +517,7 @@ impl CostEstimate {
     }
 }
 
+#[recursive::recursive]
 fn scalar_complexity(arena: Option<&ScalarArena>, expr: ScalarId) -> f64 {
     let Some(arena) = arena else {
         return 1.0;

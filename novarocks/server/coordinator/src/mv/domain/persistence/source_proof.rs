@@ -72,6 +72,7 @@ struct SourceInterner<'a> {
 }
 
 impl SourceInterner<'_> {
+    #[recursive::recursive]
     fn bind(&mut self, source: &SqlMvFieldSources) -> Result<u32, MvApplicationError> {
         self.context
             .original_operation_control()

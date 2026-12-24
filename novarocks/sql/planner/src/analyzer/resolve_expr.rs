@@ -2328,7 +2328,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     json_semantic_group_by_type_name(arg)
                 }
             }) {
-                let arg_display = expr_display_name(arg_exprs[0]);
+                let arg_display = expr_display_name(arg_exprs[0], self.control)?;
                 return Err(AnalyzeError::invalid_argument(
                     format!(
                         "array_agg(DISTINCT {arg_display}) can't rewrite distinct to group by on ({semantic_type})."
@@ -3424,6 +3424,7 @@ fn data_type_is_complex(data_type: &DataType) -> bool {
     )
 }
 
+#[recursive::recursive]
 fn is_non_groupable_map_constructor(expr: &TypedExpr) -> bool {
     match &expr.kind {
         ExprKind::FunctionCall { name, .. } => name == "map",
@@ -3612,6 +3613,7 @@ pub(super) fn resolved_scalar_call_at(
     })
 }
 
+#[recursive::recursive]
 pub(super) fn signed_int_literal_value(expr: &TypedExpr) -> Option<i64> {
     if let ExprKind::Literal(LiteralValue::Int(value)) = &expr.kind {
         return Some(*value);

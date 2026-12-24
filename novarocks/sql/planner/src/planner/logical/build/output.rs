@@ -105,17 +105,15 @@ fn project_item_refs_internal_column(item: &ProjectItem, input_columns: &[Output
     expr_refs_internal_column(&item.expr, input_columns)
 }
 
-fn expr_refs_internal_column(expr: &TypedExpr, input_columns: &[OutputColumn]) -> bool {
-    match &expr.kind {
-        ExprKind::ColumnRef {
-            column_id, column, ..
-        } => input_columns.iter().any(|input| {
-            input.is_internal
-                && (input.column_id == *column_id || input.name.eq_ignore_ascii_case(column))
-        }),
-        ExprKind::Cast { expr, .. } => expr_refs_internal_column(expr, input_columns),
-        _ => false,
+fn expr_refs_internal_column(mut expr: &TypedExpr, input_columns: &[OutputColumn]) -> bool {
+    while let ExprKind::Cast { expr: inner, .. } = &expr.kind {
+        expr = inner;
     }
+    matches!(&expr.kind, ExprKind::ColumnRef { column_id, column, .. }
+    if input_columns.iter().any(|input| {
+        input.is_internal
+            && (input.column_id == *column_id || input.name.eq_ignore_ascii_case(column))
+    }))
 }
 
 pub(super) fn adapt_plan_output(

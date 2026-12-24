@@ -94,8 +94,9 @@ use helpers::{expr_display_name, extract_limit, extract_offset};
 use scope::AnalyzerScope;
 
 #[cfg(test)]
+#[cfg(test)]
 pub(crate) fn display_expr_for_test(expr: &ast::Expr) -> String {
-    helpers::expr_display_name(expr)
+    helpers::expr_display_name(expr, crate::optimizer::test_optimizer_control()).unwrap()
 }
 
 #[derive(Clone, Debug)]
@@ -1114,17 +1115,20 @@ impl<'a> AnalyzerContext<'a> {
         }
     }
 
-    fn grouping_display_name(&self, expression: &ast::Expr) -> String {
+    fn grouping_display_name(&self, expression: &ast::Expr) -> Result<String, AnalyzeError> {
         let state = self.grouping_scope.borrow().clone();
         let Some(state) = state else {
-            return expr_display_name(expression);
+            return expr_display_name(expression, self.control);
         };
         if !state.repeat {
-            return expr_display_name(expression);
+            return expr_display_name(expression, self.control);
         }
         let calls = state.calls.borrow().clone();
         let mut display = GroupingDisplayFolder { calls: &calls };
-        expr_display_name(&ast::Fold::fold_expr(&mut display, expression.clone()))
+        expr_display_name(
+            &ast::Fold::fold_expr(&mut display, expression.clone()),
+            self.control,
+        )
     }
 
     fn absorb_semantic_scope(&self, child: &Self) {
@@ -2801,7 +2805,7 @@ impl<'a> AnalyzerContext<'a> {
                                 (column.clone(), *column_id)
                             }
                             _ => {
-                                let n = self.grouping_display_name(expr);
+                                let n = self.grouping_display_name(expr)?;
                                 let id =
                                     self.alloc_column_id(None, n.clone(), typed.value_type.clone());
                                 (n, id)

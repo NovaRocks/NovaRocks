@@ -39,7 +39,7 @@ use novarocks_physical_plan::{
     PhysicalPlan, PlanAnnotation, Relation, SortExpr, ValueId,
 };
 
-use crate::common::negation::{is_negation, write_negation};
+use crate::common::negation::{NegatedOperand, is_negation, write_negation};
 use crate::compiler::{ConnectorFilterDisplays, SqlCompileError, SqlDisplayAnnotation};
 use crate::explain::ExplainLevel;
 use novarocks_expression_types::{BoundExprSet, ExprId, ExprKind, RootOrdinal};
@@ -956,17 +956,11 @@ struct ExprText<'a> {
 
 impl std::fmt::Display for ExprText<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.write(formatter, self.expr.ok_or(fmt::Error)?, 0, false)
+        self.write(formatter, self.expr.ok_or(fmt::Error)?, false, false)
     }
 }
 
 impl ExprText<'_> {
-    /// Maximum expression depth; malformed input is refused, never elided.
-    ///
-    /// This is the renderer's own source boundary. A completed plan's broader
-    /// validation limits do not authorize unbounded formatting recursion.
-    const MAX_DEPTH: usize = 64;
-
     fn nested(&self, expr: ExprId) -> Self {
         Self {
             context: self.context,
@@ -976,26 +970,23 @@ impl ExprText<'_> {
         }
     }
 
+    #[recursive::recursive]
     fn write(
         &self,
         formatter: &mut std::fmt::Formatter<'_>,
         expr: ExprId,
-        depth: usize,
+        nested: bool,
         operator_operand: bool,
     ) -> std::fmt::Result {
-        if depth > Self::MAX_DEPTH {
-            return Err(fmt::Error);
-        }
         let node = self
             .unit
             .and_then(|unit| unit.definition(expr))
             .ok_or(fmt::Error)?;
-        let inner = |expr: ExprId| ExprTextAt {
+        let inner = |expr: ExprId| NestedExprText {
             text: self.nested(expr),
-            depth: depth.saturating_add(1),
             operator_operand: false,
         };
-        let operand = |expr| ExprTextAt {
+        let operand = |expr| NestedExprText {
             operator_operand: true,
             ..inner(expr)
         };
@@ -1038,11 +1029,11 @@ impl ExprText<'_> {
             // An OR is parenthesized where something binding tighter is
             // reading it, and written plainly where it is the whole thing.
             ExprKind::Disjunction { args } => {
-                if depth > 0 {
+                if nested {
                     write!(formatter, "(")?;
                 }
                 write_joined(formatter, args, " OR ", |arg| inner(*arg))?;
-                if depth > 0 {
+                if nested {
                     write!(formatter, ")")?;
                 }
                 Ok(())
@@ -1083,9 +1074,18 @@ impl ExprText<'_> {
                     .and_then(|unit| unit.definition(*operand))
                     .ok_or(fmt::Error)?
                     .kind;
-                let needs_parentheses = matches!(operand_kind, ExprKind::Lambda { .. })
-                    || needs_operand_group(operand_kind);
-                write_negation(formatter, needs_parentheses, |out| {
+                let position = match operand_kind {
+                    ExprKind::Lambda { .. } => NegatedOperand::Grouped,
+                    ExprKind::FunctionCall { function, .. }
+                        if is_negation(&function.function_id) =>
+                    {
+                        NegatedOperand::Grouped
+                    }
+                    kind if needs_operand_group(kind) => NegatedOperand::Grouped,
+                    ExprKind::Value(_) | ExprKind::Constant(_) => NegatedOperand::Leaf,
+                    _ => NegatedOperand::Prefixed,
+                };
+                write_negation(formatter, position, |out| {
                     write!(out, "{}", inner(*operand))
                 })
             }
@@ -1180,19 +1180,18 @@ fn needs_operand_group(kind: &ExprKind) -> bool {
     }
 }
 
-/// One expression written at a known depth, so nesting stays bounded.
-struct ExprTextAt<'a> {
+/// One expression written inside another, where an OR needs parentheses.
+struct NestedExprText<'a> {
     text: ExprText<'a>,
-    depth: usize,
     operator_operand: bool,
 }
 
-impl std::fmt::Display for ExprTextAt<'_> {
+impl std::fmt::Display for NestedExprText<'_> {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.text.write(
             formatter,
             self.text.expr.ok_or(fmt::Error)?,
-            self.depth,
+            true,
             self.operator_operand,
         )
     }
@@ -1541,9 +1540,8 @@ impl TreeContext<'_> {
                         if call.distinct { "DISTINCT " } else { "" }
                     )?;
                     joined(&call.arguments, ", ", |root, f| {
-                        ExprTextAt {
+                        NestedExprText {
                             text: self.expr(fragment, node.id, *root),
-                            depth: 1,
                             operator_operand: false,
                         }
                         .fmt(f)

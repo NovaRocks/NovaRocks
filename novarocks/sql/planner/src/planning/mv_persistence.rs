@@ -34,6 +34,7 @@ use novarocks_scalar_types::{
     AggregateStateArgumentContract, CanonicalFactWriter, DecimalOverflowPolicy,
     FunctionArgumentType, FunctionValueType, PartitionHashAlgorithm, ValueTypeRef,
 };
+use novarocks_sql_parser::ast::AstVec;
 
 use crate::analysis::{
     ExprKind, LiteralValue, QueryBody, Relation, ResolvedQuery, SortItem, TypedExpr,
@@ -269,11 +270,12 @@ pub enum SqlMvFieldSources {
         occurrence: SqlMvRelationOccurrenceId,
         path: SqlMvFieldPath,
     },
-    Arguments(Vec<Arc<Self>>),
+    Arguments(AstVec<Arc<Self>>),
     UnionAll([Arc<Self>; 2]),
 }
 
 impl SqlMvFieldSources {
+    #[recursive::recursive]
     fn map_fields(&self, transform: &impl Fn(&mut SqlMvFieldPath)) -> Arc<SqlMvFieldSources> {
         Arc::new(match self {
             Self::Empty => Self::Empty,
@@ -297,6 +299,7 @@ impl SqlMvFieldSources {
         })
     }
 
+    #[recursive::recursive]
     fn collect_fields<'a>(
         &'a self,
         seen: &mut BTreeSet<*const Self>,
@@ -1507,7 +1510,7 @@ fn register_grouping_masks(
             *id,
             ColumnLineage {
                 fields,
-                sources: Arc::new(SqlMvFieldSources::Arguments(sources)),
+                sources: Arc::new(SqlMvFieldSources::Arguments(sources.into())),
                 passthrough: false,
             },
             builder,
@@ -1547,7 +1550,7 @@ fn register_applies(
             spec.output_column.column_id,
             ColumnLineage {
                 fields,
-                sources: Arc::new(SqlMvFieldSources::Arguments(sources)),
+                sources: Arc::new(SqlMvFieldSources::Arguments(sources.into())),
                 passthrough: false,
             },
             builder,
@@ -1573,7 +1576,7 @@ fn register_applies(
             spec.output_column.column_id,
             ColumnLineage {
                 fields,
-                sources: Arc::new(SqlMvFieldSources::Arguments(sources)),
+                sources: Arc::new(SqlMvFieldSources::Arguments(sources.into())),
                 passthrough: false,
             },
             builder,
@@ -2041,6 +2044,7 @@ fn expression_lineage(
     })
 }
 
+#[recursive::recursive]
 fn expression_sources(
     expression: &TypedExpr,
     builder: &ProjectionBuilder,
@@ -2061,10 +2065,11 @@ fn expression_sources(
     Ok(Arc::new(if children.is_empty() {
         SqlMvFieldSources::Empty
     } else {
-        SqlMvFieldSources::Arguments(children)
+        SqlMvFieldSources::Arguments(children.into())
     }))
 }
 
+#[recursive::recursive]
 fn path_lineage(
     expression: &TypedExpr,
     builder: &ProjectionBuilder,
@@ -2296,6 +2301,7 @@ fn aggregate_binding_signature(binding: &ResolvedFunctionBinding) -> Result<Vec<
     Ok(writer.finish())
 }
 
+#[recursive::recursive]
 fn walk_expression<'a, E>(
     expression: &'a TypedExpr,
     visitor: &mut impl FnMut(&'a TypedExpr) -> Result<bool, E>,

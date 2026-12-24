@@ -688,26 +688,29 @@ fn logical_depth_refusals_are_checked_before_unbounded_recursive_descent() {
             .to_string()
             .contains("depth")
     );
+}
+
+#[test]
+fn logical_scalar_depth_is_limited_only_by_the_output_budget() {
+    const DEPTH: usize = 200;
     let mut expr = int_literal(1);
-    for _ in 0..64 {
+    for _ in 0..DEPTH {
         expr = TypedExpr {
-            kind: ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(expr)),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
+            kind: ExprKind::IsNull {
+                expr: novarocks_sql_parser::ast::AstBox::new(expr),
+                negated: false,
+            },
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
         };
     }
-    let too_deep = LogicalPlanNode::new(
+    let filter = LogicalPlanNode::new(
         LogicalPlanKind::Filter(PlanFilterNode { predicate: expr }),
         vec![empty_values_for_test()],
         None,
     );
-    assert!(
-        super::explain_plan_checked(
-            &too_deep,
-            ExplainLevel::Normal,
-            &crate::compiler::SqlCompileControl::unbounded()
-        )
-        .is_err()
-    );
+    let expected = format!("  predicate: 1{}", " IS NULL".repeat(DEPTH));
+    assert_eq!(render_with_bound(&filter, 3, 4_096).unwrap()[1], expected);
+    assert!(render_with_bound(&filter, 3, expected.len() - 1).is_err());
 }
 
 #[test]

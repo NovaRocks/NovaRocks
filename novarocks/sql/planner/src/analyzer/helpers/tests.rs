@@ -18,10 +18,15 @@
 //! Exercise literal extraction and type checks on individual AST nodes.
 
 use arrow::datatypes::{DataType, TimeUnit};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 use crate::analyze_error::AnalyzeErrorKind;
 
-use super::{eval_const_i64, expr_display_name, sql_type_to_arrow, sql_type_to_value_type};
+use super::{eval_const_i64, sql_type_to_arrow, sql_type_to_value_type};
+
+fn expr_display_name(expr: &novarocks_sql_parser::ast::Expr) -> String {
+    super::expr_display_name(expr, crate::optimizer::test_optimizer_control()).unwrap()
+}
 
 fn parse_select_expr(sql: &str) -> novarocks_sql_parser::ast::Expr {
     let query = &novarocks_sql_parser::parser::parse_query(sql).expect("parse SQL");
@@ -568,5 +573,68 @@ fn final_unsupported_type_and_literal_facts_reject_before_catalog_discovery() {
             .unwrap_err();
         assert_eq!(error.kind(), expected);
         assert_eq!(error.span(), Some(span));
+    }
+}
+
+/// Counts checkpoints and refuses once `limit` of them were accepted.
+struct CountingControl {
+    accepted: AtomicUsize,
+    limit: usize,
+}
+
+impl novarocks_scalar_types::PureCompileControl for CountingControl {
+    fn checkpoint(
+        &self,
+        _: novarocks_scalar_types::CompilePhase,
+        _: u32,
+    ) -> Result<(), novarocks_scalar_types::CompileControlError> {
+        if self.accepted.load(Relaxed) == self.limit {
+            return Err(novarocks_scalar_types::CompileControlError::Cancelled);
+        }
+        self.accepted.fetch_add(1, Relaxed);
+        Ok(())
+    }
+}
+
+#[test]
+fn deep_display_names_take_linear_work_and_can_be_cancelled() {
+    fn display(depth: usize, limit: usize) -> (Result<String, String>, usize) {
+        let expr = parse_select_expr(&format!("SELECT 1{}", " + 1".repeat(depth)));
+        let control = CountingControl {
+            accepted: AtomicUsize::new(0),
+            limit,
+        };
+        let result = super::expr_display_name(&expr, &control).map_err(|error| error.to_string());
+        (result, control.accepted.into_inner())
+    }
+
+    let (half, half_steps) = display(10_000, usize::MAX);
+    let (full, full_steps) = display(20_000, usize::MAX);
+    assert_eq!(
+        half.unwrap(),
+        format!("{}1{} + 1", "(".repeat(9_999), " + 1)".repeat(9_999))
+    );
+    assert!(full.is_ok());
+    assert!(
+        full_steps * 2 <= half_steps * 5,
+        "{half_steps} checkpoints at 10,000 levels, {full_steps} at 20,000"
+    );
+
+    let (cancelled, steps) = display(20_000, half_steps / 2);
+    assert!(cancelled.is_err());
+    assert_eq!(steps, half_steps / 2);
+}
+
+#[test]
+fn logical_display_names_pair_neighbours_until_two_groups_remain() {
+    for (count, expected) in [
+        (2, "a AND a"),
+        (3, "(a AND a) AND a"),
+        (4, "(a AND a) AND (a AND a)"),
+        (5, "((a AND a) AND (a AND a)) AND a"),
+        (7, "((a AND a) AND (a AND a)) AND ((a AND a) AND a)"),
+    ] {
+        let expr = parse_select_expr(&format!("SELECT {}", vec!["a"; count].join(" AND ")));
+        assert_eq!(expr_display_name(&expr), expected);
     }
 }
