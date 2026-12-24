@@ -297,12 +297,6 @@ pub fn apply_operations_max_bytes(
 
 impl Client {
     #[cfg(novarocks_dev_controls)]
-    pub fn observation_probe(&self) -> Self {
-        let mut client = self.clone();
-        client.data_runtime.control_rpc = None;
-        client
-    }
-    #[cfg(novarocks_dev_controls)]
     pub fn retire_short_probe_channel(&self) -> Result<(), String> {
         let key = self
             .channel_key(RpcMethod::GetFinalTaskInfo)

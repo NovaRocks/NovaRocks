@@ -72,11 +72,14 @@ SELECT SUM(id) AS total FROM ${case_db}.task_update_ack_loss;
 -- The selected BE accepts its nonempty terminal assignment, loses only the
 -- reply, then receives the exact immutable retransmission at RPC ingress. The
 -- result must remain complete and the retry must not re-enqueue a split.
+-- A finished result withdraws updates that are still waiting to be resent. Each
+-- row sleeps for longer than the resend backoff, so the accepted splits keep
+-- the query running until the retransmission arrives.
 -- @query_lifecycle_fault=task-update-terminal-ack-drop,0
 -- @hold_task_status_until_replay=true
 -- @result_contains=45
 -- @statement_stats=nodes>=3
-SELECT SUM(id) AS total FROM ${case_db}.task_update_ack_loss;
+SELECT SUM(id) AS total FROM ${case_db}.task_update_ack_loss WHERE sleep(1);
 
 -- query 13
 -- The one-shot fault must not poison later TaskUpdate delivery.

@@ -12,7 +12,6 @@ workspace = true
 novarocks-coordination-runtime.workspace = true
 parking_lot.workspace = true
 novarocks-dev-controls = { workspace = true, features = ["typed"] }
-novarocks-observation-markers.workspace = true
 novarocks-coordination-types.workspace = true
 h2.workspace = true
 novarocks-cluster-types.workspace = true

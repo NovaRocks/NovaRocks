@@ -112,6 +112,7 @@ impl Fixture {
             Counted(Arc::clone(&calls)),
             RpcIncomingAdapter::plaintext(),
             shutdown_rx,
+            None,
             Arc::new(|| {}) as Arc<dyn Fn() + Send + Sync>,
             "incoming-seal-test",
             Some(ListenerAdmission {

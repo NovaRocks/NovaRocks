@@ -56,8 +56,7 @@ struct Grant {
     replay: OnceLock<WorkerProcessId>,
     dial_held: tokio::sync::Notify,
 }
-mod pool;
-pub(crate) struct ControlRpc(BTreeMap<String, Grant>, OnceLock<Box<dyn pool::Probe>>);
+pub(crate) struct ControlRpc(BTreeMap<String, Grant>);
 fn execution_id(execution: QueryExecutionId) -> String {
     format!(
         "{}:{}:{}",
@@ -116,19 +115,31 @@ impl ControlRpc {
                 return Err("Duplicate control RPC statement".into());
             }
         }
-        Ok(Some(Arc::new(Self(actions, OnceLock::new()))))
+        Ok(Some(Arc::new(Self(actions))))
     }
     pub(crate) fn subscription_scope(
         &self,
     ) -> Option<novarocks_dev_controls::scope::ControlCancellation> {
-        self.0.values().find_map(|grant| {
-            if grant.target.action == Action::HoldDial {
-                // The same scenario exercises the pool before its exact short dial.
-                Some(grant.permission.cancellation())
-            } else {
-                grant.probe.as_ref().map(|probe| probe.cancellation())
+        self.0
+            .values()
+            .find_map(|grant| grant.probe.as_ref().map(|probe| probe.cancellation()))
+    }
+    /// Make the nominated statement dial its short reads again. Setup
+    /// statements can leave warm connections behind.
+    pub(crate) fn retire_short_reads<'a>(
+        &self,
+        execution: QueryExecutionId,
+        clients: impl IntoIterator<Item = &'a crate::rpc::transport::Client>,
+    ) -> Result<(), String> {
+        if self
+            .grant(execution)
+            .is_some_and(|grant| grant.target.action == Action::HoldDial)
+        {
+            for client in clients {
+                client.retire_short_probe_channel()?;
             }
-        })
+        }
+        Ok(())
     }
     pub(crate) fn bind(&self, execution: QueryExecutionId, nomination: &StatementWorkNomination) {
         let Some(grant) = self.0.get(&nomination.statement_run_token) else {

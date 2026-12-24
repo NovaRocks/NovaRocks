@@ -85,15 +85,6 @@ impl Client {
         }
     }
     #[cfg(novarocks_dev_controls)]
-    pub(crate) fn observation_probe(&self) -> Self {
-        Self {
-            #[cfg(test)]
-            observe: None,
-            calls: self.calls.observation_probe(),
-            control_rpc: None,
-        }
-    }
-    #[cfg(novarocks_dev_controls)]
     pub(crate) fn control_rpc(&self) -> Option<&crate::test_session::control_rpc::ControlRpc> {
         self.control_rpc.as_deref()
     }
