@@ -112,9 +112,11 @@ fn a_statement_holds_at_most_one_scan_queue_on_each_worker() {
         holds(&[0, 1, 1], None).unwrap_err(),
         "a statement may hold only one scan queue on each worker"
     );
+    let drop_on_worker_2 = Some("bind-task-update-terminal-ack-drop");
+    assert_eq!(holds(&[0], drop_on_worker_2), Ok(()));
     assert_eq!(
-        holds(&[0], Some("bind-task-update-terminal-ack-drop")).unwrap_err(),
-        "scan hold and terminal ACK drop require separate statements"
+        holds(&[2], drop_on_worker_2).unwrap_err(),
+        "scan hold and terminal ACK drop require separate workers or statements"
     );
 }
 

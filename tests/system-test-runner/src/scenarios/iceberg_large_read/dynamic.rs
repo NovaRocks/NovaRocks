@@ -18,8 +18,8 @@
 //! Bind the actual POST before its first GET. Keep the SQL actor alive while
 //! the controlling thread reads independent role evidence and releases input.
 use super::{
-    DROP_ACK, DelayedS3Proxy, Duration, Result, ScenarioContext, TARGET, Value, ensure, evidence,
-    json, with_cleanup, write,
+    DROP_ACK, DelayedS3Proxy, Duration, HOLD, KEEPER, Result, ScenarioContext, TARGET, Value,
+    ensure, evidence, json, with_cleanup, write,
 };
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
 use crate::scenarios::{
@@ -124,6 +124,14 @@ pub(super) fn run(
     let (pending, observation) = selected.arm_pending(context, pending, &selected.sql)?;
     let mut live = selected.faults.clone();
     let mut held = Vec::new();
+    let mut replay = (name == "replay").then(|| {
+        NativeFaultWindow::new(
+            DROP_ACK,
+            &selected.token,
+            [TARGET],
+            Requirement::MatchedReplay,
+        )
+    });
     let mut succeeded = false;
     let primary = (|| -> Result<()> {
         let worker = match thread::Builder::new()
@@ -161,6 +169,15 @@ pub(super) fn run(
                         json!({"first":{"backend":TARGET,"observed":resumed},"second":others}),
                     )?;
                     end(context, &selected, &mut live, |_| true)?;
+                } else if let Some(replay) = &mut replay
+                    && live.contains(&(KEEPER, HOLD))
+                    && replay.poll(context.handle())?
+                    && context
+                        .handle()
+                        .selected_split_hold(KEEPER, &selected.token)?
+                        .is_some()
+                {
+                    end(context, &selected, &mut live, |index| index == KEEPER)?;
                 }
                 thread::sleep(
                     context
@@ -187,6 +204,10 @@ pub(super) fn run(
                 "query finished before the held queues stopped and the first one resumed"
             );
         }
+        ensure!(
+            name != "replay" || !live.contains(&(KEEPER, HOLD)),
+            "query finished before the lost reply was replayed"
+        );
         let actual = rows(result)?;
         let mut java: Vec<[i64; 3]> =
             serde_json::from_value(case["java_row_read"]["rows"].clone())?;
@@ -208,15 +229,8 @@ pub(super) fn run(
     })();
     // Check the original replay even on a failed read, before retiring its
     // fault or draining the statement observation.
-    let primary = if name == "replay" {
-        let replay = NativeFaultWindow::new(
-            DROP_ACK,
-            &selected.token,
-            [TARGET],
-            Requirement::MatchedReplay,
-        )
-        .finish(context.handle())
-        .and_then(|hits| {
+    let primary = if let Some(replay) = replay {
+        let replay = replay.finish(context.handle()).and_then(|hits| {
             context
                 .handle()
                 .verify_statement_execution(&observation, &hits, deadline)

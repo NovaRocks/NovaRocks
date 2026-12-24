@@ -117,11 +117,10 @@ impl SessionDeclaration {
             return Err(invalid("test-session requires a nonempty grant set"));
         }
         // The independent consumption gate and ACK replay own different
-        // release conditions. One selected statement cannot combine them. The
-        // coordinator's declaration carries one hold binding for every worker,
-        // and each worker narrows its own to a single queue.
+        // release conditions. One worker cannot combine them for a selected
+        // statement. The coordinator's declaration carries the bindings of
+        // every worker, and each worker narrows its own hold to a single queue.
         let mut split_holds = BTreeSet::new();
-        let mut held_statements = BTreeSet::new();
         let mut ack_drops = BTreeSet::new();
         for grant in self.domain_grants.iter().filter(|g| g.domain == "native") {
             let action = grant.parameters["action"].as_str().unwrap_or_default();
@@ -131,22 +130,21 @@ impl SessionDeclaration {
                 "split-consumption-hold" | "task-update-terminal-ack-drop"
             ) && let Some(token) = grant.parameters["statement_run_token"].as_str()
             {
+                let worker = grant.parameters["backend_index"].as_u64();
                 if action == "split-consumption-hold" {
-                    let worker = grant.parameters["backend_index"].as_u64();
                     if !split_holds.insert((token, worker)) {
                         return Err(invalid(
                             "a statement may hold only one scan queue on each worker",
                         ));
                     }
-                    held_statements.insert(token);
                 } else {
-                    ack_drops.insert(token);
+                    ack_drops.insert((token, worker));
                 }
             }
         }
-        if !held_statements.is_disjoint(&ack_drops) {
+        if !split_holds.is_disjoint(&ack_drops) {
             return Err(invalid(
-                "scan hold and terminal ACK drop require separate statements",
+                "scan hold and terminal ACK drop require separate workers or statements",
             ));
         }
         let mut ids = BTreeSet::new();

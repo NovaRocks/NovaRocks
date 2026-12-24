@@ -53,6 +53,9 @@ const REQUEST_LIMIT: &str =
 const MIB: u64 = 1 << 20;
 const TARGET: usize = 0;
 const WORKERS: usize = 3;
+/// Keeps the replay read running. Without unread input elsewhere, the query can
+/// complete before the target needs its lost reply again.
+const KEEPER: usize = 1;
 const HOLD: &str = novarocks_dev_controls::QueryLifecycleFaultKind::SplitConsumptionHold.as_str();
 const DROP_ACK: &str =
     novarocks_dev_controls::QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop.as_str();
@@ -167,7 +170,7 @@ impl Scenario for LargeRead {
             .with_observation(if self.group==Group::Expanded {
                 ScenarioObservation::DuringExecution("Observe original static Task admission and readback")
             } else {
-                ScenarioObservation::Prelaunch("Freeze exact SQL observations and the split consumption holds or one terminal replay action")
+                ScenarioObservation::Prelaunch("Freeze exact SQL observations and the split consumption holds and one terminal replay action")
             });
         declaration.owned_inputs.extend(delete_producer_inputs());
         for path in [
@@ -265,7 +268,7 @@ impl Scenario for LargeRead {
                 deadline,
             )?),
             Group::Replay => Some(self.controls.freeze_terminal_split_replay(
-                vec![input.statement("replay", vec![(TARGET, DROP_ACK)])?],
+                vec![input.statement("replay", vec![(TARGET, DROP_ACK), (KEEPER, HOLD)])?],
                 0,
                 size,
                 deadline,
