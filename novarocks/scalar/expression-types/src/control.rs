@@ -81,6 +81,8 @@ impl<'s, H> Author<'s, '_, '_, '_, '_, H> {
         self.work.step()?;
         Ok(id)
     }
+    // The expansion follows the expression itself, which has no depth bound.
+    #[recursive::recursive]
     fn invocation(
         &mut self,
         definition: ExprId,
