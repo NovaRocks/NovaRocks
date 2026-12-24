@@ -16,7 +16,7 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Validate static Iceberg scan pruning preserves results for identity partitions and file stats.
+-- Validate static Iceberg scan pruning preserves results for identity and bucket partitions and file stats.
 
 -- query 1
 -- @skip_result_check=true
@@ -191,8 +191,57 @@ SELECT count(*) AS cnt FROM ${case_db}.date_rows
 WHERE 100 / x > 1 AND d >= CAST('1995-01-01' AS DATE);
 
 -- query 43
+-- bucket(16) puts 34 and 1001 in bucket 3 and 42 in bucket 14.
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.bucket_rows (id INT, x INT) WITH (partitioning = ARRAY['bucket(id, 16)']);
+INSERT INTO ${case_db}.bucket_rows VALUES ROW(34, 0), ROW(1001, 0), ROW(42, 1);
+
+-- query 44
+SELECT count(*) AS files FROM ${case_db}."bucket_rows$files" WHERE content = 0;
+
+-- query 45
+-- Only the file of the other bucket contains zero divisors.
+SELECT id, x FROM ${case_db}.bucket_rows WHERE 100 / x > 1 AND id = 42;
+
+-- query 46
+SELECT id, x FROM ${case_db}.bucket_rows WHERE id = 42 ORDER BY id;
+
+-- query 47
+SELECT id, x FROM ${case_db}.bucket_rows WHERE id IN (42, 34) ORDER BY id;
+
+-- query 48
+SELECT id, x FROM ${case_db}.bucket_rows WHERE id BETWEEN 34 AND 42 ORDER BY id;
+
+-- query 49
+-- @skip_result_check=true
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = false;
+
+-- query 50
+SELECT id, x FROM ${case_db}.bucket_rows WHERE id = 42 ORDER BY id;
+
+-- query 51
+SELECT id, x FROM ${case_db}.bucket_rows WHERE id IN (42, 34) ORDER BY id;
+
+-- query 52
+SELECT id, x FROM ${case_db}.bucket_rows WHERE id BETWEEN 34 AND 42 ORDER BY id;
+
+-- query 53
+-- @skip_result_check=true
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = true;
+
+-- query 54
+-- @skip_result_check=true
+INSERT INTO ${case_db}.bucket_rows VALUES ROW(42, 0);
+
+-- query 55
+-- The new file is in the selected bucket, so division must still fail.
+-- @expect_trino_error=DIVISION_BY_ZERO,USER_ERROR
+SELECT id, x FROM ${case_db}.bucket_rows WHERE 100 / x > 1 AND id = 42;
+
+-- query 56
 -- @cleanup=true
 -- @skip_result_check=true
+DROP TABLE IF EXISTS ${case_db}.bucket_rows;
 DROP TABLE IF EXISTS ${case_db}.date_rows;
 DROP TABLE IF EXISTS ${case_db}.t_scan_pruning;
 DROP TABLE IF EXISTS ${case_db}.domain_rows;

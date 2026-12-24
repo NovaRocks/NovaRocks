@@ -124,6 +124,10 @@ catalogs = ["ice_rest"]
 [case_conditions.merge_multiple_matches]
 catalogs = ["ice_rest"]
 
+[case_conditions.metadata_delete_writer_partitions]
+spark = true
+catalogs = ["ice_rest"]
+
 [case_conditions.mor_lineage_sequence_inheritance]
 catalogs = ["ice_rest"]
 
@@ -260,6 +264,9 @@ primary = "iceberg.delete"
 primary = "iceberg.delete"
 
 [case_functions.iceberg_rest_distributed_delete]
+primary = "iceberg.delete"
+
+[case_functions.metadata_delete_writer_partitions]
 primary = "iceberg.delete"
 
 [case_functions.partition_evolution_delete]
