@@ -562,15 +562,12 @@ pub enum Consumer {
 pub struct Rf {
     pub null_safe: bool,
     pub consumer: Consumer,
-    /// An ordered-hull domain instead of a membership domain.
-    pub ordered: bool,
 }
 impl Rf {
     pub const fn blocking() -> Self {
         Self {
             null_safe: false,
             consumer: Consumer::BlockingScan,
-            ordered: false,
         }
     }
     const fn scan_consumer(self) -> bool {
@@ -588,11 +585,14 @@ pub fn join_filter(
     distribution: JoinDistribution,
     producer_fragment: FragmentId,
     build_value: ValueId,
-    progress: RuntimeFilterProducerProgress,
     consumer_fragment: FragmentId,
     consumer_value: ValueId,
 ) -> RuntimeFilter {
     let late_apply = LateApplyGranularity::Batch;
+    let capabilities = Box::from([
+        RuntimeFilterArtifactCapability::Membership,
+        RuntimeFilterArtifactCapability::EmptyDomain,
+    ]);
     let consumer = match rf.consumer {
         Consumer::ProbeKey | Consumer::StartUnfilteredProbe | Consumer::LiveProbe => {
             RuntimeFilterConsumer {
@@ -602,7 +602,7 @@ pub fn join_filter(
                     values: Box::from([consumer_value]),
                 },
                 apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 },
-                capabilities: Box::default(),
+                capabilities,
                 activation: match rf.consumer {
                     Consumer::StartUnfilteredProbe => {
                         RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
@@ -624,7 +624,7 @@ pub fn join_filter(
                 values: Box::from([consumer_value]),
             },
             apply_point: RuntimeFilterApplyPoint::ScanSource,
-            capabilities: Box::default(),
+            capabilities,
             activation: match other {
                 Consumer::LiveScan => {
                     RuntimeFilterConsumerActivation::NonBlockingLive { late_apply }
@@ -642,65 +642,17 @@ pub fn join_filter(
             target: RuntimeFilterConsumerTarget::ScanField { equality: EQUALITY },
         },
     };
-    let (domain, reduction, contributions, completion, capabilities, coverage) = if rf.ordered {
-        let all_of = coverage(JoinDistribution::Partitioned);
-        (
-            RuntimeFilterDomain::Ordered {
-                key: RuntimeFilterOrderKey {
-                    ty: int64(),
-                    direction: SortDirection::Ascending,
-                    null_ordering: NullOrdering::Last,
-                },
-                inclusive: true,
-                comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
-            },
-            RuntimeFilterReduction::UnionOrderedHull,
-            [
-                RuntimeFilterContributionKind::FinalOrderedHullShard,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ],
-            RuntimeFilterCompletion::FencedCommittedDomain,
-            [
-                RuntimeFilterArtifactCapability::OrderedRange,
-                RuntimeFilterArtifactCapability::EmptyDomain,
-            ],
-            all_of,
-        )
-    } else {
-        (
-            RuntimeFilterDomain::Membership {
-                ty: nullable_int64(rf.null_safe),
-                null_semantics: if rf.null_safe {
-                    RuntimeFilterNullSemantics::NullSafeEqual
-                } else {
-                    RuntimeFilterNullSemantics::NeverMatches
-                },
-            },
-            RuntimeFilterReduction::SetUnion,
-            [
-                RuntimeFilterContributionKind::ValueDomainDelta,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ],
-            RuntimeFilterCompletion::ProducerClosed,
-            [
-                RuntimeFilterArtifactCapability::Membership,
-                RuntimeFilterArtifactCapability::EmptyDomain,
-            ],
-            coverage(distribution),
-        )
-    };
-    let mut consumer = consumer;
-    consumer.capabilities = Box::from(capabilities);
+    let coverage = coverage(distribution);
     RuntimeFilter {
         id: FILTER,
-        kind: if rf.ordered {
-            RuntimeFilterKind::MinMax
-        } else {
-            RuntimeFilterKind::InList
+        domain: RuntimeFilterDomain::Membership {
+            ty: nullable_int64(rf.null_safe),
+            null_semantics: if rf.null_safe {
+                RuntimeFilterNullSemantics::NullSafeEqual
+            } else {
+                RuntimeFilterNullSemantics::NeverMatches
+            },
         },
-        domain,
-        lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-        reduction,
         availability_coverage: coverage.clone(),
         terminal_coverage: coverage,
         equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
@@ -718,17 +670,12 @@ pub fn join_filter(
                 values: Box::from([build_value]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-            contribution_kinds: Box::from(contributions),
-            completion,
-            progress,
             target: RuntimeFilterProducerTarget::JoinBuildKey { equality: EQUALITY },
         }]),
         consumers: Box::from([consumer]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 1024,
-            deadline_ms: 100,
-            max_retries: 1,
         },
     }
 }
@@ -845,10 +792,6 @@ pub fn broadcast(rf: Rf) -> Arc<FragmentPackage> {
         JoinDistribution::BroadcastBuild,
         PROBE,
         imported,
-        RuntimeFilterProducerProgress {
-            build_edges: Box::from([BUILD_EDGE]),
-            non_build_edges: Box::default(),
-        },
         PROBE,
         scan[0],
     ))
@@ -916,7 +859,6 @@ pub fn ordered_filter(
     };
     RuntimeFilter {
         id: FILTER,
-        kind: RuntimeFilterKind::MinMax,
         domain: RuntimeFilterDomain::Ordered {
             key: RuntimeFilterOrderKey {
                 ty,
@@ -926,8 +868,6 @@ pub fn ordered_filter(
             inclusive: true,
             comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        lifecycle: RuntimeFilterLifecycle::MonotonicUpdates,
-        reduction: RuntimeFilterReduction::TightenOrderedBound,
         availability_coverage: bound.clone(),
         terminal_coverage: bound,
         equality_witnesses: Box::default(),
@@ -939,15 +879,6 @@ pub fn ordered_filter(
                 values: Box::from([value]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 },
-            contribution_kinds: Box::from([
-                RuntimeFilterContributionKind::OrderedBoundUpdate,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            completion: RuntimeFilterCompletion::ProducerClosed,
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::default(),
-                non_build_edges: Box::default(),
-            },
             target: RuntimeFilterProducerTarget::AggregateTopNKey {
                 group_key_ordinal: 0,
                 topn,
@@ -975,8 +906,6 @@ pub fn ordered_filter(
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 1024,
-            deadline_ms: 100,
-            max_retries: 1,
         },
     }
 }
@@ -1164,10 +1093,6 @@ pub fn partitioned_packages() -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
         JoinDistribution::Partitioned,
         JOINER,
         build_columns[0],
-        RuntimeFilterProducerProgress {
-            build_edges: Box::from([BUILD_EDGE]),
-            non_build_edges: Box::from([PROBE_EDGE]),
-        },
         PROBE,
         scan[0],
     ))

@@ -1059,7 +1059,7 @@ fn caller_control_cause_stays_primary_across_the_receiver() {
 #[test]
 fn runtime_filter_package_roundtrips_numbered_endpoints_byte_identically() {
     use p::RuntimeFilterBindingRole::{Consumer, Producer};
-    let plan = runtime_filter::finish_ordered_join_build_filter_plan();
+    let plan = runtime_filter::finish_join_build_filter_plan();
     let numbered = p::runtime_filter_bindings(&plan).unwrap();
     let join_fragment = p::FragmentId::new(42);
     let filter = p::RuntimeFilterId::new(40);

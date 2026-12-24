@@ -24,9 +24,7 @@ use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 
 pub(crate) mod required_scope;
 
-use crate::{
-    EdgeId, Fragment, FragmentId, NodeId, NodeKind, PhysicalPlan, RuntimeFilterEndpoint, ValueId,
-};
+use crate::{Fragment, FragmentId, NodeId, NodeKind, PhysicalPlan, RuntimeFilterEndpoint, ValueId};
 
 pub(crate) fn validate_runtime_filters(
     plan: &PhysicalPlan,
@@ -36,7 +34,6 @@ pub(crate) fn validate_runtime_filters(
     let mut indexes = RuntimeFilterIndexes::default();
     let mut scope_scans = BTreeSet::new();
     let attachments = runtime_filter_attachment_index(plan);
-    let inbound_edges = runtime_filter_inbound_edge_index(plan);
     for filter in plan.runtime_filters().values() {
         work.step()?;
         let path = format!("runtime_filters[{}]", filter.id.get());
@@ -107,22 +104,11 @@ pub(crate) fn validate_runtime_filters(
                     producer.apply_point,
                     producer.target,
                     &filter.domain,
-                    filter.reduction,
                     &path,
                     errors,
                     work,
                 )?;
                 validate_runtime_filter_join_coverage(fragment, filter, producer, &path, errors);
-                validate_runtime_filter_producer_progress(
-                    fragment,
-                    producer,
-                    inbound_edges
-                        .get(&fragment.id())
-                        .unwrap_or(&BTreeSet::new()),
-                    &mut indexes,
-                    &path,
-                    errors,
-                );
             }
         }
         for consumer in &filter.consumers {
@@ -271,19 +257,6 @@ pub(crate) fn runtime_filter_attachment_index(
         .collect()
 }
 
-pub(crate) fn runtime_filter_inbound_edge_index(
-    plan: &PhysicalPlan,
-) -> BTreeMap<FragmentId, BTreeSet<EdgeId>> {
-    let mut index = BTreeMap::<FragmentId, BTreeSet<EdgeId>>::new();
-    for edge in plan.edges().values() {
-        index
-            .entry(edge.destination.fragment)
-            .or_default()
-            .insert(edge.id);
-    }
-    index
-}
-
 pub(crate) fn validate_runtime_filter_shape(
     filter: &crate::RuntimeFilter,
     path: &str,
@@ -299,22 +272,7 @@ pub(crate) fn validate_runtime_filter_shape(
         ));
         return false;
     }
-    if !matches!(
-        (filter.kind, &filter.domain),
-        (
-            crate::RuntimeFilterKind::Bloom | crate::RuntimeFilterKind::InList,
-            crate::RuntimeFilterDomain::Membership { .. }
-        ) | (
-            crate::RuntimeFilterKind::MinMax,
-            crate::RuntimeFilterDomain::Ordered { .. }
-        )
-    ) {
-        errors.push(ValidationError::new(
-            path,
-            "runtime filter kind differs from its logical domain",
-        ));
-    }
-    validate_runtime_filter_domain(&filter.domain, filter.reduction, path, errors);
+    validate_runtime_filter_domain(&filter.domain, path, errors);
     if filter.producers.is_empty() {
         errors.push(ValidationError::new(
             path,
@@ -393,24 +351,16 @@ pub(crate) fn validate_runtime_filter_shape(
             "runtime filter equality witness references differ from their definitions",
         ));
     }
-    if filter.policy.max_contribution_bytes == 0
-        || filter.policy.max_artifact_bytes == 0
-        || filter.policy.deadline_ms == 0
-        || filter.policy.max_retries == 0
-    {
+    if filter.policy.max_contribution_bytes == 0 || filter.policy.max_artifact_bytes == 0 {
         errors.push(ValidationError::new(
             path,
-            "runtime filter policy has a zero byte, time, or retry bound",
+            "runtime filter policy has a zero byte budget",
         ));
     }
-    if filter.policy.max_contribution_bytes > filter.policy.max_artifact_bytes
-        || filter.policy.max_artifact_bytes > MAX_RUNTIME_FILTER_ARTIFACT_BYTES
-        || filter.policy.deadline_ms > MAX_RUNTIME_FILTER_DEADLINE_MS
-        || filter.policy.max_retries > MAX_RUNTIME_FILTER_RETRIES
-    {
-        errors.push(ValidationError::resource_limit(
+    if filter.policy.max_contribution_bytes > filter.policy.max_artifact_bytes {
+        errors.push(ValidationError::new(
             path,
-            "runtime filter policy exceeds its resource bounds",
+            "runtime filter contribution budget exceeds its artifact budget",
         ));
     }
     let producer_witnesses = filter
@@ -443,14 +393,6 @@ pub(crate) fn validate_runtime_filter_shape(
             path,
             "runtime filter terminal coverage references an unknown producer witness",
         ));
-    }
-    for producer in &filter.producers {
-        if producer.contribution_kinds.is_empty() {
-            errors.push(ValidationError::new(
-                path,
-                "runtime filter producer has no contribution kinds",
-            ));
-        }
     }
     for consumer in &filter.consumers {
         if consumer.capabilities.is_empty() {
@@ -487,153 +429,35 @@ pub(crate) fn validate_runtime_filter_matrix(
             filter.consumers[0].target,
             crate::RuntimeFilterConsumerTarget::ContentDemandScanField { producer }
                 if producer == filter.producers[0].witness
-        )
-        || filter.producers[0].completion != crate::RuntimeFilterCompletion::ProducerClosed)
+        ))
     {
         errors.push(ValidationError::new(
             path,
             "content demand requires one producer, one target field and complete AllOf coverage",
         ));
     }
-    if coverage_comparison_safe
-        && filter.lifecycle == crate::RuntimeFilterLifecycle::CompleteOnce
-        && filter.availability_coverage != filter.terminal_coverage
-    {
-        errors.push(ValidationError::new(
-            path,
-            "complete-once runtime filter has different availability and terminal coverage",
-        ));
-    }
-
-    let (expected_contributions, expected_completion, required_capabilities, exact_capabilities) =
-        match (&filter.domain, filter.reduction) {
-            (
-                crate::RuntimeFilterDomain::Membership { null_semantics, .. },
-                crate::RuntimeFilterReduction::SetUnion,
-            ) => {
-                if filter.lifecycle != crate::RuntimeFilterLifecycle::CompleteOnce
-                    || (coverage_comparison_safe
-                        && filter.availability_coverage != filter.terminal_coverage)
-                {
-                    errors.push(ValidationError::new(
-                        path,
-                        "membership runtime filter requires complete-once identical coverage",
-                    ));
-                }
-                let has_final_shard = filter.producers.iter().any(|producer| {
-                    producer
-                        .contribution_kinds
-                        .contains(&crate::RuntimeFilterContributionKind::FinalDomainShard)
-                });
-                if has_final_shard
-                    && (*null_semantics != crate::RuntimeFilterNullSemantics::NullSafeEqual
-                        || !coverage_is_all_of_only(&filter.availability_coverage))
-                {
-                    errors.push(ValidationError::new(
-                        path,
-                        "fenced final-domain runtime filter requires null-safe AllOf coverage",
-                    ));
-                }
-                let contributions = if has_final_shard {
-                    BTreeSet::from([
-                        crate::RuntimeFilterContributionKind::FinalDomainShard,
-                        crate::RuntimeFilterContributionKind::ProducerClosed,
-                    ])
-                } else {
-                    BTreeSet::from([
-                        crate::RuntimeFilterContributionKind::ValueDomainDelta,
-                        crate::RuntimeFilterContributionKind::ProducerClosed,
-                    ])
-                };
-                (
-                    contributions,
-                    if has_final_shard {
-                        crate::RuntimeFilterCompletion::FencedCommittedDomain
-                    } else {
-                        crate::RuntimeFilterCompletion::ProducerClosed
-                    },
-                    BTreeSet::from([
-                        crate::RuntimeFilterArtifactCapability::Membership,
-                        crate::RuntimeFilterArtifactCapability::EmptyDomain,
-                    ]),
-                    false,
-                )
+    let (required_capabilities, exact_capabilities) = match &filter.domain {
+        crate::RuntimeFilterDomain::Membership { .. } => {
+            if coverage_comparison_safe && filter.availability_coverage != filter.terminal_coverage
+            {
+                errors.push(ValidationError::new(
+                    path,
+                    "membership runtime filter has different availability and terminal coverage",
+                ));
             }
             (
-                crate::RuntimeFilterDomain::Ordered { .. },
-                crate::RuntimeFilterReduction::UnionOrderedHull,
-            ) => {
-                if filter.lifecycle != crate::RuntimeFilterLifecycle::CompleteOnce
-                    || !coverage_is_all_of_only(&filter.availability_coverage)
-                    || (coverage_comparison_safe
-                        && filter.availability_coverage != filter.terminal_coverage)
-                {
-                    errors.push(ValidationError::new(
-                        path,
-                        "ordered hull runtime filter requires complete-once identical AllOf coverage",
-                    ));
-                }
-                (
-                    BTreeSet::from([
-                        crate::RuntimeFilterContributionKind::FinalOrderedHullShard,
-                        crate::RuntimeFilterContributionKind::ProducerClosed,
-                    ]),
-                    crate::RuntimeFilterCompletion::FencedCommittedDomain,
-                    BTreeSet::from([
-                        crate::RuntimeFilterArtifactCapability::OrderedRange,
-                        crate::RuntimeFilterArtifactCapability::EmptyDomain,
-                    ]),
-                    true,
-                )
-            }
-            (
-                crate::RuntimeFilterDomain::Ordered { .. },
-                crate::RuntimeFilterReduction::TightenOrderedBound,
-            ) => {
-                if filter.lifecycle != crate::RuntimeFilterLifecycle::MonotonicUpdates {
-                    errors.push(ValidationError::new(
-                        path,
-                        "ordered-bound runtime filter requires monotonic-update lifecycle",
-                    ));
-                }
-                (
-                    BTreeSet::from([
-                        crate::RuntimeFilterContributionKind::OrderedBoundUpdate,
-                        crate::RuntimeFilterContributionKind::ProducerClosed,
-                    ]),
-                    crate::RuntimeFilterCompletion::ProducerClosed,
-                    BTreeSet::from([crate::RuntimeFilterArtifactCapability::OrderedRange]),
-                    true,
-                )
-            }
-            _ => return,
-        };
-
-    for producer in &filter.producers {
-        let contributions = producer
-            .contribution_kinds
-            .iter()
-            .copied()
-            .collect::<BTreeSet<_>>();
-        if contributions.len() != producer.contribution_kinds.len()
-            || producer
-                .contribution_kinds
-                .windows(2)
-                .any(|pair| pair[0] >= pair[1])
-            || contributions != expected_contributions
-        {
-            errors.push(ValidationError::new(
-                path,
-                "runtime filter producer contributions differ from the channel matrix",
-            ));
+                BTreeSet::from([
+                    crate::RuntimeFilterArtifactCapability::Membership,
+                    crate::RuntimeFilterArtifactCapability::EmptyDomain,
+                ]),
+                false,
+            )
         }
-        if producer.completion != expected_completion {
-            errors.push(ValidationError::new(
-                path,
-                "runtime filter producer completion differs from the channel matrix",
-            ));
-        }
-    }
+        crate::RuntimeFilterDomain::Ordered { .. } => (
+            BTreeSet::from([crate::RuntimeFilterArtifactCapability::OrderedRange]),
+            true,
+        ),
+    };
     for consumer in &filter.consumers {
         let capabilities = consumer
             .capabilities
@@ -653,10 +477,10 @@ pub(crate) fn validate_runtime_filter_matrix(
         if invalid {
             errors.push(ValidationError::new(
                 path,
-                "runtime filter consumer capabilities differ from the channel matrix",
+                "runtime filter consumer capabilities differ from its domain",
             ));
         }
-        if filter.lifecycle == crate::RuntimeFilterLifecycle::MonotonicUpdates
+        if matches!(filter.domain, crate::RuntimeFilterDomain::Ordered { .. })
             && !matches!(
                 consumer.activation,
                 crate::RuntimeFilterConsumerActivation::NonBlockingLive { .. }
@@ -664,7 +488,7 @@ pub(crate) fn validate_runtime_filter_matrix(
         {
             errors.push(ValidationError::new(
                 path,
-                "monotonic runtime-filter consumer requires non-blocking live-update activation",
+                "ordered-bound runtime-filter consumer requires non-blocking live-update activation",
             ));
         }
     }
@@ -836,116 +660,6 @@ pub(crate) fn validate_runtime_filter_coverage(
     (unique, safe)
 }
 
-pub(crate) fn validate_runtime_filter_producer_progress(
-    fragment: &Fragment,
-    producer: &crate::RuntimeFilterProducer,
-    inbound_edges: &BTreeSet<EdgeId>,
-    indexes: &mut RuntimeFilterIndexes,
-    path: &str,
-    errors: &mut ValidationContext,
-) {
-    let crate::RuntimeFilterProducerProgress {
-        build_edges,
-        non_build_edges,
-    } = &producer.progress;
-    let Some(node) = fragment.nodes().get(&producer.endpoint.node) else {
-        return;
-    };
-    let producer_input = match (&producer.target, &node.kind) {
-        (
-            crate::RuntimeFilterProducerTarget::JoinBuildKey { .. }
-            | crate::RuntimeFilterProducerTarget::JoinBuildPresence,
-            NodeKind::HashJoin { build_side, .. },
-        ) if node.inputs.len() == 2 => {
-            node.inputs[usize::try_from(build_side.input_ordinal()).unwrap()]
-        }
-        (
-            crate::RuntimeFilterProducerTarget::AggregateTopNKey { .. },
-            NodeKind::Aggregate { .. },
-        ) if node.inputs.len() == 1 && non_build_edges.is_empty() => node.inputs[0],
-        (crate::RuntimeFilterProducerTarget::ContentDemand { .. }, NodeKind::ContentApply(_))
-            if node.inputs.len() == 2 =>
-        {
-            node.inputs[0]
-        }
-        _ => {
-            errors.push(ValidationError::new(
-                path,
-                "runtime filter producer progress does not belong to its declared producer input",
-            ));
-            return;
-        }
-    };
-    for (label, edges) in [("build", build_edges), ("non-build", non_build_edges)] {
-        if edges.windows(2).any(|pair| pair[0] >= pair[1]) {
-            errors.push(ValidationError::new(
-                path,
-                format!("runtime filter {label} frontier edges are not strictly increasing"),
-            ));
-        }
-        if edges.iter().any(|edge| !inbound_edges.contains(edge)) {
-            errors.push(ValidationError::new(
-                path,
-                format!("runtime filter {label} frontier names a non-inbound edge"),
-            ));
-        }
-    }
-    let declared_build = build_edges.iter().copied().collect::<BTreeSet<_>>();
-    let declared_non_build = non_build_edges.iter().copied().collect::<BTreeSet<_>>();
-    if !declared_build.is_disjoint(&declared_non_build) {
-        errors.push(ValidationError::new(
-            path,
-            "runtime filter build and non-build frontier edges overlap",
-        ));
-    }
-    let expected = indexes.build_frontier(fragment, producer_input, inbound_edges);
-    let expected_non_build = if matches!(
-        producer.target,
-        crate::RuntimeFilterProducerTarget::AggregateTopNKey { .. }
-    ) {
-        BTreeSet::new()
-    } else {
-        expected.non_build.clone()
-    };
-    if declared_build != expected.build || declared_non_build != expected_non_build {
-        let detail = match producer.target {
-            crate::RuntimeFilterProducerTarget::JoinBuildKey { .. }
-            | crate::RuntimeFilterProducerTarget::JoinBuildPresence => {
-                "runtime filter join-build frontier differs from the exact join input exchange cuts"
-            }
-            crate::RuntimeFilterProducerTarget::AggregateTopNKey { .. } => {
-                "runtime filter Aggregate TopN frontier differs from the exact aggregate input exchange cuts"
-            }
-            crate::RuntimeFilterProducerTarget::ContentDemand { .. } => {
-                "runtime filter content demand frontier differs from the weighted input exchange cut"
-            }
-        };
-        errors.push(ValidationError::new(path, detail));
-    }
-}
-
-pub(crate) fn collect_subtree_exchange_edges(
-    fragment: &Fragment,
-    root: NodeId,
-) -> BTreeSet<EdgeId> {
-    let mut edges = BTreeSet::new();
-    let mut visited = BTreeSet::new();
-    let mut pending = vec![root];
-    while let Some(node_id) = pending.pop() {
-        if !visited.insert(node_id) {
-            continue;
-        }
-        let Some(node) = fragment.nodes().get(&node_id) else {
-            continue;
-        };
-        if let NodeKind::ExchangeSource { edge, .. } = node.kind {
-            edges.insert(edge);
-        }
-        pending.extend(node.inputs.iter().copied());
-    }
-    edges
-}
-
 pub(crate) fn validate_runtime_filter_endpoint(
     plan: &PhysicalPlan,
     endpoint: &RuntimeFilterEndpoint,
@@ -1113,24 +827,18 @@ pub(crate) fn validate_runtime_filter_equality_witness(
                 .root_expression(node.id, key.right)
                 .map(|expr| &expr.ty),
         };
-        let domain_matches = match (domain, domain_type) {
-            (crate::RuntimeFilterDomain::Membership { ty, null_semantics }, Some(actual)) => {
-                ty == actual
-                    && *null_semantics
-                        == if key.null_safe {
-                            crate::RuntimeFilterNullSemantics::NullSafeEqual
-                        } else {
-                            crate::RuntimeFilterNullSemantics::NeverMatches
-                        }
-            }
-            (
-                crate::RuntimeFilterDomain::Ordered {
-                    key: domain_key, ..
-                },
-                Some(actual),
-            ) => !key.null_safe && domain_key.ty == *actual,
-            (_, None) => false,
+        let crate::RuntimeFilterDomain::Membership { ty, null_semantics } = domain else {
+            return false;
         };
+        let domain_matches = domain_type.is_some_and(|actual| {
+            ty == actual
+                && *null_semantics
+                    == if key.null_safe {
+                        crate::RuntimeFilterNullSemantics::NullSafeEqual
+                    } else {
+                        crate::RuntimeFilterNullSemantics::NeverMatches
+                    }
+        });
         domain_matches
             && matches!(
                 (kind, witness.domain_side),
@@ -1151,7 +859,6 @@ pub(crate) fn validate_runtime_filter_equality_witness(
 
 pub(crate) fn validate_runtime_filter_domain(
     domain: &crate::RuntimeFilterDomain,
-    reduction: crate::RuntimeFilterReduction,
     path: &str,
     errors: &mut ValidationContext,
 ) {
@@ -1172,21 +879,6 @@ pub(crate) fn validate_runtime_filter_domain(
             ));
         }
     }
-    match (domain, reduction) {
-        (
-            crate::RuntimeFilterDomain::Membership { .. },
-            crate::RuntimeFilterReduction::SetUnion,
-        )
-        | (
-            crate::RuntimeFilterDomain::Ordered { .. },
-            crate::RuntimeFilterReduction::UnionOrderedHull
-            | crate::RuntimeFilterReduction::TightenOrderedBound,
-        ) => {}
-        _ => errors.push(ValidationError::new(
-            path,
-            "runtime filter domain and reduction are inconsistent",
-        )),
-    }
 }
 
 pub(crate) fn validate_runtime_filter_producer_target(
@@ -1196,7 +888,6 @@ pub(crate) fn validate_runtime_filter_producer_target(
     apply_point: crate::RuntimeFilterApplyPoint,
     target: crate::RuntimeFilterProducerTarget,
     domain: &crate::RuntimeFilterDomain,
-    reduction: crate::RuntimeFilterReduction,
     path: &str,
     errors: &mut ValidationContext,
     work: &mut CompileCheckpoints<'_>,
@@ -1219,11 +910,7 @@ pub(crate) fn validate_runtime_filter_producer_target(
                 && required_scope::exact_build_owner(fragment, endpoint).is_some()
         }
         crate::RuntimeFilterProducerTarget::JoinBuildKey { equality }
-            if matches!(
-                reduction,
-                crate::RuntimeFilterReduction::SetUnion
-                    | crate::RuntimeFilterReduction::UnionOrderedHull
-            ) =>
+            if matches!(domain, crate::RuntimeFilterDomain::Membership { .. }) =>
         {
             runtime_filter_equality_witness(witnesses, equality).is_some_and(|witness| {
                 witness.fragment == fragment.id()
@@ -1243,8 +930,7 @@ pub(crate) fn validate_runtime_filter_producer_target(
                     null_semantics: crate::RuntimeFilterNullSemantics::NullSafeEqual,
                     ..
                 }
-            ) && reduction == crate::RuntimeFilterReduction::SetUnion
-                && apply_point == (crate::RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 })
+            ) && apply_point == (crate::RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 })
                 && fragment.nodes().get(&endpoint.node).is_some_and(|node| {
                     matches!(&node.kind, NodeKind::ContentApply(spec)
                         if spec.weighted_content.get(content_ordinal as usize).is_some_and(|value|
@@ -1260,11 +946,7 @@ pub(crate) fn validate_runtime_filter_producer_target(
             offset,
             direction,
             null_ordering,
-        } if matches!(
-            reduction,
-            crate::RuntimeFilterReduction::TightenOrderedBound
-        ) && limit > 0 =>
-        {
+        } if matches!(domain, crate::RuntimeFilterDomain::Ordered { .. }) && limit > 0 => {
             let Some(aggregate) = fragment.nodes().get(&endpoint.node) else {
                 return Ok(());
             };

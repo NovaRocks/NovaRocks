@@ -169,16 +169,13 @@ fn test_runtime_filter_coverage(
     }
 }
 
-pub(super) fn finish_ordered_join_build_filter_plan() -> PhysicalPlan {
+pub(super) fn finish_join_build_filter_plan() -> PhysicalPlan {
     use novarocks_physical_plan::{
-        EdgeDestination, EdgePartitioning, EdgeSource, NullOrdering, OrderedComparisonAlgorithm,
-        RuntimeFilter, RuntimeFilterApplyPoint, RuntimeFilterArtifactCapability,
-        RuntimeFilterCompletion, RuntimeFilterConsumer, RuntimeFilterConsumerActivation,
-        RuntimeFilterConsumerTarget, RuntimeFilterContributionKind, RuntimeFilterDomain,
-        RuntimeFilterEqualityWitness, RuntimeFilterEqualityWitnessId, RuntimeFilterId,
-        RuntimeFilterKind, RuntimeFilterLifecycle, RuntimeFilterOrderKey, RuntimeFilterPolicy,
-        RuntimeFilterProducer, RuntimeFilterProducerProgress, RuntimeFilterProducerTarget,
-        RuntimeFilterReduction, RuntimeFilterWitnessId, SortDirection,
+        EdgeDestination, EdgePartitioning, EdgeSource, RuntimeFilter, RuntimeFilterApplyPoint,
+        RuntimeFilterArtifactCapability, RuntimeFilterConsumer, RuntimeFilterConsumerActivation,
+        RuntimeFilterConsumerTarget, RuntimeFilterDomain, RuntimeFilterEqualityWitness,
+        RuntimeFilterEqualityWitnessId, RuntimeFilterId, RuntimeFilterPolicy,
+        RuntimeFilterProducer, RuntimeFilterProducerTarget, RuntimeFilterWitnessId,
     };
 
     let left_fragment = FragmentId::new(40);
@@ -379,18 +376,10 @@ pub(super) fn finish_ordered_join_build_filter_plan() -> PhysicalPlan {
     let equality = RuntimeFilterEqualityWitnessId::new(40);
     let filter = RuntimeFilter {
         id: filter_id,
-        kind: RuntimeFilterKind::MinMax,
-        domain: RuntimeFilterDomain::Ordered {
-            key: RuntimeFilterOrderKey {
-                ty: ty.clone(),
-                direction: SortDirection::Ascending,
-                null_ordering: NullOrdering::Last,
-            },
-            inclusive: true,
-            comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
+        domain: RuntimeFilterDomain::Membership {
+            ty: ty.clone(),
+            null_semantics: novarocks_physical_plan::RuntimeFilterNullSemantics::NeverMatches,
         },
-        lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-        reduction: RuntimeFilterReduction::UnionOrderedHull,
         availability_coverage: test_runtime_filter_coverage(witness),
         terminal_coverage: test_runtime_filter_coverage(witness),
         equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
@@ -408,15 +397,6 @@ pub(super) fn finish_ordered_join_build_filter_plan() -> PhysicalPlan {
                 values: Box::from([right_value]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-            contribution_kinds: Box::from([
-                RuntimeFilterContributionKind::FinalOrderedHullShard,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            completion: RuntimeFilterCompletion::FencedCommittedDomain,
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::from([right_edge]),
-                non_build_edges: Box::from([left_edge]),
-            },
             target: RuntimeFilterProducerTarget::JoinBuildKey { equality },
         }]),
         consumers: Box::from([RuntimeFilterConsumer {
@@ -427,7 +407,7 @@ pub(super) fn finish_ordered_join_build_filter_plan() -> PhysicalPlan {
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 },
             capabilities: Box::from([
-                RuntimeFilterArtifactCapability::OrderedRange,
+                RuntimeFilterArtifactCapability::Membership,
                 RuntimeFilterArtifactCapability::EmptyDomain,
             ]),
             activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
@@ -436,8 +416,6 @@ pub(super) fn finish_ordered_join_build_filter_plan() -> PhysicalPlan {
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 1024,
-            deadline_ms: 100,
-            max_retries: 1,
         },
     };
 

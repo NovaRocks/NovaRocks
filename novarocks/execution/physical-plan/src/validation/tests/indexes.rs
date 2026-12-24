@@ -21,7 +21,6 @@ use super::super::*;
 #[cfg(test)]
 use crate::testkit::unit_fixture::DefinitionFixture;
 
-use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use arrow_schema::DataType;
@@ -92,7 +91,7 @@ fn runtime_filter_witness_index_fails_closed_on_duplicate_or_missing_identity() 
 }
 
 #[test]
-fn runtime_filter_indexes_build_one_large_port_and_frontier_per_shared_site() {
+fn runtime_filter_indexes_build_one_large_port_per_shared_site() {
     let mut builder = crate::FragmentBuilder::new(FragmentId::new(901));
     let node = builder.reserve_node_id().unwrap();
     let values = (0..4096)
@@ -162,21 +161,6 @@ fn runtime_filter_indexes_build_one_large_port_and_frontier_per_shared_site() {
         Some(true)
     );
     assert_eq!(indexes.apply_ports.len(), 1);
-
-    let inbound = BTreeSet::new();
-    assert!(
-        indexes
-            .build_frontier(&fragment, node.id, &inbound)
-            .build
-            .is_empty()
-    );
-    assert!(
-        indexes
-            .build_frontier(&fragment, node.id, &inbound)
-            .build
-            .is_empty()
-    );
-    assert_eq!(indexes.build_frontiers.len(), 1);
 }
 
 #[test]

@@ -598,7 +598,6 @@ fn completed_renderer_exposes_final_runtime_filter_bindings() {
     };
     let filter = novarocks_physical_plan::RuntimeFilter {
         id: novarocks_physical_plan::RuntimeFilterId::new(7),
-        kind: novarocks_physical_plan::RuntimeFilterKind::MinMax,
         domain: novarocks_physical_plan::RuntimeFilterDomain::Ordered {
             key: novarocks_physical_plan::RuntimeFilterOrderKey {
                 ty: novarocks_physical_plan::ValueType::new(DataType::Int64, false),
@@ -608,8 +607,6 @@ fn completed_renderer_exposes_final_runtime_filter_bindings() {
             inclusive: true,
             comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        lifecycle: novarocks_physical_plan::RuntimeFilterLifecycle::MonotonicUpdates,
-        reduction: novarocks_physical_plan::RuntimeFilterReduction::TightenOrderedBound,
         availability_coverage: coverage.clone(),
         terminal_coverage: coverage,
         equality_witnesses: Box::default(),
@@ -617,15 +614,6 @@ fn completed_renderer_exposes_final_runtime_filter_bindings() {
             witness,
             endpoint: endpoint.clone(),
             apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeOutput,
-            contribution_kinds: Box::from([
-                novarocks_physical_plan::RuntimeFilterContributionKind::OrderedBoundUpdate,
-                novarocks_physical_plan::RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            completion: novarocks_physical_plan::RuntimeFilterCompletion::ProducerClosed,
-            progress: novarocks_physical_plan::RuntimeFilterProducerProgress {
-                build_edges: Box::default(),
-                non_build_edges: Box::default(),
-            },
             target: novarocks_physical_plan::RuntimeFilterProducerTarget::AggregateTopNKey {
                 group_key_ordinal: 0,
                 topn: fragment.root(),
@@ -653,8 +641,6 @@ fn completed_renderer_exposes_final_runtime_filter_bindings() {
         policy: novarocks_physical_plan::RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 4096,
-            deadline_ms: 100,
-            max_retries: 1,
         },
     };
     let control = crate::compiler::SqlCompileControl::unbounded();

@@ -81,18 +81,6 @@ fn membership_contract_inconsistencies_are_invalid_at_their_actual_authors() {
     invalid_site(
         &scan,
         true,
-        |f| f.lifecycle = RuntimeFilterLifecycle::MonotonicUpdates,
-        "membership runtime filter requires complete-once lifecycle",
-    );
-    invalid_site(
-        &scan,
-        true,
-        |f| f.reduction = RuntimeFilterReduction::UnionOrderedHull,
-        "membership runtime filter requires set-union reduction",
-    );
-    invalid_site(
-        &scan,
-        true,
         |f| {
             f.producers[0].endpoint.node = SCAN;
             f.equality_witnesses[0].join = SCAN;
@@ -233,18 +221,6 @@ fn ordered_contract_inconsistencies_keep_their_contract_classification() {
             }
         },
         "Aggregate TopN runtime filter requires an ordered domain",
-    );
-    invalid_site(
-        &package,
-        true,
-        |f| f.lifecycle = RuntimeFilterLifecycle::CompleteOnce,
-        "Aggregate TopN runtime filter requires monotonic tightening",
-    );
-    invalid_site(
-        &package,
-        true,
-        |f| f.reduction = RuntimeFilterReduction::UnionOrderedHull,
-        "Aggregate TopN runtime filter requires monotonic tightening",
     );
     invalid_site(
         &package,

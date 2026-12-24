@@ -258,7 +258,6 @@ fn complete_cross_fragment() -> (Arc<FragmentPackage>, Arc<FragmentPackage>) {
         NullOrdering::Last,
         5,
     );
-    filter.producers[0].progress.build_edges = Box::from([EDGE]);
     filter.consumers[0].endpoint.fragment = PROBE;
     filter.consumers[0].endpoint.values = Box::from([keys[0]]);
     filter.consumers[0].target =

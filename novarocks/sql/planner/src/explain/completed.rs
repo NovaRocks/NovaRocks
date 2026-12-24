@@ -2071,25 +2071,17 @@ fn render_runtime_filter(
             filter.id.get(),
         ))?;
     }
-    lines.push(format_args!(
-        "  RF{} kind={}, lifecycle={}, reduction={}",
-        filter.id.get(),
-        runtime_filter_kind(filter.kind),
-        runtime_filter_lifecycle(filter.lifecycle),
-        runtime_filter_reduction(filter.reduction)
-    ))?;
+    lines.push(format_args!("  RF{}", filter.id.get()))?;
     lines.push(format_args!(
         "    domain = {}",
         runtime_filter_domain(&filter.domain)
     ))?;
     lines.push(format_args!(
-        "    availability-coverage={}, terminal-coverage={}, policy={{contribution-bytes={}, artifact-bytes={}, deadline-ms={}, retries={}}}",
+        "    availability-coverage={}, terminal-coverage={}, policy={{contribution-bytes={}, artifact-bytes={}}}",
         runtime_filter_coverage(&filter.availability_coverage),
         runtime_filter_coverage(&filter.terminal_coverage),
         filter.policy.max_contribution_bytes,
-        filter.policy.max_artifact_bytes,
-        filter.policy.deadline_ms,
-        filter.policy.max_retries
+        filter.policy.max_artifact_bytes
     ))?;
     for witness in &filter.equality_witnesses {
         lines.push(format_args!(
@@ -2119,13 +2111,6 @@ fn render_runtime_filter(
         lines.push(format_args!(
             "      target = {}",
             runtime_filter_producer_target(producer.target)
-        ))?;
-        lines.push(format_args!(
-            "      contribution=[{}], completion={}, progress={{build-edges=[{}], non-build-edges=[{}]}}",
-            joined(&producer.contribution_kinds, ",", |kind: &novarocks_physical_plan::RuntimeFilterContributionKind, output: &mut fmt::Formatter<'_>| output.write_str(runtime_filter_contribution(*kind))),
-            runtime_filter_completion(producer.completion),
-            format_edge_ids(&producer.progress.build_edges),
-            format_edge_ids(&producer.progress.non_build_edges)
         ))?;
     }
     for consumer in &filter.consumers {
@@ -2192,35 +2177,6 @@ fn runtime_filter_domain(
     domain: &novarocks_physical_plan::RuntimeFilterDomain,
 ) -> RuntimeFilterDomainDisplay<'_> {
     RuntimeFilterDomainDisplay(domain)
-}
-
-fn runtime_filter_kind(kind: novarocks_physical_plan::RuntimeFilterKind) -> &'static str {
-    match kind {
-        novarocks_physical_plan::RuntimeFilterKind::Bloom => "bloom",
-        novarocks_physical_plan::RuntimeFilterKind::MinMax => "min-max",
-        novarocks_physical_plan::RuntimeFilterKind::InList => "in-list",
-    }
-}
-
-fn runtime_filter_lifecycle(
-    lifecycle: novarocks_physical_plan::RuntimeFilterLifecycle,
-) -> &'static str {
-    match lifecycle {
-        novarocks_physical_plan::RuntimeFilterLifecycle::CompleteOnce => "complete-once",
-        novarocks_physical_plan::RuntimeFilterLifecycle::MonotonicUpdates => "monotonic-updates",
-    }
-}
-
-fn runtime_filter_reduction(
-    reduction: novarocks_physical_plan::RuntimeFilterReduction,
-) -> &'static str {
-    match reduction {
-        novarocks_physical_plan::RuntimeFilterReduction::SetUnion => "set-union",
-        novarocks_physical_plan::RuntimeFilterReduction::TightenOrderedBound => {
-            "tighten-ordered-bound"
-        }
-        novarocks_physical_plan::RuntimeFilterReduction::UnionOrderedHull => "union-ordered-hull",
-    }
 }
 
 fn runtime_filter_null_semantics(
@@ -2380,37 +2336,6 @@ fn runtime_filter_apply_point(point: novarocks_physical_plan::RuntimeFilterApply
         }
         novarocks_physical_plan::RuntimeFilterApplyPoint::NodeOutput => "node-output".to_string(),
         novarocks_physical_plan::RuntimeFilterApplyPoint::ScanSource => "scan-source".to_string(),
-    }
-}
-
-fn runtime_filter_contribution(
-    kind: novarocks_physical_plan::RuntimeFilterContributionKind,
-) -> &'static str {
-    match kind {
-        novarocks_physical_plan::RuntimeFilterContributionKind::ValueDomainDelta => {
-            "value-domain-delta"
-        }
-        novarocks_physical_plan::RuntimeFilterContributionKind::FinalDomainShard => {
-            "final-domain-shard"
-        }
-        novarocks_physical_plan::RuntimeFilterContributionKind::OrderedBoundUpdate => {
-            "ordered-bound-update"
-        }
-        novarocks_physical_plan::RuntimeFilterContributionKind::FinalOrderedHullShard => {
-            "final-ordered-hull-shard"
-        }
-        novarocks_physical_plan::RuntimeFilterContributionKind::ProducerClosed => "producer-closed",
-    }
-}
-
-fn runtime_filter_completion(
-    completion: novarocks_physical_plan::RuntimeFilterCompletion,
-) -> &'static str {
-    match completion {
-        novarocks_physical_plan::RuntimeFilterCompletion::ProducerClosed => "producer-closed",
-        novarocks_physical_plan::RuntimeFilterCompletion::FencedCommittedDomain => {
-            "fenced-committed-domain"
-        }
     }
 }
 

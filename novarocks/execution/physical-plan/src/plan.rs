@@ -1622,8 +1622,6 @@ pub struct FragmentCuts {
 pub struct FragmentRuntimeFilter {
     pub id: RuntimeFilterId,
     pub domain: RuntimeFilterDomain,
-    pub lifecycle: RuntimeFilterLifecycle,
-    pub reduction: RuntimeFilterReduction,
     pub equality_witnesses: Box<[RuntimeFilterEqualityWitness]>,
     pub producers: Box<[FragmentRuntimeFilterProducer]>,
     pub consumers: Box<[FragmentRuntimeFilterConsumer]>,
@@ -1635,8 +1633,6 @@ pub struct FragmentRuntimeFilterProducer {
     pub witness: crate::RuntimeFilterWitnessId,
     pub endpoint: RuntimeFilterEndpoint,
     pub apply_point: RuntimeFilterApplyPoint,
-    pub contribution_kinds: Box<[RuntimeFilterContributionKind]>,
-    pub completion: RuntimeFilterCompletion,
     pub target: RuntimeFilterProducerTarget,
 }
 
@@ -1644,13 +1640,6 @@ pub struct FragmentRuntimeFilterProducer {
 pub struct FragmentRuntimeFilterConsumer {
     pub binding_id: std::num::NonZeroU32,
     pub consumer: RuntimeFilterConsumer,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterKind {
-    Bloom,
-    MinMax,
-    InList,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1679,34 +1668,6 @@ pub enum RuntimeFilterDomain {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum RuntimeFilterContributionKind {
-    ValueDomainDelta,
-    FinalDomainShard,
-    OrderedBoundUpdate,
-    FinalOrderedHullShard,
-    ProducerClosed,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterLifecycle {
-    CompleteOnce,
-    MonotonicUpdates,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterReduction {
-    SetUnion,
-    TightenOrderedBound,
-    UnionOrderedHull,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterCompletion {
-    ProducerClosed,
-    FencedCommittedDomain,
-}
-
 /// One node in a bounded, non-recursive runtime-filter coverage expression.
 /// Composite children are arena indices in canonical strictly increasing
 /// order and must precede their parent.
@@ -1724,19 +1685,6 @@ pub enum RuntimeFilterCoverageNode {
 pub struct RuntimeFilterCoverage {
     pub nodes: Box<[RuntimeFilterCoverageNode]>,
     pub root: u32,
-}
-
-/// Exact static producer-input progress that closes one producer witness.
-///
-/// `build_edges` names the producer input frontier: the hash-join build input
-/// or the Aggregate TopN input. `non_build_edges` is the remainder of the
-/// producer fragment's inbound frontier and is empty for Aggregate TopN.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeFilterProducerProgress {
-    /// Complete inbound exchange set under the join build input.
-    pub build_edges: Box<[EdgeId]>,
-    /// Complete inbound exchange set outside the join build input.
-    pub non_build_edges: Box<[EdgeId]>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1840,9 +1788,6 @@ pub struct RuntimeFilterProducer {
     pub witness: crate::RuntimeFilterWitnessId,
     pub endpoint: RuntimeFilterEndpoint,
     pub apply_point: RuntimeFilterApplyPoint,
-    pub contribution_kinds: Box<[RuntimeFilterContributionKind]>,
-    pub completion: RuntimeFilterCompletion,
-    pub progress: RuntimeFilterProducerProgress,
     pub target: RuntimeFilterProducerTarget,
 }
 
@@ -1885,22 +1830,16 @@ impl RuntimeFilterConsumer {
 pub struct RuntimeFilterPolicy {
     /// Maximum accepted bytes from one producer contribution.
     pub max_contribution_bytes: u64,
-    /// Maximum materialized artifact bytes. Exceeding either byte limit,
-    /// exhausting retries, reaching the deadline, or losing a producer closes
-    /// an optional filter without an artifact. A RequiredScopeScan instead
+    /// Maximum materialized artifact bytes. Exceeding either byte limit or
+    /// losing a producer closes an optional filter without an artifact. A RequiredScopeScan instead
     /// projects unavailability through its original attempt failure port.
     pub max_artifact_bytes: u64,
-    pub deadline_ms: u64,
-    pub max_retries: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RuntimeFilter {
     pub id: RuntimeFilterId,
-    pub kind: RuntimeFilterKind,
     pub domain: RuntimeFilterDomain,
-    pub lifecycle: RuntimeFilterLifecycle,
-    pub reduction: RuntimeFilterReduction,
     pub availability_coverage: RuntimeFilterCoverage,
     pub terminal_coverage: RuntimeFilterCoverage,
     pub equality_witnesses: Box<[RuntimeFilterEqualityWitness]>,

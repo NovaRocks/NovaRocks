@@ -415,18 +415,6 @@ fn runtime_filter_shapes_outside_m1_are_refused_by_name() {
             .iter()
             .any(|node| matches!(node.kind(), ProgramNodeKind::RuntimeFilterConsumer { .. }))
     );
-    // An ordered hull over the build key is refused at its producer, which
-    // the numbering lists first.
-    refused(
-        &broadcast(Rf {
-            ordered: true,
-            consumer: Consumer::StartUnfilteredScan,
-            ..Rf::blocking()
-        }),
-        None,
-        JOIN,
-        "ordered-domain runtime filter",
-    );
     let program = compile(&aggregate_topn(), Some(1))
         .expect("Complete zero-call ordered aggregation is installed");
     let id = node_of(&program, |kind| {
@@ -905,10 +893,6 @@ fn count_star_join_with(
         JoinDistribution::BroadcastBuild,
         PROBE,
         imported,
-        RuntimeFilterProducerProgress {
-            build_edges: Box::from([BUILD_EDGE]),
-            non_build_edges: Box::default(),
-        },
         PROBE,
         scan[0],
     ))

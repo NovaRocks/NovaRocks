@@ -146,42 +146,6 @@ fn read_null_sem(p: i32) -> Result<p::RuntimeFilterNullSemantics, E> {
     }
 }
 closed!(
-    lifecycle,
-    read_lifecycle,
-    RuntimeFilterLifecycle,
-    RuntimeFilterLifecycle,
-    CompleteOnce,
-    MonotonicUpdates
-);
-closed!(
-    reduction,
-    read_reduction,
-    RuntimeFilterReduction,
-    RuntimeFilterReduction,
-    SetUnion,
-    TightenOrderedBound,
-    UnionOrderedHull
-);
-closed!(
-    contribution,
-    read_contribution,
-    RuntimeFilterContributionKind,
-    RuntimeFilterContributionKind,
-    ValueDomainDelta,
-    FinalDomainShard,
-    OrderedBoundUpdate,
-    FinalOrderedHullShard,
-    ProducerClosed
-);
-closed!(
-    completion,
-    read_completion,
-    RuntimeFilterCompletion,
-    RuntimeFilterCompletion,
-    ProducerClosed,
-    FencedCommittedDomain
-);
-closed!(
     capability,
     read_capability,
     RuntimeFilterArtifactCapability,
@@ -633,11 +597,6 @@ fn count_filters(
             )?;
             for p in &x.producers {
                 count_endpoint(c, Some(&p.endpoint), None, w)?;
-                c.list::<p::RuntimeFilterContributionKind, i32>(
-                    p.contribution_kinds.len(),
-                    p.contribution_kinds.len(),
-                    w,
-                )?;
             }
             c.list::<p::FragmentRuntimeFilterConsumer, wire::RuntimeFilterConsumer>(
                 x.consumers.len(),
@@ -659,8 +618,6 @@ fn count_filters(
         let xs = req(raw)?;
         for x in xs {
             req(x.id)?;
-            read_lifecycle(x.lifecycle)?;
-            read_reduction(x.reduction)?;
             use wire::runtime_filter_domain::Kind as D;
             match req(req(x.domain.as_ref())?.kind.as_ref())? {
                 D::Membership(d) => {
@@ -696,16 +653,6 @@ fn count_filters(
                 req(p.witness_id)?;
                 count_endpoint(c, None, p.endpoint.as_ref(), w)?;
                 read_apply(req(p.apply_point.as_ref())?)?;
-                read_completion(p.completion)?;
-                c.list::<p::RuntimeFilterContributionKind, i32>(
-                    p.contribution_kinds.len(),
-                    p.contribution_kinds.capacity(),
-                    w,
-                )?;
-                for k in &p.contribution_kinds {
-                    read_contribution(*k)?;
-                    w.step()?;
-                }
                 binding_id(p.binding_id)?;
                 read_producer_target(req(p.target.as_ref())?)?;
             }
@@ -1610,8 +1557,6 @@ fn encode_filter(
     Ok(wire::RuntimeFilter {
         id: Some(p.id.get()),
         domain: Some(domain),
-        lifecycle: lifecycle(p.lifecycle),
-        reduction: reduction(p.reduction),
         equality_witnesses: vec_map(&p.equality_witnesses, w, |p, _| {
             Ok(wire::RuntimeFilterEqualityWitness {
                 id: Some(p.id.get()),
@@ -1626,8 +1571,6 @@ fn encode_filter(
                 witness_id: Some(p.witness.get()),
                 endpoint: Some(encode_endpoint(&p.endpoint, w)?),
                 apply_point: Some(encode_apply(p.apply_point)),
-                contribution_kinds: vec_map(&p.contribution_kinds, w, |k, _| Ok(contribution(*k)))?,
-                completion: completion(p.completion),
                 binding_id: Some(p.binding_id.get()),
                 target: Some(encode_producer_target(&p.target)),
             })
@@ -1676,8 +1619,6 @@ fn decode_filter(
     Ok(p::FragmentRuntimeFilter {
         id: p::RuntimeFilterId::new(req(p.id)?),
         domain,
-        lifecycle: read_lifecycle(p.lifecycle)?,
-        reduction: read_reduction(p.reduction)?,
         equality_witnesses: box_map(&p.equality_witnesses, w, |p, w| {
             Ok(p::RuntimeFilterEqualityWitness {
                 id: p::RuntimeFilterEqualityWitnessId::new(req(p.id)?),
@@ -1692,10 +1633,6 @@ fn decode_filter(
                 witness: p::RuntimeFilterWitnessId::new(req(p.witness_id)?),
                 endpoint: decode_endpoint(req(p.endpoint.as_ref())?, w)?,
                 apply_point: read_apply(req(p.apply_point.as_ref())?)?,
-                contribution_kinds: box_map(&p.contribution_kinds, w, |k, _| {
-                    read_contribution(*k)
-                })?,
-                completion: read_completion(p.completion)?,
                 binding_id: binding_id(p.binding_id)?,
                 target: read_producer_target(req(p.target.as_ref())?)?,
             })

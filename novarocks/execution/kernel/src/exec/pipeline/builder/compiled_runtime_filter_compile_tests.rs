@@ -329,13 +329,10 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
     };
     plan.add_runtime_filter(RuntimeFilter {
         id: FILTER,
-        kind: RuntimeFilterKind::InList,
         domain: RuntimeFilterDomain::Membership {
             ty: int64(),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-        reduction: RuntimeFilterReduction::SetUnion,
         availability_coverage: coverage.clone(),
         terminal_coverage: coverage,
         equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
@@ -353,15 +350,6 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
                 values: Box::from([build]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-            contribution_kinds: Box::from([
-                RuntimeFilterContributionKind::ValueDomainDelta,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            completion: RuntimeFilterCompletion::ProducerClosed,
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::default(),
-                non_build_edges: Box::default(),
-            },
             target: RuntimeFilterProducerTarget::JoinBuildKey { equality: EQUALITY },
         }]),
         consumers: Box::from([RuntimeFilterConsumer {
@@ -381,8 +369,6 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1 << 20,
             max_artifact_bytes: 1 << 20,
-            deadline_ms: 60_000,
-            max_retries: 1,
         },
     })
     .unwrap();

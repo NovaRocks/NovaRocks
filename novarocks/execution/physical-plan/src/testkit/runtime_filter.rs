@@ -471,13 +471,10 @@ pub fn scan_filter(
     let equality = RuntimeFilterEqualityWitnessId::new(101);
     let filter = RuntimeFilter {
         id: filter_id,
-        kind: RuntimeFilterKind::InList,
         domain: RuntimeFilterDomain::Membership {
             ty: ty(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-        reduction: RuntimeFilterReduction::SetUnion,
         availability_coverage: coverage([witness], false),
         terminal_coverage: coverage([witness], false),
         equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
@@ -495,15 +492,6 @@ pub fn scan_filter(
                 values: Box::from([build_value]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-            contribution_kinds: Box::from([
-                RuntimeFilterContributionKind::ValueDomainDelta,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            completion: RuntimeFilterCompletion::ProducerClosed,
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::default(),
-                non_build_edges: Box::default(),
-            },
             target: RuntimeFilterProducerTarget::JoinBuildKey { equality },
         }]),
         consumers: Box::from([RuntimeFilterConsumer {
@@ -525,8 +513,6 @@ pub fn scan_filter(
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 1024,
-            deadline_ms: 100,
-            max_retries: 1,
         },
     };
     (fragment, filter, scan_values.get(1).copied())
@@ -676,8 +662,6 @@ pub fn cross_fragment_scan_filter_plan(
     plan.add_fragment(destination).unwrap();
 
     filter.consumers[0].endpoint.fragment = probe_id;
-    filter.producers[0].progress.build_edges = Box::from([EdgeId::new(901)]);
-    filter.producers[0].progress.non_build_edges = Box::from([EdgeId::new(900)]);
     filter.availability_coverage = coverage([filter.producers[0].witness], true);
     filter.terminal_coverage = filter.availability_coverage.clone();
     plan.add_runtime_filter(filter).unwrap();
@@ -847,7 +831,6 @@ fn aggregate_topn_filter_fixture(indirect: bool) -> (Fragment, RuntimeFilter) {
     let witness = RuntimeFilterWitnessId::new(105);
     let filter = RuntimeFilter {
         id: filter_id,
-        kind: RuntimeFilterKind::MinMax,
         domain: RuntimeFilterDomain::Ordered {
             key: RuntimeFilterOrderKey {
                 ty: ty(DataType::Int64, false),
@@ -857,8 +840,6 @@ fn aggregate_topn_filter_fixture(indirect: bool) -> (Fragment, RuntimeFilter) {
             inclusive: true,
             comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        lifecycle: RuntimeFilterLifecycle::MonotonicUpdates,
-        reduction: RuntimeFilterReduction::TightenOrderedBound,
         availability_coverage: coverage([witness], true),
         terminal_coverage: coverage([witness], true),
         equality_witnesses: Box::default(),
@@ -870,15 +851,6 @@ fn aggregate_topn_filter_fixture(indirect: bool) -> (Fragment, RuntimeFilter) {
                 values: Box::from([scan_value]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 },
-            contribution_kinds: Box::from([
-                RuntimeFilterContributionKind::OrderedBoundUpdate,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            completion: RuntimeFilterCompletion::ProducerClosed,
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::default(),
-                non_build_edges: Box::default(),
-            },
             target: RuntimeFilterProducerTarget::AggregateTopNKey {
                 group_key_ordinal: 0,
                 topn,
@@ -906,8 +878,6 @@ fn aggregate_topn_filter_fixture(indirect: bool) -> (Fragment, RuntimeFilter) {
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 1024,
-            deadline_ms: 100,
-            max_retries: 1,
         },
     };
     (fragment, filter)

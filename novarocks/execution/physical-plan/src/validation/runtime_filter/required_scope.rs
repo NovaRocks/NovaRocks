@@ -23,12 +23,11 @@ use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, JoinKeyMat
 use crate::{
     EdgeId, EdgeKind, Fragment, FragmentId, FragmentOutputPort, FragmentSink, HashJoinCondition,
     JoinDistribution, JoinKind, JoinSide, NodeId, NodeKind, PhysicalNode, PhysicalPlan,
-    RuntimeFilter, RuntimeFilterApplyPoint, RuntimeFilterArtifactCapability,
-    RuntimeFilterCompletion, RuntimeFilterConsumer, RuntimeFilterConsumerActivation,
-    RuntimeFilterConsumerTarget, RuntimeFilterContributionKind, RuntimeFilterCoverage,
-    RuntimeFilterCoverageNode, RuntimeFilterDomain, RuntimeFilterKind, RuntimeFilterLifecycle,
-    RuntimeFilterNullSemantics, RuntimeFilterProducer, RuntimeFilterProducerTarget,
-    RuntimeFilterReduction, RuntimeFilterWitnessId, StagePlacementPolicy, ValueType,
+    RuntimeFilter, RuntimeFilterApplyPoint, RuntimeFilterArtifactCapability, RuntimeFilterConsumer,
+    RuntimeFilterConsumerActivation, RuntimeFilterConsumerTarget, RuntimeFilterCoverage,
+    RuntimeFilterCoverageNode, RuntimeFilterDomain, RuntimeFilterNullSemantics,
+    RuntimeFilterProducer, RuntimeFilterProducerTarget, RuntimeFilterWitnessId,
+    StagePlacementPolicy, ValueType,
 };
 
 use super::{RuntimeFilterIndexes, ValidationContext, ValidationError, node_has_exact_parent};
@@ -85,21 +84,12 @@ fn exact_all_of(coverage: &RuntimeFilterCoverage, witness: RuntimeFilterWitnessI
 
 pub(super) fn validate_matrix(filter: &RuntimeFilter, path: &str, errors: &mut ValidationContext) {
     let valid = endpoints(filter).is_some_and(|(producer, consumers)| {
-        filter.kind == RuntimeFilterKind::InList
-            && presence_domain(&filter.domain)
-            && filter.lifecycle == RuntimeFilterLifecycle::CompleteOnce
-            && filter.reduction == RuntimeFilterReduction::SetUnion
+        presence_domain(&filter.domain)
             && filter.equality_witnesses.is_empty()
             && exact_all_of(&filter.availability_coverage, producer.witness)
             && exact_all_of(&filter.terminal_coverage, producer.witness)
             && producer.endpoint.values.is_empty()
             && producer.apply_point == (RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 })
-            && producer.completion == RuntimeFilterCompletion::ProducerClosed
-            && producer.contribution_kinds.as_ref()
-                == [
-                    RuntimeFilterContributionKind::ValueDomainDelta,
-                    RuntimeFilterContributionKind::ProducerClosed,
-                ]
             && consumers
                 .iter()
                 .all(|consumer| exact_consumer(consumer, producer.witness))

@@ -704,12 +704,10 @@ pub(crate) fn feedback_value_type_supported(value: &arrow::datatypes::DataType) 
 mod tests {
     use arrow::datatypes::DataType;
     use novarocks_physical_plan::{
-        JoinSide, RuntimeFilterApplyPoint as PhysicalApplyPoint, RuntimeFilterCompletion,
-        RuntimeFilterConsumer, RuntimeFilterContributionKind as PhysicalContributionKind,
+        JoinSide, RuntimeFilterApplyPoint as PhysicalApplyPoint, RuntimeFilterConsumer,
         RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterEqualityWitness,
-        RuntimeFilterEqualityWitnessId, RuntimeFilterKind, RuntimeFilterLifecycle,
-        RuntimeFilterNullSemantics, RuntimeFilterPolicy, RuntimeFilterProducerProgress,
-        RuntimeFilterReduction, RuntimeFilterWitnessId, ValueId, ValueType,
+        RuntimeFilterEqualityWitnessId, RuntimeFilterNullSemantics, RuntimeFilterPolicy,
+        RuntimeFilterWitnessId, ValueId, ValueType,
     };
 
     use super::*;
@@ -732,15 +730,6 @@ mod tests {
                 values: Box::from([ValueId::new(1)]),
             },
             apply_point: PhysicalApplyPoint::NodeInput { input_ordinal: 1 },
-            contribution_kinds: Box::from([
-                PhysicalContributionKind::FinalDomainShard,
-                PhysicalContributionKind::ProducerClosed,
-            ]),
-            completion: RuntimeFilterCompletion::FencedCommittedDomain,
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::from([]),
-                non_build_edges: Box::from([]),
-            },
             target: PhysicalProducerTarget::JoinBuildKey {
                 equality: RuntimeFilterEqualityWitnessId::new(1),
             },
@@ -750,13 +739,10 @@ mod tests {
     fn membership_filter(producers: Vec<RuntimeFilterProducer>) -> RuntimeFilter {
         RuntimeFilter {
             id: RuntimeFilterId::new(3),
-            kind: RuntimeFilterKind::InList,
             domain: RuntimeFilterDomain::Membership {
                 ty: ValueType::new(DataType::Int64, false),
                 null_semantics: RuntimeFilterNullSemantics::NeverMatches,
             },
-            lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-            reduction: RuntimeFilterReduction::SetUnion,
             availability_coverage: witness_coverage(1),
             terminal_coverage: witness_coverage(1),
             equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
@@ -771,8 +757,6 @@ mod tests {
             policy: RuntimeFilterPolicy {
                 max_contribution_bytes: 1 << 20,
                 max_artifact_bytes: 1 << 22,
-                deadline_ms: 250,
-                max_retries: 2,
             },
         }
     }

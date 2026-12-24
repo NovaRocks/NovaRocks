@@ -29,12 +29,10 @@ use crate::{
     EdgePartitioning, EdgeSource, FragmentBuilder, FragmentOutputPort, FragmentSink,
     HashJoinCondition, JoinDistribution, JoinKey, JoinKind, JoinSide, NestLoopJoinDistribution,
     OutputRole, PhysicalProperties, PipelineDopDomain, RequiredInputs, RowMultiplicity,
-    RuntimeFilterArtifactCapability, RuntimeFilterCompletion, RuntimeFilterConsumer,
-    RuntimeFilterContributionKind, RuntimeFilterCoverage, RuntimeFilterCoverageNode,
-    RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterEqualityWitnessId, RuntimeFilterKind,
-    RuntimeFilterLifecycle, RuntimeFilterNullSemantics, RuntimeFilterPolicy, RuntimeFilterProducer,
-    RuntimeFilterProducerProgress, RuntimeFilterReduction, RuntimeFilterWitnessId,
-    StagePlacementPolicy, ValueType,
+    RuntimeFilterArtifactCapability, RuntimeFilterConsumer, RuntimeFilterCoverage,
+    RuntimeFilterCoverageNode, RuntimeFilterDomain, RuntimeFilterEndpoint,
+    RuntimeFilterEqualityWitnessId, RuntimeFilterNullSemantics, RuntimeFilterPolicy,
+    RuntimeFilterProducer, RuntimeFilterWitnessId, StagePlacementPolicy, ValueType,
 };
 use arrow_schema::DataType;
 
@@ -312,13 +310,10 @@ fn membership_filter(id: u32, producer: OperatorRef, consumer: OperatorRef) -> R
     };
     RuntimeFilter {
         id: RuntimeFilterId::new(id),
-        kind: RuntimeFilterKind::Bloom,
         domain: RuntimeFilterDomain::Membership {
             ty: ValueType::new(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-        reduction: RuntimeFilterReduction::SetUnion,
         availability_coverage: coverage.clone(),
         terminal_coverage: coverage,
         equality_witnesses: Box::default(),
@@ -330,12 +325,6 @@ fn membership_filter(id: u32, producer: OperatorRef, consumer: OperatorRef) -> R
                 values: Box::default(),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-            contribution_kinds: Box::from([RuntimeFilterContributionKind::ProducerClosed]),
-            completion: RuntimeFilterCompletion::ProducerClosed,
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::default(),
-                non_build_edges: Box::default(),
-            },
             target: RuntimeFilterProducerTarget::JoinBuildKey { equality },
         }]),
         consumers: Box::from([RuntimeFilterConsumer {
@@ -352,8 +341,6 @@ fn membership_filter(id: u32, producer: OperatorRef, consumer: OperatorRef) -> R
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 4096,
             max_artifact_bytes: 4096,
-            deadline_ms: 1000,
-            max_retries: 0,
         },
     }
 }

@@ -215,8 +215,6 @@ pub(crate) fn local_filter(
                     witness: producer.witness,
                     endpoint: producer.endpoint.clone(),
                     apply_point: producer.apply_point,
-                    contribution_kinds: producer.contribution_kinds.clone(),
-                    completion: producer.completion,
                     target: producer.target,
                 });
             }
@@ -231,8 +229,6 @@ pub(crate) fn local_filter(
     Ok(crate::FragmentRuntimeFilter {
         id: source.id,
         domain: source.domain.clone(),
-        lifecycle: source.lifecycle,
-        reduction: source.reduction,
         equality_witnesses: copy_cut_items(witnesses, work)?,
         producers: producers.into_boxed_slice(),
         consumers: consumers.into_boxed_slice(),
@@ -1474,7 +1470,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 "runtime filter identity zero is reserved",
             ));
         }
-        validate_runtime_filter_domain(&filter.domain, filter.reduction, path, errors);
+        validate_runtime_filter_domain(&filter.domain, path, errors);
         let mut witness_ids = BTreeSet::new();
         let witnesses = runtime_filter_witness_index(&filter.equality_witnesses);
         for witness in &filter.equality_witnesses {
@@ -1533,7 +1529,6 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                     producer.apply_point,
                     producer.target,
                     &filter.domain,
-                    filter.reduction,
                     path,
                     errors,
                     work,
@@ -1614,12 +1609,7 @@ pub(crate) fn validate_runtime_filter_join_coverage(
     if !matches!(
         producer.target,
         crate::RuntimeFilterProducerTarget::JoinBuildKey { .. }
-    ) || producer.contribution_kinds.as_ref()
-        != [
-            crate::RuntimeFilterContributionKind::ValueDomainDelta,
-            crate::RuntimeFilterContributionKind::ProducerClosed,
-        ]
-    {
+    ) {
         return;
     }
     let Some(node) = fragment.nodes().get(&producer.endpoint.node) else {

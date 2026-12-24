@@ -399,8 +399,6 @@ fn filter() -> p::FragmentRuntimeFilter {
             inclusive: false,
             comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        lifecycle: p::RuntimeFilterLifecycle::MonotonicUpdates,
-        reduction: p::RuntimeFilterReduction::TightenOrderedBound,
         equality_witnesses: Box::from([p::RuntimeFilterEqualityWitness {
             id: p::RuntimeFilterEqualityWitnessId::new(0),
             fragment: p::FragmentId::new(u32::MAX),
@@ -412,14 +410,6 @@ fn filter() -> p::FragmentRuntimeFilter {
             witness: p::RuntimeFilterWitnessId::new(0),
             endpoint: endpoint(),
             apply_point: p::RuntimeFilterApplyPoint::NodeInput { input_ordinal: 5 },
-            contribution_kinds: Box::from([
-                p::RuntimeFilterContributionKind::ValueDomainDelta,
-                p::RuntimeFilterContributionKind::FinalDomainShard,
-                p::RuntimeFilterContributionKind::OrderedBoundUpdate,
-                p::RuntimeFilterContributionKind::FinalOrderedHullShard,
-                p::RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            completion: p::RuntimeFilterCompletion::FencedCommittedDomain,
             binding_id: std::num::NonZeroU32::new(u32::MAX).unwrap(),
             target: p::RuntimeFilterProducerTarget::AggregateTopNKey {
                 group_key_ordinal: 4,
@@ -489,12 +479,9 @@ fn remaining_closed_options_preserve_authored_phase_and_activation() {
         ty: ty(),
         null_semantics: p::RuntimeFilterNullSemantics::NullSafeEqual,
     };
-    f.lifecycle = p::RuntimeFilterLifecycle::CompleteOnce;
-    f.reduction = p::RuntimeFilterReduction::SetUnion;
     f.producers[0].target = p::RuntimeFilterProducerTarget::JoinBuildKey {
         equality: p::RuntimeFilterEqualityWitnessId::new(u32::MAX),
     };
-    f.producers[0].completion = p::RuntimeFilterCompletion::ProducerClosed;
     f.producers[0].apply_point = p::RuntimeFilterApplyPoint::NodeOutput;
     let base = f.consumers[0].consumer.clone();
     f.consumers = [
@@ -546,11 +533,6 @@ fn remaining_closed_options_preserve_authored_phase_and_activation() {
     };
     let (raw, _) = encode(&source, &c, limits()).unwrap();
     let f = &raw.runtime_filters[0];
-    assert_eq!(
-        f.lifecycle,
-        wire::RuntimeFilterLifecycle::CompleteOnce as i32
-    );
-    assert_eq!(f.reduction, wire::RuntimeFilterReduction::SetUnion as i32);
     assert!(matches!(
         f.consumers[0].activation.as_ref().unwrap().kind,
         Some(wire::runtime_filter_consumer_activation::Kind::BlockingSnapshot(_))
@@ -585,7 +567,6 @@ fn remaining_closed_options_preserve_authored_phase_and_activation() {
         ty: ty(),
         null_semantics: p::RuntimeFilterNullSemantics::NeverMatches,
     };
-    source.runtime_filters[0].reduction = p::RuntimeFilterReduction::UnionOrderedHull;
     source.inbound = cut().inbound;
     source.inbound[0].kind = p::EdgeKind::ChangeStreamRouter;
     assert_eq!(
@@ -601,7 +582,7 @@ fn missing_closed_headers_and_remote_reference_presence_refuse_without_local_loo
     let mut src = cut();
     src.runtime_filters = Box::from([filter()]);
     let (raw, _) = encode(&src, &c, limits()).unwrap();
-    for case in 0..23 {
+    for case in 0..22 {
         let mut x = raw.clone();
         match case {
             0 => x.inbound[0].edge_id = None,
@@ -631,13 +612,12 @@ fn missing_closed_headers_and_remote_reference_presence_refuse_without_local_loo
                     .unwrap()
                     .kind = None
             }
-            15 => x.runtime_filters[0].lifecycle = 0,
-            16 => x.runtime_filters[0].consumers[0].capabilities[0] = 0,
-            17 => x.inbound[0].payload = None,
-            18 => x.inbound[0].source_port = 0,
-            19 => x.inbound[0].source_port = i32::MAX,
-            20 => x.inbound[0].delivery = 0,
-            21 => x.inbound[0].delivery = i32::MAX,
+            15 => x.runtime_filters[0].consumers[0].capabilities[0] = 0,
+            16 => x.inbound[0].payload = None,
+            17 => x.inbound[0].source_port = 0,
+            18 => x.inbound[0].source_port = i32::MAX,
+            19 => x.inbound[0].delivery = 0,
+            20 => x.inbound[0].delivery = i32::MAX,
             _ => x.outbound[0].payload = None,
         }
         assert!(

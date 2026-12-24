@@ -251,7 +251,6 @@ pub fn producer(
     fragment: FragmentId,
     join: NodeId,
     build_value: ValueId,
-    build_edges: Box<[EdgeId]>,
 ) -> RuntimeFilterProducer {
     RuntimeFilterProducer {
         witness: RuntimeFilterWitnessId::new(witness),
@@ -261,15 +260,6 @@ pub fn producer(
             values: Box::from([build_value]),
         },
         apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-        contribution_kinds: Box::from([
-            RuntimeFilterContributionKind::ValueDomainDelta,
-            RuntimeFilterContributionKind::ProducerClosed,
-        ]),
-        completion: RuntimeFilterCompletion::ProducerClosed,
-        progress: RuntimeFilterProducerProgress {
-            build_edges,
-            non_build_edges: Box::default(),
-        },
         target: RuntimeFilterProducerTarget::JoinBuildKey {
             equality: RuntimeFilterEqualityWitnessId::new(equality),
         },
@@ -313,13 +303,10 @@ pub fn filter(
     let coverage = any_of(&witnesses);
     RuntimeFilter {
         id,
-        kind: RuntimeFilterKind::InList,
         domain: RuntimeFilterDomain::Membership {
             ty: ty(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-        reduction: RuntimeFilterReduction::SetUnion,
         availability_coverage: coverage.clone(),
         terminal_coverage: coverage,
         equality_witnesses: equalities,
@@ -328,8 +315,6 @@ pub fn filter(
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 1024,
-            deadline_ms: 100,
-            max_retries: 1,
         },
     }
 }
@@ -460,14 +445,7 @@ pub fn acyclic_cross_fragment_fixture(
     let filter = filter(
         filter_id,
         Box::from([equality(410, target_fragment, join)]),
-        Box::from([producer(
-            410,
-            410,
-            target_fragment,
-            join,
-            build.1,
-            Box::from([direct_build_edge]),
-        )]),
+        Box::from([producer(410, 410, target_fragment, join, build.1)]),
         Box::from([blocking_consumer(410, target_fragment, join, probe.1)]),
     );
 

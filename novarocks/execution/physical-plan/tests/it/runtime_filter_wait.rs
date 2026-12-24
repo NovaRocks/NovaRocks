@@ -171,20 +171,12 @@ fn blocking_runtime_filter_rejects_multicast_backpressure_cycle() {
         )
         .unwrap();
 
-    let mut filter = filter(
+    let filter = filter(
         filter_id,
         Box::from([equality(420, probe_fragment_id, join)]),
-        Box::from([producer(
-            420,
-            420,
-            probe_fragment_id,
-            join,
-            build.1,
-            Box::from([join_build_edge]),
-        )]),
+        Box::from([producer(420, 420, probe_fragment_id, join, build.1)]),
         Box::from([blocking_consumer(420, probe_fragment_id, join, probe.1)]),
     );
-    filter.producers[0].progress.non_build_edges = Box::from([probe_branch]);
 
     let finish = |filter: RuntimeFilter, retained: Option<EdgeId>| {
         let mut plan = PlanBuilder::new(version());
@@ -265,7 +257,6 @@ struct NestedJoinFacts {
     join: NodeId,
     probe: ValueId,
     build: ValueId,
-    build_edge: EdgeId,
 }
 
 fn nested_unicast_plan(
@@ -311,7 +302,6 @@ fn nested_unicast_plan(
             join: inner_join,
             probe: inner_probe.1,
             build: inner_build.1,
-            build_edge,
         },
         NestedJoinFacts {
             equality: 401,
@@ -319,7 +309,6 @@ fn nested_unicast_plan(
             join: outer_join,
             probe: outer_probe.1,
             build: outer_build.1,
-            build_edge: nested_build_edge,
         },
     );
     for filter in &filters {
@@ -411,7 +400,6 @@ fn nested_runtime_filter_consumer_cannot_borrow_another_joins_equality_witness()
                     outer.fragment,
                     outer.join,
                     outer.build,
-                    Box::from([outer.build_edge]),
                 )]),
                 Box::from([blocking_consumer(
                     inner.equality,
@@ -463,7 +451,6 @@ fn nested_unicast_joins_keep_their_own_blocking_or_late_runtime_filter_contracts
                                 join.fragment,
                                 join.join,
                                 join.build,
-                                Box::from([join.build_edge]),
                             )]),
                             Box::from([blocking_consumer(
                                 join.equality,

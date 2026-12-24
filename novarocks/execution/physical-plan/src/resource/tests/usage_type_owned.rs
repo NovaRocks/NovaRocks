@@ -533,13 +533,10 @@ fn partitioning() -> EdgePartitioning {
 fn filter() -> RuntimeFilter {
     RuntimeFilter {
         id: RuntimeFilterId::new(0),
-        kind: RuntimeFilterKind::Bloom,
         domain: RuntimeFilterDomain::Membership {
             ty: ty(),
             null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
         },
-        lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-        reduction: RuntimeFilterReduction::SetUnion,
         availability_coverage: RuntimeFilterCoverage {
             nodes: Box::default(),
             root: 0,
@@ -554,8 +551,6 @@ fn filter() -> RuntimeFilter {
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1,
             max_artifact_bytes: 1,
-            deadline_ms: 1,
-            max_retries: 0,
         },
     }
 }
@@ -778,7 +773,6 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
     assert_primitives(actual.facts, 1, 1);
 
     let mut filter = filter();
-    filter.kind = RuntimeFilterKind::MinMax;
     filter.domain = RuntimeFilterDomain::Ordered {
         key: RuntimeFilterOrderKey {
             ty: ty(),

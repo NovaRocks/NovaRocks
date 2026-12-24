@@ -284,7 +284,6 @@ fn split_scope_probe_fixture(kind: JoinKind, adjacent_count: usize) -> PhysicalP
         );
     }
     fragments.insert(fragment.id(), producer_fragment.into());
-    filter.producers[0].progress.non_build_edges = edges.keys().copied().collect();
     filter.consumers = consumers.into_boxed_slice();
     scope_plan(fragments, edges, filter)
 }

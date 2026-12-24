@@ -41,10 +41,8 @@ use novarocks_local_program::{
 use novarocks_physical_plan::{
     FragmentPackage, FragmentRuntimeFilter, FragmentRuntimeFilterConsumer,
     FragmentRuntimeFilterProducer, LateApplyGranularity, NodeId, NodeKind, RuntimeFilterApplyPoint,
-    RuntimeFilterArtifactCapability, RuntimeFilterCompletion, RuntimeFilterConsumerActivation,
-    RuntimeFilterConsumerTarget, RuntimeFilterContributionKind, RuntimeFilterDomain,
-    RuntimeFilterLifecycle, RuntimeFilterNullSemantics, RuntimeFilterProducerTarget,
-    RuntimeFilterReduction, ValueType,
+    RuntimeFilterArtifactCapability, RuntimeFilterConsumerActivation, RuntimeFilterConsumerTarget,
+    RuntimeFilterDomain, RuntimeFilterNullSemantics, RuntimeFilterProducerTarget, ValueType,
 };
 use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 use novarocks_scalar_types::{
@@ -165,16 +163,6 @@ fn membership_domain(
     let RuntimeFilterDomain::Membership { ty, null_semantics } = &filter.domain else {
         return Err(unsupported(node, "ordered-domain runtime filter"));
     };
-    if filter.lifecycle != RuntimeFilterLifecycle::CompleteOnce {
-        return Err(FragmentCompileError::Invalid(
-            "membership runtime filter requires complete-once lifecycle",
-        ));
-    }
-    if filter.reduction != RuntimeFilterReduction::SetUnion {
-        return Err(FragmentCompileError::Invalid(
-            "membership runtime filter requires set-union reduction",
-        ));
-    }
     let semantics = match null_semantics {
         RuntimeFilterNullSemantics::NeverMatches => FilterNullSemantics::NeverMatches,
         RuntimeFilterNullSemantics::NullSafeEqual => FilterNullSemantics::NullSafeEqual,
@@ -368,12 +356,6 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
             })
         ) || producer.apply_point != (RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 })
             || !producer.endpoint.values.is_empty()
-            || producer.completion != RuntimeFilterCompletion::ProducerClosed
-            || producer.contribution_kinds.as_ref()
-                != [
-                    RuntimeFilterContributionKind::ValueDomainDelta,
-                    RuntimeFilterContributionKind::ProducerClosed,
-                ]
         {
             return Err(FragmentCompileError::Invalid(
                 "join build presence producer differs from its exact build input",
@@ -404,14 +386,7 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
     }
     if let RuntimeFilterProducerTarget::ContentDemand { content_ordinal } = producer.target {
         let (contract, null_semantics) = membership_contract(filter, node, factory, work)?;
-        if null_semantics != FilterNullSemantics::NullSafeEqual
-            || producer.completion != RuntimeFilterCompletion::ProducerClosed
-            || producer.contribution_kinds.as_ref()
-                != [
-                    RuntimeFilterContributionKind::ValueDomainDelta,
-                    RuntimeFilterContributionKind::ProducerClosed,
-                ]
-        {
+        if null_semantics != FilterNullSemantics::NullSafeEqual {
             return Err(
                 FragmentCompileError::Invalid("content demand producer contract differs").into(),
             );
@@ -443,27 +418,6 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
         );
     };
     let (contract, null_semantics) = membership_contract(filter, node, factory, work)?;
-    // A fenced final domain is published by a separate completion owner; only
-    // the delta-and-close membership producer is lowered.
-    if producer
-        .contribution_kinds
-        .contains(&RuntimeFilterContributionKind::FinalDomainShard)
-        || producer.completion == RuntimeFilterCompletion::FencedCommittedDomain
-    {
-        return Err(unsupported(node, "fenced final-domain runtime-filter producer").into());
-    }
-    if producer.contribution_kinds.as_ref()
-        != [
-            RuntimeFilterContributionKind::ValueDomainDelta,
-            RuntimeFilterContributionKind::ProducerClosed,
-        ]
-        || producer.completion != RuntimeFilterCompletion::ProducerClosed
-    {
-        return Err(FragmentCompileError::Invalid(
-            "runtime-filter producer contributions differ from a membership producer",
-        )
-        .into());
-    }
     let witness = filter
         .equality_witnesses
         .iter()

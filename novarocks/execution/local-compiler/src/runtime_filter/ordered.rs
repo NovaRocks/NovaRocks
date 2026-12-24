@@ -68,14 +68,6 @@ fn contract<H, F: ValueSchemaCreationFactory<H>>(
     {
         return Err(unsupported(node, "Aggregate TopN runtime-filter order key type").into());
     }
-    if filter.lifecycle != RuntimeFilterLifecycle::MonotonicUpdates
-        || filter.reduction != RuntimeFilterReduction::TightenOrderedBound
-    {
-        return Err(FragmentCompileError::Invalid(
-            "Aggregate TopN runtime filter requires monotonic tightening",
-        )
-        .into());
-    }
     let direction = match key.direction {
         SortDirection::Ascending => FilterSortDirection::Ascending,
         SortDirection::Descending => FilterSortDirection::Descending,
@@ -247,19 +239,6 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
     let binding_id = producer.binding_id;
     let node = producer.endpoint.node;
     let (key_ordinal, limit) = route(package, producer, work)?;
-    if producer.contribution_kinds.as_ref()
-        != [
-            RuntimeFilterContributionKind::OrderedBoundUpdate,
-            RuntimeFilterContributionKind::ProducerClosed,
-        ]
-        || producer.completion != RuntimeFilterCompletion::ProducerClosed
-    {
-        return Err(unsupported(
-            node,
-            "Aggregate TopN runtime-filter ordered update and close",
-        )
-        .into());
-    }
     let key = match &package.fragment().nodes()[&node].kind {
         NodeKind::Aggregate { group_by, .. } => group_by[key_ordinal].0,
         _ => unreachable!("route checked aggregate kind"),

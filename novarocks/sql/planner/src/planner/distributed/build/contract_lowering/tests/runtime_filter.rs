@@ -103,13 +103,10 @@ fn runtime_filter_wait_cycle_downgrades_only_the_cyclic_consumer() {
     let equality = RuntimeFilterEqualityWitnessId::new(44);
     let mut filters = vec![RuntimeFilter {
         id: filter_id,
-        kind: RuntimeFilterKind::InList,
         domain: RuntimeFilterDomain::Membership {
             ty: novarocks_physical_plan::ValueType::new(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-        reduction: RuntimeFilterReduction::SetUnion,
         availability_coverage: leaf_runtime_filter_witness(witness),
         terminal_coverage: leaf_runtime_filter_witness(witness),
         equality_witnesses: Box::default(),
@@ -122,12 +119,6 @@ fn runtime_filter_wait_cycle_downgrades_only_the_cyclic_consumer() {
             },
             apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
                 input_ordinal: 0,
-            },
-            contribution_kinds: Box::default(),
-            completion: RuntimeFilterCompletion::ProducerClosed,
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::default(),
-                non_build_edges: Box::default(),
             },
             target: RuntimeFilterProducerTarget::JoinBuildKey { equality },
         }]),
@@ -147,8 +138,6 @@ fn runtime_filter_wait_cycle_downgrades_only_the_cyclic_consumer() {
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 4096,
-            deadline_ms: 30_000,
-            max_retries: 3,
         },
     }];
 

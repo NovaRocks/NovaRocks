@@ -1280,11 +1280,9 @@ message OutboundFragmentCut {
 // witnesses are defined here. A remote witness is referenced by ID.
 message RuntimeFilter {
   optional uint32 id = 1;
-  reserved 2, 6, 7, 11;
-  reserved "kind", "availability_coverage", "terminal_coverage", "policy";
+  reserved 2, 4, 5, 6, 7, 11;
+  reserved "kind", "lifecycle", "reduction", "availability_coverage", "terminal_coverage", "policy";
   RuntimeFilterDomain domain = 3;
-  RuntimeFilterLifecycle lifecycle = 4;
-  RuntimeFilterReduction reduction = 5;
   repeated RuntimeFilterEqualityWitness equality_witnesses = 8;
   repeated RuntimeFilterProducer producers = 9;
   repeated RuntimeFilterConsumer consumers = 10;
@@ -1313,30 +1311,6 @@ message RuntimeFilterOrderKey {
   optional uint32 value_type_id = 1;
   SortDirection direction = 2;
   NullOrdering null_ordering = 3;
-}
-enum RuntimeFilterContributionKind {
-  RUNTIME_FILTER_CONTRIBUTION_KIND_UNSPECIFIED = 0;
-  RUNTIME_FILTER_CONTRIBUTION_KIND_VALUE_DOMAIN_DELTA = 1;
-  RUNTIME_FILTER_CONTRIBUTION_KIND_FINAL_DOMAIN_SHARD = 2;
-  RUNTIME_FILTER_CONTRIBUTION_KIND_ORDERED_BOUND_UPDATE = 3;
-  RUNTIME_FILTER_CONTRIBUTION_KIND_FINAL_ORDERED_HULL_SHARD = 4;
-  RUNTIME_FILTER_CONTRIBUTION_KIND_PRODUCER_CLOSED = 5;
-}
-enum RuntimeFilterLifecycle {
-  RUNTIME_FILTER_LIFECYCLE_UNSPECIFIED = 0;
-  RUNTIME_FILTER_LIFECYCLE_COMPLETE_ONCE = 1;
-  RUNTIME_FILTER_LIFECYCLE_MONOTONIC_UPDATES = 2;
-}
-enum RuntimeFilterReduction {
-  RUNTIME_FILTER_REDUCTION_UNSPECIFIED = 0;
-  RUNTIME_FILTER_REDUCTION_SET_UNION = 1;
-  RUNTIME_FILTER_REDUCTION_TIGHTEN_ORDERED_BOUND = 2;
-  RUNTIME_FILTER_REDUCTION_UNION_ORDERED_HULL = 3;
-}
-enum RuntimeFilterCompletion {
-  RUNTIME_FILTER_COMPLETION_UNSPECIFIED = 0;
-  RUNTIME_FILTER_COMPLETION_PRODUCER_CLOSED = 1;
-  RUNTIME_FILTER_COMPLETION_FENCED_COMMITTED_DOMAIN = 2;
 }
 message RuntimeFilterApplyPoint {
   oneof kind {
@@ -1419,10 +1393,8 @@ message RuntimeFilterProducer {
   optional uint32 witness_id = 1;
   RuntimeFilterEndpoint endpoint = 2;
   RuntimeFilterApplyPoint apply_point = 3;
-  repeated RuntimeFilterContributionKind contribution_kinds = 4;
-  RuntimeFilterCompletion completion = 5;
-  reserved 6;
-  reserved "progress";
+  reserved 4, 5, 6;
+  reserved "contribution_kinds", "completion", "progress";
   RuntimeFilterProducerTarget target = 7;
   optional uint32 binding_id = 8;
 }

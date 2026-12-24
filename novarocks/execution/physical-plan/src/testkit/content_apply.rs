@@ -285,13 +285,10 @@ pub fn runtime_filter_content_apply_fixture() -> (Fragment, RuntimeFilter) {
     };
     let filter = RuntimeFilter {
         id: RuntimeFilterId::new(1),
-        kind: RuntimeFilterKind::InList,
         domain: RuntimeFilterDomain::Membership {
             ty: ty(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
         },
-        lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-        reduction: RuntimeFilterReduction::SetUnion,
         availability_coverage: coverage.clone(),
         terminal_coverage: coverage,
         producers: Box::new([RuntimeFilterProducer {
@@ -302,15 +299,6 @@ pub fn runtime_filter_content_apply_fixture() -> (Fragment, RuntimeFilter) {
                 values: spec.weighted_content.clone(),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 },
-            completion: RuntimeFilterCompletion::ProducerClosed,
-            contribution_kinds: Box::new([
-                RuntimeFilterContributionKind::ValueDomainDelta,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::new([EdgeId::new(5)]),
-                non_build_edges: Box::new([EdgeId::new(6)]),
-            },
             target: RuntimeFilterProducerTarget::ContentDemand { content_ordinal: 0 },
         }]),
         consumers: Box::new([RuntimeFilterConsumer {
@@ -331,8 +319,6 @@ pub fn runtime_filter_content_apply_fixture() -> (Fragment, RuntimeFilter) {
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 4096,
-            deadline_ms: 30_000,
-            max_retries: 3,
         },
     };
     (fragment, filter)
