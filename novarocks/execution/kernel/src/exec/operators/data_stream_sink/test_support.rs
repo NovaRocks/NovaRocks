@@ -352,6 +352,10 @@ impl ExchangeFrameTransmitter for UnitTransport {
         ));
         drop(activity);
     }
+    fn notify_sender_stopped(&self, _: &RuntimeEndpoint, stream: ExchangeStreamIdentity) {
+        let mut state = self.state.lock().unwrap();
+        state.facts.entry(stream).or_default().sender_stopped = true;
+    }
     fn watch_unit_facts(
         &self,
         _destination: RuntimeEndpoint,
@@ -432,6 +436,9 @@ impl ExchangeFrameTransmitter for BlockingEosTransmitter {
             let _ = release.lock().unwrap().recv();
             transport.register_unit_demands(destination, entries, stop, activity, done);
         });
+    }
+    fn notify_sender_stopped(&self, destination: &RuntimeEndpoint, stream: ExchangeStreamIdentity) {
+        self.transport.notify_sender_stopped(destination, stream);
     }
     fn watch_unit_facts(
         &self,

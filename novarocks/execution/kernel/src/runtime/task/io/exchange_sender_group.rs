@@ -35,8 +35,8 @@ use super::exchange_edge::{
 };
 use super::exchange_retained_payload::{ExchangeRetainedPayload, ExchangeSendBuffer};
 use super::exchange_stream_sender::{
-    ExchangeSenderStopState, ExchangeStreamSender, ExchangeStreamSenderConfig,
-    ExchangeStreamSenderStatus, ExchangeUnitSendScheduler, ExchangeUnitSenderError,
+    ExchangeStreamSender, ExchangeStreamSenderConfig, ExchangeStreamSenderStatus,
+    ExchangeUnitSendScheduler, ExchangeUnitSenderError,
 };
 
 #[derive(Debug)]
@@ -430,12 +430,12 @@ impl ExchangeSenderGroup {
             Err(error) => Err(sender_error(error)),
         }
     }
+    /// Local work only: a stop notice still travelling to a peer never counts.
     pub(crate) fn is_idle(&self) -> bool {
         self.entries().iter().all(|entry| {
             let snapshot = entry.sender.snapshot();
             snapshot.active_calls == 0
                 && snapshot.active_control_calls == 0
-                && snapshot.stop_obligation != ExchangeSenderStopState::Pending
                 && snapshot.status != ExchangeStreamSenderStatus::AwaitingTaskStop
                 && (!matches!(snapshot.status, ExchangeStreamSenderStatus::Failed(_))
                     || (entry.failure.get().is_some() && self.first_failure.get().is_some()))
@@ -464,7 +464,7 @@ impl ExchangeSenderGroup {
                 && entry.gate.is_normally_canceled())
         {
             // A gate may close after the driver's Open snapshot. This retires
-            // only publication; any Pending Stop still prevents group exit.
+            // only publication; local calls still prevent group exit.
             return Ok(GroupPublication::Withdrawn);
         }
         Err(ExecutionFailure::from_domain(
@@ -524,9 +524,7 @@ impl ExchangeSenderGroup {
                             }
                         }
                     }
-                    // Normal withdrawal is not route retirement. An unknown
-                    // Stop remains Pending until precise receiver evidence or
-                    // a separate authoritative lifecycle retirement arrives.
+                    // Normal withdrawal stops only this demand-driven stream.
                     // MustDrain keeps observing already published delivery
                     // until the receiver's exact Consumed/Withdrawn facts.
                     if entry.gate.state() == EdgeSendState::NormallyCanceled
@@ -672,6 +670,13 @@ impl ExchangeFrameTransmitter for MeasuredTransmitter {
         self.inner
             .register_unit_demands(destination, entries, stop, activity, done);
     }
+    fn notify_sender_stopped(
+        &self,
+        destination: &crate::runtime::endpoint::RuntimeEndpoint,
+        stream: ExchangeStreamIdentity,
+    ) {
+        self.inner.notify_sender_stopped(destination, stream);
+    }
     fn watch_unit_facts(
         &self,
         destination: crate::runtime::endpoint::RuntimeEndpoint,
@@ -694,106 +699,4 @@ impl ExchangeFrameTransmitter for MeasuredTransmitter {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn busy_diagnostic_sampling_does_not_wait_or_report_an_empty_group() {
-        let group = super::ExchangeSenderGroup::new();
-        let guard = group.state.lock().unwrap();
-        assert!(group.try_diagnostic_state().is_none());
-        drop(guard);
-        assert_eq!(group.try_diagnostic_state().as_deref(), Some("unbound"));
-    }
-    use super::super::exchange::test_support::Fixture;
-    use super::super::{ExchangeReceiverKey, ExchangeReceiverRegistration};
-    use super::*;
-    use crate::task_execution::domain::ExchangeEdgeId;
-    use novarocks_cluster_types::UniqueId;
-
-    #[test]
-    fn gate_withdrawal_between_driver_snapshot_and_publication_is_not_a_failure() {
-        let fixture = Fixture::new();
-        let source = UniqueId::new(811, 1);
-        let destination = UniqueId::new(812, 1);
-        let key = ExchangeReceiverKey {
-            task: fixture.task(destination),
-            node_id: 7,
-        };
-        let factory = fixture.creation(destination);
-        let declaration = crate::exec::chunk::typed_fixture::layout(
-            Arc::new(arrow::datatypes::Schema::empty()),
-            &[],
-            &[],
-        );
-        fixture
-            .port
-            .register({
-                let expected_chunk_schema =
-                    factory.create_compiled_chunk_schema(&declaration).unwrap();
-                ExchangeReceiverRegistration {
-                    key,
-                    expected_senders: 1,
-                    wire_chunk_schema: expected_chunk_schema.clone(),
-                    expected_chunk_schema,
-                    column_binding: crate::runtime::exchange::ExchangeColumnBinding::Positional,
-                    creation_factory: factory,
-                }
-            })
-            .unwrap();
-        fixture.bind(key, &[source]);
-        let stream = fixture.stream(source, destination, key.node_id, 0);
-        let destination_key = ExchangeDestinationKey::new(stream.destination(), key.node_id);
-        let edge = ExchangeEdgeId::new(1).unwrap();
-        let gates = ExchangeEdgeGates::try_new([(edge, vec![destination_key])]).unwrap();
-        gates.open(&[edge]).unwrap();
-        let group = ExchangeSenderGroup::new();
-        group
-            .bind(
-                fixture.state(source).error_state(),
-                vec![ExchangeStreamSenderConfig {
-                    stream,
-                    destination: crate::runtime::endpoint::RuntimeEndpoint::new("127.0.0.1", 9090)
-                        .unwrap(),
-                    sender_count: 1,
-                    delivery: ExchangeDeliveryRequirement::DemandDriven,
-                    retry_delay: std::time::Duration::from_millis(10),
-                }],
-                fixture.transport.clone(),
-                fixture.runtime.exchange_unit_scheduler(),
-                gates.clone(),
-                None,
-            )
-            .unwrap();
-        // The driver already observed Open. The real gate-owner operation can
-        // run before either local publication boundary is entered.
-        assert_eq!(
-            gates.gate_for_destination(destination_key).unwrap().state(),
-            EdgeSendState::Open
-        );
-        gates.close_destination_normally(destination_key).unwrap();
-        assert_eq!(
-            group.entry(stream).unwrap().sender.snapshot().status,
-            ExchangeStreamSenderStatus::Stopped
-        );
-        assert_eq!(
-            group
-                .publish(
-                    stream,
-                    &ExchangeRetainedPayload::new(b"never sent".to_vec()),
-                )
-                .unwrap(),
-            GroupPublication::Withdrawn
-        );
-        assert_eq!(group.finish(stream).unwrap(), GroupPublication::Withdrawn);
-        let snapshot = group.entry(stream).unwrap().sender.snapshot();
-        assert_eq!(snapshot.retention.produced_through, 0);
-        assert_eq!(
-            snapshot.stop_obligation,
-            ExchangeSenderStopState::NotRequired
-        );
-        assert!(group.failure().is_none());
-        assert!(fixture.state(source).error_state().error().is_none());
-        assert!(group.is_idle());
-        fixture.port.cancel(key);
-        fixture.port.remove(key);
-    }
-}
+mod tests;

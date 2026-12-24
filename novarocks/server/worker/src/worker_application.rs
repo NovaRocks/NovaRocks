@@ -508,7 +508,6 @@ fn compose_worker_application_services(
             novarocks_worker_rpc::exchange_transmitter::grpc_exchange_transmitter(
                 data_runtime.clone(),
                 execution_runtime.exchange_flow_limits().transport_timeout(),
-                Arc::clone(&inbound_capabilities),
                 #[cfg(novarocks_dev_controls)]
                 test_session.map(|session| {
                     novarocks_worker_rpc::exchange_transmitter::ExchangeTestHooks {

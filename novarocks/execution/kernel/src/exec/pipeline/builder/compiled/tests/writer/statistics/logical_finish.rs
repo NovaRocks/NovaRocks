@@ -285,6 +285,13 @@ impl ExchangeFrameTransmitter for CountUnits {
         self.loopback
             .register_unit_demands(destination, entries, stop, activity, done)
     }
+    fn notify_sender_stopped(
+        &self,
+        destination: &RuntimeEndpoint,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
+    ) {
+        self.loopback.notify_sender_stopped(destination, stream)
+    }
     fn watch_unit_facts(
         &self,
         destination: RuntimeEndpoint,

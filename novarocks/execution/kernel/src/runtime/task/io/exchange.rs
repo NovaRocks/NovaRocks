@@ -84,6 +84,10 @@ pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: super::exchange_unit::ExchangeDemandCallback,
     );
+    /// Tell a contacted peer once that this stream stopped, so that it can
+    /// return the stream's window early. The call returns without waiting. The
+    /// transport bounds the attempt, never repeats it and only logs its result.
+    fn notify_sender_stopped(&self, destination: &RuntimeEndpoint, stream: ExchangeStreamIdentity);
     fn watch_unit_facts(
         &self,
         destination: RuntimeEndpoint,
@@ -396,6 +400,15 @@ pub(crate) mod test_support {
             ));
             drop(activity);
         }
+        fn notify_sender_stopped(&self, _: &RuntimeEndpoint, stream: ExchangeStreamIdentity) {
+            let _ = self.port.register_unit_demand(
+                Self::key(stream),
+                ExchangeDemandEntry {
+                    stream,
+                    operation: ExchangeDemandOperation::StopSender,
+                },
+            );
+        }
         fn watch_unit_facts(
             &self,
             _destination: RuntimeEndpoint,
@@ -471,6 +484,9 @@ pub(crate) mod test_support {
             _: ExchangeDemandCallback,
         ) {
             panic!("result-only fixture attempted demand registration")
+        }
+        fn notify_sender_stopped(&self, _: &RuntimeEndpoint, _: ExchangeStreamIdentity) {
+            panic!("result-only fixture attempted a stop notice")
         }
         fn watch_unit_facts(
             &self,

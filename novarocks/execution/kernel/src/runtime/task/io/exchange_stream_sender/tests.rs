@@ -15,23 +15,28 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Observe original stream custody, retry timers and pending stop obligations.
+//! Observe original stream custody, retry timers and the single stop notice.
 
 #[cfg(novarocks_dev_controls)]
 use super::super::exchange::ExchangeSendTestHold;
 use super::*;
+use crate::runtime::runtime_state::RuntimeErrorState;
+use crate::runtime::task::io::exchange_edge::{ExchangeDestinationKey, ExchangeEdgeGates};
+use crate::runtime::task::io::exchange_sender_group::ExchangeSenderGroup;
 use crate::runtime::task::io::exchange_unit::{
     ExchangeAdmissionVerdict, ExchangeDeliveryCallback, ExchangeDemandCallback, ExchangeGrantWake,
     ExchangeUnitReceipt,
 };
+use crate::task_execution::domain::ExchangeEdgeId;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-use novarocks_execution_types::{ExchangeSource, FragmentNodeId, TaskIdentity};
+use novarocks_execution_types::{ExchangeSource, FragmentNodeId, TaskFailurePhase, TaskIdentity};
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 type Retry = Box<dyn FnOnce() + Send + 'static>;
 struct Call {
     frame: ExchangeUnitFrame,
+    stop: CancellationToken,
     activity: ExchangeCallActivity,
     done: ExchangeDeliveryCallback,
 }
@@ -65,7 +70,7 @@ struct Scripted {
     demands: Mutex<Vec<ExchangeDemandEntry>>,
     watches: Mutex<HashMap<ExchangeStreamIdentity, ExchangeGrantWake>>,
     retries: Mutex<VecDeque<Retry>>,
-    stop_replies: Mutex<VecDeque<ExchangeDemandCallOutcome>>,
+    stop_notices: Mutex<Vec<ExchangeStreamIdentity>>,
     demand_replies: Mutex<VecDeque<ExchangeDemandCallOutcome>>,
     normal_closes: Mutex<Vec<ExchangeNormalCloseAccepted>>,
     normal_close_reentry: Mutex<Option<Weak<ExchangeStreamSender>>>,
@@ -167,8 +172,7 @@ impl ExchangeFrameTransmitter for Scripted {
                 sender.state.try_lock().is_ok(),
                 "normal close observation runs outside the sender lock"
             );
-            let snapshot = sender.snapshot();
-            assert_eq!(snapshot.stop_obligation, ExchangeSenderStopState::Confirmed);
+            assert!(sender.state.lock().unwrap().peer_stopped);
             assert_eq!(notice.stream, sender.config.stream);
             assert_eq!(notice.sender_count, sender.config.sender_count);
         }
@@ -177,12 +181,13 @@ impl ExchangeFrameTransmitter for Scripted {
     fn deliver_unit(
         &self,
         frame: ExchangeUnitFrame,
-        _stop: CancellationToken,
+        stop: CancellationToken,
         activity: ExchangeCallActivity,
         done: ExchangeDeliveryCallback,
     ) {
         self.calls.lock().unwrap().push_back(Call {
             frame,
+            stop,
             activity,
             done,
         });
@@ -203,16 +208,6 @@ impl ExchangeFrameTransmitter for Scripted {
                 done,
             });
             return;
-        }
-        if entries
-            .iter()
-            .all(|entry| entry.operation == ExchangeDemandOperation::StopSender)
-        {
-            let reply = self.stop_replies.lock().unwrap().pop_front();
-            if let Some(reply) = reply {
-                done(reply);
-                return;
-            }
         }
         if entries
             .iter()
@@ -247,10 +242,9 @@ impl ExchangeFrameTransmitter for Scripted {
                         observed_end_sequence: Some(end.sequence),
                         ..Default::default()
                     },
-                    ExchangeDemandOperation::StopSender => ExchangeStreamFacts {
-                        sender_stopped: true,
-                        ..Default::default()
-                    },
+                    ExchangeDemandOperation::StopSender => {
+                        panic!("a stream sender only stops its peer through one notice")
+                    }
                 };
                 (entry.stream, Ok(facts))
             })
@@ -258,6 +252,19 @@ impl ExchangeFrameTransmitter for Scripted {
         let target = std::num::NonZeroUsize::new(self.target_bytes.load(Ordering::Relaxed))
             .unwrap_or(std::num::NonZeroUsize::MAX);
         done(ExchangeDemandCallOutcome::Observed(target, facts));
+    }
+    // The stream passes no callback, so a reply has no way back to it.
+    fn notify_sender_stopped(&self, _: &RuntimeEndpoint, stream: ExchangeStreamIdentity) {
+        assert!(
+            self.calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|call| call.frame.receiver.stream == stream)
+                .all(|call| call.stop.is_cancelled()),
+            "local calls are cancelled before the peer is told"
+        );
+        self.stop_notices.lock().unwrap().push(stream);
     }
     fn watch_unit_facts(
         &self,
@@ -582,7 +589,6 @@ fn publishes_several_units_before_grant_and_offers_only_complete_credited_ranges
 
 #[test]
 fn sender_task_limit_refuses_data_and_end_before_sequence_publication() {
-    use crate::runtime::runtime_state::RuntimeErrorState;
     use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
     use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
     use std::alloc::{GlobalAlloc, Layout, System};
@@ -777,8 +783,9 @@ fn stop_preserves_actual_call_activity_until_its_real_exit() {
         ExchangeDeliveryRequirement::DemandDriven,
     );
     publish(&sender, b"one", false);
-    let call = transport.take();
     sender.stop();
+    sender.stop();
+    let call = transport.take();
     assert_eq!(
         sender.snapshot().status,
         ExchangeStreamSenderStatus::Stopped
@@ -791,13 +798,9 @@ fn stop_preserves_actual_call_activity_until_its_real_exit() {
     drop(call.activity);
     assert_eq!(scheduler.snapshot().calls, 0);
     assert_eq!(sender.snapshot().active_calls, 0);
-    assert!(
-        transport
-            .demands
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|entry| entry.operation == ExchangeDemandOperation::StopSender)
+    assert_eq!(
+        *transport.stop_notices.lock().unwrap(),
+        [sender.config.stream]
     );
 }
 
@@ -1190,7 +1193,7 @@ fn demand_driven_probe_releases_a_real_sealed_backlog_in_one_batch() {
 }
 
 #[test]
-fn contract_failures_keep_prior_custody_and_cannot_prove_a_stop() {
+fn contract_failures_keep_prior_custody_and_send_one_stop_notice() {
     for fail_demand in [false, true] {
         let transport = Scripted::granting();
         let sender = sender(
@@ -1200,11 +1203,6 @@ fn contract_failures_keep_prior_custody_and_cannot_prove_a_stop() {
             ExchangeDeliveryRequirement::DemandDriven,
         );
         let failure = contract_failure();
-        transport
-            .stop_replies
-            .lock()
-            .unwrap()
-            .push_back(ExchangeDemandCallOutcome::Refused(failure));
         if fail_demand {
             transport
                 .demand_replies
@@ -1225,21 +1223,11 @@ fn contract_failures_keep_prior_custody_and_cannot_prove_a_stop() {
             sender.snapshot().retention.consumed_through,
             if fail_demand { 0 } else { 1 }
         );
-        assert_eq!(
-            sender.snapshot().stop_obligation,
-            ExchangeSenderStopState::Refused(failure)
-        );
         assert!(transport.retries.lock().unwrap().is_empty());
         assert_eq!(transport.queued(), 0);
         assert_eq!(
-            transport
-                .demands
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|entry| entry.operation == ExchangeDemandOperation::StopSender)
-                .count(),
-            1
+            *transport.stop_notices.lock().unwrap(),
+            [sender.config.stream]
         );
     }
 }
@@ -1317,8 +1305,8 @@ fn repeated_busy_on_distinct_granted_ranges_cannot_restart_stopped_data() {
     assert_eq!(transport.queued(), 0);
     assert!(transport.retries.lock().unwrap().is_empty());
     assert_eq!(
-        sender.snapshot().stop_obligation,
-        ExchangeSenderStopState::Confirmed
+        *transport.stop_notices.lock().unwrap(),
+        [sender.config.stream]
     );
 }
 
@@ -1347,165 +1335,6 @@ fn subscription_refusal_is_originating_and_never_retried() {
     drop(call.activity);
     assert_eq!(scheduler.snapshot().calls, 0);
     assert_eq!(sender.snapshot().active_calls, 0);
-}
-
-#[test]
-fn unknown_stop_retries_one_bounded_obligation_without_holding_data_activity() {
-    let transport = Scripted::granting();
-    let scheduler = scheduler(16);
-    let sender = sender(
-        transport.clone(),
-        scheduler.clone(),
-        1,
-        ExchangeDeliveryRequirement::DemandDriven,
-    );
-    publish(&sender, b"one", false);
-    let call = transport.take();
-    transport
-        .stop_replies
-        .lock()
-        .unwrap()
-        .push_back(ExchangeDemandCallOutcome::Unknown("stop reply lost".into()));
-    sender.stop();
-    assert_eq!(
-        sender.snapshot().stop_obligation,
-        ExchangeSenderStopState::Pending
-    );
-    assert_eq!(sender.snapshot().retention.data_positions, 0);
-    assert_eq!(scheduler.snapshot().bytes, 3);
-    (call.done)(ExchangeCallOutcome::NotProcessed("cancelled".into()));
-    drop(call.activity);
-    assert_eq!(scheduler.snapshot().bytes, 0);
-    assert_eq!(
-        sender.snapshot().stop_obligation,
-        ExchangeSenderStopState::Pending
-    );
-    transport.retry();
-    assert_eq!(
-        sender.snapshot().stop_obligation,
-        ExchangeSenderStopState::Confirmed
-    );
-    assert_eq!(
-        transport
-            .demands
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|entry| entry.operation == ExchangeDemandOperation::StopSender)
-            .count(),
-        2
-    );
-    assert!(transport.retries.lock().unwrap().is_empty());
-}
-
-#[test]
-fn authoritative_route_retirement_ends_stop_retries_without_forging_confirmation() {
-    let transport = Scripted::granting();
-    let sender = sender(
-        transport.clone(),
-        scheduler(16),
-        1,
-        ExchangeDeliveryRequirement::DemandDriven,
-    );
-    publish(&sender, b"one", false);
-    transport.take().complete(0);
-    transport
-        .stop_replies
-        .lock()
-        .unwrap()
-        .push_back(ExchangeDemandCallOutcome::NotProcessed("offline".into()));
-    sender.stop();
-    assert_eq!(
-        sender.snapshot().stop_obligation,
-        ExchangeSenderStopState::Pending
-    );
-    sender.retire_after_route_retirement();
-    transport.retry();
-    assert_eq!(
-        sender.snapshot().stop_obligation,
-        ExchangeSenderStopState::RouteRetired
-    );
-    assert_eq!(
-        transport
-            .demands
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|entry| entry.operation == ExchangeDemandOperation::StopSender)
-            .count(),
-        1,
-    );
-}
-
-#[test]
-fn exact_lifecycle_retirement_reply_ends_stop_debt_but_keeps_actual_data_activity() {
-    let transport = Scripted::granting();
-    let budget = scheduler(16);
-    let sender = sender(
-        transport.clone(),
-        budget.clone(),
-        1,
-        ExchangeDeliveryRequirement::DemandDriven,
-    );
-    publish(&sender, b"one", false);
-    let call = transport.take();
-    transport
-        .stop_replies
-        .lock()
-        .unwrap()
-        .push_back(ExchangeDemandCallOutcome::Unknown("paused route".into()));
-    sender.stop();
-    assert_eq!(
-        sender.snapshot().stop_obligation,
-        ExchangeSenderStopState::Pending
-    );
-    transport
-        .stop_replies
-        .lock()
-        .unwrap()
-        .push_back(ExchangeDemandCallOutcome::RouteRetired(
-            sender.config.stream,
-        ));
-    transport.retry();
-    assert_eq!(
-        sender.snapshot().stop_obligation,
-        ExchangeSenderStopState::RouteRetired
-    );
-    assert_eq!(sender.snapshot().active_calls, 1);
-    assert_eq!(budget.snapshot().bytes, 3);
-    drop(call);
-    assert_eq!(sender.snapshot().active_calls, 0);
-    assert_eq!(budget.snapshot().bytes, 0);
-    assert!(transport.retries.lock().unwrap().is_empty());
-}
-
-#[test]
-fn foreign_lifecycle_retirement_reply_is_refused_for_the_original_stream() {
-    let transport = Scripted::granting();
-    let sender = sender(
-        transport.clone(),
-        scheduler(16),
-        1,
-        ExchangeDeliveryRequirement::DemandDriven,
-    );
-    publish(&sender, b"one", false);
-    transport.take().complete(0);
-    transport
-        .stop_replies
-        .lock()
-        .unwrap()
-        .push_back(ExchangeDemandCallOutcome::RouteRetired(stream_in_query(
-            2, 1,
-        )));
-    sender.stop();
-    assert!(matches!(
-        sender.snapshot().stop_obligation,
-        ExchangeSenderStopState::Refused(_)
-    ));
-    assert!(matches!(
-        sender.snapshot().status,
-        ExchangeStreamSenderStatus::Failed(_)
-    ));
 }
 
 #[test]
@@ -1701,7 +1530,6 @@ fn final_owner_exit_removes_watch_and_does_not_restart_queued_retries() {
     );
     let stream = sender.config.stream;
     let data_stop = sender.cancellation.clone();
-    let control_stop = sender.stop_cancellation.clone();
     publish(&sender, b"one", false);
     assert!(transport.watches.lock().unwrap().contains_key(&stream));
     transport
@@ -1717,35 +1545,10 @@ fn final_owner_exit_removes_watch_and_does_not_restart_queued_retries() {
     drop(sender);
     assert!(weak.upgrade().is_none());
     assert!(transport.watches.lock().unwrap().is_empty());
-    assert!(data_stop.is_cancelled() && control_stop.is_cancelled());
+    assert!(data_stop.is_cancelled());
     transport.retry();
     assert_eq!(transport.demands.lock().unwrap().len(), sent);
-
-    let stopped = sender_in_query(
-        transport.clone(),
-        scheduler(16),
-        2,
-        ExchangeDeliveryRequirement::DemandDriven,
-        1,
-        None,
-    );
-    publish(&stopped, b"one", false);
-    transport
-        .stop_replies
-        .lock()
-        .unwrap()
-        .push_back(ExchangeDemandCallOutcome::Unknown("lost stop reply".into()));
-    stopped.stop();
-    assert_eq!(
-        stopped.snapshot().stop_obligation,
-        ExchangeSenderStopState::Pending
-    );
-    let sent = transport.demands.lock().unwrap().len();
-    let weak = Arc::downgrade(&stopped);
-    drop(stopped);
-    assert!(weak.upgrade().is_none());
-    transport.retry();
-    assert_eq!(transport.demands.lock().unwrap().len(), sent);
+    assert!(transport.stop_notices.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -1807,7 +1610,7 @@ fn peer_blocked_large_unit_does_not_block_a_healthy_peer() {
 }
 
 #[test]
-fn validated_remote_stop_proofs_avoid_redundant_stop_without_forging_activity_exit() {
+fn validated_remote_stop_proofs_suppress_the_notice_without_forging_activity_exit() {
     let proofs = [
         ExchangeStreamFacts {
             receiver_closed: Some(ExchangeUnitCloseDisposition::Withdrawn),
@@ -1844,13 +1647,6 @@ fn validated_remote_stop_proofs_avoid_redundant_stop_without_forging_activity_ex
         );
         publish(&sender, b"one", true);
         let call = transport.take();
-        transport
-            .stop_replies
-            .lock()
-            .unwrap()
-            .push_back(ExchangeDemandCallOutcome::Unknown(
-                "redundant stop must not run".into(),
-            ));
         (call.done)(ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
             request_range: call.frame.receiver.request_range().unwrap(),
             verdict: ExchangeAdmissionVerdict::Idempotent,
@@ -1860,10 +1656,6 @@ fn validated_remote_stop_proofs_avoid_redundant_stop_without_forging_activity_ex
             transport.normal_closes.lock().unwrap().len(),
             usize::from(facts.receiver_closed.is_some()),
             "a stop acknowledgement alone is not a receiver close"
-        );
-        assert_eq!(
-            sender.snapshot().stop_obligation,
-            ExchangeSenderStopState::Confirmed
         );
         assert_eq!(sender.snapshot().active_calls, 1);
         assert_eq!(scheduler.snapshot().bytes, 3);
@@ -1878,103 +1670,11 @@ fn validated_remote_stop_proofs_avoid_redundant_stop_without_forging_activity_ex
                 0
             },
         );
-        // Later local cleanup must preserve the already validated proof too.
+        // Later local cleanup must not repeat what the peer already reported.
         sender.stop();
-        assert_eq!(
-            sender.snapshot().stop_obligation,
-            ExchangeSenderStopState::Confirmed
-        );
-        assert!(
-            transport
-                .demands
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|entry| entry.operation != ExchangeDemandOperation::StopSender)
-        );
+        assert!(transport.stop_notices.lock().unwrap().is_empty());
         assert!(transport.retries.lock().unwrap().is_empty());
         assert_eq!(sender.snapshot().active_calls, 1);
-        drop(call.activity);
-        assert_eq!(sender.snapshot().active_calls, 0);
-        assert_eq!(scheduler.snapshot().calls, 0);
-    }
-}
-
-#[test]
-fn late_remote_stop_proof_confirms_unknown_stop_without_replaying_custody_or_retry() {
-    for closed in [
-        None,
-        Some(ExchangeUnitCloseDisposition::Withdrawn),
-        Some(ExchangeUnitCloseDisposition::Consumed {
-            final_sequence: ExchangeUnitSequence::try_new(2).unwrap(),
-        }),
-    ] {
-        let transport = Scripted::granting();
-        let scheduler = scheduler(16);
-        let sender = sender(
-            transport.clone(),
-            scheduler.clone(),
-            1,
-            if matches!(closed, Some(ExchangeUnitCloseDisposition::Consumed { .. })) {
-                ExchangeDeliveryRequirement::MustDrain
-            } else {
-                ExchangeDeliveryRequirement::DemandDriven
-            },
-        );
-        publish(&sender, b"one", true);
-        let call = transport.take();
-        transport
-            .stop_replies
-            .lock()
-            .unwrap()
-            .push_back(ExchangeDemandCallOutcome::Unknown("stop reply lost".into()));
-        sender.stop();
-        let stopped = sender.snapshot();
-        assert_eq!(stopped.stop_obligation, ExchangeSenderStopState::Pending);
-        assert_eq!(stopped.retention.consumed_through, 0);
-        (call.done)(ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
-            request_range: call.frame.receiver.request_range().unwrap(),
-            verdict: ExchangeAdmissionVerdict::Idempotent,
-            facts: ExchangeStreamFacts {
-                custody_through: if matches!(
-                    closed,
-                    Some(ExchangeUnitCloseDisposition::Consumed { .. })
-                ) {
-                    2
-                } else {
-                    0
-                },
-                credit_end_offset: 3,
-                sender_stopped: closed.is_none(),
-                receiver_closed: closed,
-                ..Default::default()
-            },
-        }));
-        let confirmed = sender.snapshot();
-        assert_eq!(
-            confirmed.stop_obligation,
-            ExchangeSenderStopState::Confirmed
-        );
-        assert_eq!(confirmed.status, ExchangeStreamSenderStatus::Stopped);
-        assert_eq!(confirmed.retention, stopped.retention);
-        assert_eq!(confirmed.active_calls, 1);
-        assert_eq!(scheduler.snapshot().bytes, 3);
-        assert_eq!(
-            sender.publish(&Bytes::from_static(b"late"), false),
-            Err(ExchangeUnitSenderError::Stopped)
-        );
-        transport.retry();
-        assert_eq!(
-            transport
-                .demands
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|entry| entry.operation == ExchangeDemandOperation::StopSender)
-                .count(),
-            1
-        );
-        assert!(transport.retries.lock().unwrap().is_empty());
         drop(call.activity);
         assert_eq!(sender.snapshot().active_calls, 0);
         assert_eq!(scheduler.snapshot().calls, 0);
@@ -2005,7 +1705,7 @@ fn invalid_stop_proofs() -> [ExchangeStreamFacts; 3] {
 }
 
 #[test]
-fn invalid_late_stop_proofs_fail_without_confirming_or_reviving_the_sealed_stream() {
+fn invalid_late_stop_proofs_fail_without_reviving_the_sealed_stream() {
     for facts in invalid_stop_proofs() {
         let transport = Scripted::granting();
         let scheduler = scheduler(16);
@@ -2017,11 +1717,6 @@ fn invalid_late_stop_proofs_fail_without_confirming_or_reviving_the_sealed_strea
         );
         publish(&sender, b"one", true);
         let call = transport.take();
-        transport
-            .stop_replies
-            .lock()
-            .unwrap()
-            .push_back(ExchangeDemandCallOutcome::Unknown("stop reply lost".into()));
         sender.stop();
         let stopped = sender.snapshot();
         (call.done)(ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
@@ -2031,8 +1726,8 @@ fn invalid_late_stop_proofs_fail_without_confirming_or_reviving_the_sealed_strea
         }));
         assert_eq!(sender.failure(), Some(contract_failure()));
         assert_eq!(
-            sender.snapshot().stop_obligation,
-            ExchangeSenderStopState::Pending
+            *transport.stop_notices.lock().unwrap(),
+            [sender.config.stream]
         );
         assert_eq!(sender.snapshot().retention, stopped.retention);
         assert_eq!(sender.snapshot().active_calls, 1);
@@ -2057,10 +1752,6 @@ fn a_correlated_route_failure_parks_strict_delivery_until_task_stop() {
     (call.done)(ExchangeCallOutcome::Refused(EXCHANGE_ROUTE_FAILURE_STOP));
     let parked = sender.snapshot();
     assert_eq!(parked.status, ExchangeStreamSenderStatus::AwaitingTaskStop);
-    assert_eq!(
-        parked.stop_obligation,
-        ExchangeSenderStopState::RouteRetired
-    );
     assert_eq!(parked.active_calls, 1);
     assert_eq!(scheduler.snapshot().bytes, 3);
     assert_eq!(parked.retention.consumed_through, 0);
@@ -2092,85 +1783,46 @@ fn a_correlated_route_failure_parks_strict_delivery_until_task_stop() {
     assert_eq!(sender.snapshot().active_calls, 0);
     assert_eq!(scheduler.snapshot().bytes, 0);
     assert!(transport.normal_closes.lock().unwrap().is_empty());
+    assert!(
+        transport.stop_notices.lock().unwrap().is_empty(),
+        "the peer reported its stop first"
+    );
 }
 
 #[test]
-fn exact_demand_and_stop_sender_responses_discharge_only_route_stop_debt() {
-    for stopping in [false, true] {
-        let transport = Scripted::granting();
-        let sender = sender(
-            transport.clone(),
-            scheduler(16),
-            1,
-            ExchangeDeliveryRequirement::MustDrain,
-        );
-        let stopped = ExchangeDemandCallOutcome::Observed(
+fn a_route_failure_reply_to_a_demand_parks_the_stream_without_a_stop_notice() {
+    let transport = Scripted::granting();
+    let sender = sender(
+        transport.clone(),
+        scheduler(16),
+        1,
+        ExchangeDeliveryRequirement::MustDrain,
+    );
+    transport
+        .demand_replies
+        .lock()
+        .unwrap()
+        .push_back(ExchangeDemandCallOutcome::Observed(
             std::num::NonZeroUsize::new(16 * 1024 * 1024).unwrap(),
             vec![(sender.config.stream, Err(EXCHANGE_ROUTE_FAILURE_STOP))],
-        );
-        if stopping {
-            publish(&sender, b"one", false);
-            transport.stop_replies.lock().unwrap().push_back(stopped);
-            sender.stop();
-            assert_eq!(
-                sender.snapshot().status,
-                ExchangeStreamSenderStatus::Stopped
-            );
-            drop(transport.take());
-        } else {
-            transport.demand_replies.lock().unwrap().push_back(stopped);
-            publish(&sender, b"one", false);
-            assert_eq!(
-                sender.snapshot().status,
-                ExchangeStreamSenderStatus::AwaitingTaskStop
-            );
-            sender.stop();
-        }
-        assert_eq!(
-            sender.snapshot().stop_obligation,
-            ExchangeSenderStopState::RouteRetired
-        );
-        assert_eq!(sender.snapshot().retention.consumed_through, 0);
-        assert!(sender.failure().is_none());
-    }
+        ));
+    publish(&sender, b"one", false);
+    assert_eq!(
+        sender.snapshot().status,
+        ExchangeStreamSenderStatus::AwaitingTaskStop
+    );
+    sender.stop();
+    assert_eq!(
+        sender.snapshot().status,
+        ExchangeStreamSenderStatus::Stopped
+    );
+    assert!(transport.stop_notices.lock().unwrap().is_empty());
+    assert_eq!(sender.snapshot().retention.consumed_through, 0);
+    assert!(sender.failure().is_none());
 }
 
 #[test]
-fn stop_rpc_proofs_require_the_same_delivery_end_and_custody_validation() {
-    for facts in invalid_stop_proofs() {
-        let transport = Scripted::granting();
-        let sender = sender(
-            transport.clone(),
-            scheduler(16),
-            1,
-            ExchangeDeliveryRequirement::MustDrain,
-        );
-        publish(&sender, b"one", true);
-        let call = transport.take();
-        transport
-            .stop_replies
-            .lock()
-            .unwrap()
-            .push_back(ExchangeDemandCallOutcome::Observed(
-                std::num::NonZeroUsize::new(16 * 1024 * 1024).unwrap(),
-                vec![(sender.config.stream, Ok(facts))],
-            ));
-        sender.stop();
-        assert_eq!(sender.failure(), Some(contract_failure()));
-        assert!(transport.normal_closes.lock().unwrap().is_empty());
-        assert_eq!(
-            sender.snapshot().stop_obligation,
-            ExchangeSenderStopState::Refused(contract_failure())
-        );
-        assert_eq!(sender.snapshot().retention.consumed_through, 0);
-        assert_eq!(sender.snapshot().active_calls, 1);
-        drop(call);
-        assert_eq!(sender.snapshot().active_calls, 0);
-    }
-}
-
-#[test]
-fn invalid_active_stop_proofs_do_not_confirm_before_the_full_merge_commits() {
+fn invalid_active_stop_proofs_do_not_suppress_the_notice() {
     for facts in invalid_stop_proofs() {
         let transport = Scripted::granting();
         let scheduler = scheduler(16);
@@ -2182,13 +1834,6 @@ fn invalid_active_stop_proofs_do_not_confirm_before_the_full_merge_commits() {
         );
         publish(&sender, b"one", true);
         let call = transport.take();
-        transport
-            .stop_replies
-            .lock()
-            .unwrap()
-            .push_back(ExchangeDemandCallOutcome::Unknown(
-                "cleanup stop reply lost".into(),
-            ));
         (call.done)(ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
             request_range: call.frame.receiver.request_range().unwrap(),
             verdict: ExchangeAdmissionVerdict::Idempotent,
@@ -2196,8 +1841,9 @@ fn invalid_active_stop_proofs_do_not_confirm_before_the_full_merge_commits() {
         }));
         assert_eq!(sender.failure(), Some(contract_failure()));
         assert_eq!(
-            sender.snapshot().stop_obligation,
-            ExchangeSenderStopState::Pending
+            *transport.stop_notices.lock().unwrap(),
+            [sender.config.stream],
+            "an invalid report does not count as the peer having stopped"
         );
         assert_eq!(sender.snapshot().retention.consumed_through, 0);
         assert_eq!(sender.snapshot().retention.data_positions, 0);
@@ -2209,7 +1855,7 @@ fn invalid_active_stop_proofs_do_not_confirm_before_the_full_merge_commits() {
 }
 
 #[test]
-fn stopping_an_uncontacted_stream_creates_no_remote_stop_obligation() {
+fn stopping_an_uncontacted_stream_sends_no_notice() {
     let transport = Scripted::granting();
     let sender = sender(
         transport.clone(),
@@ -2223,10 +1869,7 @@ fn stopping_an_uncontacted_stream_creates_no_remote_stop_obligation() {
         sender.snapshot().status,
         ExchangeStreamSenderStatus::Stopped
     );
-    assert_eq!(
-        sender.snapshot().stop_obligation,
-        ExchangeSenderStopState::NotRequired
-    );
+    assert!(transport.stop_notices.lock().unwrap().is_empty());
     assert_eq!(sender.failure(), None);
     assert_eq!(
         sender.publish(&Bytes::from_static(b"late"), false),
@@ -2240,7 +1883,7 @@ fn stopping_an_uncontacted_stream_creates_no_remote_stop_obligation() {
 }
 
 #[test]
-fn reentrant_stop_after_local_publication_but_before_contact_creates_no_remote_debt() {
+fn reentrant_stop_after_local_publication_but_before_contact_sends_no_notice() {
     for end_only in [false, true] {
         let transport = Scripted::granting();
         let scheduler = scheduler(16);
@@ -2266,10 +1909,7 @@ fn reentrant_stop_after_local_publication_but_before_contact_creates_no_remote_d
         assert!(stopped.load(Ordering::Acquire));
         let snapshot = sender.snapshot();
         assert_eq!(snapshot.status, ExchangeStreamSenderStatus::Stopped);
-        assert_eq!(
-            snapshot.stop_obligation,
-            ExchangeSenderStopState::NotRequired
-        );
+        assert!(transport.stop_notices.lock().unwrap().is_empty());
         assert_eq!(snapshot.retention.offered_through, 0);
         assert_eq!(snapshot.retention.consumed_through, 0);
         assert!(snapshot.retention.sealed);
@@ -2284,7 +1924,7 @@ fn reentrant_stop_after_local_publication_but_before_contact_creates_no_remote_d
 }
 
 #[test]
-fn unknown_demand_contact_requires_stop_even_after_all_local_activity_is_idle() {
+fn unknown_demand_contact_sends_one_notice_and_cannot_reopen_the_stopped_stream() {
     let transport = Scripted::granting();
     let sender = sender(
         transport.clone(),
@@ -2292,7 +1932,6 @@ fn unknown_demand_contact_requires_stop_even_after_all_local_activity_is_idle() 
         1,
         ExchangeDeliveryRequirement::DemandDriven,
     );
-    *transport.normal_close_reentry.lock().unwrap() = Some(Arc::downgrade(&sender));
     transport
         .demand_replies
         .lock()
@@ -2304,69 +1943,23 @@ fn unknown_demand_contact_requires_stop_even_after_all_local_activity_is_idle() 
     assert_eq!(sender.snapshot().active_calls, 0);
     assert_eq!(sender.snapshot().retention.offered_through, 0);
     assert_eq!(transport.queued(), 0);
-    transport
-        .stop_replies
-        .lock()
-        .unwrap()
-        .push_back(ExchangeDemandCallOutcome::Unknown("stop reply lost".into()));
+    // The first demand may have been accepted, so the peer is told once.
     sender.stop();
     assert_eq!(
-        sender.snapshot().stop_obligation,
-        ExchangeSenderStopState::Pending
+        *transport.stop_notices.lock().unwrap(),
+        [sender.config.stream]
     );
-    // The old demand retry cannot re-open a locally stopped stream. The stop
-    // retry remains required because the first demand may have been accepted.
     transport.retry();
-    assert_eq!(
-        sender.snapshot().stop_obligation,
-        ExchangeSenderStopState::Pending
-    );
-    let facts = ExchangeStreamFacts {
-        receiver_closed: Some(ExchangeUnitCloseDisposition::Withdrawn),
-        ..Default::default()
-    };
-    transport
-        .stop_replies
-        .lock()
-        .unwrap()
-        .push_back(ExchangeDemandCallOutcome::Observed(
-            std::num::NonZeroUsize::new(16 * 1024 * 1024).unwrap(),
-            vec![(sender.config.stream, Ok(facts))],
-        ));
-    transport.retry();
-    assert_eq!(
-        sender.snapshot().stop_obligation,
-        ExchangeSenderStopState::Confirmed
-    );
-    assert_eq!(
-        *transport.normal_closes.lock().unwrap(),
-        vec![ExchangeNormalCloseAccepted {
-            stream: sender.config.stream,
-            sender_count: sender.config.sender_count,
-            facts,
-        }]
-    );
-    let demands = transport.demands.lock().unwrap();
-    assert_eq!(
-        demands
-            .iter()
-            .filter(|entry| matches!(entry.operation, ExchangeDemandOperation::Register(_)))
-            .count(),
-        1
-    );
-    assert_eq!(
-        demands
-            .iter()
-            .filter(|entry| entry.operation == ExchangeDemandOperation::StopSender)
-            .count(),
-        2
-    );
+    sender.stop();
+    assert_eq!(transport.stop_notices.lock().unwrap().len(), 1);
+    assert_eq!(transport.demands.lock().unwrap().len(), 1);
+    assert_eq!(sender.snapshot().active_control_calls, 0);
     assert!(transport.retries.lock().unwrap().is_empty());
     assert_eq!(transport.queued(), 0);
 }
 
 #[test]
-fn control_callback_and_route_retirement_preserve_the_actual_request_captures() {
+fn control_callback_and_stop_preserve_the_actual_request_captures() {
     let transport = Scripted::granting();
     transport.hold_controls.store(true, Ordering::Release);
     let scheduler = scheduler(16);
@@ -2390,48 +1983,75 @@ fn control_callback_and_route_retirement_preserve_the_actual_request_captures() 
     assert!(!sender.try_diagnostic_snapshot().unwrap().demand_active);
     assert_eq!(sender.snapshot().active_control_calls, 2);
     sender.stop();
-    let stop = transport.control_calls.lock().unwrap().pop_front().unwrap();
     assert_eq!(
-        stop.entries[0].operation,
-        ExchangeDemandOperation::StopSender
+        *transport.stop_notices.lock().unwrap(),
+        [sender.config.stream]
     );
-    (stop.done)(ExchangeDemandCallOutcome::Unknown(
-        "original stop reply lost".into(),
-    ));
-    assert!(!sender.try_diagnostic_snapshot().unwrap().stop_active);
-    assert_eq!(sender.snapshot().active_control_calls, 4);
-    sender.retire_after_route_retirement();
     assert_eq!(
-        sender.snapshot().stop_obligation,
-        ExchangeSenderStopState::RouteRetired
+        sender.snapshot().active_control_calls,
+        2,
+        "the notice adds no local activity"
     );
-    assert_eq!(sender.snapshot().active_control_calls, 4);
     assert_eq!(scheduler.snapshot().calls, 0);
     assert_eq!(scheduler.snapshot().bytes, 0);
     drop(demand.activity);
-    assert_eq!(sender.snapshot().active_control_calls, 3);
-    drop(stop.activity);
-    assert_eq!(sender.snapshot().active_control_calls, 2);
-    transport.retry();
     assert_eq!(sender.snapshot().active_control_calls, 1);
     transport.retry();
     assert_eq!(sender.snapshot().active_control_calls, 0);
-    assert_eq!(
-        sender.snapshot().stop_obligation,
-        ExchangeSenderStopState::RouteRetired
-    );
+}
+
+fn destination_key(stream: ExchangeStreamIdentity) -> ExchangeDestinationKey {
+    ExchangeDestinationKey::new(stream.destination(), stream.destination_node().get())
+}
+
+/// One demand-driven group of streams from the same source Task, with every
+/// destination already open.
+fn open_group(
+    streams: &[ExchangeStreamIdentity],
+    transport: Arc<Scripted>,
+    task_memory: Option<&novarocks_memory::MemoryTrackingContext>,
+) -> (Arc<ExchangeSenderGroup>, Arc<ExchangeEdgeGates>) {
+    let task_owner =
+        crate::runtime::task_control::test_support::owner_for(streams[0].source().task());
+    let control = Arc::new(RuntimeErrorState::for_task(Arc::new(
+        task_owner.view(TaskFailurePhase::Execution),
+    )));
+    let edge = ExchangeEdgeId::new(1).unwrap();
+    let gates = ExchangeEdgeGates::try_new([(
+        edge,
+        streams.iter().copied().map(destination_key).collect(),
+    )])
+    .unwrap();
+    gates.open(&[edge]).unwrap();
+    let group = ExchangeSenderGroup::new();
+    group
+        .bind_with_memory(
+            control,
+            streams
+                .iter()
+                .map(|stream| ExchangeStreamSenderConfig {
+                    stream: *stream,
+                    destination: RuntimeEndpoint::new("127.0.0.1", 9000).unwrap(),
+                    sender_count: 16,
+                    delivery: ExchangeDeliveryRequirement::DemandDriven,
+                    retry_delay: Duration::from_millis(1),
+                })
+                .collect(),
+            transport,
+            scheduler(16),
+            gates.clone(),
+            None,
+            task_memory,
+            None,
+        )
+        .unwrap();
+    (group, gates)
 }
 
 // Correctness of query-owned retries: group idleness is the actual join gate;
 // the scripted carrier lets us hold the timer without relying on wall time.
 #[test]
 fn a_demand_retry_keeps_the_sender_group_live_until_the_timer_exits() {
-    use crate::runtime::runtime_state::RuntimeErrorState;
-    use crate::runtime::task::io::exchange_edge::{ExchangeDestinationKey, ExchangeEdgeGates};
-    use crate::runtime::task::io::exchange_sender_group::ExchangeSenderGroup;
-    use crate::task_execution::domain::ExchangeEdgeId;
-    use novarocks_execution_types::TaskFailurePhase;
-
     let transport = Scripted::granting();
     transport
         .demand_replies
@@ -2440,40 +2060,8 @@ fn a_demand_retry_keeps_the_sender_group_live_until_the_timer_exits() {
         .push_back(ExchangeDemandCallOutcome::Unknown(
             "demand reply lost".into(),
         ));
-    let template = sender(
-        transport.clone(),
-        scheduler(16),
-        1,
-        ExchangeDeliveryRequirement::DemandDriven,
-    );
-    let config = template.config.clone();
-    drop(template);
-    let stream = config.stream;
-    let task_owner = crate::runtime::task_control::test_support::owner_for(stream.source().task());
-    let control = Arc::new(RuntimeErrorState::for_task(Arc::new(
-        task_owner.view(TaskFailurePhase::Execution),
-    )));
-    let edge = ExchangeEdgeId::new(1).unwrap();
-    let gates = ExchangeEdgeGates::try_new([(
-        edge,
-        vec![ExchangeDestinationKey::new(
-            stream.destination(),
-            stream.destination_node().get(),
-        )],
-    )])
-    .unwrap();
-    gates.open(&[edge]).unwrap();
-    let group = ExchangeSenderGroup::new();
-    group
-        .bind(
-            control,
-            vec![config],
-            transport.clone(),
-            scheduler(16),
-            gates,
-            None,
-        )
-        .unwrap();
+    let stream = stream_in_query(1, 1);
+    let (group, _) = open_group(&[stream], transport.clone(), None);
     group
         .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()))
         .unwrap();
@@ -2488,6 +2076,119 @@ fn a_demand_retry_keeps_the_sender_group_live_until_the_timer_exits() {
         group.is_idle(),
         "the final timer exit releases the join gate"
     );
+}
+
+#[test]
+fn a_stopped_group_waits_only_for_its_local_call_whatever_the_peer_does() {
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+
+    #[derive(Clone, Copy, Debug)]
+    enum Peer {
+        NeverAnswers,
+        Refuses,
+        AnswersLate,
+    }
+    for peer in [Peer::NeverAnswers, Peer::Refuses, Peer::AnswersLate] {
+        let manager = LocalMemoryManager::for_worker(64 << 20, 0, 16 << 20).unwrap();
+        let query = manager.open_query(ExternalRef::new(5, 7), None).unwrap();
+        let scope = query
+            .open_memory_context(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap();
+        let transport = Scripted::granting();
+        let stream = stream_in_query(1, 1);
+        let (group, gates) = open_group(&[stream], transport.clone(), Some(&scope));
+        group
+            .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()))
+            .unwrap();
+        assert_eq!(transport.queued(), 1);
+
+        group.cancel();
+        group.cancel();
+        assert_eq!(*transport.stop_notices.lock().unwrap(), [stream]);
+        assert!(!group.is_idle(), "the original call has not exited");
+        let call = transport.take();
+        (call.done)(match peer {
+            Peer::NeverAnswers => ExchangeCallOutcome::Unknown("cancelled locally".into()),
+            Peer::Refuses => ExchangeCallOutcome::Refused(EXCHANGE_ROUTE_FAILURE_STOP),
+            Peer::AnswersLate => ExchangeCallOutcome::Observed(ExchangeUnitReceipt {
+                request_range: call.frame.receiver.request_range().unwrap(),
+                verdict: ExchangeAdmissionVerdict::Idempotent,
+                facts: ExchangeStreamFacts {
+                    sender_stopped: true,
+                    ..Default::default()
+                },
+            }),
+        });
+        assert!(!group.is_idle(), "a reply is not the call's exit");
+        drop(call.activity);
+        assert!(group.is_idle(), "{peer:?}");
+        assert!(group.failure().is_none(), "{peer:?}");
+        assert!(transport.retries.lock().unwrap().is_empty());
+        assert_eq!(*transport.stop_notices.lock().unwrap(), [stream]);
+
+        // The transport still keeps the unanswered notice here.
+        drop((call.frame, group, gates, scope, query));
+        assert_eq!(
+            manager.live_queries(),
+            0,
+            "the notice retains no Task memory context"
+        );
+    }
+}
+
+#[test]
+fn withdrawing_one_stream_lets_another_deliver_its_final_batch_and_end() {
+    let transport = Scripted::granting();
+    let withdrawn = stream_in_query(1, 1);
+    let other = withdrawn.destination();
+    let healthy = ExchangeStreamIdentity::try_new(
+        withdrawn.source(),
+        TaskIdentity::new(
+            other.query_execution_id(),
+            other.stage_id(),
+            TaskId::new(3).unwrap(),
+            other.worker_process_id(),
+        ),
+        withdrawn.destination_node(),
+    )
+    .unwrap();
+    let (group, gates) = open_group(&[withdrawn, healthy], transport.clone(), None);
+    group
+        .publish(withdrawn, &ExchangeRetainedPayload::new(b"one".to_vec()))
+        .unwrap();
+    gates
+        .close_destination_normally(destination_key(withdrawn))
+        .unwrap();
+    assert_eq!(*transport.stop_notices.lock().unwrap(), [withdrawn]);
+
+    group
+        .publish(healthy, &ExchangeRetainedPayload::new(b"last".to_vec()))
+        .unwrap();
+    group.finish(healthy).unwrap();
+    let cancelled = transport.take();
+    assert_eq!(cancelled.frame.receiver.stream, withdrawn);
+    (cancelled.done)(ExchangeCallOutcome::NotProcessed("cancelled".into()));
+    drop(cancelled.activity);
+    assert!(!group.is_idle(), "the healthy stream still delivers");
+    let last = transport.take();
+    assert_eq!(last.frame.receiver.stream, healthy);
+    assert_eq!(last.frame.receiver.units[0].payload.as_ref(), b"last");
+    last.complete(2);
+    assert!(transport.demands.lock().unwrap().iter().any(|entry| {
+        entry.stream == healthy
+            && matches!(
+                entry.operation,
+                ExchangeDemandOperation::TerminalEnd(end) if end.sequence.get() == 2
+            )
+    }));
+
+    assert!(group.is_idle());
+    assert!(group.failure().is_none());
+    assert!(transport.retries.lock().unwrap().is_empty());
+    assert_eq!(*transport.stop_notices.lock().unwrap(), [withdrawn]);
 }
 
 #[test]
