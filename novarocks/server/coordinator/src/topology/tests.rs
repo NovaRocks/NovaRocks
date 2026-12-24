@@ -413,6 +413,7 @@ fn draining_is_latched_and_repeated_heartbeat_does_not_revise_placement() {
             assert_eq!(node.node_version, VERSION);
             assert!(node.http_uri.is_none());
             assert_eq!(node.state, WorkerNodeState::Draining);
+            assert_eq!(node.state.sql_name(), "shutting_down");
             Ok::<_, ()>(())
         })
         .unwrap()

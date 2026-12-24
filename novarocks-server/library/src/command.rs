@@ -18,7 +18,7 @@
 use std::env;
 use std::process;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::app_config::NovaRocksConfig;
 use crate::roles::authorization::{CoordinatorPolicies, RuleServices};
@@ -29,7 +29,7 @@ use crate::{
 use novarocks_cluster_types::NodeVersion;
 use novarocks_coordination_runtime::{CoordinationExecutor, CoordinationRuntime};
 use novarocks_memory::LocalMemoryManager;
-use novarocks_node_management::role_stop::{RoleStop, role_stop_channel};
+use novarocks_node_management::role_stop::{RoleStop, RoleStopRequest, role_stop_channel};
 
 fn usage() {
     eprintln!("Usage: launcher <run|start|stop|restart|kill|status> [options]");
@@ -220,7 +220,7 @@ async fn run_backend(
     connector_manifest: Arc<ConnectorManifest>,
     runtime: &tokio::runtime::Handle,
     coordination: CoordinationExecutor,
-    shutdown: RoleStop,
+    termination: &crate::supervisor::ProcessTermination,
     events: &crate::supervisor::RoleEvents,
 ) -> anyhow::Result<()> {
     let started_at = Instant::now();
@@ -267,7 +267,8 @@ async fn run_backend(
     )
     .with_transport_memory_observation(backend.local_memory.create_service_observation());
     let mut shutdown = crate::roles::worker::WorkerShutdown {
-        signal: shutdown,
+        signal: termination.stop(),
+        graceful: graceful_shutdown(&role.config, termination.request()),
         activity: None,
     };
     let primary = crate::roles::worker::run_until_shutdown(
@@ -281,6 +282,16 @@ async fn run_backend(
     .map_err(|error| anyhow::anyhow!("role=worker: {error}"));
 
     finish_backend(primary, scan_io, &shutdown).await
+}
+
+fn graceful_shutdown(
+    config: &NovaRocksConfig,
+    request: RoleStopRequest,
+) -> crate::roles::worker::GracefulShutdown {
+    crate::roles::worker::GracefulShutdown {
+        request,
+        grace_period: Duration::from_millis(config.runtime.shutdown_grace_period_ms),
+    }
 }
 
 async fn finish_backend(
@@ -385,6 +396,7 @@ async fn run_all_in_one(
     let (backend_stop_tx, signal) = role_stop_channel();
     let mut backend_stop = crate::roles::worker::WorkerShutdown {
         signal,
+        graceful: graceful_shutdown(&be.config, backend_stop_tx.clone()),
         activity: None,
     };
     let mut coordinator_owner = match crate::roles::coordinator::CoordinatorRoleOwner::prepare(
@@ -516,7 +528,7 @@ fn run(
                         connector_manifest,
                         &handle,
                         coordination,
-                        termination.stop(),
+                        &termination,
                         &events,
                     )
                     .await

@@ -32,7 +32,7 @@ fn next_delay(elapsed: Duration) -> Duration {
 }
 
 #[derive(Clone)]
-struct Stop {
+pub(super) struct Stop {
     role: RoleStop,
     local: RoleStop,
 }
@@ -69,7 +69,7 @@ impl Supervisor {
         clippy::disallowed_methods,
         reason = "The original Worker retains both joins through its absolute shutdown deadline."
     )]
-    fn start(role: &RoleStop, mut cycle: impl FnMut(&Stop) + Send + 'static) -> Self {
+    pub(super) fn start(role: &RoleStop, mut cycle: impl FnMut(&Stop) + Send + 'static) -> Self {
         let (request, local) = role_stop_channel();
         let stop = Stop {
             role: role.clone(),

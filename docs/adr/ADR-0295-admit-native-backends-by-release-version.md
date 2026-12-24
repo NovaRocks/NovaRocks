@@ -9,6 +9,9 @@ partially-superseded-by:
   - id: ADR-0309
     scope: "Retention of the execution codec revision and physical package contract revision"
     link: "ADR-0309-scope-native-execution-formats-to-the-release.md"
+  - id: ADR-0381
+    scope: "The draining value of system.runtime.nodes.state"
+    link: "ADR-0381-announce-worker-shutdown-before-draining.md"
 partially-supersedes:
   - id: ADR-0124
     scope: "Compatibility derivation, compatibility islands, ingress identity comparison, mismatch replanning, and island readiness"

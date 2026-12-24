@@ -173,7 +173,7 @@ async fn primary_access_is_independent_of_loopback_and_checks_implicit_head() {
         (Method::GET, "/statement", StatusCode::METHOD_NOT_ALLOWED),
         (Method::POST, "/metrics", StatusCode::METHOD_NOT_ALLOWED),
         (Method::GET, "/unknown", StatusCode::NOT_FOUND),
-        (Method::PUT, "/write", StatusCode::NOT_FOUND),
+        (Method::PUT, "/write", StatusCode::UNAUTHORIZED),
         (Method::POST, "/diagnostics", StatusCode::NOT_FOUND),
     ] {
         assert_eq!(
@@ -188,6 +188,12 @@ async fn primary_access_is_independent_of_loopback_and_checks_implicit_head() {
             expected
         );
     }
+    assert_eq!(
+        ask(&router, Method::PUT, "/write", &[("x-trino-user", "mira")])
+            .await
+            .status(),
+        StatusCode::OK
+    );
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
@@ -203,6 +209,12 @@ async fn disabled_backend_self_report_is_forbidden_for_declared_reads() {
             StatusCode::FORBIDDEN
         );
     }
+    assert_eq!(
+        ask(&router, Method::PUT, "/write", &[("x-trino-user", "mira")])
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         ask(&router, Method::POST, "/statement", &[]).await.status(),
         StatusCode::NOT_FOUND
@@ -231,10 +243,12 @@ async fn diagnostics_require_private_transport_and_separate_authorization() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    assert_eq!(
-        ask(&router, Method::POST, "/statement", &[]).await.status(),
-        StatusCode::NOT_FOUND
-    );
+    for (method, path) in [(Method::POST, "/statement"), (Method::PUT, "/write")] {
+        assert_eq!(
+            ask(&router, method, path, &[]).await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
 }
 
 #[tokio::test]

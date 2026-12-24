@@ -19,7 +19,7 @@ use super::super::{
     execution_job::tests::Host,
     reply::ReplySlot,
     subscription::ObservationProjection,
-    writer::tests::{header, node},
+    writer::tests::{header, header_for, node},
 };
 use super::*;
 use crate::{
@@ -29,7 +29,8 @@ use crate::{
 use novarocks_coordination_runtime::CoordinationExecutor;
 use novarocks_execution::runtime::{execution_health::ExecutionHealth, termination::Termination};
 use novarocks_execution_types::{
-    AbortCause, AbortNodeExecution, OperationOutcome, testkit::task_operation_id,
+    AbortCause, AbortNodeExecution, AttemptId, NodeExecutionRef, OperationOutcome,
+    QueryExecutionId, QueryId, testkit::task_operation_id,
 };
 use novarocks_worker_decisions::node_execution::{NodeExecutionConfig, RequestResult};
 use std::{num::NonZeroUsize, time::Duration};
@@ -175,6 +176,69 @@ async fn drain_rejects_a_first_header_and_join_waits_for_slow_disposal() {
         WorkerControlReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::Gone))
     ));
     assert_eq!(host.releases.load(Ordering::Acquire), 0);
+}
+
+/// Requests make the control task and the node writer read the serving state,
+/// so an accidental abort appears only after real requests have been answered.
+#[tokio::test]
+async fn an_announced_shutdown_keeps_serving_until_drain_aborts_the_original_execution() {
+    let (worker, host) = start();
+    let control = worker.task_control();
+    let memory = novarocks_memory::LocalMemoryManager::for_worker(8192, 0, 8192).unwrap();
+    let protect = || {
+        control
+            .protect_process_memory(worker.backend(), &memory, 1024, 2048, || true)
+            .outcome
+    };
+    let execution = |query| {
+        NodeExecutionRef::new(
+            QueryExecutionId::new(QueryId::new(1, query), AttemptId::new(1).unwrap()).unwrap(),
+            node().coordinator_process_id(),
+            node().worker_process_id(),
+        )
+    };
+    let establish = async |op, execution| {
+        let RequestKind::Header(request) = header_for(op, execution) else {
+            unreachable!()
+        };
+        control.establish(request, deadline()).await.unwrap()
+    };
+    let op = task_operation_id();
+    establish(op, node()).await;
+    let address = control.front.routes.get(node()).unwrap();
+    let shutdown = worker.shutdown_handle();
+    assert_eq!(shutdown.announce(), crate::ShutdownAnnouncement::Announced);
+
+    let replay = establish(op, node()).await;
+    assert!(
+        matches!(replay.body(), WorkerControlReplyBody::NodeExecution(ack) if ack.outcome == OperationOutcome::Idempotent)
+    );
+    assert!(address.published.closed.get().is_none());
+    let accepted = establish(task_operation_id(), execution(22)).await;
+    assert!(
+        matches!(accepted.body(), WorkerControlReplyBody::NodeExecution(ack) if ack.outcome == OperationOutcome::Accepted)
+    );
+    assert_ne!(protect(), crate::ProcessMemoryOutcome::Stopping);
+    assert!(worker.has_active_local_work());
+
+    worker.begin_drain().unwrap();
+    let rejected = establish(task_operation_id(), execution(23)).await;
+    assert!(matches!(
+        rejected.body(),
+        WorkerControlReplyBody::Verdict(RequestResult::Outcome(OperationOutcome::Gone))
+    ));
+    assert_eq!(protect(), crate::ProcessMemoryOutcome::Stopping);
+    assert_eq!(
+        shutdown.announce(),
+        crate::ShutdownAnnouncement::AlreadyAnnounced
+    );
+    worker.confirm_ingress_closed().unwrap();
+    done(worker).await;
+    assert!(matches!(
+        address.published.closed.get(),
+        Some(novarocks_worker_decisions::node_execution::NodeExecutionClose::Abort(_))
+    ));
+    assert_eq!(host.releases.load(Ordering::Acquire), 2);
 }
 
 #[tokio::test]

@@ -207,6 +207,9 @@ impl WorkerNodeRuntime {
     pub fn serving_observation(&self) -> Arc<WorkerDrainState> {
         self.front.serving.clone()
     }
+    pub fn shutdown_handle(&self) -> crate::WorkerShutdownHandle {
+        crate::WorkerShutdownHandle(self.front.serving.clone())
+    }
     pub fn publish_ready(&self) -> bool {
         self.front.serving.publish_ready()
     }
