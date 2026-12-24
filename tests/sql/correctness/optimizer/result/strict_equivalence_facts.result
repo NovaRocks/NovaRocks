@@ -88,7 +88,7 @@ PLAN FRAGMENT 1
       4:SCAN ${case_db}.strict_eq_b (alias=b) stats={rows=2}
            TABLE: ${case_db}.strict_eq_b
            connector-filter scan=cr0 disposition=pruning-only
-             connector-constraint occurrence=0 column=b ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+             connector-constraint occurrence=0 column=b ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
            columns: b, payload
            min-max stats
            predicates: b.b IS NOT NULL
@@ -107,8 +107,8 @@ PLAN FRAGMENT 2
     9:SCAN ${case_db}.strict_eq_a stats={rows=1}
          TABLE: ${case_db}.strict_eq_a
          connector-filter scan=cr1 disposition=pruning-only
-           connector-constraint occurrence=1 column=a1 ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-           connector-constraint occurrence=2 column=a2 ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+           connector-constraint occurrence=1 column=a1 ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+           connector-constraint occurrence=2 column=a2 ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
          columns: a1, a2, payload
          min-max stats
          predicates: a1 = a2 AND a1 IS NOT NULL AND a2 IS NOT NULL
@@ -123,7 +123,7 @@ PLAN FRAGMENT 3
 10:SCAN ${case_db}.strict_eq_c (alias=c) stats={rows=2}
      TABLE: ${case_db}.strict_eq_c
      connector-filter scan=cr2 disposition=pruning-only
-       connector-constraint occurrence=0 column=c ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=c ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: c, payload
      min-max stats
      predicates: c.c IS NOT NULL
@@ -160,8 +160,8 @@ PLAN FRAGMENT 1
           6:SCAN ${case_db}.strict_eq_a stats={rows=2500}
                TABLE: ${case_db}.strict_eq_a
                connector-filter scan=cr0 disposition=pruning-only
-                 connector-constraint occurrence=1 column=a1 ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-                 connector-constraint occurrence=2 column=a2 ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+                 connector-constraint occurrence=1 column=a1 ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+                 connector-constraint occurrence=2 column=a2 ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
                columns: a1, a2, payload
                min-max stats
                predicates: a1 IS NOT DISTINCT FROM a2 AND a1 IS NOT NULL AND a2 IS NOT NULL
@@ -178,7 +178,7 @@ PLAN FRAGMENT 2
 9:SCAN ${case_db}.strict_eq_b (alias=b) stats={rows=2}
      TABLE: ${case_db}.strict_eq_b
      connector-filter scan=cr1 disposition=pruning-only
-       connector-constraint occurrence=0 column=b ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=b ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: b, payload
      min-max stats
      predicates: b.b IS NOT NULL
@@ -193,7 +193,7 @@ PLAN FRAGMENT 3
 10:SCAN ${case_db}.strict_eq_c (alias=c) stats={rows=2}
      TABLE: ${case_db}.strict_eq_c
      connector-filter scan=cr2 disposition=pruning-only
-       connector-constraint occurrence=0 column=c ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=c ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: c, payload
      min-max stats
      predicates: c.c IS NOT NULL
