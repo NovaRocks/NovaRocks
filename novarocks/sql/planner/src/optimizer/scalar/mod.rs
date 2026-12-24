@@ -489,14 +489,23 @@ pub(crate) fn intern_scalar_operator(
     catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     operator: novarocks_scalar_types::OperatorFunction,
-    operands: [ScalarId; 2],
+    operands: impl IntoIterator<Item = ScalarId>,
     policy: novarocks_scalar_types::DecimalOverflowPolicy,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<ScalarId, crate::compiler::SqlCompileError> {
     use crate::planner::optimizer_bridge::scalar::{intern_typed, materialize};
 
-    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
-    let operands = operands.map(|operand| materialize(arena, operand));
+    use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
+
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
+    let operands = operands
+        .into_iter()
+        .map(|operand| {
+            work.step()?;
+            Ok(materialize(arena, operand))
+        })
+        .collect::<Result<Vec<_>, crate::compiler::SqlCompileError>>()?;
+    work.finish()?;
     let operator = crate::analyzer::type_optimizer_operator(
         catalog,
         operator,

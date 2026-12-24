@@ -55,7 +55,7 @@ ORDER BY l.k, r.w;
 3. 输入数达到 `max_reordered_joins` 加一时，剩余部分作为一个输入，跨段的顺序不会出现。
 4. `Enumerated` 只说明候选已经进入 Memo。对照实际胜出的计划、输入行数和执行耗时。只在候选生成处停下无法解释为什么某棵树最终胜出。
 
-连接条件怎样分配到每一步、同一组输入取哪个行数，见 [ADR-0382](../../../../adr/ADR-0382-enumerate-connected-join-splits-in-the-memo.md)。
+连接条件怎样分配到每一步、同一组输入取哪个行数，见 [ADR-0386](../../../../adr/ADR-0386-enumerate-connected-join-splits-in-the-memo.md)。
 
 继续按 [SSB Q2.1 对照实验](../../user-guide/performance/ssb.md)固定数据，记录重排策略、Join 树和构建侧。检查结果时使用相同的基线和排序。诊断用的会话设置应在实验后恢复。
 

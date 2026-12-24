@@ -196,6 +196,9 @@ fn without_constant_folding(
 ) -> options::SessionOptimizerSettings {
     settings.disabled_rules.push("FoldConstant".into());
     settings
+        .disabled_rules
+        .push("RewriteCalendarPreimage".into());
+    settings
 }
 
 #[cfg(test)]

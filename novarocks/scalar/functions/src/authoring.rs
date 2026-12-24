@@ -151,6 +151,7 @@ pub struct ScalarOverload<S = Signature> {
     pub result_type: Option<ResultTypeHook>,
     pub static_row_error: Option<StaticRowErrorHook>,
     pub refine_effects: Option<RefineEffectsHook>,
+    pub preimage: Option<crate::preimage::PreimageHook>,
     pub implementation: ScalarImplementation,
 }
 
@@ -191,6 +192,7 @@ impl<S: Into<ScalarPattern>> ScalarOverload<S> {
             result_type: self.result_type,
             static_row_error: self.static_row_error,
             refine_effects: self.refine_effects,
+            preimage: self.preimage,
             implementation: self.implementation,
         }
     }

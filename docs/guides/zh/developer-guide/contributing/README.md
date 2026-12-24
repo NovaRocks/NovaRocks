@@ -75,7 +75,7 @@ git diff --check
 
 先确认 [四个进程的端口](../../user-guide/deployment/README.md)空闲，按[文档检查说明](../../../../AGENTS.md#提交前检查)构建并运行。失败时根据文件、行号或角色定位。比如将月报中的 `100.0` 临时改成 `90.0`，Asia 的完成率会从 80 变成 72。查看 `report-totals` 的差异后撤销这一处并重跑。改预期要给出独立演算或同版用例，避免直接抄回实际输出。正常返回和断言失败都会停止子进程并删除临时目录。若外部强制中断，先核实进程命令和目录归属，再按[停止流程](../../user-guide/deployment/README.md)清理。
 
-PR 的[文档链接检查](../../../../../.github/workflows/docs-links.yml)核对结构和已提交的参考资料，不运行示例或重新生成页面。示例脚本供作者在本地按需运行。修改产品声明或生成逻辑时，先[核对声明来源](references.md#核对声明来源)，再按[维护生成资料](#维护生成资料)重建。
+PR 的[文档链接检查](../../../../../.github/workflows/docs-links.yml)分两个作业。`docs-links` 核对结构和已提交的参考资料，`docs-reference` 编译产品并运行 `tools/ci/docs-reference.sh check`，页面与声明不一致时失败。两者都不运行示例，也不会替作者改写页面。示例脚本供作者在本地按需运行。修改产品声明或生成逻辑时，先[核对声明来源](references.md#核对声明来源)，再按[维护生成资料](#维护生成资料)重建。
 
 需要外部服务的步骤由改动该场景的作者单独验证。按[湖上读写](../../user-guide/connectors/iceberg/README.md)、[成员恢复](../../user-guide/administration/replace-worker.md)或[性能案例](../../user-guide/performance/README.md)说明准备独占资源，记录版本、原始结果和清理情况。凭据、写入、故障注入和基准测试不放入上述示例检查。
 

@@ -139,6 +139,7 @@ pub mod parse_json_core;
 pub mod pattern_memo;
 pub mod percentile_input;
 pub use operator_functions::{OperatorFunctionCatalogError, validate_installed_operator_functions};
+pub mod preimage;
 mod pure_catalogue;
 mod scalar_copy_geometry;
 #[cfg(any(test, novarocks_dev_controls))]

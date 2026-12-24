@@ -147,6 +147,27 @@ fn http_get(port: u16, path: &str) -> std::io::Result<String> {
     Ok(response)
 }
 
+fn announce_shutdown(port: u16) -> std::io::Result<String> {
+    let body = "\"SHUTTING_DOWN\"";
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port))?;
+    stream.set_read_timeout(Some(Duration::from_secs(1)))?;
+    write!(
+        stream,
+        "PUT /v1/info/state HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Trino-User: ops\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )?;
+    let mut response = String::new();
+    stream.read_to_string(&mut response)?;
+    Ok(response)
+}
+
+fn allow_management_writes(config: &mut WorkerServerConfig) {
+    let http = &mut config.primary_http;
+    http.authentication = http.authentication.clone().with_access_control(Arc::new(
+        novarocks_access_control_testkit::TestPolicy::default(),
+    ));
+}
+
 fn worker_config(grpc_port: u16, advertise_port: u16) -> WorkerServerConfig {
     worker_config_with_ports(grpc_port, advertise_port, unused_port(), unused_port())
 }
@@ -554,18 +575,20 @@ fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
             novarocks_cluster_types::InstallationNodeId::try_new("be-deployment-id").unwrap();
         config.environment = "warehouse_a".into();
         config.catalog_deployment = Some(super::BackendCatalogDeployment::Static(vec![]));
+        allow_management_writes(&mut config);
         let expected_node_version = config.node_version.clone();
         let metrics_port = config.primary_http.http_port.unwrap();
         let (request, stop) = novarocks_node_management::role_stop::role_stop_channel();
         let host = WorkerApplicationHost::prepare(config, test_data_runtime(), Some(stop.clone()))
             .expect("all local components installed");
         let worker = host.worker_node.task_control();
-        let node_execution = NodeExecutionRef::new(
-            QueryExecutionId::new(QueryId::new(5, 6), AttemptId::new(1).unwrap()).unwrap(),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            host.process_descriptor().process_id(),
-        );
-        let establish = || {
+        let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
+        let establish = |query| {
+            let node_execution = NodeExecutionRef::new(
+                QueryExecutionId::new(QueryId::new(5, query), AttemptId::new(1).unwrap()).unwrap(),
+                coordinator,
+                host.process_descriptor().process_id(),
+            );
             let header = memory_info::creation_header(
                 &novarocks_rpc_codec::identity::encode_node_execution_ref(node_execution),
             );
@@ -601,18 +624,33 @@ fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
         let uptime = initial["uptime"].as_str().unwrap();
         assert!(uptime.strip_suffix("ms").unwrap().parse::<u128>().unwrap() >= 1000);
         assert!(matches!(
-            establish(),
+            establish(6),
             Err(WorkerRequestError::StartupIncomplete)
         ));
+        let refused = announce_shutdown(metrics_port).unwrap();
+        assert!(refused.starts_with("HTTP/1.1 503"), "{refused}");
+        assert_eq!(info()["state"], "ACTIVE");
 
         if startup_wins {
             assert_eq!(stop.before_stop(|| host.publish_ready()), Some(true));
             assert_eq!(info()["starting"], false);
-            let delivery = establish().expect("the Worker opens only after local publication");
-            assert!(matches!(
-                            delivery.body(),
-            WorkerControlReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::Accepted
-                        ));
+            let accepts = |query| {
+                let delivery = establish(query).expect("the published Worker accepts work");
+                assert!(matches!(
+                    delivery.body(),
+                    WorkerControlReplyBody::NodeExecution(ack)
+                        if ack.outcome == OperationOutcome::Accepted
+                ));
+            };
+            accepts(6);
+            let announced = announce_shutdown(metrics_port).unwrap();
+            assert!(announced.starts_with("HTTP/1.1 200"), "{announced}");
+            let announced = info();
+            assert_eq!(announced["state"], "SHUTTING_DOWN");
+            assert_eq!(announced["starting"], false);
+            // Work that a coordinator placed before it saw the announcement
+            // still arrives and runs.
+            accepts(7);
         }
         request.request();
         assert_eq!(stop.before_stop(|| host.publish_ready()), None);
@@ -624,17 +662,20 @@ fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
         assert_eq!(stopping["starting"], !startup_wins);
         assert_eq!(stopping["state"], "SHUTTING_DOWN");
         if startup_wins {
-            let reply = establish().unwrap();
-            assert!(match reply.body() {
-                WorkerControlReplyBody::Verdict(
-                    novarocks_worker::WorkerRequestResult::Outcome(outcome),
-                ) => *outcome == OperationOutcome::Gone,
-                WorkerControlReplyBody::NodeExecution(ack) => ack.outcome == OperationOutcome::Gone,
-                _ => false,
-            });
+            for query in [6, 7, 8] {
+                let reply = establish(query).unwrap();
+                assert!(match reply.body() {
+                    WorkerControlReplyBody::Verdict(
+                        novarocks_worker::WorkerRequestResult::Outcome(outcome),
+                    ) => *outcome == OperationOutcome::Gone,
+                    WorkerControlReplyBody::NodeExecution(ack) =>
+                        ack.outcome == OperationOutcome::Gone,
+                    _ => false,
+                });
+            }
         } else {
             assert!(matches!(
-                establish(),
+                establish(6),
                 Err(WorkerRequestError::StartupIncomplete)
             ));
         }

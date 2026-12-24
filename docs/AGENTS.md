@@ -63,14 +63,14 @@ git diff --check
 
 检查还会从每本中文手册的首页沿册内链接查找无法到达的页面。检查通过后按读者视角预览表格、标题和跳转。涉及可运行示例时按改动范围复核实际操作，不把链接可达当作命令成功。
 
-PR 的文档作业只做静态检查。需要在本地复核首次试用、扩容、同机预算或月报的[选定示例](guides/zh/developer-guide/contributing/README.md#复核执行示例)时，先确认端口空闲，再用以下命令构建服务并运行示例。
+PR 的 `docs-links` 作业做上述静态检查，`docs-reference` 作业编译产品并比对生成资料。两者都不运行教程示例。需要在本地复核首次试用、扩容、同机预算或月报的[选定示例](guides/zh/developer-guide/contributing/README.md#复核执行示例)时，先确认端口空闲，再用以下命令构建服务并运行示例。
 
 ```bash
 cargo build --locked -p novarocks-server --bin novarocks --target-dir "$PWD/target"
 python3 tools/ci/docs-examples.py target/debug/novarocks
 ```
 
-修改产品声明、生成工具或生成页时，按[贡献流程](guides/zh/developer-guide/contributing/README.md#维护生成资料)在本地重建资料，再核对其与同版源码是否一致。
+修改产品声明、生成工具或生成页时，按[贡献流程](guides/zh/developer-guide/contributing/README.md#维护生成资料)在本地重建资料，再核对其与同版源码是否一致。PR 会运行同一条命令。
 
 ```bash
 tools/ci/docs-reference.sh check

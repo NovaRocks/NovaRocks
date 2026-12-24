@@ -1287,8 +1287,10 @@ fn optimize_preserves_ranking_window_partition_topn_sort() {
         crate::optimizer::test_optimizer_control(),
     )
     .expect("logical to opt expr");
-    let mut rewrite_ctx =
-        crate::optimizer::rewrite::context::RewriteContext::for_query(["FoldConstant".into()]);
+    let mut rewrite_ctx = crate::optimizer::rewrite::context::RewriteContext::for_query([
+        "FoldConstant".into(),
+        "RewriteCalendarPreimage".into(),
+    ]);
     rewrite_ctx.set_query_stats_input(
         crate::optimizer::stats_input::OptimizerStatsInput::from_test_table_statistics(
             &HashMap::new(),

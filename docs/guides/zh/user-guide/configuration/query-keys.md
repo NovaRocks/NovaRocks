@@ -258,3 +258,13 @@ BE 等待任务客户端恢复联系的时长，必须小于 `task.info.max-age`
 限制取消或失败后本地等待任务结束的时间。达到截止点时仍可能有后台工作，查排空日志和实际资源归还。
 
 `config.properties` · FE、BE · 至少 1 毫秒的时长 · 默认值为 `1m`。示例为 `task.termination-timeout=1m`。
+
+### `shutdown.grace-period`
+
+<!-- doc:config config.properties -->
+
+控制[远程下线 worker](../administration/lifecycle.md#平滑下线一台-worker) 时的两段固定等待。第一段在公布下线之后，让 FE 停止放置新任务。第二段在本地工作全部结束之后，让 FE 读完最终状态。收到 SIGTERM 时不使用这个值。写在 FE 上可以启动，但不起作用，配置报告标为 `accepted-no-effect`。
+
+设为 `0s` 时没有这两段等待，已经发出、还没到达的任务可能失败，只适合确认没有流量的节点。
+
+`config.properties` · FE、BE · 不小于 0 的时长 · 默认值为 `2m`。示例为 `shutdown.grace-period=2m`。

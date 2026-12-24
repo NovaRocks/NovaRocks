@@ -443,7 +443,7 @@ fn authentication(
                 fixed_key,
                 &value,
                 RuntimeState::Redacted,
-                "Fixed management read identity",
+                "Fixed management identity",
             );
             Some(value.as_str().to_owned())
         }

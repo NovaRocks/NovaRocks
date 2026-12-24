@@ -21,7 +21,7 @@
 //! Memo operators (`MExpr`) and reads child statistics from group logical
 //! properties instead of recursing the `LogicalPlanNode` tree.
 
-// Design: ADR-0381 (docs/adr/ADR-0381-estimate-filters-from-their-original-input.md)
+// Design: ADR-0385 (docs/adr/ADR-0385-estimate-filters-from-their-original-input.md)
 mod filter;
 mod join;
 mod subset;

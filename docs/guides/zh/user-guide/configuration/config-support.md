@@ -892,7 +892,7 @@
 | `log.max-total-size` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Total log size including retained files |
 | `log.output-file` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Console or rolling log destination |
 | `log.path` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Console or rolling log destination |
-| `management.user` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Fixed management read identity |
+| `management.user` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Fixed management identity |
 | `management.user.https-enabled` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Apply the fixed management identity to HTTPS |
 | `max-memory-per-partition-writer` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | result-semantics | novarocks-server-application | Query or SQL behavior |
 | `max-recursion-depth` | `config.properties` | coordinator | supported |  | novarocks-server-application | Maximum permitted recursive query depth |
@@ -1270,7 +1270,7 @@
 | `scheduler.http.authentication.krb5.credential-cache` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `scheduler.http.authentication.krb5.keytab` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `scheduler.http.authentication.krb5.use-canonical-hostname` | `config.properties` | coordinator | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `shutdown.grace-period` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `shutdown.grace-period` | `config.properties` | coordinator, worker | supported |  | novarocks-server-application | Wait before and after in-flight work during a remote worker shutdown; no effect on the coordinator |
 | `sink.max-broadcast-buffer-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `sink.max-buffer-size` | `config.properties` | worker | supported |  | novarocks-server-application | Soft threshold in bytes for each Exchange output group and Root queue |
 | `sink.new-implementation` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |

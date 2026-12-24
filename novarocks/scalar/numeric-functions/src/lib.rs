@@ -186,6 +186,7 @@ impl Profile {
                 })
             }),
             static_row_error: None,
+            preimage: None,
             refine_effects: None,
             implementation: ScalarImplementation::Row(body),
         }

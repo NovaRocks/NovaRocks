@@ -20,6 +20,7 @@
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
 
 pub(crate) mod aggregate_pushdown;
+mod calendar_preimage;
 pub(crate) mod column_pruning;
 pub(crate) mod derive_join_not_null;
 pub(crate) mod eliminate_cross_joins;
@@ -57,7 +58,10 @@ pub(crate) fn predicate_move_around_rules() -> Vec<Box<dyn LogicalRewriteRule>> 
 /// rewrite so a `Cast(Literal)` has already collapsed into a bare literal by
 /// the time predicate pushdown extracts static predicates.
 pub(crate) fn fold_constant_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
-    vec![Box::new(fold_constant::FoldConstant)]
+    vec![
+        Box::new(fold_constant::FoldConstant),
+        Box::new(calendar_preimage::RewriteCalendarPreimage),
+    ]
 }
 
 pub(crate) fn union_distinct_normalize_rules() -> Vec<Box<dyn LogicalRewriteRule>> {
@@ -124,6 +128,7 @@ mod tests {
                 "PushDownPredicateProject",
                 "PushDownPredicateScan",
                 "PushSemiAntiRightOnlyCondition",
+                "RewriteCalendarPreimage",
                 "UnionDistinctToAggregate",
             ]
         );

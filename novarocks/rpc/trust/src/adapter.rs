@@ -247,6 +247,12 @@ impl RpcEndpointConnector {
         let stream = TcpStream::connect(addresses.as_slice())
             .await
             .map_err(RpcConnectFailure::Unreachable)?;
+        // HTTP/2 writes a call's headers and body separately. Without this the
+        // body waits for the peer's delayed acknowledgement of the headers.
+        // Tonic applies its own setting only to its built-in connector.
+        stream
+            .set_nodelay(true)
+            .map_err(RpcConnectFailure::Unreachable)?;
         match &self.client_tls {
             None => Ok(Box::new(stream)),
             Some(config) => {

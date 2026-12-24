@@ -3191,6 +3191,7 @@ fn build_candidate(
     };
     use std::{cell::RefCell, rc::Rc};
     let arena = Rc::new(RefCell::new(mv_scalars));
+    let factory = Rc::new(RefCell::new(returned));
     let mv_opt_expr = {
         let mut context = RewriteContext::for_query_with_settings(
             normalization.settings.clone(),
@@ -3200,9 +3201,13 @@ fn build_candidate(
         context.set_function_catalog(Arc::clone(functions));
         context.set_sealed_functions(Arc::clone(&normalization.sealed_functions));
         context.set_scalar_arena(Rc::clone(&arena));
+        context.set_column_ref_factory(Rc::clone(&factory));
         RewritePipeline::from_stages(vec![query_constant_fold_stage()])
             .rewrite(mv_opt_expr, &mut context)?
     };
+    let returned = Rc::try_unwrap(factory)
+        .expect("candidate normalization released its column factory")
+        .into_inner();
     let mut mv_scalars = Rc::try_unwrap(arena)
         .expect("candidate folding released its scalar arena")
         .into_inner();
@@ -4096,6 +4101,61 @@ mod tests {
                 }]);
                 let alternatives = rule.apply(&expr, &mut memo, &control).unwrap();
                 assert_eq!(alternatives.len(), 1, "{query}, FoldConstant={fold}");
+            }
+        }
+    }
+
+    #[test]
+    fn calendar_candidate_returns_its_normalized_lexical_scope() {
+        use crate::optimizer::scalar::ScalarNode;
+        let catalog = CandidateCatalog::new();
+        let (query, factory) = main_candidate_query(&catalog);
+        let mut index = candidate_index();
+        index.definitions[0].select_query = test_query(
+            "SELECT k FROM iceberg.db.base WHERE year(CASE WHEN k > 0 THEN DATE '1995-01-01' ELSE DATE '1994-12-31' END) = 1995",
+        );
+        let functions = sql_catalog![Temporal, Conversion, Text, Numeric, Value].snapshot();
+        for disabled in [true, false] {
+            let mut normalization = test_candidate_normalization();
+            normalization.sealed_functions = installed![Temporal, Conversion, Text, Numeric, Value];
+            if disabled {
+                normalization
+                    .settings
+                    .disabled_rules
+                    .push("RewriteCalendarPreimage".into());
+            }
+            let analysis = analyze_candidates(
+                &index,
+                &catalog,
+                &query,
+                &factory,
+                &functions,
+                &normalization,
+                crate::constant::test_constant_policy(),
+                &crate::compiler::SqlCompileControl::unbounded(),
+                false,
+            )
+            .unwrap();
+            let [SqlMvRewriteAnalysisEntry::Candidate(candidate)] = analysis.entries.as_slice()
+            else {
+                panic!("expected a normalized candidate")
+            };
+            let [predicate] = candidate.mv.predicates.as_slice() else {
+                panic!("expected a single candidate predicate")
+            };
+            let predicate = candidate.mv_scalars.node(*predicate);
+            if disabled {
+                assert!(matches!(predicate, ScalarNode::FunctionCall { .. }));
+            } else {
+                let ScalarNode::Let { binding, .. } = predicate else {
+                    panic!("expected a single initialization for the CASE expression")
+                };
+                let next = candidate
+                    .factory_after_analysis
+                    .clone()
+                    .create_local_binding()
+                    .unwrap();
+                assert_ne!(*binding, next);
             }
         }
     }

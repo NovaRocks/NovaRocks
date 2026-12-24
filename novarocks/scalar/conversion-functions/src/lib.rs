@@ -30,6 +30,7 @@ use novarocks_functions::{
             RowFailure, RowFunction, RowInputs, RowKernelFactory, RowOutput, RowResult, RowWork,
         },
     },
+    date_shift::preimage,
     value_conversion::{Conversion, VALUE_CONVERSION_NAME},
 };
 
@@ -129,6 +130,11 @@ impl FunctionBundleContributor for ConversionFunctions {
                         Some(largeint::decimal_error)
                     } else {
                         None
+                    },
+                    preimage: match op {
+                        Temporal => Some(preimage::date),
+                        TemporalWiden => Some(preimage::widen),
+                        _ => None,
                     },
                     refine_effects: if decimal {
                         Some(largeint::refine_decimal)

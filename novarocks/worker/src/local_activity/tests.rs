@@ -79,6 +79,26 @@ fn only_actual_exit_cancels_the_first_deadline_and_old_notifications_cannot_reac
     assert_eq!(role.detached_count(WorkKind::Task), 0);
 }
 
+#[test]
+fn node_execution_count_follows_start_detachment_and_exit() {
+    let (clock, role, id, task) = fixture();
+    let _task = role.task(task);
+    assert_eq!(role.active_node_executions(), 0);
+    let work = role.node_execution(id);
+    assert_eq!(role.active_node_executions(), 1);
+    work.begin_cleanup();
+    clock.advance(TIMEOUT);
+    role.observe_deadline();
+    assert_eq!(role.detached_count(WorkKind::NodeExecution), 1);
+    assert_eq!(role.active_node_executions(), 0);
+    work.exited();
+
+    let next = role.node_execution(id);
+    assert_eq!(role.active_node_executions(), 1);
+    next.exited();
+    assert_eq!(role.active_node_executions(), 0);
+}
+
 #[tokio::test]
 async fn only_the_root_is_counted_when_both_ancestors_wait_for_its_original_return() {
     let (clock, role, id, task) = fixture();

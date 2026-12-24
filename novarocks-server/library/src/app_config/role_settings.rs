@@ -278,6 +278,42 @@ fn apply_task_duration(
     }
     Ok(())
 }
+
+/// Both roles accept the key because Trino deployments write it to every node.
+/// Only a worker can be shut down remotely, so only a worker uses the value.
+fn apply_shutdown_grace_period(input: &mut RoleDirectory, target: &mut u64) -> Result<()> {
+    let key = "shutdown.grace-period";
+    let declaration = public_declaration(key);
+    let effective = input.role() == ClusterRole::Worker;
+    match input.take_public(declaration)? {
+        Some(value) => {
+            let millis = parse_duration(value.as_str())
+                .and_then(|duration| duration.round_millis())
+                .map_err(|_| invalid(input, &value, "Expected a non-negative duration"))?;
+            if effective {
+                *target = millis;
+                public_record(
+                    input,
+                    key,
+                    &value,
+                    format_args!("{millis}ms"),
+                    declaration.description,
+                );
+            } else {
+                input.record_value(
+                    key,
+                    &value,
+                    RuntimeState::AcceptedNoEffect,
+                    "The coordinator cannot be shut down remotely",
+                );
+            }
+        }
+        None if effective => public_default(input, key, "2m", declaration.description),
+        None => {}
+    }
+    Ok(())
+}
+
 pub(crate) fn apply_runtime_and_state(
     input: &mut RoleDirectory,
     config: &mut NovaRocksConfig,
@@ -288,6 +324,7 @@ pub(crate) fn apply_runtime_and_state(
         "task.termination-timeout",
         &mut runtime.task_termination_timeout_ms,
     )?;
+    apply_shutdown_grace_period(input, &mut runtime.shutdown_grace_period_ms)?;
     apply_task_duration(
         input,
         "query.remote-task.max-error-duration",

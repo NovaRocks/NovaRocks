@@ -1,5 +1,5 @@
 ---
-id: ADR-0382
+id: ADR-0386
 title: "Enumerate connected join splits in the memo and fix one estimate per input set"
 domain: [sql-compiler]
 status: active

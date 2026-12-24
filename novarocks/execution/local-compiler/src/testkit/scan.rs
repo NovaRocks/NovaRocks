@@ -63,13 +63,6 @@ impl PureCompileControl for FixtureControl {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-pub enum Guarantee {
-    None,
-    PruningOnly,
-    Exact,
-}
-
-#[derive(Clone, Copy, PartialEq)]
 pub enum Sink {
     /// The scan fragment streams to a Gather receiver that owns the result.
     Gather,
@@ -80,7 +73,6 @@ pub enum Sink {
 #[derive(Clone, Copy)]
 pub struct Spec {
     pub residuals: usize,
-    pub guarantee: Guarantee,
     pub metadata: bool,
     pub reordered: bool,
     pub filter: bool,
@@ -96,7 +88,6 @@ impl Spec {
     pub fn slice() -> Self {
         Self {
             residuals: 1,
-            guarantee: Guarantee::PruningOnly,
             metadata: false,
             reordered: false,
             filter: false,
@@ -286,17 +277,6 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
                 .unwrap()
         })
         .collect();
-    let predicate_guarantees: Box<[PredicateGuarantee]> = match spec.guarantee {
-        Guarantee::None => Box::default(),
-        Guarantee::PruningOnly | Guarantee::Exact => Box::from([PredicateGuarantee {
-            predicate: residuals[0],
-            kind: if spec.guarantee == Guarantee::Exact {
-                PredicateGuaranteeKind::Exact
-            } else {
-                PredicateGuaranteeKind::PruningOnly
-            },
-        }]),
-    };
     let mut output = if spec.reordered {
         vec![connector[1], connector[0]]
     } else {
@@ -326,7 +306,6 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
 
             selection_digest: [7; 32],
             schema,
-            predicate_guarantees,
             provided_properties: properties.clone(),
             coverage_evidence: Box::from([4]),
         })
@@ -336,7 +315,6 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
 
             selection_digest: [7; 32],
             schema,
-            predicate_guarantees,
             provided_properties: properties.clone(),
         })
     };
@@ -561,7 +539,7 @@ pub fn build_scan(spec: Spec, catalogue: &PureEngineFunctionCatalog) -> Fixture 
                                 ty: int64(),
                             })
                             .collect(),
-                        predicate_guarantees: Box::default(),
+
                         provided_properties: properties.clone(),
                     })),
                     connector_outputs: columns

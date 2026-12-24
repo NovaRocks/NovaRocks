@@ -963,10 +963,6 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32, u32)
                                 ty: int64(),
                             })
                             .collect(),
-                        predicate_guarantees: Box::from([PredicateGuarantee {
-                            predicate: residual,
-                            kind: PredicateGuaranteeKind::PruningOnly,
-                        }]),
                         provided_properties: PhysicalProperties {
                             distribution: Distribution::Unconstrained,
                             row_multiplicity: RowMultiplicity::SingleCopy,
@@ -991,10 +987,6 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32, u32)
                                 ty: int64(),
                             })
                             .collect(),
-                        predicate_guarantees: Box::from([PredicateGuarantee {
-                            predicate: residual,
-                            kind: PredicateGuaranteeKind::PruningOnly,
-                        }]),
                         provided_properties: PhysicalProperties {
                             distribution: Distribution::Unconstrained,
                             row_multiplicity: RowMultiplicity::SingleCopy,

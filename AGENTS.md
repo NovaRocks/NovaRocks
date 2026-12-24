@@ -210,7 +210,9 @@ SQL client
 - `novarocks-server/library/src/roles/{coordinator,worker}.rs` 与 `supervisor/final_stop.rs`
   分别推进角色排空并独立监督最终截止点。FE 的 HTTP、产品服务与执行任务共用剩余清理时间。
   BE 先等待尚未分离的本地工作，再关闭监听和清退协议记录。运行期共享损坏走
-  `novarocks/failure/process-stop/src/lib.rs`。参见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
+  `novarocks/failure/process-stop/src/lib.rs`。远程下线先由 `novarocks/worker/src/drain.rs` 公布 `ShuttingDown`，
+  `roles/worker/graceful_shutdown.rs` 等本地工作退出后才请求同一停机，等待期间继续接收已放置的工作，
+  见 [ADR-0381](docs/adr/ADR-0381-announce-worker-shutdown-before-draining.md)。停机期限参见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
 
 - `novarocks/worker/src/**` 保管 Task 和 NodeExecution 的接管、重放、读授权与退出。
   `novarocks/execution/worker/src/**` 安装共享材料，编译并绑定 Task，向注入的对等端口发送。
@@ -286,7 +288,7 @@ SQL client
   `cost.rs` 按估算大小给 Exchange 计传输、给 Join 计构建副本，见 [ADR-0377](docs/adr/ADR-0377-qualify-broadcast-by-grounded-build-size.md)。
   `join_graph.rs` 决定连接条件连通哪些输入、在哪一次连接执行。`rewrite/rules/eliminate_cross_joins.rs`
   与 `join_reorder.rs` 都从它取条件，后者在 Memo 中登记每个连通子集的全部切分并固定估算。
-  两者由会话属性 `join_reordering_strategy` 选择，见 [ADR-0382](docs/adr/ADR-0382-enumerate-connected-join-splits-in-the-memo.md)。
+  两者由会话属性 `join_reordering_strategy` 选择，见 [ADR-0386](docs/adr/ADR-0386-enumerate-connected-join-splits-in-the-memo.md)。
 
 - `novarocks/sql/planner/src/planner/**`
   Builds logical plans, materializes optimizer output into planner physical IR,
@@ -352,8 +354,9 @@ SQL client
 - `novarocks/query/statements/src/cpu/bounded_worker.rs` 管理真实线程和队列。普通 Full 可取消等待。
   `novarocks/coordination/attempt/src/core/sends.rs` 将共享创建头随首次普通 Apply 发出。
   `effect.rs::requires_control_progress` 决定控制推进，Task 更新一次只做一种业务，撤回目的端经控制路径独立推进。
-  普通发送在原期限内等连接就绪，按原参与发送历史中止。`novarocks/rpc/coordinator/src/data_runtime/subscription.rs`
-  为长订阅按需扩展连接，短观察独立。订阅依源修订号续接，见 ADR-0315、ADR-0328 和 ADR-0350。
+  普通发送在原期限内等连接就绪，按原参与发送历史中止。`novarocks/rpc/coordinator/src/data_runtime.rs`
+  让长订阅轮流使用固定的 4 条连接，不限制每条连接的流数，短观察独立。订阅依源修订号续接，见
+  ADR-0315、ADR-0328、ADR-0350 和 [ADR-0383](docs/adr/ADR-0383-keep-status-subscriptions-on-fixed-connections.md)。
   Worker 接管后按实际准备线程排队。停止通知与慢析构分离，Accepted 不代表安装。
   同版 Root 支持不依赖各角色本地容量相等。监听描述符耗尽后由原 TcpAcceptor 退避重试。
 
@@ -1372,7 +1375,7 @@ wire、持久格式或公共契约按已知领域扩大，真正无法界定的 
 声明范围外的回归发现由联合全量承担。已获批计划的明确必跑项仍须执行。
 
 按[测试流程与结果判读](docs/guides/zh/developer-guide/testing/workflow.md)区分开发、PR 工程检查、手动默认和手动全量。
-PR 仅运行工程和静态文档检查。开发与默认不执行 Loom/Miri。模型在全量使用本轮身份独立执行。
+PR 运行工程检查、静态文档检查，以及从 Rust 声明重建参考资料的比对，见 [ADR-0384](docs/adr/ADR-0384-rebuild-generated-references-on-pull-requests.md)。开发与默认不执行 Loom/Miri。模型在全量使用本轮身份独立执行。
 手动 `tools/ci/local-full-ci.sh --scope default` 或 `--scope full` 可加 `--collect-all`，遇到准备、身份或清理问题仍须停止。
 从手动运行目录的 `summary.md` 进入 `coverage.json`，分别核对成员、批次、调用终态和必要清理。
 `tools/ci/regression-report.sh --run "$original" --history "$history"` 只比较指定目录，结果另存。

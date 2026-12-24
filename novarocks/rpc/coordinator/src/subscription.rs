@@ -113,15 +113,6 @@ impl Client {
             .into_inner();
         Ok((StatusStream(stream), acquired))
     }
-
-    #[cfg(novarocks_dev_controls)]
-    pub async fn probe_status(
-        &self,
-        request: RevisionStatusSubscription,
-        deadline: Instant,
-    ) -> Result<(StatusStream, crate::data_runtime::CachedRpcChannel), SubscriptionFailure> {
-        self.open_status(request, deadline).await
-    }
 }
 
 /// The original response body owns the lane position until EOF or drop.

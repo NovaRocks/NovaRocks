@@ -17,7 +17,8 @@
 
 //! Real HTTP/2 bootstrap and cached channel reuse.
 use super::*;
-use futures::{FutureExt, StreamExt};
+use futures::{FutureExt, StreamExt, TryStreamExt};
+use novarocks_proto::novarocks as wire;
 use novarocks_rpc_transport::rpc_transport_admission::{
     CoordinatorOutgoingSnapshot, RpcTransportAdmission,
 };
@@ -230,6 +231,177 @@ async fn actual_cold_handoff_bootstraps_endpoint_h2_and_reuses_exact_ready_gener
     std::panic::panic_any(failure);
 }
 
+/// A real Tonic server that advertises no stream limit. It reports each
+/// observation together with the connection that carried it.
+#[derive(Clone)]
+struct ObservationService {
+    streams: tokio::sync::mpsc::UnboundedSender<ServedStream>,
+    reads: tokio::sync::mpsc::UnboundedSender<std::net::SocketAddr>,
+}
+
+struct ServedStream {
+    connection: std::net::SocketAddr,
+    events: tokio::sync::mpsc::Sender<wire::TaskStatusStreamEvent>,
+}
+
+impl tonic::server::NamedService for ObservationService {
+    const NAME: &'static str = "novarocks.WorkerService";
+}
+
+impl Service<http::Request<tonic::body::BoxBody>> for ObservationService {
+    type Response = http::Response<tonic::body::BoxBody>;
+    type Error = Infallible;
+    type Future = futures::future::BoxFuture<'static, Result<Self::Response, Self::Error>>;
+
+    fn poll_ready(&mut self, _: &mut Context<'_>) -> Poll<Result<(), Self::Error>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn call(&mut self, request: http::Request<tonic::body::BoxBody>) -> Self::Future {
+        let connection = request
+            .extensions()
+            .get::<tonic::transport::server::TcpConnectInfo>()
+            .and_then(|info| info.remote_addr())
+            .unwrap();
+        if request.uri().path() != RpcMethod::SubscribeTaskStatus.contract().path {
+            self.reads.send(connection).unwrap();
+            let refused = tonic::Status::failed_precondition("probe").into_http();
+            return Box::pin(std::future::ready(Ok(refused)));
+        }
+        // The sender waits for each event to be taken, so every small event
+        // leaves in its own DATA frame.
+        let (events, queued) = tokio::sync::mpsc::channel(1);
+        self.streams
+            .send(ServedStream { connection, events })
+            .unwrap();
+        let mut queued = Some(tokio_stream::wrappers::ReceiverStream::new(queued).map(Ok));
+        let subscribe =
+            tower::service_fn(move |_: tonic::Request<wire::SubscribeTaskStatusRequest>| {
+                std::future::ready(Ok::<_, tonic::Status>(tonic::Response::new(
+                    queued.take().unwrap(),
+                )))
+            });
+        let codec = tonic::codec::ProstCodec::<wire::TaskStatusStreamEvent, _>::default();
+        Box::pin(async move {
+            Ok(tonic::server::Grpc::new(codec)
+                .server_streaming(subscribe, request)
+                .await)
+        })
+    }
+}
+
+pub(super) struct ObservationPeer {
+    pub(super) client: Client,
+    streams: tokio::sync::mpsc::UnboundedReceiver<ServedStream>,
+    pub(super) reads: tokio::sync::mpsc::UnboundedReceiver<std::net::SocketAddr>,
+}
+
+/// One subscription as both ends see it.
+pub(super) struct ObservedStream {
+    pub(super) status: tonic::Streaming<wire::TaskStatusStreamEvent>,
+    pub(super) events: tokio::sync::mpsc::Sender<wire::TaskStatusStreamEvent>,
+    pub(super) connection: std::net::SocketAddr,
+    pub(super) channel: CachedRpcChannel,
+}
+
+pub(super) fn bookmark(sequence: u64) -> wire::TaskStatusStreamEvent {
+    wire::TaskStatusStreamEvent {
+        event: Some(wire::task_status_stream_event::Event::Bookmark(
+            wire::ObservationBookmark {
+                generation: 1,
+                sequence,
+                ..Default::default()
+            },
+        )),
+        ..Default::default()
+    }
+}
+
+impl ObservationPeer {
+    /// Run `scenario` against a fresh peer through the ordinary connection
+    /// pool, then observe the real exit of every call and connection.
+    pub(super) async fn run(scenario: impl AsyncFnOnce(&WorkerCalls, &mut Self)) {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let runtime = original_runtime();
+        runtime
+            .rpc_trust()
+            .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Coordinator(
+                novarocks_cluster_types::testkit::coordinator_process_id(),
+            ))
+            .unwrap();
+        let client = Client::for_endpoint(
+            RpcEndpoint::from_socket_addr(listener.local_addr().unwrap()),
+            RpcEndpointDomain::WorkerData,
+            novarocks_cluster_types::testkit::worker_process_id(),
+            runtime.clone(),
+        );
+        let (streams_tx, streams) = tokio::sync::mpsc::unbounded_channel();
+        let (reads_tx, reads) = tokio::sync::mpsc::unbounded_channel();
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let server = tonic::transport::Server::builder()
+            .add_service(ObservationService {
+                streams: streams_tx,
+                reads: reads_tx,
+            })
+            .serve_with_incoming_shutdown(
+                // Small frames must not wait for a delayed acknowledgement.
+                tokio_stream::wrappers::TcpListenerStream::new(listener)
+                    .inspect_ok(|socket| socket.set_nodelay(true).unwrap()),
+                async move {
+                    let _ = stopped.await;
+                },
+            );
+        let until = tokio::time::Instant::now() + Duration::from_secs(30);
+        let observed = async {
+            let mut peer = Self {
+                client,
+                streams,
+                reads,
+            };
+            scenario(&runtime, &mut peer).await;
+            runtime
+                .drain_rpc_outgoing_until(until.into_std())
+                .await
+                .unwrap();
+            stop.send(()).unwrap();
+        };
+        let (_, served) = tokio::time::timeout_at(until, async { tokio::join!(observed, server) })
+            .await
+            .expect("the observation peer scenario exceeded its watchdog");
+        served.unwrap();
+    }
+
+    pub(super) async fn open(&mut self) -> ObservedStream {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let (mut grpc, channel) = self
+            .client
+            .grpc_for_covered_subscription_until(deadline)
+            .await
+            .unwrap();
+        let status = grpc
+            .subscribe_task_status(wire::SubscribeTaskStatusRequest::default())
+            .await
+            .unwrap()
+            .into_inner();
+        let served = self.streams.recv().await.unwrap();
+        ObservedStream {
+            status,
+            events: served.events,
+            connection: served.connection,
+            channel,
+        }
+    }
+}
+
+impl ObservedStream {
+    /// Deliver one event from the server to the subscriber.
+    pub(super) async fn advance(&mut self, sequence: u64) {
+        let event = bookmark(sequence);
+        self.events.send(event.clone()).await.unwrap();
+        assert_eq!(self.status.message().await.unwrap(), Some(event));
+    }
+}
+
 /// A single admitted socket per round. The peer is polled beside the
 /// callers, so ending the round closes the original IO even on panic.
 pub(super) struct ControlPeer {
@@ -322,7 +494,6 @@ impl ControlPeer {
     }
 
     pub(super) async fn serve(&self, socket: tokio::net::TcpStream, expected: &[RpcMethod]) {
-        use novarocks_proto::novarocks as wire;
         use novarocks_rpc_codec::memory_info::MemoryInfoRequest;
         use prost::Message;
         use std::num::NonZeroUsize;
@@ -401,7 +572,6 @@ impl ControlPeer {
 async fn control_apply_reports_one_submission_and_preserves_unknown_effect() {
     use crate::apply::EncodedMethodRequest;
     use novarocks_coordination_types::OperationDispatchResult;
-    use novarocks_proto::novarocks as wire;
     let peer = ControlPeer::new(tokio::runtime::Handle::current()).await;
     let client = Client::for_backend(peer.descriptor.clone(), peer.calls.clone());
     let method = RpcMethod::ApplyTaskControlOperations;

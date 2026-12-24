@@ -29,30 +29,11 @@ mod pattern;
 mod typed;
 pub use pattern::Conversion;
 
-/// Only a selected ordinary widening preserves a predicate boundary. A TRY
-/// conversion with the same source and target still has its own semantics.
-pub fn is_lossless_temporal_widening(
-    function: &FunctionId,
-    selected: &FunctionBindingSelection,
-    source: &FunctionValueType,
-    target: &FunctionValueType,
-) -> bool {
-    let pattern = crate::authoring::ExactPattern::Conversion(Conversion::TemporalWiden);
-    Conversion::temporal(source, target, false) == Some(Conversion::TemporalWiden)
-        && (!source.nullable() || target.nullable())
-        && pattern.function_id().as_ref() == Ok(function)
-        && pattern.identity().as_ref() == Ok(&selected.overload)
-        && matches!(selected.argument_types.as_ref(), [FunctionArgumentType::Value(ty)] if ty == source)
-        && matches!(&selected.result_type, FunctionResultType::Scalar(ty) if ty == target)
-        && selected.aggregate.is_none()
-}
-
 use novarocks_scalar_types::{CompileCheckpoints, PureCompileControl};
 use std::sync::Arc;
 
 use crate::{
-    FunctionArgument, FunctionArgumentType, FunctionBindingError, FunctionBindingRequest,
-    FunctionBindingSelection, FunctionId, FunctionResultType, FunctionValueType,
+    FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionValueType,
     authoring::ExactPattern,
 };
 use arrow_schema::DataType;

@@ -317,3 +317,4 @@ mod context;
 mod duration;
 mod iso;
 mod pattern;
+mod preimage;

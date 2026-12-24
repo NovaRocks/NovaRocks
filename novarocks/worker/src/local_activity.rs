@@ -306,13 +306,22 @@ impl WorkerLocalActivity {
     /// and mandatory physical joins remain independent shutdown duties.
     pub fn has_active_local_work(&self) -> bool {
         let schedule = self.0.schedule.lock().expect("local activity schedule");
-        schedule.live.iter().any(|(&owner, state)| {
-            let row = state.lock().expect("original termination observation");
-            row.own
-                && row.detached.is_none()
-                && row.after_child.is_none()
-                && !schedule.waiting_on_root(owner)
-        })
+        schedule
+            .live
+            .iter()
+            .any(|(&owner, state)| schedule.is_active(owner, state))
+    }
+
+    /// A diagnostic count under the same rule as `has_active_local_work`.
+    pub fn active_node_executions(&self) -> usize {
+        let schedule = self.0.schedule.lock().expect("local activity schedule");
+        schedule
+            .live
+            .iter()
+            .filter(|&(&owner, state)| {
+                matches!(owner, Owner::NodeExecution(_)) && schedule.is_active(owner, state)
+            })
+            .count()
     }
 
     pub async fn wait_for_local_work_exit(&self) {
@@ -329,6 +338,14 @@ impl WorkerLocalActivity {
 }
 
 impl Schedule {
+    fn is_active(&self, owner: Owner, state: &Mutex<Observation>) -> bool {
+        let row = state.lock().expect("original termination observation");
+        row.own
+            && row.detached.is_none()
+            && row.after_child.is_none()
+            && !self.waiting_on_root(owner)
+    }
+
     fn waiting_on_root(&self, owner: Owner) -> bool {
         let Owner::Task(task) = owner else {
             return false;

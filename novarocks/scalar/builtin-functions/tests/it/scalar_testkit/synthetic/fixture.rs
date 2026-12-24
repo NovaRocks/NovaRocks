@@ -173,6 +173,7 @@ impl Fixture {
                         static_row_error: None,
                         dependencies: vec![],
                         may_raise_invocation_data: false,
+                        preimage: None,
                         refine_effects: if matches!(effects, Effects::RefineVolatility) {
                             Some(|input, mut base, work| {
                                 work.step()?;

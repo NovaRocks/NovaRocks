@@ -1,0 +1,19 @@
+-- query 1
+-- types	boolean	bigint
+selective	records
+true	6001215
+
+-- query 2
+-- types	bigint	decimal(38, 2)
+shipped	total
+914963	35010030490.95
+
+-- query 3
+-- types	bigint	decimal(38, 2)
+shipped	total
+914963	35010030490.95
+
+-- query 5
+-- types	bigint	decimal(38, 2)
+shipped	total
+914963	35010030490.95

@@ -422,6 +422,7 @@ impl RpcListener {
                                 app,
                                 incoming_adapter,
                                 shutdown_rx,
+                                max_concurrent_streams(domain),
                                 transport_handshake_failure,
                                 role_label,
                                 Some(admission),
@@ -589,9 +590,25 @@ pub(crate) fn observe_rpc_work<F: std::future::Future>(
     }
 }
 
+/// Streams one connection of this endpoint may open, or no advertised limit.
+///
+/// Admitted statements and their Tasks decide how many observations reach the
+/// Data endpoint. A limit per connection would only make a new subscription
+/// wait behind the long ones. Other callers hold their own stream positions.
+/// Control calls hold none, so the Control endpoint advertises their limit.
+fn max_concurrent_streams(domain: RpcEndpointDomain) -> Option<u32> {
+    match domain {
+        RpcEndpointDomain::WorkerData => None,
+        RpcEndpointDomain::WorkerControl => {
+            Some(novarocks_rpc_transport::rpc_lane::STREAMS_PER_CONNECTION as u32)
+        }
+    }
+}
+
 /// Limits of one physical HTTP/2 connection.
 fn configure_rpc_server(
     builder: &mut http2::Builder<TransportExecutor>,
+    max_concurrent_streams: Option<u32>,
     #[cfg(novarocks_dev_controls)] probe: bool,
 ) {
     let times = (
@@ -608,7 +625,7 @@ fn configure_rpc_server(
         times
     };
     use novarocks_rpc_transport::rpc_lane::{
-        H2_CONNECTION_WINDOW, H2_HEADER_BYTES, H2_STREAM_WINDOW, STREAMS_PER_CONNECTION,
+        H2_CONNECTION_WINDOW, H2_HEADER_BYTES, H2_STREAM_WINDOW,
     };
     builder
         .timer(hyper_util::rt::TokioTimer::new())
@@ -617,7 +634,8 @@ fn configure_rpc_server(
         .initial_stream_window_size(H2_STREAM_WINDOW)
         .initial_connection_window_size(H2_CONNECTION_WINDOW)
         .adaptive_window(false)
-        .max_concurrent_streams(STREAMS_PER_CONNECTION as u32)
+        // Hyper advertises 200 streams unless this is set explicitly.
+        .max_concurrent_streams(max_concurrent_streams)
         .max_pending_accept_reset_streams(32)
         .max_local_error_reset_streams(32)
         .max_frame_size(16384)
@@ -681,6 +699,7 @@ struct ConnectionInputs<S> {
     admitted: Option<AdmittedConnection>,
     served: ServedConnection,
     drain: watch::Receiver<()>,
+    max_concurrent_streams: Option<u32>,
     on_transport_handshake_failure: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -709,6 +728,7 @@ where
         admitted,
         mut served,
         mut drain,
+        max_concurrent_streams,
         on_transport_handshake_failure,
     } = inputs;
     let deadline = admitted
@@ -759,6 +779,7 @@ where
             });
     configure_rpc_server(
         &mut builder,
+        max_concurrent_streams,
         #[cfg(novarocks_dev_controls)]
         probe.is_some(),
     );
@@ -867,6 +888,7 @@ async fn serve_rpc_listener<S>(
     app: S,
     incoming: RpcIncomingAdapter,
     mut shutdown_rx: watch::Receiver<bool>,
+    max_concurrent_streams: Option<u32>,
     on_transport_handshake_failure: Arc<dyn Fn() + Send + Sync>,
     role_label: &'static str,
     admission: Option<ListenerAdmission>,
@@ -973,6 +995,7 @@ where
                     admitted,
                     served,
                     drain: drain_rx.clone(),
+                    max_concurrent_streams,
                     on_transport_handshake_failure: Arc::clone(&on_transport_handshake_failure),
                 };
                 TransportExecutor(observation).start(|| serve_connection(inputs));
@@ -1277,6 +1300,7 @@ mod tests {
             },
             RpcIncomingAdapter::plaintext(),
             shutdown_rx,
+            None,
             Arc::new(|| {}) as Arc<dyn Fn() + Send + Sync>,
             "test",
             None,

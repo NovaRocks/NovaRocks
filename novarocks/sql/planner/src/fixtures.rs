@@ -17,6 +17,7 @@
 
 //! Read inputs shared by the completion protocol, the driver and EXPLAIN.
 
+use crate::compiler::ScanFilterDecision;
 use crate::compiler::{
     ConnectorReadColumnFact, ConnectorReadLimitFact, ConnectorReadNeed, ConnectorReadPredicateFact,
     ConnectorReadRelationNeed, ConnectorReadRequestBinding, ConnectorReadStaticContract,
@@ -28,7 +29,7 @@ use novarocks_connector_types::{
     ConnectorReadRelationPayload,
 };
 use novarocks_physical_plan::{
-    ConnectorColumnReference, ConnectorReadReference, ExactInputVersion, PredicateGuaranteeKind,
+    ConnectorColumnReference, ConnectorReadReference, ExactInputVersion,
 };
 
 pub(crate) fn connector_binding() -> ConnectorReadBinding {
@@ -65,7 +66,7 @@ pub(crate) fn category_payload(
 /// The driver and EXPLAIN answer every projected column in request order.
 pub(crate) fn projected_read_contract(
     need: &ConnectorReadNeed,
-    eligible_guarantee: PredicateGuaranteeKind,
+    eligible_guarantee: ScanFilterDecision,
     coverage_evidence: Box<[u8]>,
 ) -> ConnectorReadStaticContract {
     let binding = connector_binding();
@@ -97,13 +98,13 @@ pub(crate) fn read_contract(
     binding: &ConnectorReadBinding,
     payload: impl Fn(ConnectorCodecCategory) -> ConnectorEncodedPayload,
     schema: Box<[ConnectorReadColumnFact]>,
-    eligible_guarantee: PredicateGuaranteeKind,
+    eligible_guarantee: ScanFilterDecision,
     coverage_evidence: Box<[u8]>,
 ) -> ConnectorReadStaticContract {
     let guarantee = if need.predicates().iter().all(|p| p.exact_eligible()) {
         eligible_guarantee
     } else {
-        PredicateGuaranteeKind::PruningOnly
+        ScanFilterDecision::PruningOnly
     };
     ConnectorReadStaticContract {
         sql_binding: need.binding(),

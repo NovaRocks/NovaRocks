@@ -33,7 +33,7 @@ PLAN FRAGMENT 1
     5:SCAN ${case_db}.probe_1x (alias=p) stats={rows=100000}
          TABLE: ${case_db}.probe_1x
          connector-filter scan=cr0 disposition=pruning-only
-           connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+           connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
          columns: k
          min-max stats
          predicates: p.k IS NOT NULL
@@ -49,7 +49,7 @@ PLAN FRAGMENT 2
 7:SCAN ${case_db}.build_1x (alias=b) stats={rows=10000}
      TABLE: ${case_db}.build_1x
      connector-filter scan=cr1 disposition=pruning-only
-       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: k
      min-max stats
      predicates: b.k IS NOT NULL
@@ -89,7 +89,7 @@ PLAN FRAGMENT 1
     5:SCAN ${case_db}.probe_10x (alias=p) stats={rows=1000000}
          TABLE: ${case_db}.probe_10x
          connector-filter scan=cr0 disposition=pruning-only
-           connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+           connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
          columns: k
          min-max stats
          predicates: p.k IS NOT NULL
@@ -105,7 +105,7 @@ PLAN FRAGMENT 2
 7:SCAN ${case_db}.build_10x (alias=b) stats={rows=100000}
      TABLE: ${case_db}.build_10x
      connector-filter scan=cr1 disposition=pruning-only
-       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: k
      min-max stats
      predicates: b.k IS NOT NULL

@@ -212,9 +212,65 @@ DELETE FROM ${case_db}.unpartitioned_dates WHERE ts >= CAST('2020-06-01' AS DATE
 SELECT count(*) AS remaining FROM ${case_db}.unpartitioned_dates;
 
 -- query 40
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.calendar_mixed (id BIGINT, d DATE) WITH (format_version = 3);
+INSERT INTO ${case_db}.calendar_mixed VALUES
+  ROW(1, DATE '1994-01-01'), ROW(2, DATE '1994-12-31'),
+  ROW(3, DATE '1995-01-01'), ROW(4, DATE '1995-12-31'),
+  ROW(5, DATE '1996-01-01'), ROW(6, DATE '1996-12-31');
+
+-- query 41
+SELECT count(*) AS files FROM ${case_db}."calendar_mixed$files" WHERE content = 0;
+
+-- query 42
+-- @skip_result_check=true
+-- @result_contains=RowLevelDelete
+EXPLAIN DELETE FROM ${case_db}.calendar_mixed WHERE year(d) = 1995;
+
+-- query 43
+-- @skip_result_check=true
+-- @expect_update_count=2
+-- @statement_stats=nodes>=1
+DELETE FROM ${case_db}.calendar_mixed WHERE year(d) = 1995;
+
+-- query 44
+SELECT id FROM ${case_db}.calendar_mixed ORDER BY id;
+
+-- query 45
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.calendar_caught (id BIGINT, date_value DATE) WITH (format_version = 3);
+INSERT INTO ${case_db}.calendar_caught VALUES ROW(4, DATE '+5881580-07-11');
+
+-- query 46
+-- @skip_result_check=true
+SET SESSION novarocks_disable_optimizer_rules = 'RewriteCalendarPreimage';
+
+-- query 47
+-- @skip_result_check=true
+-- @expect_update_count=0
+DELETE FROM ${case_db}.calendar_caught WHERE TRY(CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00');
+
+-- query 48
+SELECT id FROM ${case_db}.calendar_caught ORDER BY id;
+
+-- query 49
+-- @skip_result_check=true
+SET SESSION novarocks_disable_optimizer_rules = '';
+
+-- query 50
+-- @skip_result_check=true
+-- @expect_update_count=0
+DELETE FROM ${case_db}.calendar_caught WHERE TRY(CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00');
+
+-- query 51
+SELECT id FROM ${case_db}.calendar_caught ORDER BY id;
+
+-- query 52
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.rwm18_void;
 DROP TABLE IF EXISTS ${case_db}.rwm18_fallback_identity;
 DROP TABLE IF EXISTS ${case_db}.domain_pairs;
 DROP TABLE IF EXISTS ${case_db}.unpartitioned_dates;
+DROP TABLE IF EXISTS ${case_db}.calendar_mixed;
+DROP TABLE IF EXISTS ${case_db}.calendar_caught;

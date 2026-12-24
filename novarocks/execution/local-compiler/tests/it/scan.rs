@@ -198,7 +198,6 @@ fn residual_scan_compiles_to_the_connector_layout_seal_address_and_residual_root
 fn plain_scan_has_no_conjunct_and_no_root() {
     let program = compile(Spec {
         residuals: 0,
-        guarantee: Guarantee::None,
         ..Spec::slice()
     })
     .unwrap();
@@ -298,34 +297,6 @@ fn union_all_of_two_runtime_split_scans_inherits_their_placement() {
             .collect::<BTreeSet<_>>(),
         BTreeSet::from([SCAN.get(), SCAN2.get()])
     );
-}
-
-#[test]
-fn primitive_exact_connector_guarantee_preserves_its_validated_recipe() {
-    let program = compile(Spec {
-        guarantee: Guarantee::Exact,
-        ..Spec::slice()
-    })
-    .unwrap();
-    let ProgramNodeKind::Scan {
-        source, residuals, ..
-    } = program.graph().nodes()[0].kind()
-    else {
-        panic!("Scan");
-    };
-    assert_eq!(
-        source
-            .frozen()
-            .scan()
-            .recipe()
-            .relation()
-            .table()
-            .payload()
-            .as_ref(),
-        b"validated"
-    );
-    assert_eq!(residuals.len(), 1);
-    assert_eq!(program.scan_inputs().len(), 1);
 }
 
 #[test]

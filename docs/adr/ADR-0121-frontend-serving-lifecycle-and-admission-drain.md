@@ -5,6 +5,10 @@ domain: [runtime-role, distributed-query-lifecycle]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0381
+    scope: "Signal-only shutdown authority for workers, and the audit and exact target identity required before any remote drain"
+    link: "ADR-0381-announce-worker-shutdown-before-draining.md"
 date: 2026-08-27
 provenance:
   - "discussion: 2026-08-27 frontend serving lifecycle and disposable FE"

@@ -86,7 +86,6 @@ fn limits() -> RelationProjectionLimits {
     RelationProjectionLimits {
         max_definitions: 1024,
         max_schema_fields: 4096,
-        max_predicate_guarantees: 4096,
         max_metadata_kind_bytes: 4096,
         max_coverage_bytes: 1024 * 1024,
         max_allocation_requests: 32768,
@@ -232,29 +231,11 @@ fn fixture() -> (Vec<p::Relation>, Vec<(u32, FunctionValueType)>) {
             .collect::<Vec<_>>()
             .into_boxed_slice()
     };
-    let guarantees = || {
-        vec![
-            p::PredicateGuarantee {
-                predicate: novarocks_expression_types::RootOrdinal::new(u32::MAX),
-                kind: p::PredicateGuaranteeKind::Exact,
-            },
-            p::PredicateGuarantee {
-                predicate: novarocks_expression_types::RootOrdinal::new(0),
-                kind: p::PredicateGuaranteeKind::PruningOnly,
-            },
-            p::PredicateGuarantee {
-                predicate: novarocks_expression_types::RootOrdinal::new(u32::MAX),
-                kind: p::PredicateGuaranteeKind::Exact,
-            },
-        ]
-        .into_boxed_slice()
-    };
     let data = p::Relation::Data(p::DataRelation {
         read: read(),
 
         selection_digest: [0; 32],
         schema: fields(),
-        predicate_guarantees: guarantees(),
         provided_properties: props(),
     });
     let meta = p::Relation::Metadata(p::MetadataRelation {
@@ -263,7 +244,6 @@ fn fixture() -> (Vec<p::Relation>, Vec<(u32, FunctionValueType)>) {
 
         selection_digest: [255; 32],
         schema: fields(),
-        predicate_guarantees: guarantees(),
         provided_properties: props(),
         coverage_evidence: vec![0, 255, 7].into_boxed_slice(),
     });
@@ -298,20 +278,6 @@ fn expected(i: usize) -> wire::RelationDefinition {
             value_type_id: Some([0, u32::MAX, 42][n]),
         })
         .collect();
-    let guarantees = vec![
-        wire::PredicateGuarantee {
-            predicate_root: Some(u32::MAX),
-            kind: 1,
-        },
-        wire::PredicateGuarantee {
-            predicate_root: Some(0),
-            kind: 2,
-        },
-        wire::PredicateGuarantee {
-            predicate_root: Some(u32::MAX),
-            kind: 1,
-        },
-    ];
     wire::RelationDefinition {
         id: if i == 0 { u32::MAX } else { 0 },
         kind: Some(if i == 0 {
@@ -320,7 +286,6 @@ fn expected(i: usize) -> wire::RelationDefinition {
 
                 selection_digest: vec![0; 32],
                 schema,
-                predicate_guarantees: guarantees,
                 provided_properties: Some(expected_props()),
             })
         } else {
@@ -330,7 +295,6 @@ fn expected(i: usize) -> wire::RelationDefinition {
 
                 selection_digest: vec![255; 32],
                 schema,
-                predicate_guarantees: guarantees,
                 provided_properties: Some(expected_props()),
                 coverage_evidence: vec![0, 255, 7],
             })
@@ -339,34 +303,13 @@ fn expected(i: usize) -> wire::RelationDefinition {
 }
 fn with_sources(
     c: &Control,
-    f: impl FnMut(
+    f: impl FnOnce(
         &[p::Relation],
         &EncodedConnectorReads<'_, '_>,
         &EncodedTypeTable<'_>,
     ) -> Result<(), Error>,
 ) -> Result<(), Error> {
-    with_source_mode(c, false, f)
-}
-fn with_source_mode(
-    c: &Control,
-    wide: bool,
-    mut f: impl FnMut(
-        &[p::Relation],
-        &EncodedConnectorReads<'_, '_>,
-        &EncodedTypeTable<'_>,
-    ) -> Result<(), Error>,
-) -> Result<(), Error> {
-    let (mut relations, values) = fixture();
-    if wide && let p::Relation::Data(data) = &mut relations[0] {
-        data.schema = Vec::new().into_boxed_slice();
-        data.predicate_guarantees = (0..320)
-            .map(|id| p::PredicateGuarantee {
-                predicate: novarocks_expression_types::RootOrdinal::new(u32::MAX - id),
-                kind: p::PredicateGuaranteeKind::Exact,
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-    }
+    let (relations, values) = fixture();
     let bis = relations
         .iter()
         .enumerate()
@@ -528,7 +471,7 @@ fn relation_namespace_source_association_full_fvt_and_presence_never_guess_or_re
         let rs =
             decode_connector_reads(reads.as_wire(), &bs, &ps, 256 * 1024, read_limits()).unwrap();
         let ts = decode_type_table(types.as_wire(), type_limits(), &c).unwrap();
-        for which in 0..10 {
+        for which in 0..9 {
             let mut def = expected(0);
             if which == 0 {
                 def.kind = None;
@@ -540,9 +483,8 @@ fn relation_namespace_source_association_full_fvt_and_presence_never_guess_or_re
                     4 => v.schema[0].column_payload_id = Some(999),
                     5 => v.schema[0].value_type_id = None,
                     6 => v.schema[0].value_type_id = Some(999),
-                    7 => v.predicate_guarantees[0].predicate_root = None,
-                    8 => v.provided_properties = None,
-                    9 => v.selection_digest.pop().map(|_| ()).unwrap(),
+                    7 => v.provided_properties = None,
+                    8 => v.selection_digest.pop().map(|_| ()).unwrap(),
                     _ => unreachable!(),
                 }
             }
@@ -550,13 +492,6 @@ fn relation_namespace_source_association_full_fvt_and_presence_never_guess_or_re
                 decode_relations(&[def], &rs, &ts, SOURCE, limits()).is_err(),
                 "bad field {which}"
             );
-        }
-        for kind in [0, 3, -1, i32::MAX] {
-            let mut def = expected(0);
-            if let Some(wire::relation_definition::Kind::Data(v)) = &mut def.kind {
-                v.predicate_guarantees[0].kind = kind;
-            }
-            assert!(decode_relations(&[def], &rs, &ts, SOURCE, limits()).is_err());
         }
         let defs = [expected(0), expected(0)];
         assert!(matches!(
@@ -571,7 +506,6 @@ fn exact(f: &RelationProjectionFacts) -> RelationProjectionLimits {
     RelationProjectionLimits {
         max_definitions: f.definition_count,
         max_schema_fields: f.schema_field_count,
-        max_predicate_guarantees: f.predicate_guarantee_count,
         max_metadata_kind_bytes: f.metadata_kind_bytes,
         max_coverage_bytes: f.coverage_bytes,
         max_allocation_requests: f.allocation_requests_upper_bound,
@@ -585,18 +519,17 @@ fn under(mut l: RelationProjectionLimits, n: usize) -> RelationProjectionLimits 
     match n {
         0 => l.max_definitions -= 1,
         1 => l.max_schema_fields -= 1,
-        2 => l.max_predicate_guarantees -= 1,
-        3 => l.max_metadata_kind_bytes -= 1,
-        4 => l.max_coverage_bytes -= 1,
-        5 => l.max_allocation_requests -= 1,
-        6 => l.max_allocation_request_bytes -= 1,
-        7 => l.max_coexisting_source_and_request_bytes -= 1,
+        2 => l.max_metadata_kind_bytes -= 1,
+        3 => l.max_coverage_bytes -= 1,
+        4 => l.max_allocation_requests -= 1,
+        5 => l.max_allocation_request_bytes -= 1,
+        6 => l.max_coexisting_source_and_request_bytes -= 1,
         _ => l.max_work -= 1,
     };
     l
 }
 #[test]
-fn relation_namespace_all_nine_caps_dictionary_clone_requests_and_alias_safe_source_floors() {
+fn relation_namespace_all_eight_caps_dictionary_clone_requests_and_alias_safe_source_floors() {
     let c = Control::default();
     with_sources(&c, |sources, reads, types| {
         let ids = [0, u32::MAX, 42];
@@ -604,7 +537,7 @@ fn relation_namespace_all_nine_caps_dictionary_clone_requests_and_alias_safe_sou
         let e = encode_relations(&input, reads, types, SOURCE, limits())?;
         let l = exact(e.facts());
         encode_relations(&input, reads, types, SOURCE, l)?;
-        for i in 0..9 {
+        for i in 0..8 {
             assert!(matches!(
                 encode_relations(&input, reads, types, SOURCE, under(l, i)),
                 Err(Error::InvalidShape(_))
@@ -621,7 +554,7 @@ fn relation_namespace_all_nine_caps_dictionary_clone_requests_and_alias_safe_sou
         let d = decode_relations(&defs, &rs, &ts, SOURCE, limits())?;
         let l = exact(d.facts());
         decode_relations(&defs, &rs, &ts, SOURCE, l)?;
-        for i in 0..9 {
+        for i in 0..8 {
             assert!(matches!(
                 decode_relations(&defs, &rs, &ts, SOURCE, under(l, i)),
                 Err(Error::InvalidShape(_))
@@ -640,7 +573,7 @@ fn relation_namespace_all_nine_caps_dictionary_clone_requests_and_alias_safe_sou
         assert_eq!(f.work_upper_bound(), 2);
         work.finish().unwrap();
         assert!(bytes::<p::RelationField>(usize::MAX).is_err());
-        assert!(own_work(usize::MAX, 1, 1, 1, 1, 1).is_err());
+        assert!(own_work(usize::MAX, 1, 1, 1, 1).is_err());
         assert!(add(usize::MAX, 1).is_err());
         assert!(matches!(
             encode_relations(&input, reads, types, 0, limits()),
@@ -709,18 +642,18 @@ fn relation_namespace_success_ordinary_and_kind_failure_every_actual_callback_th
 #[test]
 fn relation_namespace_real_occurrences_cross_quantum_preserve_sparse_layout_without_dedup() {
     let c = Control::default();
-    with_source_mode(&c, true, |sources, reads, types| {
-        let input = (0..8).map(|n| RelationSource {
-            id: u32::MAX-n, relation: &sources[0], value_type_ids: &[],
+    with_sources(&c, |sources, reads, types| {
+        let input = (0..128).map(|n| RelationSource {
+            id: u32::MAX-n, relation: &sources[0], value_type_ids: &[0,u32::MAX,42],
         }).collect::<Vec<_>>();
         c.arm(None);
         let encoded = encode_relations(&input, reads, types, SOURCE, limits())?;
-        assert_eq!(encoded.source_count(), 8);
-        assert_eq!(encoded.facts().predicate_guarantee_count, 2560);
+        assert_eq!(encoded.source_count(), 128);
+        assert_eq!(encoded.facts().schema_field_count, 384);
         for def in encoded.as_wire() {
             if let Some(wire::relation_definition::Kind::Data(data)) = &def.kind {
-                assert_eq!(data.predicate_guarantees.len(), 320);
-                assert_eq!(data.predicate_guarantees[319].predicate_root, Some(u32::MAX-319));
+        assert_eq!(data.schema.len(), 3);
+        assert_eq!(data.schema[2].value_type_id, Some(42));
             } else { panic!("actual Data source changed"); }
         }
         let positive = trace(&c);
@@ -737,9 +670,9 @@ fn relation_namespace_real_occurrences_cross_quantum_preserve_sparse_layout_with
         let ts = decode_type_table(types.as_wire(), type_limits(), &c).unwrap();
         c.arm(None);
         let decoded = decode_relations(encoded.as_wire(), &rs, &ts, SOURCE, limits())?;
-        assert_eq!(decoded.source_count(), 8);
+        assert_eq!(decoded.source_count(), 128);
         let positive = trace(&c);
-        let at = positive.iter().position(|(_,u)| *u==256).expect("real receiving guarantee quantum");
+        let at = positive.iter().position(|(_,u)| *u==256).expect("real receiving schema quantum");
         for cause in CAUSES {
             c.arm(Some((at,cause.clone())));
             assert!(matches!(decode_relations(encoded.as_wire(), &rs, &ts, SOURCE, limits()), Err(Error::Control(c)) if c==cause));
@@ -770,13 +703,6 @@ fn check_original_owned_backing_floor(dictionary: bool) {
                     column_payload: payload(ConnectorCodecCategory::ReadColumn, b"column"),
                 },
                 ty: value_type.clone(),
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-        predicate_guarantees: (0..16)
-            .map(|n| p::PredicateGuarantee {
-                predicate: novarocks_expression_types::RootOrdinal::new(n),
-                kind: p::PredicateGuaranteeKind::Exact,
             })
             .collect::<Vec<_>>()
             .into_boxed_slice(),
@@ -838,7 +764,6 @@ fn check_original_owned_backing_floor(dictionary: bool) {
         // The independent structural floor still refuses an omitted byte.
         let structural_floor = size_of::<p::Relation>()
             + std::mem::size_of_val(relation.schema())
-            + std::mem::size_of_val(relation.predicate_guarantees())
             + std::mem::size_of_val(&*metadata.provided_properties.ordering)
             + metadata.kind.as_str().len()
             + metadata.coverage_evidence.len();
@@ -853,11 +778,10 @@ fn check_original_owned_backing_floor(dictionary: bool) {
     }
     // This tests only the necessary floor. It does not attest a complete host
     // invoice for all shared backing. Two IDs must not charge the same owned
-    // relation schema/guarantee/metadata Boxes twice.
+    // relation schema/metadata Boxes twice.
     let encoded = encode_relations(&inputs, &reads, &types, minimum, limits()).unwrap();
     assert_eq!(encoded.source_count(), 2);
     assert_eq!(encoded.facts().schema_field_count, 32);
-    assert_eq!(encoded.facts().predicate_guarantee_count, 32);
     assert_eq!(encoded.facts().coverage_bytes, 1024 * 1024);
     assert!(
         encoded

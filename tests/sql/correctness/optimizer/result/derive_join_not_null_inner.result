@@ -24,7 +24,7 @@ PLAN FRAGMENT 1
     3:SCAN ${case_db}.t_dnn_l (alias=l) stats={rows=166}
          TABLE: ${case_db}.t_dnn_l
          connector-filter scan=cr0 disposition=pruning-only
-           connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+           connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
          columns: k, v
          min-max stats
          predicates: l.k IS NOT NULL
@@ -40,7 +40,7 @@ PLAN FRAGMENT 2
 5:SCAN ${case_db}.t_dnn_r (alias=r) stats={rows=166}
      TABLE: ${case_db}.t_dnn_r
      connector-filter scan=cr1 disposition=pruning-only
-       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: k, v
      min-max stats
      predicates: r.k IS NOT NULL
