@@ -17,6 +17,8 @@
 
 //! Verify frozen write statistics bindings before the private writer is published.
 
+mod incremental_statistics;
+
 use super::resolve_statistics_field_with_declaration;
 use super::statistics_contract_tests::{resolve_statistics_field, schema};
 use crate::iceberg::spec::{NestedField, PrimitiveType, Type};
@@ -161,6 +163,7 @@ async fn write_statistics_merge_target_sketches_into_one_blob_per_field() {
         IcebergWriteBranch, IcebergWriteCommitSession, IcebergWriteFlavor, IcebergWriteSessionId,
     };
     use crate::commit::write_stack::test_support::table_facts;
+    use crate::fixtures::statistics::theta;
     use crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1;
     use crate::stats_loader::StatsLoader;
     use novarocks_connector_api::connector::{
@@ -229,27 +232,4 @@ async fn write_statistics_merge_target_sketches_into_one_blob_per_field() {
         .await
         .unwrap();
     assert_eq!(estimate_compact_theta(bodies[&7].data()).unwrap(), 3.0);
-}
-
-fn theta(values: [i32; 2]) -> bytes::Bytes {
-    use arrow::array::{ArrayRef, BinaryArray, Int32Array};
-    use novarocks_functions::{AggregateInputBatch, TypedAggregateFamily, TypedAggregateKernel};
-    let family = novarocks_iceberg_functions::IcebergThetaAggregateFamily::try_new().unwrap();
-    let signature = family.resolve_signature(&[DataType::Int32]).unwrap();
-    let kernel = family.prepare(&signature, &Default::default()).unwrap();
-    let input: ArrayRef = Arc::new(Int32Array::from_iter_values(values));
-    let batch = AggregateInputBatch::try_new(Some(&input), input.len()).unwrap();
-    let update = kernel.prepare_update(&batch).unwrap();
-    let mut state = kernel.create_state().unwrap();
-    for row in 0..input.len() {
-        kernel.update_row(&mut state, &update, row).unwrap();
-    }
-    let result = kernel.build_final(std::iter::once(&state)).unwrap();
-    bytes::Bytes::copy_from_slice(
-        result
-            .as_any()
-            .downcast_ref::<BinaryArray>()
-            .unwrap()
-            .value(0),
-    )
 }
