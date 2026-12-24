@@ -5,9 +5,9 @@ domain: [pipeline-execution, runtime-filter]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0243, ADR-0286, ADR-0306, ADR-0311, ADR-0384]
+partially-superseded-by: [ADR-0243, ADR-0286, ADR-0306, ADR-0311, ADR-0385]
 partially-superseded-by-scope:
-  ADR-0384: "Rule 7 where an exact peer fact settles a remote stop debt. A stopped sender owes the peer nothing. Closing a failed route remains."
+  ADR-0385: "Rule 7 where an exact peer fact settles a remote stop debt. A stopped sender owes the peer nothing. Closing a failed route remains."
 partially-supersedes: [ADR-0027, ADR-0208]
 date: 2026-10-31
 provenance:

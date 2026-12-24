@@ -665,11 +665,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   算子只经 `Operator::begin_exit(reason)` 和 `Operator::poll_exit(cx)` 退出，返回即结束。
   `DriverRunner::exit_step` 按 source 到 sink 启动并轮询退出，等待者用 `ExitWait` 先登记唤醒再检查。
   每个算子的首个清理错误上报一次，其余写日志。清理错误只决定尚无结论的 Task。
-  见 [ADR-0384](docs/adr/ADR-0384-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)。
+  见 [ADR-0385](docs/adr/ADR-0385-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)。
 
 - `novarocks/worker/src/coordination/execution_job.rs` 的原执行作业持有 Task，
   在 `preparation.rs` 排队，等待写者许可，接收 Driver 组停止，退休资源并移除接收端。
-  准备失败、启动前停止或提交被拒绝时，它推进没有启动的 Runner 退出，见 ADR-0384。
+  准备失败、启动前停止或提交被拒绝时，它推进没有启动的 Runner 退出，见 ADR-0385。
   `shared.rs` 的 `FilterSenders` 在实际数据运行时登记发送作业，节点释放时收取。
   作业由 `novarocks/coordination/runtime/src/scope.rs` 登记并观察真实退出。
   见 [ADR-0378](docs/adr/ADR-0378-run-worker-node-executions-with-one-writer.md)。
@@ -711,7 +711,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `exchange_edge.rs` 拥有 Installed/正常撤回门。逐流发送方以累计信用选完整 Unit 批次；
   `exchange_retained_payload.rs` 按原分配身份计量整个 Task 的待接管留存。原 Bytes 别名仍保管
   Work，直到实际退出。独立 End 经 Register，非空末批可附同一 End。
-  `ExchangeStreamSender::stop` 丢弃未接管的数据，最多通知对端一次，只等本机调用结束，见 ADR-0384。
+  `ExchangeStreamSender::stop` 丢弃未接管的数据，最多通知对端一次，只等本机调用结束，见 ADR-0385。
   `exchange_receiver.rs` 是应用接收 port，另有 `result.rs` 与 `commit.rs`。
 
 - `novarocks/execution/kernel/src/exec/operators/exchange_source.rs`
@@ -903,7 +903,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    validation, settled conclusion and the retirement re-read remain distinct.
 5. On cancellation, `exchange::cancel_task` / `cancel_exchange_key` clear
    exchange keys and wake blocked waiters. A stopped sender waits only for its
-   own local calls. A lost peer cannot keep the Task running (ADR-0384).
+   own local calls. A lost peer cannot keep the Task running (ADR-0385).
 
 ### 5.3 Distributed Task Execution Path
 
@@ -1517,7 +1517,7 @@ the guide differ.
   `novarocks/worker/src/host.rs` 和
   `novarocks/execution/worker/src/worker_task_execution/execution_host/execution_job.rs`。
   Task 实际资源退出见 Execution `runtime/task/resources.rs`；
-  算子退出和未启动 Runner 的收尾见 [ADR-0384](docs/adr/ADR-0384-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)；
+  算子退出和未启动 Runner 的收尾见 [ADR-0385](docs/adr/ADR-0385-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)；
   sink、RF、exchange 与 scan 分别沿自身受控入口和原 join owner。
   裸启动禁令查根 `clippy.toml`，近邻配置不合并；先确认实际 owner 与生命周期，
   不把协议 terminal、取消请求、guard 计数或源码形状当退出证明。

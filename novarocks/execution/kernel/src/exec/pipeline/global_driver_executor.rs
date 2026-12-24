@@ -474,7 +474,7 @@ impl DriverRunner {
         self.task_ctx().set_final_status(cause);
     }
 
-    // Design: ADR-0384 (docs/adr/ADR-0384-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)
+    // Design: ADR-0385 (docs/adr/ADR-0385-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)
     /// Leave: every operator's exit, then the driver, its Task context, the
     /// executor place and finally this runner's share of the driver group.
     /// Executor workers and the execution job advance the same step.
