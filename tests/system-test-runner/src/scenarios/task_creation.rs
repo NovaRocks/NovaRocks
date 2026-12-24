@@ -1084,7 +1084,7 @@ impl Scenario for FrozenReplayAndMembership {
 /// One raw, authenticated Session against one backend, holding an
 /// established query context of its own.
 pub(super) struct RawBackendSession {
-    pub(super) next_snapshot_generation: AtomicU64,
+    next_snapshot_generation: AtomicU64,
     pub(super) index: usize,
     pub(super) connector: RpcEndpointConnector,
     pub(super) control_connector: RpcEndpointConnector,

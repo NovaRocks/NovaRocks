@@ -37,8 +37,6 @@ pub(crate) struct DialJob {
     channels: Arc<Mutex<ChannelPools>>,
     ready: Arc<Notify>,
     generation: Arc<DialGeneration>,
-    #[cfg(novarocks_dev_controls)]
-    probe: Option<novarocks_dev_controls::scope::ControlCancellation>,
     finished: bool,
 }
 
@@ -61,7 +59,7 @@ impl WorkerCalls {
     }
 
     // Design: ADR-0360 (docs/adr/ADR-0360-own-rpc-dials-in-the-pool-and-clean-up-dispatched-nodes.md)
-    pub(super) fn reserve_dial(&self, pool: &mut LanePool, slot: RpcChannelSlot) -> DialSelection {
+    fn reserve_dial(&self, pool: &mut LanePool, slot: RpcChannelSlot) -> DialSelection {
         let row = &mut pool.rows[slot.index];
         let (generation, done, job) = match row {
             Some(RpcChannelCacheRow::Ready(_)) => unreachable!("ready slot returned directly"),
@@ -85,8 +83,6 @@ impl WorkerCalls {
                     channels: self.channels.clone(),
                     ready: self.rpc_ready.clone(),
                     generation: generation.clone(),
-                    #[cfg(novarocks_dev_controls)]
-                    probe: self.subscription_scope.clone(),
                     finished: false,
                 };
                 (generation, done, Some(job))
@@ -130,11 +126,6 @@ impl DialWait {
     }
 
     #[cfg(test)]
-    pub(crate) fn slot(&self) -> &RpcChannelSlot {
-        &self.slot
-    }
-
-    #[cfg(test)]
     pub(crate) fn is_retired(&self) -> bool {
         self.generation.retired.load(Ordering::Acquire)
     }
@@ -169,8 +160,6 @@ impl DialJob {
         // Construct and destroy all transport objects outside the pool lock.
         let candidate = result.map(|channel| CachedRpcChannel {
             original: Arc::new(CachedRpcChannelBody {
-                #[cfg(novarocks_dev_controls)]
-                probe: self.probe.clone(),
                 channel,
                 slot: self.slot.clone(),
                 generation: self.generation.clone(),
@@ -196,9 +185,6 @@ impl DialJob {
         // receiver count. A later caller can join only after this transition.
         let wanted = pending.done.receiver_count() != 0;
         let completed = row.take();
-        let base = coordinator_lane_connections(key.lane);
-        let extension = key.is_subscription() && self.slot.index >= base;
-        let mut retired = None;
         if !admitted {
             self.generation.retired.store(true, Ordering::Release);
         } else if let Err(error) = &candidate {
@@ -209,26 +195,10 @@ impl DialJob {
             self.generation.retired.store(true, Ordering::Release);
         } else if let Ok(channel) = &candidate {
             *row = Some(RpcChannelCacheRow::Ready(channel.clone()));
-            if extension {
-                retired = pool.retire_idle(self.slot.index);
-            }
         }
-        if extension {
-            pool.trim_idle_slots(base);
-        }
-        #[cfg(novarocks_dev_controls)]
-        let published = extension && (retired.is_some() || !self.is_retired());
         drop(channels);
-        #[cfg(novarocks_dev_controls)]
-        if published && let Ok(channel) = &candidate {
-            channel.record_pool_event("expanded");
-            if retired.is_some() {
-                channel.record_pool_event("contracted");
-            }
-        }
         drop(completed);
         self.ready.notify_waiters();
-        drop(retired);
     }
 
     fn fail(&self, error: ChannelAcquisitionError) {
