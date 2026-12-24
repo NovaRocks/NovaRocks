@@ -166,3 +166,38 @@ id	x
 id	x
 34	0
 42	1
+
+-- query 57
+-- types	boolean
+several_row_groups
+true
+
+-- query 58
+-- types	integer
+id
+1
+2
+3
+19998
+19999
+20000
+
+-- query 59
+-- types	bigint	bigint	bigint
+cnt	ids	others
+2006	2006	0
+
+-- query 61
+-- types	integer
+id
+1
+2
+3
+19998
+19999
+20000
+
+-- query 62
+-- types	bigint	bigint	bigint
+cnt	ids	others
+2006	2006	0

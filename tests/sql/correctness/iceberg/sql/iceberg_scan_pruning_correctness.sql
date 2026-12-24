@@ -239,8 +239,49 @@ INSERT INTO ${case_db}.bucket_rows VALUES ROW(42, 0);
 SELECT id, x FROM ${case_db}.bucket_rows WHERE 100 / x > 1 AND id = 42;
 
 -- query 56
+-- One ordered file of many row groups; those in the middle hold only NULL or
+-- values between the two ranges.
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.group_rows (id INT, d INT) WITH (parquet_writer_row_group_size = '16kB');
+INSERT INTO ${case_db}.group_rows
+SELECT CAST(sequential_number AS INT),
+  CASE WHEN sequential_number BETWEEN 9001 AND 11000 THEN NULL ELSE CAST(sequential_number AS INT) END
+FROM TABLE(sequence(start => 1, stop => 20000));
+
+-- query 57
+SELECT max(cardinality(split_offsets)) > 1 AS several_row_groups
+FROM ${case_db}."group_rows$files" WHERE content = 0;
+
+-- query 58
+SELECT id FROM ${case_db}.group_rows WHERE d BETWEEN 1 AND 3 OR d BETWEEN 19998 AND 20000 ORDER BY id;
+
+-- query 59
+-- 2006 ids are admissible, so these three numbers name exactly those rows.
+SELECT count(*) AS cnt, count(DISTINCT id) AS ids,
+  count_if(id NOT BETWEEN 1 AND 3 AND id NOT BETWEEN 9001 AND 11000 AND id NOT BETWEEN 19998 AND 20000) AS others
+FROM ${case_db}.group_rows WHERE d BETWEEN 1 AND 3 OR d BETWEEN 19998 AND 20000 OR d IS NULL;
+
+-- query 60
+-- @skip_result_check=true
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = false;
+
+-- query 61
+SELECT id FROM ${case_db}.group_rows WHERE d BETWEEN 1 AND 3 OR d BETWEEN 19998 AND 20000 ORDER BY id;
+
+-- query 62
+-- 2006 ids are admissible, so these three numbers name exactly those rows.
+SELECT count(*) AS cnt, count(DISTINCT id) AS ids,
+  count_if(id NOT BETWEEN 1 AND 3 AND id NOT BETWEEN 9001 AND 11000 AND id NOT BETWEEN 19998 AND 20000) AS others
+FROM ${case_db}.group_rows WHERE d BETWEEN 1 AND 3 OR d BETWEEN 19998 AND 20000 OR d IS NULL;
+
+-- query 63
+-- @skip_result_check=true
+SET SESSION novarocks_enable_connector_static_predicate_pushdown = true;
+
+-- query 64
 -- @cleanup=true
 -- @skip_result_check=true
+DROP TABLE IF EXISTS ${case_db}.group_rows;
 DROP TABLE IF EXISTS ${case_db}.bucket_rows;
 DROP TABLE IF EXISTS ${case_db}.date_rows;
 DROP TABLE IF EXISTS ${case_db}.t_scan_pruning;
