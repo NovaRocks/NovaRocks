@@ -12,8 +12,6 @@ workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-http-access.workspace = true
 novarocks-http-security.workspace = true
-novarocks-control-runtime.workspace = true
-novarocks-control-runtime-core.workspace = true
 novarocks-memory.workspace = true
 novarocks-dev-controls = { workspace = true, features = ["typed"] }
 novarocks-observation-markers.workspace = true

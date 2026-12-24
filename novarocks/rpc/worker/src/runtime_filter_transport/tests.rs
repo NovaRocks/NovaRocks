@@ -67,35 +67,6 @@ fn unary_ack_decode_rejects_success_with_rejection_reason() {
     ));
 }
 
-#[test]
-fn shutdown_retires_the_owned_runtime_filter_worker_after_actual_exit() {
-    let runtime = test_worker_data_runtime();
-    let mut owner = novarocks_worker::NodeExecutionWorkTestOwner::new();
-    let sink = GrpcRuntimeFilterEnvelopeSink::new(runtime.clone(), owner.runtime_filter_sender());
-    assert!(
-        sink.worker
-            .lock()
-            .expect("runtime filter worker lock")
-            .is_some()
-    );
-    assert!(
-        !owner
-            .poll_finish()
-            .expect("the live sender remains supervised")
-    );
-
-    sink.shutdown();
-
-    assert!(
-        sink.worker
-            .lock()
-            .expect("runtime filter worker lock")
-            .is_none()
-    );
-    drop(sink);
-    runtime.block_on(owner.finish());
-}
-
 struct ScriptedClient {
     failure: Option<WorkerRuntimeFilterUnaryError>,
     calls: AtomicUsize,
@@ -285,8 +256,7 @@ fn poll_once<F: Future>(future: std::pin::Pin<&mut F>) -> Poll<F::Output> {
 
 fn full_completion_channel_stops(retry: bool) {
     let runtime = test_worker_data_runtime();
-    let mut owner = novarocks_worker::NodeExecutionWorkTestOwner::new();
-    let worker = runtime.spawn_with_obligation(owner.runtime_filter_sender(), async move {
+    runtime.block_on(async move {
         let request = request();
         let identity = *request.envelope.envelope().route_identity();
         let (requests, receiver) = mpsc::channel(1);
@@ -323,11 +293,94 @@ fn full_completion_channel_stops(retry: bool) {
         assert_eq!(poll_once(future.as_mut()), Poll::Ready(()));
         drop(future);
     });
+}
+
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn scoped_sender_rejects_after_shutdown_and_waits_for_in_flight_rpc_drop() {
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+    use novarocks_worker::runtime_filter::participant::RuntimeFilterMemoryDelivery;
+    use std::sync::mpsc as sync;
+
+    struct PendingClient {
+        started: sync::Sender<()>,
+        dropping: sync::Sender<()>,
+        finish: Mutex<sync::Receiver<()>>,
+    }
+    struct InFlight<'a>(&'a PendingClient);
+    impl Drop for InFlight<'_> {
+        fn drop(&mut self) {
+            let _ = self.0.dropping.send(());
+            let _ = self
+                .0
+                .finish
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(10));
+        }
+    }
+    #[async_trait::async_trait]
+    impl WorkerRuntimeFilterEnvelopeUnaryClient for PendingClient {
+        async fn transmit(
+            &self,
+            _: BackendRemoteRoute,
+            _: Arc<WorkerRuntimeFilterEnvelope>,
+            _: Duration,
+        ) -> Result<WorkerRuntimeFilterUnaryAck, WorkerRuntimeFilterUnaryError> {
+            let _rpc = InFlight(self);
+            self.started.send(()).unwrap();
+            std::future::pending().await
+        }
+    }
+
+    let runtime = test_worker_data_runtime();
+    let manager = LocalMemoryManager::for_worker(128 << 20, 32 << 20, 64 << 20).unwrap();
+    let query = manager
+        .open_query(ExternalRef::new(0x51, 0x53), None)
+        .unwrap();
+    let memory = query
+        .open_memory_context(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Named("RuntimeFilter"),
+        )
+        .unwrap();
+    let delivery = RuntimeFilterMemoryDelivery::for_context(memory.clone());
+    let senders = novarocks_worker::FilterSenders::for_test();
+    delivery.install_failure_reporter(senders.delivery_failure_reporter());
+    let (started, entered) = sync::channel();
+    let (dropping, exiting) = sync::channel();
+    let (release, finish) = sync::channel();
+    let client = Arc::new(PendingClient {
+        started,
+        dropping,
+        finish: Mutex::new(finish),
+    });
+    let sink = GrpcRuntimeFilterEnvelopeSink::prepare_with_client_and_capacities(client, 1, 1)
+        .start_with_memory(
+            runtime.clone(),
+            RuntimeFilterLaunch {
+                senders: senders.clone(),
+                memory,
+            },
+            delivery,
+        );
+    let item = request();
+    assert_eq!(
+        sink.try_send(item.route, item.envelope),
+        WorkerRuntimeFilterSinkSubmitOutcome::Submitted
+    );
+    entered.recv_timeout(Duration::from_secs(10)).unwrap();
+    sink.shutdown();
+    let late = request();
+    assert_eq!(
+        sink.try_send(late.route, late.envelope),
+        WorkerRuntimeFilterSinkSubmitOutcome::Shutdown
+    );
+    exiting.recv_timeout(Duration::from_secs(10)).unwrap();
     runtime.block_on(async {
-        worker
-            .await
-            .expect("the sender task does not panic")
-            .expect("the actual sender exits");
-        owner.finish().await;
+        let mut joining = std::pin::pin!(senders.join());
+        assert!(poll_once(joining.as_mut()).is_pending());
+        release.send(()).unwrap();
+        joining.await
     });
 }

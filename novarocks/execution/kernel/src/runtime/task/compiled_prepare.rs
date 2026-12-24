@@ -444,34 +444,6 @@ fn prepare_compiled_task_in(
             error,
         ));
     }
-    if context.result_identity.is_some() && context.completion_work.is_none() {
-        return Err(LocalTaskLaunchError::from_failure(
-            LocalTaskLaunchStage::ValidateSubmission,
-            LocalTaskLaunchErrorKind::Binding,
-            FragmentBindingError::new(
-                FragmentBindingTarget::Instance,
-                FragmentBindingErrorKind::InvalidAssignment,
-                "Task preparation requires its pre-admitted original completion roles",
-            )
-            .into(),
-        ));
-    }
-    if context
-        .completion_work
-        .as_ref()
-        .is_some_and(|roles| roles.identity() != context.result_identity)
-    {
-        return Err(LocalTaskLaunchError::from_failure(
-            LocalTaskLaunchStage::ValidateSubmission,
-            LocalTaskLaunchErrorKind::Binding,
-            FragmentBindingError::new(
-                FragmentBindingTarget::Instance,
-                FragmentBindingErrorKind::InvalidAssignment,
-                "admitted completion roles do not match the fragment's exact Task identity",
-            )
-            .into(),
-        ));
-    }
     // The write capabilities move into the one pipeline graph that owns them.
     let mut writers = std::mem::take(&mut submission.writers);
     let program = submission.program();
@@ -680,37 +652,18 @@ fn prepare_compiled_task_in(
         )
     })();
     match prepare_result {
-        Ok(prepared) => {
-            #[cfg(test)]
-            if context.completion_work.is_none() && context.result_identity.is_none() {
-                let (roles, poller) =
-                    crate::runtime::local_completion::LocalCompletionPoller::admit(
-                        prepared.failure_control().exit_health_reporter(),
-                    );
-                context.completion_work = Some(roles);
-                prepared.admit_local_completion_poller(poller);
-            }
-            let roles = context
-                .completion_work
-                .take()
-                .expect("validated Task roles or the original taskless admission");
-            let (finisher, wall_time, publisher) = roles.into_parts();
-            let (permit, work) = finisher.into_parts();
-            prepared.admit_completion_work(work, wall_time);
-            let (settlement, publisher_work) = (permit, publisher);
-            Ok(PreparedTaskExecution {
-                prepared,
-                resources,
-                query_id,
-                task_key: instance_task_key,
-                profiler: context.profiler.clone(),
+        Ok(prepared) => Ok(PreparedTaskExecution {
+            prepared,
+            resources,
+            query_id,
+            task_key: instance_task_key,
+            profiler: context.profiler.clone(),
 
-                start_failure: context.start_failure(),
-                settlement,
-                publisher_work,
-                success_validator: None,
-            })
-        }
+            #[cfg(test)]
+            start_failure: context.start_failure(),
+
+            success_validator: None,
+        }),
         Err(error) => Err(error.with_cleanup_diagnostics(resources.rollback())),
     }
 }

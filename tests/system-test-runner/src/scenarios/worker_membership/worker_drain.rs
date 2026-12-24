@@ -383,14 +383,21 @@ Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) if ack.node_executi
                     "received_protobuf": refused.message.is_some(),
                 }))?,
             )?;
+            let refused = only_header_receipt(refused, &fresh_header, "header during drain")?;
+            fs::write(
+                context
+                    .scenario_root()
+                    .join("worker-drain-header-after.redacted.pb"),
+                refused.encode_to_vec(),
+            )?;
             ensure!(
-                refused.grpc_status == tonic::Code::Internal as u16 && refused.message.is_none(),
-                "a fresh authorized creation header must reach the original Worker refusal without installing new work"
+                receipt_verdict(&refused)?.outcome == proto::TaskOperationOutcome::Gone as i32,
+                "a fresh creation header during drain must receive Gone: {refused:?}"
             );
             wait_for_worker_log(
                 context,
                 &format!(
-                    "{WORKER_DRAIN_HEADER_REFUSED} process_id={backend} operation_id={fresh_id} cause=scope-closed"
+                    "{WORKER_DRAIN_HEADER_REFUSED} process_id={backend} operation_id={fresh_id} cause=gone"
                 ),
                 "worker-drain-header-refusal.log",
             )?;
@@ -422,7 +429,7 @@ Some(proto::task_operation_verdict::Ack::NodeExecution(ack)) if ack.node_executi
             drop(worker_closed);
             context.handle().wait_be_exit_until(BACKEND, deadline)?;
             context.action(format!(
-                "BE pid={} process_id={backend} rejected fresh operation {fresh_id} at its closed Worker scope and joined after delivering the pre-admitted receipt",
+                "BE pid={} process_id={backend} returned Gone for fresh operation {fresh_id} during drain and joined after delivering the pre-admitted receipt",
                 be_launch.pid
             ));
 

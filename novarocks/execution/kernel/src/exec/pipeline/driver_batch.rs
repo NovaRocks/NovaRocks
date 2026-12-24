@@ -601,8 +601,6 @@ impl DriverBatch {
         }
     }
     pub(crate) fn drain(&self, shutdown_failure: bool) {
-        self.inner.pin();
-        self.mark_metadata_complete();
         {
             let mut state = self.inner.state.lock().unwrap_or_else(|e| e.into_inner());
             if state.drain_started {
@@ -611,7 +609,11 @@ impl DriverBatch {
             // One original batch owns one continuation, including a repeated
             // convenience-handle Drop after an explicit refusal drain.
             state.drain_started = true;
+            state.metadata_complete = true;
         }
+        // Only the first drain owns a continuation. Drop must not pin an
+        // already retired batch again after the final poll released it.
+        self.inner.pin();
         if self.inner.poll_batch(shutdown_failure) == Poll::Pending {
             rejected_driver_reaper().enqueue_entry(ReaperEntry::Batch {
                 owner: self.inner.clone(),
@@ -1154,6 +1156,15 @@ mod tests {
         task::io::{TaskEvent, TaskEventSink},
     };
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    #[test]
+    fn dropping_an_explicitly_drained_batch_releases_its_last_owner() {
+        let batch = DriverBatch::reserve(0, None).unwrap();
+        let owner = Arc::downgrade(&batch.inner);
+        batch.drain(false);
+        drop(batch);
+        assert!(owner.upgrade().is_none());
+    }
 
     fn until(test: impl Fn() -> bool) -> bool {
         let end = Instant::now() + Duration::from_secs(3);

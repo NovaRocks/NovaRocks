@@ -168,29 +168,6 @@ impl WorkerDataRuntime {
         self.transport_memory_observation.as_ref()
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "Runs the original sender ExitObligation and wakes its Worker owner after actual drop; see ADR-0218."
-    )]
-    pub(crate) fn spawn_with_obligation<F>(
-        &self,
-        work: novarocks_worker::RuntimeFilterSenderWork,
-        future: F,
-    ) -> tokio::task::JoinHandle<
-        Result<F::Output, novarocks_control_runtime::exit_work::ExitWorkError>,
-    >
-    where
-        F: Future + Send + 'static,
-        F::Output: Send + 'static,
-    {
-        let (obligation, panic, wake) = work.into_parts();
-        let future = novarocks_control_runtime::exit_work::run_future(obligation, future, panic);
-        self.handle.spawn(NodeExecutionExitWakeFuture {
-            future: Box::pin(future),
-            _wake: NodeExecutionExitWake(wake),
-        })
-    }
-
     pub(crate) fn block_on<F>(&self, future: F) -> F::Output
     where
         F: Future + Send,
@@ -216,28 +193,6 @@ impl WorkerDataRuntime {
     }
     pub(crate) fn channels(&self) -> &rpc_channel_cache::RpcChannelCache {
         &self.channels
-    }
-}
-
-struct NodeExecutionExitWake(novarocks_worker::NodeExecutionWorkWake);
-impl Drop for NodeExecutionExitWake {
-    fn drop(&mut self) {
-        self.0.notify();
-    }
-}
-struct NodeExecutionExitWakeFuture<F> {
-    // Rust destroys the actual obligated future before the wake, even when
-    // that destruction unwinds and records a real Unresolved work.
-    future: std::pin::Pin<Box<F>>,
-    _wake: NodeExecutionExitWake,
-}
-impl<F: Future> Future for NodeExecutionExitWakeFuture<F> {
-    type Output = F::Output;
-    fn poll(
-        self: std::pin::Pin<&mut Self>,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Self::Output> {
-        self.get_mut().future.as_mut().poll(cx)
     }
 }
 

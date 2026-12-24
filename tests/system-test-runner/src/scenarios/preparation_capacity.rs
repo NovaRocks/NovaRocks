@@ -36,8 +36,8 @@ use super::direct_execution_controls::{
 use super::rpc::raw_apply_task_operations_until;
 use super::task_creation::{
     RawBackendSession, RawCreate, await_installed, ensure_accepted,
-    observe_all_canceled_and_stopped, outcome, raw_create_identity, receipt_verdict,
-    release_session,
+    observe_all_canceled_and_stopped, observe_task_terminal_and_stopped, outcome,
+    raw_create_identity, receipt_verdict, release_session, session_control,
 };
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 
@@ -185,7 +185,7 @@ impl Scenario for PreparationInterleaving {
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let targets = if self.same_batch {
-            vec![(0, 0, Some(1)), (0, 1, Some(2))]
+            vec![(0, 0, Some(1)), (0, 0, Some(2))]
         } else {
             vec![
                 (0, 0, Some(1)),
@@ -196,7 +196,7 @@ impl Scenario for PreparationInterleaving {
         };
         Ok(Some(self.intent.freeze(
             "preparation-hold",
-            2,
+            if self.same_batch { 1 } else { 2 },
             &targets,
             true,
             cluster_size,
@@ -329,25 +329,18 @@ fn same_batch(
     gate: &mut PreparationRendezvous,
     intent: &DirectIntent,
 ) -> Result<()> {
-    // Worker intentionally serializes preparation within one NodeExecution. Two
-    // Contexts on the same BE allow its two workers to progress independently.
-    let slow = connect_declared(context, intent, 0, 0)?;
-    let fast = connect_declared(context, intent, 1, 0)?;
-    let slow_create = receiver(&slow, 1);
-    let fast_create = receiver(&fast, 2);
-    // One data batch spans two different node executions. Each needs its
-    // own accepted header before that mixed batch can legally be sent.
-    for session in [&slow, &fast] {
-        let header = session
-            .creation_header
-            .clone()
-            .context("missing preparation header")?;
-        let receipt = session.apply_header(header, "admit mixed-batch participant")?;
-        ensure!(
-            outcome(&receipt)? == proto::TaskOperationOutcome::Accepted,
-            "unexpected mixed batch header receipt: {receipt:?}"
-        );
-    }
+    let session = connect_declared(context, intent, 0, 0)?;
+    let slow_create = receiver(&session, 1);
+    let fast_create = receiver(&session, 2);
+    let header = session
+        .creation_header
+        .clone()
+        .context("missing preparation header")?;
+    let receipt = session.apply_header(header, "admit one NodeExecution for both Tasks")?;
+    ensure!(
+        outcome(&receipt)? == proto::TaskOperationOutcome::Accepted,
+        "unexpected NodeExecution header receipt: {receipt:?}"
+    );
     let operations = vec![slow_create.operation(), fast_create.operation()];
     let operation_ids = operations
         .iter()
@@ -359,8 +352,8 @@ fn same_batch(
         })
         .collect::<Vec<_>>();
     let response = raw_apply_task_operations_until(
-        &slow.connector,
-        &slow.authorization,
+        &session.connector,
+        &session.authorization,
         operations,
         intent.deadline,
     )?;
@@ -406,10 +399,10 @@ fn same_batch(
     let mut held_fast = None;
     for _ in 0..2 {
         let (marker, stream) = gate.capture(context)?;
-        if marker == gate.marker(&slow, &slow_create) {
+        if marker == gate.marker(&session, &slow_create) {
             ensure!(held_slow.is_none(), "slow preparation entered twice");
             held_slow = Some(PreparationHold(Some(stream), context.deadline()));
-        } else if marker == gate.marker(&fast, &fast_create) {
+        } else if marker == gate.marker(&session, &fast_create) {
             ensure!(held_fast.is_none(), "fast preparation entered twice");
             held_fast = Some(PreparationHold(Some(stream), context.deadline()));
         } else {
@@ -418,25 +411,32 @@ fn same_batch(
     }
     let mut held_slow = held_slow.context("slow batch item did not enter")?;
     let mut held_fast = held_fast.context("fast batch item did not enter")?;
+    // The two exact preparation threads are inside the gate at the same
+    // time. The order in which the listener accepted them is immaterial.
     let full = await_snapshot(context, 2, 0, 2)?;
+    context.action(format!(
+        "BE {} query {}:{}:1 held Tasks 1 and 2 in preparation concurrently with {full:?}",
+        session.backend, session.query_id.hi, session.query_id.lo
+    ));
     ensure!(
         full.worker_limit == 2 && full.bytes > 0,
         "same batch did not use two charged workers: {full:?}"
     );
     held_fast.release()?;
-    await_installed(context, &fast, &fast_create)?;
-    assert_still_preparing(&slow, &slow_create)?;
+    await_installed(context, &session, &fast_create)?;
+    assert_still_preparing(&session, &slow_create)?;
     let remaining = await_snapshot(context, 1, 0, 1)?;
     ensure!(
         remaining.bytes > 0 && remaining.bytes < full.bytes,
         "fast exit returned the wrong input charges: full={full:?}, remaining={remaining:?}"
     );
-    context.action(format!("S3 one authenticated ApplyBatch returned two ordered Accepted receipts before either held preparation exited; fast sibling Installed while slow remained Preparing, charged positions/workers 2->1 and bytes {}->{}", full.bytes, remaining.bytes));
+    context.action(format!("The batch accepted both Tasks in order. Task 2 installed while Task 1 was still preparing. Charged positions and workers fell from two to one and bytes from {} to {}.", full.bytes, remaining.bytes));
     held_slow.release()?;
-    await_installed(context, &slow, &slow_create)?;
+    await_installed(context, &session, &slow_create)?;
     await_snapshot(context, 0, 0, 0)?;
-    finish(context, &slow, &[slow_create])?;
-    finish(context, &fast, &[fast_create])?;
+    finish(context, &session, &[slow_create, fast_create])?;
+    context
+        .action("Both Tasks installed and reported Canceled with final counters after one Release");
     gate.ensure_no_pending()?;
     Ok(())
 }
@@ -489,7 +489,7 @@ fn fifo_capacity(
     ensure_accepted(&b, &b2)?;
     let full = await_snapshot(context, 5, 4, 1)?;
     ensure!(
-        full.worker_limit == 1 && full.bytes > 0 && full.waiting == 0,
+        full.worker_limit == 1 && full.bytes > 0 && full.waiting == full.queued,
         "incorrect held and queued jobs: {full:?}"
     );
     let mut bytes = full.bytes;
@@ -522,18 +522,46 @@ fn fifo_capacity(
     let queued = receiver(&canceled, 2);
     first_receiver(&canceled, &first)?;
     gate.await_entered(context, &canceled, &first)?;
+    let running = await_snapshot(context, 1, 0, 1)?;
     ensure_accepted(&canceled, &queued)?;
     let held = await_snapshot(context, 2, 1, 1)?;
+    let identities = [raw_create_identity(&first), raw_create_identity(&queued)];
+    let cancel = session_control(
+        &canceled,
+        proto::task_control_operation::Control::CancelTask(proto::CancelTaskRequest {
+            identity: Some(identities[1].clone()),
+            reason: proto::TaskCancelReason::UpstreamNoLongerNeeded as i32,
+        }),
+    )?;
+    ensure!(
+        outcome(&cancel)? == proto::TaskOperationOutcome::Accepted
+            && matches!(receipt_verdict(&cancel)?.ack.as_ref(),
+                Some(proto::task_operation_verdict::Ack::CancelTask(status))
+                if status.identity.as_ref() == Some(&identities[1])),
+        "queued Task cancellation was not accepted: {cancel:?}"
+    );
+    let after_cancel = await_snapshot(context, 1, 0, 1)?;
+    ensure!(
+        after_cancel.bytes == running.bytes && running.bytes < held.bytes,
+        "canceling Task 2 must return only its queued input: {running:?}, {held:?}, {after_cancel:?}"
+    );
+    observe_task_terminal_and_stopped(
+        context,
+        &canceled,
+        &identities[1],
+        proto::TaskState::Canceled,
+    )?;
+    assert_still_preparing(&canceled, &first)?;
+    context.action(format!("Queued Task 2 stopped before Release with Task 1 still held. Preparation changed from {held:?} to {after_cancel:?}"));
     let closure = release_session(&canceled)?;
-    let identities = vec![raw_create_identity(&first), raw_create_identity(&queued)];
     ensure!(
         closure.0 == proto::TaskOperationOutcome::Accepted,
-        "Release failed to seal a running and queued preparation"
+        "Release failed to seal the remaining preparation"
     );
-    let after_release = await_snapshot(context, 2, 1, 1)?;
+    let after_release = await_snapshot(context, 1, 0, 1)?;
     ensure!(
-        after_release.bytes == held.bytes,
-        "Release returned held preparation bytes before real exit"
+        after_release.bytes == running.bytes,
+        "Release refunded the running input while its worker remained held"
     );
     ensure!(
         outcome(&canceled.apply(
@@ -546,7 +574,7 @@ fn fifo_capacity(
     await_snapshot(context, 0, 0, 0)?;
     gate.ensure_no_pending()?;
     observe_all_canceled_and_stopped(context, &canceled, &identities)?;
-    context.action("Release during post-Accepted preparation retained exact P/count/bytes until job exit; queued canceled task never entered host; covered stream proved Canceled and actual_stopped for both identities after Release");
+    context.action("Release preserved the running input until actual exit. Both Tasks stopped and the queued Task never entered the host.");
     Ok(())
 }
 
@@ -559,6 +587,7 @@ fn byte_capacity(
     let first = receiver(&session, 1);
     first_receiver(&session, &first)?;
     gate.await_entered(context, &session, &first)?;
+    let running = await_snapshot(context, 1, 0, 1)?;
     let mut accepted = vec![first];
     for number in 2..=32 {
         let next = receiver(&session, number);
@@ -567,8 +596,8 @@ fn byte_capacity(
     }
     let full = await_snapshot(context, accepted.len(), accepted.len() - 1, 1)?;
     ensure!(
-        full.bytes > 2048 && full.waiting == 0,
-        "queued input must exceed the former byte ceiling: {full:?}"
+        full.bytes > running.bytes && running.bytes > 0 && full.waiting == full.queued,
+        "queued inputs must add to the held preparation charge: {full:?}"
     );
     let closure = release_session(&session)?;
     let identities = accepted.iter().map(raw_create_identity).collect::<Vec<_>>();
@@ -576,16 +605,17 @@ fn byte_capacity(
         closure.0 == proto::TaskOperationOutcome::Accepted,
         "Release failed to seal accepted identities"
     );
-    let canceled = await_snapshot(context, accepted.len(), accepted.len() - 1, 1)?;
+    let canceled = await_snapshot(context, 1, 0, 1)?;
     ensure!(
-        canceled.bytes == full.bytes,
-        "normal stop prematurely returned byte charges"
+        canceled.bytes == running.bytes && running.bytes < full.bytes,
+        "queued input charges outlived withdrawal or running input was released too early"
     );
+    context.action(format!("Release withdrew all {} queued Tasks while Task 1 retained its original {} bytes. Preparation changed from {full:?} to {canceled:?}", accepted.len() - 1, running.bytes));
     gate.release()?;
     await_snapshot(context, 0, 0, 0)?;
     gate.ensure_no_pending()?;
     observe_all_canceled_and_stopped(context, &session, &identities)?;
-    context.action(format!("Accepted {} jobs retaining {} bytes behind one blocked worker. Cancellation preserved input until exit and no queued job entered the host.", accepted.len(), full.bytes));
+    context.action(format!("All {} Tasks reported cancellation and actual stop. The original {} input bytes were returned.", accepted.len(), full.bytes));
     Ok(())
 }
 
@@ -688,7 +718,7 @@ pub(super) fn await_snapshot_at(
 ) -> Result<Snapshot> {
     loop {
         if let Some(snapshot) = scrape(context, index)?
-            && snapshot.waiting == 0
+            && snapshot.waiting == queued
             && (snapshot.positions, snapshot.queued, snapshot.workers)
                 == (positions, queued, workers)
         {

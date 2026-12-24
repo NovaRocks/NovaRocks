@@ -1,5 +1,3 @@
-mod worker_node_config;
-
 use std::fmt;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -41,29 +39,11 @@ use novarocks_execution::runtime::task::io::{
     ExchangeReceiverPort, ExecutionRuntimeExchangeReceiverPort,
 };
 #[cfg(test)]
-use novarocks_execution_types::task_execution::creation::TaskCreationInput;
-#[cfg(test)]
-use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
-#[cfg(test)]
 use novarocks_execution_types::task_execution::identity::NodeExecutionRef;
-#[cfg(test)]
-use novarocks_execution_types::task_execution::operation::{
-    NodeExecutionDomainUpdate, TaskDomainUpdate,
-};
-#[cfg(test)]
-use novarocks_execution_types::task_execution::status::TaskFailureCategory;
 use novarocks_http_access::{NodeInfo, NodeInfoLifecycle};
 use novarocks_node_management::management_http::{ManagementWork, MetricsHttpServer};
 use novarocks_node_management::role_stop::RoleStop;
 use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
-#[cfg(test)]
-use novarocks_worker::FinalNodeExecutionEvidence;
-#[cfg(test)]
-use novarocks_worker::NodeExecutionHost;
-#[cfg(test)]
-use novarocks_worker::TaskStatusReporter;
-#[cfg(test)]
-use novarocks_worker::{HostRejection, RunnableTask, SharedFactsRequest, TaskExecutionHost};
 use novarocks_worker::{WorkerNodeRuntime, WorkerTaskControl};
 use novarocks_worker_execution::root_result_session::{RootProducerLimits, RootProducerPool};
 use novarocks_worker_execution::runtime_filter_envelope::WorkerRuntimeFilterEnvelopeIngress;
@@ -252,7 +232,6 @@ pub struct WorkerApplicationHost {
     execution_runtime: Arc<ExecutionRuntime>,
     memory_pump: Option<PoolNotificationPump>,
     root_producer_pool: Arc<RootProducerPool>,
-    task_completion_supervisor: Arc<novarocks_worker::TaskCompletionSupervisor>,
     worker_node: WorkerNodeRuntime,
     metrics_http_server: novarocks_node_management::management_http::PrimaryHttpServers,
     process_descriptor: WorkerProcessDescriptor,
@@ -279,7 +258,6 @@ struct WorkerApplicationServices {
     exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
     worker_node: WorkerNodeRuntime,
     task_control: WorkerTaskControl,
-    task_completion_supervisor: Arc<novarocks_worker::TaskCompletionSupervisor>,
     task_execution_ingress: Arc<dyn TaskExecutionIngress>,
     /// The task substrate's exchange-destination authority. The RPC data
     /// plane needs it directly: without it no created task can receive an
@@ -291,143 +269,6 @@ struct WorkerApplicationServices {
     /// install is the only place a task-protocol query's participant exists.
     node_execution_host:
         Arc<novarocks_worker_execution::worker_task_execution::WorkerNodeExecutionHost>,
-}
-
-/// What the two unrouted hosts below report.
-#[cfg(test)]
-const UNROUTED_DETAIL: &str = "the task protocol has no execution binding in this process";
-
-#[cfg(test)]
-#[derive(Debug)]
-struct UnroutedBinding;
-#[cfg(test)]
-impl std::fmt::Display for UnroutedBinding {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(UNROUTED_DETAIL)
-    }
-}
-#[cfg(test)]
-impl std::error::Error for UnroutedBinding {}
-#[cfg(test)]
-impl novarocks_execution_types::failure::FailureProjection for UnroutedBinding {
-    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
-        use novarocks_execution_types::failure::*;
-        FailureFact::new(
-            FailureClass::Dependency,
-            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(60000).unwrap()),
-        )
-    }
-}
-
-/// The node execution half of the execution binding the task protocol owner
-/// does not have yet.
-///
-/// The protocol is reachable over the wire, but the fragment-based lifecycle
-/// stack still owns every query, so nothing in this process can materialize
-/// shared facts, install a receiver, or start a worker on the owner's behalf.
-/// Refusing each of those explicitly is what keeps the gap visible: an
-/// establish or a create is answered with a typed refusal, while every
-/// decision the owner makes on its own — termination, observation, retention —
-/// keeps working. Binding this to real execution is a separate step.
-/// A host that installs nothing, for the one test that drives the deadline
-/// tick without binding a fragment.
-#[cfg(test)]
-struct UnroutedNodeExecutionHost;
-
-#[cfg(test)]
-impl NodeExecutionHost for UnroutedNodeExecutionHost {
-    fn materialize(&self, _request: SharedFactsRequest<'_>) -> Result<(), HostRejection> {
-        Err(HostRejection::from_domain(
-            TaskFailureCategory::Internal,
-            UnroutedBinding,
-        ))
-    }
-
-    fn release(&self, _node_execution: NodeExecutionRef) -> FinalNodeExecutionEvidence {
-        FinalNodeExecutionEvidence::none()
-    }
-
-    fn advance_shared_domain(
-        &self,
-        _node_execution: NodeExecutionRef,
-        _domain: &NodeExecutionDomainUpdate,
-    ) -> Result<(), HostRejection> {
-        Err(HostRejection::from_domain(
-            TaskFailureCategory::Internal,
-            UnroutedBinding,
-        ))
-    }
-}
-
-/// The task half of the same missing binding.
-#[cfg(test)]
-struct UnroutedTaskExecutionHost;
-
-#[cfg(test)]
-impl TaskExecutionHost for UnroutedTaskExecutionHost {
-    fn close_node_execution_admission(&self, _node_execution: NodeExecutionRef) {}
-
-    fn forget_node_execution_admission(&self, _node_execution: NodeExecutionRef) {}
-
-    fn install_receiver(
-        &self,
-        _descriptor: &TaskDescriptor,
-        _input: TaskCreationInput,
-        _preparation_stop: novarocks_worker::TaskPreparationContext<'_>,
-    ) -> Result<novarocks_worker::PreparedTaskInstallation, HostRejection> {
-        Err(HostRejection::from_domain(
-            TaskFailureCategory::Internal,
-            UnroutedBinding,
-        ))
-    }
-
-    fn remove_receiver(&self, _descriptor: &TaskDescriptor) {}
-
-    fn retire_receiver_checked(
-        &self,
-        _descriptor: &TaskDescriptor,
-        _retirement: novarocks_worker::TaskIngressRetirement,
-    ) -> Result<(), HostRejection> {
-        Err(HostRejection::from_domain(
-            TaskFailureCategory::Internal,
-            UnroutedBinding,
-        ))
-    }
-
-    fn install_inbound_capability(
-        &self,
-        _descriptor: &TaskDescriptor,
-    ) -> Result<(), HostRejection> {
-        Err(HostRejection::from_domain(
-            TaskFailureCategory::Internal,
-            UnroutedBinding,
-        ))
-    }
-
-    fn remove_inbound_capability(&self, _descriptor: &TaskDescriptor) {}
-
-    fn submit_runnable(
-        &self,
-        _descriptor: &TaskDescriptor,
-        _reporter: TaskStatusReporter,
-    ) -> Result<Arc<dyn RunnableTask>, HostRejection> {
-        Err(HostRejection::from_domain(
-            TaskFailureCategory::Internal,
-            UnroutedBinding,
-        ))
-    }
-
-    fn apply_task_domain(
-        &self,
-        _descriptor: &TaskDescriptor,
-        _domain: &TaskDomainUpdate,
-        _operation: novarocks_execution_types::TaskOperationId,
-    ) -> Result<novarocks_execution_types::TaskDomainApplication, HostRejection> {
-        Err(HostRejection::from_domain(
-            TaskFailureCategory::Internal,
-            UnroutedBinding,
-        ))
-    }
 }
 
 struct BackendExecutionRuntimeInput {
@@ -457,30 +298,6 @@ impl BackendExecutionRuntimeInput {
     }
 }
 
-fn node_workers(
-    rpc_ingress: novarocks_worker_rpc::rpc_server::RpcIngressConfig,
-    preparation_limits: novarocks_worker::TaskPreparationLimits,
-) -> Result<novarocks_worker::NodeWorkers, WorkerApplicationError> {
-    let worker_count = |count| {
-        std::num::NonZeroUsize::new(count).ok_or_else(|| {
-            WorkerApplicationError::new(
-                WorkerApplicationErrorKind::Configuration,
-                "Worker physical executor count must be positive",
-            )
-        })
-    };
-    Ok(novarocks_worker::NodeWorkers {
-        pollers: worker_count(1)?,
-        node_execution_materialization: worker_count(rpc_ingress.control_worker_threads)?,
-        node_execution_cleanup: worker_count(rpc_ingress.control_worker_threads)?,
-        establish_getters: worker_count(rpc_ingress.worker_threads)?,
-        establish_cleanup: worker_count(rpc_ingress.control_worker_threads)?,
-        loading: worker_count(preparation_limits.workers())?,
-        preparation: worker_count(preparation_limits.workers())?,
-        lifecycle: worker_count(rpc_ingress.control_worker_threads)?,
-    })
-}
-
 #[expect(
     clippy::too_many_arguments,
     reason = "Role composition keeps the independent runtime inputs explicit."
@@ -501,7 +318,7 @@ fn compose_worker_application_services(
     catalog_deployment: Option<BackendCatalogDeployment>,
     execution_role_binding_factories: &[Arc<dyn ConnectorExecutionRoleBindingFactory>],
     static_plan_interpreter: CompiledStaticPlan,
-    rpc_ingress: novarocks_worker_rpc::rpc_server::RpcIngressConfig,
+    coordination: novarocks_coordination_runtime::CoordinationExecutor,
     #[cfg(novarocks_dev_controls)] test_session: Option<
         &crate::worker_test_session::BackendTestSession,
     >,
@@ -671,8 +488,6 @@ fn compose_worker_application_services(
             format!("compose bounded root producer pool: {error}"),
         )
     })?;
-    let task_completion_supervisor =
-        novarocks_worker::TaskCompletionSupervisor::start(data_runtime.handle().clone());
     tracing::info!(
         static_plan_interpreter = "compiled_package",
         "composed the backend static plan interpreter"
@@ -706,7 +521,6 @@ fn compose_worker_application_services(
             Arc::clone(&exchange_receiver_port),
             Arc::clone(&execution_runtime),
             scan_stream_host,
-            Arc::clone(&task_completion_supervisor),
         );
     #[cfg(novarocks_dev_controls)]
     let execution_host = match test_session {
@@ -714,15 +528,6 @@ fn compose_worker_application_services(
         None => execution_host,
     };
     let execution_host = Arc::new(execution_host);
-    let resolved = worker_node_config::ResolvedWorkerNodeConfig::try_new(
-        task_client_timeout,
-        task_info_max_age,
-        preparation_limits,
-        node_workers(rpc_ingress, preparation_limits)?,
-    )
-    .map_err(|error| {
-        WorkerApplicationError::new(WorkerApplicationErrorKind::Configuration, error.to_string())
-    })?;
     let worker_node = WorkerNodeRuntime::start_prepared(novarocks_worker::WorkerNodeConfig {
         observation: novarocks_worker_rpc::worker_node_projection::observation_projection(),
         backend: worker_process_id,
@@ -730,14 +535,16 @@ fn compose_worker_application_services(
         node_execution_factory: rpc_node_execution_host.clone(),
         execution: execution_host,
         execution_ports,
-        control: resolved.control,
-        node_execution: resolved.node_execution,
-        geometry: resolved.geometry,
-        workers: resolved.workers,
+        node_execution: novarocks_worker::NodeExecutionConfig {
+            client_timeout: task_client_timeout,
+            info_max_age: task_info_max_age,
+            metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
+        },
+        preparation: preparation_limits,
+        coordination,
+        data: data_runtime.handle().clone(),
     })
     .map_err(|original| {
-        // The refusal retains every supplied or partly started original owner.
-        // Startup is fatal; the error must not drop a detached runtime.
         WorkerApplicationError::new(WorkerApplicationErrorKind::Start, original.to_string())
     })?;
     let task_control = worker_node.task_control();
@@ -776,7 +583,6 @@ fn compose_worker_application_services(
         exchange_receiver_port,
         worker_node,
         task_control,
-        task_completion_supervisor,
         task_execution_ingress,
         task_inbound_capabilities: inbound_capabilities,
         node_execution_host: rpc_node_execution_host,
@@ -930,13 +736,7 @@ impl WorkerApplicationHost {
                 )))
             }
         };
-        if let Some(detail) = self.task_completion_supervisor.poll_failure() {
-            novarocks_process_stop::stop(
-                novarocks_process_stop::Category::SharedCorruption,
-                "task_completion",
-                &detail,
-            );
-        }
+
         observe("grpc_listener", self.grpc_server.poll_failure())
             .or_else(|| {
                 observe(
@@ -1027,11 +827,18 @@ impl WorkerApplicationHost {
             return None;
         }
         require_worker_drain(admission, &listener_shutdown);
+        #[cfg(novarocks_dev_controls)]
+        if self.test_session.is_some() && listener_shutdown.is_ok() {
+            tracing::info!(
+                "{} pid={}",
+                novarocks_observation_markers::WORKER_RPC_LISTENERS_CLOSED,
+                std::process::id()
+            );
+        }
         let node_result = shutdown_worker(
             self.worker_node,
             &self.root_producer_pool,
             &self.execution_runtime,
-            &self.task_completion_supervisor,
             deadline,
         );
         #[cfg(novarocks_dev_controls)]
@@ -1198,7 +1005,7 @@ impl WorkerApplicationHost {
             catalog_deployment,
             &execution_role_binding_factories,
             static_plan_interpreter,
-            rpc_ingress,
+            coordination.clone(),
             #[cfg(novarocks_dev_controls)]
             test_session.as_ref(),
         )?;
@@ -1514,7 +1321,6 @@ impl WorkerApplicationHost {
                     services.worker_node,
                     &services.root_producer_pool,
                     &services.execution_runtime,
-                    &services.task_completion_supervisor,
                     None,
                 );
                 #[cfg(novarocks_dev_controls)]
@@ -1556,7 +1362,6 @@ impl WorkerApplicationHost {
             execution_runtime: services.execution_runtime,
             memory_pump: services.memory_pump,
             root_producer_pool: services.root_producer_pool,
-            task_completion_supervisor: services.task_completion_supervisor,
             worker_node: services.worker_node,
             metrics_http_server,
             process_descriptor,
@@ -1612,14 +1417,8 @@ fn shutdown_worker(
     worker_node: WorkerNodeRuntime,
     root_producers: &RootProducerPool,
     execution: &ExecutionRuntime,
-    completions: &novarocks_worker::TaskCompletionSupervisor,
     deadline: Option<std::time::Instant>,
 ) -> Result<(), String> {
-    let expired = || deadline.is_some_and(|at| std::time::Instant::now() >= at);
-    if expired() {
-        std::mem::forget(worker_node);
-        return Err("process shutdown expired before actual ingress confirmation".into());
-    }
     worker_node
         .confirm_ingress_closed()
         .unwrap_or_else(|error| {
@@ -1629,8 +1428,18 @@ fn shutdown_worker(
                 &format!("Worker Node refused actual RPC ingress closure: {error}"),
             );
         });
-    // All original input bodies have left; then join the producer/driver and
-    // sink owners before collecting their completion facts from the Worker.
+    // Retiring Tasks still call the original Root, Driver and Sink owners.
+    let nodes = match deadline {
+        Some(at) => worker_node.drain_until(at),
+        None => worker_node.drain_and_join(),
+    };
+    let nodes = nodes.map_err(|(error, original)| {
+        std::mem::forget(original);
+        error.to_string()
+    });
+    if nodes.is_ok() {
+        observe_shutdown("worker_node_joined");
+    }
     let producers = root_producers.shutdown();
     observe_shutdown("root_producers_joined");
     let drivers = execution
@@ -1641,23 +1450,9 @@ fn shutdown_worker(
         .shutdown_sink_io()
         .map_err(|cause| cause.safe_detail().to_string());
     observe_shutdown("sink_io_joined");
-    let completions = completions.shutdown();
-    observe_shutdown("completion_supervisor_joined");
-    if let Err((error, original)) = worker_node.drain_and_join() {
-        let _original = std::mem::ManuallyDrop::new(original);
-        if expired() {
-            return Err("process shutdown expired during node join".into());
-        }
-        novarocks_process_stop::stop(
-            novarocks_process_stop::Category::SharedCorruption,
-            "worker_node",
-            &format!("physical join failed: {error}"),
-        );
-    }
-    observe_shutdown("worker_node_joined");
     combine_shutdown_results(
-        combine_shutdown_results(producers, drivers),
-        combine_shutdown_results(sink, completions),
+        combine_shutdown_results(nodes, producers),
+        combine_shutdown_results(drivers, sink),
     )
 }
 

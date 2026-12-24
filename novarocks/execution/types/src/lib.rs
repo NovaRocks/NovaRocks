@@ -28,7 +28,7 @@ pub mod descriptor;
 pub mod domain;
 pub mod exchange_flow;
 mod exchange_input_order;
-pub mod finisher;
+
 pub mod identity;
 pub mod local_memory;
 pub mod membership;
@@ -81,7 +81,7 @@ pub use descriptor::*;
 pub use domain::*;
 pub use exchange_flow::*;
 pub use exchange_input_order::ExchangeInputOrder;
-pub use finisher::*;
+
 pub use identity::*;
 pub use membership::*;
 pub use novarocks_failure_types as failure;

@@ -1669,14 +1669,15 @@ fn deep_wide_query(table: &str, observe: bool) -> String {
     let even_wide = wide(41);
     let odd_wide = wide(73);
     if observe {
-        // The VALUES side supplies the complete constant inputs. The scan side
-        // allows the joined values to cross the same distributed TopN cut.
+        // Every scan key matches a VALUES row. Preserve the distributed scan
+        // on the left so only the constant side can be broadcast. Include
+        // the right key in the sort so the TopN needs the joined rows.
         return format!(
             "SELECT n, deep{leaf} AS leaf, wide[{ROW_WIDTH}][{ROW_WIDTH}] AS corner \
-             FROM (SELECT n, deep, wide FROM {table} JOIN \
+             FROM (SELECT n, deep, wide FROM {table} LEFT JOIN \
                    (VALUES (BIGINT '0',{even},{even_wide}), (BIGINT '1',{odd},{odd_wide}), \
                            (BIGINT '9',{null},{odd_wide})) original(k,deep,wide) \
-                   ON (CASE WHEN n=9 THEN 9 ELSE n%2 END)=k ORDER BY n LIMIT 9) t ORDER BY n"
+                   ON (CASE WHEN n=9 THEN 9 ELSE n%2 END)=k ORDER BY n, k LIMIT 9) t ORDER BY n"
         );
     }
     format!(
@@ -1701,8 +1702,18 @@ fn deep_wide_pages(
         context.deadline(),
         &root,
     )?;
+    // Keep the joined values distributed until the TopN exchange. The
+    // contract plan and observed statement must use the same distribution.
+    let (client, distribution) = if selected.is_some() {
+        (
+            client.with_session(&[("x-trino-session", "join_distribution_type=BROADCAST")]),
+            ", join_distribution_type = 'BROADCAST'",
+        )
+    } else {
+        (client, "")
+    };
     let explain = session.execute(format!(
-        "EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT' {query}"
+        "EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'{distribution} {query}"
     ))?;
     let mut plan_text = String::new();
     for row in &explain.rows {

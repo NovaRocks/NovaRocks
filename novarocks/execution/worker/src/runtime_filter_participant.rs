@@ -93,7 +93,7 @@ impl WorkerRuntimeFilterParticipantFactory {
         &self,
         execution_id: QueryExecutionId,
         contribution: DecodedRuntimeFilterContribution,
-        sender_work: novarocks_worker::RuntimeFilterSenderWork,
+        launch: crate::runtime_filter_sender::RuntimeFilterLaunch,
     ) -> Result<Arc<RuntimeFilterParticipant>, RuntimeFilterContractError> {
         let query_id = UniqueId::new(
             execution_id.query_id().high(),
@@ -120,11 +120,7 @@ impl WorkerRuntimeFilterParticipantFactory {
                 "invalid runtime filter transport policy: {error:?}"
             ))
         })?;
-        let scope = sender_work.memory_context().ok_or_else(|| {
-            RuntimeFilterContractError::invalid_contract(
-                "runtime filter installation requires the NodeExecution memory scope",
-            )
-        })?;
+        let scope = &launch.memory;
         let delivery = RuntimeFilterMemoryDelivery::for_context(scope.clone());
         let state =
             WorkerRuntimeFilterParticipant::from_install_with_memory(&install, delivery.clone())?;
@@ -137,14 +133,14 @@ impl WorkerRuntimeFilterParticipantFactory {
                 transport_policy,
                 transport.sink(),
             )?;
-            let reporter = sender_work.delivery_failure_reporter();
+            let reporter = launch.delivery_failure_reporter();
             Ok::<_, RuntimeFilterContractError>((participant, transport, reporter))
         };
         let (participant, transport, reporter) = delivery
             .prepare(prepare)
             .map_err(RuntimeFilterContractError::from_memory_failure)??;
         delivery.install_failure_reporter(reporter);
-        transport.start_with_memory(sender_work, delivery);
+        transport.start_with_memory(launch, delivery);
         Ok(participant)
     }
 }
@@ -582,6 +578,12 @@ impl RuntimeFilterParticipant {
             identity.producer_binding_id(),
             identity.task_key(),
         )
+    }
+
+    /// The terminal snapshot has been captured. Stop accepting new sends
+    /// while preserving the installed participant until the sender joins.
+    pub(crate) fn shutdown_sender(&self) {
+        self.outbound.transport_sink.shutdown();
     }
 
     pub fn close(&self, reason: QueryTerminationReason) -> Result<(), RuntimeFilterContractError> {

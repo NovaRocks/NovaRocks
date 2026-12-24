@@ -295,13 +295,13 @@ fn a_release_receipt_does_not_settle_the_third_unresolved_create() {
         }
     }));
 }
-fn ingress_busy(op: &OperationIntent) -> OperationReply {
+fn preflight_refusal(op: &OperationIntent) -> OperationReply {
     OperationReply {
         operation_id: op.operation_id(),
         kind: op.kind(),
         result: OperationReplyResult::Local {
             result: LocalDispatchResult::IngressRejected(
-                crate::operation::IngressRejection::HandoffBlocked,
+                crate::operation::IngressRejection::RequestPreflight,
             ),
             failure: None,
             protocol_failure: None,
@@ -311,7 +311,7 @@ fn ingress_busy(op: &OperationIntent) -> OperationReply {
 }
 
 #[test]
-fn busy_first_batch_preserves_the_original_deadline_and_prior_uncertainty() {
+fn preflight_refusal_stops_retries_and_preserves_prior_uncertainty() {
     for prior_unknown in [false, true] {
         let (mut core, initial) = boot(start());
         let (mut send, batch) = batches(&initial).next().unwrap();
@@ -333,11 +333,16 @@ fn busy_first_batch_preserves_the_original_deadline_and_prior_uncertainty() {
                 .unwrap();
             send = batches(&step).next().unwrap().0;
         }
-        let step = submit(&mut core, send, ingress_busy(header));
+        let step = submit(&mut core, send, preflight_refusal(header));
         assert!(step.effects.iter().any(|effect| matches!(&effect.body,
             EffectBody::Port(m) if matches!(m.body, Output::HeaderDispatch { settlement: Settlement::PreWorkerRejected, .. }))));
-        let step = submit(&mut core, send, ingress_busy(item));
-        assert!(!step.stop_producing && batches(&step).next().is_none());
+        let step = submit(&mut core, send, preflight_refusal(item));
+        assert!(!batches(&step).any(|(_, b)| {
+            b.header().is_some()
+                || b.items()
+                    .iter()
+                    .any(|next| next.operation_id() == item.operation_id())
+        }));
         assert_eq!(
             core.execution
                 .remote_node_execution(p)
@@ -352,17 +357,6 @@ fn busy_first_batch_preserves_the_original_deadline_and_prior_uncertainty() {
                 .may_contribute(),
             prior_unknown
         );
-        let due = core.next_deadline().unwrap();
-        assert!(due > core.now && due < batch.deadline);
-        let replay = core.turn(due, AttemptInput::Timer).unwrap();
-        let (next, retried) = batches(&replay).next().unwrap();
-        assert_ne!(next, send);
-        assert_eq!(retried.deadline, batch.deadline);
-        assert_eq!(
-            retried.header().unwrap().operation_id(),
-            header.operation_id()
-        );
-        assert_eq!(retried.items()[0].operation_id(), item.operation_id());
     }
 }
 

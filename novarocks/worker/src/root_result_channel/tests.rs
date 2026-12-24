@@ -297,10 +297,26 @@ fn with_watermark(output: FrozenRootOutput, watermark: usize) -> Arc<RootResultC
     )
     .unwrap()
 }
+struct ExitWake(std::sync::mpsc::Sender<()>);
+
+impl std::task::Wake for ExitWake {
+    fn wake(self: Arc<Self>) {
+        self.0.send(()).unwrap();
+    }
+}
+
+fn bind_exit(channel: &RootResultChannel) -> std::sync::mpsc::Receiver<()> {
+    let (send, recv) = std::sync::mpsc::channel();
+    channel
+        .bind_exit_waker(Arc::new(ExitWake(send)).into())
+        .unwrap();
+    recv
+}
+
 #[test]
 fn notification_exit_wakes_after_an_early_physical_idle_check() {
     let channel = channel(FrozenRootOutput::CountOnly);
-    let notice = channel.notification_exit_notice();
+    let wake = bind_exit(&channel);
     let (entered, callback_entered) = std::sync::mpsc::sync_channel(0);
     let (release, callback_release) = std::sync::mpsc::sync_channel(0);
     let callback_release = Mutex::new(callback_release);
@@ -320,19 +336,11 @@ fn notification_exit_wakes_after_an_early_physical_idle_check() {
         callback_entered.recv().unwrap();
         // The real custodian ran while the callback still held its batch.
         // Its check cannot claim idle, and no unrelated owner will wake it.
-        let observed = notice.version();
         assert!(!channel.physical_idle());
         release.send(()).unwrap();
-        notice
-            .ready
-            .wait_after_timeout(observed, Duration::from_secs(2));
-        let notified = notice.version() > observed;
+        wake.recv_timeout(Duration::from_secs(2)).unwrap();
         let idle_before_join = channel.physical_idle();
         notification.join().unwrap();
-        assert!(
-            notified,
-            "the last notification holder must signal readiness"
-        );
         assert!(
             idle_before_join,
             "recheck must precede joining the notifier"
@@ -345,8 +353,7 @@ fn notification_exit_wakes_after_an_early_physical_idle_check() {
 #[test]
 fn notification_exit_before_wait_retains_its_readiness() {
     let channel = channel(FrozenRootOutput::CountOnly);
-    let notice = channel.notification_exit_notice();
-    let observed = notice.version();
+    let wake = bind_exit(&channel);
     let (entered, callback_entered) = std::sync::mpsc::sync_channel(0);
     let (release, callback_release) = std::sync::mpsc::sync_channel(0);
     let callback_release = Mutex::new(callback_release);
@@ -364,16 +371,9 @@ fn notification_exit_before_wait_retains_its_readiness() {
         assert!(!channel.physical_idle());
         release.send(()).unwrap();
         batch_finished.recv().unwrap();
-        // Exit precedes wait enrollment. The shared version order preserves
-        // the wake; the complete predicate already permits retirement.
-        let advanced_before_wait = notice.version() > observed;
-        let idle_before_join = channel.physical_idle();
-        notice
-            .ready
-            .wait_after_timeout(observed, Duration::from_millis(20));
+        wake.try_recv().expect("callback retired before enrollment");
+        assert!(channel.physical_idle());
         notification.join().unwrap();
-        assert!(advanced_before_wait, "an exit cannot be an ephemeral wake");
-        assert!(idle_before_join);
     });
     drop(subscription);
 }
@@ -381,28 +381,18 @@ fn notification_exit_before_wait_retains_its_readiness() {
 #[test]
 fn unresolved_notification_does_not_publish_positive_exit_readiness() {
     let channel = channel(FrozenRootOutput::CountOnly);
-    let notice = channel.notification_exit_notice();
-    let observed = notice.version();
+    let wake = bind_exit(&channel);
     let subscription = channel.writable_observable().subscribe(Arc::new(|| {
         panic!("original notification callback has unknown exit");
     }));
     channel.physical.wake();
-    assert_eq!(notice.version(), observed);
+    assert!(matches!(
+        wake.try_recv(),
+        Err(std::sync::mpsc::TryRecvError::Empty)
+    ));
     assert!(!channel.physical_idle());
     assert!(!channel.physical.health.is_healthy());
     drop(subscription);
-}
-
-#[test]
-fn notification_exit_notice_observes_the_original_channel() {
-    let channel = channel(FrozenRootOutput::CountOnly);
-    {
-        let notice = channel.notification_exit_notice();
-        let observed = notice.version();
-        channel.physical.wake();
-        assert!(notice.version() > observed);
-    }
-    drop(channel);
 }
 
 #[test]
@@ -1332,4 +1322,137 @@ fn node_execution_cancellation_does_not_replace_explicit_encoder_exit() {
         (0, 1)
     );
     assert!(root.physical_idle());
+}
+
+#[tokio::test]
+async fn installed_root_keeps_the_end_and_commits_ack_even_if_the_observer_leaves() {
+    use crate::coordination::{
+        message::{Inbox, NodeMessage},
+        root::RootCustody,
+    };
+    use novarocks_worker_decisions::node_execution::RootDrainVerdict;
+    let mut inbox = Inbox::default();
+    let roots = RootCustody::default();
+    let channel = channel(FrozenRootOutput::CountOnly);
+    let task = channel.spec().task;
+    let producer = channel.start_producer().unwrap();
+    assert!(roots.adopt(channel.clone()).unwrap().is_none());
+    channel.request_finish().unwrap();
+    channel.publish_end().unwrap();
+    assert!(producer.finish_encoder().is_none());
+    let end = read(&channel, Some(1), 0);
+    let ack = read(&channel, None, 1);
+    let weak = Arc::downgrade(&channel);
+    drop(channel);
+    let held = roots
+        .begin(&end, None, &inbox.sender)
+        .unwrap()
+        .read()
+        .await
+        .unwrap();
+    assert!(matches!(held.reply().outcome, RootReadOutcome::End(_)));
+    let snapshot = roots.try_snapshot(|t| Some(t == task)).unwrap();
+    assert_eq!(snapshot.terminal_task_records, 1);
+    assert_eq!(snapshot.ends_published, 1);
+    assert_eq!(snapshot.ends_acknowledged, 0);
+    let original = roots.begin(&ack, None, &inbox.sender).unwrap();
+    assert!(matches!(
+        roots.begin(&ack, None, &inbox.sender),
+        Err(crate::coordination::root::WorkerRootReadError::Busy(_))
+    ));
+    assert_eq!(original.apply_consumed().unwrap(), 1);
+    drop(original);
+    inbox.mark_batch();
+    let Some(NodeMessage::RootEndAcknowledged {
+        task: identity,
+        reply,
+    }) = inbox.next_in_batch()
+    else {
+        panic!("missing original end acknowledgement")
+    };
+    assert_eq!(identity, task);
+    assert!(
+        reply
+            .commit(RootDrainVerdict::AlreadyTerminal(
+                novarocks_execution_types::TaskState::Finished
+            ))
+            .is_err()
+    );
+    assert!(inbox.next_in_batch().is_none());
+    let mut seals = roots.seal(RootRetentionClose::NodeExecutionReleased);
+    assert_eq!(seals.len(), 1);
+    let seal = seals.pop().unwrap();
+    assert_eq!(seal.task(), task);
+    seal.finish();
+    assert!(
+        roots
+            .seal(RootRetentionClose::NodeExecutionAborted)
+            .is_empty()
+    );
+    let release = roots.wait_for_exit();
+    tokio::pin!(release);
+    assert!(futures::poll!(&mut release).is_pending());
+    drop(held);
+    release.await;
+    assert!(weak.upgrade().is_none());
+    assert_eq!(
+        roots
+            .begin(&ack, None, &inbox.sender)
+            .err()
+            .unwrap()
+            .closed_frontier(),
+        Some(1)
+    );
+}
+
+#[tokio::test]
+async fn end_ack_observes_the_writer_reply_independently_of_its_read_deadline() {
+    use crate::coordination::{
+        message::{Inbox, NodeMessage},
+        root::RootCustody,
+    };
+    use novarocks_execution_types::TaskState;
+    use novarocks_worker_decisions::node_execution::RootDrainVerdict;
+    let roots = RootCustody::default();
+    let mut inbox = Inbox::default();
+    let channel = channel(FrozenRootOutput::CountOnly);
+    let producer = channel.start_producer().unwrap();
+    roots.adopt(channel.clone()).unwrap();
+    channel.request_finish().unwrap();
+    channel.publish_end().unwrap();
+    assert!(producer.finish_encoder().is_none());
+    let end = roots
+        .begin(&read(&channel, Some(1), 0), None, &inbox.sender)
+        .unwrap()
+        .read()
+        .await
+        .unwrap();
+    assert!(matches!(end.reply().outcome, RootReadOutcome::End(_)));
+    drop(end);
+    let original = roots
+        .begin(&read(&channel, None, 1), None, &inbox.sender)
+        .unwrap();
+    original.apply_consumed().unwrap();
+    let mut delivery = original.read().await.unwrap();
+    let mut response = delivery.take_drain_permit().unwrap().submit();
+    assert!(futures::poll!(&mut response).is_pending());
+    inbox.mark_batch();
+    let Some(NodeMessage::RootEndAcknowledged { reply, .. }) = inbox.next_in_batch() else {
+        panic!("missing end acknowledgement")
+    };
+    reply
+        .commit(RootDrainVerdict::AlreadyTerminal(TaskState::Finished))
+        .unwrap();
+    assert!(matches!(
+        response.await,
+        crate::TaskRootDrainOutcome::AlreadyTerminal {
+            state: TaskState::Finished
+        }
+    ));
+    assert!(inbox.next_in_batch().is_none());
+    drop(delivery);
+    for seal in roots.seal(RootRetentionClose::NodeExecutionReleased) {
+        seal.finish()
+    }
+    roots.wait_for_exit().await;
 }

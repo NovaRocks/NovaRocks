@@ -36,3 +36,90 @@ pub fn test_process_memory() -> crate::worker_metrics::ProcessMemoryObservation 
         }),
     }
 }
+
+use novarocks_execution_types::NodeExecutionRef;
+use novarocks_worker::{
+    ManualClock, NodeExecutionConfig, PreparationFailure, PreparationWork, PreparedTask,
+    TaskPreparationLimits, TaskPreparer,
+    {StopToken, WorkerNodeConfig, WorkerNodeRuntime, WorkerTaskControl},
+};
+use std::time::Duration;
+
+struct Unrouted;
+impl novarocks_worker::SharedHostFactory for Unrouted {
+    fn create(
+        self: Arc<Self>,
+        _: NodeExecutionRef,
+        _: novarocks_worker::FilterSenders,
+    ) -> Result<Arc<dyn novarocks_worker::NodeExecutionHostInstance>, novarocks_worker::HostRejection>
+    {
+        unreachable!("empty Worker fixture must not materialize")
+    }
+}
+impl TaskPreparer for Unrouted {
+    fn close_node_execution_admission(&self, _: NodeExecutionRef) {}
+    fn abort_node_execution_admission(&self, _: NodeExecutionRef) {}
+    fn forget_node_execution_admission(&self, _: NodeExecutionRef) {}
+    fn retains_normal_close(&self, _: NodeExecutionRef) -> bool {
+        false
+    }
+    fn prepare(
+        self: Arc<Self>,
+        _: PreparationWork,
+        _: &StopToken,
+    ) -> Result<Arc<dyn PreparedTask>, PreparationFailure> {
+        unreachable!("empty Worker fixture must not prepare")
+    }
+}
+
+pub struct EmptyWorker {
+    pub worker: Option<WorkerNodeRuntime>,
+    pub clock: Arc<ManualClock>,
+    pub control: WorkerTaskControl,
+}
+impl Drop for EmptyWorker {
+    fn drop(&mut self) {
+        let worker = self.worker.take().unwrap();
+        worker.begin_drain().unwrap();
+        worker.confirm_ingress_closed().unwrap();
+        assert!(worker.drain_and_join().is_ok());
+    }
+}
+pub fn preparation_owner() -> EmptyWorker {
+    let clock = Arc::new(ManualClock::new());
+    let data = novarocks_worker_rpc::worker_test_support::test_worker_data_runtime()
+        .handle()
+        .clone();
+    let worker = WorkerNodeRuntime::start(WorkerNodeConfig {
+        observation: novarocks_worker_rpc::worker_node_projection::observation_projection(),
+        backend: novarocks_cluster_types::testkit::worker_process_id(),
+        clock: clock.clone(),
+        execution: Arc::new(Unrouted),
+        node_execution_factory: Arc::new(Unrouted),
+        execution_ports:
+            novarocks_worker_execution::task_execution_observation::worker_task_execution_ports(
+                novarocks_execution::runtime::termination::Termination::worker(
+                    Duration::from_secs(5),
+                ),
+                Arc::new(
+                    novarocks_execution::runtime::execution_health::ExecutionHealth::for_worker(),
+                ),
+                None,
+                None,
+            ),
+        node_execution: NodeExecutionConfig {
+            client_timeout: Duration::from_secs(30),
+            info_max_age: Duration::from_secs(60),
+            metric_publish_interval: novarocks_worker::METRIC_PUBLISH_MIN_INTERVAL,
+        },
+        preparation: TaskPreparationLimits::try_new(1).unwrap(),
+        coordination: novarocks_coordination_runtime::CoordinationExecutor::for_test(data.clone()),
+        data,
+    })
+    .unwrap();
+    EmptyWorker {
+        control: worker.task_control(),
+        worker: Some(worker),
+        clock,
+    }
+}

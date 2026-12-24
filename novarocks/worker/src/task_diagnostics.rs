@@ -112,29 +112,6 @@ impl TaskSecondaryDiagnostic {
     }
 }
 
-/// A prepared diagnostic effect, never a Task conclusion proposal. Prepare it
-/// before taking an enclosing lifecycle fence; the rich source stays borrowed.
-#[derive(Debug)]
-pub struct PreparedCleanupDiagnostic {
-    record: Option<Arc<TaskSecondaryDiagnostic>>,
-}
-impl PreparedCleanupDiagnostic {
-    pub fn from_failure(cause: &ExecutionFailure, phase: TaskFailurePhase) -> Self {
-        use novarocks_execution_types::failure::FailureProjection;
-        Self {
-            record: Some(TaskSecondaryDiagnostic::prepare(
-                cause,
-                phase,
-                TaskDiagnosticKind::Cleanup,
-                cause.failure_fact(),
-            )),
-        }
-    }
-    pub(crate) fn record_mut(&mut self) -> &mut Option<Arc<TaskSecondaryDiagnostic>> {
-        &mut self.record
-    }
-}
-
 /// One local snapshot clones at most four cold records without allocating or
 /// pinning Task/runtime/source owners. Retirement/wire export remains separate.
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -21,10 +21,9 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use super::{
-    BackendExecutionRuntimeInput, CompiledStaticPlan, NodeExecutionRef, UnroutedNodeExecutionHost,
-    UnroutedTaskExecutionHost, WorkerApplicationError, WorkerApplicationErrorKind,
-    WorkerApplicationHost, WorkerServerConfig, combine_primary_and_shutdown,
-    compose_worker_application_services,
+    BackendExecutionRuntimeInput, CompiledStaticPlan, NodeExecutionRef, WorkerApplicationError,
+    WorkerApplicationErrorKind, WorkerApplicationHost, WorkerServerConfig,
+    combine_primary_and_shutdown, compose_worker_application_services,
 };
 use novarocks_cluster_types::AdvertiseEndpoint;
 use novarocks_cluster_types::NodeVersion;
@@ -76,20 +75,9 @@ fn the_production_timer_expires_the_original_early_abort() {
     use novarocks_execution_types::{AbortCause, AbortNodeExecution, OperationOutcome};
     use novarocks_execution_types::{QueryExecutionId, QueryId};
     use novarocks_worker::{WorkerCloseDelivery, WorkerControlReplyBody};
-    use novarocks_worker_execution::worker_task_execution::node_test_support::{
-        RpcNodeFixture, await_original, factory_from_host,
-    };
-
-    let backend = novarocks_cluster_types::testkit::worker_process_id();
-    let node = RpcNodeFixture::start_observed(
-        backend,
-        factory_from_host(Arc::new(UnroutedNodeExecutionHost)),
-        Arc::new(UnroutedTaskExecutionHost),
-        Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
-        1,
-        None,
-        novarocks_worker_rpc::worker_node_projection::observation_projection(),
-    );
+    use novarocks_worker_execution::worker_task_execution::node_test_support::await_original;
+    let node = crate::worker_test_support::preparation_owner();
+    let backend = node.control.worker_process_id();
     let node_execution = NodeExecutionRef::new(
         QueryExecutionId::new(
             QueryId::new(5, 6),
@@ -104,10 +92,11 @@ fn the_production_timer_expires_the_original_early_abort() {
         node_execution,
         AbortCause::QueryFailed,
     );
-    let WorkerCloseDelivery::Directory(delivery) =
-        await_original(node.control.abort(request, node.deadline()))
-            .expect("original abort delivery")
-    else {
+    let WorkerCloseDelivery::Directory(delivery) = await_original(node.control.abort(
+        request,
+        node.control.now().saturating_add(Duration::from_secs(10)),
+    ))
+    .expect("original abort delivery") else {
         panic!("no host exists")
     };
     assert!(
@@ -127,7 +116,8 @@ fn the_production_timer_expires_the_original_early_abort() {
     };
     assert_eq!(initial.control.directory_records, 1);
 
-    node.advance_clock(Duration::from_secs(600));
+    node.clock.advance(Duration::from_secs(600));
+    node.worker.as_ref().unwrap().notify_clock_changed();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     loop {
         if node
@@ -261,9 +251,7 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
     use novarocks_rpc_codec::domain::{WireContent, WireCredential};
     use novarocks_worker::SharedFactsRequest;
     use novarocks_worker::runtime_filter::domain::BackendEnvelopeKind;
-    use novarocks_worker::{
-        NodeExecutionHostFactory, NodeExecutionMaterializationControl, NodeExecutionWorkTestOwner,
-    };
+    use novarocks_worker::{FilterSenders, NodeExecutionMaterializationControl, SharedHostFactory};
     use novarocks_worker_execution::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
     use novarocks_worker_execution::runtime_filter_test_support::{
         delivery_envelope_for_test, participant_execution_id,
@@ -311,7 +299,9 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
         Some(super::BackendCatalogDeployment::Static(Vec::new())),
         &[],
         super::test_compiled_static_plan(),
-        novarocks_worker_rpc::rpc_server::RpcIngressConfig::default(),
+        novarocks_coordination_runtime::CoordinationExecutor::for_test(
+            test_data_runtime().handle().clone(),
+        ),
         #[cfg(novarocks_dev_controls)]
         None,
     )
@@ -361,11 +351,11 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
                 .expect("an empty rotation is legal"),
         ),
     );
-    let work_owner = NodeExecutionWorkTestOwner::new_for(node_execution);
+    let senders = FilterSenders::for_test();
     let instance = services
         .node_execution_host
         .clone()
-        .create_instance(node_execution, work_owner.instance())
+        .create(node_execution, senders.clone())
         .expect("the original NodeExecution grants its instance Work");
     struct Active;
     impl NodeExecutionMaterializationControl for Active {
@@ -394,10 +384,11 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
             .rejection_reason()
             .map(str::to_string)
     });
+    test_data_runtime().handle().block_on(senders.join());
     let _released = instance.release();
     drop(ingress);
     drop(instance);
-    test_data_runtime().handle().block_on(work_owner.finish());
+
     let reason = reason
         .expect("establishing a node execution with a participant is legal")
         .expect("a channel-less participant refuses this delivery itself");
@@ -632,10 +623,21 @@ fn readiness_failure_to_publish_preserves_the_starting_fact_during_drain() {
         let stopping = info();
         assert_eq!(stopping["starting"], !startup_wins);
         assert_eq!(stopping["state"], "SHUTTING_DOWN");
-        assert!(
-            establish().is_err(),
-            "fresh Work cannot pass the draining Worker"
-        );
+        if startup_wins {
+            let reply = establish().unwrap();
+            assert!(match reply.body() {
+                WorkerControlReplyBody::Verdict(
+                    novarocks_worker::WorkerRequestResult::Outcome(outcome),
+                ) => *outcome == OperationOutcome::Gone,
+                WorkerControlReplyBody::NodeExecution(ack) => ack.outcome == OperationOutcome::Gone,
+                _ => false,
+            });
+        } else {
+            assert!(matches!(
+                establish(),
+                Err(WorkerRequestError::StartupIncomplete)
+            ));
+        }
         host.shutdown().expect("join all backend owners");
         TcpListener::bind(("127.0.0.1", metrics_port)).expect("management listener joined");
     }
@@ -657,15 +659,6 @@ async fn application_authenticates_complete_rpc_route_set_before_domain_or_fallb
     );
     assert_eq!(config.coordination.worker_threads(), 2);
     config.rpc_ingress.control_worker_threads = 3;
-    let workers = super::node_workers(config.rpc_ingress, config.preparation_limits).unwrap();
-    for count in [
-        workers.node_execution_materialization,
-        workers.node_execution_cleanup,
-        workers.establish_cleanup,
-        workers.lifecycle,
-    ] {
-        assert_eq!(count.get(), 3);
-    }
     let host = WorkerApplicationHost::prepare(config, test_data_runtime(), None)
         .expect("backend host starts");
 
@@ -930,7 +923,9 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
         None,
         &[],
         plan,
-        novarocks_worker_rpc::rpc_server::RpcIngressConfig::default(),
+        novarocks_coordination_runtime::CoordinationExecutor::for_test(
+            test_data_runtime().handle().clone(),
+        ),
         #[cfg(novarocks_dev_controls)]
         None,
     )

@@ -96,6 +96,9 @@ impl Probe {
             })
             .map(|(name, index, query)| {
                 let mut spec = observed_statement(&query.sql);
+                if self == Self::Arbitration && index == 0 {
+                    spec.faults.push((0, pool_arbitration::HOLD));
+                }
                 if self == Self::Drain && name != "correction" && index == 0 {
                     spec.faults.push((pool_drain::SOURCE, pool_drain::HOLD));
                     spec.observations.push((
@@ -194,28 +197,40 @@ impl Probe {
             let mut offset = 0;
             let mut all = Ok(());
             for load in self.loads() {
-                if self == Self::Drain || self == Self::Process && offset != 0 {
-                    while sequence % order.len() != target(usize::from(load.name == "correction"))?
-                    {
+                let count = load.queries.len();
+                let mut align = |node, ahead: usize| -> Result<()> {
+                    let index = target(node)?;
+                    while (sequence + ahead) % order.len() != index {
                         ensure!(
                             session.execute("SELECT 484")?.rows == [vec![TrinoValue::Integer(484)]],
                             "placement prelude failed"
                         );
                         sequence += 1;
                     }
+                    Ok(())
+                };
+                // Keep initial placement outside the sampling and launch clocks.
+                if self != Self::Process || offset != 0 {
+                    align(usize::from(load.name == "correction"), 0)?;
                 }
+                let select = |i: usize| -> Result<SelectedStatement> {
+                    // The last query in both pool workloads builds groups.
+                    // Advance before the second launch so the short holder
+                    // still spans consecutive fresh rounds in the drain case.
+                    if i == 1 && self != Self::Process {
+                        align(0, count - 1)?;
+                    }
+                    intent.take(offset + i)
+                };
                 let baseline = resource_snapshot(context)?;
-                let count = load.queries.len();
                 let observed = if load.name == "drain-with-creates" {
                     crate::scenarios::rpc_ingress::receive::with_creates(
                         context,
                         &receivers.get()?,
-                        |context, drain| {
-                            self.exercise(check, intent, context, offset, &load, Some(drain))
-                        },
+                        |context, drain| self.exercise(check, context, &load, select, Some(drain)),
                     )
                 } else {
-                    self.exercise(check, intent, context, offset, &load, None)
+                    self.exercise(check, context, &load, select, None)
                 };
                 all = combine(all, observed);
                 let convergence = await_resource_convergence(context, &baseline);
@@ -349,10 +364,9 @@ impl Probe {
     fn exercise(
         self,
         check: &Check,
-        intent: &SqlIntentOwner,
         context: &mut ScenarioContext,
-        offset: usize,
         load: &Load,
+        mut select: impl FnMut(usize) -> Result<SelectedStatement>,
         mut drain_streams: Option<crate::scenarios::rpc_ingress::receive::DrainStreams<'_>>,
     ) -> Result<()> {
         let mut h = History {
@@ -370,6 +384,7 @@ impl Probe {
         let mut clients: Vec<Client> = Vec::new();
         let mut paused = None;
         let mut held_token = None;
+        let mut held_split = None;
         let mut correction = None;
         let source = (matches!(load.name, "drain" | "drain-with-creates"))
             .then(|| context.handle().be_current_log_contents(pool_drain::SOURCE))
@@ -443,6 +458,23 @@ impl Probe {
                         pause_for(context, Duration::from_millis(15))?;
                     }
                 }
+                // Advancing singleton placement takes real time. Hold the
+                // first scan while doing that work, then let both original
+                // builds compete without intervening in their allocations.
+                if self == Self::Arbitration && i == 1 {
+                    let token = &clients[0].selected.token;
+                    while context.handle().selected_split_hold(0, token)?.is_none() {
+                        ensure!(
+                            !clients[0].reader.is_finished(),
+                            "first aggregation exited before its competitor"
+                        );
+                        pause_for(context, Duration::from_millis(query.offset_ms))?;
+                    }
+                    held_split = Some(token.clone());
+                    h.timeline
+                        .push(json!({"event":"split_held","us":origin.elapsed().as_micros()}));
+                }
+                let selected = select(i)?;
                 // Start a short holder and then growth on consecutive fresh
                 // coordinator rounds. Both original clients must still be live.
                 if matches!(load.name, "drain" | "drain-with-creates") && i > 0 {
@@ -484,11 +516,20 @@ impl Probe {
                 }
                 h.timeline
                     .push(json!({"event":"submit","client":i,"us":origin.elapsed().as_micros()}));
-                let selected = intent.take(offset + i)?;
                 if source.is_some() && i == 0 {
                     held_token = Some(selected.token.clone());
                 }
                 clients.push(Client::begin(context, selected, pause)?);
+                if let Some(token) = &held_split {
+                    context.handle().end_selected_query_lifecycle_fault(
+                        0,
+                        pool_arbitration::HOLD,
+                        token,
+                    )?;
+                    held_split = None;
+                    h.timeline
+                        .push(json!({"event":"split_released","us":origin.elapsed().as_micros()}));
+                }
                 if let Some(source) = source.as_deref()
                     && i == 0
                 {
@@ -584,6 +625,16 @@ impl Probe {
         if let Some((mut connection, prefix)) = correction {
             prefix.cancel();
             result = combine(result, connection.close());
+        }
+        if let Some(token) = held_split {
+            result = combine(
+                result,
+                context.handle().end_selected_query_lifecycle_fault(
+                    0,
+                    pool_arbitration::HOLD,
+                    &token,
+                ),
+            );
         }
         if let Some(token) = held_token {
             result = combine(result, pool_drain::release(context, &token, true));

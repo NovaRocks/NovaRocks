@@ -10,6 +10,9 @@ supersedes-files:
   - ADR-0158-task-creation-is-frozen-once-and-replayed-by-identity.md
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0378
+    scope: "Replace Worker handoff refusal and serial preparation within a node execution. Keep pure local programs, exact identity, separate acceptance and installation, observation and real exit."
+    link: "ADR-0378-run-worker-node-executions-with-one-writer.md"
   - id: ADR-0350
     scope: "Rules 3, 5, 10 and 12 on participation setup, tickets, normal close and retirement evidence. Accepted before installation, domain ordering and actual exit remain active."
     link: "ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md"
@@ -34,18 +37,19 @@ provenance:
 related:
   - "ADR-0370-run-each-logical-execution-with-one-writer.md"
 code-anchors:
-  - "novarocks/local-program/src/program.rs (LocalProgram)"
-  - "novarocks/execution/src/exec/node/lowering.rs (LocalRuntimeBindings)"
-  - "novarocks/execution/src/exec/pipeline/builder/local.rs (direct local program instantiation)"
-  - "novarocks/worker-protocol/src/{control,context}.rs (pure admission, replay, quiesce and retention)"
-  - "novarocks/worker/src/control_runtime/{node,context_host}.rs (original request and host custody)"
-  - "novarocks/worker/src/observation.rs (covered observation source)"
+  - "novarocks/execution/local-program/src/compiled.rs (LocalProgram)"
+  - "novarocks/execution/kernel/src/runtime/task/compiled_prepare.rs (CompiledWriterBindings)"
+  - "novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs (build_compiled_pipeline_graph)"
+  - "novarocks/coordination/worker-decisions/src/control.rs (process admission and routing)"
+  - "novarocks/coordination/worker-decisions/src/node_execution.rs (replay and retention)"
+  - "novarocks/worker/src/coordination/writer.rs (original requests and jobs)"
+  - "novarocks/coordination/worker-decisions/src/observation.rs (CoveredObservationFact)"
   - "novarocks/server/coordinator/src/coordination/writer.rs (Writer::step)"
   - "novarocks/server/coordinator/src/task_execution/manifest_projection.rs (ManifestAttemptInputs::freeze)"
   - "novarocks/query/statements/src/coordination/supervisor.rs (LogicalExecutionSupervisor)"
-  - "novarocks/native-adapter/src/native_ingress.rs (NativeIngressService)"
-  - "novarocks/execution/src/runtime/fragment/io/exchange_edge.rs (destination demand and open barrier)"
-  - "novarocks/execution-contract/src/task_convergence.rs (TaskConvergenceReceipt)"
+  - "novarocks/rpc/worker/src/rpc_ingress.rs (RpcIngressService)"
+  - "novarocks/execution/kernel/src/runtime/task/io/exchange_edge.rs (destination demand and open barrier)"
+  - "novarocks/coordination/worker-decisions/src/convergence.rs (TaskConvergence)"
 ---
 
 ## MEM-1-M07 FE 资源路径更新（2026-10-08）

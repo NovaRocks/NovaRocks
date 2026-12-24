@@ -104,7 +104,7 @@ impl OperatorStatsProjection {
 /// the same operator across parallel drivers do merge, because they are the
 /// same operator running at a degree the plan chose.
 ///
-/// The caller bounds the result: `TaskStatusReporter::record_operator_stats`
+/// The Worker statistics producer bounds the result. It
 /// owns the `FINAL_TASK_INFO_MAX_OPERATORS` truncation and its explicit marker,
 /// so this returns every attributable operator in a stable order and lets that
 /// one owner decide what fits.

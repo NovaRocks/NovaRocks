@@ -32,7 +32,6 @@ fn only_idempotent_close_methods_retry_a_pre_application_expiry_or_an_unsent_cal
             worker(Outcome::OperationTimedOut),
             Result::DefinitelyUnsent,
             Result::TransportUnknown,
-            Result::IngressRejected(IngressRejection::HandoffBlocked),
             Result::IngressRejected(IngressRejection::DataJobsFull),
         ] {
             assert_eq!(coordinator_action(kind, result), RetryExactRequest);

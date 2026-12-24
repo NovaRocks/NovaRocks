@@ -119,6 +119,7 @@ impl NodeExecutionRequestSettlement {
             body,
         }
     }
+    #[cfg(test)]
     pub(super) fn verdict(
         request: RequestReplyTag,
         task: Option<TaskIdentity>,

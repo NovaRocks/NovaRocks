@@ -31,8 +31,6 @@ use std::collections::VecDeque;
 use std::sync::Mutex;
 
 struct RecordingAuthor {
-    pressure: novarocks_worker::WorkerIngressPressure,
-    block_create_after_header: bool,
     calls: Mutex<Vec<(TaskOperationId, OperationKind, Instant)>>,
     decisions: Mutex<VecDeque<OperationOutcome>>,
     caps: OperationWaitCaps,
@@ -42,8 +40,6 @@ struct RecordingAuthor {
 impl RecordingAuthor {
     fn new(decisions: Vec<OperationOutcome>) -> Self {
         Self {
-            pressure: Default::default(),
-            block_create_after_header: false,
             calls: Mutex::new(Vec::new()),
             decisions: Mutex::new(decisions.into()),
             caps: OperationWaitCaps::DEFAULT,
@@ -97,21 +93,6 @@ impl RecordingAuthor {
 }
 #[tonic::async_trait]
 impl TaskOperationBatchApplier for RecordingAuthor {
-    fn ingress_pressure(&self) -> novarocks_worker::WorkerIngressPressure {
-        let mut pressure = self.pressure;
-        if self.block_create_after_header
-            && self
-                .calls
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|(_, kind, _)| *kind == OperationKind::CreationHeader)
-        {
-            pressure.create = true;
-        }
-        pressure
-    }
-
     fn wait_caps(&self) -> OperationWaitCaps {
         self.caps
     }
@@ -127,6 +108,7 @@ impl TaskOperationBatchApplier for RecordingAuthor {
     async fn apply_task_operation(
         &self,
         operation: DecodedOperation,
+        _arrival: Instant,
         deadline: Instant,
         _: Option<Arc<RpcIngressOwnership>>,
     ) -> Result<proto::TaskOperationReceipt, tonic::Status> {
@@ -140,6 +122,7 @@ impl TaskOperationBatchApplier for RecordingAuthor {
     async fn apply_creation_header(
         &self,
         header: DecodedCreationHeader,
+        _arrival: Instant,
         deadline: Instant,
         _: Option<Arc<RpcIngressOwnership>>,
     ) -> Result<proto::TaskOperationReceipt, tonic::Status> {
@@ -681,13 +664,10 @@ async fn apply_decoders_enforce_the_listener_limit_for_each_method() {
 }
 
 #[tokio::test]
-async fn only_dispatchable_originals_can_backpressure_the_whole_batch() {
-    use novarocks_rpc_transport::ingress::IngressRejection;
+async fn expired_operations_and_reply_capacity_preserve_ordered_receipts() {
     let p = node_execution();
     let (h, a) = (id(), id());
-    let mut author = RecordingAuthor::new(vec![]);
-    author.pressure.creation_header = true;
-    author.pressure.create = true;
+    let author = RecordingAuthor::new(vec![]);
     let refusal = wire_size::minimum_reply_capacity_refusal().unwrap() as u64;
     let mut request = batch(p, h, &[]);
     request.response_max_bytes = refusal - 1;
@@ -722,28 +702,6 @@ async fn only_dispatchable_originals_can_backpressure_the_whole_batch() {
         results(&out),
         [(h, OperationTimedOut), (a, NodeExecutionNotEstablished)]
     );
-    let busy = apply_task_operations(&author, batch(p, h, &[]))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        IngressRejection::from_status(&busy),
-        Some(IngressRejection::HandoffBlocked)
-    );
-    author.pressure.creation_header = false;
-    let busy = apply_task_operations(&author, batch(p, h, &[a]))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        IngressRejection::from_status(&busy),
-        Some(IngressRejection::HandoffBlocked)
-    );
-    let busy = apply_task_operations(&author, ordinary(vec![create(p, 1, a)]))
-        .await
-        .unwrap_err();
-    assert_eq!(
-        IngressRejection::from_status(&busy),
-        Some(IngressRejection::HandoffBlocked)
-    );
     assert!(author.called().is_empty());
     author
         .decisions
@@ -754,8 +712,6 @@ async fn only_dispatchable_originals_can_backpressure_the_whole_batch() {
         .await
         .unwrap();
     assert_eq!(results(&out), [(a, Accepted)]);
-    author.pressure.create = false;
-    author.pressure.update = true;
     let out = apply_task_operations(&author, batch(p, h, &[a]))
         .await
         .unwrap();
@@ -764,15 +720,12 @@ async fn only_dispatchable_originals_can_backpressure_the_whole_batch() {
 }
 
 #[tokio::test]
-async fn handoff_pressure_after_header_preserves_the_original_receipts() {
+async fn refusal_after_header_preserves_the_original_receipts() {
     let (header, task) = (id(), id());
-    let mut author = RecordingAuthor::new(vec![Accepted, ResourceExhausted]);
-    author.block_create_after_header = true;
-    assert!(!author.ingress_pressure().create);
+    let author = RecordingAuthor::new(vec![Accepted, ResourceExhausted]);
     let response = apply_task_operations(&author, batch(node_execution(), header, &[task]))
         .await
         .unwrap();
-    assert!(author.ingress_pressure().create);
     assert_eq!(
         results(&response),
         [(header, Accepted), (task, ResourceExhausted)]

@@ -49,7 +49,7 @@ use crate::node_execution::{NodeExecutionReplyBody, RequestResult};
 use novarocks_execution_types::{
     FinalTaskInfo, FinalTaskInfoKey, OperationOutcome, TaskStopVersion,
 };
-use std::num::NonZeroU64;
+
 use std::sync::Arc;
 
 /// The first actual-stop version also owns an explicit unavailable verdict.
@@ -84,8 +84,6 @@ impl FrozenFinalTaskInfo {
 pub struct DecidedTask {
     /// No positions are inferred for a Task that never bound a domain shape.
     pub applied_watermarks: Option<crate::domain::TaskWatermarks>,
-    pub(crate) custody_payload: crate::creation::PayloadId,
-    pub(crate) custody_epoch: NonZeroU64,
     pub(crate) status: novarocks_execution_types::TaskStatus,
     pub(crate) final_info: Option<FrozenFinalTaskInfo>,
     pub(crate) diagnostics: crate::proposal_summary::Diagnostics,
@@ -111,15 +109,6 @@ impl DecidedTask {
     pub const fn source(&self) -> Option<crate::proposal_summary::SourceId> {
         self.source
     }
-}
-
-/// Frozen inline cold-Core inventory. Indirect Arc backing, pending RPC
-/// collections, tree nodes and allocator overhead are explicitly unmeasured.
-/// This observation grants neither Work nor a retention/physical-exit proof.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RetainedNodeExecutionInventory {
-    pub decided_task_records: usize,
-    pub metadata_bytes_estimate: Option<usize>,
 }
 
 /// The first closure owns the retention deadline, even when work exits later.

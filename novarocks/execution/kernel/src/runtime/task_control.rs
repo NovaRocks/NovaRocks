@@ -170,16 +170,6 @@ impl fmt::Debug for TaskExecutionControl {
     }
 }
 impl TaskExecutionControl {
-    /// Worker issues this token after checking its admitted preparation work.
-    /// The proof is point-in-time and does not grant capacity or derivation.
-    pub fn new(
-        _admission: &novarocks_control_runtime::obligation::AdmissionProof,
-        identity: TaskIdentity,
-        owner: Arc<dyn TaskExecutionPort>,
-        phase: TaskFailurePhase,
-    ) -> Result<Self, TaskControlIdentityMismatch> {
-        Self::from_owner(identity, owner, phase)
-    }
     #[cfg(any(test, novarocks_dev_controls))]
     pub fn for_test(
         identity: TaskIdentity,
@@ -188,7 +178,9 @@ impl TaskExecutionControl {
     ) -> Result<Self, TaskControlIdentityMismatch> {
         Self::from_owner(identity, owner, phase)
     }
-    fn from_owner(
+    /// Bind the phase to its exact Task owner. The execution job already
+    /// owns the admitted Task before it issues a control to preparation.
+    pub fn from_owner(
         identity: TaskIdentity,
         owner: Arc<dyn TaskExecutionPort>,
         phase: TaskFailurePhase,
@@ -344,8 +336,6 @@ impl FailureProjection for TaskStopObservation {
 #[cfg(any(test, novarocks_dev_controls))]
 pub(crate) mod test_support {
     use super::*;
-    #[cfg(test)]
-    use novarocks_execution_types::SettledContinuation;
     use novarocks_execution_types::{
         AcceptedConclusion, ConclusionDecision, TaskFailure, decide_conclusion,
     };
@@ -381,191 +371,6 @@ pub(crate) mod test_support {
             )
         }
     }
-    #[cfg(test)]
-    mod finite_fixture {
-        use super::*;
-        // Each fixture prepays exactly one fragment (three named originals plus
-        // one settlement child) and two independent observation roles. Issuing a
-        // permit consumes its original position; registration never adds credit.
-        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-        pub(super) enum FixtureCompletionPhase {
-            Reserved,
-            Issued,
-            Started,
-            Exited,
-            Unresolved,
-        }
-        /// Finite inventory of original completion positions. Individual
-        /// capabilities author transitions; sharing this inventory creates no
-        /// additional completion capability.
-        pub(super) struct FixtureCompletionInventory(Mutex<[FixtureCompletionPhase; 6]>);
-        impl FixtureCompletionInventory {
-            pub(super) fn new() -> Arc<Self> {
-                Arc::new(Self(Mutex::new([FixtureCompletionPhase::Reserved; 6])))
-            }
-            pub(super) fn issue(&self, indexes: &[usize]) {
-                let mut phases = self.0.lock().unwrap();
-                assert!(
-                    indexes
-                        .iter()
-                        .all(|i| phases[*i] == FixtureCompletionPhase::Reserved),
-                    "fixture role admission is finite and cannot be repeated"
-                );
-                for i in indexes {
-                    phases[*i] = FixtureCompletionPhase::Issued;
-                }
-            }
-            fn transition(
-                &self,
-                index: usize,
-                expected: FixtureCompletionPhase,
-                next: FixtureCompletionPhase,
-            ) {
-                let mut phases = self.0.lock().unwrap();
-                assert_eq!(
-                    phases[index], expected,
-                    "the original fixture role owns its exit"
-                );
-                phases[index] = next;
-            }
-            pub(super) fn take_observation(&self) -> Option<usize> {
-                let mut phases = self.0.lock().unwrap();
-                let index = (4..6).find(|i| phases[*i] == FixtureCompletionPhase::Reserved)?;
-                phases[index] = FixtureCompletionPhase::Issued;
-                Some(index)
-            }
-            pub(super) fn phases(&self) -> [FixtureCompletionPhase; 6] {
-                *self.0.lock().unwrap()
-            }
-        }
-        struct FixtureOriginal {
-            pool: Arc<FixtureCompletionInventory>,
-            index: usize,
-            started: bool,
-        }
-        impl novarocks_execution_types::CompletionWorkCapability for FixtureOriginal {
-            fn started(&mut self) {
-                self.pool.transition(
-                    self.index,
-                    FixtureCompletionPhase::Issued,
-                    FixtureCompletionPhase::Started,
-                );
-                self.started = true;
-            }
-            fn completed(self: Box<Self>) {
-                self.pool.transition(
-                    self.index,
-                    if self.started {
-                        FixtureCompletionPhase::Started
-                    } else {
-                        FixtureCompletionPhase::Issued
-                    },
-                    FixtureCompletionPhase::Exited,
-                );
-            }
-            fn unused_exited(self: Box<Self>) {
-                self.pool.transition(
-                    self.index,
-                    FixtureCompletionPhase::Issued,
-                    FixtureCompletionPhase::Exited,
-                );
-            }
-            fn unresolved(self: Box<Self>) {
-                self.pool.transition(
-                    self.index,
-                    if self.started {
-                        FixtureCompletionPhase::Started
-                    } else {
-                        FixtureCompletionPhase::Issued
-                    },
-                    FixtureCompletionPhase::Unresolved,
-                );
-            }
-        }
-        type RegistrationRoute = Box<dyn FnOnce(SettledContinuation<ExecutionFailure>) + Send>;
-        struct FixturePermit {
-            pool: Arc<FixtureCompletionInventory>,
-            index: usize,
-            route: RegistrationRoute,
-        }
-        struct FixtureCall {
-            pool: Arc<FixtureCompletionInventory>,
-            index: usize,
-            exited: bool,
-        }
-        impl Drop for FixtureCall {
-            fn drop(&mut self) {
-                self.pool.transition(
-                    self.index,
-                    FixtureCompletionPhase::Started,
-                    if self.exited {
-                        FixtureCompletionPhase::Exited
-                    } else {
-                        FixtureCompletionPhase::Unresolved
-                    },
-                );
-            }
-        }
-        impl novarocks_execution_types::SettlementCapability<ExecutionFailure> for FixturePermit {
-            fn register(self: Box<Self>, continuation: SettledContinuation<ExecutionFailure>) {
-                let Self { pool, index, route } = *self;
-                route(Box::new(move |snapshot| {
-                    pool.transition(
-                        index,
-                        FixtureCompletionPhase::Issued,
-                        FixtureCompletionPhase::Started,
-                    );
-                    let mut call = FixtureCall {
-                        pool,
-                        index,
-                        exited: false,
-                    };
-                    continuation(snapshot);
-                    call.exited = true;
-                }));
-            }
-            fn revoke_unused(self: Box<Self>) {
-                self.pool.transition(
-                    self.index,
-                    FixtureCompletionPhase::Issued,
-                    FixtureCompletionPhase::Exited,
-                );
-            }
-        }
-        pub(super) fn fixture_permit(
-            identity: TaskIdentity,
-            pool: Arc<FixtureCompletionInventory>,
-            index: usize,
-            route: RegistrationRoute,
-        ) -> novarocks_execution_types::SettlementPermit<ExecutionFailure> {
-            novarocks_execution_types::SettlementPermit::from_admitted_reservation(
-                identity,
-                Box::new(FixturePermit { pool, index, route }),
-            )
-        }
-        pub(super) fn fixture_completion_work(
-            identity: TaskIdentity,
-            pool: Arc<FixtureCompletionInventory>,
-            route: RegistrationRoute,
-        ) -> novarocks_execution_types::AdmittedWorkParts<ExecutionFailure> {
-            pool.issue(&[0, 1, 2, 3]);
-            let permit = fixture_permit(identity, pool.clone(), 3, route);
-            let work = |index| {
-                Box::new(FixtureOriginal {
-                    pool: pool.clone(),
-                    index,
-                    started: false,
-                }) as Box<dyn novarocks_execution_types::CompletionWorkCapability>
-            };
-            novarocks_execution_types::AdmittedWorkParts::from_admitted_parts(
-                novarocks_execution_types::AdmittedFinisher::from_admitted_parts(permit, work(0)),
-                work(1),
-                work(2),
-            )
-        }
-    }
-    #[cfg(test)]
-    use finite_fixture::{FixtureCompletionInventory, fixture_completion_work, fixture_permit};
     // Project a source on its reporting thread before either queue or owner lock.
     struct PreparedConclusion {
         reported_evidence: Option<novarocks_failure_types::FailureEvidence>,
@@ -577,8 +382,6 @@ pub(crate) mod test_support {
         measurements: Option<Box<crate::runtime::task_measurements::TaskExecutionMeasurements>>,
         cleanup: Mutex<[Option<FailureFact>; 4]>,
         identity: TaskIdentity,
-        #[cfg(test)]
-        completion_inventory: Arc<FixtureCompletionInventory>,
         accepted: Mutex<Option<Snapshot>>,
         stopped: AtomicBool,
         cv: Condvar,
@@ -618,8 +421,6 @@ pub(crate) mod test_support {
                 measurements,
                 cleanup: Mutex::new([None; 4]),
                 identity,
-                #[cfg(test)]
-                completion_inventory: FixtureCompletionInventory::new(),
                 accepted: Mutex::new(None),
                 stopped: AtomicBool::new(false),
                 cv: Condvar::new(),
@@ -629,33 +430,6 @@ pub(crate) mod test_support {
         }
         pub(crate) fn view(self: &Arc<Self>, phase: TaskFailurePhase) -> TaskExecutionControl {
             TaskExecutionControl::for_test(self.identity, self.clone(), phase).unwrap()
-        }
-        #[cfg(test)]
-        pub(crate) fn issue_fixture_completion_work(
-            self: &Arc<Self>,
-        ) -> novarocks_execution_types::AdmittedWorkParts<ExecutionFailure> {
-            let owner = self.clone();
-            fixture_completion_work(
-                self.identity,
-                self.completion_inventory.clone(),
-                Box::new(move |callback| callback(owner.accepted())),
-            )
-        }
-        #[cfg(test)]
-        pub(crate) fn admit_barrier(
-            self: &Arc<Self>,
-        ) -> novarocks_execution_types::SettlementPermit<ExecutionFailure> {
-            let index = self
-                .completion_inventory
-                .take_observation()
-                .expect("both prepaid observation roles were consumed");
-            let owner = self.clone();
-            fixture_permit(
-                self.identity,
-                self.completion_inventory.clone(),
-                index,
-                Box::new(move |callback| callback(owner.accepted())),
-            )
         }
     }
     impl Owner {
@@ -804,7 +578,7 @@ pub(crate) mod test_support {
             self.stopped.load(Ordering::Acquire)
         }
     }
-    /// A manually driven owner for proposal-order and settlement contracts.
+    /// A manually driven owner for ordered proposals.
     /// Only one test pump advances it; submissions may come from any thread.
     #[cfg(test)]
     pub(crate) struct DeferredOwner {
@@ -814,15 +588,7 @@ pub(crate) mod test_support {
     #[cfg(test)]
     #[derive(Default)]
     struct DeferredQueue {
-        inputs: std::collections::VecDeque<DeferredInput>,
-        failed: bool,
-        failure_published: bool,
-        dropped: usize,
-    }
-    #[cfg(test)]
-    enum DeferredInput {
-        Proposal(Box<PreparedConclusion>),
-        Settle(SettledContinuation<ExecutionFailure>),
+        inputs: std::collections::VecDeque<PreparedConclusion>,
     }
     #[cfg(test)]
     impl DeferredOwner {
@@ -835,95 +601,18 @@ pub(crate) mod test_support {
         pub(crate) fn view(self: &Arc<Self>, phase: TaskFailurePhase) -> TaskExecutionControl {
             TaskExecutionControl::for_test(self.identity(), self.clone(), phase).unwrap()
         }
-        #[cfg(test)]
-        pub(crate) fn issue_fixture_completion_work(
-            self: &Arc<Self>,
-        ) -> novarocks_execution_types::AdmittedWorkParts<ExecutionFailure> {
-            let owner = self.clone();
-            fixture_completion_work(
-                self.identity(),
-                self.owner.completion_inventory.clone(),
-                Box::new(move |callback| owner.route_admitted(callback)),
-            )
-        }
-        #[cfg(test)]
-        pub(crate) fn admit_barrier(
-            self: &Arc<Self>,
-        ) -> novarocks_execution_types::SettlementPermit<ExecutionFailure> {
-            let index = self
-                .owner
-                .completion_inventory
-                .take_observation()
-                .expect("both prepaid observation roles were consumed");
-            let owner = self.clone();
-            fixture_permit(
-                self.identity(),
-                self.owner.completion_inventory.clone(),
-                index,
-                Box::new(move |callback| owner.route_admitted(callback)),
-            )
-        }
         pub(crate) fn pending_len(&self) -> usize {
             self.queue.lock().unwrap().inputs.len()
         }
-        pub(crate) fn pending_settlements(&self) -> usize {
-            self.queue
-                .lock()
-                .unwrap()
-                .inputs
-                .iter()
-                .filter(|input| matches!(input, DeferredInput::Settle(_)))
-                .count()
-        }
-        pub(crate) fn dropped_proposals(&self) -> usize {
-            self.queue.lock().unwrap().dropped
-        }
         pub(crate) fn advance_one(&self) -> bool {
-            // Callbacks may submit or register another continuation. No queue
-            // lock covers adjudication, notification, destruction or callbacks.
-            let input = self.queue.lock().unwrap().inputs.pop_front();
-            match input {
-                Some(DeferredInput::Proposal(prepared)) => {
-                    self.owner.adjudicate_prepared(*prepared)
-                }
-                Some(DeferredInput::Settle(continuation)) => continuation(self.accepted()),
-                None => return false,
-            }
+            let Some(proposal) = self.queue.lock().unwrap().inputs.pop_front() else {
+                return false;
+            };
+            self.owner.adjudicate_prepared(proposal);
             true
         }
         pub(crate) fn advance_all(&self) {
             while self.advance_one() {}
-        }
-        pub(crate) fn fail_owner(&self) {
-            {
-                let mut queue = self.queue.lock().unwrap();
-                if queue.failed {
-                    return;
-                }
-                queue.failed = true;
-            }
-            if self.accepted().is_none() {
-                self.owner.adjudicate(TaskConclusionProposal::Failed {
-                    cause: ExecutionFailure::from_domain(DeferredOwnerFailure),
-                    phase: TaskFailurePhase::Execution,
-                });
-            }
-            let inputs = {
-                let mut queue = self.queue.lock().unwrap();
-                queue.failure_published = true;
-                let inputs = std::mem::take(&mut queue.inputs);
-                queue.dropped += inputs
-                    .iter()
-                    .filter(|input| matches!(input, DeferredInput::Proposal(_)))
-                    .count();
-                inputs
-            };
-            for input in inputs {
-                match input {
-                    DeferredInput::Proposal(proposal) => drop(proposal),
-                    DeferredInput::Settle(continuation) => continuation(self.accepted()),
-                }
-            }
         }
     }
     #[cfg(test)]
@@ -935,35 +624,8 @@ pub(crate) mod test_support {
             self.owner.accepted()
         }
         fn submit(&self, proposal: TaskConclusionProposal<ExecutionFailure>) {
-            let prepared = Box::new(Owner::prepare(proposal));
-            let rejected = {
-                let mut queue = self.queue.lock().unwrap();
-                if queue.failed {
-                    queue.dropped += 1;
-                    Some(prepared)
-                } else {
-                    queue.inputs.push_back(DeferredInput::Proposal(prepared));
-                    None
-                }
-            };
-            drop(rejected);
-        }
-    }
-    #[cfg(test)]
-    impl DeferredOwner {
-        fn route_admitted(&self, continuation: SettledContinuation<ExecutionFailure>) {
-            let immediate = {
-                let mut queue = self.queue.lock().unwrap();
-                if queue.failure_published {
-                    Some(continuation)
-                } else {
-                    queue.inputs.push_back(DeferredInput::Settle(continuation));
-                    None
-                }
-            };
-            if let Some(continuation) = immediate {
-                continuation(self.accepted());
-            }
+            let prepared = Owner::prepare(proposal);
+            self.queue.lock().unwrap().inputs.push_back(prepared);
         }
     }
     #[cfg(test)]
@@ -985,29 +647,6 @@ pub(crate) mod test_support {
         }
         fn wait_until_stopped(&self, duration: Duration) -> bool {
             self.owner.wait_until_stopped(duration)
-        }
-    }
-    #[cfg(test)]
-    #[derive(Debug)]
-    struct DeferredOwnerFailure;
-    #[cfg(test)]
-    impl fmt::Display for DeferredOwnerFailure {
-        fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("Task conclusion owner failed")
-        }
-    }
-    #[cfg(test)]
-    impl Error for DeferredOwnerFailure {}
-    #[cfg(test)]
-    impl FailureProjection for DeferredOwnerFailure {
-        fn failure_fact(&self) -> FailureFact {
-            FailureFact::new(
-                FailureClass::Invariant,
-                novarocks_failure_types::FailureReason::new(
-                    novarocks_failure_types::domain::EXECUTION,
-                    NonZeroU16::new(65004).unwrap(),
-                ),
-            )
         }
     }
     #[cfg(test)]
@@ -1052,51 +691,14 @@ pub(crate) mod test_support {
         );
     }
     #[test]
-    fn fixture_admission_prepays_original_task_and_finite_observer_work_once() {
-        use finite_fixture::FixtureCompletionPhase as Phase;
-        let owner = Owner::new();
-        assert_eq!(owner.completion_inventory.phases(), [Phase::Reserved; 6]);
-        let originals = owner.issue_fixture_completion_work();
-        let one = owner.admit_barrier();
-        let two = owner.admit_barrier();
-        assert_eq!(owner.completion_inventory.phases(), [Phase::Issued; 6]);
-        assert!(
-            owner.completion_inventory.take_observation().is_none(),
-            "clone count cannot create another role"
-        );
-        let calls = Arc::new(AtomicUsize::new(0));
-        let seen = calls.clone();
-        one.register(Box::new(move |_| {
-            seen.fetch_add(1, Ordering::SeqCst);
-        }));
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        assert_eq!(owner.completion_inventory.phases()[4], Phase::Exited);
-        assert_eq!(owner.completion_inventory.phases()[5], Phase::Issued);
-        drop(two);
-        assert_eq!(owner.completion_inventory.phases()[5], Phase::Exited);
-        drop(originals);
-        assert_eq!(owner.completion_inventory.phases(), [Phase::Exited; 6]);
-        assert!(
-            owner.completion_inventory.take_observation().is_none(),
-            "exited positions are not newly signed credentials"
-        );
-    }
-    // The oracle is the proposal contract: handoff order, monotonic published
-    // stop and a barrier after all earlier inputs. No production async owner
-    // is required to exercise execution-side callers at this lowest layer.
-    #[test]
-    fn deferred_owner_adjudicates_in_handoff_order_before_settlement() {
+    fn deferred_owner_adjudicates_in_submission_order() {
         let owner = DeferredOwner::new();
         let control = owner.view(TaskFailurePhase::Execution);
         let original = cause();
         owner.submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
         control.report_failure(original.clone());
-        let observed = Arc::new(Mutex::new(None));
-        let seen = observed.clone();
-        owner
-            .admit_barrier()
-            .register(Box::new(move |snapshot| *seen.lock().unwrap() = snapshot));
-        assert_eq!(owner.pending_len(), 3);
+
+        assert_eq!(owner.pending_len(), 2);
         assert!(owner.accepted().is_none());
         assert!(owner.advance_one());
         let peer = owner.accepted().unwrap();
@@ -1106,12 +708,8 @@ pub(crate) mod test_support {
         );
         assert_eq!(peer.neutral().generation().get(), 1);
         assert!(owner.advance_one());
-        assert!(
-            observed.lock().unwrap().is_none(),
-            "settlement is ordered after both proposals"
-        );
-        assert!(owner.advance_one());
-        let snapshot = observed.lock().unwrap().take().unwrap();
+
+        let snapshot = owner.accepted().unwrap();
         assert_eq!(snapshot.neutral().generation().get(), 2);
         assert!(
             snapshot
@@ -1151,124 +749,6 @@ pub(crate) mod test_support {
         assert!(control.is_stopped());
         assert!(Arc::ptr_eq(&accepted, &owner.accepted().unwrap()));
         assert_eq!(notifications.load(Ordering::SeqCst), 1);
-    }
-    #[test]
-    fn settlement_runs_exactly_once_including_after_terminal() {
-        let owner = DeferredOwner::new();
-        let calls = Arc::new(AtomicUsize::new(0));
-        let seen = calls.clone();
-        owner.admit_barrier().register(Box::new(move |snapshot| {
-            assert!(
-                snapshot.is_none(),
-                "no proposal is a legitimate success-side barrier"
-            );
-            seen.fetch_add(1, Ordering::SeqCst);
-        }));
-        assert_eq!(calls.load(Ordering::SeqCst), 0);
-        owner.advance_all();
-        owner.advance_all();
-        assert_eq!(calls.load(Ordering::SeqCst), 1);
-        owner.submit(TaskConclusionProposal::Succeeded);
-        owner.advance_all();
-        let seen = calls.clone();
-        owner.admit_barrier().register(Box::new(move |snapshot| {
-            assert_eq!(
-                snapshot.unwrap().neutral().conclusion(),
-                &TaskConclusion::Succeeded
-            );
-            seen.fetch_add(1, Ordering::SeqCst);
-        }));
-        owner.advance_all();
-        owner.advance_all();
-        assert_eq!(calls.load(Ordering::SeqCst), 2);
-    }
-    #[test]
-    fn owner_failure_publishes_before_stop_and_settles_once() {
-        for keep_existing in [false, true] {
-            let owner = DeferredOwner::new();
-            if keep_existing {
-                owner.submit(TaskConclusionProposal::Canceled(
-                    CancelReason::UpstreamNoLongerNeeded,
-                ));
-                owner.advance_all();
-            }
-            let existing = owner.accepted();
-            let weak = Arc::downgrade(&owner);
-            owner.stop_observable().add_observer(Arc::new(move || {
-                let owner = weak.upgrade().unwrap();
-                assert!(owner.is_stopped());
-                assert!(owner.accepted().is_some());
-            }));
-            owner
-                .view(TaskFailurePhase::Execution)
-                .report_failure(cause());
-            let snapshots = Arc::new(Mutex::new(Vec::new()));
-            let seen = snapshots.clone();
-            owner.admit_barrier().register(Box::new(move |snapshot| {
-                seen.lock().unwrap().push(snapshot.unwrap())
-            }));
-            owner
-                .view(TaskFailurePhase::Execution)
-                .report_failure(cause());
-            owner.fail_owner();
-            owner.fail_owner();
-            owner.advance_all();
-            assert_eq!(owner.dropped_proposals(), 2);
-            assert_eq!(owner.pending_len(), 0);
-            let accepted = owner.accepted().unwrap();
-            if let Some(existing) = existing {
-                assert!(Arc::ptr_eq(&existing, &accepted));
-            } else {
-                let source = accepted.originating_failure().unwrap();
-                assert_eq!(source.failure_fact().class(), FailureClass::Invariant);
-                assert_eq!(source.to_string(), "Task conclusion owner failed");
-            }
-            assert!(owner.is_stopped());
-            assert_eq!(snapshots.lock().unwrap().len(), 1);
-            assert!(Arc::ptr_eq(&snapshots.lock().unwrap()[0], &accepted));
-            owner
-                .view(TaskFailurePhase::Execution)
-                .report_failure(cause());
-            assert_eq!(owner.dropped_proposals(), 3);
-            let seen = snapshots.clone();
-            owner.admit_barrier().register(Box::new(move |snapshot| {
-                seen.lock().unwrap().push(snapshot.unwrap())
-            }));
-            assert_eq!(snapshots.lock().unwrap().len(), 2);
-            assert!(Arc::ptr_eq(&snapshots.lock().unwrap()[1], &accepted));
-            owner.advance_all();
-            assert_eq!(snapshots.lock().unwrap().len(), 2);
-        }
-    }
-    #[test]
-    fn owner_failure_queues_concurrent_settlement_until_publication_finishes() {
-        let owner = DeferredOwner::new();
-        let entered = Arc::new(Barrier::new(2));
-        let release = Arc::new(Barrier::new(2));
-        *owner.owner.before_notify.lock().unwrap() = Some((entered.clone(), release.clone()));
-        let pump = owner.clone();
-        let failed = std::thread::spawn(move || pump.fail_owner());
-        entered.wait();
-        let settled = Arc::new(Mutex::new(None));
-        let seen = settled.clone();
-        owner.admit_barrier().register(Box::new(move |snapshot| {
-            *seen.lock().unwrap() = Some(snapshot)
-        }));
-        let called_before_publication_finished = settled.lock().unwrap().is_some();
-        release.wait();
-        failed.join().unwrap();
-        assert!(!called_before_publication_finished);
-        let snapshot = settled.lock().unwrap().take().unwrap().unwrap();
-        assert_eq!(
-            snapshot
-                .originating_failure()
-                .unwrap()
-                .failure_fact()
-                .class(),
-            FailureClass::Invariant
-        );
-        assert!(Arc::ptr_eq(&snapshot, &owner.accepted().unwrap()));
-        assert!(!owner.advance_one());
     }
     #[test]
     fn cleanup_and_unknown_exit_leave_the_exact_accepted_task_receipt_unchanged() {

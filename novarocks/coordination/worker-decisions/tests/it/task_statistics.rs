@@ -15,824 +15,341 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::fixtures::*;
-use novarocks_execution_types::TaskExecutionCounters;
-use novarocks_execution_types::{NodeExecutionState, OperationOutcome, TaskOutputFacts, TaskState};
-use novarocks_worker_decisions::{
-    node_execution::{
-        NodeExecutionCommand, NodeExecutionEffect, NodeExecutionInput, PhysicalFact, RequestResult,
-    },
-    retention::MonotonicInstant,
+use super::node_support::*;
+use novarocks_execution_types::{
+    FINAL_TASK_INFO_MAX_OPERATORS, OperatorStats, PlanNodeId, SafeDetail, SplitProgress,
+    TaskExecutionCounters, TaskFinalCounters, TaskResourceFacts, TaskStopVersion, TaskWriterFacts,
 };
-use std::time::Duration;
+use novarocks_worker_decisions::node_execution::Statistics;
 
-#[test]
-fn metric_deadline_coalesces_facts_without_expiring_the_application_lease_or_erasing_writer_facts()
-{
-    use novarocks_execution_types::{TaskResourceFacts, TaskWriterFacts};
-    let mut core = core();
-    let mut port = Port::default();
-    activate(&mut core, &mut port);
-    create(&mut core, &mut port, 1);
-    loaded(&mut core, &mut port, 1);
-    let writer = TaskWriterFacts::empty().with_written(3, 99);
-    core.handle(
-        at(0),
-        NodeExecutionInput::Metrics {
-            task: task(1),
-            facts: TaskResourceFacts::empty().with_running_drivers(1),
-            writer: Some(writer),
-        },
-        &mut port,
-    )
-    .unwrap();
-    let pending = core
-        .handle(
-            at(0),
-            NodeExecutionInput::Metrics {
-                task: task(1),
-                facts: TaskResourceFacts::empty().with_running_drivers(2),
-                writer: None,
-            },
-            &mut port,
-        )
-        .unwrap();
-    assert!(pending.effects.is_empty());
-    let before = core.task(task(1)).unwrap().published.clone();
-    let counters = TaskExecutionCounters {
-        running_drivers: Some(2),
-        physical_input_bytes: Some(0),
-        ..TaskExecutionCounters::default()
-    };
-    let pending = core
-        .handle(
-            at(0),
-            NodeExecutionInput::ExecutionCounters {
-                split_progress: Default::default(),
-                task: task(1),
-                counters,
-                operators: None,
-                memory: Some(
-                    TaskResourceFacts::empty()
-                        .with_memory_reservation_bytes(5)
-                        .with_peak_memory_reservation_bytes(9),
-                ),
-            },
-            &mut port,
-        )
-        .unwrap();
-    assert!(pending.effects.is_empty());
-    assert_eq!(core.task(task(1)).unwrap().published, before);
-    let metric_deadline = MonotonicInstant::from_origin(Duration::from_millis(100));
-    assert_eq!(core.next_deadline(), Some(metric_deadline));
-    let tick = core
-        .handle(metric_deadline, NodeExecutionInput::Tick, &mut port)
-        .unwrap();
-    assert_eq!(core.state(), NodeExecutionState::Active);
-    assert!(tick.effects.iter().any(|effect| matches!(effect,
-        NodeExecutionEffect::PublishMetrics { facts, writer: Some(value), snapshot, .. }
-            if facts.running_drivers() == Some(2) && *value == writer
-            && facts.memory_reservation_bytes() == Some(5)
-            && facts.peak_memory_reservation_bytes() == Some(9)
-            && snapshot.version() > before.version()
-            && snapshot.execution_counters() == Some(counters)
-    )));
-}
-
-#[test]
-fn actual_publications_carry_each_convergence_field_and_their_exact_versions() {
-    use novarocks_execution_types::{OperatorStats, SafeDetail, TaskStopVersion};
-    use novarocks_worker_decisions::node_execution::{PreparationExitOwner, TerminalStatistics};
-    let (mut core, mut port) = completion_fixture();
-    completion_step(
-        &mut core,
-        &mut port,
-        NodeExecutionInput::PreparationExitHold {
-            task: task(1),
-            preparation_exit_owner: PreparationExitOwner::Preparation,
-            held: true,
-        },
-    );
-    let released = completion_step(
-        &mut core,
-        &mut port,
-        NodeExecutionInput::Physical {
-            task: task(1),
-            fact: PhysicalFact::OutputReleased,
-        },
-    );
-    let released_snapshot = released
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            NodeExecutionEffect::LocalTaskProgress {
-                version, snapshot, ..
-            } => {
-                assert_eq!(*version, snapshot.version());
-                Some(*snapshot)
-            }
-            _ => None,
-        })
-        .expect("an independent output release publishes even under a preparation hold");
-    assert!(released_snapshot.output_released());
-    assert!(!released_snapshot.actual_stopped());
-    assert_eq!(
-        released
-            .effects
-            .iter()
-            .filter(|e| matches!(e, NodeExecutionEffect::LocalTaskProgress { .. }))
-            .count(),
-        1
-    );
-    completion_step(
-        &mut core,
-        &mut port,
-        NodeExecutionInput::CompletionIntent {
-            task: task(1),
-            completed_output: Some(TaskOutputFacts::new(true)),
-        },
-    );
-    let measured = OperatorStats::new(1, SafeDetail::new("scan").unwrap()).with_output_rows(0);
-    let deferred_exit = completion_step(
-        &mut core,
-        &mut port,
-        NodeExecutionInput::CompletionExited {
-            task: task(1),
-            operators: Some(TerminalStatistics {
-                statistics: vec![measured.clone()],
-                truncated: false,
-            }),
-            counters: TaskExecutionCounters {
-                physical_written_bytes: Some(4096),
-                ..TaskExecutionCounters::no_work()
-            },
-        },
-    );
-    assert!(
-        !deferred_exit
-            .effects
-            .iter()
-            .any(|e| matches!(e, NodeExecutionEffect::LocalTaskProgress { .. }))
-    );
-    let predicted_version = TaskStopVersion::new(released_snapshot.version() + 2).unwrap();
-    let pending = completion_step(
-        &mut core,
-        &mut port,
-        rpc(
-            operation(9),
-            NodeExecutionCommand::GetFinalInfo {
-                task: task(1),
-                stop_version: predicted_version,
-            },
-        ),
-    );
-    assert_eq!(
-        pending.requests[0].result,
-        RequestResult::Outcome(OperationOutcome::InvalidStateOrRequest)
-    );
-    let terminal = completion_step(
-        &mut core,
-        &mut port,
-        NodeExecutionInput::PreparationExitHold {
-            task: task(1),
-            preparation_exit_owner: PreparationExitOwner::Preparation,
-            held: false,
-        },
-    );
-    let actual_exit = terminal
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            NodeExecutionEffect::LocalTaskProgress {
-                version,
-                snapshot,
-                first_actual_stop: true,
-                ..
-            } => {
-                assert_eq!(*version, snapshot.version());
-                Some(*snapshot)
-            }
-            _ => None,
-        })
-        .expect("the real exit publishes the applied receipts");
-    assert!(
-        actual_exit.actual_stopped()
-            && actual_exit.resources_converged()
-            && actual_exit.output_released()
-    );
-    assert!(!actual_exit.conclusion_stable());
-    assert_eq!(
-        actual_exit.final_counters().unwrap().physical_written_bytes,
-        Some(4096)
-    );
-    assert_eq!(
-        actual_exit.final_counters().unwrap().physical_input_bytes,
-        Some(0)
-    );
-    assert!(actual_exit.version() > released_snapshot.version());
-    let stop_version = TaskStopVersion::new(actual_exit.version()).unwrap();
-    assert_eq!(stop_version, predicted_version);
-    let final_info = completion_step(
-        &mut core,
-        &mut port,
-        rpc(
-            operation(10),
-            NodeExecutionCommand::GetFinalInfo {
-                task: task(1),
-                stop_version,
-            },
-        ),
-    );
-    let info = final_info_reply(&final_info, port.request_token(operation(10)));
-    assert_eq!(info.key().stop_version(), stop_version);
-    assert_eq!(info.operator_stats(), &[measured]);
-    let stable = terminal
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            NodeExecutionEffect::PublishTask {
-                state: TaskState::Finished,
-                convergence,
-                ..
-            } => Some(*convergence),
-            _ => None,
-        })
-        .expect("the actual terminal publication carries its final neutral convergence");
-    assert!(stable.conclusion_stable() && stable.retirement_ready());
-    assert!(stable.version() > actual_exit.version());
-    assert_eq!(stable.final_counters(), actual_exit.final_counters());
-    for fact in [
-        PhysicalFact::LoaderExited,
-        PhysicalFact::PreparationBodyExited,
-        PhysicalFact::PreparationExited,
-    ] {
-        completion_step(
-            &mut core,
-            &mut port,
-            NodeExecutionInput::Physical {
-                task: task(1),
-                fact,
-            },
-        );
-    }
-    let retired = completion_step(
-        &mut core,
-        &mut port,
-        NodeExecutionInput::Physical {
-            task: task(1),
-            fact: PhysicalFact::RootIdle,
-        },
-    );
-    let final_snapshot = retired
-        .effects
-        .iter()
-        .find_map(|effect| match effect {
-            NodeExecutionEffect::RetireTask { convergence, .. } => Some(*convergence),
-            _ => None,
-        })
-        .expect("actual retirement publishes the final monotonic view");
-    assert!(final_snapshot.retired());
-    assert!(!final_snapshot.retirement_ready());
-    assert!(final_snapshot.version() > stable.version());
-    assert_eq!(
-        final_snapshot,
-        core.task(task(1)).unwrap().convergence.snapshot()
-    );
-}
-
-mod terminal_observation {
-    use crate::fixtures::terminal::*;
-    #[test]
-    fn pending_terminal_samples_cannot_replace_the_actual_stop_measurements() {
-        let mut model = Model::new();
-        model.apply(NodeExecutionInput::OperatorStats {
-            task: task(),
-            statistics: statistics(3),
-            truncated: true,
-        });
-        model.observe(success(true));
-        assert_eq!(model.core.task(task()).unwrap().state, TaskState::Running);
-        assert!(model.core.task(task()).unwrap().statistics_sealed);
-        model.apply(NodeExecutionInput::OperatorStats {
-            task: task(),
-            statistics: statistics(99),
-            truncated: false,
-        });
-        assert_eq!(
-            model.core.task(task()).unwrap().operator_stats,
-            statistics(7)
-        );
-        model.complete(success(true).final_statistics);
-        let info = model.final_info(10);
-        assert_eq!(info.operator_stats(), statistics(7));
-        assert!(!info.operator_stats_truncated());
-        model.apply(NodeExecutionInput::OperatorStats {
-            task: task(),
-            statistics: statistics(123),
-            truncated: false,
-        });
-        assert_eq!(model.final_info(11), info);
-    }
-    #[test]
-    fn incomplete_positive_output_and_finish_without_a_prior_termination_are_rejected() {
-        for intent in [
-            TerminalIntent::SuccessfulProduction {
-                completed_output: Some(TaskOutputFacts::new(false)),
-            },
-            TerminalIntent::FinishExistingTermination {
-                output: Some(TaskOutputFacts::new(false)),
-            },
-            TerminalIntent::FinishExistingTermination { output: None },
-        ] {
-            let mut model = Model::new();
-            let refused = model.core.handle(
-                at(0),
-                NodeExecutionInput::TerminalObservation {
-                    task: task(),
-                    observation: TerminalObservation {
-                        intent,
-                        normal_close_validated: false,
-                        output_released: true,
-                        final_memory: None,
-                        final_split_progress: Default::default(),
-                        final_statistics: None,
-                    },
-                },
-                &mut model.port,
-            );
-            assert_eq!(refused.unwrap_err(), CoreError::IllegalFact);
-            let record = model.core.task(task()).unwrap();
-            assert!(!record.terminal_observation_received);
-            assert!(!record.statistics_sealed);
-            assert!(!record.output_released && !record.actual_stopped);
-        }
-    }
-    #[test]
-    fn an_original_terminal_observation_cannot_be_registered_twice() {
-        let mut model = Model::new();
-        model.observe(success(true));
-        let refused = model.core.handle(
-            at(0),
-            NodeExecutionInput::TerminalObservation {
-                task: task(),
-                observation: success(true),
-            },
-            &mut model.port,
-        );
-        assert_eq!(refused.unwrap_err(), CoreError::IllegalFact);
-        assert_eq!(model.core.task(task()).unwrap().state, TaskState::Running);
-        assert!(
-            model
-                .core
-                .task(task())
-                .unwrap()
-                .conclusion
-                .accepted
-                .is_none()
-        );
-    }
-    #[test]
-    fn oversized_final_statistics_are_rejected_before_observation_or_output_release() {
-        let mut model = Model::new();
-        let mut observation = success(true);
-        observation.final_statistics = Some(TerminalStatistics {
-            statistics: vec![
-                OperatorStats::new(1, SafeDetail::truncating("scan"));
-                novarocks_execution_types::FINAL_TASK_INFO_MAX_OPERATORS + 1
-            ],
-            truncated: true,
-        });
-        let refused = model.core.handle(
-            at(0),
-            NodeExecutionInput::TerminalObservation {
-                task: task(),
-                observation,
-            },
-            &mut model.port,
-        );
-        assert_eq!(refused.unwrap_err(), CoreError::IllegalFact);
-        let record = model.core.task(task()).unwrap();
-        assert!(!record.terminal_observation_received && !record.statistics_sealed);
-        assert!(!record.output_released && !record.actual_stopped);
-        assert!(record.conclusion.accepted.is_none());
+fn sample(statistics: Statistics) -> Input {
+    Input::Snapshot {
+        task: task(1),
+        statistics: Box::new(statistics),
     }
 }
-
-mod sequences {
-    use crate::fixtures::*;
-
-    use novarocks_execution_types::{CancelReason, OperationOutcome, TaskOutputFacts};
-    use novarocks_worker_decisions::{
-        creation::PayloadId,
-        node_execution::{NodeExecutionCommand, NodeExecutionInput, PhysicalFact, RequestResult},
-        observation::SubscriptionId,
-    };
-    use std::time::Duration;
-    #[test]
-    fn final_info_requires_the_actual_stop_and_freezes_original_operator_facts() {
-        use novarocks_execution_types::{
-            OperatorStats, SafeDetail, TaskResourceFacts, TaskWriterFacts,
-        };
-        let mut core = core();
-        let mut port = Port::default();
-        activate(&mut core, &mut port);
-        create(&mut core, &mut port, 1);
-        loaded(&mut core, &mut port, 1);
-        let writer = TaskWriterFacts::empty().with_written(7, 1234);
-        core.handle(
-            at(0),
-            NodeExecutionInput::Metrics {
-                task: task(1),
-                facts: TaskResourceFacts::empty().with_cpu_time(Duration::from_millis(5)),
-                writer: Some(writer),
-            },
-            &mut port,
-        )
-        .unwrap();
-        let statistics =
-            vec![OperatorStats::new(1, SafeDetail::truncating("scan")).with_output_rows(7)];
-        core.handle(
-            at(0),
-            NodeExecutionInput::OperatorStats {
-                task: task(1),
-                statistics: statistics.clone(),
-                truncated: true,
-            },
-            &mut port,
-        )
-        .unwrap();
-        core.apply_fixture(
-            at(0),
-            rpc(
-                operation(2),
-                NodeExecutionCommand::Cancel {
-                    task: task(1),
-                    reason: CancelReason::UpstreamNoLongerNeeded,
-                },
-            ),
-            &mut port,
-        )
-        .unwrap();
-        core.handle(
-            at(0),
-            NodeExecutionInput::Finish { task: task(1) },
-            &mut port,
-        )
-        .unwrap();
-        assert_eq!(core.task(task(1)).unwrap().published.writer(), Some(writer));
-        assert!(!core.task(task(1)).unwrap().actual_stopped);
-        let premature = completion_step(
-            &mut core,
-            &mut port,
-            rpc(
-                operation(3),
-                NodeExecutionCommand::GetFinalInfo {
-                    task: task(1),
-                    stop_version: novarocks_execution_types::TaskStopVersion::FIRST,
-                },
-            ),
-        );
-        assert_eq!(
-            premature.requests[0].result,
-            RequestResult::Outcome(OperationOutcome::InvalidStateOrRequest)
-        );
-        let completion = completion_step(
-            &mut core,
-            &mut port,
-            NodeExecutionInput::CompletionExited {
-                task: task(1),
-                counters: novarocks_execution_types::TaskExecutionCounters::no_work(),
-                operators: Some(
-                    novarocks_worker_decisions::node_execution::TerminalStatistics {
-                        statistics: statistics.clone(),
-                        truncated: true,
-                    },
-                ),
-            },
-        );
-        let stop_version = actual_stop_version(&completion);
-        let final_step = completion_step(
-            &mut core,
-            &mut port,
-            rpc(
-                operation(4),
-                NodeExecutionCommand::GetFinalInfo {
-                    task: task(1),
-                    stop_version,
-                },
-            ),
-        );
-        let info = final_info_reply(&final_step, port.request_token(operation(4)));
-        assert_eq!(
-            info.key(),
-            novarocks_execution_types::FinalTaskInfoKey::new(task(1), stop_version)
-        );
-        assert_eq!(info.operator_stats(), statistics);
-        assert!(info.operator_stats_truncated());
-    }
-    #[test]
-    fn the_exact_stop_snapshot_survives_later_convergence_and_compaction() {
-        use novarocks_execution_types::{OperatorStats, SafeDetail};
-        let (mut core, mut port) = completion_fixture();
-        let statistics = |rows| {
-            vec![OperatorStats::new(1, SafeDetail::truncating("scan")).with_output_rows(rows)]
-        };
-        completion_step(
-            &mut core,
-            &mut port,
-            NodeExecutionInput::OperatorStats {
-                task: task(1),
-                statistics: statistics(10),
-                truncated: true,
-            },
-        );
-        completion_step(
-            &mut core,
-            &mut port,
-            NodeExecutionInput::OperatorStats {
-                task: task(1),
-                statistics: statistics(2),
-                truncated: false,
-            },
-        );
-        completion_step(
-            &mut core,
-            &mut port,
-            NodeExecutionInput::CompletionIntent {
-                task: task(1),
-                completed_output: Some(TaskOutputFacts::new(true)),
-            },
-        );
-        let stopped = completion_step(
-            &mut core,
-            &mut port,
-            NodeExecutionInput::CompletionExited {
-                task: task(1),
-                operators: Some(
-                    novarocks_worker_decisions::node_execution::TerminalStatistics {
-                        statistics: statistics(7),
-                        truncated: false,
-                    },
-                ),
-                counters: novarocks_execution_types::TaskExecutionCounters::default(),
-            },
-        );
-        let stop_version = actual_stop_version(&stopped);
-        let read = completion_step(
-            &mut core,
-            &mut port,
-            rpc(
-                operation(11),
-                NodeExecutionCommand::GetFinalInfo {
-                    task: task(1),
-                    stop_version,
-                },
-            ),
-        );
-        let info = final_info_reply(&read, port.request_token(operation(11)));
-        assert_eq!(info.operator_stats(), statistics(7));
-        assert!(!info.operator_stats_truncated());
-        // Late producer observations cannot rewrite the immutable final export.
-        completion_step(
-            &mut core,
-            &mut port,
-            NodeExecutionInput::OperatorStats {
-                task: task(1),
-                statistics: statistics(99),
-                truncated: false,
-            },
-        );
-        for fact in [
-            PhysicalFact::LoaderExited,
-            PhysicalFact::PreparationBodyExited,
-            PhysicalFact::PreparationExited,
-            PhysicalFact::OutputReleased,
-            PhysicalFact::RootIdle,
-        ] {
-            completion_step(
-                &mut core,
-                &mut port,
-                NodeExecutionInput::Physical {
-                    task: task(1),
-                    fact,
-                },
-            );
-        }
-        let task_record = core.task(task(1)).unwrap();
-        let advanced = task_record.convergence.snapshot();
-        assert!(advanced.retired() && advanced.version() > stop_version.get());
-        let wrong_version =
-            novarocks_execution_types::TaskStopVersion::new(advanced.version()).unwrap();
-        let payload = task_record.payload;
-        let close_epoch = task_record.applied_close_generation;
-        completion_step(
-            &mut core,
-            &mut port,
-            NodeExecutionInput::TaskExecutionCustodyRetired {
-                task: task(1),
-                payload,
-                close_epoch,
-            },
-        );
-        assert!(core.task(task(1)).is_none());
-        assert!(core.decided_task(task(1)).is_some());
-        let mismatched = completion_step(
-            &mut core,
-            &mut port,
-            rpc(
-                operation(13),
-                NodeExecutionCommand::GetFinalInfo {
-                    task: task(1),
-                    stop_version: wrong_version,
-                },
-            ),
-        );
-        assert_eq!(
-            mismatched.requests[0].result,
-            RequestResult::Outcome(OperationOutcome::InvalidStateOrRequest),
-        );
-        let reread = completion_step(
-            &mut core,
-            &mut port,
-            rpc(
-                operation(12),
-                NodeExecutionCommand::GetFinalInfo {
-                    task: task(1),
-                    stop_version,
-                },
-            ),
-        );
-        let later = final_info_reply(&reread, port.request_token(operation(12)));
-        assert!(std::sync::Arc::ptr_eq(&later, &info));
-        core.handle(
-            at(1),
-            NodeExecutionInput::SubscriptionOpened {
-                node_execution: node_execution(),
-                id: SubscriptionId(1),
-                generation: 1,
-            },
-            &mut port,
-        )
-        .unwrap();
-        core.handle(at(120), NodeExecutionInput::Tick, &mut port)
-            .unwrap();
-        assert!(core.decided_task(task(1)).unwrap().final_info().is_none());
-        let attempts = port.calls.len();
-        let replay = core
-            .apply_fixture(
-                at(130),
-                rpc(
-                    operation(1),
-                    NodeExecutionCommand::Create {
-                        task: task(1),
-                        payload: PayloadId(999),
-                    },
-                ),
-                &mut port,
-            )
-            .unwrap();
-        assert_eq!(
-            replay.requests[0].result,
-            RequestResult::Outcome(OperationOutcome::Idempotent)
-        );
-        assert!(replay.effects.is_empty());
-        assert_eq!(attempts, port.calls.len());
-        let current = core
-            .apply_fixture(
-                at(131),
-                rpc(
-                    operation(14),
-                    NodeExecutionCommand::GetFinalInfo {
-                        task: task(1),
-                        stop_version,
-                    },
-                ),
-                &mut port,
-            )
-            .unwrap();
-        assert_eq!(
-            current.requests[0].result,
-            RequestResult::Outcome(OperationOutcome::Idempotent)
-        );
-        assert!(core.decided_task(task(1)).is_some());
+fn operators(rows: u64) -> TerminalStatistics {
+    TerminalStatistics {
+        statistics: vec![
+            OperatorStats::new(1, SafeDetail::truncating("scan")).with_output_rows(rows),
+        ],
+        truncated: false,
     }
 }
-
-#[test]
-fn dequeue_and_close_alone_publish_complete_versions() {
-    use novarocks_execution_types::{PlanNodeId, SplitProgress};
-    let mut core = core();
-    let mut port = Port::default();
-    activate(&mut core, &mut port);
-    create(&mut core, &mut port, 1);
-    core.handle(
-        at(0),
-        NodeExecutionInput::LoadedTask {
-            task: task(1),
-            result: Ok(cost()),
-            shape: Default::default(),
-        },
-        &mut port,
-    )
-    .unwrap();
-    let mut progress = SplitProgress {
+fn final_outcome(rows: u64) -> Input {
+    let mut input = outcome(true);
+    if let Input::ExecutionOutcome { outcome, .. } = &mut input {
+        outcome.final_statistics = Some(operators(rows));
+    }
+    input
+}
+fn counters(effects: &[Effect]) -> TaskFinalCounters {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::PublishFinalCounters(counters) => Some(*counters),
+            _ => None,
+        })
+        .unwrap()
+}
+fn read(stop_version: TaskStopVersion) -> Command {
+    Command::GetFinalInfo {
+        task: task(1),
+        stop_version,
+    }
+}
+fn progress() -> SplitProgress {
+    SplitProgress {
         plan_node_id: PlanNodeId::new(3).unwrap(),
-        received_through: Some(1),
-        dequeued_through: None,
-        queued_items: 1,
-        queued_bytes: 100,
-        window_bytes: 64,
-        closed: false,
-    };
-    core.handle(
-        at(0),
-        NodeExecutionInput::InstalledTask {
-            withdrawable_edges: Default::default(),
-            task: task(1),
-            split_progress: vec![SplitProgress {
-                received_through: None,
-                queued_items: 0,
-                queued_bytes: 0,
-                ..progress
-            }]
-            .into(),
-        },
-        &mut port,
-    )
-    .unwrap();
-    for tick in 0..3 {
-        let before = core.task(task(1)).unwrap().published.clone();
-        core.handle(
-            MonotonicInstant::from_origin(Duration::from_millis(tick * 100)),
-            NodeExecutionInput::ExecutionCounters {
-                task: task(1),
-                counters: TaskExecutionCounters::default(),
-                memory: None,
-                operators: None,
-                split_progress: vec![progress].into(),
-            },
-            &mut port,
-        )
-        .unwrap();
-        let after = &core.task(task(1)).unwrap().published;
-        assert!(after.version() > before.version());
-        assert_eq!(&**after.split_progress(), &[progress]);
-        progress.dequeued_through = Some(1);
-        progress.queued_items = 0;
-        progress.queued_bytes = 0;
-        progress.closed = tick == 1;
-    }
-}
-
-#[test]
-fn first_installed_version_carries_the_real_initial_queue_set() {
-    use novarocks_execution_types::{PlanNodeId, SplitProgress};
-    use novarocks_worker_decisions::node_execution::TaskShape;
-    let mut core = core();
-    let mut port = Port::default();
-    activate(&mut core, &mut port);
-    create(&mut core, &mut port, 1);
-    let node = PlanNodeId::new(4).unwrap();
-    let step = core
-        .handle(
-            at(0),
-            NodeExecutionInput::LoadedTask {
-                task: task(1),
-                result: Ok(cost()),
-                shape: TaskShape::default(),
-            },
-            &mut port,
-        )
-        .unwrap();
-    assert!(
-        step.effects
-            .iter()
-            .any(|effect| matches!(effect, NodeExecutionEffect::EnqueuePreparation { .. }))
-    );
-    let initial = SplitProgress {
-        plan_node_id: node,
         received_through: None,
         dequeued_through: None,
         queued_items: 0,
         queued_bytes: 0,
         window_bytes: 64,
         closed: false,
+    }
+}
+
+#[test]
+fn periodic_publication_coalesces_memory_progress_counters_and_writer_facts() {
+    let mut m = Model::running();
+    let writer = TaskWriterFacts::empty().with_written(3, 99);
+    m.send(sample(Statistics {
+        writer: Some(writer),
+        resources: Some(TaskResourceFacts::empty().with_running_drivers(1)),
+        ..Default::default()
+    }));
+    let before = m.core.status(task(1)).unwrap().clone();
+    let counters = TaskExecutionCounters {
+        running_drivers: Some(2),
+        physical_input_bytes: Some(0),
+        ..Default::default()
     };
-    assert!(!core.task(task(1)).unwrap().published.installed());
-    let step = core
-        .handle(
-            at(0),
-            NodeExecutionInput::InstalledTask {
-                withdrawable_edges: Default::default(),
-                task: task(1),
+    let pending = m.send(sample(Statistics {
+        counters: Some(counters),
+        resources: Some(TaskResourceFacts::empty().with_running_drivers(2)),
+        memory: Some(
+            TaskResourceFacts::empty()
+                .with_memory_reservation_bytes(5)
+                .with_peak_memory_reservation_bytes(9),
+        ),
+        ..Default::default()
+    }));
+    assert!(pending.is_empty());
+    assert_eq!(m.core.status(task(1)), Some(&before));
+    let deadline = MonotonicInstant::from_origin(Duration::from_millis(100));
+    assert_eq!(m.core.next_due(at(0)), Some(deadline));
+    m.now = deadline;
+    let due = m.send(Input::Due {
+        last_access: at(0),
+        check_abandonment: false,
+    });
+    let [Effect::PublishMetrics { snapshot, .. }] = due.as_slice() else {
+        panic!()
+    };
+    assert_eq!(snapshot.writer(), Some(writer));
+    assert_eq!(snapshot.execution_counters(), Some(counters));
+    assert_eq!(snapshot.resources().running_drivers(), Some(2));
+    assert_eq!(snapshot.resources().memory_reservation_bytes(), Some(5));
+    assert_eq!(
+        snapshot.resources().peak_memory_reservation_bytes(),
+        Some(9)
+    );
+    assert!(snapshot.version() > before.version());
+    assert_eq!(m.core.next_due(at(0)), Some(at(30)));
+}
+
+#[test]
+fn the_exact_stop_version_precedes_later_convergence_and_compaction() {
+    let mut m = Model::running();
+    let stopped = m.send(Input::DriversStopped { task: task(1) });
+    assert!(matches!(&stopped[..], [Effect::AcknowledgeStopped { .. }]));
+    let mut production = final_outcome(4);
+    if let Input::ExecutionOutcome { outcome, .. } = &mut production {
+        outcome.output_released = false;
+    }
+    let terminal = m.send(production);
+    assert!(
+        !terminal
+            .iter()
+            .any(|e| matches!(e, Effect::PublishFinalCounters(_)))
+    );
+    expect(
+        &m.command(read(TaskStopVersion::FIRST)),
+        OperationOutcome::InvalidStateOrRequest,
+    );
+    let actual = TaskExecutionCounters {
+        physical_written_bytes: Some(4096),
+        ..TaskExecutionCounters::no_work()
+    };
+    let joined = m.send(Input::ExecutionExited {
+        task: task(1),
+        counters: Some(actual),
+    });
+    let frozen = counters(&joined);
+    assert_eq!(frozen.final_counters(), actual);
+    assert!(joined.iter().any(|e| matches!(e, Effect::LocalTaskProgress { first_actual_stop: true, snapshot, .. }
+        if snapshot.actual_stopped() && snapshot.version() == frozen.version().get() && snapshot.final_counters() == Some(actual))));
+    let early = m.command(read(frozen.version()));
+    assert!(
+        matches!(reply(&early).body.as_ref(), Body::FinalInfo(info) if info.key()==frozen.final_info_key())
+    );
+    m.send(Input::RootReleased { task: task(1) });
+    let convergence = m.core.decided_task(task(1)).unwrap().convergence();
+    assert!(
+        convergence.retired()
+            && convergence.resources_converged()
+            && convergence.conclusion_stable()
+    );
+    assert!(convergence.version() > frozen.version().get());
+    let late = m.command(read(frozen.version()));
+    assert_eq!(reply(&early).body, reply(&late).body);
+    expect(
+        &m.command(read(TaskStopVersion::new(convergence.version()).unwrap())),
+        OperationOutcome::InvalidStateOrRequest,
+    );
+}
+
+#[test]
+fn missing_final_counters_never_inherit_a_running_sample_or_imply_zero() {
+    let mut m = Model::running();
+    m.send(sample(Statistics {
+        counters: Some(TaskExecutionCounters::no_work()),
+        ..Default::default()
+    }));
+    m.finish(true);
+    let final_counters = counters(&m.send(exited(1)));
+    assert_eq!(
+        final_counters.final_counters(),
+        TaskExecutionCounters::default()
+    );
+    assert_eq!(final_counters.final_counters().running_drivers, None);
+    expect(
+        &m.command(read(final_counters.version())),
+        OperationOutcome::Idempotent,
+    );
+}
+
+#[test]
+fn final_operator_facts_are_exact_and_survive_late_samples_until_their_own_expiry() {
+    let mut m = Model::running();
+    let mut initial = operators(3);
+    initial.truncated = true;
+    m.send(sample(Statistics {
+        operators: Some(initial),
+        ..Default::default()
+    }));
+    m.send(Input::DriversStopped { task: task(1) });
+    m.send(final_outcome(7));
+    let late = || {
+        sample(Statistics {
+            operators: Some(operators(200)),
+            ..Default::default()
+        })
+    };
+    assert!(m.send(late()).is_empty());
+    let final_counters = counters(&m.send(exited(1)));
+    assert!(m.send(late()).is_empty());
+    let answer = m.command(read(final_counters.version()));
+    assert!(matches!(reply(&answer).body.as_ref(), Body::FinalInfo(info)
+        if info.operator_stats() == operators(7).statistics && !info.operator_stats_truncated()));
+    m.now = at(120);
+    expect(
+        &m.command(read(final_counters.version())),
+        OperationOutcome::Idempotent,
+    );
+    assert_eq!(m.core.state(), NodeExecutionState::Active);
+}
+
+#[test]
+fn a_second_outcome_cannot_replace_a_sealed_sample() {
+    let mut m = Model::running();
+    m.send(Input::DriversStopped { task: task(1) });
+    m.send(final_outcome(7));
+    m.reject(final_outcome(12));
+    assert_eq!(m.state(1), TaskState::Finished);
+}
+
+#[test]
+fn oversized_final_statistics_never_publish_the_terminal_snapshot() {
+    let mut m = Model::running();
+    m.send(Input::DriversStopped { task: task(1) });
+    let mut input = outcome(true);
+    if let Input::ExecutionOutcome { outcome, .. } = &mut input {
+        outcome.final_statistics = Some(TerminalStatistics {
+            statistics: vec![
+                OperatorStats::new(1, SafeDetail::truncating("scan"));
+                FINAL_TASK_INFO_MAX_OPERATORS + 1
+            ],
+            truncated: true,
+        });
+    }
+    m.reject(input);
+    assert_eq!(m.state(1), TaskState::Running);
+}
+
+#[test]
+fn dequeue_and_close_alone_publish_complete_versions() {
+    let mut m = Model::running();
+    let mut p = SplitProgress {
+        received_through: Some(1),
+        queued_items: 1,
+        queued_bytes: 100,
+        ..progress()
+    };
+    for tick in 0..3 {
+        let before = m.core.status(task(1)).unwrap().version();
+        m.now = MonotonicInstant::from_origin(Duration::from_millis(tick * 100));
+        m.send(sample(Statistics {
+            split_progress: vec![p].into(),
+            ..Default::default()
+        }));
+        let after = m.core.status(task(1)).unwrap();
+        assert!(after.version() > before);
+        assert_eq!(&**after.split_progress(), &[p]);
+        p.dequeued_through = Some(1);
+        p.queued_items = 0;
+        p.queued_bytes = 0;
+        p.closed = tick == 1;
+    }
+}
+
+#[test]
+fn first_installed_version_carries_the_initial_queues_or_a_newer_sample() {
+    for newer in [false, true] {
+        let mut m = Model::active();
+        m.command(create(1));
+        let mut initial = progress();
+        if newer {
+            initial.received_through = Some(1);
+            m.send(sample(Statistics {
                 split_progress: vec![initial].into(),
-            },
-            &mut port,
-        )
-        .unwrap();
-    let published = &core.task(task(1)).unwrap().published;
-    assert_eq!(&**published.split_progress(), &[initial]);
-    assert!(step.effects.iter().any(|effect| matches!(effect,
-        NodeExecutionEffect::PublishTask { installed: true, snapshot, .. } if snapshot == published
-    )));
+                ..Default::default()
+            }));
+            assert!(m.core.status(task(1)).unwrap().split_progress().is_empty());
+        }
+        let installed = m.send(Input::Installed {
+            task: task(1),
+            withdrawable_edges: Default::default(),
+            split_progress: vec![progress()].into(),
+        });
+        assert!(
+            matches!(&installed[..], [Effect::PublishTask { snapshot, .. }]
+            if snapshot.installed() && **snapshot.split_progress() == [initial])
+        );
+    }
+}
+
+#[test]
+fn final_progress_and_memory_are_published_with_the_terminal_state() {
+    let mut m = Model::running();
+    m.send(Input::DriversStopped { task: task(1) });
+    let final_progress = SplitProgress {
+        closed: true,
+        ..progress()
+    };
+    let mut input = outcome(true);
+    if let Input::ExecutionOutcome { outcome, .. } = &mut input {
+        outcome.final_split_progress = vec![final_progress].into();
+        outcome.final_memory =
+            Some(TaskResourceFacts::empty().with_peak_memory_reservation_bytes(61));
+    }
+    m.send(input);
+    let status = m.core.status(task(1)).unwrap();
+    assert_eq!(status.state(), TaskState::Finished);
+    assert_eq!(&**status.split_progress(), &[final_progress]);
+    assert_eq!(status.resources().peak_memory_reservation_bytes(), Some(61));
+}
+
+#[test]
+fn filter_advertisements_and_reads_share_the_same_version_until_join() {
+    let mut m = Model::running();
+    let version = DomainVersion::FIRST;
+    m.send(Input::FilterPublished {
+        task: task(1),
+        version,
+        payload: PayloadId(17),
+        domain_count: 3,
+    });
+    let status = m.core.status(task(1)).unwrap();
+    assert_eq!(status.dynamic_filters().unwrap().domain_count(), 3);
+    let read = |acknowledged| Command::GetDynamicFilters {
+        task: task(1),
+        acknowledged,
+    };
+    let result = m.command(read(None));
+    assert!(
+        matches!(reply(&result).body.as_ref(), Body::ReadPayload { version: v, payload: PayloadId(17), outcome: OperationOutcome::Accepted } if *v == version)
+    );
+    expect(
+        &m.command(read(Some(version))),
+        OperationOutcome::Idempotent,
+    );
+    m.finish(true);
+    m.send(exited(1));
+    let after = m.command(read(None));
+    assert!(matches!(
+        reply(&after).body.as_ref(),
+        Body::Verdict(RequestResult::Outcome(OperationOutcome::Idempotent))
+    ));
 }

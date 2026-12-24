@@ -456,7 +456,7 @@ fn apply<const BODY: usize>(case: Case) {
                 SplitOffer::batch(SplitSequence::FIRST, SplitSequence::FIRST, true).unwrap(),
             );
             let apply = || {
-                host.apply_task_domain(
+                host.apply_domain(
                     descriptor,
                     &update,
                     novarocks_execution_types::testkit::task_operation_id(),

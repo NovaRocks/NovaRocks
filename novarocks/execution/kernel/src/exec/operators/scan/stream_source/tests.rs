@@ -1037,12 +1037,11 @@ fn close_construction_panic_cannot_publish_driver_stopped_before_the_source_oper
     );
     let (barrier_sent, barrier_received) = mpsc::channel();
     let mut barrier_finisher: Option<
-        crate::exec::pipeline::global_driver_executor::completion_custody::Callback<
+        crate::exec::pipeline::global_driver_executor::stop_callback::Callback<
             crate::exec::pipeline::global_driver_executor::DriverGroupStoppedFact,
         >,
     > = Some(Box::new(move |fact| {
         let _ = barrier_sent.send(fact.clone());
-        true
     }));
     barrier_completion
         .bind_resources_finisher(&mut barrier_finisher)

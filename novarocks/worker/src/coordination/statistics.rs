@@ -1,0 +1,334 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! One overwriteable sample per Task. The inbox carries only an edge-triggered
+//! wakeup. The terminal owner also sees the most recent unsent operator sample.
+
+use super::message::{NodeMessage, Sender};
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum StatisticsSubmission {
+    Pending,
+    Sealed,
+}
+
+use novarocks_execution::runtime::task_measurements::TaskExecutionMeasurements;
+use novarocks_execution_types::{
+    FINAL_TASK_INFO_MAX_OPERATORS, SplitProgressSnapshot, TaskExecutionCounters, TaskIdentity,
+    TaskResourceFacts,
+};
+use novarocks_worker_decisions::node_execution::{Statistics, TerminalStatistics};
+use std::sync::{Arc, Mutex, Weak};
+
+type SplitSampler = Arc<dyn Fn() -> SplitProgressSnapshot + Send + Sync>;
+
+#[derive(Clone, Eq, PartialEq)]
+struct ExecutionSample {
+    split_progress: SplitProgressSnapshot,
+    counters: TaskExecutionCounters,
+    memory: Option<TaskResourceFacts>,
+}
+
+#[derive(Default)]
+struct State {
+    split_sampler: Option<SplitSampler>,
+    initialized: bool,
+    latest_operators: Option<Arc<TerminalStatistics>>,
+    latest_execution: Option<ExecutionSample>,
+    pending_operators: bool,
+    pending_execution: bool,
+    sealed: bool,
+    // Samplers can overlap. A slow return must not regress queue progress.
+    issued: u64,
+    applied: u64,
+}
+
+impl State {
+    fn pending(&self) -> bool {
+        self.pending_operators || self.pending_execution
+    }
+}
+
+struct Producer {
+    task: TaskIdentity,
+    sender: Arc<Sender>,
+    measurements: Arc<TaskExecutionMeasurements>,
+    state: Mutex<State>,
+}
+
+#[derive(Clone)]
+pub struct TaskStatisticsProducer(Arc<Producer>);
+
+#[must_use = "Transfer the statistics finalizer to the terminal owner"]
+pub struct TaskStatisticsFinalizer {
+    producer: TaskStatisticsProducer,
+}
+
+fn normalize(mut snapshot: TerminalStatistics) -> TerminalStatistics {
+    snapshot.truncated |= snapshot.statistics.len() > FINAL_TASK_INFO_MAX_OPERATORS;
+    snapshot.statistics.truncate(FINAL_TASK_INFO_MAX_OPERATORS);
+    if snapshot.statistics.capacity() > FINAL_TASK_INFO_MAX_OPERATORS {
+        snapshot.statistics = snapshot.statistics.into_boxed_slice().into_vec();
+    }
+    snapshot
+}
+
+impl TaskStatisticsProducer {
+    pub(crate) fn new(
+        task: TaskIdentity,
+        sender: Arc<Sender>,
+        measurements: Arc<TaskExecutionMeasurements>,
+    ) -> (Self, TaskStatisticsFinalizer) {
+        let producer = Self(Arc::new(Producer {
+            task,
+            sender,
+            measurements,
+            state: Mutex::default(),
+        }));
+        let finalizer = TaskStatisticsFinalizer {
+            producer: producer.clone(),
+        };
+        (producer, finalizer)
+    }
+
+    pub fn identity(&self) -> TaskIdentity {
+        self.0.task
+    }
+
+    pub fn bind_split_sampler(
+        &self,
+        sampler: impl Fn() -> SplitProgressSnapshot + Send + Sync + 'static,
+    ) {
+        let mut state = self.0.state.lock().expect("Task statistics");
+        assert!(!state.initialized && state.split_sampler.is_none() && !state.sealed);
+        state.split_sampler = Some(Arc::new(sampler));
+    }
+
+    pub(crate) fn initial_split_progress(&self) -> SplitProgressSnapshot {
+        let sampler = {
+            let mut state = self.0.state.lock().expect("Task statistics");
+            state.initialized = true;
+            state.split_sampler.clone()
+        };
+        sampler.map(|sample| sample()).unwrap_or_default()
+    }
+
+    pub fn memory_sampler(&self) -> Option<TaskMemorySampler> {
+        (self.0.measurements.observes_memory()
+            || self
+                .0
+                .state
+                .lock()
+                .expect("Task statistics")
+                .split_sampler
+                .is_some())
+        .then(|| TaskMemorySampler(Arc::downgrade(&self.0)))
+    }
+
+    pub fn submit(&self, snapshot: TerminalStatistics) -> StatisticsSubmission {
+        self.record(Some(normalize(snapshot)), None)
+    }
+
+    /// A split can leave the queue without producing any rows or counters.
+    pub fn sample_execution(&self, operators: Option<TerminalStatistics>) -> StatisticsSubmission {
+        let (ordinal, sampler) = {
+            let mut state = self.0.state.lock().expect("Task statistics");
+            if state.sealed {
+                return StatisticsSubmission::Sealed;
+            }
+            state.issued = state
+                .issued
+                .checked_add(1)
+                .expect("Task sampling ordinal exhausted");
+            (
+                state.issued,
+                if state.initialized {
+                    state.split_sampler.clone()
+                } else {
+                    None
+                },
+            )
+        };
+        let sample = ExecutionSample {
+            split_progress: sampler.map(|sample| sample()).unwrap_or_default(),
+            counters: self.0.measurements.snapshot(),
+            memory: self.0.measurements.sample_memory(),
+        };
+        self.record(operators.map(normalize), Some((ordinal, sample)))
+    }
+
+    fn record(
+        &self,
+        operators: Option<TerminalStatistics>,
+        execution: Option<(u64, ExecutionSample)>,
+    ) -> StatisticsSubmission {
+        let mut state = self.0.state.lock().expect("Task statistics");
+        if state.sealed {
+            return StatisticsSubmission::Sealed;
+        }
+        let was_empty = !state.pending();
+        if let Some((ordinal, sample)) = execution
+            && ordinal > state.applied
+        {
+            state.applied = ordinal;
+            if state.latest_execution.as_ref() != Some(&sample) {
+                state.latest_execution = Some(sample);
+                state.pending_execution = true;
+            }
+        }
+        let previous = operators.and_then(|mut snapshot| {
+            snapshot.truncated |= state
+                .latest_operators
+                .as_ref()
+                .is_some_and(|old| old.truncated);
+            state.pending_operators = true;
+            state.latest_operators.replace(Arc::new(snapshot))
+        });
+        let notify = was_empty && state.pending();
+        drop(state);
+        drop(previous);
+        if notify
+            && self
+                .0
+                .sender
+                .send(NodeMessage::SnapshotReady {
+                    task: self.identity(),
+                })
+                .is_err()
+        {
+            self.0.state.lock().expect("Task statistics").sealed = true;
+            return StatisticsSubmission::Sealed;
+        }
+        StatisticsSubmission::Pending
+    }
+
+    /// A notification can race the terminal seal, which already took the
+    /// latest sample for the execution outcome.
+    pub(crate) fn take(&self) -> Option<Statistics> {
+        let (execution, operators) = {
+            let mut state = self.0.state.lock().expect("Task statistics");
+            if !state.pending() {
+                return None;
+            }
+            let execution = if state.pending_execution {
+                state.latest_execution.clone()
+            } else {
+                None
+            };
+            let operators = if state.pending_operators {
+                state.latest_operators.clone()
+            } else {
+                None
+            };
+            state.pending_execution = false;
+            state.pending_operators = false;
+            (execution, operators)
+        };
+        let mut statistics = Statistics {
+            operators: operators.as_deref().cloned(),
+            ..Default::default()
+        };
+        if let Some(sample) = execution {
+            statistics.split_progress = sample.split_progress;
+            statistics.counters = Some(sample.counters);
+            statistics.memory = sample.memory;
+        }
+        Some(statistics)
+    }
+
+    fn seal(
+        &self,
+        final_snapshot: Option<TerminalStatistics>,
+    ) -> (
+        Option<TerminalStatistics>,
+        Option<TaskResourceFacts>,
+        SplitProgressSnapshot,
+    ) {
+        let (latest, sampler) = {
+            let mut state = self.0.state.lock().expect("Task statistics");
+            state.sealed = true;
+            state.pending_operators = false;
+            state.pending_execution = false;
+            (state.latest_operators.take(), state.split_sampler.take())
+        };
+        let operators = match final_snapshot {
+            Some(snapshot) => {
+                let mut snapshot = normalize(snapshot);
+                snapshot.truncated |= latest.is_some_and(|old| old.truncated);
+                Some(snapshot)
+            }
+            None => latest.map(Arc::unwrap_or_clone),
+        };
+        (
+            operators,
+            self.0.measurements.sample_memory(),
+            sampler.map(|sample| sample()).unwrap_or_default(),
+        )
+    }
+}
+
+impl TaskStatisticsFinalizer {
+    pub fn identity(&self) -> TaskIdentity {
+        self.producer.identity()
+    }
+
+    pub fn seal_for_terminal(
+        self,
+        final_snapshot: Option<TerminalStatistics>,
+    ) -> Option<TerminalStatistics> {
+        self.producer.seal(final_snapshot).0
+    }
+
+    pub fn seal_with_profile_diagnostics(
+        self,
+        profile: Option<&novarocks_execution::runtime::profile::RuntimeProfileTree>,
+    ) -> (
+        Option<TerminalStatistics>,
+        Option<TaskResourceFacts>,
+        SplitProgressSnapshot,
+    ) {
+        if let Some(profile) = profile {
+            let rows =
+                novarocks_execution::runtime::operator_stats::project_operator_stats(profile)
+                    .into_statistics();
+            self.producer
+                .0
+                .measurements
+                .attach_profile_diagnostics(rows);
+        }
+        // The profile adds diagnostics to the physical operator inventory.
+        // Sample it after the group stops, including unprofiled executions.
+        let (statistics, truncated) = self.producer.0.measurements.operator_snapshot();
+        self.producer.seal(Some(TerminalStatistics {
+            statistics,
+            truncated,
+        }))
+    }
+}
+
+#[derive(Clone)]
+pub struct TaskMemorySampler(Weak<Producer>);
+
+impl TaskMemorySampler {
+    pub(crate) fn sample(&self) {
+        if let Some(producer) = self.0.upgrade() {
+            TaskStatisticsProducer(producer).sample_execution(None);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;
