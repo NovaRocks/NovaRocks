@@ -177,15 +177,11 @@ mod exchange_unit_call_tests {
     #[test]
     fn admission_statuses_are_not_processed_and_ambiguous_transport_is_unknown() {
         let submitted = AtomicBool::new(true);
-        for marker in [
-            IngressRejection::DataJobsFull,
-            IngressRejection::HandoffBlocked,
-        ] {
-            assert!(matches!(
-                PeerRpcFailure::from_status(&submitted, marker.status("same")),
-                PeerRpcFailure::Busy(actual) if actual == marker
-            ));
-        }
+        let marker = IngressRejection::DataJobsFull;
+        assert!(matches!(
+            PeerRpcFailure::from_status(&submitted, marker.status("same")),
+            PeerRpcFailure::Busy(actual) if actual == marker
+        ));
         for status in [
             IngressRejection::BodyLimit.status("same"),
             IngressRejection::RequestPreflight.status("same"),

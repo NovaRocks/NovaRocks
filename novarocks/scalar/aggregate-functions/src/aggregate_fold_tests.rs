@@ -42,7 +42,6 @@ pub(crate) fn prepare(
     distinct: bool,
     window: bool,
 ) -> PreparedPureKernel {
-    let catalog = crate::catalogue::builtin_engine_function_catalog();
     let args = types
         .iter()
         .cloned()
@@ -51,11 +50,21 @@ pub(crate) fn prepare(
             constant: None,
         })
         .collect::<Vec<_>>();
-    let uses = (0..types.len())
+    prepare_arguments(name, &args, distinct, window)
+}
+
+pub(crate) fn prepare_arguments(
+    name: &str,
+    args: &[FunctionArgument],
+    distinct: bool,
+    window: bool,
+) -> PreparedPureKernel {
+    let catalog = crate::catalogue::builtin_engine_function_catalog();
+    let uses = (0..args.len())
         .map(|i| Some(ExpressionUseId::new((i + 1) as u32)))
         .collect::<Vec<_>>();
     let request = FunctionBindingRequest {
-        arguments: &args,
+        arguments: args,
         logical_argument_count: args.len(),
         expected_result_type: None,
     };

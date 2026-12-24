@@ -1245,6 +1245,40 @@ class PureTests(unittest.TestCase):
         with self.assertRaises(Refusal):
             callback()
 
+    def test_bound_observer_tracks_actual_private_image_and_rejects_mixed_owner(self):
+        fixture = Path(__file__).resolve().parents[1]
+        script = fixture.parents[1] / "tools/prepare_real_rest_cl.py"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            owner = root / "private-rest-receipt.json"
+            producer = root / "producer.json"
+            observer = root / "observer.json"
+            template = parse_json((fixture / "real-rest-cl-producer-template-v1.json").read_bytes())
+            template["original_input"]["path"] = str(fixture / "inputs/cl-listing-freeze-v3.json")
+            template["frozen_before_execution"] = True
+            for arch, digit in (("amd64", "b"), ("arm64", "a")):
+                source = {"image_reference": "fixture/iceberg-rest:selected",
+                          "image_id": "sha256:" + digit * 64, "platform": "linux/" + arch}
+                binding = {"owner_mode": "task-private", "fixture_id": "private", "compose_project": "nr-private",
+                           "rest_uri": "http://127.0.0.1:21000", "warehouse": "s3://warehouse/private/rest",
+                           "server_default_warehouse": "s3://warehouse/private/rest",
+                           "rest_image_reference": source["image_reference"], "rest_image_id": source["image_id"],
+                           "rest_image_platform": source["platform"]}
+                for mixed in (False, True):
+                    owner.write_bytes(encode({**binding, "fixture_id": "other"} if mixed else binding))
+                    bound = {**binding, "owner_receipt_path": str(owner), "owner_receipt_sha256": sha(owner.read_bytes())}
+                    producer.write_bytes(encode({**template, "source": source, "binding": bound}))
+                    observer.write_bytes(encode({
+                        "schema_version": 1, "frozen_before_execution": True, "bounds": BOUNDS,
+                        "observer_sha256": sha(Path(__file__).read_bytes()), "producer_path": str(script),
+                        "producer_sha256": template["producer_sha256"], "producer_freeze_path": str(producer),
+                        "producer_freeze_sha256": sha(producer.read_bytes())}))
+                    if mixed:
+                        with self.assertRaisesRegex(Refusal, "producer/private-owner binding refused"):
+                            validate_freeze(observer)
+                    else:
+                        self.assertEqual(validate_freeze(observer)[2:], (bound, source))
+
     def test_parser_rejects_duplicate_missing_cross_scope(self):
         headers = [("Content-Type", "application/json")]
         for body in (b'{"identifiers":[],"identifiers":[]}', b'{}',

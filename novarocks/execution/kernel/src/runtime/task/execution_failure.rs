@@ -342,7 +342,7 @@ impl ExecutionFailure {
     /// A repeated observation of one originating failure is distinct from two
     /// independent failures with equal facts or text. Identity is local only;
     /// role boundaries project neutral facts and never encode this pointer.
-    pub(crate) fn same_occurrence(&self, other: &Self) -> bool {
+    pub fn same_occurrence(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.cause, &other.cause)
     }
     /// Add the actual caller's node without replacing its originating failure.

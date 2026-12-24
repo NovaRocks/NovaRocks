@@ -374,7 +374,7 @@ pub(crate) fn prepare_physical_aggregate_merge_occurrence_observed(
             "aggregate state parameter has no actual node unit",
         ),
     )?;
-    let (state_use, children) = relational_root_effects_observed(
+    let (state_use, mut children) = relational_root_effects_observed(
         unit,
         input.request.state_root(),
         input
@@ -384,6 +384,19 @@ pub(crate) fn prepare_physical_aggregate_merge_occurrence_observed(
             ))?,
         work,
     )?;
+    for &root in &input.request.source().arguments[1..] {
+        let (_, effects) = relational_root_effects_observed(
+            unit,
+            root,
+            input
+                .child_effects
+                .ok_or(PhysicalAggregateOccurrenceError::InvalidSource(
+                    "missing callback summaries",
+                ))?,
+            work,
+        )?;
+        children = children.join(effects);
+    }
     let invocation = unit.control_flow().uses().get(&state_use);
     work.step()?;
     let state_context = invocation

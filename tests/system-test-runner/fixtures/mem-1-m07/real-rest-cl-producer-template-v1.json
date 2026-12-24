@@ -29,25 +29,20 @@
     "page_size": 256
   },
   "source": {
-    "canonical_lock_sha256": "60ffd560721ee8d65ba55da5b7dde44e4e3a4992fa9d77443eea75c27cc37d44",
-    "image_source": "apache/iceberg-rest-fixture",
-    "platform": "linux/arm64",
-    "image_digest": "sha256:f7d679d30ac9c640bdeb2c015dff533cd3c8f1c7d491ebcb5d436f9a42db1d6f",
-    "image_alias": "novarocks/fixture-iceberg-rest:f7d679d30ac9",
-    "jar_sha256": "49d01ec8e0995001a92b4c880adfe184d602541ba39d135f105511101da4db7d",
-    "jar_bytes": 211889894,
-    "iceberg_commit": "ccb8bc435062171e64bc8b7e5f56e6aed9c5b934",
-    "iceberg_tag": "apache-iceberg-1.10.1",
-    "iceberg_build_version": "1.11.0-SNAPSHOT"
+    "image_id": null,
+    "image_reference": null,
+    "platform": null
   },
-  "producer_sha256": "6d20652611729d342281e384a35ac73347627ae6eea5d26fe8188bea5ef35a9a",
+  "producer_sha256": "78db23ecd6c36aaae36eacaf30aa1813bf52bc3fb8911504fcaac910672e4c24",
   "binding": {
     "compose_project": null,
     "fixture_id": null,
+    "owner_mode": "task-private",
     "owner_receipt_path": null,
     "owner_receipt_sha256": null,
-    "owner_mode": "task-private",
     "rest_image_id": null,
+    "rest_image_platform": null,
+    "rest_image_reference": null,
     "rest_uri": null,
     "server_default_warehouse": null,
     "warehouse": null

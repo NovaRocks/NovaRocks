@@ -138,3 +138,27 @@ fn preflight_checks_recipes_without_invoking_the_builder_or_reading_cached_artif
     let error = check_static_inputs(root.path(), &inputs).unwrap_err();
     assert!(error.to_string().contains("reference image helm has no"));
 }
+
+#[test]
+fn system_python_requires_prepared_interpreter_and_actual_identity() {
+    let client = PythonEnvironmentRef {
+        path: "/venv/bin/python".into(),
+        version: "0.340.0".into(),
+        platform: "linux/amd64".into(),
+        abi: "cpython-314-x86_64-linux-gnu".into(),
+    };
+    let facts = json!([
+        client.path,
+        "cpython",
+        "3.14",
+        client.platform,
+        client.abi,
+        client.version
+    ]);
+    check_python_identity(&client, "3.14", &facts).unwrap();
+    for index in 0..6 {
+        let mut changed = facts.clone();
+        changed[index] = json!("other");
+        assert!(check_python_identity(&client, "3.14", &changed).is_err());
+    }
+}

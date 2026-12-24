@@ -10,16 +10,13 @@ workspace = true
 [lib]
 doctest = false
 
-[features]
-
 [dependencies]
+novarocks-coordination-runtime.workspace = true
 novarocks-resource-api.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-local-program.workspace = true
 novarocks-worker-decisions.workspace = true
-novarocks-control-runtime.workspace = true
-novarocks-control-runtime-core.workspace = true
 novarocks-process-stop.workspace = true
 novarocks-observation-markers.workspace = true
 arrow.workspace = true
@@ -38,22 +35,11 @@ tokio = { workspace = true, features = ["macros", "rt", "rt-multi-thread", "sync
 tracing.workspace = true
 
 [dev-dependencies]
+novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
 tokio = { workspace = true, features = ["test-util"] }
-loom.workspace = true
-novarocks-numeric-functions.workspace = true
-tokio-util.workspace = true
-novarocks-rpc-codec.workspace = true
-prost.workspace = true
-novarocks-connector-types.workspace = true
 novarocks-functions.workspace = true
-novarocks-local-compiler.workspace = true
-novarocks-physical-plan.workspace = true
 
 [package.metadata.novarocks.test]
-ignored = [
-    { filter = "test(=control_runtime::node_execution_host::tests::host_wakes::loom_old_stream_exit_cannot_remove_a_replacement_while_its_last_frame_is_held)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
-    { filter = "test(=control_runtime::node_execution_host::tests::lifecycle_bank::loom_header_and_abort_share_one_directory_and_only_the_elected_host_can_receive_a_close)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
-    { filter = "test(=control_runtime::preparation::tests::loom_dequeue_and_withdraw_transfer_one_original_and_preserve_the_successor)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
-]
+ignored = []
 runtime-inputs = []
 env-inputs = []

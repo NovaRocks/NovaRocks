@@ -60,6 +60,16 @@ class InventoryTests(unittest.TestCase):
         with patch('verification.report_inventory.write_record', side_effect=OSError('disk')):
             self.assertEqual(self.observer.read('stages', lambda: {'stages': []}), {'stages': []})
 
+    def test_sql_dispatch_does_not_depend_on_optional_retention(self):
+        self.observer.source = {'dirty': True}
+        case = dict(id='sql-case:s/c', case='c', explicit_only=False, conditions={'spark': True},
+                    disabled_reason=None, owned_inputs=[])
+        document = dict(schema=1, suites=[dict(name='s', cases=[case])])
+        with patch('verification.report_inventory.write_record', side_effect=OSError('disk')) as write:
+            native = self.observer.read('sql', lambda: document)
+            write.assert_called_once()
+        self.assertEqual(cli.sql_scope(native)['s']['sql-case:s/c']['inputs'], ['spark'])
+
     def test_shared_versions_and_paused_instance(self):
         def git(*args):
             subprocess.run(['git', *args], cwd=self.root, check=True, capture_output=True)
@@ -75,11 +85,12 @@ class InventoryTests(unittest.TestCase):
         self.observer.source = {'dirty': False}
         self.observer.save('system', {'scenarios': [
             dict(id=name, default=not reason, explicit=False, paused_reason=reason,
-                 launch_profile='functional', owned_inputs=[{'path': 'shared'}])
+                 launch_profile='functional', declaration={'fixture': name}, owned_inputs=[{'path': 'shared'}])
             for name, reason in [('a', None), ('b', 'paused')]]})
         saved = json.loads((self.output / 'system.json').read_text())
         self.assertEqual(len(saved['files']), 1)
         self.assertEqual(saved['members'][1]['paused'], 'paused')
+        self.assertNotEqual(saved['members'][0]['requirements'], saved['members'][1]['requirements'])
 
     def test_integration_target_includes_its_assertion_modules(self):
         path = self.root / 'it-123'

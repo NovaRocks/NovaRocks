@@ -22,20 +22,14 @@
 //! credentials — and establishes their RPC execution resources under the
 //! same query options. One release takes the shared facts back and retires idle
 //! resources; live fragments and independent type holders retain their own
-//! actual responsibilities. This is the only place that owns that
-//! pairing, and it owns nothing else: the owner in [`super::registry`] decides
-//! *whether* a node execution establishes, advances, or retires, and this host only
-//! carries out the decision it was handed.
+//! actual responsibilities. The Worker node writer decides when to
+//! establish, advance and release each instance.
 //!
 //! # Materialization, stop and release
 //!
-//! An instance's materialization borrows its original NodeExecution Scope stop view.
-//! Abort closes that view before the original M call has exited. Cold connector
-//! binding checks it independently of physical release, which still waits for
-//! the same M and its captures to retire. The legacy host entrypoint retains its
-//! existing release-race rollback. Every installed fact is published into the
-//! per-node-execution record, so either rollback or release takes its actual custody
-//! exactly once. Observing stop does not attest release or resource exit.
+//! Cold connector binding observes the business job scope's stop token.
+//! Even after a failed installation, the original instance owns all facts
+//! installed so far. Release follows the job exits and filter sender join.
 //!
 //! # Lock discipline
 //!
@@ -45,13 +39,14 @@
 //! `active` predicate of an in-flight install, so holding both would invert the
 //! order and deadlock.
 
-use novarocks_control_runtime::exit_custody::ExitObligation;
+use crate::runtime_filter_sender::RuntimeFilterLaunch;
+
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntime;
 use novarocks_execution::runtime::node_execution_resources::NodeExecutionResources;
-use novarocks_worker::{InstanceWorkIssuer, NodeExecutionInstanceGrant, RuntimeFilterSenderWork};
+use novarocks_worker::{FilterSenders, SharedHostFactory};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
-use std::mem::ManuallyDrop;
+
 use std::sync::{
     Arc, Mutex, Weak,
     atomic::{AtomicBool, Ordering},
@@ -94,8 +89,8 @@ use novarocks_worker::runtime_filter::domain::WorkerCoordinatorFeedbackSink;
 use novarocks_worker::{
     CatalogManager, CatalogManagerError, CatalogPruneResult,
     ConnectorExecutionRoleBindingFactorySet, FinalNodeExecutionEvidence, HostRejection,
-    NodeExecutionCredentialSlot, NodeExecutionHost, NodeExecutionHostFactory,
-    NodeExecutionHostInstance, NodeExecutionMaterializationControl, SharedFactsRequest,
+    NodeExecutionCredentialSlot, NodeExecutionHostInstance, NodeExecutionMaterializationControl,
+    SharedFactsRequest,
 };
 
 /// The BE-local catalog lease owner. It receives an already wire-valid,
@@ -108,7 +103,7 @@ pub trait CatalogReachabilityAuthority: Send + Sync + 'static {
 type RuntimeFilterParticipantInstaller = dyn Fn(
         QueryExecutionId,
         DecodedRuntimeFilterContribution,
-        RuntimeFilterSenderWork,
+        RuntimeFilterLaunch,
     ) -> Result<Arc<RuntimeFilterParticipant>, RuntimeFilterContractError>
     + Send
     + Sync;
@@ -143,7 +138,7 @@ struct NodeExecutionFacts {
 /// Everything one node execution installed on this backend.
 struct InstalledNodeExecution {
     sealed: std::sync::OnceLock<FinalNodeExecutionEvidence>,
-    instance_owned: bool,
+
     credentials: Arc<NodeExecutionCredentialSlot>,
     facts: Mutex<NodeExecutionFacts>,
     node_execution_resources: Mutex<Option<Arc<NodeExecutionResources>>>,
@@ -152,14 +147,17 @@ struct InstalledNodeExecution {
 
 /// Observe the same release decision as in-flight shared-fact installation.
 /// Only the decode frame borrows this node execution; returned type storage does not.
-struct NodeExecutionTypeConstructionControl<'a>(&'a InstalledNodeExecution);
+struct NodeExecutionTypeConstructionControl<'a>(
+    &'a InstalledNodeExecution,
+    &'a (dyn Fn() -> bool + Sync),
+);
 impl novarocks_scalar_types::PureCompileControl for NodeExecutionTypeConstructionControl<'_> {
     fn checkpoint(
         &self,
         _: novarocks_scalar_types::CompilePhase,
         _: u32,
     ) -> Result<(), novarocks_scalar_types::CompileControlError> {
-        if self.0.is_released() {
+        if self.0.is_released() || (self.1)() {
             Err(novarocks_scalar_types::CompileControlError::Cancelled)
         } else {
             Ok(())
@@ -189,36 +187,11 @@ impl InstalledNodeExecution {
     }
     fn establishing() -> Self {
         Self {
-            instance_owned: false,
             sealed: std::sync::OnceLock::new(),
             credentials: Arc::new(NodeExecutionCredentialSlot::new()),
             facts: Mutex::new(NodeExecutionFacts::default()),
             node_execution_resources: Mutex::new(None),
             memory_limit: std::sync::OnceLock::new(),
-        }
-    }
-
-    fn instance_owned() -> Self {
-        Self {
-            instance_owned: true,
-            ..Self::establishing()
-        }
-    }
-
-    /// A record for a node execution the owner released before it was materialized.
-    ///
-    /// See [`WorkerNodeExecutionHost::release`] for why this exists.
-    fn released() -> Self {
-        Self {
-            instance_owned: false,
-            sealed: std::sync::OnceLock::new(),
-            credentials: Arc::new(NodeExecutionCredentialSlot::new()),
-            node_execution_resources: Mutex::new(None),
-            memory_limit: std::sync::OnceLock::new(),
-            facts: Mutex::new(NodeExecutionFacts {
-                released: true,
-                ..NodeExecutionFacts::default()
-            }),
         }
     }
 
@@ -248,15 +221,6 @@ impl HostNodeExecutions {
         self.by_reference.insert(node_execution, installed);
         self.by_execution
             .insert(node_execution.query_execution_id(), node_execution);
-    }
-
-    /// Records that a node execution was released before it was ever materialized.
-    ///
-    /// It is deliberately not put in the execution index: a task must never
-    /// resolve a node execution that carries no facts and never will.
-    fn insert_released_marker(&mut self, node_execution: NodeExecutionRef) {
-        self.by_reference
-            .insert(node_execution, Arc::new(InstalledNodeExecution::released()));
     }
 
     fn remove(&mut self, node_execution: NodeExecutionRef) -> Option<Arc<InstalledNodeExecution>> {
@@ -292,7 +256,7 @@ impl HostNodeExecutions {
     }
 }
 
-/// The backend's real [`NodeExecutionHost`].
+/// The Worker implementation of shared materialization and release.
 pub struct WorkerNodeExecutionHost {
     queries: crate::query_resources::QueryResources,
     execution_runtime: Weak<ExecutionRuntime>,
@@ -715,14 +679,13 @@ impl WorkerNodeExecutionHost {
         contribution: &proto::RuntimeFilterContribution,
         options: EstablishedQueryOptions,
         material: &WireCredential,
-        stopped: &dyn Fn() -> bool,
+        stopped: &(dyn Fn() -> bool + Sync),
     ) -> Result<(), HostRejection> {
         if stopped() {
             return Err(cancelled_establish());
         }
         let node_execution = instance.node_execution;
         let installed: &InstalledNodeExecution = &instance.installed;
-        let issuer: &InstanceWorkIssuer = &instance.issuer;
         let execution_id = node_execution.query_execution_id();
         let catalog_authority = catalogs.authority();
         if let Some(authority) = catalog_authority.as_ref() {
@@ -740,6 +703,9 @@ impl WorkerNodeExecutionHost {
         // scoped storage access, so the authority has to exist before the
         // binding that may reach for it.
         installed.credentials.install(material.leases())?;
+        if stopped() {
+            return Err(cancelled_establish());
+        }
         self.still_establishing(installed)?;
 
         let context = self
@@ -786,11 +752,19 @@ impl WorkerNodeExecutionHost {
             facts.query_options = Some(options);
         }
 
-        if let Some(decoded) = self.decode_contribution(node_execution, installed, contribution)? {
-            let sender = issuer
-                .runtime_filter_sender()
-                .map_err(node_execution_work_rejection)?
-                .with_memory_context(Some(context.memory_binding().memory_context()));
+        if stopped() {
+            return Err(cancelled_establish());
+        }
+        if let Some(decoded) =
+            self.decode_contribution(node_execution, installed, contribution, stopped)?
+        {
+            if stopped() {
+                return Err(cancelled_establish());
+            }
+            let sender = RuntimeFilterLaunch {
+                senders: instance.senders.clone(),
+                memory: context.memory_binding().memory_context().clone(),
+            };
             let participant = (self.runtime_filter_installer)(execution_id, decoded, sender)
                 .map_err(runtime_filter_rejection)?;
             self.adopt_participant(node_execution, installed, participant)?;
@@ -824,6 +798,7 @@ impl WorkerNodeExecutionHost {
         node_execution: NodeExecutionRef,
         installed: &InstalledNodeExecution,
         contribution: &proto::RuntimeFilterContribution,
+        stopped: &(dyn Fn() -> bool + Sync),
     ) -> Result<Option<DecodedRuntimeFilterContribution>, HostRejection> {
         if contribution.participant_id == 0 {
             if contribution.lifecycle.is_some() || contribution.install.is_some() {
@@ -833,7 +808,7 @@ impl WorkerNodeExecutionHost {
             }
             return Ok(None);
         }
-        let control = NodeExecutionTypeConstructionControl(installed);
+        let control = NodeExecutionTypeConstructionControl(installed, stopped);
         novarocks_scalar_types::PureCompileControl::checkpoint(
             &control,
             novarocks_scalar_types::CompilePhase::LowerProgram,
@@ -1073,51 +1048,25 @@ impl WorkerNodeExecutionHost {
     }
 }
 
-impl WorkerNodeExecutionHost {
-    /// Takes a released marker without installing anything.
-    ///
-    /// A marker exists only between a release that arrived before its
-    /// establish and the materialize that answers it. Every exit from
-    /// `materialize` has to take it, or the marker outlives the attempt.
-    fn discard_released_marker(&self, node_execution: NodeExecutionRef) {
-        let mut node_executions = self
-            .node_executions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if node_executions
-            .get(node_execution)
-            .is_some_and(|installed| !installed.instance_owned && installed.is_released())
-        {
-            node_executions.remove(node_execution);
-        }
-    }
-}
-
 /// The one admitted NodeExecution incarnation. Directory retention follows this
 /// capability, including every actual in-flight call clone held by its owner.
 struct RpcNodeExecutionInstance {
-    host: ManuallyDrop<Arc<WorkerNodeExecutionHost>>,
+    host: Arc<WorkerNodeExecutionHost>,
     node_execution: NodeExecutionRef,
-    installed: ManuallyDrop<Arc<InstalledNodeExecution>>,
-    issuer: ManuallyDrop<InstanceWorkIssuer>,
-    work: Option<ExitObligation>,
+    installed: Arc<InstalledNodeExecution>,
+    senders: FilterSenders,
     materialization_started: AtomicBool,
     release_started: AtomicBool,
     release_completed: AtomicBool,
 }
 
-impl NodeExecutionHostFactory for WorkerNodeExecutionHost {
-    fn create_instance(
+impl SharedHostFactory for WorkerNodeExecutionHost {
+    fn create(
         self: Arc<Self>,
         node_execution: NodeExecutionRef,
-        grant: NodeExecutionInstanceGrant,
+        senders: FilterSenders,
     ) -> Result<Arc<dyn NodeExecutionHostInstance>, HostRejection> {
-        if grant.node_execution() != node_execution {
-            return Err(node_execution_facts_rejection(
-                NodeExecutionFactsFailure::InstanceCapabilityRequired,
-            ));
-        }
-        let (installed, work, issuer) = {
+        let installed = {
             let mut node_executions = self
                 .node_executions
                 .lock()
@@ -1137,24 +1086,16 @@ impl NodeExecutionHostFactory for WorkerNodeExecutionHost {
                     ),
                 ));
             }
-            let (mut work, issuer) = grant.into_parts();
-            if let Err(error) = work.start() {
-                work.revoke_unused_and_exit()
-                    .expect("refused original instance was never started");
-                return Err(node_execution_work_rejection(
-                    novarocks_worker::NodeExecutionWorkError::Exit(error),
-                ));
-            }
-            let installed = Arc::new(InstalledNodeExecution::instance_owned());
+
+            let installed = Arc::new(InstalledNodeExecution::establishing());
             node_executions.insert(node_execution, Arc::clone(&installed));
-            (installed, work, issuer)
+            installed
         };
         Ok(Arc::new(RpcNodeExecutionInstance {
-            host: ManuallyDrop::new(self),
+            host: self,
             node_execution,
-            installed: ManuallyDrop::new(installed),
-            issuer: ManuallyDrop::new(issuer),
-            work: Some(work),
+            installed,
+            senders,
             materialization_started: AtomicBool::new(false),
             release_started: AtomicBool::new(false),
             release_completed: AtomicBool::new(false),
@@ -1187,6 +1128,9 @@ impl NodeExecutionHostInstance for RpcNodeExecutionInstance {
             ));
         }
         let result = (|| {
+            if control.is_stopped() {
+                return Err(cancelled_establish());
+            }
             let options_fingerprint = request.query_options().fingerprint();
             let catalogs = CatalogInstallation::decode(
                 request.catalog_binding().as_ref(),
@@ -1212,12 +1156,9 @@ impl NodeExecutionHostInstance for RpcNodeExecutionInstance {
                 &|| control.is_stopped(),
             )
         })();
-        if result.is_err() {
-            // R may already have run while M was installing. Repeat only this
-            // same instance's rollback; no successor can occupy its directory
-            // until the last actual capability owner has exited.
-            drop(self.host.tear_down(self.node_execution, &self.installed));
-        }
+        // The scoped owner retains partially installed resources through
+        // sender join and Root drain, even when materialization failed.
+
         result
     }
 
@@ -1247,7 +1188,20 @@ impl NodeExecutionHostInstance for RpcNodeExecutionInstance {
                 participant.begin_runtime_filter_seal();
             }
         }
-        self.installed.seal(self.node_execution)
+        let evidence = self.installed.seal(self.node_execution);
+        {
+            let participant = self
+                .installed
+                .facts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .participant
+                .clone();
+            if let Some(participant) = participant {
+                participant.shutdown_sender();
+            }
+        }
+        evidence
     }
     fn release(&self) -> FinalNodeExecutionEvidence {
         if self.release_started.swap(true, Ordering::AcqRel) {
@@ -1278,7 +1232,7 @@ impl NodeExecutionHostInstance for RpcNodeExecutionInstance {
         domain: &NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection> {
         self.host
-            .apply_shared_domain(self.node_execution, &self.installed, &self.issuer, domain)
+            .apply_shared_domain(self.node_execution, &self.installed, &self.senders, domain)
     }
 }
 
@@ -1291,25 +1245,6 @@ impl Drop for RpcNodeExecutionInstance {
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
                 .remove_if_same(self.node_execution, &self.installed);
-        }
-        let work = self
-            .work
-            .take()
-            .expect("one original instance exit obligation");
-        // SAFETY: these fields are initialized once and destroyed only here.
-        // ManuallyDrop prevents a second automatic Drop after the exit fact.
-        unsafe {
-            ManuallyDrop::drop(&mut self.installed);
-            ManuallyDrop::drop(&mut self.issuer);
-            ManuallyDrop::drop(&mut self.host);
-        }
-        if released {
-            work.exited()
-                .expect("original instance exits after its real resources");
-        } else {
-            // A lost unreleased instance is a real defect. Its retained row
-            // and original custody cannot be turned into successful teardown.
-            drop(work);
         }
     }
 }
@@ -1341,109 +1276,12 @@ impl CatalogReachabilityAuthority for WorkerNodeExecutionHost {
     }
 }
 
-#[cfg(any(test, novarocks_dev_controls))]
-impl NodeExecutionHost for WorkerNodeExecutionHost {
-    fn materialize(&self, request: SharedFactsRequest<'_>) -> Result<(), HostRejection> {
-        let released = self
-            .node_executions
-            .lock()
-            .unwrap_or_else(|error| error.into_inner())
-            .get(request.node_execution())
-            .is_some_and(|installed| !installed.instance_owned && installed.is_released());
-        let projected = CatalogInstallation::decode(
-            request.catalog_binding().as_ref(),
-            self.catalog_management_mode,
-        )
-        .and_then(|_| {
-            runtime_filter_install(request.initial_runtime_filter().as_ref())?;
-            query_options(request.query_options().as_ref())?;
-            credential_material(request.initial_credential())?;
-            Ok(())
-        });
-        self.discard_released_marker(request.node_execution());
-        projected?;
-        if released {
-            return Err(cancelled_establish());
-        }
-        Err(node_execution_facts_rejection(
-            NodeExecutionFactsFailure::InstanceCapabilityRequired,
-        ))
-    }
-
-    fn release(&self, node_execution: NodeExecutionRef) -> FinalNodeExecutionEvidence {
-        let installed = {
-            let mut node_executions = self
-                .node_executions
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            if node_executions
-                .get(node_execution)
-                .is_some_and(|owner| owner.instance_owned)
-                || node_executions
-                    .by_execution
-                    .get(&node_execution.query_execution_id())
-                    .and_then(|owner| node_executions.get(*owner))
-                    .is_some_and(|owner| owner.instance_owned)
-            {
-                // This temporary legacy API cannot return a typed refusal.
-                // Never turn a key-only call into false release evidence.
-                std::process::abort();
-            }
-            match node_executions.remove(node_execution) {
-                Some(installed) => installed,
-                None => {
-                    // Nothing is installed under this reference — either this
-                    // is a second release, or the owner is releasing a node execution
-                    // whose `materialize` has not started yet.
-                    //
-                    // The second case is real: the owner admits
-                    // `Establishing -> Aborting`, a node execution with no tasks
-                    // completes that abort immediately, and it calls `release`
-                    // exactly once per node execution — so a materialize that then ran
-                    // would install facts nothing would ever take back. Leaving
-                    // a released marker makes that establish refuse instead.
-                    // The marker is consumed by the materialize that follows,
-                    // so markers are bounded by in-flight establishes rather
-                    // than accumulating.
-                    node_executions.insert_released_marker(node_execution);
-                    self.catalog_manager
-                        .release_query(node_execution.query_execution_id());
-                    // Published after this owner's own lock is released: the
-                    // metrics layer holds no execution resource references and
-                    // must not be reached with one held.
-                    drop(node_executions);
-                    self.publish_catalog_lease_metrics();
-                    return FinalNodeExecutionEvidence::none();
-                }
-            }
-        };
-        self.tear_down(node_execution, &installed)
-    }
-
-    fn advance_shared_domain(
-        &self,
-        node_execution: NodeExecutionRef,
-        domain: &NodeExecutionDomainUpdate,
-    ) -> Result<(), HostRejection> {
-        let installed = self.active_node_execution(node_execution)?;
-        if installed.instance_owned {
-            return Err(node_execution_facts_rejection(
-                NodeExecutionFactsFailure::InstanceCapabilityRequired,
-            ));
-        }
-        let _ = domain;
-        Err(node_execution_facts_rejection(
-            NodeExecutionFactsFailure::InstanceCapabilityRequired,
-        ))
-    }
-}
-
 impl WorkerNodeExecutionHost {
     fn apply_shared_domain(
         &self,
         node_execution: NodeExecutionRef,
         installed: &InstalledNodeExecution,
-        issuer: &InstanceWorkIssuer,
+        senders: &FilterSenders,
         domain: &NodeExecutionDomainUpdate,
     ) -> Result<(), HostRejection> {
         self.still_establishing(installed)?;
@@ -1461,7 +1299,7 @@ impl WorkerNodeExecutionHost {
             NodeExecutionDomainUpdate::SharedDynamicFilter { payload, .. } => {
                 let contribution = runtime_filter_install(payload.as_ref())?;
                 let Some(decoded) =
-                    self.decode_contribution(node_execution, installed, contribution)?
+                    self.decode_contribution(node_execution, installed, contribution, &|| false)?
                 else {
                     // An advance exists to carry a change. "Install nothing"
                     // either says the participant should be removed, which a
@@ -1493,10 +1331,10 @@ impl WorkerNodeExecutionHost {
                             node_execution,
                         ))
                     })?;
-                let sender = issuer
-                    .runtime_filter_sender()
-                    .map_err(node_execution_work_rejection)?
-                    .with_memory_context(Some(context.memory_binding().memory_context()));
+                let sender = RuntimeFilterLaunch {
+                    senders: senders.clone(),
+                    memory: context.memory_binding().memory_context().clone(),
+                };
                 let participant = (self.runtime_filter_installer)(
                     node_execution.query_execution_id(),
                     decoded,
@@ -1690,13 +1528,6 @@ fn catalog_rejection(
     HostRejection::from_domain(super::execution_host::failure_category(&error), error)
 }
 
-fn node_execution_work_rejection(error: novarocks_worker::NodeExecutionWorkError) -> HostRejection {
-    if error.is_stopped() {
-        return cancelled_establish();
-    }
-    HostRejection::from_domain(TaskFailureCategory::Internal, error)
-}
-
 fn runtime_filter_rejection(error: RuntimeFilterContractError) -> HostRejection {
     HostRejection::from_domain(super::execution_host::failure_category(&error), error)
 }
@@ -1735,7 +1566,7 @@ enum NodeExecutionFactsFailure {
     Unavailable(NodeExecutionRef),
     Released,
     AlreadyMaterialized,
-    InstanceCapabilityRequired,
+    // Reason 9013 is retired.
     WrongInstanceNodeExecution {
         expected: NodeExecutionRef,
         actual: NodeExecutionRef,
@@ -1757,7 +1588,6 @@ impl fmt::Display for NodeExecutionFactsFailure {
             Self::Unavailable(node_execution) => write!(f, "node_execution {node_execution} holds no shared facts"),
             Self::Released => f.write_str("the node execution released its shared facts"),
             Self::AlreadyMaterialized => f.write_str("node execution shared facts are already materialized"),
-            Self::InstanceCapabilityRequired => f.write_str("node execution operation requires its original host instance capability"),
             Self::WrongInstanceNodeExecution { expected, actual } => write!(f, "host instance for {expected} cannot materialize {actual}"),
             Self::ExecutionAlreadyInstalled(execution) => write!(f, "query execution {execution:?} already has a host instance"),
             Self::InstallWithoutParticipant => f.write_str("runtime filter contribution names no participant but carries an install"),
@@ -1785,7 +1615,6 @@ impl novarocks_execution_types::failure::FailureProjection for NodeExecutionFact
                 ));
             }
             Self::AlreadyMaterialized => (FailureClass::Invariant, 9003),
-            Self::InstanceCapabilityRequired => (FailureClass::Invariant, 9013),
             Self::WrongInstanceNodeExecution { .. } => (FailureClass::Invariant, 9014),
             Self::ExecutionAlreadyInstalled(_) => (FailureClass::Invariant, 9015),
             Self::InstallWithoutParticipant => (FailureClass::Invariant, 9004),
@@ -1814,7 +1643,6 @@ fn node_execution_facts_rejection(source: NodeExecutionFactsFailure) -> HostReje
         | NodeExecutionFactsFailure::EmptyFilterAdvance
         | NodeExecutionFactsFailure::SealedParticipant => TaskFailureCategory::Protocol,
         NodeExecutionFactsFailure::AlreadyMaterialized
-        | NodeExecutionFactsFailure::InstanceCapabilityRequired
         | NodeExecutionFactsFailure::WrongInstanceNodeExecution { .. }
         | NodeExecutionFactsFailure::ExecutionAlreadyInstalled(_)
         | NodeExecutionFactsFailure::QueryOptionsMissing

@@ -481,6 +481,12 @@ impl AggregateDecision<'_> {
         }
         for (actual, expected) in selected.argument_types.iter().zip(self.request.arguments) {
             work.step()?;
+            if matches!(actual, FunctionArgumentType::Lambda { .. }) {
+                if !expected.matches_type_observed(actual, work)? {
+                    return Ok(false);
+                }
+                continue;
+            }
             let (
                 FunctionArgumentType::Value(actual),
                 FunctionArgument::Value {
@@ -573,6 +579,21 @@ impl AggregateResolver {
             .for_arguments(request.logical_argument_count, arguments)
             .ok_or(FunctionBindingError::NoMatchingOverload)?;
         let name = declaration.name;
+        if declaration.semantics == Some(AggregateSemantics::Reduce) {
+            if request.logical_argument_count != 4
+                || selected.is_some_and(|key| key != &declaration.key)
+            {
+                return Err(FunctionBindingError::NoMatchingOverload);
+            }
+            check_reduce_arguments(request.arguments, work)?;
+            let output = crate::aggregate_types::AggregateTypeRecipe::Argument(arguments, 1);
+            return Ok(AggregateDecision {
+                declaration,
+                request,
+                intermediate: Some(output.clone()),
+                output,
+            });
+        }
         for argument in request.arguments {
             work.step()?;
             if !matches!(argument, FunctionArgument::Value { .. }) {
@@ -807,4 +828,49 @@ impl FunctionBindingResolver for AggregateResolver {
             }
         })
     }
+}
+
+fn check_reduce_arguments(
+    args: &[FunctionArgument],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), FunctionBindingError> {
+    use novarocks_functions::aggregate_callback::ReduceState;
+    let [
+        FunctionArgument::Value {
+            value_type: input, ..
+        },
+        FunctionArgument::Value {
+            value_type: state, ..
+        },
+        update @ FunctionArgument::Lambda { .. },
+        combine @ FunctionArgument::Lambda { .. },
+    ] = args
+    else {
+        return Err(FunctionBindingError::NoMatchingOverload);
+    };
+    let carrier = ReduceState::for_type(state).ok_or(FunctionBindingError::NoMatchingOverload)?;
+    for (body, rhs) in [(update, input), (combine, state)] {
+        let FunctionArgument::Lambda {
+            parameter_types,
+            result_type,
+        } = body
+        else {
+            unreachable!()
+        };
+        let [left, right] = &parameter_types[..] else {
+            return Err(FunctionBindingError::NoMatchingOverload);
+        };
+        if left.nullable() != (carrier == ReduceState::Slice)
+            || right.nullable()
+            || !left
+                .same_physical_binding_ignoring_root_nullability_observed(state, || work.step())?
+            || !right
+                .same_physical_binding_ignoring_root_nullability_observed(rhs, || work.step())?
+            || !result_type
+                .same_physical_binding_ignoring_root_nullability_observed(state, || work.step())?
+        {
+            return Err(FunctionBindingError::NoMatchingOverload);
+        }
+    }
+    Ok(())
 }

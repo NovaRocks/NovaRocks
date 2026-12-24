@@ -40,6 +40,15 @@ pub struct TrinoImageRef {
     pub version: String,
 }
 
+impl TrinoImageRef {
+    /// System consumers launch the immutable identity observed for this run.
+    pub fn bound_id(&self) -> Result<&str> {
+        self.image_id
+            .as_deref()
+            .context("missing resolved Trino image ID")
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ArtifactRef {
     pub name: String,
@@ -291,7 +300,60 @@ pub fn check_static_inputs(repo_root: &Path, inputs: &BTreeSet<ReferenceInput>) 
     Ok(())
 }
 
-fn host_platform() -> Result<&'static str> {
+pub fn python_client_version(repo_root: &Path) -> Result<String> {
+    let lock = reference_lock(repo_root)?;
+    Ok(required_string(
+        &lock["python_environments"]["trino-client"],
+        "python_version",
+    )?
+    .into())
+}
+
+/// Only System DB-API runners require the prepared interpreter on the host.
+/// Invoke the venv symlink itself. Resolving its target selects different packages.
+pub fn check_python_client(repo_root: &Path, client: &PythonEnvironmentRef) -> Result<()> {
+    let output = std::process::Command::new(&client.path)
+        .args(["-I", "-B", "-c", r#"
+import json, platform, sys, sysconfig
+from importlib.metadata import version
+from trino import dbapi
+print(json.dumps([sys.executable, sys.implementation.name,
+                  ".".join(map(str, sys.version_info[:2])),
+                  platform.system().lower() + "/" + {"x86_64":"amd64", "aarch64":"arm64"}.get(platform.machine(), platform.machine()),
+                  sysconfig.get_config_var("SOABI"), version("trino")]))
+"#])
+        .output()
+        .context("invoke prepared Trino Python interpreter")?;
+    ensure!(
+        output.status.success(),
+        "prepared interpreter could not import trino.dbapi"
+    );
+    let facts: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .context("decode Trino Python interpreter identity")?;
+    check_python_identity(client, &python_client_version(repo_root)?, &facts)
+}
+
+fn check_python_identity(
+    client: &PythonEnvironmentRef,
+    version: &str,
+    facts: &serde_json::Value,
+) -> Result<()> {
+    ensure!(
+        facts
+            == &serde_json::json!([
+                client.path,
+                "cpython",
+                version,
+                client.platform,
+                client.abi,
+                client.version
+            ]),
+        "Trino Python interpreter, platform, ABI or package differs from the prepared client"
+    );
+    Ok(())
+}
+
+pub fn host_platform() -> Result<&'static str> {
     Ok(match std::env::consts::ARCH {
         "x86_64" => "linux/amd64",
         "aarch64" => "linux/arm64",

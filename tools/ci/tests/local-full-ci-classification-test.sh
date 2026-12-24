@@ -19,6 +19,35 @@
 set -euo pipefail
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 source "$REPO_ROOT/tools/ci/local-full-ci.sh" --source-only
+if [ "${1:-}" = --candidate-system ]; then
+  cd "$REPO_ROOT"
+  export NOVA_CI_ARTIFACT_RECEIPT="$(cd "$2" && pwd -P)/artifacts.json"
+  runner="$(ci_bound_binary novarocks-system-tests)"
+  server="$(ci_bound_binary novarocks)"
+  shift 2
+  if [ "$#" = 0 ]; then
+    exec python3 -B "$SCRIPT_DIR/tests/candidate-system.py" "$NOVA_CI_ARTIFACT_RECEIPT" "$runner"
+  fi
+  [ "$#" = 4 ] && [ "$1" = --live-member ] && [ "$3" = --output ] || exit 2
+  CI_RUN_DIR="$(cd "$4" && pwd -P)"
+  CI_SCOPE=partial
+  CI_SUMMARY="$CI_RUN_DIR/summary.md"
+  mkdir "$CI_RUN_DIR/system"
+  export NOVA_VERIFY_RUN_ID="${CI_RUN_DIR##*/}" NOVA_VERIFY_ATTEMPT_ID="${CI_RUN_DIR##*/}"
+  ci_init_summary_state
+  ci_set_repo_context "$REPO_ROOT" "$(git branch --show-current)" "$(git rev-parse HEAD)"
+  printf '%s\n' "$2" > "$CI_RUN_DIR/selected.txt"
+  ci_run_system_scenarios "$runner" "$server" "$SYSTEM_SCENARIO_ROLE_TEMPLATE_DIR" \
+    "$CI_RUN_DIR/system/artifacts" 3 900 "$CI_RUN_DIR/selected.txt" fail-fast || exit $?
+  exit 0
+fi
+if [ "${1:-}" = --candidate-sql ]; then
+  cd "$REPO_ROOT"
+  export NOVA_CI_ARTIFACT_RECEIPT="$(cd "$2" && pwd -P)/artifacts.json"
+  runner="$(ci_bound_binary novarocks-sql-test)"
+  server="$(ci_bound_binary novarocks)"
+  exec python3 -B "$SCRIPT_DIR/tests/candidate-sql.py" "$NOVA_CI_ARTIFACT_RECEIPT" "$runner" "$server"
+fi
 test_root="$(mktemp -d)"
 test_root="$(cd "$test_root" && pwd -P)"
 trap 'rm -rf "$test_root"' EXIT
@@ -73,7 +102,7 @@ controlled_run() (
   }
   run_system_scenario_selection_stage() { echo selection >>"$CI_RUN_DIR/dispatch"; }
   run_system_scenarios_stage() { echo system >>"$CI_RUN_DIR/dispatch"; }
-  run_sql_suites() { echo sql >>"$CI_RUN_DIR/dispatch"; }
+  run_sql_suites() { echo sql >>"$CI_RUN_DIR/dispatch"; [ "$fault" != later-sql ]; }
   main "$@"
 )
 
@@ -85,7 +114,7 @@ if [ "${1:-}" = --candidate-inventory ]; then
   for scope in default full; do
     code=0
     controlled_run "$attempt/controlled-$scope" none "$manual" --scope "$scope" || code=$?
-    if [ "$scope" = default ]; then test "$code" = 0; else test "$code" = 1; fi
+    test "$code" = 0
   done
   python3 -B - "$SCRIPT_DIR" "$manual" "$attempt" <<'CANDIDATE'
 import json
@@ -108,9 +137,10 @@ def sql(name):
 regular_sql, all_sql = sql('sql-default.json'), sql('sql-all.json')
 regular_system = {'system-scenario:' + name for name in (attempt / 'system-default.txt').read_text().splitlines() if name}
 all_system = {item['id'] for item in read(attempt / 'system-all.json')['scenarios'] if not item['paused']}
-assert 'sql-case:analytic/analytic_test_basic_multi_window_function' in regular_sql
-for suffix in ('', '_2'):
-    assert 'sql-case:analytic/analytic_test_basic_window_function' + suffix in all_sql - regular_sql
+unfiltered = [case for suite in read(attempt / 'sql-unfiltered.json')['suites']
+              for case in suite['cases'] if not case['disabled_reason']]
+assert regular_sql == {case['id'] for case in unfiltered if not case['explicit_only']}
+assert all_sql == {case['id'] for case in unfiltered}
 declarations = read(manual / 'declarations.json')
 embedded = {row['unit'] + '#loom' for row in declarations['coverage'] if row['mode'] == 'loom'}
 dedicated = {'stage:' + stage['name'] + '#' + stage['mode'] for stage in declarations['stages']
@@ -123,7 +153,7 @@ for scope in ('default', 'full'):
     root = attempt / ('controlled-' + scope)
     report = read(root / 'coverage.json')
     assert report['request']['scope'] == scope
-    assert report['outcome']['status'] == int(scope == 'full')
+    assert report['outcome']['status'] == 0
     for domain, regular, complete in [('sql', regular_sql, all_sql), ('system', regular_system, all_system),
                                       ('rust', regular_rust, regular_rust | embedded)]:
         selected = {unit for unit, item in report['members'].items()
@@ -176,16 +206,17 @@ fi
 
 # A raw command carries fake credentials, output rows and a rerun line. All
 # mandatory writes and report-only failures must preserve the original status.
-for variant in default default-collect full full-collect shorthand cargo native native-detail detail presentation summary archive; do
+for variant in default default-collect full full-collect shorthand cargo later-sql native native-detail detail presentation summary archive; do
   destination="$test_root/controlled-$variant"
   expected=0
   args=()
   case "$variant" in
     default) args=(--scope default) ;;
     default-collect) args=(--scope default --collect-all) ;;
-    full) args=(--scope full); expected=1 ;;
-    full-collect) args=(--scope full --collect-all); expected=1 ;;
+    full) args=(--scope full) ;;
+    full-collect) args=(--scope full --collect-all) ;;
     cargo) args=(--cargo-only) ;;
+    later-sql) args=(--scope full --collect-all); expected=1 ;;
     summary) args=(--collect-all); expected=1 ;;
     native|native-detail) expected=23 ;;
   esac
@@ -217,17 +248,21 @@ for name in ('summary.md', 'running.md', 'coverage.json'):
 request = json.loads((root / 'request.json').read_text())
 outcome = json.loads((root / 'outcome.json').read_text())
 assert outcome['status'] == code
-assert request['collect_all'] == (variant.endswith('-collect') or variant == 'summary')
-assert request['scope'] == ('full' if variant.startswith('full') else 'partial' if variant == 'cargo' else 'default')
+assert request['collect_all'] == (variant.endswith('-collect') or variant in ('summary', 'later-sql'))
+assert request['scope'] == ('full' if (variant.startswith('full') or variant == 'later-sql') else 'partial' if variant == 'cargo' else 'default')
 steps = ['runtime', 'rust', 'selection', 'system', 'sql']
 if variant == 'cargo':
     steps = ['rust']
 if variant.startswith('native'):
     steps = steps[:2]
     assert outcome['first_error'] == 'engineering-stage'
+if variant == 'later-sql':
+    steps.insert(2, 'models')
+    assert not outcome['run_reached_end'] and outcome['last_step'] == 'sql-selection'
 if variant.startswith('full'):
     steps.insert(2, 'models')
-    assert outcome['stop'] == 'explicit-coverage-unconnected'
+    assert request['connected']['system']
+    assert outcome['stop'] == ('collection-finished' if variant.endswith('collect') else 'finished')
 if variant == 'summary':
     assert json.loads((root / 'collection.json').read_text())['summary_write_exit'] == 31
     assert outcome['stop'] == 'persistence'
@@ -578,7 +613,7 @@ for selection in '' '--scope default' '--scope full'; do
       main $selection $policy
     ) >"$test_root/dispatch" || code=$?
     if [ "$selection" = '--scope full' ]; then
-      test "$code" = 1
+      test "$code" = 0
       test "$(grep -cx models "$test_root/whole/models.log")" = 1
     else
       test "$code" = 0
@@ -814,8 +849,25 @@ done
 )
 [ "$(cat "$test_root/cargo-only")" = cargo ]
 
+# A caller-selected file belongs exclusively to the full SQL lane.
+for options in '--sql-config file' '--scope default --sql-config file' '--scope full --sql-config' \
+  '--scope full --sql-config a --sql-config b' '--from old --sql-config f' \
+  '--suite analytic --sql-config f' '--scope full --skip-system-scenarios --sql-config f'; do
+  code=0; (parse_args $options) >/dev/null 2>&1 || code=$?
+  test "$code" = 2
+done
+(
+  source "$REPO_ROOT/tools/ci/local-full-ci.sh" --source-only
+  code=0; (parse_args --scope full --sql-config "") || code=$?
+  test "$code" = 2
+  cd "$test_root"
+  parse_args --scope full --sql-config "folder/input file.toml"
+  test "$SQL_CONFIG_PATH" = "$PWD/folder/input file.toml"
+)
+
 # Capture both SQL lanes through the actual shell entry points.
 (
+  CI_SCOPE=partial
   CI_RUN_DIR="$test_root/sql-commands"
   mkdir -p "$CI_RUN_DIR/sql"
   CI_COLLECT_ALL=false

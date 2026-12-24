@@ -3596,17 +3596,6 @@ fn the_transport_status_classification_is_exact() {
             crate::task_execution::operation::IngressRejection::UnclassifiedCapacity
         )
     );
-    let mut blocked = Status::resource_exhausted("ignored detail");
-    blocked.metadata_mut().insert(
-        "x-novarocks-ingress-rejection",
-        tonic::metadata::MetadataValue::from_static("handoff_blocked"),
-    );
-    assert_eq!(
-        classify_apply_status(&blocked),
-        OperationDispatchResult::IngressRejected(
-            crate::task_execution::operation::IngressRejection::HandoffBlocked
-        )
-    );
     let mut body = Status::resource_exhausted("ignored detail");
     body.metadata_mut().insert(
         "x-novarocks-ingress-rejection",
@@ -3644,7 +3633,6 @@ fn the_transport_status_classification_is_exact() {
     use novarocks_rpc_transport::ingress::IngressRejection as Mark;
     for (mark, reason) in [
         (Mark::DataJobsFull, Reason::DataJobsFull),
-        (Mark::HandoffBlocked, Reason::HandoffBlocked),
         (Mark::RequestPreflight, Reason::RequestPreflight),
     ] {
         assert_eq!(

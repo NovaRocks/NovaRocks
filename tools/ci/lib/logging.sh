@@ -150,7 +150,7 @@ ci_render_summary() {
         printf -- "- SQL: %s, %s BE, profile %s; System: %s BE\n" "${SQL_CLUSTER_MODE:-unknown}" "${SQL_CLUSTER_SIZE:-unknown}" "${SQL_CLUSTER_LAUNCH_PROFILE:-native}" "$system_size"
       fi
       if [ "${CI_SCOPE:-}" = full ]; then
-        printf -- "- INCOMPLETE: explicit SQL selection\n- INCOMPLETE: explicit System selection\n"
+        printf -- "- SQL config explicitly supplied: %s\n" "${SQL_CONFIG_EXPLICIT:-false}"
       fi
     fi
     printf -- "- Status: %s\n" "$status"
@@ -210,6 +210,7 @@ ci_record_request() {
     "$CI_COLLECT_ALL" "$CARGO_ONLY" "$SKIP_SYSTEM_SCENARIOS" "$SKIP_CARGO_TEST" \
     "$ALL_DISCOVERED_REQUESTED" "$CI_TIER" "$SQL_CLUSTER_MODE" "$SQL_CLUSTER_SIZE" \
     "$SQL_CLUSTER_LAUNCH_PROFILE" "$SYSTEM_SCENARIO_CLUSTER_SIZE" "$RESET_EXCLUSIVE_FIXTURE" \
+    "${SQL_CONFIG_EXPLICIT:-false}" \
     ${REQUESTED_SUITES[@]+"${REQUESTED_SUITES[@]}"} <<'REQUEST'
 from pathlib import Path
 import re
@@ -217,9 +218,10 @@ import sys
 from verification.record import write_record
 
 (root, start, scope, collect, cargo_only, skip_system, skip_tests, all_suites,
- tier, mode, size, profile, system_size, reset, *suites) = sys.argv[1:]
+ tier, mode, size, profile, system_size, reset, sql_config, *suites) = sys.argv[1:]
 write_record(Path(root) / 'request.json', dict(
     schema=1, started_at=start, scope=scope, collect_all=collect == 'true',
+    connected=dict(sql=True, system=True), sql_config_explicit=sql_config == 'true',
     cargo_only=cargo_only == 'true', skip_system=skip_system == 'true',
     skip_cargo_test=skip_tests == 'true', all_discovered=all_suites == 'true',
     tier=tier, reset_exclusive_fixture=reset == 'true',
@@ -247,8 +249,7 @@ if int(collection) or int(summary):
 elif int(stop) or int(source):
     reason = 'finalization'
 elif reached == 'true':
-    reason = ('explicit-coverage-unconnected' if scope == 'full' else
-              'collection-finished' if collect == 'true' else 'finished')
+    reason = 'collection-finished' if collect == 'true' else 'finished'
 write_record(Path(root) / 'outcome.json', dict(
     schema=1, ended_at=end, status=int(status), stop=reason, last_step=step,
     member=member or None, first_error=first or None, first_log=log or None,

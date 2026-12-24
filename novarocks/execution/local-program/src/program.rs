@@ -187,6 +187,7 @@ pub struct StaticAggregateOrder {
 
 #[derive(Clone, Debug)]
 pub struct StaticAggregateCall {
+    pub callbacks: Vec<ProgramRootRef>,
     pub filter_root: Option<ProgramRootRef>,
     pub frozen: Option<Arc<crate::FrozenAggregateSelection>>,
     pub state_interpretation: Option<novarocks_scalar_types::AggregateStateInterpretation>,
@@ -379,6 +380,7 @@ impl WindowFunctionKind {
 /// `Prepared` call always carries the explicit frame its compiler froze.
 #[derive(Clone, Debug)]
 pub struct StaticWindowFunction {
+    pub callbacks: Vec<ProgramRootRef>,
     pub frozen_aggregate: Option<Arc<crate::FrozenAggregateSelection>>,
     pub kind: WindowFunctionKind,
     pub args: Vec<ProgramRootRef>,

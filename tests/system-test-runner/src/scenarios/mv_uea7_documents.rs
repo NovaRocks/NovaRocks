@@ -164,6 +164,11 @@ impl Scenario for Documents {
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
             .with_fixture(ScenarioFixture::PrivateRest)
+            .with_programs(if matches!(self.kind, Kind::Expiry) {
+                &["bash", "python3"]
+            } else {
+                &[]
+            })
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(3)
             .with_heavy(crate::scenarios::declarations::CONNECTOR_FIXTURE)

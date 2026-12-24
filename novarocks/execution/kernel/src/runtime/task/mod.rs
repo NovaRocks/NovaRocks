@@ -21,8 +21,7 @@ pub use error::{
 pub use fact::{LocalTaskOutcome, LocalTaskTerminalFact, TaskCancelDetail};
 pub use handle::{
     CompiledTaskSubmission, CompiledWriterBindings, LocalTaskPrepareContext, PreparedTaskExecution,
-    RunningTaskExecution, compiled_sink_kind, prepare_compiled_task,
-    prepare_compiled_task_with_metadata_host,
+    compiled_sink_kind, prepare_compiled_task, prepare_compiled_task_with_metadata_host,
 };
 pub use instance::*;
 pub use resources::ExchangeReceiverRetirement;

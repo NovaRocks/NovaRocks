@@ -19,7 +19,6 @@
 
 use std::collections::HashMap;
 
-#[cfg(test)]
 use arrow::datatypes::DataType;
 
 use crate::column_id::ColumnId;
@@ -102,6 +101,10 @@ impl Confidence {
 /// Per-column distinct-value metadata with explicit missing state.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum DistinctValueCount {
+    /// The layout gives an expression a width, but no value distribution
+    /// was estimated. A base column with a missing metric still has an
+    /// estimate and uses the ordinary unknown-NDV join formula.
+    Unestimated,
     Known {
         value: f64,
         confidence: Confidence,
@@ -128,7 +131,7 @@ impl DistinctValueCount {
     pub(crate) fn known_value(&self) -> Option<f64> {
         match self {
             Self::Known { value, .. } => Some(*value),
-            Self::Unknown { .. } => None,
+            Self::Unknown { .. } | Self::Unestimated => None,
         }
     }
 
@@ -146,7 +149,7 @@ impl DistinctValueCount {
     pub(crate) fn source(&self) -> Option<StatsSource> {
         match self {
             Self::Known { source, .. } => Some(*source),
-            Self::Unknown { .. } => None,
+            Self::Unknown { .. } | Self::Unestimated => None,
         }
     }
 }
@@ -158,24 +161,135 @@ impl Default for DistinctValueCount {
 }
 
 /// Per-column statistics derived from catalog or connector metadata.
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) enum GroundedRows {
+    Known(f64),
+    MissingBase,
+    #[default]
+    Unbounded,
+}
+
+impl GroundedRows {
+    pub(crate) fn known(rows: f64) -> Self {
+        if rows.is_finite() && (0.0..super::estimate::arith::MAX_ROW_COUNT).contains(&rows) {
+            Self::Known(rows)
+        } else {
+            Self::Unbounded
+        }
+    }
+    pub(crate) fn value(self) -> Option<f64> {
+        match self {
+            Self::Known(n) => Some(n),
+            _ => None,
+        }
+    }
+    pub(crate) fn map(self, f: impl FnOnce(f64) -> f64) -> Self {
+        self.value().map_or(self, |n| Self::known(f(n)))
+    }
+    pub(crate) fn combine(self, other: Self, f: impl FnOnce(f64, f64) -> f64) -> Self {
+        match (self, other) {
+            (Self::Known(l), Self::Known(r)) => Self::known(f(l, r)),
+            (Self::MissingBase, _) | (_, Self::MissingBase) => Self::MissingBase,
+            _ => Self::Unbounded,
+        }
+    }
+    pub(crate) fn limited(self, bound: f64) -> Self {
+        Self::known(self.value().map_or(bound, |rows| rows.min(bound)))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct GroundedColumn {
+    pub ndv: Option<f64>,
+    pub bounds: Option<(f64, f64)>,
+    pub nulls: Option<f64>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum ColumnWidth {
+    Fixed(f64),
+    Variable { non_null_average: f64 },
+}
+
+pub(crate) fn fixed_payload_width(ty: &DataType) -> Option<f64> {
+    match ty {
+        DataType::Boolean => Some(1.0),
+        DataType::Null => Some(0.0),
+        DataType::FixedSizeBinary(width) => u32::try_from(*width).ok().map(f64::from),
+        other => other.primitive_width().map(|width| width as f64),
+    }
+}
+
+impl Default for ColumnWidth {
+    fn default() -> Self {
+        Self::Variable {
+            non_null_average: 50.0,
+        }
+    }
+}
+impl ColumnWidth {
+    pub(crate) fn for_type(ty: &DataType) -> Self {
+        fixed_payload_width(ty).map(Self::Fixed).unwrap_or_default()
+    }
+
+    pub(crate) fn bytes(self, nulls: f64) -> f64 {
+        match self {
+            Self::Fixed(n) => n + 1.0,
+            Self::Variable { non_null_average } => 5.0 + (1.0 - nulls) * non_null_average,
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(total: f64) -> Self {
+        Self::Fixed(total - 1.0)
+    }
+}
 #[derive(Clone, Debug, Default)]
 pub struct ColumnStatistic {
     pub min_value: f64,
     pub max_value: f64,
     pub nulls_fraction: f64,
-    pub average_row_size: f64,
+    pub(crate) width: ColumnWidth,
+    pub(crate) grounded: GroundedColumn,
     pub(crate) reported_width_source: Option<StatsSource>,
     pub ndv: DistinctValueCount,
     pub confidence: Confidence,
 }
 
 impl ColumnStatistic {
+    pub(crate) fn width_only(ty: &DataType) -> Self {
+        Self {
+            ndv: DistinctValueCount::Unestimated,
+            ..Self::for_type(ty)
+        }
+    }
+    pub(crate) fn has_distribution_estimate(&self) -> bool {
+        !matches!(self.ndv, DistinctValueCount::Unestimated)
+    }
+
+    pub(crate) fn for_type(ty: &DataType) -> Self {
+        Self {
+            width: ColumnWidth::for_type(ty),
+            ..Self::unknown()
+        }
+    }
+    pub(crate) fn row_size(&self) -> f64 {
+        self.width.bytes(self.nulls_fraction)
+    }
+
+    pub(crate) fn clear_nullable_distribution(&mut self) {
+        self.nulls_fraction = 0.0;
+        self.grounded.nulls = self.grounded.nulls.filter(|v| *v == 0.0);
+    }
+
     pub fn unknown() -> Self {
         Self {
             min_value: f64::NEG_INFINITY,
             max_value: f64::INFINITY,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: Default::default(),
+            grounded: Default::default(),
             reported_width_source: None,
             ndv: DistinctValueCount::unknown(StatsMissingReason::ColumnNotReported(
                 "ndv".to_string(),
@@ -229,6 +343,9 @@ impl ColumnStatistic {
 /// Operator-level statistics propagated through the plan tree.
 #[derive(Clone, Debug, Default)]
 pub struct Statistics {
+    pub(crate) grounded_rows: GroundedRows,
+    pub(crate) row_layout: Vec<ColumnId>,
+    pub(crate) filter: Option<std::sync::Arc<super::stats::FilterEvidence>>,
     pub output_row_count: f64,
     pub row_count_confidence: Confidence,
     pub column_statistics: HashMap<ColumnId, ColumnStatistic>,
@@ -238,14 +355,7 @@ impl Statistics {
     const MAX_FINITE_SIZE: f64 = 1.0e300;
 
     pub fn avg_row_size(&self) -> f64 {
-        if self.column_statistics.is_empty() {
-            8.0
-        } else {
-            self.column_statistics
-                .values()
-                .map(|c| c.average_row_size)
-                .sum()
-        }
+        self.width_for_columns(&self.row_layout)
     }
 
     pub fn compute_size(&self) -> f64 {
@@ -263,38 +373,25 @@ impl Statistics {
     }
 
     pub fn compute_size_for_columns(&self, columns: &[ColumnId]) -> f64 {
-        let row_width = if columns.is_empty() {
-            self.safe_width_for_all_columns()
+        self.safe_size(if columns.is_empty() {
+            self.avg_row_size()
         } else {
-            let mut row_width = 0.0;
-            for column_id in columns {
-                row_width = Self::add_safe_width(
-                    row_width,
-                    self.column_statistics
-                        .get(column_id)
-                        .map(|c| c.average_row_size),
-                );
-                if row_width >= Self::MAX_FINITE_SIZE {
-                    return Self::MAX_FINITE_SIZE;
-                }
-            }
-            row_width
-        };
-        self.safe_size(row_width)
+            self.width_for_columns(columns)
+        })
     }
 
-    fn safe_width_for_all_columns(&self) -> f64 {
-        if self.column_statistics.is_empty() {
+    fn width_for_columns(&self, columns: &[ColumnId]) -> f64 {
+        if columns.is_empty() {
             return 8.0;
         }
-        let mut row_width = 0.0;
-        for column in self.column_statistics.values() {
-            row_width = Self::add_safe_width(row_width, Some(column.average_row_size));
-            if row_width >= Self::MAX_FINITE_SIZE {
-                return Self::MAX_FINITE_SIZE;
-            }
-        }
-        row_width
+        columns.iter().fold(0.0, |total, id| {
+            Self::add_safe_width(
+                total,
+                self.column_statistics
+                    .get(id)
+                    .map(ColumnStatistic::row_size),
+            )
+        })
     }
 
     fn add_safe_width(total: f64, width: Option<f64>) -> f64 {
@@ -413,6 +510,7 @@ pub struct TableStatistics {
 impl TableStatistics {
     pub(crate) fn try_from_base_stats_with_confidence(
         base: &crate::optimizer::stats_input::BaseTableStatistics,
+        columns: &[crate::common::OutputColumn],
     ) -> Option<(Self, Confidence)> {
         use crate::optimizer::stats_input::StatValue;
 
@@ -423,45 +521,83 @@ impl TableStatistics {
             StatValue::Missing { .. } => return None,
         };
 
-        let column_stats = base
+        use novarocks_connector_types::StatisticsSummaryColumnType as Kind;
+        let facts: HashMap<_, _> = base
             .columns
             .iter()
-            .map(|(name, base_column)| {
-                let mut stat = ColumnStatistic::unknown();
-                let mut confidence = stat.confidence;
-
-                if let StatValue::Known { value, .. } = &base_column.min_value {
-                    stat.min_value = *value;
+            .map(|(name, stat)| (name.to_ascii_lowercase(), stat))
+            .collect();
+        let column_stats = columns
+            .iter()
+            .map(|column| {
+                let name = column.name.to_ascii_lowercase();
+                let ty = column.value_type.data_type();
+                let mut stat = ColumnStatistic::for_type(ty);
+                let Some(base_column) = facts.get(&name) else {
+                    return (name, stat);
+                };
+                let measured = |metric: &StatValue<f64>| match metric {
+                    StatValue::Known {
+                        value,
+                        confidence,
+                        source,
+                    } if *confidence >= Confidence::Estimated
+                        && *source != StatsSource::Fallback
+                        && value.is_finite() =>
+                    {
+                        Some(*value)
+                    }
+                    _ => None,
+                };
+                stat.grounded.bounds =
+                    measured(&base_column.min_value).zip(measured(&base_column.max_value));
+                stat.grounded.nulls = measured(&base_column.nulls_fraction);
+                stat.grounded.ndv = measured(&base_column.ndv).filter(|v| *v > 0.);
+                if let StatValue::Known { value, .. } = base_column.min_value {
+                    stat.min_value = value;
                 }
-                if let StatValue::Known { value, .. } = &base_column.max_value {
-                    stat.max_value = *value;
-                }
-                if let StatValue::Known { value, .. } = &base_column.nulls_fraction {
-                    stat.nulls_fraction = *value;
+                if let StatValue::Known { value, .. } = base_column.max_value {
+                    stat.max_value = value;
                 }
                 if let StatValue::Known {
                     value,
                     confidence,
                     source,
-                } = &base_column.average_row_size
+                } = base_column.ndv
                 {
-                    stat.average_row_size = *value;
-                    if *confidence >= Confidence::Estimated && *source != StatsSource::Fallback {
-                        stat.reported_width_source = Some(*source);
+                    stat.set_known_ndv(value, confidence, source);
+                }
+                let bytes = measured(&base_column.average_row_size)
+                    .map(|n| (n * row_count as f64).round() as u64);
+                let nulls = stat
+                    .grounded
+                    .nulls
+                    .map(|n| (n * row_count as f64).round() as u64);
+                let kind = match ty {
+                    DataType::Utf8 | DataType::Utf8View | DataType::LargeUtf8 => Kind::Varchar,
+                    DataType::Binary | DataType::BinaryView | DataType::LargeBinary => {
+                        Kind::Varbinary
                     }
-                }
-                if let StatValue::Known {
-                    value,
-                    confidence: field_confidence,
-                    source,
-                } = &base_column.ndv
+                    _ => Kind::Complex,
+                };
+                let size = kind.estimate_column_size(bytes, row_count, nulls, stat.grounded.ndv);
+                stat.nulls_fraction = match base_column.nulls_fraction {
+                    StatValue::Known { value, .. } => value,
+                    _ => size.null_fraction.unwrap_or(0.0),
+                };
+                if let ColumnWidth::Variable { .. } = stat.width
+                    && let Some(non_null_average) = size.non_null_average
                 {
-                    stat.set_known_ndv(*value, *field_confidence, *source);
-                    confidence = confidence.max(*field_confidence);
+                    stat.width = ColumnWidth::Variable { non_null_average };
                 }
-                stat.confidence = confidence;
-
-                (name.to_ascii_lowercase(), stat)
+                if let StatValue::Known { source, .. } = base_column.average_row_size
+                    && bytes.is_some()
+                    && (size.non_null_average.is_some()
+                        || matches!(stat.width, ColumnWidth::Fixed(_)))
+                {
+                    stat.reported_width_source = Some(source);
+                }
+                (name, stat)
             })
             .collect();
 
@@ -692,11 +828,11 @@ pub fn build_table_statistics_with_ndv(
             min_value,
             max_value,
             nulls_fraction,
-            average_row_size: if avg_row_size > 0.0 {
+            width: ColumnWidth::fixture(if avg_row_size > 0.0 {
                 avg_row_size
             } else {
                 8.0
-            },
+            }),
             confidence: if known_ndv.is_some() {
                 Confidence::Exact
             } else {

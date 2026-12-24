@@ -26,7 +26,6 @@ import re
 import subprocess
 import sys
 import tempfile
-from types import SimpleNamespace
 from xml.etree import ElementTree
 
 from . import materials, regression_report as report
@@ -167,20 +166,55 @@ def native_results(root, run, call, paths, inventory, wanted):
             or inv.get('started_at') != call.get('started_at') or inv.get('ended_at') != call.get('ended_at')):
         raise ValueError('invocation mismatch')
     if inv['kind'] == 'sql-suite':
-        observations, _, ended, errors = report.sql_details(root, paths['sql'], inv, locate=False)
-        return {str(o.unit): (o.result, o.detail.get('conditions'),
-                ended and not errors and o.record_complete and o.terminated and o.cleanup == 'ok'
-                and o.applicability == 'canonical', o.detail.get('batch')) for o in observations
-                if str(o.unit) in inv['units'] and o.terminated}
+        observations, batches, ended, errors = report.sql_details(root, paths['sql'], inv, locate=False)
+        if sorted(u for b in batches for u in b['members']) != sorted(inv['units']):
+            raise ValueError('SQL selection mismatch')
+        results = {}
+        for obs in observations:
+            unit = str(obs.unit)
+            if unit not in wanted:
+                continue
+            if unit in results or unit not in inv['units']:
+                raise ValueError('duplicate or unbound SQL member')
+            conditions = obs.detail.get('conditions') or {}
+            sources = obs.detail.get('failure_sources', [])
+            reason = conditions.get('unknown')
+            if 'service' in sources:
+                reason = 'SQL service failure'
+            elif 'preparation' in sources:
+                reason = 'preparation failure'
+            elif 'cleanup' in sources:
+                reason = 'unresolved SQL cleanup'
+            elif not reason and obs.result == 'fail' and sources != ['assertion']:
+                reason = 'unconfirmed SQL failure source'
+            elif not reason and paths.get('sql_config') != paths['sql'].with_suffix('.effective-config.json'):
+                reason = 'unbound effective SQL configuration'
+            complete = (ended and not errors and obs.record_complete and obs.terminated
+                        and obs.cleanup == 'ok' and obs.applicability == 'canonical')
+            results[unit] = (obs.result, conditions, complete, obs.detail.get('batch'), reason)
+        return results
     if inv['kind'] == 'system-scenario':
-        units = [materials.UnitKey.parse(unit) for unit in inv['units']]
-        evidence = materials._read_system_evidence(paths['evidence'], paths['effective_launch_config'], inv, units)
-        cleanup = materials.system_cleanup(materials.read_json(paths['teardown']),
-                    [materials.read_monitor_cleanup(path) for key, path in paths.items() if key.startswith('monitor-')])
-        result = {'passed': 'pass', 'failed': 'fail'}[evidence['outcome']]
-        obs = SimpleNamespace(detail={'evidence': evidence})
-        return {str(unit): (result, report.system_conditions(run['members'][str(unit)], inventory['files'], obs, inv),
-                            cleanup == 'ok' and call['exit'] == 0, None) for unit in units}
+        # Resolve every original reference against this copy, even if the
+        # absolute path recorded on the build host still exists.
+        relative = Path(call['refs']['system_invocation'])
+        original = Path(inv['materials']['system_invocation'])
+        original_root = original.parents[len(relative.parts) - 1]
+        if original_root / relative != original or not original_root.is_absolute():
+            raise ValueError('unbound System invocation')
+        observations, errors = materials.read_functional_system(
+            paths['invocation'], inv, original_root=original_root)
+        records = {row['unit']: row for row in inventory['members']}
+        results = {}
+        for obs in observations:
+            unit = str(obs.unit)
+            conditions = report.system_conditions(records[unit], inventory['files'], obs, inv)
+            complete = (not errors and obs.record_complete and obs.terminated
+                        and obs.cleanup == 'ok' and obs.applicability == 'canonical')
+            reason = None
+            if obs.result == 'fail' and not report.system_assertion_only(obs.detail.get('failure_sources', [])):
+                reason = 'mixed or unconfirmed System failure'
+            results[unit] = (obs.result, conditions, complete, None, reason)
+        return results
     if inv['kind'] == 'stage' and inv['name'] in ('workspace nextest and doctests', 'embedded Loom'):
         index = materials.read_json(paths['index'], 2)
         if (index['run_id'] != run['run_id'] or index['attempt_id'] != run['attempt_id']
@@ -203,7 +237,7 @@ def native_results(root, run, call, paths, inventory, wanted):
                     continue
                 failed = case.find('error') is not None or case.find('failure') is not None
                 conditions = report.rust_conditions(run['members'][unit], inventory, inventory['files'])
-                results[unit] = ('fail' if failed else 'pass', conditions, done, None)
+                results[unit] = ('fail' if failed else 'pass', conditions, done, None, None)
         return results
     return {}
 
@@ -212,8 +246,24 @@ def rejection(unit, obs, expected, call, native, stable):
     actual = obs.get('conditions')
     if obs.get('preparation'):
         return 'preparation failure'
+    if not native or unit not in native:
+        return 'missing, changed or unbound native evidence'
+    result, conditions, complete, batch, reason = native[unit]
+    # V2 indexes could label a transport failure as a product error. Use
+    # only the failure origin and stable criteria the original writer knew.
+    if reason:
+        return reason
     if not obs.get('terminated') or obs.get('result') not in ('pass', 'fail'):
         return 'no terminal execution'
+    if unit.startswith('system-scenario:') and not (
+            complete and call.get('complete') and not call.get('issues')):
+        return 'incomplete System result or unresolved cleanup'
+    if unit.startswith('sql-case:') and result == 'fail' and not (
+            complete and call.get('complete') and not call.get('issues')):
+        return 'incomplete SQL failure or unresolved cleanup'
+    if (result != obs['result'] or batch != obs.get('batch')
+            or (conditions is not None and conditions != actual)):
+        return 'contradictory native evidence'
     if obs['result'] == 'fail' and not obs.get('native_failure'):
         return 'no member execution failure'
     if not actual or actual.get('unknown') or not expected or expected.get('unknown'):
@@ -221,12 +271,6 @@ def rejection(unit, obs, expected, call, native, stable):
     changed = sorted(k for k in actual.keys() | expected.keys() if k != 'unknown' and actual.get(k) != expected.get(k))
     if changed:
         return 'different ' + ', '.join(changed)
-    if not native or unit not in native:
-        return 'missing, changed or unbound native evidence'
-    result, conditions, complete, batch = native[unit]
-    if (result != obs['result'] or batch != obs.get('batch')
-            or (conditions is not None and conditions != actual)):
-        return 'contradictory native evidence'
     if obs.get('applicability') != 'canonical':
         return 'diagnostic or invalid observation'
     if result == 'pass':

@@ -252,7 +252,7 @@ impl Scenario for CatalogDropWithMvReference {
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(REQUIRED_BACKENDS)
-            .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+            .with_fixture(ScenarioFixture::PrivateLocalMvRest)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_heavy(ScenarioHeavyReason {
                 reason: "fixture",

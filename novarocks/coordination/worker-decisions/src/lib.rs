@@ -30,6 +30,5 @@ pub mod node_execution;
 pub mod observation;
 pub mod proposal_summary;
 pub mod retention;
-pub mod task;
 
 pub mod convergence;

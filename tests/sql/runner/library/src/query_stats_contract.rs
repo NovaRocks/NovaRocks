@@ -27,8 +27,6 @@ use std::collections::{BTreeMap, BTreeSet};
 pub struct QueryStatsContract {
     tables: Vec<TableContract>,
     broadcast: BroadcastContract,
-    payload: PayloadContract,
-    hash_table: HashTableContract,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -63,55 +61,24 @@ enum Source {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BroadcastContract {
-    distribution: BroadcastDistribution,
-    join_kind: InnerJoin,
-    verdict: FeasibleVerdict,
-    forced: bool,
-    backends: u32,
-    risk_multiplier: f64,
-    per_node_budget_bytes: u64,
-    cluster_network_budget_bytes: u64,
+    distribution: String,
+    join_kind: String,
+    verdict: String,
+    policy: String,
+    build_side: String,
+    build_bytes: f64,
+    grounded_bytes: GroundedBytes,
+    limit_bytes: u64,
+    costing_workers: u32,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
-enum BroadcastDistribution {
-    #[serde(rename = "BROADCAST")]
-    Broadcast,
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq)]
+enum GroundedBytes {
+    #[serde(rename = "none")]
+    Unknown,
+    #[serde(untagged)]
+    Known(f64),
 }
-#[derive(Clone, Copy, Debug, Deserialize)]
-enum InnerJoin {
-    #[serde(rename = "INNER")]
-    Inner,
-}
-#[derive(Clone, Copy, Debug, Deserialize)]
-enum FeasibleVerdict {
-    #[serde(rename = "feasible")]
-    Feasible,
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum PayloadContract {
-    PositiveRange,
-    Exact { bytes: f64 },
-}
-
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
-enum HashTableContract {
-    Exact {
-        build_rows: u64,
-        load_factor: f64,
-        per_row_overhead_bytes: f64,
-    },
-    Bounded {
-        max_build_rows: u64,
-        load_factor: f64,
-        per_row_overhead_bytes: f64,
-    },
-}
-
-const MAX_EXACT_INTEGER: u64 = 1_u64 << 53;
 
 impl QueryStatsContract {
     pub fn parse(raw: &str) -> Result<Self> {
@@ -131,60 +98,56 @@ impl QueryStatsContract {
             );
             ensure!(labels.insert(&table.table_suffix), "duplicate table_suffix");
         }
-        let policy = &self.broadcast;
-        // V1 describes an ordinary feasible INNER broadcast. Forced plans and
-        // other join kinds require their own explicit contract, not defaults.
-        let _ = (policy.distribution, policy.join_kind, policy.verdict);
+        let expected = &self.broadcast;
         ensure!(
-            !policy.forced,
-            "query stats contract requires an unforced broadcast"
+            expected.distribution == "BROADCAST"
+                && matches!(
+                    expected.join_kind.as_str(),
+                    "INNER"
+                        | "LEFT OUTER"
+                        | "LEFT SEMI"
+                        | "LEFT ANTI"
+                        | "NULL AWARE LEFT MARK"
+                        | "NULL AWARE LEFT ANTI"
+                ),
+            "invalid broadcast join"
         );
-        ensure!(policy.backends > 0, "backends must be positive");
-        finite_positive(policy.risk_multiplier, "risk_multiplier")?;
-        for (name, bytes) in [
-            ("per_node_budget_bytes", policy.per_node_budget_bytes),
-            (
-                "cluster_network_budget_bytes",
-                policy.cluster_network_budget_bytes,
+        ensure!(
+            matches!(
+                expected.verdict.as_str(),
+                "feasible" | "forced" | "required"
             ),
-        ] {
+            "unknown broadcast verdict"
+        );
+        ensure!(
+            matches!(
+                expected.policy.as_str(),
+                "AUTOMATIC" | "PARTITIONED" | "BROADCAST"
+            ),
+            "unknown distribution policy"
+        );
+        ensure!(
+            matches!(expected.build_side.as_str(), "left" | "right"),
+            "invalid build side"
+        );
+        ensure!(
+            expected.costing_workers > 0,
+            "costing_workers must be positive"
+        );
+        ensure!(
+            expected.build_bytes.is_finite() && expected.build_bytes >= 0.,
+            "invalid build size"
+        );
+        if let GroundedBytes::Known(bytes) = expected.grounded_bytes {
+            ensure!(bytes.is_finite() && bytes >= 0., "invalid grounded size");
+        }
+        if expected.verdict == "feasible" {
             ensure!(
-                bytes > 0 && bytes <= MAX_EXACT_INTEGER,
-                "{name} must be a positive exact f64 integer"
+                matches!(expected.grounded_bytes,GroundedBytes::Known(n) if n <= expected.limit_bytes as f64),
+                "automatic broadcast requires a grounded size within the limit"
             );
         }
-        if let PayloadContract::Exact { bytes } = self.payload {
-            finite_positive(bytes, "exact payload")?;
-        }
-        let (rows, load_factor, overhead) = self.hash_parameters();
-        ensure!(
-            rows > 0 && rows <= MAX_EXACT_INTEGER,
-            "hash row bound must be a positive exact f64 integer"
-        );
-        ensure!(
-            load_factor.is_finite() && (0.5..=1.0).contains(&load_factor),
-            "load_factor must be finite in the production [0.5,1.0] domain"
-        );
-        ensure!(
-            overhead.is_finite() && overhead >= 0.0,
-            "hash overhead must be finite and nonnegative"
-        );
         Ok(())
-    }
-
-    fn hash_parameters(&self) -> (u64, f64, f64) {
-        match self.hash_table {
-            HashTableContract::Exact {
-                build_rows,
-                load_factor,
-                per_row_overhead_bytes,
-            } => (build_rows, load_factor, per_row_overhead_bytes),
-            HashTableContract::Bounded {
-                max_build_rows,
-                load_factor,
-                per_row_overhead_bytes,
-            } => (max_build_rows, load_factor, per_row_overhead_bytes),
-        }
     }
 
     /// Reject unsupported statements before the runner executes a fixture step.
@@ -254,8 +217,11 @@ impl QueryStatsContract {
                 ensure!(
                     !node_id.is_empty()
                         && node_id.bytes().all(|byte| byte.is_ascii_digit())
-                        && operator.starts_with("HASH JOIN (BROADCAST, INNER,"),
-                    "bcast decision must belong to the same BROADCAST INNER join line"
+                        && operator.starts_with(&format!(
+                            "HASH JOIN (BROADCAST, {},",
+                            self.broadcast.join_kind
+                        )),
+                    "bcast decision must belong to the same broadcast join line"
                 );
                 let (body, suffix) = after
                     .split_once(']')
@@ -269,7 +235,7 @@ impl QueryStatsContract {
                     .filter(|token| token.starts_with("bcast_verdict="))
                     .collect();
                 ensure!(
-                    verdicts.as_slice() == ["bcast_verdict=feasible"],
+                    verdicts.as_slice() == [format!("bcast_verdict={}", self.broadcast.verdict)],
                     "missing, duplicate or mismatched broadcast verdict"
                 );
                 decisions.push(parse_fields(body, Some(','))?);
@@ -309,88 +275,34 @@ impl QueryStatsContract {
             fields,
             &[
                 "verdict",
-                "forced",
+                "policy",
+                "build_side",
                 "build_bytes",
-                "hash_table_bytes",
-                "backends",
-                "fanout_bytes",
-                "per_node_budget_bytes",
-                "risk_multiplier",
+                "grounded_bytes",
+                "limit_bytes",
+                "costing_workers",
             ],
         )?;
+        let expected = &self.broadcast;
+        let grounded = match fields["grounded_bytes"] {
+            "none" => GroundedBytes::Unknown,
+            bytes => GroundedBytes::Known(bytes.parse().context("invalid grounded_bytes")?),
+        };
         ensure!(
-            fields["verdict"] == "feasible" && fields["forced"] == "false",
-            "broadcast is not unforced and feasible"
-        );
-        let backends: u32 = fields["backends"]
-            .parse()
-            .context("invalid backend count")?;
-        let budget = number(fields, "per_node_budget_bytes")?;
-        let risk = number(fields, "risk_multiplier")?;
-        let payload = number(fields, "build_bytes")?;
-        let hash = number(fields, "hash_table_bytes")?;
-        let fanout = number(fields, "fanout_bytes")?;
-        let policy = &self.broadcast;
-        ensure!(
-            backends == policy.backends
-                && risk == policy.risk_multiplier
-                && budget == policy.per_node_budget_bytes as f64,
-            "broadcast topology/policy differs from fixture"
+            fields["verdict"] == expected.verdict
+                && fields["policy"] == expected.policy
+                && fields["build_side"] == expected.build_side
+                && fields["costing_workers"].parse::<u32>()? == expected.costing_workers
+                && fields["limit_bytes"].parse::<u64>()? == expected.limit_bytes,
+            "broadcast policy differs from fixture"
         );
         ensure!(
-            fanout == (payload * f64::from(backends)) * risk,
-            "broadcast fanout formula mismatch"
+            fields["build_bytes"].parse::<f64>()? == expected.build_bytes
+                && grounded == expected.grounded_bytes,
+            "broadcast sizes differ from fixture"
         );
-        ensure!(
-            hash * risk <= budget,
-            "broadcast hash memory floor exceeds per-node budget"
-        );
-        ensure!(
-            fanout <= policy.cluster_network_budget_bytes as f64,
-            "broadcast network floor exceeds cluster budget"
-        );
-        if let PayloadContract::Exact { bytes } = self.payload {
-            ensure!(
-                payload == bytes,
-                "payload differs from independently derived exact bytes"
-            );
-        }
-        let (rows, load_factor, overhead) = self.hash_parameters();
-        let lower = payload / load_factor;
-        let upper = lower + rows as f64 * overhead;
-        ensure!(
-            lower.is_finite() && upper.is_finite(),
-            "hash formula overflow"
-        );
-        match self.hash_table {
-            HashTableContract::Exact { .. } => {
-                ensure!(hash == upper, "exact hash table formula mismatch")
-            }
-            HashTableContract::Bounded { .. } => ensure!(
-                hash >= lower && hash <= upper,
-                "hash table outside source-derived row bounds"
-            ),
-        }
         Ok(())
     }
-}
-
-fn finite_positive(value: f64, name: &str) -> Result<()> {
-    ensure!(
-        value.is_finite() && value > 0.0,
-        "{name} must be finite and positive"
-    );
-    Ok(())
-}
-
-fn number(fields: &BTreeMap<&str, &str>, name: &str) -> Result<f64> {
-    let value: f64 = fields
-        .get(name)
-        .context("missing cost field")?
-        .parse()
-        .with_context(|| format!("invalid complete numeric field {name}"))?;
-    finite_positive(value, name)?;
-    Ok(value)
 }
 
 fn parse_enum<T: serde::de::DeserializeOwned>(value: &str) -> Result<T> {
@@ -434,21 +346,15 @@ mod tests {
     const SQL: &str = "EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'  SELECT 1";
 
     fn exact_contract() -> String {
-        r#"{"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","forced":false,"backends":3,"risk_multiplier":2,"per_node_budget_bytes":268435456,"cluster_network_budget_bytes":268435456},"payload":{"kind":"exact","bytes":80},"hash_table":{"kind":"exact","build_rows":10,"load_factor":0.75,"per_row_overhead_bytes":16}}"#.to_string()
-    }
-
-    fn line(payload: f64, hash: f64, fanout: f64) -> String {
-        format!(
-            "19:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible bcast[verdict=feasible, forced=false, build_bytes={payload}, hash_table_bytes={hash}, backends=3, fanout_bytes={fanout}, per_node_budget_bytes=268435456, risk_multiplier=2]"
-        )
+        r#"{"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","policy":"AUTOMATIC","build_side":"right","build_bytes":90,"grounded_bytes":90,"limit_bytes":104857600,"costing_workers":3}}"#.to_string()
     }
 
     fn positive_line() -> String {
-        line(80.0, 80.0 / 0.75 + 10.0 * 16.0, (80.0 * 3.0) * 2.0)
+        "19:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible bcast[verdict=feasible, policy=AUTOMATIC, build_side=right, build_bytes=90, grounded_bytes=90, limit_bytes=104857600, costing_workers=3]".into()
     }
 
     #[test]
-    fn exact_derived_formula_accepts_complete_roundtrip_fields() {
+    fn exact_size_contract_accepts_complete_roundtrip_fields() {
         QueryStatsContract::parse(&exact_contract())
             .unwrap()
             .verify(SQL, &positive_line())
@@ -460,20 +366,23 @@ mod tests {
         let contract = QueryStatsContract::parse(&exact_contract()).unwrap();
         let good = positive_line();
         for bad in [
-            good.replace("fanout_bytes=480", "fanout_bytes=240"),
-            good.replace("backends=3", "backends=1"),
-            good.replace("risk_multiplier=2", "risk_multiplier=1"),
-            good.replace("build_bytes=80", "build_bytes=0"),
-            good.replace("build_bytes=80", "build_bytes=-1"),
-            good.replace("build_bytes=80", "build_bytes=NaN"),
-            good.replace("build_bytes=80", "build_bytes=inf"),
-            good.replace("build_bytes=80", "build_bytes=80junk"),
-            good.replace("forced=false", "forced=true"),
+            good.replace("grounded_bytes=90", "grounded_bytes=none"),
+            good.replace("grounded_bytes=90", "grounded_bytes=91"),
+            good.replace("costing_workers=3", "costing_workers=1"),
+            good.replace("limit_bytes=104857600", "limit_bytes=104857599"),
+            good.replace("build_side=right", "build_side=left"),
+            good.replace("policy=AUTOMATIC", "policy=BROADCAST"),
+            good.replace("build_bytes=90", "build_bytes=NaN"),
+            good.replace("build_bytes=90", "build_bytes=inf"),
+            good.replace("build_bytes=90", "build_bytes=90junk"),
+            good.replace("build_bytes=90", "build_bytes=89"),
+            good.replace("bcast_verdict=feasible", "bcast_verdict=forced"),
             good.replace("BROADCAST, INNER", "PARTITIONED, INNER"),
             good.replace("19:HASH JOIN", "19:PROJECT fake HASH JOIN"),
             good.replace("19:HASH JOIN", "not_a_node:HASH JOIN"),
-            good.replace("hash_table_bytes=", "wrong_field="),
-            good.replace("risk_multiplier=2", "risk_multiplier=2, risk_multiplier=2"),
+            good.replace("build_bytes=90, ", ""),
+            good.replace("build_bytes=90", "build_bytes=90, build_bytes=90"),
+            good.replace("build_bytes=90", "build_bytes=90, risk_multiplier=2"),
             format!("{good}\n{good}"),
         ] {
             assert!(contract.verify(SQL, &bad).is_err(), "{bad}");
@@ -493,58 +402,66 @@ mod tests {
             good.replace("\"tables\":[],", ""),
             good.replace("\"tables\":[]", "\"tables\":[],\"unknown\":0"),
             good.replace("\"tables\":[]", "\"tables\":[],\"tables\":[]"),
-            good.replace("\"backends\":3", "\"backends\":3,\"backends\":3"),
-            good.replace("\"backends\":3", "\"backends\":0"),
-            good.replace("\"load_factor\":0.75", "\"load_factor\":0"),
+            good.replace(
+                "\"costing_workers\":3",
+                "\"costing_workers\":3,\"costing_workers\":3",
+            ),
+            good.replace("\"costing_workers\":3", "\"costing_workers\":0"),
+            good.replace(r#""build_bytes":90,"#, ""),
+            good.replace(r#""grounded_bytes":90,"#, ""),
+            good.replace(
+                r#""policy":"AUTOMATIC""#,
+                r#""policy":"AUTOMATIC","forced":false"#,
+            ),
             good.replace("\"verdict\":\"feasible\"", "\"verdict\":\"unknown\""),
         ] {
             assert!(QueryStatsContract::parse(&bad).is_err(), "{bad}");
         }
     }
 
-    fn bounded_contract() -> String {
-        exact_contract().replace("\"tables\":[]", r#""tables":[{"table_suffix":".db.build","rows":500000,"confidence":"Exact","source":"IcebergManifest"}]"#)
-            .replace(r#""payload":{"kind":"exact","bytes":80}"#, r#""payload":{"kind":"positive_range"}"#)
-            .replace(r#""kind":"exact","build_rows":10"#, r#""kind":"bounded","max_build_rows":500000"#)
+    #[test]
+    fn only_feasible_requires_a_known_size_within_the_limit() {
+        for (verdict, policy, kind) in [
+            ("feasible", "AUTOMATIC", "INNER"),
+            ("forced", "BROADCAST", "INNER"),
+            ("required", "PARTITIONED", "NULL AWARE LEFT ANTI"),
+        ] {
+            for (value, display) in [
+                (r#""none""#, "none"),
+                ("104857601", "104857601"),
+                ("104857600", "104857600"),
+            ] {
+                let raw = exact_contract()
+                    .replace("feasible", verdict)
+                    .replace("AUTOMATIC", policy)
+                    .replace("INNER", kind)
+                    .replace(
+                        r#""grounded_bytes":90"#,
+                        &format!(r#""grounded_bytes":{value}"#),
+                    );
+                let line = positive_line()
+                    .replace("feasible", verdict)
+                    .replace("AUTOMATIC", policy)
+                    .replace("INNER", kind)
+                    .replace("grounded_bytes=90", &format!("grounded_bytes={display}"));
+                assert_eq!(
+                    QueryStatsContract::parse(&raw)
+                        .and_then(|c| c.verify(SQL, &line))
+                        .is_ok(),
+                    verdict != "feasible" || value == "104857600",
+                    "{raw}"
+                );
+            }
+        }
     }
 
-    #[test]
-    fn supplied_non_eight_width_and_bounded_rows_use_independent_formula() {
-        let contract = QueryStatsContract::parse(&bounded_contract()).unwrap();
-        let table = "TABLE STATS ref=17 table=ice.db.build rows=500000 confidence=Exact source=IcebergManifest";
-        for width in [20.25, 42.5] {
-            let payload = 10.0 * width;
-            let hash = payload / 0.75 + 10.0 * 16.0;
-            let response = format!("{table}\n{}", line(payload, hash, (payload * 3.0) * 2.0));
-            contract.verify(SQL, &response).unwrap();
-            assert!(
-                contract
-                    .verify(
-                        SQL,
-                        &format!(
-                            "{table}\n{}",
-                            line(payload, hash / 3.0, payload * 3.0 * 2.0)
-                        )
-                    )
-                    .is_err()
-            );
-        }
-        assert!(
-            contract
-                .verify(
-                    SQL,
-                    &format!(
-                        "{table}\n{}",
-                        line(100_000_000.0, 140_000_000.0, 600_000_000.0)
-                    )
-                )
-                .is_err()
-        );
+    fn table_contract() -> String {
+        exact_contract().replace("\"tables\":[]", r#""tables":[{"table_suffix":".db.build","rows":500000,"confidence":"Exact","source":"IcebergManifest"}]"#)
     }
 
     #[test]
     fn same_line_provenance_is_required_and_missing_duplicate_ambiguous_facts_fail() {
-        let contract = QueryStatsContract::parse(&bounded_contract()).unwrap();
+        let contract = QueryStatsContract::parse(&table_contract()).unwrap();
         let good = format!(
             "TABLE STATS ref=17 table=ice.db.build rows=500000 confidence=Exact source=IcebergManifest\n{}",
             positive_line()

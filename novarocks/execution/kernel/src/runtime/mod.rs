@@ -12,8 +12,6 @@ pub mod execution_services;
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod layout_probe;
-#[cfg(test)]
-pub(crate) mod local_completion;
 
 pub mod node_execution_resources;
 pub mod node_memory;

@@ -626,6 +626,9 @@ fn encode_fragment_package_structural_in<'s>(
                     novarocks_expression_types::RootScope::Port(port) => {
                         wire::root_scope::Kind::Port(port)
                     }
+                    novarocks_expression_types::RootScope::AggregateCallback(i) => {
+                        wire::root_scope::Kind::AggregateCallback(i)
+                    }
                     novarocks_expression_types::RootScope::AllPorts => {
                         wire::root_scope::Kind::AllPorts(
                             novarocks_proto::physical_control_v2::Empty {},

@@ -3,14 +3,14 @@
 Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
-    producer binding 1, fragment = 1, node = 7, expr = (a.k)
-    consumer binding 1, fragment = 1, node = 8, expr = (b.k), activation = BlockingSnapshot
+    producer binding 1, fragment = 1, node = 7, expr = (b.k)
+    consumer binding 1, fragment = 1, node = 8, expr = (a.k), activation = BlockingSnapshot
   dynamic filter channel 2
-    producer binding 2, fragment = 3, node = 14, expr = (c.k)
-    consumer binding 2, fragment = 3, node = 15, expr = (d.k), activation = BlockingSnapshot
+    producer binding 2, fragment = 3, node = 14, expr = (d.k)
+    consumer binding 2, fragment = 3, node = 15, expr = (c.k), activation = BlockingSnapshot
   dynamic filter channel 3
     producer binding 3, fragment = 1, node = 4, expr = (c.v)
-    consumer binding 3, fragment = 1, node = 4, expr = (a.v), activation = BlockingSnapshot
+    consumer binding 3, fragment = 1, node = 8, expr = (a.v), activation = BlockingSnapshot
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -33,15 +33,16 @@ PLAN FRAGMENT 1
   4:HASH JOIN (BROADCAST, INNER, eq: [a.v = c.v]) bcast_verdict=feasible stats={rows=2}
     5:PROJECT [a.v] stats={rows=2}
       6:PROJECT [a.v] stats={rows=2}
-        7:HASH JOIN (BROADCAST, INNER, eq: [b.k = a.k]) bcast_verdict=feasible stats={rows=2}
-          8:SCAN ${case_db}.customer_demographics (alias=b) stats={rows=3}
-               TABLE: ${case_db}.customer_demographics
+        7:HASH JOIN (BROADCAST, INNER, eq: [a.k = b.k]) bcast_verdict=feasible stats={rows=2}
+          8:SCAN ${case_db}.ra (alias=a) stats={rows=2}
+               TABLE: ${case_db}.ra
                connector-filter scan=cr0 disposition=pruning-only
                  connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-               columns: k
+                 connector-constraint occurrence=1 column=v ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+               columns: k, v
                min-max stats
-               predicates: b.k IS NOT NULL
-          9:BROADCAST EXCHANGE stats={rows=2}
+               predicates: a.k IS NOT NULL AND a.v IS NOT NULL
+          9:BROADCAST EXCHANGE stats={rows=3}
     10:BROADCAST EXCHANGE stats={rows=2}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
@@ -51,14 +52,13 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 9
     PARTITION: BROADCAST
-11:SCAN ${case_db}.ra (alias=a) stats={rows=2}
-     TABLE: ${case_db}.ra
+11:SCAN ${case_db}.customer_demographics (alias=b) stats={rows=3}
+     TABLE: ${case_db}.customer_demographics
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-       connector-constraint occurrence=1 column=v ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-     columns: k, v
+     columns: k
      min-max stats
-     predicates: a.k IS NOT NULL AND a.v IS NOT NULL
+     predicates: b.k IS NOT NULL
 PLAN FRAGMENT 3
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -69,15 +69,16 @@ PLAN FRAGMENT 3
     PARTITION: BROADCAST
 12:PROJECT [c.v] stats={rows=2}
   13:PROJECT [c.v] stats={rows=2}
-    14:HASH JOIN (BROADCAST, INNER, eq: [d.k = c.k]) bcast_verdict=feasible stats={rows=2}
-      15:SCAN ${case_db}.customer_demographics (alias=d) stats={rows=3}
-           TABLE: ${case_db}.customer_demographics
+    14:HASH JOIN (BROADCAST, INNER, eq: [c.k = d.k]) bcast_verdict=feasible stats={rows=2}
+      15:SCAN ${case_db}.ra (alias=c) stats={rows=2}
+           TABLE: ${case_db}.ra
            connector-filter scan=cr2 disposition=pruning-only
              connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-           columns: k
+             connector-constraint occurrence=1 column=v ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+           columns: k, v
            min-max stats
-           predicates: d.k IS NOT NULL
-      16:BROADCAST EXCHANGE stats={rows=2}
+           predicates: c.k IS NOT NULL AND c.v IS NOT NULL
+      16:BROADCAST EXCHANGE stats={rows=3}
 PLAN FRAGMENT 4
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -86,14 +87,13 @@ PLAN FRAGMENT 4
   STREAM DATA SINK
     EXCHANGE ID: 16
     PARTITION: BROADCAST
-17:SCAN ${case_db}.ra (alias=c) stats={rows=2}
-     TABLE: ${case_db}.ra
+17:SCAN ${case_db}.customer_demographics (alias=d) stats={rows=3}
+     TABLE: ${case_db}.customer_demographics
      connector-filter scan=cr3 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-       connector-constraint occurrence=1 column=v ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-     columns: k, v
+     columns: k
      min-max stats
-     predicates: c.k IS NOT NULL AND c.v IS NOT NULL
+     predicates: d.k IS NOT NULL
 
 -- query 16
 -- types	varchar

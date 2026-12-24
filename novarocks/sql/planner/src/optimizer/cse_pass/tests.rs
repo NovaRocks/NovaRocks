@@ -2187,6 +2187,26 @@ fn rewrite_join_factors_right_only_hash_join_condition_expr_to_right_child() {
         execution_props: PlanExecutionProps::default(),
     };
 
+    use crate::optimizer::cost::{BroadcastBasis, BroadcastDecision, CostOptions};
+    let options = CostOptions::default();
+    let build = &mut node.children[1].stats;
+    build.output_row_count = 10.;
+    build.grounded_rows = crate::optimizer::statistics::GroundedRows::known(10.);
+    for id in [ColumnId(201), ColumnId(202)] {
+        build.row_layout.push(id);
+        build.column_statistics.insert(
+            id,
+            crate::optimizer::statistics::ColumnStatistic::for_type(&DataType::Int64),
+        );
+    }
+    let decision = BroadcastDecision::new(
+        BroadcastBasis::Eligible,
+        crate::optimizer::operator::HashJoinBuildSide::Right,
+        build,
+        &options,
+    );
+    assert_eq!(decision.grounded_bytes, Some(180.));
+    node.explain_stats.broadcast_decision = Some(decision);
     super::rewrite_node(
         &mut node,
         &mut arena,
@@ -2206,6 +2226,14 @@ fn rewrite_join_factors_right_only_hash_join_condition_expr_to_right_child() {
         .find(|item| item.output_name == "__cse_0")
         .expect("right CSE item")
         .output_column_id;
+    assert_eq!(node.explain_stats.broadcast_decision, Some(decision));
+    let stats = &node.children[1].stats;
+    assert_eq!(stats.row_layout.last(), Some(&cse_column));
+    assert_eq!(stats.column_statistics[&cse_column].row_size(), 9.);
+    assert_eq!(stats.compute_size(), 270.);
+    let estimate = node.explain_stats.cost_estimate.as_ref().unwrap();
+    assert_eq!(estimate.memory_cost, 3. * (270. / 0.75 + 10. * 16.));
+    assert_eq!(estimate.network_cost, 0.);
     let Operator::PhysicalHashJoin(join) = &node.op else {
         panic!("expected hash join");
     };

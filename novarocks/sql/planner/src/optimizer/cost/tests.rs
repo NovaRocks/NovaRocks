@@ -22,8 +22,8 @@ use crate::analysis::JoinKind;
 use crate::column_id::ColumnId;
 use crate::optimizer::operator::PhysicalHashJoinEqCondition as OptimizerPhysicalHashJoinEqCondition;
 use crate::optimizer::operator::*;
-use crate::optimizer::property::{DistributionSpec, OrderingSpec};
-use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
+use crate::optimizer::property::DistributionSpec;
+use crate::optimizer::scalar::{ScalarArena, ScalarNode};
 use crate::optimizer::statistics::{ColumnStatistic, Confidence, CostEstimate};
 
 use crate::planner::optimizer_bridge::scalar::intern_typed;
@@ -38,12 +38,13 @@ fn stats(rows: f64, avg_size: f64) -> Statistics {
             min_value: 0.0,
             max_value: 100.0,
             nulls_fraction: 0.0,
-            average_row_size: avg_size,
+            width: crate::optimizer::statistics::ColumnWidth::fixture(avg_size),
             ..ColumnStatistic::for_test_with_ndv(rows, Confidence::Exact)
         },
     );
     Statistics {
         output_row_count: rows,
+        row_layout: col.keys().copied().collect(),
         column_statistics: col,
         ..Default::default()
     }
@@ -58,13 +59,14 @@ fn stats_with_column_widths(rows: f64, widths: &[f64]) -> Statistics {
                 min_value: 0.0,
                 max_value: 100.0,
                 nulls_fraction: 0.0,
-                average_row_size: *width,
+                width: crate::optimizer::statistics::ColumnWidth::fixture(*width),
                 ..ColumnStatistic::for_test_with_ndv(rows, Confidence::Exact)
             },
         );
     }
     Statistics {
         output_row_count: rows,
+        row_layout: col.keys().copied().collect(),
         column_statistics: col,
         ..Default::default()
     }
@@ -173,17 +175,12 @@ fn passthrough_project_has_no_materialization_memory_cost() {
     let own = stats_with_column_widths(1_680.0, &[1024.0, 1024.0, 1024.0]);
     let child = stats_with_column_widths(1_680.0, &[1024.0, 1024.0, 1024.0]);
     let child_stats = [&child];
-    let required = PhysicalPropertySet::any();
-    let child_outputs = [PhysicalPropertySet::any()];
-    let child_output_refs = [&child_outputs[0]];
     let alt_kind = PropertyAlternativeKind::Default;
     let options = CostOptions::default();
     let input = CostInput {
         op: &op,
         own_stats: &own,
         child_stats: &child_stats,
-        child_outputs: &child_output_refs,
-        required_output: &required,
         alt_kind: &alt_kind,
         scalars: Some(&scalars),
         stats_input: None,
@@ -238,87 +235,10 @@ fn test_eq_condition(
     }
 }
 
-fn column_ref(arena: &mut ScalarArena, id: u32) -> ScalarId {
-    arena.intern(
-        ScalarNode::ColumnRef(ColumnId::new_for_test(id)),
-        novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, false),
-    )
-}
-
-fn nested_column_ref(arena: &mut ScalarArena, id: u32) -> ScalarId {
-    let child = column_ref(arena, id);
-    arena.intern(
-        ScalarNode::Nested(child),
-        novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Int64, false),
-    )
-}
-
-fn column_eq_condition(
-    arena: &mut ScalarArena,
-    left_id: u32,
-    right_id: u32,
-) -> OptimizerPhysicalHashJoinEqCondition {
-    OptimizerPhysicalHashJoinEqCondition {
-        facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
-        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
-        left: column_ref(arena, left_id),
-        right: column_ref(arena, right_id),
-        null_safe: false,
-    }
-}
-
-fn expression_key_eq_condition(
-    arena: &mut ScalarArena,
-    left_id: u32,
-    right_id: u32,
-) -> OptimizerPhysicalHashJoinEqCondition {
-    OptimizerPhysicalHashJoinEqCondition {
-        facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
-        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
-        left: nested_column_ref(arena, left_id),
-        right: column_ref(arena, right_id),
-        null_safe: false,
-    }
-}
-
-fn join_op(
-    kind: JoinKind,
-    eq: Vec<crate::optimizer::operator::PhysicalHashJoinEqCondition>,
-) -> Operator {
-    let build_side = match kind {
-        JoinKind::Cross => crate::optimizer::operator::HashJoinBuildSide::Right,
-        _ => crate::optimizer::operator::exact_hash_join_build_side(kind)
-            .expect("cost fixture uses a legal hash join kind"),
-    };
-    Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-        join_type: kind,
-        build_side,
-        distribution: JoinDistribution::Unknown,
-        condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-            keys: eq,
-            residual: None,
-        },
-    })
-}
-
-fn derived_alternatives(
-    op: &Operator,
-    arena: &ScalarArena,
-) -> Vec<super::super::derive::ChildRequirementAlternative> {
-    super::super::derive::derive_required_alternatives(op, arena, &PhysicalPropertySet::any(), 2)
-}
-
-fn advisory_for_derived_hash_join(op: &Operator, arena: &ScalarArena) -> bool {
-    let alternatives = derived_alternatives(op, arena);
-    feasibility_is_advisory_only(op, &alternatives)
-}
-
-fn broadcast_input<'a>(
+fn join_input<'a>(
     op: &'a Operator,
     own: &'a Statistics,
     child: &'a [&'a Statistics],
-    outs: &'a [&'a PhysicalPropertySet],
-    required: &'a PhysicalPropertySet,
     alt: &'a PropertyAlternativeKind,
     o: &'a CostOptions,
 ) -> CostInput<'a> {
@@ -326,187 +246,11 @@ fn broadcast_input<'a>(
         op,
         own_stats: own,
         child_stats: child,
-        child_outputs: outs,
-        required_output: required,
         alt_kind: alt,
         scalars: None,
         stats_input: None,
         options: o,
     }
-}
-
-fn broadcast_input_with_scalars<'a>(
-    op: &'a Operator,
-    own: &'a Statistics,
-    child: &'a [&'a Statistics],
-    outs: &'a [&'a PhysicalPropertySet],
-    required: &'a PhysicalPropertySet,
-    alt: &'a PropertyAlternativeKind,
-    scalars: &'a ScalarArena,
-    o: &'a CostOptions,
-) -> CostInput<'a> {
-    CostInput {
-        op,
-        own_stats: own,
-        child_stats: child,
-        child_outputs: outs,
-        required_output: required,
-        alt_kind: alt,
-        scalars: Some(scalars),
-        stats_input: None,
-        options: o,
-    }
-}
-
-#[test]
-fn broadcast_decision_present_for_broadcast_hash_join_absent_otherwise() {
-    let probe = stats(1_000_000.0, 64.0);
-    let mut build = stats(1_000.0, 4.0);
-    build.row_count_confidence = Confidence::Exact;
-    let own = stats(1_000.0, 64.0);
-    let mut scalars = ScalarArena::new();
-    let eq = vec![column_eq_condition(&mut scalars, 1, 2)];
-    let op = join_op(JoinKind::Inner, eq.clone());
-    let o = CostOptions::default();
-    let required = PhysicalPropertySet::any();
-    let outs = [PhysicalPropertySet::any(), PhysicalPropertySet::broadcast()];
-    let out_refs = [&outs[0], &outs[1]];
-    let child = [&probe, &build];
-    let broadcast = PropertyAlternativeKind::BroadcastJoin;
-    let input = broadcast_input_with_scalars(
-        &op, &own, &child, &out_refs, &required, &broadcast, &scalars, &o,
-    );
-
-    let decision = broadcast_decision(&input).expect("broadcast decision");
-    assert!(decision.feasible);
-    assert_eq!(decision.effective_backend_count, 3.0);
-    assert!(!decision.forced);
-
-    let shuffle = PropertyAlternativeKind::ShuffleJoin;
-    let shuffle_input = broadcast_input(&op, &own, &child, &out_refs, &required, &shuffle, &o);
-    assert!(broadcast_decision(&shuffle_input).is_none());
-
-    let default = PropertyAlternativeKind::Default;
-    let default_unknown_input =
-        broadcast_input(&op, &own, &child, &out_refs, &required, &default, &o);
-    assert!(broadcast_decision(&default_unknown_input).is_none());
-
-    let broadcast_op = Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-        join_type: JoinKind::Inner,
-        build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-        distribution: JoinDistribution::Broadcast,
-        condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-            keys: eq.clone(),
-            residual: None,
-        },
-    });
-    let default_broadcast_input = broadcast_input_with_scalars(
-        &broadcast_op,
-        &own,
-        &child,
-        &out_refs,
-        &required,
-        &default,
-        &scalars,
-        &o,
-    );
-    let default_decision =
-        broadcast_decision(&default_broadcast_input).expect("default broadcast decision");
-    assert!(!default_decision.forced);
-
-    let no_build_child = [&probe];
-    let missing_build_input = broadcast_input(
-        &op,
-        &own,
-        &no_build_child,
-        &out_refs,
-        &required,
-        &broadcast,
-        &o,
-    );
-    assert!(broadcast_decision(&missing_build_input).is_none());
-
-    let scan = scan_op();
-    let scan_input = broadcast_input(&scan, &own, &child, &out_refs, &required, &broadcast, &o);
-    assert!(broadcast_decision(&scan_input).is_none());
-}
-
-#[test]
-fn broadcast_decision_marks_correctness_required_broadcast_forced() {
-    let probe = stats(1_000_000.0, 64.0);
-    let mut build = stats(1_000.0, 4.0);
-    build.row_count_confidence = Confidence::Exact;
-    let own = stats(1_000.0, 64.0);
-    let o = CostOptions::default();
-    let required = PhysicalPropertySet::any();
-    let outs = [PhysicalPropertySet::any(), PhysicalPropertySet::broadcast()];
-    let out_refs = [&outs[0], &outs[1]];
-    let child = [&probe, &build];
-    let broadcast = PropertyAlternativeKind::BroadcastJoin;
-
-    let scalars = ScalarArena::new();
-    for op in [
-        join_op(JoinKind::Inner, vec![]),
-        join_op(JoinKind::Cross, vec![]),
-        join_op(JoinKind::NullAwareLeftAnti, vec![]),
-    ] {
-        let input = broadcast_input_with_scalars(
-            &op, &own, &child, &out_refs, &required, &broadcast, &scalars, &o,
-        );
-        assert!(broadcast_decision(&input).expect("decision").forced);
-    }
-
-    let mut unsupported_scalars = ScalarArena::new();
-    let unsupported_key = vec![expression_key_eq_condition(&mut unsupported_scalars, 1, 2)];
-    let unsupported_op = join_op(JoinKind::Inner, unsupported_key);
-    let input = broadcast_input_with_scalars(
-        &unsupported_op,
-        &own,
-        &child,
-        &out_refs,
-        &required,
-        &broadcast,
-        &unsupported_scalars,
-        &o,
-    );
-    assert!(!broadcast_decision(&input).expect("decision").forced);
-}
-
-#[test]
-#[expect(
-    clippy::field_reassign_with_default,
-    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
-)]
-fn broadcast_decision_keeps_cross_join_forced_when_infeasible() {
-    let probe = stats(1_000.0, 64.0);
-    let mut build = stats(1_000_000.0, 2048.0);
-    build.row_count_confidence = Confidence::Exact;
-    let own = stats(1_000_000_000.0, 2112.0);
-
-    let mut options = CostOptions::default();
-    let mut profile = ClusterResourceProfile::default();
-    profile.effective_backend_count = 3.0;
-    profile.per_node_build_memory_budget_bytes = 256.0 * 1024.0 * 1024.0;
-    options.apply_profile(profile);
-
-    let required = PhysicalPropertySet::any();
-    let outs = [PhysicalPropertySet::any(), PhysicalPropertySet::broadcast()];
-    let out_refs = [&outs[0], &outs[1]];
-    let child = [&probe, &build];
-    let broadcast = PropertyAlternativeKind::BroadcastJoin;
-    let scalars = ScalarArena::new();
-    let op = join_op(JoinKind::Cross, vec![]);
-    let input = broadcast_input_with_scalars(
-        &op, &own, &child, &out_refs, &required, &broadcast, &scalars, &options,
-    );
-
-    let decision = broadcast_decision(&input).expect("decision");
-    assert!(!decision.feasible);
-    assert!(decision.forced);
-    assert_eq!(
-        decision.reject_reason,
-        Some(BroadcastRejectReason::PerNodeMemory)
-    );
 }
 
 #[test]
@@ -620,325 +364,15 @@ fn estimated_build_hash_table_bytes_sanitizes_options() {
 }
 
 #[test]
-fn confidence_risk_multiplier_is_monotone_and_anchored() {
-    let o = CostOptions::default();
-    assert_eq!(confidence_risk_multiplier(Confidence::Fallback, &o), 4.0);
-    assert_eq!(confidence_risk_multiplier(Confidence::Estimated, &o), 2.0);
-    assert_eq!(confidence_risk_multiplier(Confidence::Exact, &o), 1.0);
-    // Measured is inert until a producer lands: must equal Exact.
-    assert_eq!(confidence_risk_multiplier(Confidence::Measured, &o), 1.0);
-    assert!(
-        confidence_risk_multiplier(Confidence::Fallback, &o)
-            >= confidence_risk_multiplier(Confidence::Estimated, &o)
-    );
-    assert!(
-        confidence_risk_multiplier(Confidence::Estimated, &o)
-            >= confidence_risk_multiplier(Confidence::Exact, &o)
-    );
-}
-
-#[test]
-#[expect(
-    clippy::field_reassign_with_default,
-    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
-)]
-fn confidence_risk_multiplier_invalid_values_fall_back_to_neutral() {
-    let mut o = CostOptions::default();
-
-    o.risk_multiplier_estimated = f64::NAN;
-    assert_eq!(confidence_risk_multiplier(Confidence::Estimated, &o), 1.0);
-
-    o.risk_multiplier_estimated = -2.0;
-    assert_eq!(confidence_risk_multiplier(Confidence::Estimated, &o), 1.0);
-
-    o.risk_multiplier_estimated = 3.5;
-    assert_eq!(confidence_risk_multiplier(Confidence::Estimated, &o), 3.5);
-}
-
-#[test]
-fn uninformative_fingerprint_catches_fabricated_defaults_but_allows_small_values() {
-    // NovaRocks fabricated-default fingerprint: Fallback + empty column_statistics,
-    // finite positive rows (e.g. CTE/scan fallback 10_000 rows). MUST refuse.
-    let fabricated = Statistics {
-        output_row_count: 10_000.0,
-        row_count_confidence: Confidence::Fallback,
-        column_statistics: HashMap::new(),
-    };
-    assert!(build_size_is_uninformative(&fabricated));
-
-    // Small Fallback VALUES with real literal column widths: NOT uninformative.
-    let mut small_values = stats(1_000.0, 16.0); // stats() populates column_statistics
-    small_values.row_count_confidence = Confidence::Fallback;
-    assert!(!build_size_is_uninformative(&small_values));
-}
-
-#[test]
-fn uninformative_fingerprint_catches_magnitude_unknown_with_real_colstats() {
-    let mut populated = stats(10.0, 16.0);
-    populated.row_count_confidence = Confidence::Exact;
-
-    // Magnitude truly unknown (defensive). MUST refuse independent of the
-    // fabricated-default fingerprint.
-    populated.output_row_count = f64::INFINITY;
-    assert!(build_size_is_uninformative(&populated));
-    populated.output_row_count = f64::NAN;
-    assert!(build_size_is_uninformative(&populated));
-    populated.output_row_count = 0.0;
-    assert!(build_size_is_uninformative(&populated));
-    populated.output_row_count = -1.0;
-    assert!(build_size_is_uninformative(&populated));
-
-    // Finite size overflow/saturation is uninformative even with real colstats.
-    let mut overflow = stats_with_column_widths(10.0, &[f64::MAX, f64::MAX]);
-    overflow.row_count_confidence = Confidence::Exact;
-    assert!(build_size_is_uninformative(&overflow));
-}
-
-#[test]
-#[expect(
-    clippy::field_reassign_with_default,
-    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
-)]
-fn invalid_risk_multiplier_never_makes_infeasible_build_feasible() {
-    for invalid_multiplier in [f64::NAN, -2.0] {
-        let mut o = CostOptions::default();
-        o.risk_multiplier_estimated = invalid_multiplier;
-
-        let mut build = stats(1.0, 900.0 * 1024.0 * 1024.0);
-        build.row_count_confidence = Confidence::Estimated;
-        let probe = stats(100_000.0, 64.0);
-
-        let feas = broadcast_is_feasible(&probe, &build, &o);
-
-        assert_eq!(feas.risk_multiplier, 1.0);
-        assert!(!feas.feasible);
-        assert_eq!(
-            feas.reject_reason,
-            Some(BroadcastRejectReason::PerNodeMemory)
-        );
-    }
-}
-
-#[test]
-#[expect(
-    clippy::field_reassign_with_default,
-    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
-)]
-fn layer1_per_node_floor_never_divides_by_backend_count() {
-    let mut o = CostOptions::default();
-    let mut profile = ClusterResourceProfile::default();
-    profile.effective_backend_count = 30.0;
-    profile.per_node_build_memory_budget_bytes = 1024.0 * 1024.0 * 1024.0;
-    o.apply_profile(profile);
-
-    let mut build = stats(3_000_000.0, 2048.0);
-    build.row_count_confidence = Confidence::Estimated;
-    let probe = stats(100_000.0, 64.0);
-
-    let feas = broadcast_is_feasible(&probe, &build, &o);
-
-    assert!(!feas.feasible);
-    assert_eq!(
-        feas.reject_reason,
-        Some(BroadcastRejectReason::PerNodeMemory)
-    );
-}
-
-#[test]
-#[expect(
-    clippy::field_reassign_with_default,
-    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
-)]
-fn cluster_network_floor_can_reject_when_per_node_memory_fits() {
-    let mut o = CostOptions::default();
-    let mut profile = ClusterResourceProfile::default();
-    profile.effective_backend_count = 10.0;
-    profile.per_node_build_memory_budget_bytes = 1024.0 * 1024.0 * 1024.0;
-    o.apply_profile(profile);
-
-    let mut build = stats(1_000_000.0, 200.0);
-    build.row_count_confidence = Confidence::Exact;
-    let probe = stats(100_000.0, 64.0);
-
-    let feas = broadcast_is_feasible(&probe, &build, &o);
-
-    assert!(
-        feas.risk_adj_build_bytes <= o.profile.per_node_build_memory_budget_bytes,
-        "test shape must fit per-node memory: {:?}",
-        feas
-    );
-    assert!(
-        feas.risk_adj_fanout_bytes > o.profile.cluster_broadcast_network_budget_bytes,
-        "test shape must exceed cluster network budget: {:?}",
-        feas
-    );
-    assert!(!feas.feasible);
-    assert_eq!(
-        feas.reject_reason,
-        Some(BroadcastRejectReason::ClusterNetwork)
-    );
-}
-
-#[test]
-fn degenerate_build_is_infeasible() {
-    let o = CostOptions::default();
-    let build = Statistics {
-        output_row_count: 10_000.0,
-        row_count_confidence: Confidence::Fallback,
-        column_statistics: HashMap::new(),
-    };
-    let probe = stats(5_000_000.0, 100.0);
-
-    let feas = broadcast_is_feasible(&probe, &build, &o);
-
-    assert!(!feas.feasible);
-    assert_eq!(
-        feas.reject_reason,
-        Some(BroadcastRejectReason::UninformativeSize)
-    );
-}
-
-#[test]
-#[expect(
-    clippy::field_reassign_with_default,
-    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
-)]
-fn small_exact_build_is_feasible() {
-    let mut o = CostOptions::default();
-    let mut profile = ClusterResourceProfile::default();
-    profile.effective_backend_count = 3.0;
-    profile.per_node_build_memory_budget_bytes = 256.0 * 1024.0 * 1024.0;
-    o.apply_profile(profile);
-
-    let mut build = stats(1_000.0, 4.0);
-    build.row_count_confidence = Confidence::Exact;
-    let probe = stats(1_000_000.0, 64.0);
-
-    let feas = broadcast_is_feasible(&probe, &build, &o);
-
-    assert!(feas.feasible);
-    assert_eq!(feas.reject_reason, None);
-}
-
-#[test]
-#[expect(
-    clippy::field_reassign_with_default,
-    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
-)]
-fn huge_exact_big_memory_allows_wide_but_rejects_extremely_narrow_build() {
-    let mut o = CostOptions::default();
-    let mut profile = ClusterResourceProfile::default();
-    profile.effective_backend_count = 3.0;
-    profile.per_node_build_memory_budget_bytes = 32.0 * 1024.0 * 1024.0 * 1024.0;
-    o.apply_profile(profile);
-
-    let probe = stats(10_000_000.0, 8.0);
-    let mut wide = stats(10_000_000.0, 800.0);
-    wide.row_count_confidence = Confidence::Exact;
-    let mut narrow = stats(2_500_000_000.0, 8.0);
-    narrow.row_count_confidence = Confidence::Exact;
-
-    let wide_feas = broadcast_is_feasible(&probe, &wide, &o);
-    assert!(wide_feas.feasible);
-    assert_eq!(wide_feas.reject_reason, None);
-    assert!(
-        wide_feas.hash_table_bytes < o.profile.per_node_build_memory_budget_bytes,
-        "wide build hash table should fit: {:?}",
-        wide_feas
-    );
-
-    let narrow_feas = broadcast_is_feasible(&probe, &narrow, &o);
-    assert!(!narrow_feas.feasible);
-    assert_eq!(
-        narrow_feas.reject_reason,
-        Some(BroadcastRejectReason::PerNodeMemory)
-    );
-    assert!(
-        narrow_feas.hash_table_bytes > o.profile.per_node_build_memory_budget_bytes,
-        "narrow build hash table should exceed budget: {:?}",
-        narrow_feas
-    );
-}
-
-#[test]
-fn feasibility_advisory_for_correctness_required_joins() {
-    let arena = ScalarArena::new();
-    assert!(advisory_for_derived_hash_join(
-        &join_op(JoinKind::Cross, vec![]),
-        &arena
-    ));
-    assert!(advisory_for_derived_hash_join(
-        &join_op(JoinKind::Inner, vec![]),
-        &arena
-    ));
-
-    let mut naaj_arena = ScalarArena::new();
-    let naaj = join_op(
-        JoinKind::NullAwareLeftAnti,
-        vec![test_eq_condition(&mut naaj_arena, 1, 2)],
-    );
-    assert!(advisory_for_derived_hash_join(&naaj, &naaj_arena));
-
-    let mut expr_arena = ScalarArena::new();
-    let unsupported_shuffle_key = join_op(
-        JoinKind::Inner,
-        vec![expression_key_eq_condition(&mut expr_arena, 10, 20)],
-    );
-    let alternatives = derived_alternatives(&unsupported_shuffle_key, &expr_arena);
-    assert_eq!(alternatives.len(), 2);
-    assert_eq!(alternatives[0].kind, PropertyAlternativeKind::BroadcastJoin);
-    assert_eq!(alternatives[1].kind, PropertyAlternativeKind::SingletonJoin);
-    assert!(!advisory_for_derived_hash_join(
-        &unsupported_shuffle_key,
-        &expr_arena
-    ));
-}
-
-#[test]
-fn feasibility_not_advisory_for_ordinary_equi_inner_join() {
-    let mut arena = ScalarArena::new();
-    let ordinary_equi = join_op(
-        JoinKind::Inner,
-        vec![column_eq_condition(&mut arena, 10, 20)],
-    );
-    let alternatives = derived_alternatives(&ordinary_equi, &arena);
-    assert!(
-        alternatives
-            .iter()
-            .any(|alt| alt.kind == PropertyAlternativeKind::BroadcastJoin)
-    );
-    assert!(
-        alternatives
-            .iter()
-            .any(|alt| alt.kind == PropertyAlternativeKind::ShuffleJoin)
-    );
-    assert!(!advisory_for_derived_hash_join(&ordinary_equi, &arena));
-
-    let right_outer = join_op(JoinKind::RightOuter, vec![]);
-    let right_outer_alternatives = derived_alternatives(&right_outer, &ScalarArena::new());
-    assert!(right_outer_alternatives.is_empty());
-    assert!(!advisory_for_derived_hash_join(
-        &right_outer,
-        &ScalarArena::new()
-    ));
-
-    assert!(!feasibility_is_advisory_only(&scan_op(), &[]));
-}
-
-#[test]
 fn compute_cost_estimate_returns_dimensions_for_scan() {
     let s = stats(1000.0, 100.0);
     let op = scan_op();
     let child_stats: [&Statistics; 0] = [];
-    let child_outputs: [&PhysicalPropertySet; 0] = [];
-    let required = PhysicalPropertySet::any();
     let options = CostOptions::default();
     let input = CostInput {
         op: &op,
         own_stats: &s,
         child_stats: &child_stats,
-        child_outputs: &child_outputs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
@@ -974,16 +408,12 @@ fn scan_cost_charges_scan_predicates() {
     scan.predicates.push(predicate);
 
     let child_stats: [&Statistics; 0] = [];
-    let child_outputs: [&PhysicalPropertySet; 0] = [];
-    let required = PhysicalPropertySet::any();
     let options = CostOptions::default();
     let no_predicate_op = scan_op();
     let no_predicate_input = CostInput {
         op: &no_predicate_op,
         own_stats: &s,
         child_stats: &child_stats,
-        child_outputs: &child_outputs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: Some(&arena),
         stats_input: None,
@@ -993,8 +423,6 @@ fn scan_cost_charges_scan_predicates() {
         op: &op,
         own_stats: &s,
         child_stats: &child_stats,
-        child_outputs: &child_outputs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: Some(&arena),
         stats_input: None,
@@ -1080,15 +508,11 @@ fn scan_cost_uses_bound_table_rows_before_pushdown_predicates() {
         crate::optimizer::stats_input::OptimizerStatsInput::from_query_stats(&query_stats);
 
     let child_stats: [&Statistics; 0] = [];
-    let child_outputs: [&PhysicalPropertySet; 0] = [];
-    let required = PhysicalPropertySet::any();
     let options = CostOptions::default();
     let input = CostInput {
         op: &op,
         own_stats: &filtered_stats,
         child_stats: &child_stats,
-        child_outputs: &child_outputs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: Some(&arena),
         stats_input: Some(&stats_input),
@@ -1121,8 +545,6 @@ fn mv_scan_volume_cost_uses_frozen_physical_bytes_before_projection() {
             op: &op,
             own_stats: &statistics,
             child_stats: &[],
-            child_outputs: &[],
-            required_output: &PhysicalPropertySet::any(),
             alt_kind: &PropertyAlternativeKind::Default,
             scalars: None,
             stats_input: Some(&input),
@@ -1153,16 +575,11 @@ fn filter_cost_uses_input_rows_not_output_rows() {
     let output_stats = stats(10.0, 16.0);
     let op = Operator::PhysicalFilter(FilterOp { predicate });
     let child_stats = [&input_stats];
-    let child_outputs = [PhysicalPropertySet::any()];
-    let child_output_refs = [&child_outputs[0]];
-    let required = PhysicalPropertySet::any();
     let options = CostOptions::default();
     let input = CostInput {
         op: &op,
         own_stats: &output_stats,
         child_stats: &child_stats,
-        child_outputs: &child_output_refs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: Some(&arena),
         stats_input: None,
@@ -1191,17 +608,12 @@ fn topn_estimate_is_cheaper_than_full_sort_for_small_limit() {
         is_split: false,
     });
     let options = CostOptions::default();
-    let required = PhysicalPropertySet::any();
-    let child_outputs = [PhysicalPropertySet::any()];
-    let child_output_refs = [&child_outputs[0]];
     let sort_child_stats = [&input_stats];
     let topn_child_stats = [&input_stats];
     let sort_input = CostInput {
         op: &sort,
         own_stats: &input_stats,
         child_stats: &sort_child_stats,
-        child_outputs: &child_output_refs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
@@ -1211,8 +623,6 @@ fn topn_estimate_is_cheaper_than_full_sort_for_small_limit() {
         op: &topn,
         own_stats: &output_stats,
         child_stats: &topn_child_stats,
-        child_outputs: &child_output_refs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
@@ -1237,16 +647,11 @@ fn cost_estimate_dimensions_are_finite_for_invalid_stats() {
         topn_type: None,
     });
     let child_stats = [&invalid_stats];
-    let child_outputs = [PhysicalPropertySet::any()];
-    let child_output_refs = [&child_outputs[0]];
-    let required = PhysicalPropertySet::any();
     let options = CostOptions::default();
     let input = CostInput {
         op: &op,
         own_stats: &invalid_stats,
         child_stats: &child_stats,
-        child_outputs: &child_output_refs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
@@ -1267,16 +672,11 @@ fn sort_cost_estimate_cpu_saturates_for_huge_input_rows() {
         topn_type: None,
     });
     let child_stats = [&huge_stats];
-    let child_outputs = [PhysicalPropertySet::any()];
-    let child_output_refs = [&child_outputs[0]];
-    let required = PhysicalPropertySet::any();
     let options = CostOptions::default();
     let input = CostInput {
         op: &op,
         own_stats: &huge_stats,
         child_stats: &child_stats,
-        child_outputs: &child_output_refs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
@@ -1298,16 +698,11 @@ fn sort_cost_estimate_cpu_saturates_for_infinite_input_rows() {
         topn_type: None,
     });
     let child_stats = [&infinite_stats];
-    let child_outputs = [PhysicalPropertySet::any()];
-    let child_output_refs = [&child_outputs[0]];
-    let required = PhysicalPropertySet::any();
     let options = CostOptions::default();
     let input = CostInput {
         op: &op,
         own_stats: &infinite_stats,
         child_stats: &child_stats,
-        child_outputs: &child_output_refs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
@@ -1324,15 +719,11 @@ fn scan_cost_estimate_dimensions_are_finite_for_overflow_size() {
     let overflow_stats = stats(f64::MAX, f64::MAX);
     let op = scan_op();
     let child_stats: [&Statistics; 0] = [];
-    let child_outputs: [&PhysicalPropertySet; 0] = [];
-    let required = PhysicalPropertySet::any();
     let options = CostOptions::default();
     let input = CostInput {
         op: &op,
         own_stats: &overflow_stats,
         child_stats: &child_stats,
-        child_outputs: &child_outputs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
@@ -1349,15 +740,11 @@ fn scan_cost_estimate_saturates_for_overflowed_row_width() {
     let overflow_stats = stats_with_column_widths(10.0, &[f64::MAX, f64::MAX]);
     let op = scan_op();
     let child_stats: [&Statistics; 0] = [];
-    let child_outputs: [&PhysicalPropertySet; 0] = [];
-    let required = PhysicalPropertySet::any();
     let options = CostOptions::default();
     let input = CostInput {
         op: &op,
         own_stats: &overflow_stats,
         child_stats: &child_stats,
-        child_outputs: &child_outputs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
@@ -1374,15 +761,11 @@ fn scan_cost_estimate_saturates_for_infinite_rows() {
     let infinite_stats = stats(f64::INFINITY, 8.0);
     let op = scan_op();
     let child_stats: [&Statistics; 0] = [];
-    let child_outputs: [&PhysicalPropertySet; 0] = [];
-    let required = PhysicalPropertySet::any();
     let options = CostOptions::default();
     let input = CostInput {
         op: &op,
         own_stats: &infinite_stats,
         child_stats: &child_stats,
-        child_outputs: &child_outputs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
@@ -1406,16 +789,11 @@ fn topn_cost_estimate_cpu_saturates_for_infinite_input_rows() {
         is_split: false,
     });
     let child_stats = [&infinite_input_stats];
-    let child_outputs = [PhysicalPropertySet::any()];
-    let child_output_refs = [&child_outputs[0]];
-    let required = PhysicalPropertySet::any();
     let options = CostOptions::default();
     let input = CostInput {
         op: &op,
         own_stats: &output_stats,
         child_stats: &child_stats,
-        child_outputs: &child_output_refs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
@@ -1440,16 +818,11 @@ fn fallback_cost_estimate_dimensions_are_finite_for_invalid_child_stats() {
         state_inputs: vec![],
     });
     let child_stats = [&invalid_child_stats];
-    let child_outputs = [PhysicalPropertySet::any()];
-    let child_output_refs = [&child_outputs[0]];
-    let required = PhysicalPropertySet::any();
     let options = CostOptions::default();
     let input = CostInput {
         op: &op,
         own_stats: &own_stats,
         child_stats: &child_stats,
-        child_outputs: &child_output_refs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
@@ -1473,16 +846,11 @@ fn fallback_cost_estimate_saturates_nan_legacy_cost_with_positive_overflow_signa
         state_inputs: vec![],
     });
     let child_stats = [&mixed_child_stats];
-    let child_outputs = [PhysicalPropertySet::any()];
-    let child_output_refs = [&child_outputs[0]];
-    let required = PhysicalPropertySet::any();
     let options = CostOptions::default();
     let input = CostInput {
         op: &op,
         own_stats: &own_stats,
         child_stats: &child_stats,
-        child_outputs: &child_output_refs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
@@ -1502,150 +870,20 @@ fn fallback_cost_from_input_preserves_legacy_total() {
         columns: vec![],
     });
     let child_stats: [&Statistics; 0] = [];
-    let child_outputs: [&PhysicalPropertySet; 0] = [];
-    let required = PhysicalPropertySet::any();
     let options = CostOptions::default();
     let input = CostInput {
         op: &op,
         own_stats: &s,
         child_stats: &child_stats,
-        child_outputs: &child_outputs,
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
         options: &options,
     };
 
-    let estimate_total = compute_cost_from_input(&input);
+    let estimate_total = compute_cost_estimate(&input).total_with_options(input.options);
     let legacy_total = compute_cost(&op, &s, &[]);
     assert!((estimate_total - legacy_total).abs() < f64::EPSILON);
-}
-
-#[test]
-fn fallback_cost_from_input_uses_property_aware_join_alternative() {
-    let probe = stats(100_000.0, 100.0);
-    let build = stats(10_000.0, 100.0);
-    let own = stats(100_000.0, 200.0);
-    let op = Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-        join_type: JoinKind::Inner,
-        build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-        distribution: JoinDistribution::Unknown,
-        condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-            keys: vec![],
-            residual: None,
-        },
-    });
-    let child_stats = [&probe, &build];
-    let child_outputs = [PhysicalPropertySet::any(), PhysicalPropertySet::broadcast()];
-    let child_output_refs = [&child_outputs[0], &child_outputs[1]];
-    let required = PhysicalPropertySet::any();
-    let options = CostOptions::default();
-    let input = CostInput {
-        op: &op,
-        own_stats: &own,
-        child_stats: &child_stats,
-        child_outputs: &child_output_refs,
-        required_output: &required,
-        alt_kind: &PropertyAlternativeKind::BroadcastJoin,
-        scalars: None,
-        stats_input: None,
-        options: &options,
-    };
-
-    let input_cost = compute_cost_from_input(&input);
-    let property_cost = compute_cost_with_properties(
-        &op,
-        &own,
-        &child_stats,
-        &child_output_refs,
-        &PropertyAlternativeKind::BroadcastJoin,
-        &options,
-    );
-    assert!((input_cost - property_cost).abs() < f64::EPSILON);
-    let legacy_cost = compute_legacy_cost_with_properties(
-        &op,
-        &own,
-        &child_stats,
-        &child_output_refs,
-        &PropertyAlternativeKind::BroadcastJoin,
-        &options,
-    );
-    assert!((input_cost - legacy_cost).abs() < f64::EPSILON);
-}
-
-#[test]
-fn fallback_cost_estimate_uses_legacy_property_helper_for_unmodeled_operator() {
-    let s = stats(1000.0, 100.0);
-    let op = Operator::PhysicalValues(ValuesOp {
-        rows: vec![],
-        columns: vec![],
-    });
-    let child_stats: [&Statistics; 0] = [];
-    let child_outputs: [&PhysicalPropertySet; 0] = [];
-    let required = PhysicalPropertySet::any();
-    let options = CostOptions::default();
-    let input = CostInput {
-        op: &op,
-        own_stats: &s,
-        child_stats: &child_stats,
-        child_outputs: &child_outputs,
-        required_output: &required,
-        alt_kind: &PropertyAlternativeKind::Default,
-        scalars: None,
-        stats_input: None,
-        options: &options,
-    };
-
-    let estimate_total = compute_cost_from_input(&input);
-    let legacy_cost = compute_legacy_cost_with_properties(
-        &op,
-        &s,
-        &child_stats,
-        &child_outputs,
-        &PropertyAlternativeKind::Default,
-        &options,
-    );
-    assert!((estimate_total - legacy_cost).abs() < f64::EPSILON);
-}
-
-#[test]
-fn broadcast_join_estimate_charges_backend_fanout() {
-    let probe = stats(1_000_000.0, 64.0);
-    let build = stats(10_000.0, 32.0);
-    let own = stats(100_000.0, 96.0);
-    let op = Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-        join_type: JoinKind::Inner,
-        build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-        distribution: JoinDistribution::Unknown,
-        condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-            keys: vec![],
-            residual: None,
-        },
-    });
-    let options = CostOptions::default();
-    let required = PhysicalPropertySet::any();
-    let child_outputs = [PhysicalPropertySet::any(), PhysicalPropertySet::broadcast()];
-    let input = CostInput {
-        op: &op,
-        own_stats: &own,
-        child_stats: &[&probe, &build],
-        child_outputs: &[&child_outputs[0], &child_outputs[1]],
-        required_output: &required,
-        alt_kind: &PropertyAlternativeKind::BroadcastJoin,
-        scalars: None,
-        stats_input: None,
-        options: &options,
-    };
-
-    let estimate = compute_cost_estimate(&input);
-    let hash_table_bytes = estimated_build_hash_table_bytes(&build, &options);
-    let backends = normalized_effective_backend_count(options.profile.effective_backend_count);
-    assert!(estimate.memory_cost >= hash_table_bytes * backends - f64::EPSILON);
-    assert!(
-        estimate.network_cost
-            >= safe_compute_size(&build) * (backends - 1.0).max(0.0) - f64::EPSILON
-    );
 }
 
 #[test]
@@ -1663,16 +901,11 @@ fn broadcast_memory_uses_hash_table_times_backends() {
         },
     });
     let options = CostOptions::default();
-    let required = PhysicalPropertySet::any();
-    let child_outputs = [PhysicalPropertySet::any(), PhysicalPropertySet::broadcast()];
-    let child_output_refs = [&child_outputs[0], &child_outputs[1]];
     let child_stats = [&probe, &build];
-    let input = broadcast_input(
+    let input = join_input(
         &op,
         &own,
         &child_stats,
-        &child_output_refs,
-        &required,
         &PropertyAlternativeKind::BroadcastJoin,
         &options,
     );
@@ -1680,9 +913,8 @@ fn broadcast_memory_uses_hash_table_times_backends() {
     let estimate = compute_cost_estimate(&input);
     let hash_table_bytes = estimated_build_hash_table_bytes(&build, &options);
     let backends = normalized_effective_backend_count(options.profile.effective_backend_count);
-    let fanout = (backends - 1.0).max(0.0);
     assert!((estimate.memory_cost - hash_table_bytes * backends).abs() < f64::EPSILON);
-    assert!((estimate.network_cost - safe_compute_size(&build) * fanout).abs() < f64::EPSILON);
+    assert_eq!(estimate.network_cost, 0.);
 }
 
 #[test]
@@ -1700,16 +932,11 @@ fn colocate_memory_uses_build_hash_table_bytes() {
         },
     });
     let options = CostOptions::default();
-    let required = PhysicalPropertySet::any();
-    let child_outputs = [PhysicalPropertySet::any(), PhysicalPropertySet::any()];
-    let child_output_refs = [&child_outputs[0], &child_outputs[1]];
     let child_stats = [&probe, &build];
-    let input = broadcast_input(
+    let input = join_input(
         &op,
         &own,
         &child_stats,
-        &child_output_refs,
-        &required,
         &PropertyAlternativeKind::Default,
         &options,
     );
@@ -1744,26 +971,19 @@ fn single_node_broadcast_and_shuffle_network_are_zero() {
             residual: None,
         },
     });
-    let required = PhysicalPropertySet::any();
-    let child_outputs = [PhysicalPropertySet::any(), PhysicalPropertySet::broadcast()];
-    let child_output_refs = [&child_outputs[0], &child_outputs[1]];
     let child_stats = [&probe, &build];
 
-    let broadcast = compute_cost_estimate(&broadcast_input(
+    let broadcast = compute_cost_estimate(&join_input(
         &op,
         &own,
         &child_stats,
-        &child_output_refs,
-        &required,
         &PropertyAlternativeKind::BroadcastJoin,
         &options,
     ));
-    let shuffle = compute_cost_estimate(&broadcast_input(
+    let shuffle = compute_cost_estimate(&join_input(
         &op,
         &own,
         &child_stats,
-        &child_output_refs,
-        &required,
         &PropertyAlternativeKind::ShuffleJoin,
         &options,
     ));
@@ -1773,198 +993,6 @@ fn single_node_broadcast_and_shuffle_network_are_zero() {
     assert!(
         (broadcast.total_with_options(&options) - shuffle.total_with_options(&options)).abs() < 1.0
     );
-}
-
-#[test]
-#[expect(
-    clippy::field_reassign_with_default,
-    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
-)]
-fn q9_shape_broadcast_total_below_shuffle_total() {
-    let mut options = CostOptions::default();
-    options.memory_weight = 0.15;
-    let mut profile = ClusterResourceProfile::default();
-    profile.effective_backend_count = 10.0;
-    profile.per_node_build_memory_budget_bytes = 256.0 * 1024.0 * 1024.0;
-    options.apply_profile(profile);
-
-    // Tuned so the pre-1.6 broadcast formula (payload * N for both memory
-    // and network) would not beat shuffle, while the new fanout term does.
-    let mut probe = stats(15_837_500.0, 80.0);
-    probe.row_count_confidence = Confidence::Exact;
-    let mut build = stats(4_000_000.0, 32.0);
-    build.row_count_confidence = Confidence::Exact;
-    let own = stats(4_000_000.0, 80.0);
-    let op = Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-        join_type: JoinKind::Inner,
-        build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-        distribution: JoinDistribution::Unknown,
-        condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-            keys: vec![],
-            residual: None,
-        },
-    });
-    let required = PhysicalPropertySet::any();
-    let child_outputs = [PhysicalPropertySet::any(), PhysicalPropertySet::broadcast()];
-    let child_output_refs = [&child_outputs[0], &child_outputs[1]];
-    let child_stats = [&probe, &build];
-
-    let broadcast = compute_cost_estimate(&broadcast_input(
-        &op,
-        &own,
-        &child_stats,
-        &child_output_refs,
-        &required,
-        &PropertyAlternativeKind::BroadcastJoin,
-        &options,
-    ));
-    let shuffle = compute_cost_estimate(&broadcast_input(
-        &op,
-        &own,
-        &child_stats,
-        &child_output_refs,
-        &required,
-        &PropertyAlternativeKind::ShuffleJoin,
-        &options,
-    ));
-
-    let broadcast_total = broadcast.total_with_options(&options);
-    let shuffle_total = shuffle.total_with_options(&options);
-    let backends = normalized_effective_backend_count(options.profile.effective_backend_count);
-    let old_broadcast_total = CostEstimate {
-        cpu_cost: broadcast.cpu_cost,
-        memory_cost: safe_compute_size(&build) * backends,
-        network_cost: safe_compute_size(&build) * backends,
-    }
-    .total_with_options(&options);
-    assert!(
-        old_broadcast_total >= shuffle_total,
-        "old broadcast {old_broadcast_total} should be >= shuffle {shuffle_total}"
-    );
-    assert!(
-        broadcast_total < shuffle_total,
-        "broadcast {broadcast_total} should be < shuffle {shuffle_total}"
-    );
-}
-
-#[test]
-fn shuffle_join_estimate_charges_both_sides_network() {
-    let probe = stats(1_000_000.0, 64.0);
-    let build = stats(1_000_000.0, 64.0);
-    let own = stats(100_000.0, 128.0);
-    let op = Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-        join_type: JoinKind::Inner,
-        build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-        distribution: JoinDistribution::Unknown,
-        condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-            keys: vec![],
-            residual: None,
-        },
-    });
-    let options = CostOptions::default();
-    let required = PhysicalPropertySet::any();
-    let child_outputs = [PhysicalPropertySet::any(), PhysicalPropertySet::any()];
-    let input = CostInput {
-        op: &op,
-        own_stats: &own,
-        child_stats: &[&probe, &build],
-        child_outputs: &[&child_outputs[0], &child_outputs[1]],
-        required_output: &required,
-        alt_kind: &PropertyAlternativeKind::ShuffleJoin,
-        scalars: None,
-        stats_input: None,
-        options: &options,
-    };
-
-    let estimate = compute_cost_estimate(&input);
-    assert!(estimate.network_cost >= probe.compute_size() + build.compute_size());
-}
-
-#[test]
-fn shuffle_join_estimate_waives_network_for_already_hash_partitioned_children() {
-    let probe = stats(1_000_000.0, 64.0);
-    let build = stats(1_000_000.0, 64.0);
-    let own = stats(100_000.0, 128.0);
-    let op = Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-        join_type: JoinKind::Inner,
-        build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-        distribution: JoinDistribution::Unknown,
-        condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-            keys: vec![],
-            residual: None,
-        },
-    });
-    let options = CostOptions::default();
-    let required = PhysicalPropertySet::any();
-    let child_outputs = [
-        PhysicalPropertySet {
-            distribution: DistributionSpec::shuffle_join([ColumnId(1)]),
-            ordering: OrderingSpec::Any,
-        },
-        PhysicalPropertySet {
-            distribution: DistributionSpec::shuffle_join([ColumnId(2)]),
-            ordering: OrderingSpec::Any,
-        },
-    ];
-    let input = CostInput {
-        op: &op,
-        own_stats: &own,
-        child_stats: &[&probe, &build],
-        child_outputs: &[&child_outputs[0], &child_outputs[1]],
-        required_output: &required,
-        alt_kind: &PropertyAlternativeKind::ShuffleJoin,
-        scalars: None,
-        stats_input: None,
-        options: &options,
-    };
-
-    let estimate = compute_cost_estimate(&input);
-    assert_eq!(estimate.network_cost, 0.0);
-}
-
-#[test]
-fn shuffle_join_estimate_scales_memory_by_backend_factor() {
-    let probe = stats(1_000_000.0, 64.0);
-    let build = stats(10_000.0, 32.0);
-    let own = stats(100_000.0, 96.0);
-    let op = Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-        join_type: JoinKind::Inner,
-        build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-        distribution: JoinDistribution::Unknown,
-        condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-            keys: vec![],
-            residual: None,
-        },
-    });
-    let options = CostOptions::default();
-    let required = PhysicalPropertySet::any();
-    let child_outputs = [
-        PhysicalPropertySet {
-            distribution: DistributionSpec::shuffle_join([ColumnId(1)]),
-            ordering: OrderingSpec::Any,
-        },
-        PhysicalPropertySet {
-            distribution: DistributionSpec::shuffle_join([ColumnId(2)]),
-            ordering: OrderingSpec::Any,
-        },
-    ];
-    let input = CostInput {
-        op: &op,
-        own_stats: &own,
-        child_stats: &[&probe, &build],
-        child_outputs: &[&child_outputs[0], &child_outputs[1]],
-        required_output: &required,
-        alt_kind: &PropertyAlternativeKind::ShuffleJoin,
-        scalars: None,
-        stats_input: None,
-        options: &options,
-    };
-
-    let estimate = compute_cost_estimate(&input);
-    let backends = normalized_effective_backend_count(options.profile.effective_backend_count);
-    let expected_memory = estimated_build_hash_table_bytes(&build, &options) / backends;
-    assert!((estimate.memory_cost - expected_memory).abs() <= f64::EPSILON);
-    assert_eq!(estimate.network_cost, 0.0);
 }
 
 #[test]
@@ -1995,15 +1023,11 @@ fn hash_join_cpu_increases_with_key_count() {
         },
     });
     let options = CostOptions::default();
-    let required = PhysicalPropertySet::any();
-    let child_outputs = [PhysicalPropertySet::any(), PhysicalPropertySet::any()];
 
     let single_input = CostInput {
         op: &single_key,
         own_stats: &own,
         child_stats: &[&probe, &build],
-        child_outputs: &[&child_outputs[0], &child_outputs[1]],
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: Some(&scalars),
         stats_input: None,
@@ -2013,8 +1037,6 @@ fn hash_join_cpu_increases_with_key_count() {
         op: &multi_key,
         own_stats: &own,
         child_stats: &[&probe, &build],
-        child_outputs: &[&child_outputs[0], &child_outputs[1]],
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: Some(&scalars),
         stats_input: None,
@@ -2044,15 +1066,11 @@ fn hash_join_cpu_includes_output_size() {
         },
     });
     let options = CostOptions::default();
-    let required = PhysicalPropertySet::any();
-    let child_outputs = [PhysicalPropertySet::any(), PhysicalPropertySet::any()];
 
     let low_input = CostInput {
         op: &op,
         own_stats: &low_output,
         child_stats: &[&probe, &build],
-        child_outputs: &[&child_outputs[0], &child_outputs[1]],
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: Some(&scalars),
         stats_input: None,
@@ -2062,8 +1080,6 @@ fn hash_join_cpu_includes_output_size() {
         op: &op,
         own_stats: &high_output,
         child_stats: &[&probe, &build],
-        child_outputs: &[&child_outputs[0], &child_outputs[1]],
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: Some(&scalars),
         stats_input: None,
@@ -2085,14 +1101,10 @@ fn nested_loop_join_memory_uses_build_side_size() {
         condition: None,
     });
     let options = CostOptions::default();
-    let required = PhysicalPropertySet::any();
-    let child_outputs = [PhysicalPropertySet::any(), PhysicalPropertySet::any()];
     let input = CostInput {
         op: &op,
         own_stats: &own,
         child_stats: &[&left, &build],
-        child_outputs: &[&child_outputs[0], &child_outputs[1]],
-        required_output: &required,
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
@@ -2195,8 +1207,6 @@ fn scan_cost_uses_required_columns_when_pruned() {
         op: &op,
         own_stats: &s,
         child_stats: &[],
-        child_outputs: &[],
-        required_output: &PhysicalPropertySet::any(),
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
@@ -2218,8 +1228,6 @@ fn scan_cost_with_required_columns_saturates_infinite_rows() {
         op: &op,
         own_stats: &s,
         child_stats: &[],
-        child_outputs: &[],
-        required_output: &PhysicalPropertySet::any(),
         alt_kind: &PropertyAlternativeKind::Default,
         scalars: None,
         stats_input: None,
@@ -2229,203 +1237,6 @@ fn scan_cost_with_required_columns_saturates_infinite_rows() {
 
     assert_eq!(legacy_cost, MAX_FINITE_COST);
     assert_eq!(estimate.cpu_cost, MAX_FINITE_COST);
-}
-
-#[test]
-fn shuffle_join_more_expensive_than_colocate() {
-    let probe = stats(100_000.0, 100.0);
-    let build = stats(10_000.0, 100.0);
-    let own = stats(100_000.0, 200.0);
-
-    let shuffle = Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-        join_type: JoinKind::Inner,
-        build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-        distribution: JoinDistribution::Shuffle,
-        condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-            keys: vec![],
-            residual: None,
-        },
-    });
-    let colocate = Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-        join_type: JoinKind::Inner,
-        build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-        distribution: JoinDistribution::Colocate,
-        condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-            keys: vec![],
-            residual: None,
-        },
-    });
-    let cs = [&probe, &build];
-    let c_shuffle = compute_cost(&shuffle, &own, &cs);
-    let c_colocate = compute_cost(&colocate, &own, &cs);
-    assert!(c_shuffle > c_colocate);
-}
-
-#[test]
-fn child_output_aware_shuffle_join_does_not_charge_network_exchange_twice() {
-    let probe = stats(100_000.0, 100.0);
-    let build = stats(10_000.0, 100.0);
-    let own = stats(100_000.0, 200.0);
-    let op = Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-        join_type: JoinKind::Inner,
-        build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-        distribution: JoinDistribution::Unknown,
-        condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-            keys: vec![],
-            residual: None,
-        },
-    });
-    let child_stats = [&probe, &build];
-    let left_output = PhysicalPropertySet {
-        distribution: DistributionSpec::shuffle_join([ColumnId(1)]),
-        ordering: OrderingSpec::Any,
-    };
-    let right_output = PhysicalPropertySet {
-        distribution: DistributionSpec::shuffle_join([ColumnId(2)]),
-        ordering: OrderingSpec::Any,
-    };
-    let child_outputs = [&left_output, &right_output];
-
-    let cost = compute_cost_with_properties(
-        &op,
-        &own,
-        &child_stats,
-        &child_outputs,
-        &PropertyAlternativeKind::ShuffleJoin,
-        &CostOptions::default(),
-    );
-    let unshuffled_outputs = [PhysicalPropertySet::any(), PhysicalPropertySet::any()];
-    let unshuffled_child_outputs = [&unshuffled_outputs[0], &unshuffled_outputs[1]];
-    let unshuffled_cost = compute_cost_with_properties(
-        &op,
-        &own,
-        &child_stats,
-        &unshuffled_child_outputs,
-        &PropertyAlternativeKind::ShuffleJoin,
-        &CostOptions::default(),
-    );
-
-    assert!(cost > 0.0);
-    assert!(cost < unshuffled_cost);
-}
-
-#[test]
-fn broadcast_join_alternative_charges_fanout_and_memory_pressure() {
-    let probe = stats(100_000.0, 100.0);
-    let build = stats(10_000.0, 100.0);
-    let own = stats(100_000.0, 200.0);
-    let op = Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-        join_type: JoinKind::Inner,
-        build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-        distribution: JoinDistribution::Unknown,
-        condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-            keys: vec![],
-            residual: None,
-        },
-    });
-    let child_stats = [&probe, &build];
-    let child_outputs = [PhysicalPropertySet::any(), PhysicalPropertySet::broadcast()];
-    let child_output_refs = [&child_outputs[0], &child_outputs[1]];
-    let options = CostOptions::default();
-
-    let required = PhysicalPropertySet::any();
-    let input = CostInput {
-        op: &op,
-        own_stats: &own,
-        child_stats: &child_stats,
-        child_outputs: &child_output_refs,
-        required_output: &required,
-        alt_kind: &PropertyAlternativeKind::BroadcastJoin,
-        scalars: None,
-        stats_input: None,
-        options: &options,
-    };
-    let estimate = compute_cost_estimate(&input);
-    let expected = CostEstimate {
-        cpu_cost: finite_non_negative_cost(
-            (cost_row_count(&probe) + cost_row_count(&build)) * options.hash_cost_factor
-                + safe_compute_size(&own),
-        ),
-        memory_cost: estimated_build_hash_table_bytes(&build, &options)
-            * normalized_effective_backend_count(options.profile.effective_backend_count),
-        network_cost: safe_compute_size(&build)
-            * (normalized_effective_backend_count(options.profile.effective_backend_count) - 1.0)
-                .max(0.0),
-    };
-
-    assert!((estimate.cpu_cost - expected.cpu_cost).abs() < f64::EPSILON);
-    assert!((estimate.memory_cost - expected.memory_cost).abs() < f64::EPSILON);
-    assert!((estimate.network_cost - expected.network_cost).abs() < f64::EPSILON);
-    assert!(
-        (compute_cost_with_properties(
-            &op,
-            &own,
-            &child_stats,
-            &child_output_refs,
-            &PropertyAlternativeKind::BroadcastJoin,
-            &options,
-        ) - expected.total_with_options(&options))
-        .abs()
-            < f64::EPSILON
-    );
-}
-
-#[test]
-fn non_equi_hash_join_uses_optimizer_execute_cost_penalty() {
-    let probe = stats(100_000.0, 100.0);
-    let build = stats(10_000.0, 100.0);
-    let own = stats(100_000.0, 200.0);
-    let mut scalars = ScalarArena::new();
-    let other_condition = intern_typed(
-        &mut scalars,
-        &crate::analysis::TypedExpr {
-            kind: crate::analysis::ExprKind::Literal(crate::analysis::LiteralValue::Bool(true)),
-            value_type: novarocks_scalar_types::FunctionValueType::new(
-                arrow::datatypes::DataType::Boolean,
-                false,
-            ),
-        },
-        crate::optimizer::test_optimizer_control(),
-    )
-    .unwrap();
-    let op = Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-        join_type: JoinKind::Inner,
-        build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-        distribution: JoinDistribution::Unknown,
-        condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-            keys: vec![],
-            residual: Some(other_condition),
-        },
-    });
-    let child_stats = [&probe, &build];
-    let child_outputs = [PhysicalPropertySet::any(), PhysicalPropertySet::broadcast()];
-    let child_output_refs = [&child_outputs[0], &child_outputs[1]];
-    let options = CostOptions::default();
-
-    let required = PhysicalPropertySet::any();
-    let input = CostInput {
-        op: &op,
-        own_stats: &own,
-        child_stats: &child_stats,
-        child_outputs: &child_output_refs,
-        required_output: &required,
-        alt_kind: &PropertyAlternativeKind::BroadcastJoin,
-        scalars: Some(&scalars),
-        stats_input: None,
-        options: &options,
-    };
-    let estimate = compute_cost_estimate(&input);
-    let base_cpu = finite_non_negative_cost(
-        (cost_row_count(&probe) + cost_row_count(&build)) * options.hash_cost_factor
-            + safe_compute_size(&own),
-    );
-    let backends = normalized_effective_backend_count(options.profile.effective_backend_count);
-    let expected_memory = estimated_build_hash_table_bytes(&build, &options) * backends;
-    let expected_network = safe_compute_size(&build) * (backends - 1.0).max(0.0);
-
-    assert!((estimate.cpu_cost - base_cpu * NON_EQUI_JOIN_COST_PENALTY).abs() < f64::EPSILON);
-    assert!((estimate.memory_cost - expected_memory).abs() < f64::EPSILON);
-    assert!((estimate.network_cost - expected_network).abs() < f64::EPSILON);
 }
 
 #[test]
@@ -2558,8 +1369,7 @@ fn distribution_has_network_multiplier() {
         spec: crate::optimizer::property::DistributionSpec::Any,
     });
     let cost = compute_cost(&op, &s, &[]);
-    // 16 MiB + 1000 * 100 * 1.5 = 16_927_216
-    let expected = DISTRIBUTION_STARTUP_COST + 150_000.0;
+    let expected = DISTRIBUTION_STARTUP_COST * 0.5 + 160_000.0;
     assert!((cost - expected).abs() < 1.0);
 }
 
@@ -2649,14 +1459,6 @@ fn cluster_resource_profile_defaults_match_ci_baseline() {
         opts.profile.query_mem_limit_bytes,
         2.0 * 1024.0 * 1024.0 * 1024.0
     );
-    assert_eq!(
-        opts.profile.per_node_build_memory_budget_bytes,
-        1.0 * 1024.0 * 1024.0 * 1024.0
-    );
-    assert_eq!(
-        opts.profile.cluster_broadcast_network_budget_bytes,
-        opts.profile.per_node_build_memory_budget_bytes
-    );
 }
 
 #[test]
@@ -2683,16 +1485,119 @@ fn apply_profile_clamps_backend_factor_to_one() {
         let mut opts = CostOptions::default();
         let mut profile = ClusterResourceProfile::default();
         profile.effective_backend_count = backend_count;
-        profile.per_node_build_memory_budget_bytes = 256.0 * 1024.0 * 1024.0;
-        profile.cluster_broadcast_network_budget_bytes = f64::NAN;
 
         opts.apply_profile(profile);
 
         assert_eq!(opts.profile.effective_backend_count, 1.0);
         assert_eq!(opts.backend_factor, 1.0);
+    }
+}
+
+fn hash_cost_op(residual: bool) -> Operator {
+    let key = test_eq_condition(&mut ScalarArena::new(), 1, 2);
+    Operator::PhysicalHashJoin(PhysicalHashJoinOp {
+        join_type: JoinKind::Inner,
+        build_side: HashJoinBuildSide::Right,
+        distribution: JoinDistribution::Unknown,
+        condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
+            residual: residual.then_some(key.left),
+            keys: vec![key],
+        },
+    })
+}
+
+#[test]
+fn hash_join_costs_copies_and_only_exchanges_charge_transport() {
+    use PropertyAlternativeKind::{BroadcastJoin, ShuffleJoin};
+    let probe = stats(1_000_000., 9.);
+    let build = stats(100_000., 9.);
+    let own = stats(1_000_000., 18.);
+    let hash = DistributionSpec::shuffle_join([ColumnId::new_for_test(1)]);
+    for (n, expected) in [(1., 24_978_608.), (3., 38_978_608.), (16., 129_978_608.)] {
+        let mut options = CostOptions::default();
+        options.apply_profile(ClusterResourceProfile {
+            effective_backend_count: n,
+            ..Default::default()
+        });
+        let join = |kind, residual| {
+            compute_cost_estimate(&join_input(
+                &hash_cost_op(residual),
+                &own,
+                &[&probe, &build],
+                &kind,
+                &options,
+            ))
+        };
+        let exchange = |target, stats| estimate_distribution_cost_estimate(target, stats, &options);
+        let bc = join(BroadcastJoin, false);
+        let sh = join(ShuffleJoin, false);
+        for (kind, cost, copies) in [(BroadcastJoin, &bc, n), (ShuffleJoin, &sh, 1.)] {
+            assert_eq!(cost.cpu_cost, 19_000_000. + copies * 100_000.);
+            assert_eq!(cost.memory_cost, copies * 2_800_000.);
+            assert_eq!(cost.network_cost, 0.);
+            assert_eq!(join(kind, true).cpu_cost - cost.cpu_cost, 19_100_000.);
+        }
+        let replicated = exchange(&DistributionSpec::Broadcast, &build);
+        let partitioned = exchange(&hash, &build).add_sanitized(&exchange(&hash, &probe));
         assert_eq!(
-            opts.profile.cluster_broadcast_network_budget_bytes,
-            opts.profile.per_node_build_memory_budget_bytes
+            exchange(&DistributionSpec::Gather, &build).network_cost,
+            900_000.
+        );
+        assert_eq!(
+            (
+                replicated.cpu_cost,
+                replicated.memory_cost,
+                replicated.network_cost
+            ),
+            (16_777_216., 45_000., 900_000. * n)
+        );
+        assert_eq!(
+            (
+                partitioned.cpu_cost,
+                partitioned.memory_cost,
+                partitioned.network_cost
+            ),
+            (33_554_432., 495_000., 9_900_000.)
+        );
+        assert_eq!(
+            bc.add_sanitized(&replicated).total_with_options(&options),
+            expected
+        );
+        assert_eq!(
+            sh.add_sanitized(&partitioned).total_with_options(&options),
+            47_767_216.
         );
     }
+}
+
+#[test]
+fn q9_shape_broadcast_total_below_shuffle_total() {
+    let mut options = CostOptions {
+        memory_weight: 0.15,
+        ..Default::default()
+    };
+    options.apply_profile(ClusterResourceProfile {
+        effective_backend_count: 10.,
+        ..Default::default()
+    });
+    let probe = stats(15_837_500., 80.);
+    let build = stats(3_000_000., 32.);
+    let own = stats(4_000_000., 80.);
+    let join = |kind| {
+        compute_cost_estimate(&join_input(
+            &hash_cost_op(false),
+            &own,
+            &[&probe, &build],
+            &kind,
+            &options,
+        ))
+    };
+    let exchange = |target, stats| estimate_distribution_cost_estimate(target, stats, &options);
+    let hash = DistributionSpec::shuffle_join([ColumnId::new_for_test(1)]);
+    let bc = join(PropertyAlternativeKind::BroadcastJoin)
+        .add_sanitized(&exchange(&DistributionSpec::Broadcast, &build));
+    let sh = join(PropertyAlternativeKind::ShuffleJoin)
+        .add_sanitized(&exchange(&hash, &probe))
+        .add_sanitized(&exchange(&hash, &build));
+    assert!(bc.total_with_options(&options) < sh.total_with_options(&options));
 }

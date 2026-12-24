@@ -14,7 +14,8 @@ provenance:
 code-anchors:
   - "novarocks/memory/src/account/work.rs (WorkBudget, WorkBackingCredit)"
   - "novarocks/memory/src/lane/work.rs (WorkCommitment, WorkStock)"
-  - "novarocks/worker/src/control_runtime/participation_host/work_issuer.rs (InstanceWorkIssuer)"
+  - "novarocks/execution/worker/src/worker_task_execution/execution_host.rs (WorkerTaskExecutionHost::prepare_and_install)"
+  - "novarocks/worker/src/host.rs (TaskScanSourceIssuer::with_task_memory, TaskScanSourceIssuer::issue)"
   - "novarocks/execution/src/exec/pipeline/driver_step.rs"
   - "novarocks/worker/src/root_result_channel.rs (RootResultChannel)"
   - "novarocks-server/library/src/app_config.rs (RuntimeMemoryConfig)"

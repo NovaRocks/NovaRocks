@@ -2396,15 +2396,9 @@ impl<'a> ContractLoweringVisitor<'a> {
                 subject,
                 key: "optimizer.broadcast".into(),
                 value: format!(
-                    "verdict={}, forced={}, build_bytes={}, hash_table_bytes={}, backends={}, fanout_bytes={}, per_node_budget_bytes={}, risk_multiplier={}",
-                    if decision.feasible { "feasible" } else { "infeasible" },
-                    decision.forced,
-                    decision.build_bytes,
-                    decision.hash_table_bytes,
-                    decision.effective_backend_count,
-                    decision.risk_adj_fanout_bytes,
-                    decision.per_node_budget_bytes,
-                    decision.risk_multiplier
+                    "verdict={}, policy={}, build_side={}, build_bytes={}, grounded_bytes={}, limit_bytes={}, costing_workers={}",
+                    decision.verdict,decision.policy,decision.build_side,decision.build_bytes,
+                    decision.grounded_bytes.map_or_else(||"none".to_owned(),|n|n.to_string()),decision.limit_bytes,decision.costing_workers
                 )
                 .into_boxed_str(),
             });
@@ -5708,7 +5702,11 @@ impl<'a> ContractLoweringVisitor<'a> {
                     (PhysicalPlanKind::Redistribute(redistribute), Some(scheme))
                         if matches!(redistribute.mode, RedistributeMode::Hash { .. }) =>
                     {
-                        self.lower_redistribute(child, redistribute, Some(scheme.clone()))?
+                        self.begin_lower_node(child)?;
+                        let input =
+                            self.lower_redistribute(child, redistribute, Some(scheme.clone()))?;
+                        self.finish_lower_node(child, &input)?;
+                        input
                     }
                     _ => self.lower_node(child)?,
                 },
@@ -6982,7 +6980,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                             node,
                             emitted,
                             EvaluationDemand::Value,
-                            RootScope::Port(0),
+                            original_binding.argument_scope(ordinal),
                         )
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -7092,6 +7090,17 @@ impl<'a> ContractLoweringVisitor<'a> {
                     EvaluationDemand::Value,
                     RootScope::Port(0),
                 )?);
+                for (ordinal, body) in call.source.arguments().iter().enumerate() {
+                    if matches!(body.kind, ExprKind::LambdaFunction { .. }) {
+                        let definition = self.lower_expression(node, body, &child.columns)?;
+                        arguments.push(self.root_definition(
+                            node,
+                            definition,
+                            EvaluationDemand::Value,
+                            RootScope::AggregateCallback(ordinal as u32),
+                        )?);
+                    }
+                }
             }
             let call_id = self.allocate_aggregate_call()?;
             let original_output_type = original_binding
@@ -9693,12 +9702,16 @@ impl<'a> ContractLoweringVisitor<'a> {
             .try_reserve_exact(args.len())
             .map_err(|_| CompileControlError::ResourceExhausted)?;
         self.work.step()?;
-        for definition in args.iter().copied() {
+        for (ordinal, definition) in args.iter().copied().enumerate() {
+            let scope = match &binding.selected.argument_types[ordinal] {
+                FunctionArgumentType::Lambda { .. } => RootScope::AggregateCallback(ordinal as u32),
+                _ => RootScope::Port(0),
+            };
             arguments.push(self.root_definition(
                 owner,
                 definition,
                 EvaluationDemand::Value,
-                RootScope::Port(0),
+                scope,
             )?);
             self.work.step()?;
         }

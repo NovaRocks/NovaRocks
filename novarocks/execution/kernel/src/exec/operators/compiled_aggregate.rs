@@ -222,6 +222,7 @@ use crate::runtime::tracked_state_allocator::{StateBlockGrowth, TrackedStateAllo
 /// arguments of an update phase, or the one state input of a merge phase.
 #[derive(Clone)]
 struct CallPlan {
+    callbacks: Vec<ProgramRootRef>,
     handle: PreparedAggregateHandle,
     /// The handle's own contract allocation; a frame input borrows it while
     /// the call's state column is mutably borrowed.
@@ -480,6 +481,7 @@ impl AggregationOperatorFactory {
             let first_root = sites.len();
             sites.extend_from_slice(&function.inputs);
             calls.push(CallPlan {
+                callbacks: function.callbacks.clone(),
                 handle,
                 contract,
                 merge,
@@ -576,6 +578,7 @@ impl AggregationOperatorFactory {
             }
             let handle = stages.partial().clone();
             partial_calls.push(CallPlan {
+                callbacks: original.callbacks.clone(),
                 contract: Arc::clone(handle.contract()),
                 handle,
                 merge: false,
@@ -585,6 +588,7 @@ impl AggregationOperatorFactory {
             });
             let handle = stages.final_stage().clone();
             final_calls.push(CallPlan {
+                callbacks: original.callbacks.clone(),
                 contract: Arc::clone(handle.contract()),
                 handle,
                 merge: true,
@@ -1160,7 +1164,7 @@ impl AggregationOperator {
                     .into());
                 }
                 let contract = call.handle.contract().as_ref();
-                let logical_count = contract.call().logical_argument_count();
+                let logical_count = contract.logical_argument_types().len();
                 let input = SelectedAggregateUpdateInput::try_new_with_typed_source_lookup(
                     contract,
                     selection,
@@ -1178,7 +1182,15 @@ impl AggregationOperator {
                 )?;
                 column.prepare_update_batch_evaluation(groups, input, &self.control)?
             };
-            frame.run(&self.control)?;
+            super::aggregate_callbacks::with_callbacks(
+                &self.program,
+                &call.callbacks,
+                &self.control,
+                |control| {
+                    frame.run(control)?;
+                    Ok(())
+                },
+            )?;
         }
         Ok(())
     }

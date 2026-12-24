@@ -227,15 +227,12 @@ fn group_stats(memo: &Memo, group: GroupId) -> Statistics {
     memo.groups
         .get(group)
         .and_then(|g| g.logical_props.as_ref())
-        .map(|p| Statistics {
-            output_row_count: p.row_count,
-            row_count_confidence: p.row_count_confidence,
-            column_statistics: p.column_statistics.clone(),
-        })
+        .map(|p| p.statistics())
         .unwrap_or_else(|| Statistics {
             output_row_count: 1.0,
             row_count_confidence: Confidence::Fallback,
             column_statistics: HashMap::new(),
+            ..Default::default()
         })
 }
 

@@ -27,7 +27,6 @@ pub enum IngressRejection {
     BodyLimit,
     RequestPreflight,
     DataJobsFull,
-    HandoffBlocked,
 }
 
 impl IngressRejection {
@@ -36,7 +35,6 @@ impl IngressRejection {
             Self::BodyLimit => "body_limit",
             Self::RequestPreflight => "request_preflight",
             Self::DataJobsFull => "data_jobs_full",
-            Self::HandoffBlocked => "handoff_blocked",
         };
         let mut status = Status::resource_exhausted(detail);
         status
@@ -63,12 +61,11 @@ impl IngressRejection {
             "body_limit" => Some(Self::BodyLimit),
             "request_preflight" => Some(Self::RequestPreflight),
             "data_jobs_full" => Some(Self::DataJobsFull),
-            "handoff_blocked" => Some(Self::HandoffBlocked),
             _ => None,
         }
     }
 
     pub const fn is_busy(self) -> bool {
-        matches!(self, Self::DataJobsFull | Self::HandoffBlocked)
+        matches!(self, Self::DataJobsFull)
     }
 }

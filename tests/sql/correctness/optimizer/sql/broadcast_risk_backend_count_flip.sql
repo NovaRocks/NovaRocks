@@ -15,9 +15,6 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- Golden derivation: shuffle imports retain p.k, b.k, p.pad1 and p.pad2.
--- Replace only old unqualified import names in query 15; the query 12
--- broadcast plan, query 15 partitioned plan, and both 500000 results stay.
 CREATE SCHEMA IF NOT EXISTS ${case_db};
 USE ${case_db};
 CREATE TABLE probe_flip (k INT, pad1 VARCHAR(100), pad2 VARCHAR(100));
@@ -29,10 +26,9 @@ INSERT INTO build_flip
     SELECT generate_series FROM TABLE(sequence(1, 500000)) AS generate_series(generate_series);
 ANALYZE probe_flip;
 ANALYZE build_flip;
--- Recorded sizing: 5M wide probe + 500k narrow build. be=2 keeps broadcast;
--- be=16 flips to partitioned from backend-scaled memory/network cost.
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 536870912;
-SET SESSION novarocks_cbo_broadcast_backend_count = 2;
+-- The same 2.5 MB build qualifies at both worker counts. Replication costs flip the winner.
+SET SESSION join_max_broadcast_table_size = '100MB';
+SET SESSION cost_estimation_worker_count = 2;
 -- @explain_contains=HASH JOIN (BROADCAST
 -- @explain_contains=bcast_verdict=feasible
 SELECT COUNT(p.pad1) AS c1, COUNT(p.pad2) AS c2
@@ -42,7 +38,7 @@ EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT COUNT(p.pad1) AS c1, COUNT(p.pad2) AS c2
 FROM probe_flip p JOIN build_flip b ON p.k = b.k;
 
-SET SESSION novarocks_cbo_broadcast_backend_count = 16;
+SET SESSION cost_estimation_worker_count = 16;
 -- @explain_contains=HASH JOIN (PARTITIONED
 -- @explain_not_contains=BROADCAST, INNER
 SELECT COUNT(p.pad1) AS c1, COUNT(p.pad2) AS c2

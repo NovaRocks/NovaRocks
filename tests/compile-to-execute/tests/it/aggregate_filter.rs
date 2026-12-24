@@ -462,6 +462,30 @@ fn map_aggregates_keep_checked_stages_only_for_unordered_calls() {
     ));
 }
 
+#[test]
+fn reduce_agg_preserves_both_bodies_and_state_across_filtered_stages() {
+    check_filtered_stages(
+        "SELECT reduce_agg(k, BIGINT '0', (s,v)->s+v*v, (a,b)->a+b ORDER BY k DESC)
+         FILTER (WHERE k>0) FROM fixture.source",
+        1,
+        "builtin.aggregate/reduce_agg/v1",
+    );
+}
+
+#[test]
+fn reduce_agg_window_and_distinct_peer_keep_both_bodies() {
+    for sql in [
+        "SELECT count(DISTINCT k), reduce_agg(k,BIGINT '0',(s,v)->s+v,(a,b)->a+b) FROM fixture.source",
+        "SELECT reduce_agg(k,BIGINT '0',(s,v)->s+v,(a,b)->a+b ORDER BY k DESC) OVER(ORDER BY k) FROM fixture.source",
+        "SELECT reduce_agg(k,CAST('' AS VARCHAR),(s,v)->CAST(v AS VARCHAR),(a,b)->a) OVER() FROM fixture.source",
+    ] {
+        let source = sql_source_in(crate::fixtures::product_functions(), sql, DataType::Int64);
+        let programs =
+            programs_with_checked_catalogue(&source, &installed_builtin_owner_catalogue());
+        assert!(!programs.is_empty());
+    }
+}
+
 fn check_filtered_stages(sql: &str, expected: usize, filtered: &str) {
     use novarocks_functions::AggregateKernelPhase;
     use novarocks_local_program::{ProgramCallSite, ProgramStateTemplate};
@@ -523,6 +547,30 @@ fn check_filtered_stages(sql: &str, expected: usize, filtered: &str) {
                 &call.binding.merge_state.as_ref().unwrap().state_format
             );
             assert!(contract.order_keys().is_empty());
+            if binding.function_id.as_str() == "builtin.aggregate/reduce_agg/v1" {
+                assert_eq!(contract.logical_argument_types().len(), 2);
+                assert_eq!(contract.call().logical_argument_count(), 4);
+                let ProgramNodeKind::Aggregate { functions, .. } = local.kind() else {
+                    unreachable!()
+                };
+                let physical = &functions[ordinal];
+                assert_eq!(physical.callbacks.len(), 2);
+                assert_eq!(
+                    physical.inputs.len(),
+                    if fragment.id() == producer.id() { 2 } else { 1 }
+                );
+                for (i, site) in physical.callbacks.iter().enumerate() {
+                    assert_eq!(
+                        program
+                            .unit(site.unit)
+                            .unwrap()
+                            .root(site.root)
+                            .unwrap()
+                            .scope,
+                        novarocks_expression_types::RootScope::AggregateCallback(2 + i as u32)
+                    );
+                }
+            }
             if fragment.id() == producer.id() {
                 assert_eq!(contract.phase(), AggregateKernelPhase::Partial);
                 assert_eq!(

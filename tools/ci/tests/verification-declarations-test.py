@@ -23,7 +23,7 @@ import unittest
 import tempfile
 from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from verification.declarations import native_selector_requests, validate_declarations
+from verification.declarations import native_selector_requests, sql_scope, system_scope, validate_declarations
 
 
 def metadata(ignored=None):
@@ -46,6 +46,44 @@ BINDINGS = {'schema': 2, 'binaries': {'native-binary': {'package-id': 'pkg-id'}}
 
 
 class Declarations(unittest.TestCase):
+    def test_system_scope_uses_registration_order_and_preserves_paused_conditions(self):
+        def case(name, explicit=False, reason=None):
+            return dict(name=name, id='system-scenario:' + name, explicit=explicit,
+                        default=not explicit and not reason, paused=bool(reason), paused_reason=reason,
+                        launch_profile='fault-scenario', owned_inputs=[dict(path='probe.rs', kind='member')],
+                        declaration=dict(conditions=dict(workers=3)))
+        rows = [case('z'), case('a', True), case('p', True, 'unsupported')]
+        document = dict(schema=1, scenarios=rows, batch_requirements=[dict(members=[rows[0]['id']])])
+        self.assertEqual(system_scope(document), rows)
+        for invalid in (rows[0], dict(rows[1], default=True), dict(rows[2], paused_reason=''),
+                        dict(rows[1], launch_profile=''), dict(rows[0], explicit=0)):
+            with self.assertRaises(ValueError):
+                system_scope(dict(document, scenarios=rows[:1] + [invalid]))
+        with self.assertRaises(ValueError):
+            system_scope(dict(document, scenarios=[]))
+
+    def test_sql_scope_preserves_multiplicity_and_categories(self):
+        def suite(name, *flags):
+            return dict(name=name, cases=[
+                dict(case=str(i), id=f'sql-case:{name}/{i}', disabled_reason='paused' if flag is None else None,
+                     explicit_only=bool(flag), conditions={}) for i, flag in enumerate(flags)])
+        sql = dict(schema=1, suites=[suite('regular', False), suite('mixed', True, False),
+                                    suite('explicit', True), suite('paused', None)])
+        member = sql['suites'][1]['cases'][0]
+        member['conditions'] = dict(spark=True, reference_inputs=['trino-image'], rest_isolation='mv')
+        rows = sql_scope(sql)
+        self.assertEqual(rows['mixed'][member['id']], dict(active=True, explicit=True, mv=True,
+                                                           inputs=['spark', 'trino']))
+        self.assertFalse(rows['paused']['sql-case:paused/0']['active'])
+        self.assertEqual([sum(c['active'] and not c['explicit'] for c in group.values())
+                          for group in rows.values()], [1, 1, 0, 0])
+        for invalid in (None, 0, 'true'):
+            with self.assertRaises(ValueError):
+                sql_scope(dict(schema=1, suites=[dict(name='mixed', cases=[dict(member, explicit_only=invalid)])]))
+        sql['suites'][1]['cases'].append(member)
+        with self.assertRaisesRegex(ValueError, 'duplicate'):
+            sql_scope(sql)
+
     def validate(self, meta=None, source=None, selected=None):
         meta = meta or metadata()
         source = source or native()

@@ -1272,7 +1272,9 @@ impl RawBackendSession {
     /// Advance exactly the original empty-storage credential domain through
     /// the real task RPC. Keep the frozen creation header
     /// immutable; existing RawCreate carries no context credential epoch.
-    fn advance_original_credential_epoch(&self) -> Result<proto::NodeExecutionCredentialDomain> {
+    pub(super) fn advance_original_credential_epoch(
+        &self,
+    ) -> Result<proto::NodeExecutionCredentialDomain> {
         let establish = self
             .creation_header
             .as_ref()

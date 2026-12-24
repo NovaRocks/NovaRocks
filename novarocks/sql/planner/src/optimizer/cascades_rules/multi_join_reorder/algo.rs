@@ -152,7 +152,14 @@ fn join_stats(
     Statistics {
         output_row_count: output_rows,
         row_count_confidence,
+        row_layout: left
+            .row_layout
+            .iter()
+            .chain(&right.row_layout)
+            .copied()
+            .collect(),
         column_statistics,
+        ..Default::default()
     }
 }
 

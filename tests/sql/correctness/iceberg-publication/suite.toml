@@ -2,6 +2,7 @@
 # only through the runner-owned 1FE+3BE topology.
 
 [conditions]
+spark = true
 explicit_only = true
 real_backends = 3
 heavy = { reason = "fixture", detail = "Exercises publication decisions with controlled Catalog faults." }

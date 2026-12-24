@@ -120,3 +120,34 @@ fn statistics_metrics_must_be_nonempty_and_unique() {
         );
     }
 }
+
+#[test]
+fn file_sizes_use_non_null_rows_and_truncate_expanded_bytes() {
+    use novarocks_connector_types::StatisticsSummaryColumnType::*;
+    for (kind, expected) in [(Varchar, 13.), (Varbinary, 7.), (Complex, 5.)] {
+        let estimate = kind.estimate_column_size(Some(5), 5, Some(3), None);
+        assert_eq!(estimate.non_null_average, Some(expected / 2.));
+        assert_eq!(estimate.null_fraction, Some(0.6));
+    }
+    let estimate = Varchar.estimate_column_size(Some(10), 10, None, Some(4.));
+    assert_eq!(estimate.null_fraction, Some(0.1));
+    assert_eq!(estimate.non_null_average, Some(3.));
+    assert_eq!(
+        Varchar
+            .estimate_column_size(Some(10), 10, Some(10), None)
+            .non_null_average,
+        Some(0.)
+    );
+    assert_eq!(
+        Varchar
+            .estimate_column_size(Some(10), 10, None, None)
+            .non_null_average,
+        None
+    );
+    assert_eq!(
+        Varchar
+            .estimate_column_size(None, 10, Some(1), None)
+            .non_null_average,
+        None
+    );
+}

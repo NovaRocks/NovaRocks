@@ -34,13 +34,9 @@ use novarocks_worker::{
     WorkerCancelOutcome, WorkerCloseDelivery, WorkerControlDelivery, WorkerControlReplyBody,
     WorkerCreateDelivery, WorkerCreateReply, WorkerIngressResponsibility, WorkerMonotonicInstant,
     WorkerNodeExecutionDelivery, WorkerNodeExecutionReplyBody, WorkerRequestError,
-    WorkerRequestRefusal, WorkerRequestResult, WorkerTaskControl, WorkerTaskDelivery,
+    WorkerRequestResult, WorkerTaskControl, WorkerTaskDelivery,
 };
-use std::{
-    fmt,
-    sync::{Arc, Mutex},
-    time::Instant,
-};
+use std::{sync::Arc, time::Instant};
 use tonic::Status;
 
 type Ack = proto::task_operation_verdict::Ack;
@@ -153,10 +149,6 @@ impl WorkerNodeTaskIngress {
 
 #[tonic::async_trait]
 impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
-    fn ingress_pressure(&self) -> novarocks_worker::WorkerIngressPressure {
-        self.control.ingress_pressure()
-    }
-
     fn validate_ingress_ownership(
         &self,
         ownership: Option<&Arc<crate::rpc_ingress::RpcIngressOwnership>>,
@@ -171,6 +163,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
     async fn apply_task_operation(
         &self,
         operation: DecodedOperation,
+        arrival: Instant,
         deadline: Instant,
         ownership: Option<Arc<crate::rpc_ingress::RpcIngressOwnership>>,
     ) -> Result<Receipt, Status> {
@@ -180,6 +173,11 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
             )
         })?;
         let identity = operation.envelope().operation_id();
+        let elapsed = Instant::now().saturating_duration_since(arrival);
+        let arrival = WorkerMonotonicInstant::from_origin(
+            self.control.now().since_origin().saturating_sub(elapsed),
+        );
+        let control = self.control.at_arrival(arrival);
         #[cfg(novarocks_dev_controls)]
         let original_deadline = deadline;
         let deadline = self.deadline(deadline);
@@ -219,8 +217,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                         .claim_unused_create_hold(task_identity, identity)
                         .map_err(Status::failed_precondition)?
                 {
-                    let live = self
-                        .control
+                    let live = control
                         .live_task_execution_control_for_test(task_identity)
                         .ok_or_else(|| {
                             Status::failed_precondition(
@@ -231,12 +228,17 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 } else {
                     input
                 };
-                match self
-                    .control
-                    .create(
+                let projection = match crate::static_package_admission::project_create(
+                    &request, &input, retained,
+                ) {
+                    Ok(projection) => projection,
+                    Err(outcome) => return Ok(verdict(identity, outcome, None)),
+                };
+                match control
+                    .create_projected(
                         Arc::new(request),
                         input,
-                        retained,
+                        projection,
                         deadline,
                         WorkerIngressResponsibility::from_admitted(ownership),
                     )
@@ -318,8 +320,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                     deadline.min(self.deadline(claim.cancellation().deadline()))
                 });
                 #[cfg(not(novarocks_dev_controls))]
-                let result = self
-                    .control
+                let result = control
                     .advance_node_execution_domain(
                         request,
                         deadline,
@@ -327,8 +328,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                     )
                     .await;
                 #[cfg(novarocks_dev_controls)]
-                let result = self
-                    .control
+                let result = control
                     .advance_node_execution_domain_selected(
                         request,
                         deadline,
@@ -337,7 +337,11 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                     )
                     .await;
                 #[cfg(novarocks_dev_controls)]
-                if let Ok(delivery) = &result {
+                if let Err(WorkerRequestError::OwnerFailed) = &result
+                    && let Some(claim) = claim.as_mut()
+                {
+                    claim.record_hit().map_err(Status::failed_precondition)?;
+                } else if let Ok(delivery) = &result {
                     check_operation(identity, delivery.operation())?;
                     if let Some(claim) = claim.as_mut() {
                         if delivery
@@ -354,7 +358,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                             .claim_node_execution_work_failure(node_execution, identity)
                             .map_err(Status::failed_precondition)?
                     {
-                        self.control
+                        control
                             .report_selected_work_failure(node_execution)
                             .map_err(Status::failed_precondition)?;
                         claim.record_hit().map_err(Status::failed_precondition)?;
@@ -368,13 +372,13 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 }
             }
             DecodedOperation::CancelTask(request) => {
-                match self.control.cancel(request, deadline).await {
+                match control.cancel(request, deadline).await {
                     Ok(original) => encode_cancel(identity, original),
                     Err(error) => request_error(identity, error),
                 }
             }
             DecodedOperation::AbortNodeExecution(request) => {
-                match self.control.abort(request, deadline).await {
+                match control.abort(request, deadline).await {
                     Ok(WorkerCloseDelivery::Hosted(original)) => {
                         encode_node_execution(identity, original, ReplyKind::NodeExecution)
                     }
@@ -422,14 +426,17 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                     deadline.min(self.deadline(claim.cancellation().deadline()))
                 });
                 #[cfg(not(novarocks_dev_controls))]
-                let result = self.control.release(request, deadline).await;
+                let result = control.release(request, deadline).await;
                 #[cfg(novarocks_dev_controls)]
-                let result = self
-                    .control
+                let result = control
                     .release_selected(request, deadline, claim.is_some())
                     .await;
                 #[cfg(novarocks_dev_controls)]
-                if let Ok(WorkerCloseDelivery::Hosted(delivery)) = &result {
+                if let Err(WorkerRequestError::OwnerFailed) = &result
+                    && let Some(claim) = claim.as_mut()
+                {
+                    claim.record_hit().map_err(Status::failed_precondition)?;
+                } else if let Ok(WorkerCloseDelivery::Hosted(delivery)) = &result {
                     check_operation(identity, delivery.operation())?;
                     if let Some(claim) = claim.as_mut()
                         && delivery
@@ -485,12 +492,9 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
             }
             DecodedOperation::UpdateTask(request) => {
                 let task = request.identity();
-                let node_execution =
-                    self.control.node_execution_for_task(task).ok_or_else(|| {
-                        Status::failed_precondition(
-                            "the Node does not hold this Task's NodeExecution",
-                        )
-                    })?;
+                let node_execution = control.node_execution_for_task(task).ok_or_else(|| {
+                    Status::failed_precondition("the Node does not hold this Task's NodeExecution")
+                })?;
                 #[cfg(novarocks_dev_controls)]
                 let terminal_nonempty = matches!(request.domain(),novarocks_execution_types::TaskDomainUpdate::SplitAssignment(intent) if intent.no_more_splits()&&intent.offer().range().is_some());
                 // Reserve only the RPC terminal status delivery. Execution is free
@@ -503,8 +507,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                     .transpose()
                     .map_err(Status::failed_precondition)?
                     .flatten();
-                match self
-                    .control
+                match control
                     .update_task(
                         node_execution,
                         request,
@@ -540,6 +543,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
     async fn apply_creation_header(
         &self,
         header: novarocks_rpc_codec::operation::DecodedCreationHeader,
+        arrival: Instant,
         deadline: Instant,
         ownership: Option<Arc<crate::rpc_ingress::RpcIngressOwnership>>,
     ) -> Result<Receipt, Status> {
@@ -548,6 +552,11 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
         let request = header
             .as_neutral()
             .ok_or_else(|| Status::internal("decoded creation header lacks a credential update"))?;
+        let elapsed = Instant::now().saturating_duration_since(arrival);
+        let arrival = WorkerMonotonicInstant::from_origin(
+            self.control.now().since_origin().saturating_sub(elapsed),
+        );
+        let control = self.control.at_arrival(arrival);
         let original_deadline = deadline;
         let deadline = self.deadline(deadline);
         let node_execution = request.node_execution();
@@ -568,7 +577,7 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 OperationOutcome::OperationTimedOut,
             ));
         }
-        match self.control.establish(request, deadline).await {
+        match control.establish(request, deadline).await {
             Ok(original) => {
                 check_operation(identity, original.operation())?;
                 if let (Some(query_deadline), WorkerControlReplyBody::NodeExecution(ack)) =
@@ -621,6 +630,23 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                         controls.disarm_restart(node_execution);
                     }
                 }
+                #[cfg(novarocks_dev_controls)]
+                if let Some(process) = self.worker_drain_process.get()
+                    && match original.body() {
+                        WorkerControlReplyBody::Verdict(WorkerRequestResult::Outcome(outcome)) => {
+                            *outcome == OperationOutcome::Gone
+                        }
+                        WorkerControlReplyBody::NodeExecution(ack) => {
+                            ack.outcome == OperationOutcome::Gone
+                        }
+                        _ => false,
+                    }
+                {
+                    eprintln!(
+                        "{} process_id={process} operation_id={identity} cause=gone",
+                        novarocks_observation_markers::WORKER_DRAIN_HEADER_REFUSED
+                    );
+                }
                 encode_control(identity, original)
             }
             Err(error) => {
@@ -628,17 +654,6 @@ impl TaskOperationBatchApplier for WorkerNodeTaskIngress {
                 if let Some(controls) = self.test_controls.get() {
                     controls.disarm_restart(node_execution);
                 }
-                #[cfg(novarocks_dev_controls)]
-                if let Some(process) = self.worker_drain_process.get()
-                    && let WorkerRequestError::HandoffRefused(refusal) = &error
-                    && refusal.root_work_scope_closed()
-                {
-                    eprintln!(
-                        "{} process_id={process} operation_id={identity} cause=scope-closed",
-                        novarocks_observation_markers::WORKER_DRAIN_HEADER_REFUSED,
-                    );
-                }
-
                 request_error(identity, error)
             }
         }
@@ -848,24 +863,6 @@ fn project_node_execution(
     Ok(verdict(operation, outcome, Some(ack)))
 }
 
-/// Tonic's error source retains the same refused original, instead of
-/// formatting away its ownership. Mutex adds no scheduling or new obligation.
-struct RefusedHandoff(Mutex<WorkerRequestRefusal>);
-impl fmt::Display for RefusedHandoff {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "original Worker handoff refused at {}",
-            self.0.lock().expect("original Worker refusal").stage()
-        )
-    }
-}
-impl fmt::Debug for RefusedHandoff {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Display::fmt(self, f)
-    }
-}
-impl std::error::Error for RefusedHandoff {}
 pub(crate) fn request_status(error: WorkerRequestError) -> Status {
     match error {
         WorkerRequestError::StartupIncomplete => {
@@ -876,12 +873,6 @@ pub(crate) fn request_status(error: WorkerRequestError) -> Status {
         }
         WorkerRequestError::ForeignProcess(actual) => {
             novarocks_rpc_transport::subscription::status_subscription_foreign_process(actual)
-        }
-        WorkerRequestError::HandoffRefused(original) => {
-            tracing::warn!(stage = original.stage(), "Worker request handoff refused");
-            let mut status = Status::internal("the original Worker handoff was refused");
-            status.set_source(Arc::new(RefusedHandoff(Mutex::new(original))));
-            status
         }
     }
 }

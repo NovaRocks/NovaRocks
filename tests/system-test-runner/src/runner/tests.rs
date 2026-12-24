@@ -410,7 +410,7 @@ fn readonly_preflight_runs_no_program_or_fixture() {
             [
                 "--check-run-inputs",
                 "--member",
-                "system-scenario:limit/distributed-stages",
+                "system-scenario:task-lifecycle/distributed-baseline",
                 "--binary",
                 binary.to_str().unwrap(),
                 "--role-template-dir",

@@ -61,9 +61,7 @@ impl ProducerEstimate {
             work.step()?;
             let fixed = match column.value_type.data_type() {
                 DataType::Boolean => Some(1.0 / 8.0),
-                DataType::Null => Some(0.0),
-                DataType::FixedSizeBinary(width) => u32::try_from(*width).ok().map(f64::from),
-                other => other.primitive_width().map(|width| width as f64),
+                other => crate::optimizer::statistics::fixed_payload_width(other),
             };
             let reported = stats
                 .column_statistics

@@ -82,6 +82,18 @@ class Materials(unittest.TestCase):
         value = compose({'run_id': 'now'}, 'dev', [Attempt('now', 'now', observations, current=True, errors=errors)], [scope])
         return value['scopes'][0]['verdict'], value, errors
 
+    def test_retained_service_failure_does_not_invalidate_its_sibling(self):
+        rows = self.sql(sql_evidence_version=1)
+        rows[2].update(status='fail', failure={'primary_failure': {'source':'assertion'},
+                       'additional_failures':[dict(source='service', cleanup=True)]})
+        rows[-1]['exit_code'] = 1
+        observations, errors = read_sql(self.sql_file(rows), 'attempt')
+        self.assertFalse(errors)
+        failed, passed = observations
+        self.assertEqual(failed.detail['failure_sources'], ['assertion', 'cleanup', 'service'])
+        self.assertEqual((failed.cleanup, failed.applicability), ('violation', 'diagnostic'))
+        self.assertEqual((passed.cleanup, passed.applicability), ('ok', 'canonical'))
+
     def test_functional_sql_requires_matching_batches_and_public_exit(self):
         identity = dict(run_id='now', attempt_id='now', invocation_id='one')
         rows = self.sql(verification_run=identity)
@@ -194,7 +206,7 @@ class Materials(unittest.TestCase):
         self.assertEqual(self.sql_verdict(records)[0],'diagnostic_only')
 
     def test_missing_system_and_stage_platform_is_never_invented(self):
-        path=self.system()
+        path=self.system(legacy=True)
         for kind,units in [('system-scenario',['system-scenario:test']),('stage',['stage:check'])]:
             value=json.loads(path.read_text());value.update(kind=kind,units=units)
             value.pop('platform', None)
@@ -398,7 +410,7 @@ class Materials(unittest.TestCase):
     def system_evidence(self, name, directory='', outcome='passed'):
         template = str(self.root.resolve() / 'template')
         envelope = {
-            'schema_version': 4,
+            'schema_version': 4, 'history_sha256': 'e' * 64,
             'semantics': {
                 'launch_profile': 'fault-scenario', 'cluster_size': 1,
                 'roles': [
@@ -412,7 +424,7 @@ class Materials(unittest.TestCase):
         configuration = self.put(str(Path(directory) / 'scenario-effective-launch-config.json'), envelope)
         digest = hashlib.sha256(configuration.read_bytes()).hexdigest()
         evidence = self.put(str(Path(directory) / 'scenario-evidence.json'), {
-            'schema_version': 6, 'scenario': name, 'outcome': outcome, 'exit_code': 0,
+            'schema_version': 6, 'history_sha256': 'e' * 64, 'scenario': name, 'outcome': outcome, 'exit_code': 0,
             'role_template_dir': template, 'role_template_sha256': '1' * 64,
             'launch_profile': 'fault-scenario', 'cluster_size': 1,
             'effective_launch_config_sha256': digest,
@@ -421,11 +433,12 @@ class Materials(unittest.TestCase):
         })
         return evidence, configuration, template
 
-    def system(self, code=0, outcome='passed', teardown=None):
+    def system(self, code=0, outcome='passed', teardown=None, *, legacy=False, sources=None,
+               run_id='now', attempt_id='now'):
         evidence, configuration, template = self.system_evidence('test', outcome=outcome)
         teardown = teardown or {'schema': 1, 'fixture': {'teardown': {'status': 'ok'}, 'resources': []},
                                  'cluster': {'launch': 'ok', 'shutdown': 'ok', 'partial_cleanup': None}}
-        shutdown = self.put('scenario-teardown.json', teardown)
+        shutdown = self.put('scenario-teardown.json', dict(scenario='test', **teardown))
         invocation = {'schema': 2, 'run_id': 'now', 'attempt_id': 'now',
                       'invocation_id': '0001-test', 'seq': 1, 'kind': 'system-scenario', 'name': 'test',
                       'units': ['system-scenario:test'], 'ended_at': 'now', 'exit': {'code': code},
@@ -435,11 +448,101 @@ class Materials(unittest.TestCase):
                       'materials': {'evidence': str(evidence), 'teardown': str(shutdown),
                                     'effective_launch_config': str(configuration)},
                       'cleanup': {'source': 'producer', 'summary': 'ok'}}
-        path = self.put('invocations/0001-test.json', invocation)
-        return path
+        if not legacy:
+            run = dict(run_id=run_id, attempt_id=attempt_id, invocation_id='0001-test')
+            owner = self.root / 'process-owner'
+            native = ['/runner', '--binary', '/server', '--role-template-dir', template,
+                      '--cluster-size', '1', '--timeout-secs', '900',
+                      '--artifact-root', str(self.root), '--only', 'test']
+            process_exit = self.put('process-owner/executor.json', {
+                'argv': native, 'returncode': code, 'wait_status': -code if code < 0 else code << 8,
+                'finished_at': 'now', 'started': True, 'errors': [], 'cancelled': []})
+            cleanup = self.put('process-owner/cleanup-summary.json', {
+                'schema': 1, 'ok': True, 'complete': True, 'registration_closed': True,
+                'records': [], 'errors': [], 'late_registrations': []})
+            if sources is None:
+                sources = ['assertion'] if code else []
+            status = 'failed' if code else 'passed'
+            row = dict(id='system-scenario:test', name='test', state='finished', dispatch=status,
+                       artifact_root='test', evidence=evidence.name, teardown=shutdown.name,
+                       inputs={}, fixture_registrations=[], deadline_reached=False,
+                       failures=[dict(source=source, phase='body') for source in sources])
+            batches = [dict(launch_profile='fault-scenario', members=invocation['units'])]
+            journal = self.put('system-invocation.json', dict(
+                schema=1, verification_run=run, members=[row], batches=batches, status=status,
+                failure_phase='scenario' if code else None, process_owner_root=str(owner),
+                process_exit=str(process_exit), process_cleanup=str(cleanup)))
+            bindings = self.put('system/test.bindings.json', {row['id']: {}})
+            invocation.update(**run, wrapper_exit=code, batch_requirements=batches, native_argv=native,
+                argv=['python3', '/tools/ci/test-run.py', 'functional-side', '--output', str(owner), '--', *native],
+                declaration=dict(env_inputs=[]), env={})
+            invocation['materials'].update(system_invocation=str(journal), input_bindings=str(bindings),
+                process_exit=str(process_exit), process_cleanup=str(cleanup))
+        return self.put('invocations/0001-test.json', invocation)
+
+    def test_manual_system_requires_original_wait_owner_and_closed_registry(self):
+        for ref, change in [
+            ('executor.json', dict(wait_status=None)), ('executor.json', dict(wait_status=0)),
+            ('executor.json', dict(argv=['other'])), ('executor.json', dict(finished_at=None)),
+            ('executor.json', dict(cancelled=[15])), ('executor.json', dict(errors=['control'])),
+            ('cleanup-summary.json', dict(registration_closed=False)),
+            ('cleanup-summary.json', dict(late_registrations=['late'])),
+            ('cleanup-summary.json', dict(records=[dict(path='monitor/a/record.jsonl', complete=True,
+                violations=['startup'], final=dict(startup_error='cannot spawn', cleanup_complete=True))])),
+            ('cleanup-summary.json', dict(ok=False, records=[dict(path='monitor/a/record.jsonl', complete=True,
+                violations=['payload owner was lost'], final=dict(owner_lost=True, cleanup_complete=True,
+                                                                  errors=[]))])),
+        ]:
+            with self.subTest(ref=ref, change=change):
+                path = self.system(code=1, outcome='failed')
+                target = self.root / 'process-owner' / ref
+                self.put(target, dict(json.loads(target.read_text()), **change))
+                observations, errors = read_invocation(path, 'now')
+                self.assertTrue(errors)
+                self.assertFalse(observations[0].record_complete)
+                self.assertEqual(observations[0].detail['failure_sources'], ['assertion'])
+                if change.get('ok') is False:
+                    self.assertEqual(observations[0].detail['process_cleanup'], 'owner_lost_reaped')
+
+    def test_preflight_reference_and_registered_process_must_survive(self):
+        path = self.system()
+        self.put('system/test.bindings.json', {'system-scenario:test': {'version': 'other'}})
+        observations, errors = read_invocation(path, 'now')
+        self.assertTrue(any('inputs differ from preflight' in error for error in errors))
+        self.assertFalse(observations[0].record_complete)
+        path = self.system()
+        summary = self.root / 'process-owner/cleanup-summary.json'
+        record = dict(path='monitor/launch/record.jsonl', complete=True, violations=[],
+                      final=dict(cleanup_complete=True, errors=[], status_raw=0, owner_lost=False,
+                                 startup_error=None, schema=1, event='Final'))
+        self.put(summary, dict(json.loads(summary.read_text()), records=[record]))
+        observations, errors = read_invocation(path, 'now')
+        self.assertTrue(errors)
+        self.assertEqual(observations[0].cleanup, 'unknown')
+        monitor = summary.parent / record['path']
+        monitor.parent.mkdir(parents=True)
+        monitor.write_text(''.join(json.dumps(event) + '\n' for event in (
+            dict(schema=1, event='Pending'), record['final'])))
+        observations, errors = read_invocation(path, 'now')
+        self.assertEqual(errors, [])
+        self.assertEqual(observations[0].detail['monitor_refs'], [str(monitor.resolve())])
+
+    def test_manual_system_relocates_inside_the_supplied_history(self):
+        import shutil
+        from verification.materials import read_functional_system
+        path = self.system()
+        moved = self.root / 'moved'
+        shutil.copytree(self.root, moved)
+        (self.root / 'process-owner/executor.json').unlink()
+        new = moved / path.relative_to(self.root)
+        observations, errors = read_functional_system(new, json.loads(new.read_text()), original_root=self.root)
+        self.assertEqual(errors, [])
+        self.assertEqual(observations[0].result, 'pass')
+        (moved / 'process-owner/executor.json').unlink()
+        self.assertTrue(read_functional_system(new, json.loads(new.read_text()), original_root=self.root)[1])
 
     def test_system_passed_evidence_and_actual_error_exit_is_failure(self):
-        observations, errors = read_invocation(self.system(code=1), 'now')
+        observations, errors = read_invocation(self.system(code=1, legacy=True), 'now')
         self.assertEqual(errors, [])
         self.assertEqual(observations[0].result, 'fail')
         self.assertEqual(observations[0].cleanup, 'ok')
@@ -538,7 +641,7 @@ class Materials(unittest.TestCase):
         self.assertEqual(observations[0].result, 'pass')
         observations, _ = read_invocation(self.system(outcome='Passed'), 'now')
         self.assertEqual(observations[0].result, 'unknown')
-        observations, _ = read_invocation(self.system(outcome='failed'), 'now')
+        observations, _ = read_invocation(self.system(code=1, outcome='failed'), 'now')
         self.assertEqual(observations[0].result, 'fail')
 
     def test_system_early_launch_failure_is_not_cleanup_violation(self):

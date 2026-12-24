@@ -20,7 +20,7 @@
 use super::super::resend::{NodeResult, run_node};
 use super::*;
 use OperationDispatchResult as D;
-use novarocks_attempt::operation::{IngressRejection, WorkerReceiptOutcome};
+use novarocks_attempt::operation::WorkerReceiptOutcome;
 
 fn reply(record: &CloseRecord, request: CleanupRequest, generation: AttemptActionId, result: D) {
     let ack = OperationAcknowledgement::from_dispatch_result(
@@ -53,14 +53,8 @@ async fn an_unlaunched_release_reuses_the_request_across_transient_failures_and_
         attempts.push((key.generation.get(), now.since_origin().as_millis()));
         match attempts.len() {
             1 => reply(&record, request, key.generation, D::DefinitelyUnsent),
-            2 | 5 | 6 => reply(&record, request, key.generation, D::TransportUnknown),
+            2 | 4 | 5 => reply(&record, request, key.generation, D::TransportUnknown),
             3 => reply(
-                &record,
-                request,
-                key.generation,
-                D::IngressRejected(IngressRejection::HandoffBlocked),
-            ),
-            4 => reply(
                 &record,
                 request,
                 key.generation,
@@ -68,7 +62,7 @@ async fn an_unlaunched_release_reuses_the_request_across_transient_failures_and_
                     OperationOutcome::OperationTimedOut,
                 )),
             ),
-            7 => {
+            6 => {
                 let ack = acknowledgement(
                     request,
                     a,
@@ -95,8 +89,7 @@ async fn an_unlaunched_release_reuses_the_request_across_transient_failures_and_
             (14, 300),
             (15, 700),
             (16, 1500),
-            (17, 2500),
-            (18, 3500)
+            (17, 2500)
         ]
     );
 }

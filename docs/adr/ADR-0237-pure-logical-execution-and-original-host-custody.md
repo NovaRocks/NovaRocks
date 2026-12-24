@@ -37,13 +37,12 @@ code-anchors:
   - "novarocks/query/statements/src/coordination/supervisor.rs (run_logical_role)"
   - "novarocks/query/statements/src/coordination/executor/mod.rs (LogicalExecutors)"
   - "novarocks/query/statements/src/coordination/runtime_registry.rs (LogicalExecutionRuntimeRegistry)"
-  - "novarocks/server/coordinator/src/coordination/writer/cores.rs (Writer::drive)"
+  - "novarocks/server/coordinator/src/coordination/writer.rs (Writer::step)"
+  - "novarocks/server/coordinator/src/coordination/writer/cores.rs (Writer::drive, Writer::deliver_to_logical)"
   - "novarocks/server/coordinator/src/coordination/supervision.rs (recover)"
+  - "novarocks/server/coordinator/src/coordination/supervision/takeover.rs (Recovery::message, Recovery::exit)"
   - "novarocks/server/coordinator/src/coordination/install.rs (Installer)"
   - "novarocks/server/coordinator/src/coordination/message.rs (Inbox)"
-  - "novarocks/control-runtime/src/actor_turn.rs (source selection and failure publication)"
-  - "novarocks/control-runtime/src/actor_turn/receiver_failed.rs (passive failed-receiver custody)"
-  - "novarocks/control-runtime/src/causal_input.rs (original transaction forwarding)"
 ---
 
 ## 问题

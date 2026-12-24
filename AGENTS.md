@@ -141,7 +141,7 @@ SQL client
    算子实例与工厂分别使用 Operator、OperatorFactory 后缀。
    [ADR-0216](docs/adr/ADR-0216-execution-vocabulary-participation-task-and-handles.md) 的 Task 与句柄规则继续有效。
    NodeExecution 指同一次查询执行在一个 Worker 进程上共享的协议状态和工作，QueryContext 只指查询资源上下文；Task 只指协议 task，
-   plan fragment 与 commit fragment 保留。execution、worker、control-runtime 中的 driver
+   plan fragment 与 commit fragment 保留。execution、worker、coordination 中的 driver
    只指 pipeline driver，调度单元为 DriverRunner。Lease 只用于限时、可续约的授予；
    Role 不用于义务；Handle 只用于惰性引用。两类必须消费的义务均以 Obligation 结尾，
    没有 Drop 的类型也不例外，文档须说明是否受检。测试消费的日志标记须先在
@@ -279,6 +279,8 @@ SQL client
   Logical/physical optimization: `rewrite/rules/**` and `cascades_rules/**` for
   rules, `cost.rs` and `estimate/**` for cost and statistics, `options.rs` for
   session-level rule disabling.
+  哈希连接先由 `search/distribution.rs` 按逻辑输入组对决定可用分布。自动广播用有据大小，
+  `cost.rs` 按估算大小给 Exchange 计传输、给 Join 计构建副本，见 [ADR-0377](docs/adr/ADR-0377-qualify-broadcast-by-grounded-build-size.md)。
 
 - `novarocks/sql/planner/src/planner/**`
   Builds logical plans, materializes optimizer output into planner physical IR,
@@ -652,19 +654,16 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 - `novarocks/execution/kernel/src/exec/pipeline/global_driver_executor.rs`
   Global driver scheduling executor.
 
-- `novarocks/control-runtime/src/{exit_work.rs,exit_custody.rs}` 与
-  `novarocks/worker/src/control_runtime/node_execution_host/work_issuer.rs`
-  保管原 `ExitObligation`、panic 与 `ExitCustody`；`run_future` / `run_blocking`
-  先销毁本工作和 captures 再报告退出，由原看管方消费报告、退休并回收 header。
-  `NodeExecutionInstanceGrant` 与 `InstanceWorkIssuer` 只从原节点执行派生实例和 RF sender 工作。
-  凭证放在负责 join 的 owner，不能以 abort、terminal 或超时替代实际退出；
-  第三方内部阻塞副作业与显式服务移交边界见
-  [ADR-0218](docs/adr/ADR-0218-work-credentials-and-credentialed-entries.md)。
+- `novarocks/worker/src/coordination/execution_job.rs` 的原执行作业持有 Task，
+  在 `preparation.rs` 排队，等待写者许可，接收 Driver 组停止，退休资源并移除接收端。
+  `shared.rs` 的 `FilterSenders` 在实际数据运行时登记发送作业，节点释放时收取。
+  作业由 `novarocks/coordination/runtime/src/scope.rs` 登记并观察真实退出。
+  见 [ADR-0378](docs/adr/ADR-0378-run-worker-node-executions-with-one-writer.md)。
 
-- `novarocks/worker/src/host.rs` 的 `TaskPreparationContext`、`TaskScanSourceIssuer`
-  与 `PreparationControlLoan` 按 Worker 原 Task 记录签发控制令牌及 scan 根/范围；
-  `AdmissionProof` 仅证明签发时存活，不授予容量、派生权或未来生命周期保证。
-  Execution 与 RPC 适配器消费签发结果，不自填身份或接回 raw runtime/submit 入口。
+- `novarocks/worker/src/host.rs` 的 `TaskPreparationView`、`TaskScanSourceIssuer`
+  与 `PreparationControlLoan` 从原 Task 提供控制访问及 scan 工作的作用域。
+  Execution 与 RPC 适配器消费签发结果，身份和启动入口由原工作持有者提供。
+  其他工作凭证与服务移交见 [ADR-0218](docs/adr/ADR-0218-work-credentials-and-credentialed-entries.md)。
 
 - `novarocks/execution/kernel/src/exec/pipeline/dependency.rs`
   Operator dependency management.
@@ -727,7 +726,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `InstalledNodeExecution` 持同节点按 QueryId 共享的 `QueryContext` 和本次尝试的首因槽。
   Task 准备打开原 `MemoryTrackingContext`，沿 Execution `runtime/task/resources.rs` 的真实资源退出
   释放 Task 引用。结果别名按实际寿命持有原内存上下文。`active_tasks` 只作诊断，
-  `ExecutionCustodyRetired` 仍以原执行 Scope 实际移除为前提。见 ADR-0218、ADR-0318。
+  节点资源退休见 `coordination/writer/effects.rs`，实际退出还要等作业返回。见 ADR-0318、ADR-0378。
 
 - `novarocks/rpc/worker/src/{exchange_transmitter.rs,runtime_filter_transport.rs}` 与
   `novarocks/execution/kernel/src/runtime/execution_services.rs`
@@ -943,9 +942,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    (`novarocks/execution/kernel/src/runtime/task/io/exchange_edge.rs`), so no
    frame can precede the receiver that counts it.
 4. `novarocks/coordination/worker-decisions/src/{control,node_execution}.rs` owns pure BE-local
-   admission and lifecycle decisions. `novarocks/worker/src/control_runtime/**`
-   connects the common `control-runtime` actor turn to original request, Task,
-   preparation and host owners; it replaces the former TaskExecutionRegistry.
+   admission and lifecycle decisions. `novarocks/worker/src/coordination/worker_control.rs`
+   owns process-wide routing and drain. Each node execution has one writer in
+   `coordination/writer.rs`. It decides requests and reports in queue order.
+   `coordination/supervision.rs` preserves published decisions and collects the
+   original jobs if the writer fails. See ADR-0378.
    A Task conclusion is first-wins with one refinement: an originating failure
    may replace the derived `Aborted(PeerTaskFailed)` placeholder exactly once.
    Worker 按实际可用准备线程推进已接管的任务，接管、安装和实际退出分别取证。
@@ -1005,11 +1006,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   mismatching is fatal; neither is ever partially matched.
 
 - `WorkerNodeRuntime` / `WorkerTaskControl`:
-  `novarocks/worker/src/control_runtime/{node_bootstrap,node_api}.rs`
-  BE application runtime and typed request ports. Pure decisions live in
-  `novarocks/coordination/worker-decisions/src/**`; actual work, reports, capacity and
-  physical exit live in the common `novarocks/control-runtime/src/**` and
-  Worker host owners. A terminal protocol fact never proves actual exit.
+  `novarocks/worker/src/coordination/{worker_control/runtime,api}.rs` provide
+  the Worker runtime and request ports. Pure decisions live in
+  `novarocks/coordination/worker-decisions/src/**`. The Worker runs preparation,
+  updates and release as supervised work. Track physical exit independently
+  of protocol completion.
 
 ---
 
@@ -1230,13 +1231,13 @@ IDE 测试按钮与私有 target 配置、清理责任见 [测试治理](docs/gu
 - `cargo build`
 - 全局基线只放宽 Databend 与 RisingWave 共同放宽的项：`Cargo.toml` 的 `[workspace.lints.clippy] result_large_err = "allow"`，根 `clippy.toml` 的 `too-many-arguments-threshold = 10`；`large_enum_variant` 与 `type_complexity` 保持默认。新增局部例外使用带理由的 `#[expect(lint, reason = "...")]`，不新增 `#[allow]`。升级 `rust-toolchain.toml` 时，负责修复新诊断，或按相同对齐规则调整并写明理由。
 - 根 `clippy.toml` 默认禁止裸启动 API，是禁用清单的唯一出处；新增共享 crate 没有近邻
-  配置时自动受其约束。BE 查询工作走带原义务或 Worker 签发令牌的入口。
+  配置时自动受其约束。BE 每个 Task 由原执行作业推进，准备线程由 Worker 的 Pool 收取。
   FE 每段逻辑执行的作业由 `coordination/jobs/scopes.rs` 登记和收取，见 ADR-0370。
   服务 carrier 与已有凭证的私有提交点仅在最小位置写
   `#[expect(clippy::disallowed_methods, reason = "...")]`（类型禁令用对应 lint），
   不用共享 crate 全局 allow 绕过；例外必须说明真实 join/退出或服务移交边界。见 ADR-0218。
 - Clippy 只读取离 crate 最近的一份 `clippy.toml`，不合并；修改根禁令时核对
-  `rpc-trust`、`control-runtime-core`、`worker-decisions` 的现有近邻限制并同步根清单，
+  `rpc-trust`、`worker-decisions` 的现有近邻限制并同步根清单，
   保留各自额外 API 限制。已核实的 FE 专用 crate 和测试基础设施以自身配置明确豁免；
   新增 BE 生产消费者或承担共享职责时，按实际依赖重新审查豁免和启动入口。
   `allow-invalid` 不证明某第三方方法已被匹配；第三方内部启动的范围和已知限制见 ADR-0218。
@@ -1485,11 +1486,10 @@ the guide differ.
 
 ## 9. Suggested Starting Points for Typical Changes
 
-- **工作签发、退出与启动入口**：先读 ADR-0218，再看
-  `novarocks/control-runtime/src/{exit_work.rs,exit_custody.rs,obligation.rs}`、
-  `novarocks/worker/src/host.rs`、
-  `novarocks/worker/src/control_runtime/node_execution_host/work_issuer.rs` 与
-  `novarocks/execution/worker/src/worker_task_execution/node_execution_host.rs`。
+- **工作签发、退出与启动入口** 见 ADR-0218 和 ADR-0378。
+  先看 `novarocks/worker/src/coordination/{ports,execution_job,shared}.rs`、
+  `novarocks/worker/src/host.rs` 和
+  `novarocks/execution/worker/src/worker_task_execution/execution_host/execution_job.rs`。
   Task 实际资源退出见 Execution `runtime/task/resources.rs`；
   sink、RF、exchange 与 scan 分别沿自身受控入口和原 join owner。
   裸启动禁令查根 `clippy.toml`，近邻配置不合并；先确认实际 owner 与生命周期，
@@ -1558,7 +1558,7 @@ the guide differ.
   [ADR-0251](docs/adr/ADR-0251-iceberg-maintenance-commits-by-operation.md)。
   FE 的 `connector/data_mutation.rs` 保管一次性计划和原发送证据，未知时在本句核对一次。
   `query_execution/write_session.rs` 按实际目标编码，Worker 在 `compiled_writer_binding.rs`
-  共享匹配同一配方和输入的准备结果。各 driver 独立打开文件。见 [ADR-0376](docs/adr/ADR-0376-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md)。
+  共享匹配同一配方和输入的准备结果。各 driver 独立打开文件。见 [ADR-0379](docs/adr/ADR-0379-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md)。
   单次发送结论由 `commit/attempt/observation.rs` 的 journal 拥有，prepared owner 在 `catalog/publication_send.rs`；冻结恢复载荷与桥接证据在 `commit/recovery.rs`、
   `commit/attempt/observation.rs`。REST CTAS 和普通 CREATE TABLE 由 `catalog/rest.rs` 选择最终位置。
   `catalog_control/staged_create/publication.rs` 在一次 assert-create 中发布 CTAS 初始化与追加。
@@ -1605,8 +1605,8 @@ the guide differ.
   FE 从 `novarocks/server/coordinator/src/coordination/writer/run.rs` 看单段执行的主循环，
   从 `coordination/supervision.rs` 看失效收尾，从 `coordination/running.rs` 看停机如何等待原任务退出。
   `query_execution/backend_execution_adapter.rs` 绑定原图，`task_execution/send/` 和
-  `task_execution/closing/` 负责真实发送及逐节点关闭。BE 侧看 `novarocks/worker/src/control_runtime/**`、
-  `novarocks/control-runtime/src/**`、`novarocks/control-runtime-core/src/**`、
+  `task_execution/closing/` 负责真实发送及逐节点关闭。BE 侧看 ADR-0378、
+  `novarocks/worker/src/coordination/**`、`novarocks/coordination/worker-decisions/src/**`、
   `novarocks/rpc/worker/src/task_protocol.rs` 与 `novarocks/execution/kernel/src/runtime/task/**`。
   保持 Installed/normal-close 的准确 edge-open 门与各域 Apply/Idempotent/Older/Conflict。
   每段执行只允许一个写者。写者失效后，监督层不得再读失败核心或重置远端清理预算。

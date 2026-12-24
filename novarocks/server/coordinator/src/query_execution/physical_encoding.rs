@@ -1346,7 +1346,9 @@ mod tests {
             sql,
             installed(&[&Value, &Aggregate]),
             SessionOptimizerSettings {
-                cbo_broadcast_node_mem_budget_bytes: Some(0.0),
+                join_distribution_type: Some(
+                    novarocks_sql::compiler::JoinDistributionType::Partitioned,
+                ),
                 ..SessionOptimizerSettings::default()
             },
         );

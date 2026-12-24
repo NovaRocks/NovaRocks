@@ -15,11 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Neutral admission intents. The embedding actor executes the port inline.
+//! Creation cost and neutral admission results.
 use novarocks_execution_types::operation::DomainFailureOutcome;
-use novarocks_execution_types::{
-    NodeExecutionRef, OperationDomainFailure, OperationOutcome, TaskIdentity,
-};
+use novarocks_execution_types::{OperationDomainFailure, OperationOutcome};
 use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -36,19 +34,6 @@ impl CreationCost {
             .checked_add(self.ingress_retained_bytes)?
             .checked_add(self.structural_bytes)
     }
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AdmissionNeed {
-    Preparation {
-        node_execution: NodeExecutionRef,
-        task: TaskIdentity,
-        generation: NonZeroU64,
-        bytes: u64,
-    },
-    NodeExecution {
-        node_execution: NodeExecutionRef,
-        generation: NonZeroU64,
-    },
 }
 /// The exact pre-Accepted refusal. Typed domain provenance remains intact
 /// through Creating settlement and entity replay; this carries no raw source.
@@ -70,14 +55,6 @@ impl From<OperationOutcome> for AdmissionRefusal {
         Self::Verdict(outcome)
     }
 }
-/// Only a synchronous multidimensional scope/ledger transaction is permitted.
-/// The returned reservation remains a scope-visible StepGuard until the entire
-/// step batch is transferred. This port must never bind a queue, run a callback,
-/// take a host lock, or wait for another actor. Unwind keeps guard custody.
-pub trait AdmissionPort {
-    fn try_reserve(&mut self, need: AdmissionNeed) -> Result<NonZeroU64, AdmissionRefusal>;
-}
-
 /// The host correlates this local request ordinal to the original runtime work.
 /// Distinct callers of the same operation keep independent reply deadlines.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

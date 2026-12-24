@@ -33,7 +33,7 @@ use novarocks_execution_types::{
 };
 use novarocks_memory::LocalMemoryManager;
 use novarocks_proto::novarocks as proto;
-use novarocks_worker::{FinalNodeExecutionEvidence, NodeExecutionHost, SharedFactsRequest};
+use novarocks_worker::{FinalNodeExecutionEvidence, SharedFactsRequest};
 use std::num::NonZeroUsize;
 
 struct ClosedPreparationFacts(Arc<NodeExecutionResources>);
@@ -158,7 +158,7 @@ impl ConnectorStorageResolver for NoStorage {
     }
 }
 
-impl NodeExecutionHost for ClosedPreparationFacts {
+impl crate::worker_task_execution::node_test_support::FixtureFacts for ClosedPreparationFacts {
     fn materialize(&self, request: SharedFactsRequest<'_>) -> Result<(), HostRejection> {
         assert_eq!(
             request.node_execution().query_execution_id(),
@@ -206,7 +206,7 @@ pub fn observe_original_worker_preparation(
     let health = runtime.execution_health();
     let producer_limits = crate::root_producer_pool::RootProducerLimits::try_new(1, 1, 1024 * 1024)
         .expect("fixture producer limits");
-    let data = crate::execution_test_support::test_worker_runtime();
+
     let pool = RootProducerPool::start(
         novarocks_worker::WorkerLocalActivity::with_clock(
             novarocks_execution::runtime::termination::Termination::worker(
@@ -214,13 +214,13 @@ pub fn observe_original_worker_preparation(
             ),
             Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
         ),
-        data.clone(),
+        crate::execution_test_support::test_worker_runtime(),
         producer_limits,
         &pool_service,
         health.clone(),
     )
     .unwrap();
-    let completion = TaskCompletionSupervisor::start(data);
+
     let capabilities = TaskInboundCapabilities::new();
     let mut host = WorkerTaskExecutionHost::new(
         compiler,
@@ -236,9 +236,8 @@ pub fn observe_original_worker_preparation(
             crate::execution_test_support::test_scan_stream_runtime(),
             memory.create_service_observation(),
         ),
-        completion,
     );
-    let observed_program = Arc::new(std::sync::OnceLock::new());
+    let observed_program = Arc::new(Mutex::new(HashMap::new()));
     host.test_prepared_program = Some(observed_program.clone());
     let host = Arc::new(host);
     let identity = TaskIdentity::new(
@@ -277,7 +276,7 @@ pub fn observe_original_worker_preparation(
     );
     let (installed, refusal, accounted_at_return) =
         observed_outcome.lock().unwrap().take().unwrap();
-    let program = observed_program.get().cloned();
+    let program = observed_program.lock().unwrap().remove(&identity);
     WorkerPreparationMemoryObservation {
         installed,
         program,

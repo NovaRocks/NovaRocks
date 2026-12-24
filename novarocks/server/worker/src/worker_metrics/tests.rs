@@ -157,100 +157,7 @@ fn exchange_json_requires_the_original_runtime_and_reports_its_exact_limits() {
     }
 }
 
-struct UnusedPreparationHost;
-
-impl novarocks_worker::NodeExecutionHost for UnusedPreparationHost {
-    fn materialize(
-        &self,
-        _: novarocks_worker::SharedFactsRequest<'_>,
-    ) -> Result<(), novarocks_worker::HostRejection> {
-        panic!("metrics fixture must not materialize a node execution")
-    }
-    fn release(
-        &self,
-        _: novarocks_execution_types::NodeExecutionRef,
-    ) -> novarocks_worker::FinalNodeExecutionEvidence {
-        panic!("metrics fixture must not release a node execution")
-    }
-    fn advance_shared_domain(
-        &self,
-        _: novarocks_execution_types::NodeExecutionRef,
-        _: &novarocks_execution_types::task_execution::operation::NodeExecutionDomainUpdate,
-    ) -> Result<(), novarocks_worker::HostRejection> {
-        panic!("metrics fixture must not advance a node execution")
-    }
-}
-
-impl novarocks_worker::TaskExecutionHost for UnusedPreparationHost {
-    fn close_node_execution_admission(&self, _: novarocks_execution_types::NodeExecutionRef) {}
-
-    fn forget_node_execution_admission(&self, _: novarocks_execution_types::NodeExecutionRef) {}
-    fn install_receiver(
-        &self,
-        _: &novarocks_execution_types::task_execution::descriptor::TaskDescriptor,
-        _: novarocks_execution_types::task_execution::creation::TaskCreationInput,
-        _preparation_stop: novarocks_worker::TaskPreparationContext<'_>,
-    ) -> Result<novarocks_worker::PreparedTaskInstallation, novarocks_worker::HostRejection> {
-        panic!("metrics fixture must not install a task")
-    }
-    fn remove_receiver(
-        &self,
-        _: &novarocks_execution_types::task_execution::descriptor::TaskDescriptor,
-    ) {
-    }
-    fn retire_receiver_checked(
-        &self,
-        _: &novarocks_execution_types::TaskDescriptor,
-        _: novarocks_worker::TaskIngressRetirement,
-    ) -> Result<(), novarocks_worker::HostRejection> {
-        panic!("metrics fixture must not retire a receiver")
-    }
-    fn install_inbound_capability(
-        &self,
-        _: &novarocks_execution_types::task_execution::descriptor::TaskDescriptor,
-    ) -> Result<(), novarocks_worker::HostRejection> {
-        panic!("metrics fixture must not install an inbound capability")
-    }
-    fn remove_inbound_capability(
-        &self,
-        _: &novarocks_execution_types::task_execution::descriptor::TaskDescriptor,
-    ) {
-    }
-    fn submit_runnable(
-        &self,
-        _: &novarocks_execution_types::task_execution::descriptor::TaskDescriptor,
-        _: novarocks_worker::TaskStatusReporter,
-    ) -> Result<Arc<dyn novarocks_worker::RunnableTask>, novarocks_worker::HostRejection> {
-        panic!("metrics fixture must not submit a task")
-    }
-    fn apply_task_domain(
-        &self,
-        _: &novarocks_execution_types::task_execution::descriptor::TaskDescriptor,
-        _: &novarocks_execution_types::task_execution::operation::TaskDomainUpdate,
-        _operation: novarocks_execution_types::TaskOperationId,
-    ) -> Result<novarocks_execution_types::TaskDomainApplication, novarocks_worker::HostRejection>
-    {
-        panic!("metrics fixture must not advance a task")
-    }
-}
-
-fn preparation_owner()
--> novarocks_worker_execution::worker_task_execution::node_test_support::RpcNodeFixture {
-    use novarocks_worker_execution::worker_task_execution::node_test_support::{
-        RpcNodeFixture, factory_from_host,
-    };
-    RpcNodeFixture::start_observed(
-        novarocks_cluster_types::testkit::worker_process_id(),
-        factory_from_host(Arc::new(UnusedPreparationHost)),
-        Arc::new(UnusedPreparationHost),
-        Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default()),
-        1,
-        None,
-        novarocks_worker_rpc::worker_node_projection::observation_projection(),
-    )
-}
-
-#[cfg(novarocks_dev_controls)]
+use crate::worker_test_support::preparation_owner;
 #[test]
 fn root_ownership_scrape_observes_original_node_and_omits_absent_samples_in_both_formats() {
     let absent = WorkerMetricsRegistry::new().unwrap();
@@ -358,13 +265,9 @@ fn preparation_without_owner_is_unavailable_in_both_formats() {
 }
 
 #[test]
-fn preparation_projects_exact_owner_ledger_in_both_formats() {
+fn preparation_projects_queue_and_workers_in_both_formats() {
     let owner = preparation_owner();
-    let snapshot = owner
-        .control
-        .try_preparation_snapshot()
-        .unwrap()
-        .expect("actual preparation owner sample");
+    let snapshot = owner.control.preparation_snapshot();
     let backend = WorkerMetricsRegistry::new()
         .expect("Backend metrics")
         .with_worker_node(owner.control.clone());
@@ -383,6 +286,7 @@ fn preparation_projects_exact_owner_ledger_in_both_formats() {
     for (resource, dimension, value) in [
         ("positions", "used", snapshot.positions),
         ("waiting", "used", snapshot.waiting),
+        ("oldest_wait_millis", "used", 0),
         ("queued_positions", "used", snapshot.queued_positions),
         ("workers", "used", snapshot.workers),
         ("workers", "limit", snapshot.worker_limit),
@@ -451,11 +355,6 @@ fn role_registry_excludes_foreign_registry_families() {
         .filter(|line| line.starts_with("novarocks_node_info{"))
         .collect::<Vec<_>>();
     assert_eq!(node_samples, [r#"novarocks_node_info{role="worker"} 1"#]);
-    assert!(
-        rendered.contains("novarocks_control_runtime_observation_available{source=\"counters\"} 0")
-    );
-    assert!(!rendered.contains("novarocks_control_runtime_inputs{"));
-    assert!(!rendered.contains("novarocks_control_runtime_inventory{"));
     assert!(rendered.contains("novarocks_saturation_source_available{source=\"exchange_slot\"} 0"));
 }
 
@@ -482,22 +381,16 @@ fn worker_projection_and_unavailable_exchange_are_rendered_in_both_formats() {
         );
     }
     assert!(rendered.contains("novarocks_worker_node_snapshot_available 1"));
-    assert!(
-        rendered.contains("novarocks_control_runtime_observation_available{source=\"counters\"} 1")
-    );
-    assert!(
-        rendered
-            .contains("novarocks_control_runtime_inputs{class=\"lifecycle\",resource=\"steps\"}")
-    );
-    assert!(
-        rendered.contains("novarocks_control_runtime_ledger{resource=\"blocking_lock_attempts\"}")
-    );
     for resource in [
         "active_tasks",
         "preparing_tasks",
         "preparing_bytes",
         "requests",
         "node_executions",
+        "queued_messages",
+        "queued_body_bytes",
+        "oldest_message_millis",
+        "oldest_update_millis",
     ] {
         assert!(
             rendered.contains(&format!(
@@ -508,12 +401,6 @@ fn worker_projection_and_unavailable_exchange_are_rendered_in_both_formats() {
     }
     let json = render_metrics_json(&backend).expect("render Backend JSON");
     let rows: serde_json::Value = serde_json::from_str(&json).expect("valid JSON");
-    assert!(rows.as_array().is_some_and(|rows| rows.iter().any(|row| {
-        row["tags"]["metric"] == "novarocks_control_runtime_inputs"
-            && row["tags"]["class"] == "control"
-            && row["tags"]["resource"] == "steps"
-            && row["value"].as_f64().is_some_and(|value| value >= 0.0)
-    })));
     assert!(rows.as_array().is_some_and(|rows| rows.iter().any(|row| {
         row["tags"]["metric"] == "novarocks_protocol_retention"
             && row["tags"]["owner"] == "control"
@@ -531,6 +418,10 @@ fn worker_projection_and_unavailable_exchange_are_rendered_in_both_formats() {
         "preparing_bytes",
         "requests",
         "node_executions",
+        "queued_messages",
+        "queued_body_bytes",
+        "oldest_message_millis",
+        "oldest_update_millis",
     ] {
         assert!(
             rows.as_array()

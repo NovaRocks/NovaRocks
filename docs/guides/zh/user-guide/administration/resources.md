@@ -56,7 +56,7 @@ task.termination-timeout=1m
 
 - coordinator 在失败或取消之后限制本地等待。计时从最早胜出的原因开始，已有更早的清理截止点或排空期限就取早。远端清理的重试窗口由 `query.remote-task.max-error-duration` 给出，增加本地等待时间不能延长已开始的远端清理。到点可以归还原许可，未退出的工作由原任务或回收器继续处理。
 - 已成功结算的语句在残余已交接且进入本地清理后才开始计时。超期的本地 GC 不改写成功结果。正常分页、慢客户端产生的背压和单纯的远端等待不触发这项计时。
-- worker 在原位置观察停止中的 Task、参与和 Root producer。到点仍未停止的工作记为已分离，排空不再等待该项。原槽和资源仍可被占用，真实退出前不会据超时生成退休或收敛回执。
+- worker 分别观察停止中的 Task、节点执行和 Root 生产者。父项只等待同一个子项时，分离只计子项。到点仍未停止的工作记为已分离，排空不再等待该项。原槽和资源仍可被占用，真实退出前不会据超时生成退休或收敛回执。
 
 `query.max-run-time` 仍决定语句的执行期限，默认 `100d`。`query.client.timeout` 仍限制客户端空闲时间。缩短本地终止期限不会让正常查询更早超时，也不会强制停止线程或撤回已交接的外部操作。出现分离时按[指标与原查询日志](metrics-migration.md#按查询定位)核对实际影响。
 
@@ -69,6 +69,8 @@ Data 和 Control 使用各自的监听与运行时。连接绑定到准确的进
 估算文件描述符及认证开销。读取最终 Task 信息和参与的运行时过滤器信息走短观察连接。
 HTTP/2 保活间隔和超时默认各 60 秒。断网检测结束后才开始计算无订阅时间。
 同一连接的其他查询、连接 PING 和已替换订阅的迟到退出都不能刷新这次参与的活性。
+对通过身份和授权核对的访问，worker 记录到达时间。即使更新随后被拒绝，该次访问仍计入。
+排队本身不延长期限。检查放弃前，worker 先处理本轮已收到的恢复订阅。
 连接、流和实际响应数据各自保留到退出。部署同版角色即可获得 Root 支持，放置仍核对身份、
 版本和目录清单。准备线程数、Root 存储及消息设置由实际使用方管理。
 
@@ -91,60 +93,47 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 coordinator 的 `novarocks_worker_registrations` 计全部已登记 Control 地址，
 `novarocks_eligible_workers` 单独报告可放置数。按 [指标迁移表](metrics-migration.md) 更新抓取、告警和仪表盘查询。
 
-worker management HTTP 的 `/metrics` 或 `/metrics?type=json` 提供当前 RPC 准入的具名读数。
-`novarocks_rpc_lane_streams` 的 incoming 方向记录实际入站流。排查提交积压时先看 submission，
-再看 `novarocks_worker_ingress_handoff_blocked` 各来源是否仍在等待原件交接。
-`novarocks_rpc_data_jobs` 按方法记录仍占用阻塞线程位置的作业，
-`novarocks_rpc_data_job_events_total` 的 full 事件记录作业繁忙。
-`novarocks_rpc_ingress_slots{class,phase,dimension}` 记录 control、exchange_control 和 root_result 的活动。
-`novarocks_rpc_response_backings` 分别观察响应体和底层 DATA 引用。
-`novarocks_worker_node_resources{resource}` 显示实际任务、准备输入、请求及节点执行。
-结合 `novarocks_rpc_ingress_last_progress_unixtime_seconds`、`novarocks_rpc_ingress_rejections_total`、
-`novarocks_rpc_async_first_poll_lag_seconds` 与 `novarocks_rpc_blocking_queue_wait_seconds`
-分辨入口期限、报文超限、首次调度和阻塞作业等待。
-Worker 不再有全局任务注册表锁观察指标。
-`novarocks_control_plane_pollers{worker,resource}` 从原 poller 读取阶段、
-单调时间、Core/host 推进和 timer 观察；阶段 5 只表示循环退出，不证明已 join。
+在 worker 管理端口读取 `/metrics` 或 `/metrics?type=json`。创建或更新变慢时，按请求经过的阶段排查。
 
-只有 worker（BE）导出 `novarocks_control_runtime_*`。coordinator（FE）上缺少这组指标是预期行为。
-`novarocks_control_runtime_inputs{class,resource}` 观察各输入类别的实际步数、
-工作量、panic 与时间采样。`handoff_to_step` 包含入锁前交接等待，`step_elapsed`
-使用单调时钟记录经过的时间。没有时间来源时不输出时长。
-`novarocks_control_runtime_ledger{resource}` 与
-`novarocks_control_runtime_capacity_refusals{reason}` 分别保留账本锁竞争、
-Scope 失效和按类型分类的容量事务结果。`exhausted` 仍是普通背压，不产生新的失败政策。
-`novarocks_control_runtime_inventory{resource}` 直接遍历原账本，每次 scrape 最多
-访问 256 条记录，只有本轮完整遍历才输出新观测区间。其起止时间、访问数与
-`novarocks_control_runtime_observation_available{source}` 一起判断。
-跨页结果覆盖整个观测区间。遍历未完成或返回 busy 时，指标缺失，不用缓存或零填补。
-库存诊断失败由 `novarocks_control_runtime_observation_errors{source,reason}`
-保留准确类别，该区间不输出，其它原指标仍可采集。
-Work 的 queued/started/body-exited 阶段与原 Report/owned-position 库存分别列出；
-queued 不等于实际执行器排队，body 退出也不等于报告已消费或额度已归还。
-`novarocks_protocol_retention{owner,resource}` 按 `node_execution`、`control` 和 `inbound`
-区分记录。删除旧票据的库存和重放面板。参与目录、执行中的 Task 和实际持有的资源分别观察。
-`compact_node_executions` 来自同原 Core 已提交的压缩事实；`failed_custodians` 来自实际失败
-保管者，冷 Core 后失败时二者可以重叠。失败 Core 未提供的 `decided_task_records`
-明确不可用，不从目录数或 Task 地址反推。`control{directory_records}` 仅是 Root 原目录行数，
-不等同于保留 Context 数。
-`metadata_bytes_estimate` 仅为定义范围内的结构估计：Core 的 inline header/key/value、
-冷 Core 已决定 Task 的 inline 记录，以及 inbound 原 Vec capacity / sources slice / closes
-slice 结构尺寸；不计 Arc 共享 backing、BTree/HashMap 节点、allocator overhead 或 RSS。
-`indirect_backing_bytes_available=0` 明确表示这些额外字节未知，不是零字节。
-估计溢出时 `metadata_bytes_estimate_available=0` 并省略值。失败 custodian 只估计同原
-retirement identity/origin；未检查的 Core 内容仍未知，不能据此声称完整内存归属。
-`novarocks_protocol_retention_snapshot_available{owner}` 区分缺失、busy 或 poisoned
-owner；不可用时省略该 owner 数值，不能用上次读数或零替代。跨 owner 采样不是原子快照，
-记录与估计均不授准入容量、不触发提前淘汰，也不能作为物理退出证明。
-`novarocks_task_preparation_snapshot_available` 为 1 时，本次 scrape 含有
-实际准备输入、等待作业与运行线程的独立样本。Accepted 只表示已接管，
-出队、Installed 或终止回执都不能证明输入已被释放。
-缺失采样 owner 或独立采样锁忙时，该指标为 0 并省略该族数值；不能解释成零占用
-或沿用旧读数，也不能推断整个控制面被锁住。Root ownership、execution quiescence、
-control plane 与 admission 各有自己的 availability 指标和采样边界。
-`novarocks_execution_quiescence{resource}` 区分原执行责任与冷 Context/Root
-元数据，`novarocks_root_ownership{resource}` 观察实际通道与 holder。
-跨 owner 采样不构成原子快照，任何 gauge 也不签发业务收敛或退款证明。
+1. 在 **RPC 入口**查看 `novarocks_rpc_lane_streams` 的 `incoming` 方向和
+   `novarocks_rpc_ingress_slots{class,phase,dimension}` 中的 `control`、`exchange_control` 和 `root_result`。
+   对照 `novarocks_rpc_ingress_last_progress_unixtime_seconds`、`novarocks_rpc_ingress_rejections_total`、
+   `novarocks_rpc_async_first_poll_lag_seconds` 与 `novarocks_rpc_blocking_queue_wait_seconds`，
+   区分入口期限、报文超限、首次调度和阻塞作业等待。`novarocks_rpc_response_backings` 分开统计响应体和底层 DATA 引用。
+   `novarocks_rpc_data_jobs` 记录占用位置的数据作业，`novarocks_rpc_data_job_events_total` 的 `full` 只针对
+   [受数据作业限制的方法](../configuration/roles.md#配置-worker)。Task 创建和更新不受这项限制。
+2. 排查**节点执行队列**时，先确认 `novarocks_worker_node_snapshot_available=1`，再查看 `novarocks_worker_node_resources{resource}`。
+   `queued_messages`、`queued_body_bytes` 汇总各节点执行队列内的消息数和正文字节数。
+   `oldest_message_millis` 是最老消息已等待的毫秒数，`oldest_update_millis` 是耗时最长的在途更新已用的毫秒数。
+   对照 `requests`、`node_executions`、`active_tasks`、`preparing_tasks` 和 `preparing_bytes` 判断影响范围。
+   这些读数只供诊断，队列积压不会触发创建或更新回忙。
+3. 排查 **Task 准备**时，先确认 `novarocks_task_preparation_snapshot_available=1`，再查看
+   `novarocks_task_preparation{resource,dimension}`。在 `dimension="used"` 下，
+   `waiting` 和 `queued_positions` 都是排队数，`oldest_wait_millis` 是队首等待的毫秒数。
+   比较 `workers` 的 `used` 和 `limit`，判断[准备线程](../configuration/runtime-keys.md#novarocksruntimetask-preparation-max-workers)是否全部忙碌。
+   `positions`、`bytes` 包含排队、正在准备和准备失败后仍在回滚的工作。取消尚在排队的准备会立即归还位置和字节。
+   `withdrawn` 和 `exited` 使用 `dimension="total"`，分别记录累计撤回数和退出数。
+
+**等待清理时**，按[分离工作](metrics-migration.md#查询停止后仍在运行的工作)核对仍在运行的工作。
+`novarocks_execution_quiescence{resource}` 分列执行活动与节点、Root 记录，
+`novarocks_root_ownership{resource}` 观察通道与实际持有的引用。Task 终态和节点记录数都不能证明作业已退出。
+有 DEBUG 日志时，按同一 Task 核对 `Task drivers stopped`、`Task execution retired` 和
+`Task execution job exited`，分别判断 Driver 组是否停止、资源是否退休和执行作业是否退出。
+节点写者失效时，按节点身份查看 ERROR 日志中的未退出作业数和受影响 Task 的阶段。
+
+`novarocks_protocol_retention{owner,resource}` 按来源显示保留的协议记录。
+
+- `node_execution` 的 `compact_node_executions` 统计已退休资源的节点记录，`decided_task_records` 统计其中的 Task 记录。
+  `failed_custodians` 统计写者失效的节点执行，可能与前者重叠。
+- `control` 的 `directory_records` 与 `coordinator_fences` 分别统计控制目录记录和协调者围栏。
+- `inbound` 统计入站授权与关闭记录。
+
+`metadata_bytes_estimate` 估算上述记录的内联结构大小，未覆盖间接引用、容器节点和分配器开销。
+`indirect_backing_bytes_available=0` 表示间接存储字节数未知。估算溢出时
+`metadata_bytes_estimate_available=0` 并省略对应值。估算值不代表进程驻留量，也不决定准入或提前淘汰。
+按 `novarocks_protocol_retention_snapshot_available{owner}` 检查各来源是否可用。
+各类快照独立采集，缺失时应保留未知状态，避免沿用上次读数或补零。
+
 `novarocks_saturation_source_available` 对尚未接入此读数面的 Exchange slot
 与内存账本报告 unavailable（值为零），不能把它解释成这些资源空闲。
 
@@ -305,7 +294,8 @@ coordinator 按需投影并保留快照批次，记录实际在用字节和峰�
 
 每个 worker 上的 Root 和远端交换分别使用 `sink.max-buffer-size` 作为输出水位，默认 32 MiB。
 Root 按未确认段的实际容量累计。达到水位时暂停新输入和下一段，已有输入可交出首段。
-客户端确认后，队列扣除已确认前缀。发送方还持有的引用继续占用实际内存，直到最后一个引用释放。
+末页发布、编码器退出且节点已接手通道后，Root Task 可以成功退出，无须等待 FE 确认末页。
+节点继续保管通道，FE 可以读取并确认结果。收到确认后，队列扣除已确认前缀。发送方还持有的引用继续占用实际内存，直到最后一个引用释放。
 输入、编码和在建段计入原 Task 的内存。单段正文仍受协议的 1 MiB 限制。
 
 大名称列举和取消演练使用相同的 worker 配置，核对 257 个名称共 16777217 字节的完整结果、取消与实际退出。

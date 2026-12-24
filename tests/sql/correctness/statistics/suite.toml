@@ -23,11 +23,13 @@ explicit_only = false
 catalogs = ["ice_rest"]
 
 [case_conditions.collect_on_write_snapshot_truth]
+spark = true
 explicit_only = false
 catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.iceberg_statistics_puffin_read_by_spark]
+spark = true
 explicit_only = false
 catalogs = ["ice_rest"]
 

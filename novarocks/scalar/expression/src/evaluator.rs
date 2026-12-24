@@ -398,9 +398,11 @@ impl CompiledExpressionInstance {
             .root(root)
             .ok_or_else(|| invalid("missing actual compiled expression root"))?;
         let input = compiled_root.scope;
-        program
-            .scope(input)
-            .ok_or_else(|| invalid("root input scope has no frozen layout"))?;
+        if !matches!(input, RootScope::AggregateCallback(_)) {
+            program
+                .scope(input)
+                .ok_or_else(|| invalid("root input scope has no frozen layout"))?;
+        }
         let root_use = compiled_root.use_id;
         let flow = program.control_flow();
         let definitions = program.definitions();
@@ -567,6 +569,67 @@ impl CompiledExpressionInstance {
             dictionary_dependencies: None,
         })
     }
+    /// Aggregate callbacks have their own one-row invocation domain. Only
+    /// the two checked lambda parameters are visible, including in Final.
+    pub fn evaluate_aggregate_callback<R>(
+        &mut self,
+        parameters: &novarocks_functions::LambdaBodyBatch,
+        control: &dyn KernelEvaluationControl,
+        host: &mut dyn ScalarCallHost<Refusal = R>,
+    ) -> Result<SelectedValues<'static>, ExprEvaluationFailure<R>> {
+        if self.failed {
+            return Err(KernelFailure::InstanceFailed.into());
+        }
+        let observed = ObservedControl {
+            original: control,
+            refused: AtomicBool::new(false),
+            operation_aborted: AtomicBool::new(false),
+        };
+        let mut work = Work {
+            control: &observed,
+            pending: 0,
+            scalar_host: Some(host),
+        };
+        let result = (|| {
+            observed.checkpoint(0)?;
+            let batch = arrow::record_batch::RecordBatch::try_new_with_options(
+                Arc::new(arrow::datatypes::Schema::empty()),
+                vec![],
+                &arrow::record_batch::RecordBatchOptions::new().with_row_count(Some(1)),
+            )
+            .map_err(|_| invalid("invalid callback domain"))?;
+            let input = FrameInput::new(EvaluationInput::Batch {
+                batch: &batch,
+                source: None,
+            });
+            let selection = Selection::all(1);
+            let result = guarded::evaluate_tree(
+                &self.program,
+                self.root,
+                input,
+                self.input,
+                selection,
+                selection,
+                novarocks_functions::ScalarInvocationActivation::Activated,
+                &mut self.instances,
+                &mut self.json_constants,
+                self.allocator.as_ref(),
+                None,
+                Some(parameters),
+                &mut work,
+            )?;
+            match result {
+                guarded::TreeOutput::Value(Value::Selected(output)) => Ok(output),
+                _ => Err(invalid("aggregate callback did not return selected values").into()),
+            }
+        })();
+        let result = work.finish_evaluation(result);
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
     /// Evaluate a checked root in the actual domain authored by its caller.
     /// Selected output carries only the independent demand lifetime.
     pub fn evaluate<'a, R>(
@@ -909,6 +972,7 @@ impl CompiledExpressionInstance {
             &mut self.json_constants,
             self.allocator.as_ref(),
             dictionary,
+            None,
             work,
         )?;
         let result = match result {

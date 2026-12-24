@@ -31,6 +31,7 @@ use crate::optimizer::operator::{
 };
 use crate::optimizer::property::DistributionSpec;
 use crate::optimizer::search::{EnforcerInfo, Winner};
+use crate::optimizer::statistics::Statistics;
 use crate::planner::optimizer_bridge::scalar::intern_typed;
 use arrow::datatypes::DataType;
 
@@ -515,7 +516,8 @@ fn extract_scan_output_columns_reject_missing_required_occurrence() {
     scan.columns = vec![present];
     scan.required_columns = Some(vec![ColumnId::new_for_test(99)]);
 
-    let error = scan_output_columns(&scan)
+    let error = scan
+        .output_columns()
         .expect_err("missing scan pruning metadata must fail closed during extraction");
     assert!(error.to_string().contains("has no exact source occurrence"));
 }

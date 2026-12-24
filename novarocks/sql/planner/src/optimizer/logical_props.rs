@@ -17,12 +17,10 @@
 
 //! Logical-property derivation for optimizer Memo groups.
 
-use std::collections::HashMap;
-
 use super::memo::{GroupId, LogicalProperties, MExpr, Memo};
 use super::operator::Operator;
 use super::property::ColumnIdSet;
-use super::statistics::{ColumnStatistic, Confidence};
+use super::statistics::Statistics;
 use crate::column_id::ColumnId;
 use crate::common::{BinOp, JoinKind, OutputColumn};
 use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode};
@@ -32,40 +30,24 @@ pub(crate) fn derive_for_group(
     memo: &Memo,
     group_idx: GroupId,
     output_columns: Vec<OutputColumn>,
-    row_count: f64,
-    row_count_confidence: Confidence,
-    column_statistics: HashMap<ColumnId, ColumnStatistic>,
+    stats: Statistics,
 ) -> LogicalProperties {
     let group = &memo.groups[group_idx];
     let expr = group.logical_exprs.first().or(group.physical_exprs.first());
     let Some(expr) = expr else {
-        let mut props = LogicalProperties::new(output_columns, row_count);
-        props.row_count_confidence = row_count_confidence;
-        props.column_statistics = column_statistics;
-        return props;
+        return LogicalProperties::from_statistics(output_columns, stats);
     };
-    derive_for_expr(
-        expr,
-        memo,
-        output_columns,
-        row_count,
-        row_count_confidence,
-        column_statistics,
-    )
+    derive_for_expr(expr, memo, output_columns, stats)
 }
 
 pub(crate) fn derive_for_expr(
     expr: &MExpr,
     memo: &Memo,
     output_columns: Vec<OutputColumn>,
-    row_count: f64,
-    row_count_confidence: Confidence,
-    column_statistics: HashMap<ColumnId, ColumnStatistic>,
+    stats: Statistics,
 ) -> LogicalProperties {
     let output_ids = output_id_set(&output_columns);
-    let mut props = LogicalProperties::new(output_columns, row_count);
-    props.row_count_confidence = row_count_confidence;
-    props.column_statistics = column_statistics;
+    let mut props = LogicalProperties::from_statistics(output_columns, stats);
 
     match &expr.op {
         Operator::LogicalFilter(filter) => {

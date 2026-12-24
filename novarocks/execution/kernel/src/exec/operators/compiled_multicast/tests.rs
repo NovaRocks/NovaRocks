@@ -402,7 +402,7 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
         driver_step::DriverTurn,
         global_driver_executor::{
             DriverGroupCompletion, DriverGroupStoppedFact, DriverRunner, GlobalDriverExecutor,
-            completion_custody::Callback,
+            stop_callback::Callback,
         },
         task_context::TaskContext,
     };
@@ -521,7 +521,7 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
         let (stopped_tx, stopped_rx) = mpsc::channel();
         let mut finisher: Option<Callback<DriverGroupStoppedFact>> =
             Some(Box::new(move |stopped| {
-                stopped_tx.send(stopped.clone()).is_ok()
+                let _ = stopped_tx.send(stopped.clone());
             }));
         completion.bind_resources_finisher(&mut finisher).unwrap();
         let runner = |id, operators| {

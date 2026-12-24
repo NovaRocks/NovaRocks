@@ -188,7 +188,7 @@ pub(crate) fn jdbc(
     args.extend([
         "--entrypoint",
         "java",
-        image.image_id.as_ref().unwrap_or(&image.alias),
+        image.bound_id()?,
         "--class-path",
         "/probe/driver.jar",
         "/probe/IdentityProbe.java",

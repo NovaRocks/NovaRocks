@@ -111,3 +111,53 @@ fn package_refusal(path: FieldPath, error: ResourceModelError) -> ProtocolError 
         ),
     }
 }
+
+/// Project each decoded create separately after the whole batch has passed
+/// carrier preflight. A projection refusal belongs to this operation alone.
+pub(crate) fn project_create(
+    request: &novarocks_execution_types::CreateTask,
+    input: &novarocks_execution_types::TaskCreationInput,
+    retained_bytes: usize,
+) -> Result<novarocks_worker::TaskCreationProjection, novarocks_execution_types::OperationOutcome> {
+    novarocks_worker::TaskCreationProjection::project(request, input, retained_bytes)
+}
+
+#[cfg(all(test, target_pointer_width = "64"))]
+mod tests {
+    use super::project_create;
+    use novarocks_execution_types::{
+        AttemptId, CreateTask, ExchangeTopology, FrozenBytes, OperationOutcome, QueryExecutionId,
+        QueryId, StageId, TaskCreationInput, TaskDescriptor, TaskId, TaskIdentity,
+        testkit::task_operation_id,
+    };
+    use std::num::NonZeroUsize;
+
+    #[test]
+    fn an_overflow_refuses_only_the_current_create() {
+        let task = TaskIdentity::new(
+            QueryExecutionId::new(QueryId::new(11, 13), AttemptId::new(1).unwrap()).unwrap(),
+            StageId::new(1).unwrap(),
+            TaskId::new(1).unwrap(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+        );
+        let project = |retained| {
+            let request = CreateTask::new(
+                task_operation_id(),
+                TaskDescriptor::new(
+                    task,
+                    novarocks_cluster_types::testkit::coordinator_process_id(),
+                    NonZeroUsize::MIN,
+                    ExchangeTopology::default(),
+                ),
+            );
+            let input = TaskCreationInput::new(FrozenBytes::freeze_encoded(vec![1]));
+            project_create(&request, &input, retained)
+        };
+        assert!(project(1).is_ok());
+        assert!(matches!(
+            project(usize::MAX),
+            Err(OperationOutcome::ResourceExhausted)
+        ));
+        assert!(project(3).is_ok());
+    }
+}

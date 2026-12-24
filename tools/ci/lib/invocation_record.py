@@ -106,6 +106,8 @@ def start(root, repo, kind, name, units, argv, spec=None, environment=None, *, r
               'seq': seq, 'kind': kind, 'name': name, 'units': units, 'argv': argv,
               'cwd': str(repo.resolve()), 'started_at': now(), 'platform': execution_platform(),
               'env': declared_environment, 'programs': {'executor': files.get('executor'), 'primary': primary}}
+    if kind == 'system-scenario' and 'declaration' in spec:
+        record['declaration'] = spec['declaration']
     if 'native_command' in spec:
         record['native_argv'] = native_argv
     if materials is not None:
@@ -211,6 +213,8 @@ def cleanup_facts(kind, materials):
         refs.append(str(path))
         return monitor_cleanup(path)
     if kind == 'system-scenario':
+        if materials.get('process_cleanup'):
+            add(monitor(materials['process_cleanup']))
         teardown = materials.get('teardown')
         refs += [str(teardown)] if teardown else []
         try:
@@ -347,6 +351,8 @@ def sql_selection(repo, name, argv, files):
     declared = {}
     for suite in document['suites']:
         for case in suite['cases']:
+            if case['id'] in declared:
+                raise ValueError(f"duplicate native SQL unit {case['id']}")
             if not case['disabled_reason']:
                 declared[case['id']] = case['conditions'].get('env_inputs')
     return list(declared), {
@@ -384,8 +390,13 @@ def main():
         argv = options.argv[1:] if options.argv[:1] == ['--'] else options.argv
         spec = json.loads(Path(options.spec).read_text()) if options.spec else {}
         if options.kind == 'sql-suite':
-            selected, sql_spec = sql_selection(options.repo, options.name, argv, command_inputs(argv))
-            if options.unit and set(options.unit) != set(selected):
+            if 'bound_argv' in spec:
+                if spec.pop('bound_argv') != argv:
+                    raise ValueError('SQL arguments differ from the bound selection')
+                selected, sql_spec = spec.pop('units'), {}
+            else:
+                selected, sql_spec = sql_selection(options.repo, options.name, argv, command_inputs(argv))
+            if options.unit and sorted(options.unit) != sorted(selected):
                 raise ValueError('explicit invocation units differ from the native SQL selection')
             options.unit = selected
             spec.update(sql_spec)

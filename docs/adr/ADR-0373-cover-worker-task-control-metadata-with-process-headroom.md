@@ -15,9 +15,9 @@ provenance:
 code-anchors:
   - "novarocks/coordination/worker-decisions/src/node_execution.rs (NodeExecutionCore)"
   - "novarocks/coordination/worker-decisions/src/observation.rs (ObservationSource::publish, CoveredSubscriberState::note_change)"
-  - "novarocks/coordination/worker-decisions/src/node_execution/compact.rs (NodeExecutionCore::finish_compaction)"
+  - "novarocks/coordination/worker-decisions/src/node_execution/completion.rs (NodeExecutionCore::compact)"
   - "novarocks/resource/memory/src/pressure.rs (target, decide)"
-  - "novarocks/worker/src/control_runtime/node.rs (protect_process_memory)"
+  - "novarocks/worker/src/coordination/process_memory.rs (WorkerTaskControl::protect_process_memory)"
 ---
 
 ## 问题

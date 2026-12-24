@@ -28,6 +28,7 @@ from unittest import mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'lib'))
 import invocation_record as record
+import sql_dispatch
 import identity_snapshot
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from verification import models
@@ -50,7 +51,7 @@ class Records(unittest.TestCase):
             compiler.chmod(0o755)
         env["PATH"] = str(root) + os.pathsep + env["PATH"]
         stages = [item for item in models.run.stage_declarations(repo)["stages"] if item.get("mode")]
-        self.assertCountEqual([stage["mode"] for stage in stages], ["loom", "loom", "loom", "miri"])
+        self.assertCountEqual([stage["mode"] for stage in stages], ["loom", "loom", "miri"])
         with mock.patch.object(models.run, 'stage_argv', return_value=[sys.executable, '-c', 'pass']), \
              mock.patch.object(models.run, 'stage_spec', return_value={}):
             for stage in stages:
@@ -122,6 +123,25 @@ class Records(unittest.TestCase):
         self.assertNotEqual(path,second)
         value=json.loads(record.finish(second,-15).read_text())
         self.assertEqual(value['exit'],{'code':-15,'signal_inferred':'SIGTERM'})
+
+    def test_system_supervision_and_native_conditions_precede_spawn(self):
+        unit = 'system-scenario:fixture'
+        command = ['/runner', '--only', 'fixture']
+        wrapper = ['python3', 'test-run.py', 'functional-side', '--output', 'owner', '--', *command]
+        materials = dict(process_exit='owner/executor.json', process_cleanup='owner/cleanup-summary.json')
+        spec = dict(native_command=command, declaration=dict(env_inputs=[]), env_inputs_by_owner={unit: []},
+                    batch_requirements=[dict(launch_profile='performance', members=[unit])])
+        path = record.start(self.root, self.root, 'system-scenario', 'fixture', [unit],
+                            wrapper, spec, materials=materials)
+        started = json.loads(path.read_text())
+        self.assertEqual(started['argv'], wrapper)
+        self.assertEqual(started['native_argv'], command)
+        self.assertEqual(started['declaration'], spec['declaration'])
+        self.assertEqual(started['batch_requirements'], spec['batch_requirements'])
+        self.assertEqual(started['materials'], materials)
+        final = json.loads(record.finish(path, 0, materials=materials, wrapper_code=2).read_text())
+        self.assertEqual(final['exit']['code'], 0)
+        self.assertEqual(final['wrapper_exit'], 2)
 
     def test_spawn_failure_has_no_native_exit(self):
         path=record.start(self.root,self.root,'system-scenario','fixture',[],['missing'])
@@ -195,6 +215,30 @@ class Records(unittest.TestCase):
         argv=['env','-u','NOVA_FIXTURE_RUN_STORAGE','NOVA_FIXTURE_RUN_CONTEXT=actual','runner']
         self.assertEqual(record.effective_environment(argv,{'NOVA_FIXTURE_RUN_STORAGE':'outer'}),
                          {'NOVA_FIXTURE_RUN_CONTEXT':'actual'})
+
+    def test_whole_sql_dispatch_is_checked_against_native_scope(self):
+        (self.root/'sql').mkdir()
+        def unit(suite, name, explicit):
+            return ('sql-case:' + suite + '/' + name,
+                    dict(active=True, explicit=explicit, inputs=[], mv=False))
+        scope = dict(a=dict([unit('a','x',True),unit('a','y',False)]),
+                     b=dict([unit('b','z',True)]))
+        with self.assertRaises(OSError):
+            sql_dispatch.discover(self.root, 'full', ['a', 'b'])
+        (self.root/'declarations.json').write_text(json.dumps(dict(ok=True, sql_scope=scope)))
+        for names in [['a'], ['a','a','b'], ['c','b']]:
+            with self.assertRaises(ValueError):
+                sql_dispatch.discover(self.root, 'full', names)
+        sql_dispatch.discover(self.root, 'full', ['a','b'])
+        with self.assertRaises(ValueError):
+            sql_dispatch.dispatched(self.root)
+        for wrong in [['sql-case:a/y'], ['sql-case:a/x']*2, ['sql-case:a/y','sql-case:b/z']]:
+            with mock.patch.object(sql_dispatch, 'sql_selection', return_value=(wrong, {})), self.assertRaises(ValueError):
+                sql_dispatch.bind(self.root, 'a', 'true', ['runner'])
+        duplicate = dict(id='sql-case:a/x', disabled_reason=None, conditions={})
+        doc = dict(suites=[dict(cases=[duplicate,duplicate])])
+        with mock.patch.object(record.subprocess, 'run', return_value=mock.Mock(stdout=json.dumps(doc))), self.assertRaisesRegex(ValueError, 'duplicate'):
+            record.sql_selection(self.root, 'a', ['runner'], dict(executor='runner'))
 
     def test_sql_selection_uses_native_cases_and_actual_environment(self):
         runner=self.root/'runner'

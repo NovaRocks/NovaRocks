@@ -169,13 +169,28 @@ class Collection(unittest.TestCase):
     def test_system_native_fail_and_pass_both_need_complete_cleanup(self):
         for failed in (False, True):
             value = self.fixture()
-            path = value.system(code=int(failed), outcome="failed" if failed else "passed")
+            path = value.system(code=int(failed), attempt_id=value.root.name, outcome="failed" if failed else "passed")
             invocation = json.loads(path.read_text())
             invocation["attempt_id"] = value.root.name
             value.put("invocations/0001-test.json", invocation)
             self.assertTrue(check("invocation", path, int(failed))["safe_to_continue"])
             value.put("scenario-teardown.json", {"schema": 1, "fixture": {"teardown": {"status": "failed"}}, "cluster": {"shutdown": "ok"}})
             self.assertFalse(check("invocation", path, int(failed))["safe_to_continue"])
+
+    def test_system_collection_requires_only_assertions_and_independent_settlement(self):
+        for sources in (['assertion'], [], ['assertion', 'service'], ['assertion', 'cleanup'],
+                        ['preparation'], ['driver'], ['timeout'], ['observation'], ['unknown']):
+            with self.subTest(sources=sources):
+                value = self.fixture()
+                path = value.system(code=1, outcome='failed', attempt_id=value.root.name, sources=sources)
+                result = check('invocation', path, 1)
+                self.assertEqual(result['safe_to_continue'], sources == ['assertion'], result)
+                if not sources:
+                    self.assertIn('System unknown failure: system-scenario:test', result['blockers'])
+                data = json.loads(path.read_text())
+                data['wrapper_exit'] = 2
+                value.put(path, data)
+                self.assertFalse(check('invocation', path, 1)['safe_to_continue'])
 
     def test_system_unknown_cancelled_and_contradictory_results_stop(self):
         for code, outcome in ((0, "Passed"), (1, "passed"), (0, "failed"), (137, "failed"), (23, "failed")):
@@ -186,6 +201,18 @@ class Collection(unittest.TestCase):
         path = value.system()
         (value.root / "scenario-teardown.json").unlink()
         self.assertFalse(check("invocation", path, 0)["safe_to_continue"])
+
+    def test_only_settled_assertions_allow_collection_after_exit_one(self):
+        value = self.fixture()
+        for source in ('assertion', 'service', 'preparation'):
+            records = value.sql(sql_evidence_version=1)
+            records[2].update(status='fail', failure=dict(source=source, statement_index=7))
+            records[2]['oracle'] = dict(records[2]['oracle'], executed=[dict(step=1,kind='expected_error',outcome='fail')])
+            records[-1]['exit_code'] = 1
+            result = check('sql', value.sql_file(records), 1)
+            self.assertEqual(result['safe_to_continue'], source == 'assertion', result)
+            if source == 'service':
+                self.assertIn('SQL service failure: sql-case:s/a', result['blockers'])
 
     def test_sql_native_failure_continues_without_a_disposition(self):
         value = self.fixture()

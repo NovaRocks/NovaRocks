@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0376
+  - id: ADR-0379
     scope: "Statement ownership of the data mutation plan and reconciliation evidence."
-    link: "ADR-0376-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md"
+    link: "ADR-0379-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md"
   - id: ADR-0251
     scope: "Fixed-base planning and the no-rebase retry rule for main-branch TRUNCATE"
     link: "ADR-0251-iceberg-maintenance-commits-by-operation.md"
@@ -55,7 +55,7 @@ fragment 或 staged report。把它们塞入 distributed writer 会制造假的�
 
 - planning、execute、reconcile 必须持有同一 exact-generation lease；新 incarnation 不接管旧证据。
 - planning 是未 dispatch 的只读阶段；execute/reconcile 才返回三态 external outcome。
-- 按 [ADR-0376](ADR-0376-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md)，语句会话持有 Provider 私有计划并交给执行方一次。公共接口保留摘要和操作身份。
+- 按 [ADR-0379](ADR-0379-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md)，语句会话持有 Provider 私有计划并交给执行方一次。公共接口保留摘要和操作身份。
 - `ADD FILES` 冻结直接子 Parquet manifest，字段身份只接受完整 field ID 或表中已经存在的完整 name mapping；禁止位置
   fallback，也不自动生成 mapping。
 - `TRUNCATE` 冻结 target ref 与 base snapshot，使用 exact CAS；并发推进后同一 operation 不自动换基准重试。

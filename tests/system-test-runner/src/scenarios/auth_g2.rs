@@ -157,6 +157,7 @@ impl Scenario for AuthorizationScenario {
     fn declaration(&self) -> ScenarioDeclaration {
         let mut d = ScenarioDeclaration::container(file!())
             .with_workers(3)
+            .with_programs(&["python3", "openssl"])
             .with_heavy(EXPLICIT_DISTRIBUTED)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_fixture(
@@ -168,8 +169,11 @@ impl Scenario for AuthorizationScenario {
                 } else {
                     ScenarioFixture::PrivateRest
                 },
-            )
-            .with_references(&[ReferenceInput::TrinoImage]);
+            );
+        // Every mv-transition phase uses only the candidate deployment.
+        if self.case() != "mv-transition" {
+            d = d.with_references(&[ReferenceInput::TrinoImage]);
+        }
         let shared = |file: &str| OwnedInput {
             path: format!("{SRC}/{file}"),
             kind: InputKind::Container,
@@ -189,7 +193,9 @@ impl Scenario for AuthorizationScenario {
             kind: InputKind::Member,
         });
         if self.case() == "query-visibility" {
-            d = d.with_references(&[ReferenceInput::TrinoImage, ReferenceInput::TrinoJdbcDriver]);
+            d = d
+                .with_programs(&["java"])
+                .with_references(&[ReferenceInput::TrinoJdbcDriver]);
             d.owned_inputs.extend(
                 [
                     "auth_g1/IdentityProbe.java",
@@ -272,13 +278,16 @@ impl Scenario for AuthorizationScenario {
             .reference()
             .trino_image
             .as_ref()
-            .context("missing Trino image")?;
-        ensure!(image.version == "484");
+            .map(|image| {
+                ensure!(image.version == "484");
+                image.bound_id()
+            })
+            .transpose()?;
         let dir = fixture.dir()?;
         fs::write(
             dir.join("reference.json"),
             serde_json::to_vec(&json!({
-                "image":image.image_id.as_ref().unwrap_or(&image.alias),
+                "image":image,
                 "driver":cx.reference().trino_jdbc_driver.as_ref().map(|jar|&jar.path),
                 "binary":cx.primary_binary()
             }))?,

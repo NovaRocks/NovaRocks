@@ -233,6 +233,23 @@ A 的 bad 和 1000 分别是非法文本和精度越界。再加一条原始 NUL
 
 `SELECT bool_or(x) FROM (VALUES false,NULL) t(x)` 得到 `false`。
 
+### `reduce_agg`
+
+<!-- doc:function -->
+
+`reduce_agg(T, S, function(S,T,S), function(S,S,S)) → S`
+
+第三个参数逐行更新状态，第四个参数合并两份部分状态。下面的查询计算平方和，结果为 `13`。
+
+```sql
+SELECT reduce_agg(x, 0, (s,v) -> s + v*v, (a,b) -> a+b)
+FROM (VALUES 2, NULL, 3) t(x);
+```
+
+输入或初值为 NULL 的行会被跳过。每个分片从第一条有效行的初值开始。没有有效行时返回 NULL。分布式计算要求初值是合并的单位元，合并满足结合律和交换律，且分片分别更新后再合并与直接更新得到相同的值。调用内的 `ORDER BY` 不保证更新次序。需要按帧计算时，在 `OVER` 中指定顺序和帧。
+
+状态可用整数、浮点数、布尔值、字符串、二进制值或精度不超过 18 的 DECIMAL 等类型。数组不能作为状态。回调仅通过形参读取本次输入与状态。请让回调返回非空结果，数值或布尔状态遇到 NULL 会立即失败，字符串和二进制状态在部分状态或结果写出时仍为 NULL 也会失败。
+
 ### `array_agg`
 
 <!-- doc:function -->

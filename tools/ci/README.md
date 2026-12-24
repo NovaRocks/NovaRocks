@@ -298,9 +298,17 @@ misses. Static documentation checks retain their own triggers.
 ```bash
 tools/ci/local-full-ci.sh --scope default
 tools/ci/local-full-ci.sh --scope default --collect-all
-tools/ci/local-full-ci.sh --scope full
-tools/ci/local-full-ci.sh --scope full --collect-all
+tools/ci/local-full-ci.sh --scope full --sql-config "$NOVAROCKS_SQL_TEST_CONFIG"
+tools/ci/local-full-ci.sh --scope full --sql-config "$NOVAROCKS_SQL_TEST_CONFIG" --collect-all
 ```
+
+Before either full command, load the prepared roles, endpoints and
+[HMS environment](../../tests/sql/fixtures/iceberg-hms/README.md). Use a fresh
+namespace pair and a TOML file with its receipt. Specifying the file explicitly
+authorizes this run to consume and clean up that pair. Paths inside it stay
+relative to the TOML. This skips local provisioning and config generation.
+System uses the original environment. Without the flag, ordinary preparation
+runs and the HMS suite stops even if an old receipt is readable.
 
 Default is implicit for whole runs. Keep cross-process 1FE+3BE and native
 profiles. For partial diagnostics omit scope and collection. `--cargo-only`
@@ -313,10 +321,38 @@ nightly, Miri, rust-src and its offline standard library first.
 Read `logs/ci-full/<run>/summary.md`, `declarations.json`, `invocations/`,
 `collection/` and the native results together. Collection continues only after
 complete, safely terminated assertions. Applicable default dispositions retain
-the original failure. Full always blocks on raw failures and currently returns
-nonzero for missing explicit SQL and System coverage even after passing all
-connected stages. `--from <run-directory>` writes only a fresh SQL report under
+the original failure. Full blocks on every raw failure. A connected scope in
+`request.json` identifies available dispatch support. Only the original
+`outcome.json` and same-run member records establish completion. `--from <run-directory>` writes only a fresh SQL report under
 `logs/ci-reclassify/`. Preserve the original directory for triage.
+
+The manual System stage selects the native default or, for full, every
+unpaused scenario in registration order. Check `system/dispatch.json` for the
+ordered plan, profile batches and individual calls. A single read-only
+`--check-run-inputs` must bind the entire selection before the first child.
+Inspect `system/input-issues.json` on refusal. Supply the prepared images,
+receipts and mounts described in the [System guide](../../tests/system-test-runner/README.md).
+Each child receives its own bindings and one `--only` under
+`test-run.py functional-side`. Inspect the journal, original failure sources,
+executor wait, wrapper exit, registration closure and teardown together.
+Only confirmed assertions with successful cleanup can continue collection.
+A later cleanup retry cannot erase the initial failure.
+
+History rechecks the raw attachment and invocation materials under the saved
+run. It compares the separate harness `history_sha256`, template, declared
+environment, platform and member inputs. Fixed endpoints, role connections,
+image identities and client versions remain significant. Retain the original
+tree privately. Unknown conditions cannot establish a passing ancestor.
+
+The SQL loop checks discovery and each invocation against the unfiltered
+declaration. Default includes regular cases. Full includes every active case
+once, with HMS serialized. See `sql/dispatch.json` for finished calls and
+`sql/input-issues/` for refusals. In a dedicated window only, an explicit
+`--reset-exclusive-fixture` allows one reset for each selected MV invocation
+after native preflight confirms the exclusive project. A changed binding
+stops execution. Resolve missing Spark files, local Trino images, and READY
+publications with the input owner before retrying. If HMS cleanup did not
+finish, the preparer must reconcile the original names before another run.
 
 ### Reading a manual run
 
@@ -329,6 +365,13 @@ enumeration was unavailable. A failed assertion can have complete evidence.
 Setup failures can leave many failed rows without executing any of those tests.
 The workspace doctest is one batch. Missing coverage output is reported
 separately and leaves the manual exit unchanged.
+
+Service and preparation failures leave coverage gaps and stop collection.
+Read the first assertion failure separately from the final stop and cleanup.
+History checks the original effective config and native evidence before
+comparing member inputs, sessions and expected assertions. Query IDs, observed
+row counts and temporary READY schemas are observations. Missing bindings
+or unknown failure origins cannot establish a first product failure.
 
 Keep the complete directory and its access restrictions. SQL row differences
 are registered under the failing observation's `attachments`. Explicit external

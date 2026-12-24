@@ -95,6 +95,8 @@ impl TrackedWindowOwner {
 }
 
 trait Strategy: std::fmt::Debug + Send + Sync + Sized + 'static {
+    type Saved: Send;
+
     fn contract(&self) -> &Arc<AggregateCallContract>;
     fn array(&self) -> bool {
         false
@@ -310,7 +312,9 @@ impl WindowChannel {
 }
 type WindowVec<T> = HostVec<T, HostAggregateAllocator>;
 
-struct TrackedWindowPartition<S> {
+struct TrackedWindowPartition<S: Strategy> {
+    saved: WindowVec<S::Saved>,
+    saved_bytes: usize,
     prepared: Arc<PreparedTrackedWindow<S>>,
     frames: WindowVec<WindowRowRange>,
     logical: WindowVec<WindowChannel>,
@@ -427,6 +431,8 @@ impl<S: Strategy> PreparedTrackedWindow<S> {
             let emission = FrameScratch::new(&allocator)?;
             let json_keys = self.json_distinct.then(|| WindowJsonKeys::new(&allocator));
             let mut result = TrackedWindowPartition {
+                saved: scratch(0, &allocator)?,
+                saved_bytes: 0,
                 prepared: self,
                 frames,
                 logical,
@@ -1227,6 +1233,8 @@ impl<S: Strategy> WindowKernelPartition for TrackedWindowPartition<S> {
             + self.body.remaining_bytes()
             + self.frames.capacity() * size_of::<WindowRowRange>()
             + (self.logical.capacity() + self.order.capacity()) * size_of::<WindowChannel>()
+            + self.saved_bytes
+            + self.saved.capacity() * size_of::<S::Saved>()
             + self.geometry.capacity() * size_of::<usize>()
             + self.checked.capacity() * size_of::<Option<usize>>()
             + self.emission.retained_bytes()
@@ -1238,6 +1246,7 @@ impl<S: Strategy> WindowKernelPartition for TrackedWindowPartition<S> {
 }
 
 impl Strategy for TrackedWindowOwner {
+    type Saved = ();
     fn contract(&self) -> &Arc<AggregateCallContract> {
         self.aggregate()
     }
