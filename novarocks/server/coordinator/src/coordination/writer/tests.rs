@@ -27,6 +27,7 @@ mod scripts;
 mod fixtures {
     pub(super) use super::{attempt::*, scripts::*};
 }
+mod exchange_demand;
 mod job_exit;
 mod large_frames;
 mod normal_exit;
