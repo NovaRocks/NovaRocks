@@ -32,7 +32,7 @@ use crate::compiler::SqlCompileError;
 use std::collections::HashMap;
 
 use crate::column_id::ColumnId;
-use crate::optimizer::operator::{AggStage, FilterOp, Operator};
+use crate::optimizer::operator::{AggStage, FilterOp, LogicalAggregateOp, Operator};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::pattern::{OpKind, Pattern};
 use crate::optimizer::rewrite::context::RewriteContext;
@@ -42,7 +42,7 @@ use crate::optimizer::rewrite::rule::LogicalRewriteRule;
 use crate::optimizer::rewrite::rules::utils::{
     collect_output_ids_opt, wrap_remaining_filter_opt_scalar,
 };
-use crate::optimizer::scalar::ScalarNode;
+use crate::optimizer::scalar::{ScalarArena, ScalarNode};
 use crate::optimizer::scalar_expr;
 
 pub(crate) struct PushDownPredicateAggregate;
@@ -157,29 +157,7 @@ impl LogicalRewriteRule for PushDownPredicateAggregate {
             }
         }
 
-        // A bare GROUP BY key may be tested on its original input. Require
-        // the actual aggregate output occurrence to preserve its identity and
-        // complete declaration, including its NULL promise.
-        let input_ids = collect_output_ids_opt(&aggregate_input);
-        let group_keys: HashMap<_, _> = agg
-            .group_by
-            .iter()
-            .zip(&agg.output_layout.group_key_columns)
-            .filter_map(|(&key, output)| match arena.node(key) {
-                ScalarNode::ColumnRef(id)
-                    if *id != ColumnId::UNSET
-                        && *id == output.column_id
-                        && arena.value_type(key) == &output.value_type
-                        && input_ids.contains(id)
-                        && !crate::common::group_representative::ambiguous_group_representative(
-                            output.value_type.value_type(),
-                        ) =>
-                {
-                    Some((*id, &output.value_type))
-                }
-                _ => None,
-            })
-            .collect();
+        let group_keys = stable_group_keys(&arena, &agg, &aggregate_input);
 
         let mut conjuncts = Vec::new();
         scalar_expr::split_conjuncts(&arena, filter_op.predicate, &mut conjuncts);
@@ -230,11 +208,41 @@ impl LogicalRewriteRule for PushDownPredicateAggregate {
     }
 }
 
+/// A bare GROUP BY key may be tested on its original input. Require the
+/// actual aggregate output occurrence to preserve its identity and complete
+/// declaration, including its NULL promise.
+pub(super) fn stable_group_keys<'a>(
+    arena: &ScalarArena,
+    aggregate: &'a LogicalAggregateOp,
+    input: &OptExpr,
+) -> HashMap<ColumnId, &'a novarocks_scalar_types::FunctionValueType> {
+    let input_ids = collect_output_ids_opt(input);
+    aggregate
+        .group_by
+        .iter()
+        .zip(&aggregate.output_layout.group_key_columns)
+        .filter_map(|(&key, output)| match arena.node(key) {
+            ScalarNode::ColumnRef(id)
+                if *id != ColumnId::UNSET
+                    && *id == output.column_id
+                    && arena.value_type(key) == &output.value_type
+                    && input_ids.contains(id)
+                    && !crate::common::group_representative::ambiguous_group_representative(
+                        output.value_type.value_type(),
+                    ) =>
+            {
+                Some((*id, &output.value_type))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
 /// True if the aggregate's input is (or passes through to) a Repeat node —
 /// i.e. this is a ROLLUP / CUBE / GROUPING SETS aggregate whose GROUP BY keys
 /// can be NULL in its output, so output-level predicates must not be pushed
 /// below it.
-fn aggregate_child_is_repeat(expr: &OptExpr) -> bool {
+pub(super) fn aggregate_child_is_repeat(expr: &OptExpr) -> bool {
     match &expr.op {
         Operator::LogicalRepeat(_) => true,
         Operator::LogicalFilter(_) | Operator::LogicalProject(_) => {

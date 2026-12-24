@@ -38,6 +38,7 @@ pub(crate) mod push_through_project;
 pub(crate) mod push_to_aggregate;
 pub(crate) mod push_to_join;
 pub(crate) mod push_to_scan;
+pub(crate) mod row_guarantee;
 pub(crate) mod semi_anti_condition;
 
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
