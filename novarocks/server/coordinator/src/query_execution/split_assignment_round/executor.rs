@@ -131,7 +131,6 @@ impl SplitAssignmentExecutor {
             execution_id,
             transport,
             tasks,
-            DEFAULT_MAX_QUEUED_SPLITS_PER_TASK,
             sources,
             plan.initial_dynamic_filter_wait_cap,
         );

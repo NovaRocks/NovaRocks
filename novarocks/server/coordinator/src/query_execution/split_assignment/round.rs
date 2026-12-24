@@ -158,7 +158,6 @@ impl RoundSplitAssignment {
         execution_id: QueryExecutionId,
         transport: Arc<dyn TaskUpdateTransport>,
         tasks: BTreeMap<super::ScanNodeKey, Vec<AssignmentTarget>>,
-        max_queued_splits_per_task: u64,
         sources: Vec<RoundSplitSource>,
         initial_dynamic_filter_wait_cap: Duration,
     ) -> Self {
@@ -168,7 +167,6 @@ impl RoundSplitAssignment {
                 execution_id,
                 transport,
                 tasks,
-                max_queued_splits_per_task,
                 sources
                     .iter()
                     .map(|source| (source.scan, Arc::clone(&source.encoder)))
@@ -253,13 +251,11 @@ impl RoundSplitAssignment {
                 continue;
             };
             let scan = source.scan;
-            if self.scheduler.is_terminal_for(scan)
-                || (!self.scheduler.is_backpressured(scan) && !self.scheduler.has_demand(scan))
-            {
+            if self.scheduler.is_terminal_for(scan) || !self.scheduler.has_demand(scan) {
                 continue;
             }
             pending = true;
-            if self.scheduler.is_backpressured(scan) {
+            if !self.scheduler.can_fetch(scan) {
                 continue;
             }
             if self
@@ -500,9 +496,8 @@ impl RoundSplitAssignment {
         }
     }
 
-    /// Applies one already-enumerated batch and performs its TaskUpdate waits.
-    ///
-    /// This method must run outside Connector ordinary admission.
+    /// Hands one already-enumerated batch to the scheduler. The next delivery
+    /// round places and sends it.
     pub(crate) fn deliver(
         &mut self,
         scan: super::ScanNodeKey,
@@ -520,9 +515,7 @@ impl RoundSplitAssignment {
         if !has_work && !no_more_splits {
             return Ok(false);
         }
-        let placement = self.scheduler.distribute(scan, splits)?;
-        self.scheduler
-            .start_delivery(scan, placement, no_more_splits)?;
+        self.scheduler.accept_batch(scan, splits, no_more_splits)?;
         Ok(true)
     }
 

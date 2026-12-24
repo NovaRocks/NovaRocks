@@ -356,11 +356,36 @@ impl ControlRpc {
         let Some(label) = self.split_label(progress.task, queue.plan_node_id) else {
             return;
         };
-        let detail = decision.map(|d| format!(
-            " uncovered_items={} uncovered_bytes={} used_items={} used_bytes={} in_flight=false quote_bytes={} remaining={} selected={} retained_bytes={} first={} last={} sealed={}",
-            d.used.queued_items-queue.queued_items,d.used.queued_bytes-queue.queued_bytes,
-            d.used.queued_items,d.used.queued_bytes,d.operation_bytes+response_bytes,d.remaining,d.selected,d.retained_bytes,d.first,d.last,d.sealed
-        )).unwrap_or_default();
+        let detail = decision
+            .map(|decision| {
+                let held = &decision.occupancy;
+                let ledger = format!(
+                    " uncovered_items={} uncovered_bytes={} used_items={} used_bytes={} used_weight={} suffix={}",
+                    held.used_items - queue.queued_items,
+                    held.used_bytes - queue.queued_bytes,
+                    held.used_items,
+                    held.used_bytes,
+                    held.used_weight,
+                    held.suffix,
+                );
+                match &decision.send {
+                    Some(send) => format!(
+                        "{ledger} quote_bytes={} remaining={} selected={} retained_bytes={} first={} last={} sealed={}",
+                        send.operation_bytes + response_bytes,
+                        held.pending_items,
+                        send.selected,
+                        send.retained_bytes,
+                        send.first,
+                        send.last,
+                        send.sealed,
+                    ),
+                    None => format!(
+                        "{ledger} pending_items={} pending_bytes={}",
+                        held.pending_items, held.pending_bytes,
+                    ),
+                }
+            })
+            .unwrap_or_default();
         Self::emit_split_progress(marker, &label, progress.version, queue, &detail);
     }
 

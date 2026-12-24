@@ -125,10 +125,6 @@ pub(crate) struct PlanNodeAssignmentState {
 }
 
 impl PlanNodeAssignmentState {
-    pub(crate) fn new() -> Self {
-        Self::default()
-    }
-
     pub(crate) fn is_terminal(&self, plan_node_id: i32) -> bool {
         self.terminal
             .get(&plan_node_id)

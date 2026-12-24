@@ -154,7 +154,6 @@ fn assignment_with_source(
         execution_id,
         Arc::new(NeverSend),
         BTreeMap::new(),
-        1,
         vec![RoundSplitSource {
             scan: crate::query_execution::split_assignment::ScanNodeKey::new(1u32, 7),
             source: super::super::SupervisedSplitSource::fixture(source),

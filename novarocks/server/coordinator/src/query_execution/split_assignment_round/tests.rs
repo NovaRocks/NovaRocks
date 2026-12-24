@@ -16,6 +16,7 @@
 // under the License.
 
 mod close;
+mod progress;
 mod scope;
 
 use std::sync::atomic::Ordering;

@@ -218,7 +218,6 @@ fn deliver_held_unit(fail_close: bool, closed_target: Option<usize>) {
         execution,
         transport.clone(),
         BTreeMap::from([(sibling, vec![targets[0].clone()]), (scan, targets)]),
-        4,
         vec![source],
         Duration::ZERO,
     );
