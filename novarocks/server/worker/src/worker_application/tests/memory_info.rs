@@ -250,9 +250,7 @@ async fn run_root(
                 assert_eq!(status.installed, Some(true));
                 return;
             }
-            protocol::TaskState::Planned
-            | protocol::TaskState::Running
-            | protocol::TaskState::Flushing => (),
+            protocol::TaskState::Planned | protocol::TaskState::Running => (),
             _ => panic!("unexpected task status {status:?}"),
         }
         expected = Idempotent;

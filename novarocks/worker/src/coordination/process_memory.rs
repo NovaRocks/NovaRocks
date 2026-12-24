@@ -169,10 +169,7 @@ fn active_port(
         if port.is_stopped()
             || port.accepted().is_some()
             || port.local.cleanup_started()
-            || !matches!(
-                row.status.state(),
-                TaskState::Planned | TaskState::Running | TaskState::Flushing
-            )
+            || !matches!(row.status.state(), TaskState::Planned | TaskState::Running)
         {
             return None;
         }

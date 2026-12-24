@@ -170,9 +170,6 @@ pub enum Input {
     ReadyToRun {
         task: TaskIdentity,
     },
-    Flushing {
-        task: TaskIdentity,
-    },
     Proposals {
         task: TaskIdentity,
         batch: Box<ProposalSummary>,
@@ -485,7 +482,6 @@ impl NodeExecutionCore {
                     self.record(task)?.start(effects)?;
                 }
             }
-            Input::Flushing { task } => self.record(task)?.flush(effects)?,
             Input::Proposals { task, batch } => self.proposals(task, *batch, effects)?,
             Input::DriversStopped { task } => {
                 self.record(task)?.drivers_stopped = true;

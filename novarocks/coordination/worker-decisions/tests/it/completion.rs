@@ -184,7 +184,6 @@ fn adjacent_proposals_match_individual_decisions_and_expected_first_cause() {
 #[test]
 fn success_is_published_before_retirement_and_another_cancel_reads_that_version() {
     let mut m = Model::running();
-    m.send(Input::Flushing { task: task(1) });
     let effects = m.finish(true);
     assert!(matches!(effects.as_slice(), [
         Effect::PublishConclusion { conclusion: TaskConclusion::Succeeded, .. },

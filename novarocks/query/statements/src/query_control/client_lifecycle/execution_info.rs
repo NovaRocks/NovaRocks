@@ -127,7 +127,6 @@ pub enum StatementStageState {
     Planned,
     Pending,
     Running,
-    Flushing,
     Finished,
     Canceled,
     Aborting,
@@ -141,7 +140,6 @@ impl StatementStageState {
             Self::Planned => "PLANNED",
             Self::Pending => "PENDING",
             Self::Running => "RUNNING",
-            Self::Flushing => "FLUSHING",
             Self::Finished => "FINISHED",
             Self::Canceled => "CANCELED",
             Self::Aborting => "ABORTING",
@@ -1550,9 +1548,7 @@ impl StageObservation {
     fn state(&self, observation_closed: bool) -> Option<StatementStageState> {
         let mut all_terminal = true;
         let mut all_installed = true;
-        let mut all_flush_compatible = true;
         let mut active = false;
-        let mut flushing = false;
         let mut rejected = false;
         let mut aborting = false;
         let mut aborted = false;
@@ -1560,13 +1556,11 @@ impl StageObservation {
         for record in &self.tasks {
             if record.create == CreateEvidence::Rejected {
                 rejected = true;
-                all_flush_compatible = false;
                 continue;
             }
             let Some(status) = record.status.as_ref() else {
                 all_terminal = false;
                 all_installed = false;
-                all_flush_compatible = false;
                 continue;
             };
             let state = status.state();
@@ -1577,12 +1571,7 @@ impl StageObservation {
             }
             all_terminal &= status.is_terminal();
             all_installed &= status.installed() || status.is_terminal();
-            all_flush_compatible &= matches!(
-                state,
-                TaskState::Flushing | TaskState::Finished | TaskState::Canceled
-            );
             active |= state != TaskState::Planned;
-            flushing |= state == TaskState::Flushing;
             aborting |= state == TaskState::Aborting;
             aborted |= state == TaskState::Aborted;
             canceled |= state == TaskState::Canceled;
@@ -1600,8 +1589,6 @@ impl StageObservation {
             } else {
                 StatementStageState::Finished
             }
-        } else if flushing && all_flush_compatible {
-            StatementStageState::Flushing
         } else if active {
             StatementStageState::Running
         } else if all_installed {

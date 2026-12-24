@@ -101,17 +101,6 @@ impl TaskRecord {
         Ok(())
     }
 
-    pub(super) fn flush(&mut self, effects: &mut Vec<Effect>) -> Result<(), CoreError> {
-        if self.conclusion.accepted.is_some() {
-            return Ok(());
-        }
-        match self.published.state() {
-            TaskState::Running => self.publish(TaskState::Flushing, effects),
-            TaskState::Flushing => Ok(()),
-            _ => Err(CoreError::IllegalFact),
-        }
-    }
-
     pub(super) fn filter_published(
         &mut self,
         version: DomainVersion,

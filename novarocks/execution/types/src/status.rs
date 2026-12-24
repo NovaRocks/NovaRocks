@@ -41,8 +41,7 @@ pub const SAFE_FIELD_PATH_MAX_BYTES: usize = 256;
 /// Lifecycle state of one task.
 ///
 /// The state family matches what a pipelined engine actually needs to
-/// distinguish, rather than collapsing to a success flag: a task that has
-/// finished executing but still owes output is `FLUSHING`, and normal
+/// distinguish, rather than collapsing to a success flag: normal
 /// cancellation is a different terminal state from failure and from abort.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum TaskState {
@@ -50,11 +49,9 @@ pub enum TaskState {
     /// work has not started execution. `TaskStatus.installed` distinguishes the
     /// two phases without inventing another terminal family.
     Planned,
-    /// The pipeline is consuming input or running operators.
+    /// The pipeline is consuming input, running operators, or still owes
+    /// output that is not yet produced, consumed, or acknowledged.
     Running,
-    /// Execution input is complete, but output is not yet fully produced,
-    /// consumed, or acknowledged.
-    Flushing,
     /// Execution and this task's fixed output responsibility both completed.
     Finished,
     /// This task is no longer needed and is stopping normally.
@@ -99,7 +96,6 @@ impl TaskState {
         match self {
             Self::Planned => "PLANNED",
             Self::Running => "RUNNING",
-            Self::Flushing => "FLUSHING",
             Self::Finished => "FINISHED",
             Self::Canceling => "CANCELING",
             Self::Canceled => "CANCELED",
@@ -512,9 +508,9 @@ impl DynamicFilterAdvertisement {
 
 /// Output facts of one task.
 ///
-/// `responsibility_complete` is the fact that separates `FLUSHING` from
-/// `FINISHED`: an operator returning end-of-stream is not enough, this task's
-/// output must also have been produced, consumed, or acknowledged.
+/// `FINISHED` requires `responsibility_complete`: an operator returning
+/// end-of-stream is not enough, this task's output must also have been
+/// produced, consumed, or acknowledged.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct TaskOutputFacts {
     responsibility_complete: bool,
@@ -868,12 +864,7 @@ impl TaskStatus {
         {
             return Err(TaskStatusError::InstalledPreparationFailure);
         }
-        if !installed
-            && matches!(
-                state,
-                TaskState::Running | TaskState::Flushing | TaskState::Finished
-            )
-        {
+        if !installed && matches!(state, TaskState::Running | TaskState::Finished) {
             return Err(TaskStatusError::UninstalledExecutionState(state));
         }
         match (state, &termination) {
@@ -894,8 +885,7 @@ impl TaskStatus {
                 | TaskState::Failed,
                 None,
             ) => return Err(TaskStatusError::MissingTerminationDetail(state)),
-            (TaskState::Planned | TaskState::Running | TaskState::Flushing, Some(_))
-            | (TaskState::Finished, Some(_)) => {
+            (TaskState::Planned | TaskState::Running, Some(_)) | (TaskState::Finished, Some(_)) => {
                 return Err(TaskStatusError::UnexpectedTerminationDetail(state));
             }
             (_, Some(detail)) => {
@@ -904,7 +894,7 @@ impl TaskStatus {
                     detail: detail.clone(),
                 });
             }
-            (TaskState::Planned | TaskState::Running | TaskState::Flushing, None) => {}
+            (TaskState::Planned | TaskState::Running, None) => {}
         }
         Ok(Self {
             identity,
@@ -1276,7 +1266,7 @@ mod tests {
         assert!(TaskState::Failed.is_failure());
         assert!(TaskState::Canceled.is_cancellation());
         assert!(TaskState::Aborted.is_abort());
-        assert!(!TaskState::Flushing.is_terminal());
+        assert!(!TaskState::Running.is_terminal());
     }
 
     #[test]

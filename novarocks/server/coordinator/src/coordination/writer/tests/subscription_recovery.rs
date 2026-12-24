@@ -142,7 +142,7 @@ fn reconnect_uses_the_applied_bookmark_and_does_not_skip_uncovered_revisions() {
     script.drive();
     assert!(script.terminal().is_none());
     assert_eq!(script.ports.iter().filter(|p|matches!(p,Port::RootStatus(root) if root.status.version()==TaskStatusVersion::new(7).unwrap())).count(),1);
-    script.frame(script.status(root, TaskState::Flushing, 7));
+    script.frame(script.status(root, TaskState::Finished, 7));
     script.drive();
     assert!(matches!(script.terminal(), Some(Terminal::Failed(_))));
 }
