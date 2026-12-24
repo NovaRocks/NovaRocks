@@ -50,6 +50,8 @@ use std::time::{Duration, Instant};
 
 const MODE: &str = "manifest-pruning";
 const TRIGGER: &str = "iceberg-manifest-split-open.trigger";
+/// Hours from the epoch to 2026-05-03 09:00:00, the bound of the hour controls.
+const BOUND_HOUR: i32 = 493_833;
 
 #[derive(Deserialize)]
 struct Phase {
@@ -62,6 +64,8 @@ struct Phase {
     files: Vec<LiveFile>,
     independent_rows: Vec<(i64, i32, String)>,
     ship_dates: Option<DateSnapshot>,
+    bucket_files: Option<BucketSnapshot>,
+    hour_manifests: Option<HourSnapshot>,
 }
 
 #[derive(Deserialize)]
@@ -77,6 +81,39 @@ struct DateFile {
     lower: i32,
     upper: i32,
     rows: i64,
+}
+
+#[derive(Deserialize)]
+struct BucketSnapshot {
+    table: String,
+    snapshot: i64,
+    /// The bucket of id 42.
+    target_bucket: i32,
+    files: Vec<BucketFile>,
+    /// The (id, row_id) pairs with id 42 that survive the position delete.
+    kept_rows: Vec<(i64, i64)>,
+    deleted_row_id: i64,
+}
+
+#[derive(Deserialize)]
+struct BucketFile {
+    bucket: i32,
+    path: String,
+    lower: i64,
+    upper: i64,
+}
+
+#[derive(Deserialize)]
+struct HourSnapshot {
+    table: String,
+    manifests: Vec<HourManifest>,
+}
+
+#[derive(Deserialize)]
+struct HourManifest {
+    hour: i32,
+    path: String,
+    payloads: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -105,6 +142,7 @@ struct Prepared {
     labels: BTreeMap<String, String>,
     controls: Vec<Control>,
     dates: DateSnapshot,
+    buckets: BucketSnapshot,
 }
 
 struct Fixture {
@@ -125,6 +163,7 @@ enum Check {
     AllRows,
     Partition,
     Extremes { pushdown: bool },
+    Hours { pushdown: bool },
     Profile,
     Cancel,
 }
@@ -151,7 +190,30 @@ fn proxy_path(path: &str) -> Result<String> {
     Ok(format!("/{key}"))
 }
 
-fn label_objects(proxy: &DelayedS3Proxy, phases: &[Phase]) -> Result<BTreeMap<String, String>> {
+fn split_open_target(
+    root: &Path,
+    label: &str,
+    table: &str,
+) -> Result<(String, ManifestSplitOpenTarget)> {
+    let table = table_name(table)?;
+    let (catalog, rest) = table.split_once('.').context("fixture catalog absent")?;
+    let (namespace, name) = rest.split_once('.').context("fixture namespace absent")?;
+    let barrier_directory = root.join(label);
+    fs::create_dir(&barrier_directory)?;
+    let target = ManifestSplitOpenTarget {
+        catalog: catalog.into(),
+        namespace: namespace.into(),
+        table: name.into(),
+        barrier_directory: barrier_directory.canonicalize()?,
+    };
+    Ok((table, target))
+}
+
+fn label_objects(
+    proxy: &DelayedS3Proxy,
+    phases: &[Phase],
+    hours: &HourSnapshot,
+) -> Result<BTreeMap<String, String>> {
     let mut labels = BTreeMap::new();
     for phase in phases {
         for path in
@@ -169,6 +231,11 @@ fn label_objects(proxy: &DelayedS3Proxy, phases: &[Phase]) -> Result<BTreeMap<St
             labels.insert(file.path.clone(), file.role.clone());
         }
     }
+    for manifest in &hours.manifests {
+        let label = format!("hour-{}", manifest.hour);
+        proxy.label_object(&proxy_path(&manifest.path)?, &label)?;
+        labels.insert(manifest.path.clone(), label);
+    }
     Ok(labels)
 }
 
@@ -181,19 +248,21 @@ impl Control {
         check: Check,
         labels: &BTreeMap<String, String>,
     ) -> Result<Self> {
-        let table = table_name(&phase.table)?;
-        let (catalog, rest) = table.split_once('.').context("fixture catalog absent")?;
-        let (namespace, name) = rest.split_once('.').context("fixture namespace absent")?;
+        type RowCondition = fn(i64, i32) -> bool;
+        let (condition, matches): (&str, RowCondition) = match check {
+            Check::AllRows => ("", |_, _| true),
+            Check::Extremes { .. } => (" WHERE id <= BIGINT '12' OR id >= BIGINT '21'", |id, _| {
+                id <= 12 || id >= 21
+            }),
+            Check::Partition | Check::Profile | Check::Cancel => (" WHERE p = 1", |_, p| p == 1),
+            Check::Hours { .. } => anyhow::bail!("hour controls read the hourly table"),
+        };
+        let (table, target) = split_open_target(root, label, &phase.table)?;
         let id = phase.snapshot;
         let selection = if historical {
             format!(" FOR VERSION AS OF {id}")
         } else {
             String::new()
-        };
-        let condition = match check {
-            Check::AllRows => "",
-            Check::Extremes { .. } => " WHERE id <= BIGINT '12' OR id >= BIGINT '21'",
-            Check::Partition | Check::Profile | Check::Cancel => " WHERE p = 1",
         };
         let partition_only = matches!(check, Check::Partition | Check::Profile | Check::Cancel);
         let prefix = if check == Check::Profile {
@@ -209,11 +278,7 @@ impl Control {
         let mut expected: Vec<_> = phase
             .independent_rows
             .iter()
-            .filter(|(id, p, _)| match check {
-                Check::AllRows => true,
-                Check::Extremes { .. } => *id <= 12 || *id >= 21,
-                Check::Partition | Check::Profile | Check::Cancel => *p == 1,
-            })
+            .filter(|(id, p, _)| matches(*id, *p))
             .map(|(_, _, value)| value.clone())
             .collect();
         expected.sort();
@@ -232,18 +297,10 @@ impl Control {
         } else {
             None
         };
-        let barrier_directory = root.join(label);
-        fs::create_dir(&barrier_directory)?;
-        let barrier_directory = barrier_directory.canonicalize()?;
         Ok(Self {
             label,
             sql,
-            target: ManifestSplitOpenTarget {
-                catalog: catalog.into(),
-                namespace: namespace.into(),
-                table: name.into(),
-                barrier_directory,
-            },
+            target,
             required: required
                 .into_iter()
                 .map(|m| labels[&m.path].clone())
@@ -255,6 +312,50 @@ impl Control {
             expected,
             hold,
             check,
+        })
+    }
+
+    /// Read the hours at and after the bound, or those before it. Without
+    /// pushdown every manifest is required.
+    fn hour_range(
+        root: &Path,
+        label: &'static str,
+        hours: &HourSnapshot,
+        from_bound: bool,
+        pushdown: bool,
+        labels: &BTreeMap<String, String>,
+    ) -> Result<Self> {
+        let (table, target) = split_open_target(root, label, &hours.table)?;
+        let operator = if from_bound { ">=" } else { "<" };
+        let selected = |m: &HourManifest| (m.hour >= BOUND_HOUR) == from_bound;
+        let mut expected: Vec<_> = hours
+            .manifests
+            .iter()
+            .filter(|m| selected(m))
+            .flat_map(|m| m.payloads.iter().cloned())
+            .collect();
+        expected.sort();
+        let (required, skipped): (Vec<_>, Vec<_>) = hours
+            .manifests
+            .iter()
+            .partition(|m| !pushdown || selected(m));
+        let labels = |manifests: Vec<&HourManifest>| {
+            manifests
+                .into_iter()
+                .map(|m| labels[&m.path].clone())
+                .collect()
+        };
+        Ok(Self {
+            label,
+            sql: format!(
+                "SELECT payload FROM {table} WHERE ts {operator} TIMESTAMP '2026-05-03 09:00:00'"
+            ),
+            target,
+            required: labels(required),
+            skipped: labels(skipped),
+            expected,
+            hold: None,
+            check: Check::Hours { pushdown },
         })
     }
 }
@@ -375,7 +476,24 @@ impl Scenario for IcebergManifestPruning {
             downstream: fixture.rest.endpoints().minio_endpoint.clone(),
             delay: Duration::ZERO,
         })?;
-        let labels = label_objects(&proxy, &phases)?;
+        let dates = phases
+            .iter_mut()
+            .find_map(|phase| phase.ship_dates.take())
+            .context("date snapshot absent from manifest receipt")?;
+        let buckets = phases
+            .iter_mut()
+            .find_map(|phase| phase.bucket_files.take())
+            .context("bucket snapshot absent from manifest receipt")?;
+        let hours = phases
+            .iter_mut()
+            .find_map(|phase| phase.hour_manifests.take())
+            .context("hour manifests absent from manifest receipt")?;
+        let hour_values: Vec<_> = hours.manifests.iter().map(|m| m.hour).collect();
+        ensure!(
+            hour_values.len() == 4 && (493_831..=493_834).all(|hour| hour_values.contains(&hour)),
+            "expected one manifest for each of four hours, got {hour_values:?}"
+        );
+        let labels = label_objects(&proxy, &phases, &hours)?;
         let phase = |name| {
             phases
                 .iter()
@@ -405,18 +523,24 @@ impl Scenario for IcebergManifestPruning {
             ("missing-summary", missing, false, Check::Partition),
             ("cancel", current, false, Check::Cancel),
         ];
-        let controls = specs
+        let mut controls = specs
             .into_iter()
             .map(|(label, phase, historical, check)| {
                 Control::new(root, label, phase, historical, check, &labels)
             })
             .collect::<Result<Vec<_>>>()?;
-        let dates = phases
-            .iter_mut()
-            .find_map(|phase| phase.ship_dates.take())
-            .context("date snapshot absent from manifest receipt")?;
+        for (label, from_bound, pushdown) in [
+            ("hours-from-off", true, false),
+            ("hours-from-on", true, true),
+            ("hours-before-on", false, true),
+        ] {
+            controls.push(Control::hour_range(
+                root, label, &hours, from_bound, pushdown, &labels,
+            )?);
+        }
         fixture.prepared = Some(Prepared {
             dates,
+            buckets,
             proxy,
             labels,
             controls,
@@ -477,8 +601,21 @@ impl Scenario for IcebergManifestPruning {
             root.join("object-labels.json"),
             serde_json::to_vec_pretty(&input.labels)?,
         )?;
-        for (index, control) in input.controls.iter().enumerate() {
-            execute_control(context, &input.proxy, control, self.intent.take(index)?)?;
+        let controls = input
+            .controls
+            .iter()
+            .enumerate()
+            .try_for_each(|(index, control)| {
+                execute_control(context, &input.proxy, control, self.intent.take(index)?)
+            });
+        // Read the bucketed table even after a failed control, so one run
+        // records the objects requested by both partition transforms.
+        let buckets = verify_bucket_pruning(context, &input.proxy, &input.buckets);
+        match (controls, buckets) {
+            (Err(error), Err(bucket)) => {
+                return Err(error.context(format!("bucket pruning also failed: {bucket:#}")));
+            }
+            (controls, buckets) => controls.and(buckets)?,
         }
         verify_date_pruning(context, &input.proxy, &input.dates)?;
         await_resource_convergence(context, &baseline, "manifest pruning split operations")?;
@@ -519,17 +656,161 @@ impl Scenario for IcebergManifestPruning {
     }
 }
 
+fn pruning_session(context: &ScenarioContext) -> Result<SqlSession> {
+    let mut session =
+        SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
+    session.execute("SET SESSION novarocks_enable_scan_datacache = false")?;
+    session.execute("SET SESSION enable_dynamic_filtering = false")?;
+    session.execute("SET SESSION novarocks_explain_detail = 'CONTRACT'")?;
+    Ok(session)
+}
+
+struct PushdownRun {
+    plan: Vec<String>,
+    planning: Vec<DelayedS3Event>,
+    result: StatementResult,
+    events: Vec<DelayedS3Event>,
+}
+
+/// Record all object requests of one statement, without a split-open barrier.
+fn run_with_pushdown(
+    session: &mut SqlSession,
+    proxy: &DelayedS3Proxy,
+    sql: &str,
+    enabled: bool,
+) -> Result<PushdownRun> {
+    session.execute(format!(
+        "SET SESSION novarocks_enable_connector_static_predicate_pushdown = {enabled}"
+    ))?;
+    let plan = released_rows(&session.execute(format!("EXPLAIN {sql}"))?)?;
+    let planning = proxy.take_event_log()?;
+    let result = session.execute(sql)?;
+    let events = proxy.take_event_log()?;
+    Ok(PushdownRun {
+        plan,
+        planning,
+        result,
+        events,
+    })
+}
+
+fn verify_filter_offer(name: &str, plan: &[String], enabled: bool) -> Result<()> {
+    let disposition = if enabled {
+        "pruning-only"
+    } else {
+        "not-offered"
+    };
+    ensure!(
+        plan.iter().any(|line| line.contains("connector-filter ")
+            && line.contains(&format!("disposition={disposition}"))),
+        "{name}: incorrect filter"
+    );
+    Ok(())
+}
+
+/// `candidates` maps each data object label to whether the predicate can match it.
+fn verify_data_reads(
+    name: &str,
+    enabled: bool,
+    candidates: &BTreeMap<String, bool>,
+    events: &[DelayedS3Event],
+) -> Result<()> {
+    for (label, candidate) in candidates {
+        let mut reads = events
+            .iter()
+            .filter(|e| e.method == Method::GET && e.object_id.as_ref() == Some(label));
+        if enabled && !candidate {
+            ensure!(
+                !reads.any(|e| e.kind == DelayedS3EventKind::Arrived),
+                "{name}: requested excluded {label}"
+            );
+        } else {
+            ensure!(
+                reads.any(|e| e.kind == DelayedS3EventKind::BodyComplete && e.bytes > 0),
+                "{name}: missing completed GET for {label}"
+            );
+        }
+    }
+    Ok(())
+}
+
+fn verify_bucket_pruning(
+    context: &mut ScenarioContext,
+    proxy: &DelayedS3Proxy,
+    buckets: &BucketSnapshot,
+) -> Result<()> {
+    let table = table_name(&buckets.table)?;
+    let mut session = pruning_session(context)?;
+    let mut objects = BTreeMap::new();
+    for file in &buckets.files {
+        ensure!(
+            file.lower < 42 && 42 < file.upper,
+            "id bounds alone exclude bucket {}",
+            file.bucket
+        );
+        let label = format!("bucket-{}", file.bucket);
+        proxy.label_object(&proxy_path(&file.path)?, &label)?;
+        objects.insert(label, file.bucket == buckets.target_bucket);
+    }
+    ensure!(
+        buckets.files.len() == 16
+            && objects.len() == 16
+            && objects.values().filter(|&&hit| hit).count() == 1,
+        "expected sixteen distinct bucket files with one candidate"
+    );
+    let mut expected = buckets.kept_rows.clone();
+    expected.sort();
+    ensure!(
+        expected.len() == 2
+            && expected
+                .iter()
+                .all(|&(id, row_id)| id == 42 && row_id != buckets.deleted_row_id),
+        "expected two surviving rows beside the deleted row"
+    );
+    let sql = format!(
+        "SELECT id, row_id FROM {table} FOR VERSION AS OF {} WHERE id = 42",
+        buckets.snapshot
+    );
+    for enabled in [false, true] {
+        let name = format!("bucket-{enabled}");
+        let run = run_with_pushdown(&mut session, proxy, &sql, enabled)?;
+        let mut rows = run
+            .result
+            .rows
+            .iter()
+            .map(|row| match row.as_slice() {
+                [TrinoValue::Integer(id), TrinoValue::Integer(row_id)] => Ok((*id, *row_id)),
+                _ => anyhow::bail!("{name}: expected two BIGINT values, got {row:?}"),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        rows.sort();
+        fs::write(
+            context.scenario_root().join(format!("{name}.json")),
+            serde_json::to_vec_pretty(&json!({
+                "sql": sql, "pushdown": enabled, "plan": run.plan, "rows": rows,
+                "before_query": event_rows(&run.planning), "query": event_rows(&run.events),
+                "candidates": objects,
+            }))?,
+        )?;
+        ensure!(
+            rows == expected,
+            "{name}: expected {expected:?}, observed {rows:?} (deleted row_id {})",
+            buckets.deleted_row_id
+        );
+        verify_filter_offer(&name, &run.plan, enabled)?;
+        verify_data_reads(&name, enabled, &objects, &run.events)?;
+    }
+    context.action("verified bucket equality against sixteen pinned files, a position delete and two sets of data GETs");
+    Ok(())
+}
+
 fn verify_date_pruning(
     context: &mut ScenarioContext,
     proxy: &DelayedS3Proxy,
     dates: &DateSnapshot,
 ) -> Result<()> {
     let table = table_name(&dates.table)?;
-    let mut session =
-        SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-    session.execute("SET SESSION novarocks_enable_scan_datacache = false")?;
-    session.execute("SET SESSION enable_dynamic_filtering = false")?;
-    session.execute("SET SESSION novarocks_explain_detail = 'CONTRACT'")?;
+    let mut session = pruning_session(context)?;
     let mut objects = BTreeMap::new();
     for file in &dates.files {
         ensure!(
@@ -563,13 +844,12 @@ fn verify_date_pruning(
             dates.snapshot
         );
         for enabled in [false, true] {
-            session.execute(format!(
-                "SET SESSION novarocks_enable_connector_static_predicate_pushdown = {enabled}"
-            ))?;
-            let plan = released_rows(&session.execute(format!("EXPLAIN {sql}"))?)?;
-            let planning = proxy.take_event_log()?;
-            let result = session.execute(&sql)?;
-            let events = proxy.take_event_log()?;
+            let PushdownRun {
+                plan,
+                planning,
+                result,
+                events,
+            } = run_with_pushdown(&mut session, proxy, &sql, enabled)?;
             let name = format!("date-{form}-{enabled}");
             let count = match result.rows.as_slice() {
                 [row] => match row.as_slice() {
@@ -587,16 +867,7 @@ fn verify_date_pruning(
                 }))?,
             )?;
             ensure!(count == 2, "{name}: unexpected count");
-            let disposition = if enabled {
-                "pruning-only"
-            } else {
-                "not-offered"
-            };
-            ensure!(
-                plan.iter().any(|line| line.contains("connector-filter ")
-                    && line.contains(&format!("disposition={disposition}"))),
-                "{name}: incorrect filter"
-            );
+            verify_filter_offer(&name, &plan, enabled)?;
             if enabled {
                 for bound in ["[1995-01-01,+inf)", "(-inf,1996-01-01)"] {
                     ensure!(
@@ -607,22 +878,7 @@ fn verify_date_pruning(
                     );
                 }
             }
-            for (label, intersects) in &objects {
-                let mut reads = events
-                    .iter()
-                    .filter(|e| e.method == Method::GET && e.object_id.as_ref() == Some(label));
-                if enabled && !intersects {
-                    ensure!(
-                        !reads.any(|e| e.kind == DelayedS3EventKind::Arrived),
-                        "{name}: requested excluded {label}"
-                    );
-                } else {
-                    ensure!(
-                        reads.any(|e| e.kind == DelayedS3EventKind::BodyComplete && e.bytes > 0),
-                        "{name}: missing completed GET for {label}"
-                    );
-                }
-            }
+            verify_data_reads(&name, enabled, &objects, &events)?;
         }
     }
     context.action("verified literal and folded date ranges against pinned file metrics and four sets of data GETs");
@@ -741,7 +997,7 @@ fn execute_control(
         control.sql.clone(),
         Some(statement),
         move |session| {
-            if let Check::Extremes { pushdown } = check {
+            if let Check::Extremes { pushdown } | Check::Hours { pushdown } = check {
                 session.execute(format!(
                     "SET SESSION novarocks_enable_connector_static_predicate_pushdown = {pushdown}"
                 ))?;
@@ -889,6 +1145,8 @@ mod tests {
         let phase = Phase {
             case: "old".into(),
             ship_dates: None,
+            bucket_files: None,
+            hour_manifests: None,
             table: "producer.ns.orders".into(),
             snapshot: 48377,
             manifest_list: "s3://warehouse/manifest-list.avro".into(),
@@ -930,5 +1188,55 @@ mod tests {
         let hold = cancellation.hold.unwrap();
         assert_eq!(hold.object_path, "/warehouse/kept.avro");
         assert_eq!(hold.object_id, "kept-label");
+    }
+
+    /// The split between required and skipped manifests is private to the control.
+    #[test]
+    fn hour_controls_split_manifests_at_the_bound() {
+        let root = tempfile::tempdir().unwrap();
+        let hours = HourSnapshot {
+            table: "producer.ns.events".into(),
+            manifests: [
+                (493_834, "after"),
+                (493_832, "before"),
+                (493_833, "at bound"),
+            ]
+            .map(|(hour, payload)| HourManifest {
+                hour,
+                path: format!("s3://warehouse/{hour}.avro"),
+                payloads: vec![payload.into(), payload.into()],
+            })
+            .into(),
+        };
+        let labels: BTreeMap<_, _> = hours
+            .manifests
+            .iter()
+            .map(|m| (m.path.clone(), m.hour.to_string()))
+            .collect();
+        let control = |label, from_bound, pushdown| {
+            Control::hour_range(root.path(), label, &hours, from_bound, pushdown, &labels).unwrap()
+        };
+
+        let off = control("off", true, false);
+        assert_eq!(off.required, ["493834", "493832", "493833"]);
+        assert!(off.skipped.is_empty());
+        assert_eq!(off.expected, ["after", "after", "at bound", "at bound"]);
+
+        let from = control("from", true, true);
+        assert_eq!(
+            from.sql,
+            format!(
+                "SELECT payload FROM {CATALOG}.ns.events WHERE ts >= TIMESTAMP '2026-05-03 09:00:00'"
+            )
+        );
+        assert_eq!(from.required, ["493834", "493833"]);
+        assert_eq!(from.skipped, ["493832"]);
+        assert_eq!(from.expected, off.expected);
+
+        let before = control("before", false, true);
+        assert!(before.sql.contains(" ts < "));
+        assert_eq!(before.required, ["493832"]);
+        assert_eq!(before.skipped, ["493834", "493833"]);
+        assert_eq!(before.expected, ["before", "before"]);
     }
 }

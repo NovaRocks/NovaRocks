@@ -1495,7 +1495,6 @@ fn prove_all_null_rows(
             return None;
         };
         if observed.basis_version() != version
-            || !observed.describes_queried_rows()
             || observed.source() != &StatisticsMetricSource::CurrentManifest
             || observed.numeric_nature() != StatisticsNumericNature::Exact
         {
@@ -1680,9 +1679,7 @@ async fn prepare_source_window(
 #[cfg(test)]
 mod distinct_repair_cost_tests {
     use super::*;
-    use novarocks_connector_types::{
-        StatisticsBasisRelation, StatisticsEvidenceRevision, StatisticsMetricObservation,
-    };
+    use novarocks_connector_types::{StatisticsEvidenceRevision, StatisticsMetricObservation};
 
     #[test]
     fn exact_to_manifest_count_requires_both_metrics_over_all_queried_rows() {
@@ -1697,7 +1694,6 @@ mod distinct_repair_cost_tests {
                 basis,
                 source,
                 nature,
-                StatisticsBasisRelation::Identical,
             ))
         };
         let prove = |coverage, null_observation| {

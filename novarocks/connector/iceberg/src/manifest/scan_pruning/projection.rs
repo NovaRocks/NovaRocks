@@ -15,186 +15,285 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::cmp::Ordering;
+//! Values a partition field can hold for rows matching a source predicate.
+//!
+//! The projection knows nothing about its consumer. Manifest summaries, file
+//! partition values and metadata DELETE all compare against the same domain.
+
+use std::collections::BTreeSet;
 
 use arrow::datatypes::Date32Type;
-use novarocks_connector_types::{Bound, ConnectorValue, Range};
+use novarocks_connector_types::{
+    Bound, ConnectorError, ConnectorErrorKind, ConnectorValue, ConnectorValueType, Domain,
+    MAX_VALUE_SET_RANGES, Range, ValueSet,
+};
 
-use crate::iceberg::expr::PredicateOperator;
-use crate::iceberg::spec::{Datum, FieldSummary, PrimitiveLiteral, PrimitiveType, Transform};
+use crate::iceberg::spec::{
+    Datum, FormatVersion, PrimitiveLiteral, PrimitiveType, Transform, Type,
+};
 use crate::iceberg::transform::create_transform_function;
 use crate::manifest::domain_projection::{
-    connector_native_datum, range_comparisons, shift_legacy_time_bound,
+    connector_native_datum, connector_value_ref, connector_value_type,
 };
-use crate::manifest::partition_pruning::decode_typed_bound;
+use crate::manifest::partition_types::legal_partition_type_join;
 
-pub(super) struct ScanSummaryBounds {
-    bounds: Option<(Datum, Datum)>,
-    contains_nan: Option<bool>,
-    floating: bool,
-}
+#[cfg(test)]
+mod tests;
 
-impl ScanSummaryBounds {
-    pub(super) fn new(ty: &PrimitiveType, summary: &FieldSummary, narrow_encoding: bool) -> Self {
-        let ordered = || {
-            let lower = decode_scan_bound(ty, summary.lower_bound.as_ref()?, narrow_encoding)?;
-            let upper = decode_scan_bound(ty, summary.upper_bound.as_ref()?, narrow_encoding)?;
-            (!compare(&lower, &upper)?.is_gt()).then_some((lower, upper))
-        };
-        Self {
-            bounds: ordered(),
-            contains_nan: summary.contains_nan,
-            floating: matches!(ty, PrimitiveType::Float | PrimitiveType::Double),
-        }
-    }
+/// Closed bounds on a wider arithmetic carrier. The interval is empty when
+/// the low bound is above the high bound.
+type Span = (i128, i128);
+/// A projected interval. A missing end could not be computed safely.
+type Ends = (Option<i128>, Option<i128>);
 
-    fn satisfies(&self, operator: PredicateOperator, value: &Datum) -> bool {
-        if self.floating && value.is_nan() {
-            return self.contains_nan != Some(false) || operator != PredicateOperator::Eq;
-        }
-        if self.floating && self.contains_nan != Some(false) {
-            // SQL can place NaN above regular numbers, while the Iceberg
-            // bounds describe only the ordinary values.
-            return true;
-        }
-        let Some((lower, upper)) = &self.bounds else {
-            return true;
-        };
-        let (Some(lower), Some(upper)) = (compare(lower, value), compare(upper, value)) else {
-            return true;
-        };
-        match operator {
-            PredicateOperator::Eq => !lower.is_gt() && !upper.is_lt(),
-            PredicateOperator::LessThan => lower.is_lt(),
-            PredicateOperator::LessThanOrEq => !lower.is_gt(),
-            PredicateOperator::GreaterThan => upper.is_gt(),
-            PredicateOperator::GreaterThanOrEq => !upper.is_lt(),
-            _ => true,
-        }
-    }
-
-    fn overlaps_ordinals(&self, low: Option<Datum>, high: Option<Datum>) -> bool {
-        low.as_ref()
-            .is_none_or(|point| self.satisfies(PredicateOperator::GreaterThanOrEq, point))
-            && high
-                .as_ref()
-                .is_none_or(|point| self.satisfies(PredicateOperator::LessThanOrEq, point))
-    }
-}
-
-fn decode_scan_bound(ty: &PrimitiveType, bytes: &[u8], narrow_encoding: bool) -> Option<Datum> {
-    match ty {
-        PrimitiveType::Long | PrimitiveType::Double if bytes.len() == 4 && !narrow_encoding => {
-            return None;
-        }
-        PrimitiveType::Decimal { .. } if bytes.is_empty() || bytes.len() > size_of::<i128>() => {
-            return None;
-        }
-        // There is no portable total order of UUID bounds across writers.
-        PrimitiveType::Uuid => return None,
-        _ => {}
-    }
-    let datum = decode_typed_bound(ty, bytes)?;
-    if datum.is_nan() {
-        return None;
-    }
-    if let (PrimitiveType::Decimal { precision, .. }, PrimitiveLiteral::Int128(unscaled)) =
-        (ty, datum.literal())
-    {
-        let limit = 10i128.checked_pow(*precision)?;
-        if unscaled.unsigned_abs() >= limit as u128 {
-            return None;
-        }
-    }
-    Some(datum)
-}
-
-fn compare(left: &Datum, right: &Datum) -> Option<Ordering> {
-    use PrimitiveLiteral::*;
-    let left_type = left.data_type();
-    let right_type = right.data_type();
-    if left_type == right_type {
-        // Datum's float order distinguishes -0 from +0.
-        return match (left.literal(), right.literal()) {
-            (Float(a), Float(b)) => a.0.partial_cmp(&b.0),
-            (Double(a), Double(b)) => a.0.partial_cmp(&b.0),
-            (UInt128(_), UInt128(_)) => None,
-            _ => left.partial_cmp(right),
-        };
-    }
-    match (left_type, right_type, left.literal(), right.literal()) {
-        (PrimitiveType::Int, PrimitiveType::Long, Int(a), Long(b)) => Some(i64::from(*a).cmp(b)),
-        (PrimitiveType::Long, PrimitiveType::Int, Long(a), Int(b)) => Some(a.cmp(&i64::from(*b))),
-        (PrimitiveType::Float, PrimitiveType::Double, Float(a), Double(b)) => {
-            f64::from(a.0).partial_cmp(&b.0)
-        }
-        (PrimitiveType::Double, PrimitiveType::Float, Double(a), Float(b)) => {
-            a.0.partial_cmp(&f64::from(b.0))
-        }
-        (
-            PrimitiveType::Decimal { scale: a, .. },
-            PrimitiveType::Decimal { scale: b, .. },
-            Int128(left),
-            Int128(right),
-        ) if a == b => Some(left.cmp(right)),
-        _ => None,
-    }
-}
-
-pub(super) fn variable_payload(value: &ConnectorValue) -> u64 {
-    match value {
-        ConnectorValue::Varchar(value) => value.len() as u64,
-        ConnectorValue::Varbinary(value) | ConnectorValue::Fixed(value) => value.len() as u64,
-        _ => 0,
-    }
-}
-
-pub(super) fn may_match_range(
+/// Values one partition field may hold for rows whose source value lies in
+/// `source`. `None` means that not even NULL can be inferred.
+///
+/// `declared` is the source type of the snapshot or table being evaluated.
+/// Files can also have been written with its legal predecessor, so each
+/// possible writer contributes its own values. `partition` is the resolved
+/// type of the partition field, and `source` can be narrower than `declared`
+/// when a condition was bound before a type promotion.
+// Design: ADR-0387 (docs/adr/ADR-0387-project-iceberg-partitions-once-per-spec-from-writer-semantics.md)
+pub(crate) fn project_partition(
     transform: Transform,
-    range: &Range,
-    query: &PrimitiveType,
-    writer: &PrimitiveType,
-    bounds: &ScanSummaryBounds,
-) -> bool {
-    // Without both bounds only the independent NULL/NaN evidence is usable.
-    if bounds.bounds.is_none() {
-        return range.single_value().is_none_or(|value| {
-            !matches!(value, ConnectorValue::Real(value) if value.is_nan())
-                && !matches!(value, ConnectorValue::Double(value) if value.is_nan())
-                || bounds.contains_nan != Some(false)
-        });
+    declared: &PrimitiveType,
+    version: FormatVersion,
+    partition: &PrimitiveType,
+    source: &Domain,
+) -> Result<Option<Domain>, ConnectorError> {
+    if !supports_projection(transform) {
+        return Ok(None);
     }
-
-    match transform {
-        Transform::Identity => range_comparisons(range).all(|(operator, value)| {
-            exact_datum(value, query).is_none_or(|value| bounds.satisfies(operator, &value))
-        }),
-        Transform::Bucket(_) => range.single_value().is_none_or(|point| {
-            bucket_point(transform, point, query, writer, bounds).unwrap_or(true)
-        }),
-        Transform::Truncate(width)
-            if matches!(
-                writer,
-                PrimitiveType::Int | PrimitiveType::Long | PrimitiveType::Decimal { .. }
-            ) =>
-        {
-            truncate_integral(range, query, writer, width, bounds).unwrap_or(true)
+    let Some(value_type) = connector_value_type(partition) else {
+        return Ok(None);
+    };
+    let writers: Vec<_> = writer_types(declared, version)
+        .filter_map(|writer| {
+            match transform.result_type(&Type::Primitive(writer.clone())) {
+                Ok(Type::Primitive(result)) => Some((writer, result)),
+                // This writer cannot have used the transform, such as DATE
+                // with hour.
+                _ => None,
+            }
+        })
+        .collect();
+    if writers.is_empty() {
+        return Ok(None);
+    }
+    let values = source.values();
+    let projected = if values.is_none() {
+        Some(ValueSet::none(value_type))
+    } else if values.is_all()
+        || writers.iter().any(|(_, result)| {
+            legal_partition_type_join(version, partition, result).as_ref() != Some(partition)
+        })
+    {
+        None
+    } else {
+        match project_ranges(transform, &writers, partition, value_type, values)? {
+            Some(ranges) => merge(value_type, ranges)?,
+            None => None,
         }
-        Transform::Truncate(width) => truncate_variable(range, query, width, bounds),
-        Transform::Year | Transform::Month | Transform::Day | Transform::Hour => {
-            temporal_range(transform, range, query, writer, bounds).unwrap_or(true)
+    };
+    Ok(Some(Domain::new(
+        projected.unwrap_or_else(|| ValueSet::all(value_type)),
+        source.null_allowed(),
+    )))
+}
+
+fn supports_projection(transform: Transform) -> bool {
+    match transform {
+        Transform::Unknown | Transform::Void => false,
+        Transform::Bucket(width) | Transform::Truncate(width) => {
+            width != 0 && i32::try_from(width).is_ok()
         }
         _ => true,
     }
 }
 
-fn exact_datum(value: &ConnectorValue, ty: &PrimitiveType) -> Option<Datum> {
-    connector_native_datum(value, ty).filter(|datum| datum.data_type() == ty)
+/// A writer schema can be expired while its files remain live, so the wider
+/// declaration does not prove that every live file was written with it.
+fn writer_types(
+    declared: &PrimitiveType,
+    version: FormatVersion,
+) -> impl Iterator<Item = PrimitiveType> {
+    let predecessor = match declared {
+        PrimitiveType::Long => Some(PrimitiveType::Int),
+        PrimitiveType::Double => Some(PrimitiveType::Float),
+        PrimitiveType::Timestamp | PrimitiveType::TimestampNs if version == FormatVersion::V3 => {
+            Some(PrimitiveType::Date)
+        }
+        _ => None,
+    };
+    std::iter::once(declared.clone()).chain(predecessor)
 }
 
-type Span = (i128, i128);
+/// `None` leaves every non-null partition value possible.
+fn project_ranges(
+    transform: Transform,
+    writers: &[(PrimitiveType, PrimitiveType)],
+    partition: &PrimitiveType,
+    value_type: ConnectorValueType,
+    values: &ValueSet,
+) -> Result<Option<Vec<Range>>, ConnectorError> {
+    let Some(source) = source_primitive(values.value_type()) else {
+        return Ok(None);
+    };
+    let mut projected = Vec::new();
+    match transform {
+        Transform::Identity => {
+            // Every writer stores the source value itself.
+            for range in values.ranges() {
+                let bounds = [range.low(), range.high()]
+                    .map(|bound| map_bound(bound, |value| promote(value, &source, partition)));
+                let [Some(low), Some(high)] = bounds else {
+                    return Ok(None);
+                };
+                projected.push(Range::try_new(value_type, low, high)?);
+            }
+        }
+        Transform::Bucket(_) => {
+            let Some(buckets) = project_buckets(transform, writers, &source, values) else {
+                return Ok(None);
+            };
+            projected.extend(
+                buckets
+                    .into_iter()
+                    .map(|bucket| Range::equal(ConnectorValue::Integer(bucket))),
+            );
+        }
+        Transform::Truncate(width)
+            if matches!(source, PrimitiveType::String | PrimitiveType::Binary) =>
+        {
+            if writers.iter().any(|(writer, _)| *writer != source) {
+                return Ok(None);
+            }
+            for range in values.ranges() {
+                let bounds =
+                    [range.low(), range.high()].map(|bound| truncate_bound(bound, width as usize));
+                let [Some(low), Some(high)] = bounds else {
+                    return Ok(None);
+                };
+                projected.push(Range::try_new(value_type, low, high)?);
+            }
+        }
+        _ => {
+            for range in values.ranges() {
+                for (writer, _) in writers {
+                    let Some(span) = writer_span(range, &source, writer) else {
+                        return Ok(None);
+                    };
+                    if span.0 > span.1 {
+                        continue;
+                    }
+                    let Some(intervals) = project_span(transform, span, writer) else {
+                        return Ok(None);
+                    };
+                    for (low, high) in intervals {
+                        // An end outside the partition type is only widened.
+                        let bound = |end: Option<i128>| {
+                            end.and_then(|end| integral_value(partition, end))
+                                .map_or(Bound::Unbounded, Bound::Inclusive)
+                        };
+                        projected.push(Range::try_new(value_type, bound(low), bound(high))?);
+                    }
+                }
+            }
+        }
+    }
+    Ok(Some(projected))
+}
 
-fn carrier_limits(ty: &PrimitiveType) -> Option<Span> {
+/// Join the projected ranges. A set that still exceeds the range limit after
+/// merging restricts nothing. Wire decoding relies on the limit that
+/// `of_ranges` places on its input, so the input is passed in batches.
+fn merge(
+    value_type: ConnectorValueType,
+    ranges: Vec<Range>,
+) -> Result<Option<ValueSet>, ConnectorError> {
+    let mut merged = ValueSet::none(value_type);
+    let mut ranges = ranges.into_iter().peekable();
+    while ranges.peek().is_some() {
+        let batch = ranges.by_ref().take(MAX_VALUE_SET_RANGES).collect();
+        merged = match merged.union(&ValueSet::of_ranges(value_type, batch)?) {
+            Ok(merged) => merged,
+            Err(error) if error.kind() == ConnectorErrorKind::ResourceExhausted => {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+    }
+    Ok(Some(merged))
+}
+
+fn source_primitive(value_type: ConnectorValueType) -> Option<PrimitiveType> {
+    Some(match value_type {
+        ConnectorValueType::Boolean => PrimitiveType::Boolean,
+        ConnectorValueType::TinyInt
+        | ConnectorValueType::SmallInt
+        | ConnectorValueType::Integer => PrimitiveType::Int,
+        ConnectorValueType::BigInt => PrimitiveType::Long,
+        ConnectorValueType::Real => PrimitiveType::Float,
+        ConnectorValueType::Double => PrimitiveType::Double,
+        ConnectorValueType::Decimal { precision, scale } => PrimitiveType::Decimal {
+            precision: u32::from(precision),
+            scale: u32::try_from(scale).ok()?,
+        },
+        ConnectorValueType::Date => PrimitiveType::Date,
+        ConnectorValueType::TimeMicros => PrimitiveType::Time,
+        ConnectorValueType::TimestampMicros => PrimitiveType::Timestamp,
+        ConnectorValueType::TimestampTzMicros => PrimitiveType::Timestamptz,
+        ConnectorValueType::TimestampNanos => PrimitiveType::TimestampNs,
+        ConnectorValueType::TimestampTzNanos => PrimitiveType::TimestamptzNs,
+        ConnectorValueType::Varchar => PrimitiveType::String,
+        ConnectorValueType::Varbinary => PrimitiveType::Binary,
+        ConnectorValueType::Uuid => PrimitiveType::Uuid,
+        ConnectorValueType::Fixed { length } => PrimitiveType::Fixed(u64::from(length)),
+        ConnectorValueType::TimestampMillis
+        | ConnectorValueType::Temporal(_)
+        | ConnectorValueType::NonComparable => return None,
+    })
+}
+
+fn map_bound(
+    bound: &Bound,
+    convert: impl FnOnce(&ConnectorValue) -> Option<ConnectorValue>,
+) -> Option<Bound> {
+    Some(match bound {
+        Bound::Unbounded => Bound::Unbounded,
+        Bound::Inclusive(value) => Bound::Inclusive(convert(value)?),
+        Bound::Exclusive(value) => Bound::Exclusive(convert(value)?),
+    })
+}
+
+/// Represent a source value in a type that keeps its value and its order.
+pub(crate) fn promote(
+    value: &ConnectorValue,
+    source: &PrimitiveType,
+    target: &PrimitiveType,
+) -> Option<ConnectorValue> {
+    match (source, target) {
+        (source, target) if source == target => {}
+        (PrimitiveType::Int, PrimitiveType::Long)
+        | (PrimitiveType::Float, PrimitiveType::Double) => {}
+        (
+            PrimitiveType::Decimal {
+                precision: from,
+                scale: a,
+            },
+            PrimitiveType::Decimal {
+                precision: to,
+                scale: b,
+            },
+        ) if a == b && from <= to => {}
+        _ => return None,
+    }
+    let datum = connector_native_datum(value, target)?;
+    Some(connector_value_ref(datum.literal(), target)?.into_owned())
+}
+
+fn limits(ty: &PrimitiveType) -> Option<Span> {
     Some(match ty {
         PrimitiveType::Int | PrimitiveType::Date => (i128::from(i32::MIN), i128::from(i32::MAX)),
         PrimitiveType::Long
@@ -210,87 +309,173 @@ fn carrier_limits(ty: &PrimitiveType) -> Option<Span> {
     })
 }
 
-/// Convert an orderable integral domain to closed writer bounds using a
-/// wider arithmetic carrier. An empty intersection is still known.
-fn writer_span(range: &Range, query: &PrimitiveType, writer: &PrimitiveType) -> Option<Span> {
-    let (min, max) = carrier_limits(query)?;
-    let endpoints = |bound: &Bound, default: i128, adjustment: i128| -> Option<i128> {
-        let point = |value| {
-            Some(match exact_datum(value, query)?.literal() {
-                PrimitiveLiteral::Int(value) => i128::from(*value),
-                PrimitiveLiteral::Long(value) => i128::from(*value),
-                PrimitiveLiteral::Int128(value) => *value,
-                _ => return None,
-            })
-        };
-        match bound {
-            Bound::Unbounded => Some(default),
-            Bound::Inclusive(value) => point(value),
-            Bound::Exclusive(value) => point(value)?.checked_add(adjustment),
-        }
-    };
-    let mut low = endpoints(range.low(), min, 1)?;
-    let mut high = endpoints(range.high(), max, -1)?;
-    if writer != query {
-        match (query, writer) {
-            (PrimitiveType::Int, PrimitiveType::Long)
-            | (PrimitiveType::Long, PrimitiveType::Int) => {}
-            (PrimitiveType::Decimal { scale: a, .. }, PrimitiveType::Decimal { scale: b, .. })
-                if a == b => {}
-            (PrimitiveType::Timestamp | PrimitiveType::TimestampNs, PrimitiveType::Date) => {
-                let day = temporal_unit(query)? * 24;
-                low = low.div_euclid(day) + i128::from(low.rem_euclid(day) != 0);
-                high = high.div_euclid(day);
-            }
-            _ => return None,
-        }
-    }
-    let (writer_min, writer_max) = carrier_limits(writer)?;
-    Some((low.max(writer_min), high.min(writer_max)))
+fn integral(value: &ConnectorValue) -> Option<i128> {
+    Some(match value {
+        ConnectorValue::TinyInt(value) => i128::from(*value),
+        ConnectorValue::SmallInt(value) => i128::from(*value),
+        ConnectorValue::Integer(value) | ConnectorValue::Date(value) => i128::from(*value),
+        ConnectorValue::BigInt(value)
+        | ConnectorValue::TimestampMicros(value)
+        | ConnectorValue::TimestampTzMicros(value)
+        | ConnectorValue::TimestampNanos(value)
+        | ConnectorValue::TimestampTzNanos(value) => i128::from(*value),
+        ConnectorValue::Decimal { unscaled, .. } => *unscaled,
+        _ => return None,
+    })
 }
 
-/// Compare the complete source interval across native floor arithmetic and
-/// fixed-width Java arithmetic. A wrap anywhere in a non-point interval can
-/// make endpoints insufficient.
-fn truncate_integral(
-    range: &Range,
-    query: &PrimitiveType,
-    writer: &PrimitiveType,
-    width: u32,
-    bounds: &ScanSummaryBounds,
-) -> Option<bool> {
-    let (low, high) = writer_span(range, query, writer)?;
-    if high < low {
-        return Some(false);
+fn integral_value(ty: &PrimitiveType, value: i128) -> Option<ConnectorValue> {
+    let (min, max) = limits(ty)?;
+    if value < min || value > max {
+        return None;
     }
-    let width = i128::from(width);
-    let floor = |value: i128| value.checked_sub(value.rem_euclid(width));
-    let (min, max) = carrier_limits(writer)?;
+    Some(match ty {
+        PrimitiveType::Int => ConnectorValue::Integer(value as i32),
+        PrimitiveType::Date => ConnectorValue::Date(value as i32),
+        PrimitiveType::Long => ConnectorValue::BigInt(value as i64),
+        PrimitiveType::Timestamp => ConnectorValue::TimestampMicros(value as i64),
+        PrimitiveType::Timestamptz => ConnectorValue::TimestampTzMicros(value as i64),
+        PrimitiveType::TimestampNs => ConnectorValue::TimestampNanos(value as i64),
+        PrimitiveType::TimestamptzNs => ConnectorValue::TimestampTzNanos(value as i64),
+        PrimitiveType::Decimal { precision, scale } => ConnectorValue::try_decimal(
+            value,
+            u8::try_from(*precision).ok()?,
+            i8::try_from(*scale).ok()?,
+        )
+        .ok()?,
+        _ => return None,
+    })
+}
+
+/// The values of `writer` inside a source range, in the writer's own unit.
+/// `None` means that the two types have no exact integral correspondence.
+fn writer_span(range: &Range, source: &PrimitiveType, writer: &PrimitiveType) -> Option<Span> {
+    let end = |bound: &Bound, inward: i128| -> Option<Option<i128>> {
+        Some(match bound {
+            Bound::Unbounded => None,
+            Bound::Inclusive(value) => Some(integral(value)?),
+            Bound::Exclusive(value) => Some(integral(value)?.checked_add(inward)?),
+        })
+    };
+    let mut low = end(range.low(), 1)?;
+    let mut high = end(range.high(), -1)?;
+    match (source, writer) {
+        (source, writer) if source == writer => {}
+        (PrimitiveType::Int, PrimitiveType::Long) | (PrimitiveType::Long, PrimitiveType::Int) => {}
+        (PrimitiveType::Decimal { scale: a, .. }, PrimitiveType::Decimal { scale: b, .. })
+            if a == b => {}
+        (PrimitiveType::Timestamp | PrimitiveType::TimestampNs, PrimitiveType::Date) => {
+            // A DATE was promoted to its midnight, so only whole days match.
+            let day = hour_units(source)? * 24;
+            low = low.map(|low| low.div_euclid(day) + i128::from(low.rem_euclid(day) != 0));
+            high = high.map(|high| high.div_euclid(day));
+        }
+        _ => return None,
+    }
+    // An open end reaches the limit of the writer's type. The limit of a
+    // narrower source type, or a limit in another unit, would lose values.
+    let (min, max) = limits(writer)?;
+    Some((
+        low.map_or(min, |low| low.max(min)),
+        high.map_or(max, |high| high.min(max)),
+    ))
+}
+
+fn hour_units(ty: &PrimitiveType) -> Option<i128> {
+    match ty {
+        PrimitiveType::Timestamp | PrimitiveType::Timestamptz => Some(3_600_000_000),
+        PrimitiveType::TimestampNs | PrimitiveType::TimestamptzNs => Some(3_600_000_000_000),
+        _ => None,
+    }
+}
+
+fn project_span(transform: Transform, span: Span, writer: &PrimitiveType) -> Option<Vec<Ends>> {
+    let (low, high) = span;
+    let closed = |(low, high): Span| (Some(low), Some(high));
+    let intervals = match transform {
+        Transform::Truncate(width) => truncate_span(span, writer, i128::from(width))?,
+        // DATE is already the ordinal of its day.
+        Transform::Day if *writer == PrimitiveType::Date => vec![span],
+        Transform::Hour | Transform::Day => {
+            let unit = hour_units(writer)? * if transform == Transform::Day { 24 } else { 1 };
+            let low = low.div_euclid(unit);
+            fold_int((
+                low - i128::from(low < 0),
+                shift_legacy(high.div_euclid(unit)),
+            ))
+        }
+        Transform::Year | Transform::Month => {
+            let project = |point: i128| -> Option<i128> {
+                // Guard the SDK literal path before entering its conversion.
+                if *writer == PrimitiveType::Date {
+                    Date32Type::to_naive_date_opt(i32::try_from(point).ok()?)?;
+                }
+                let datum = writer_datum(writer, point)?;
+                match *transform_datum(transform, &datum)?.literal() {
+                    PrimitiveLiteral::Int(value) => Some(i128::from(value)),
+                    _ => None,
+                }
+            };
+            // A failed conversion of one end only releases that end.
+            let low =
+                project(low).map(|low| low - i128::from(low < 0 && *writer != PrimitiveType::Date));
+            return Some(vec![(low, project(high).map(shift_legacy))]);
+        }
+        _ => return None,
+    };
+    Some(intervals.into_iter().map(closed).collect())
+}
+
+/// Iceberg Java 0.10.0 and earlier stored negative time ordinals one too
+/// high. Release 1.12.0 stores some of them one too low for timestamps, which
+/// widens the low end where a timestamp is projected.
+fn shift_legacy(high: i128) -> i128 {
+    high + i128::from(high < 0)
+}
+
+/// Hours are computed on 64 bits and stored in 32. The part that leaves the
+/// range is contiguous, so it returns as one interval at the opposite end.
+fn fold_int((low, high): Span) -> Vec<Span> {
+    let (min, max) = (i128::from(i32::MIN), i128::from(i32::MAX));
+    if high - low >= max - min {
+        return vec![(min, max)];
+    }
+    let (low, high) = (i128::from(low as i32), i128::from(high as i32));
+    if low <= high {
+        vec![(low, high)]
+    } else {
+        vec![(min, high), (low, max)]
+    }
+}
+
+/// Truncate a non-empty interval with native floor arithmetic and with the
+/// fixed-width formula of the Java writer.
+fn truncate_span((low, high): Span, writer: &PrimitiveType, width: i128) -> Option<Vec<Span>> {
+    let (min, max) = limits(writer)?;
+    let floor = |value: i128| value - value.rem_euclid(width);
+    let wrap = |value: i128| match writer {
+        PrimitiveType::Int => i128::from(value as i32),
+        _ => i128::from(value as i64),
+    };
+    if matches!(writer, PrimitiveType::Decimal { .. }) {
+        // Arbitrary precision never wraps. An end that leaves the partition
+        // precision is released by the caller.
+        return Some(vec![(floor(low), floor(high))]);
+    }
     if low == high {
-        let normal = floor(low)?;
-        let matches = |value| {
-            partition_integral(writer, value)
-                .is_none_or(|value| bounds.satisfies(PredicateOperator::Eq, &value))
-        };
-        return Some(match writer {
+        let java = match writer {
             PrimitiveType::Int => {
-                let value = low as i32;
-                let width = width as i32;
-                let java = value.wrapping_sub(((value % width).wrapping_add(width)) % width);
-                matches(i128::from(normal as i32)) || matches(i128::from(java))
+                let (value, width) = (low as i32, width as i32);
+                i128::from(value.wrapping_sub(((value % width).wrapping_add(width)) % width))
             }
             PrimitiveType::Long => {
-                let value = low as i64;
-                let width = width as i64;
-                let java = value.wrapping_sub(((value % width).wrapping_add(width)) % width);
-                matches(i128::from(normal as i64)) || matches(i128::from(java))
+                let (value, width) = (low as i64, width as i64);
+                i128::from(value.wrapping_sub(((value % width).wrapping_add(width)) % width))
             }
-            _ => matches(normal),
-        });
-    }
-    let (projected_low, projected_high) = (floor(low)?, floor(high)?);
-    if projected_low < min || projected_high > max {
-        return None;
+            _ => return None,
+        };
+        let normal = wrap(floor(low));
+        return Some(vec![(normal, normal), (java, java)]);
     }
     if *writer == PrimitiveType::Int && high >= 0 {
         let nonnegative_low = low.max(0);
@@ -300,173 +485,98 @@ fn truncate_integral(
             high % width
         };
         if max_remainder + width > max {
-            return None;
+            // The Java sum can wrap inside the interval, where the endpoints
+            // say nothing. The result still fits this writer's type.
+            return Some(vec![(min, max)]);
         }
     }
-    Some(bounds.overlaps_ordinals(
-        partition_integral(writer, projected_low),
-        partition_integral(writer, projected_high),
-    ))
+    // Values below the first multiple inside the type share one truncated
+    // value outside it, which wraps to a single point near the maximum.
+    let first = min + (-min).rem_euclid(width);
+    let mut intervals = Vec::with_capacity(2);
+    if low < first {
+        let wrapped = wrap(first - width);
+        intervals.push((wrapped, wrapped));
+    }
+    if high >= first {
+        intervals.push((floor(low).max(first), floor(high)));
+    }
+    Some(intervals)
 }
 
-fn partition_integral(ty: &PrimitiveType, value: i128) -> Option<Datum> {
-    Some(match ty {
-        PrimitiveType::Int => Datum::int(i32::try_from(value).ok()?),
-        PrimitiveType::Long => Datum::long(i64::try_from(value).ok()?),
-        PrimitiveType::Date => Datum::date(i32::try_from(value).ok()?),
-        PrimitiveType::Timestamp => Datum::timestamp_micros(i64::try_from(value).ok()?),
-        PrimitiveType::Timestamptz => Datum::timestamptz_micros(i64::try_from(value).ok()?),
-        PrimitiveType::TimestampNs => Datum::timestamp_nanos(i64::try_from(value).ok()?),
-        PrimitiveType::TimestamptzNs => Datum::timestamptz_nanos(i64::try_from(value).ok()?),
-        PrimitiveType::Decimal { .. } => {
-            Datum::try_from_bytes(&value.to_be_bytes(), ty.clone()).ok()?
-        }
-        _ => return None,
-    })
+fn writer_datum(writer: &PrimitiveType, value: i128) -> Option<Datum> {
+    connector_native_datum(&integral_value(writer, value)?, writer)
 }
 
-fn bucket_point(
+fn transform_datum(transform: Transform, datum: &Datum) -> Option<Datum> {
+    create_transform_function(&transform)
+        .ok()?
+        .transform_literal(datum)
+        .ok()?
+}
+
+/// A hash proves nothing about a range, so one range among the points already
+/// leaves every bucket possible.
+fn project_buckets(
     transform: Transform,
-    point: &ConnectorValue,
-    query: &PrimitiveType,
-    writer: &PrimitiveType,
-    bounds: &ScanSummaryBounds,
-) -> Option<bool> {
-    let datum = exact_datum(point, query)?;
-    let writer_datum = if query == writer {
-        datum
-    } else {
-        let value = match (query, writer, datum.literal()) {
-            (PrimitiveType::Int, PrimitiveType::Long, PrimitiveLiteral::Int(value)) => {
-                i128::from(*value)
-            }
-            (PrimitiveType::Long, PrimitiveType::Int, PrimitiveLiteral::Long(value)) => {
-                let Ok(value) = i32::try_from(*value) else {
-                    return Some(false);
-                };
-                i128::from(value)
-            }
-            (
-                PrimitiveType::Decimal { scale: a, .. },
-                PrimitiveType::Decimal { scale: b, .. },
-                PrimitiveLiteral::Int128(value),
-            ) if a == b => *value,
-            (
-                PrimitiveType::Timestamp | PrimitiveType::TimestampNs,
-                PrimitiveType::Date,
-                PrimitiveLiteral::Long(value),
-            ) => {
-                let unit = temporal_unit(query)? * 24;
-                let value = i128::from(*value);
-                if value.rem_euclid(unit) != 0 {
-                    return Some(false);
+    writers: &[(PrimitiveType, PrimitiveType)],
+    source: &PrimitiveType,
+    values: &ValueSet,
+) -> Option<BTreeSet<i32>> {
+    let points: Vec<_> = values
+        .ranges()
+        .iter()
+        .map(|range| Some((range, range.single_value()?)))
+        .collect::<Option<_>>()?;
+    let mut buckets = BTreeSet::new();
+    for (writer, _) in writers {
+        for (range, point) in &points {
+            let datum = if writer == source {
+                connector_native_datum(point, writer)?
+            } else {
+                let (low, high) = writer_span(range, source, writer)?;
+                if low > high {
+                    continue;
                 }
-                let Ok(days) = i32::try_from(value.div_euclid(unit)) else {
-                    return Some(false);
-                };
-                i128::from(days)
+                writer_datum(writer, low)?
+            };
+            match *transform_datum(transform, &datum)?.literal() {
+                PrimitiveLiteral::Int(bucket) => buckets.insert(bucket),
+                _ => return None,
+            };
+        }
+    }
+    Some(buckets)
+}
+
+/// Text is truncated by code points and binary by bytes. A prefix as long as
+/// the width can represent many source values, so only a shorter one keeps an
+/// open bound open.
+fn truncate_bound(bound: &Bound, width: usize) -> Option<Bound> {
+    let mut complete = true;
+    let truncated = map_bound(bound, |value| {
+        Some(match value {
+            ConnectorValue::Varchar(text) => {
+                complete = text.chars().take(width).count() < width;
+                match text.char_indices().nth(width) {
+                    Some((end, _)) => ConnectorValue::Varchar(text[..end].into()),
+                    None => value.clone(),
+                }
+            }
+            ConnectorValue::Varbinary(bytes) => {
+                complete = bytes.len() < width;
+                match bytes.get(..width) {
+                    Some(prefix) if prefix.len() < bytes.len() => {
+                        ConnectorValue::Varbinary(prefix.into())
+                    }
+                    _ => value.clone(),
+                }
             }
             _ => return None,
-        };
-        partition_integral(writer, value)?
-    };
-    let partition = create_transform_function(&transform)
-        .ok()?
-        .transform_literal(&writer_datum)
-        .ok()??;
-    Some(bounds.satisfies(PredicateOperator::Eq, &partition))
-}
-
-fn truncate_variable(
-    range: &Range,
-    query: &PrimitiveType,
-    width: u32,
-    bounds: &ScanSummaryBounds,
-) -> bool {
-    range_comparisons(range).all(|(operator, value)| {
-        let Some(value) = exact_datum(value, query) else {
-            return true;
-        };
-        let Some(truncated) = create_transform_function(&Transform::Truncate(width))
-            .ok()
-            .and_then(|transform| transform.transform_literal(&value).ok().flatten())
-        else {
-            return true;
-        };
-        // A prefix equal to the width can represent many different source
-        // values. Only a shorter prefix proves a strict range boundary.
-        let is_complete = match truncated.literal() {
-            PrimitiveLiteral::String(value) => value.chars().count() < width as usize,
-            PrimitiveLiteral::Binary(value) => value.len() < width as usize,
-            _ => return true,
-        };
-        let projected_operator = match (operator, is_complete) {
-            (PredicateOperator::GreaterThan, false) => PredicateOperator::GreaterThanOrEq,
-            (PredicateOperator::LessThan, false) => PredicateOperator::LessThanOrEq,
-            _ => operator,
-        };
-        bounds.satisfies(projected_operator, &truncated)
+        })
+    })?;
+    Some(match truncated {
+        Bound::Exclusive(value) if !complete => Bound::Inclusive(value),
+        bound => bound,
     })
-}
-
-fn temporal_unit(ty: &PrimitiveType) -> Option<i128> {
-    match ty {
-        PrimitiveType::Timestamp | PrimitiveType::Timestamptz => Some(3_600_000_000),
-        PrimitiveType::TimestampNs | PrimitiveType::TimestamptzNs => Some(3_600_000_000_000),
-        _ => None,
-    }
-}
-
-fn temporal_range(
-    transform: Transform,
-    range: &Range,
-    query: &PrimitiveType,
-    writer: &PrimitiveType,
-    bounds: &ScanSummaryBounds,
-) -> Option<bool> {
-    let (low, high) = writer_span(range, query, writer)?;
-    if high < low {
-        return Some(false);
-    }
-    if transform == Transform::Hour {
-        let unit = temporal_unit(writer)?;
-        let (low, high) = (low.div_euclid(unit), high.div_euclid(unit));
-        // Verify the entire matching source span. The upper test is needed
-        // even when the lower SQL argument itself projects into INT32.
-        let (low, high) = (
-            Datum::int(i32::try_from(low).ok()?),
-            Datum::int(i32::try_from(high).ok()?),
-        );
-        let high = shift_legacy_time_bound(&high, false).unwrap_or(high);
-        return Some(bounds.overlaps_ordinals(Some(low), Some(high)));
-    }
-    let project = |point: i128| -> Option<Datum> {
-        if transform == Transform::Day {
-            let days = if *writer == PrimitiveType::Date {
-                point
-            } else {
-                point.div_euclid(temporal_unit(writer)? * 24)
-            };
-            return Some(Datum::date(i32::try_from(days).ok()?));
-        }
-        // Guard the SDK Date32 literal path before entering its conversion.
-        // A failed conversion of one endpoint weakens only that endpoint.
-        if *writer == PrimitiveType::Date {
-            Date32Type::to_naive_date_opt(i32::try_from(point).ok()?)?;
-        }
-        let datum = partition_integral(writer, point)?;
-        create_transform_function(&transform)
-            .ok()?
-            .transform_literal(&datum)
-            .ok()?
-    };
-    let low = project(low);
-    let high = project(high).map(|point| {
-        if transform == Transform::Day && *writer == PrimitiveType::Date {
-            point
-        } else {
-            shift_legacy_time_bound(&point, false).unwrap_or(point)
-        }
-    });
-    Some(bounds.overlaps_ordinals(low, high))
 }

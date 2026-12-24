@@ -1485,10 +1485,9 @@ fn available_statistics_evidence_with_average_size(
     average_size: Option<f64>,
 ) -> DmlStatisticsEvidence {
     use novarocks_connector_types::{
-        StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence,
-        StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
-        StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
-        StatisticsNumericNature, StatisticsRowCoverage,
+        StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric,
+        StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
+        StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage,
     };
     let basis = StatisticsDataVersion::new(bytes::Bytes::from_static(b"frozen-data"));
     let mut metrics = std::collections::BTreeMap::from([(
@@ -1498,7 +1497,6 @@ fn available_statistics_evidence_with_average_size(
             basis.clone(),
             StatisticsMetricSource::CurrentManifest,
             StatisticsNumericNature::Exact,
-            StatisticsBasisRelation::Identical,
         )),
     )]);
     if let Some(width) = average_size {
@@ -1511,7 +1509,6 @@ fn available_statistics_evidence_with_average_size(
                 basis.clone(),
                 StatisticsMetricSource::CurrentManifest,
                 StatisticsNumericNature::TwoSidedApproximate,
-                StatisticsBasisRelation::Identical,
             )),
         );
     }
@@ -1855,9 +1852,8 @@ fn grouped_state_topn_stages_fixture_with_options(
     // before TRC-5d2 retired their SQL projection. These are explicit inputs.
     // Missing bounds and other omitted metrics stay explicitly Missing.
     use novarocks_connector_types::{
-        StatisticsBasisRelation, StatisticsEvidence, StatisticsMetricObservation,
-        StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
-        StatisticsNumericNature,
+        StatisticsEvidence, StatisticsMetricObservation, StatisticsMetricSource,
+        StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,
     };
     let mut metrics = evidence.metrics().clone();
     for (column, nulls, average_size, ndv) in [
@@ -1901,7 +1897,6 @@ fn grouped_state_topn_stages_fixture_with_options(
                     evidence.data_version().clone(),
                     source,
                     nature,
-                    StatisticsBasisRelation::Identical,
                 )),
             );
         }

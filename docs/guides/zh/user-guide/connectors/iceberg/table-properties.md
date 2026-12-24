@@ -89,7 +89,7 @@ INTEGER，非负，单位为首次尝试之后的次数。CREATE、CTAS 默认 N
 
 <!-- doc:table 公开 -->
 
-BOOLEAN。CREATE、CTAS 默认无表级覆盖，可改。DEFAULT 移除 `novarocks.statistics.collect-on-write`。缺键时写入方允许对适用的列和值收集统计。false 禁用这一项，不会删除已有统计。按目标快照查统计文件和 `SHOW STATS`。手工 [ANALYZE](../../sql-statements/analyze.md) 是独立操作。
+BOOLEAN。CREATE、CTAS 默认无表级覆盖，可改。DEFAULT 移除 `novarocks.statistics.collect-on-write`。缺键时写入方允许对适用的列和值收集统计。向非空表 INSERT 只更新已有不同值数的列，其余列先执行一次 ANALYZE。空表首次写入会统计所有支持的列。false 禁用这一项，不会删除已有统计。按目标快照查统计文件和 `SHOW STATS`。手工 [ANALYZE](../../sql-statements/analyze.md) 是独立操作。
 
 ## 维护与保留
 

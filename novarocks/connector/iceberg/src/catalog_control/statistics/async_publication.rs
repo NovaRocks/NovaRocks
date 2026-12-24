@@ -151,6 +151,11 @@ impl StatisticsPublicationSource {
             cpu: cpu.clone(),
             pending: std::sync::Mutex::new(None),
         }));
+        let reserved = crate::stats_assembler::statistics_publication_owned_bytes(
+            &drafts,
+            &session.physical_table,
+            &session.expectations,
+        )?;
         Ok(Self::from_original(
             operation,
             intent,
@@ -163,6 +168,8 @@ impl StatisticsPublicationSource {
                     session.connector.descriptor().clone(),
                     session.connector.incarnation(),
                 )),
+                request: session.context.clone(),
+                reserved,
             }),
             Arc::new(publisher),
             journal,

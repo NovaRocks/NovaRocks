@@ -92,6 +92,10 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 spark = true
 catalogs = ["ice_rest_add_files"]
 
+[case_conditions.spark_append_keeps_ndv]
+spark = true
+catalogs = ["ice_rest_add_files"]
+
 [case_conditions.spark_fixed_width_writes]
 spark = true
 catalogs = ["ice_rest_add_files"]

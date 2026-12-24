@@ -880,13 +880,12 @@ impl Preparer for WriteStatisticsPreparer {
             .ok_or_else(|| {
                 format_error(corrupt("Statistics preparation has no staged snapshot"))
             })?;
-        let drafts = artifacts_for_staged_metadata(
+        let drafts = incremental_statistics::artifacts_for_staged_metadata(
             metadata,
             view.artifacts().file_io(),
-            snapshot.parent_snapshot_id(),
-            metadata,
             view.target_ref(),
             self.op_kind,
+            incremental_statistics::sketch_scope(intent.protocol().is_mv()),
             self.drafts.clone(),
         )
         .await;

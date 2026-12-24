@@ -86,9 +86,11 @@ use crate::iceberg::spec::{
 };
 use crate::iceberg::table::Table;
 use crate::loaded_table::{IcebergAttemptTableAccess, IcebergPhysicalTable};
+use crate::manifest::scan_pruning::PartitionProjections;
 use crate::metadata_context::IcebergMetadataContext;
 use crate::read_model::{IcebergReadFile, IcebergReadSnapshot};
 use crate::read_snapshot::PreparedReadManifestList;
+use crate::read_snapshot::owned_backing::ScanBacking;
 use crate::ref_snapshot::resolve_branch_head_snapshot_id;
 use crate::scalar_integer_domain::ScalarIntegerDomains;
 use crate::schema_facts::row_lineage_enabled;
@@ -3261,18 +3263,31 @@ integer_domains: &ScalarIntegerDomains,
             .read_domain()
             .cloned()
             .ok_or_else(|| corrupt("snapshot handle has no read domain"))?;
-        let result = if let Some(predicate) = predicate.as_ref()
-            && !predicate.is_all()
+        let selects_manifests = predicate
+            .as_ref()
+            .is_some_and(|predicate| !predicate.is_all())
             && handle.allows_static_manifest_pruning()
             && handle.exact_source_slice().is_none()
-            && !handle.has_mv_partition_selection()
-        {
+            && !handle.has_mv_partition_selection();
+        // Files reuse the projections made while manifests were selected. Only
+        // that selection runs after the request admitted metadata backing.
+        let mut projections = predicate.as_ref().map(|predicate| {
+            let admitted =
+                control.filter(|context| selects_manifests && context.io_admission().is_some());
+            PartitionProjections::new(
+                &schema,
+                table.metadata().format_version(),
+                predicate,
+                ScanBacking::new(admitted),
+            )
+        });
+        let result = if selects_manifests && let Some(projections) = projections.as_mut() {
             crate::read_snapshot::scan_candidates(
                 table,
                 domain,
                 control,
                 handle.prepared_manifest_list(),
-                predicate,
+                projections,
             )
             .await
         } else {
@@ -3293,7 +3308,7 @@ integer_domains: &ScalarIntegerDomains,
             files,
             constraint,
             dynamic_filter_columns,
-            predicate.as_ref(),
+            projections.as_mut(),
         )
     }
 
@@ -3305,33 +3320,78 @@ integer_domains: &ScalarIntegerDomains,
         read_files: Vec<IcebergReadFile>,
         constraint: &Constraint<IcebergColumnHandle>,
         dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
-        frozen_predicate: Option<&TupleDomain<IcebergColumnHandle>>,
+        projections: Option<&mut PartitionProjections<'_>>,
     ) -> Result<Vec<IcebergPlannedDataFile>, ConnectorError> {
         let schema = handle.parse_table_schema()?;
-        let pinned = handle.pinned_data_files();
-        let computed_predicate;
-        let predicate = if pinned.is_some() {
-            None
-        } else {
-            let predicate = match frozen_predicate {
-                Some(predicate) => predicate,
-                None => {
-                    computed_predicate =
-                        handle.split_pruning_predicate(constraint.summary(), Some(&schema))?;
-                    &computed_predicate
-                }
-            };
-            if predicate.is_none() {
-                self.check_request_active()?;
-                return Ok(Vec::new());
-            }
-            (!predicate.is_all()).then_some(predicate)
+        if handle.pinned_data_files().is_some() {
+            return self.select_planned_files(
+                handle,
+                snapshot_id,
+                read_files,
+                &schema,
+                dynamic_filter_columns,
+                None,
+            );
+        }
+        if let Some(projections) = projections {
+            return self.select_planned_files(
+                handle,
+                snapshot_id,
+                read_files,
+                &schema,
+                dynamic_filter_columns,
+                Some(projections),
+            );
+        }
+        let predicate = handle.split_pruning_predicate(constraint.summary(), Some(&schema))?;
+        let version = match handle.format_version() {
+            1 => FormatVersion::V1,
+            2 => FormatVersion::V2,
+            _ => FormatVersion::V3,
         };
-        let static_bindings = file_metrics::static_bindings(&schema, handle, predicate)?;
+        let mut projections =
+            PartitionProjections::new(&schema, version, &predicate, ScanBacking::new(None));
+        self.select_planned_files(
+            handle,
+            snapshot_id,
+            read_files,
+            &schema,
+            dynamic_filter_columns,
+            Some(&mut projections),
+        )
+    }
+
+    /// Only a read of explicitly named files has no projections.
+    fn select_planned_files(
+        &self,
+        handle: &IcebergTableHandle,
+        snapshot_id: i64,
+        read_files: Vec<IcebergReadFile>,
+        schema: &Schema,
+        dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
+        projections: Option<&mut PartitionProjections<'_>>,
+    ) -> Result<Vec<IcebergPlannedDataFile>, ConnectorError> {
+        let pinned = handle.pinned_data_files();
+        if projections
+            .as_ref()
+            .is_some_and(|projections| projections.predicate().is_none())
+        {
+            self.check_request_active()?;
+            return Ok(Vec::new());
+        }
+        let projections = projections.filter(|projections| !projections.predicate().is_all());
+        let predicate = projections
+            .as_ref()
+            .map(|projections| projections.predicate());
+        // Only a handle built by hand has no endpoint to resolve partition
+        // types, and then partition values prove nothing.
+        let mut projections = projections.zip(handle.read_domain());
+        let mut parsed_specs = BTreeMap::new();
+        let static_bindings = file_metrics::static_bindings(schema, handle, predicate)?;
         let dynamic_bindings = dynamic_filter_columns
             .iter()
             .filter_map(|column| {
-                file_metrics::ColumnBinding::bind(&schema, handle, column).transpose()
+                file_metrics::ColumnBinding::bind(schema, handle, column).transpose()
             })
             .collect::<Result<Vec<_>, _>>()?;
         let mut planned = Vec::with_capacity(read_files.len());
@@ -3349,36 +3409,56 @@ integer_domains: &ScalarIntegerDomains,
                 }
                 pinned_seen += 1;
             }
-            let partition_spec = read_file
-                .partition_spec_id
-                .map(|spec_id| handle.parse_partition_spec(spec_id))
-                .transpose()?;
+            let mut projection = None;
+            let partition_spec = match (read_file.partition_spec_id, projections.as_mut()) {
+                (None, _) => None,
+                (Some(spec_id), Some((projections, domain))) => {
+                    let spec = projections.for_files(spec_id, || {
+                        let spec = handle.parse_partition_spec(spec_id)?;
+                        let partition_type = domain
+                            .endpoint()
+                            .partition_type(spec_id)
+                            .map_err(|error| corrupt(error.to_string()))?;
+                        Ok((spec, partition_type))
+                    })?;
+                    projection = Some(spec);
+                    Some(spec.spec())
+                }
+                (Some(spec_id), None) => Some(&*match parsed_specs.entry(spec_id) {
+                    std::collections::btree_map::Entry::Occupied(spec) => spec.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        slot.insert(handle.parse_partition_spec(spec_id)?)
+                    }
+                }),
+            };
             let data_facts = read_file.manifest.as_ref();
             // Validate supplied narrow-domain facts before they can prove that
             // a file is prunable. Missing bounds remain conservative.
             validate_scalar_integer_manifest_facts(
                 handle.scalar_integer_domains(),
                 data_facts,
-                partition_spec.as_ref(),
+                partition_spec,
                 read_file.partition_values.as_ref(),
             )?;
             if predicate.is_some()
-                && !file_metrics::may_match(&static_bindings, &read_file, partition_spec.as_ref())?
+                && !file_metrics::may_match(&static_bindings, &read_file, partition_spec)?
             {
                 // A zero-row file no longer reaches dynamic projection. Retain
                 // the count checks for columns requested only by that path.
                 if read_file.record_count == Some(0) {
                     for binding in &dynamic_bindings {
-                        binding.facts(&read_file, partition_spec.as_ref())?;
+                        binding.facts(&read_file, partition_spec)?;
                     }
                 }
                 continue;
             }
-            let file_domain = file_metrics::dynamic_domain(
-                &dynamic_bindings,
-                &read_file,
-                partition_spec.as_ref(),
-            )?;
+            if let Some(projection) = projection
+                && !projection.file_may_match(read_file.partition_values.as_ref())?
+            {
+                continue;
+            }
+            let file_domain =
+                file_metrics::dynamic_domain(&dynamic_bindings, &read_file, partition_spec)?;
             planned.push(planned_data_file(read_file, file_domain)?);
         }
         if let Some(pinned) = pinned

@@ -575,20 +575,24 @@ fn metadata_registration()
     )
 }
 
+/// Accepts any compact sketch the library can decode with the standard seed.
+/// Other engines may store one that is unordered or larger than NovaRocks writes.
 pub fn validate_compact_theta(bytes: &[u8]) -> Result<(), IcebergThetaError> {
-    decode_canonical_compact(bytes).map(|_| ())
+    decode_compact(bytes).map(|_| ())
 }
 
 pub fn estimate_compact_theta(bytes: &[u8]) -> Result<f64, IcebergThetaError> {
-    decode_canonical_compact(bytes).map(|sketch| sketch.estimate())
+    decode_compact(bytes).map(|sketch| sketch.estimate())
 }
 
+/// Merges stored sketches. The result is ordered and never exceeds
+/// [`ICEBERG_THETA_MAX_COMPACT_BYTES`], whatever the inputs were.
 pub fn union_compact_theta<'a>(
     bodies: impl IntoIterator<Item = &'a [u8]>,
 ) -> Result<Vec<u8>, IcebergThetaError> {
     let mut union = new_union()?;
     for body in bodies {
-        let compact = decode_canonical_compact(body)?;
+        let compact = decode_compact(body)?;
         union.update(&compact).map_err(|error| {
             IcebergThetaError::Sketch(format!("union Iceberg Theta body: {error}"))
         })?;
@@ -627,6 +631,12 @@ fn new_union() -> Result<ThetaUnion, IcebergThetaError> {
         .map_err(|error| IcebergThetaError::Sketch(format!("create Theta union: {error}")))
 }
 
+fn decode_compact(bytes: &[u8]) -> Result<CompactThetaSketch, IcebergThetaError> {
+    CompactThetaSketch::deserialize(bytes)
+        .map_err(|error| IcebergThetaError::InvalidCompact(error.to_string()))
+}
+
+/// Decodes an aggregate intermediate state, which only NovaRocks writes.
 fn decode_canonical_compact(bytes: &[u8]) -> Result<CompactThetaSketch, IcebergThetaError> {
     if bytes.len() > ICEBERG_THETA_MAX_COMPACT_BYTES {
         return Err(IcebergThetaError::CompactTooLarge {
@@ -634,8 +644,7 @@ fn decode_canonical_compact(bytes: &[u8]) -> Result<CompactThetaSketch, IcebergT
             maximum: ICEBERG_THETA_MAX_COMPACT_BYTES,
         });
     }
-    let sketch = CompactThetaSketch::deserialize(bytes)
-        .map_err(|error| IcebergThetaError::InvalidCompact(error.to_string()))?;
+    let sketch = decode_compact(bytes)?;
     if !sketch.is_ordered() {
         return Err(IcebergThetaError::InvalidCompact(
             "compact body is not ordered".to_string(),
@@ -1366,20 +1375,6 @@ mod tests {
         let mixed = union_compact_theta([alpha.as_slice(), right.as_slice()]).unwrap();
         validate_compact_theta(&mixed).unwrap();
         assert!((90_000.0..110_000.0).contains(&estimate_compact_theta(&mixed).unwrap()));
-    }
-
-    #[test]
-    fn validation_rejects_seed_mismatch_unordered_and_oversized() {
-        let custom_seed = include_bytes!(
-            "../../../../tests/datasketches-tck/fixtures/theta/java62_quickselect_n1000_custom_seed_ordered_v3.sk"
-        );
-        let unordered = include_bytes!(
-            "../../../../tests/datasketches-tck/fixtures/theta/java62_quickselect_n1000_unordered_v3.sk"
-        );
-        assert!(validate_compact_theta(custom_seed).is_err());
-        assert!(validate_compact_theta(unordered).is_err());
-
-        assert!(validate_compact_theta(&vec![0; ICEBERG_THETA_MAX_COMPACT_BYTES + 1]).is_err());
     }
 
     #[test]

@@ -15,7 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::{Bound, ConnectorValue, Range};
+use novarocks_connector_types::{
+    Bound, ConnectorValue, ConnectorValueRef, ConnectorValueType, Range,
+};
 use uuid::Uuid;
 
 use crate::iceberg::expr::PredicateOperator;
@@ -77,16 +79,74 @@ pub(crate) fn connector_native_datum(
     })
 }
 
-pub(crate) fn shift_legacy_time_bound(literal: &Datum, include_zero: bool) -> Option<Datum> {
-    let PrimitiveLiteral::Int(value) = *literal.literal() else {
-        return None;
-    };
-    if value > 0 || (value == 0 && !include_zero) {
-        return None;
-    }
-    Some(match literal.data_type() {
-        PrimitiveType::Date => Datum::date(value + 1),
-        PrimitiveType::Int => Datum::int(value + 1),
+/// The connector type whose values and order represent an Iceberg primitive.
+pub(crate) fn connector_value_type(primitive: &PrimitiveType) -> Option<ConnectorValueType> {
+    Some(match primitive {
+        PrimitiveType::Boolean => ConnectorValueType::Boolean,
+        PrimitiveType::Int => ConnectorValueType::Integer,
+        PrimitiveType::Long => ConnectorValueType::BigInt,
+        PrimitiveType::Float => ConnectorValueType::Real,
+        PrimitiveType::Double => ConnectorValueType::Double,
+        PrimitiveType::Decimal { precision, scale }
+            if *precision <= 38 && *scale <= *precision && *scale <= u32::from(i8::MAX as u8) =>
+        {
+            ConnectorValueType::Decimal {
+                precision: u8::try_from(*precision).ok()?,
+                scale: i8::try_from(*scale).ok()?,
+            }
+        }
+        PrimitiveType::Date => ConnectorValueType::Date,
+        PrimitiveType::Time => ConnectorValueType::TimeMicros,
+        PrimitiveType::Timestamp => ConnectorValueType::TimestampMicros,
+        PrimitiveType::Timestamptz => ConnectorValueType::TimestampTzMicros,
+        PrimitiveType::TimestampNs => ConnectorValueType::TimestampNanos,
+        PrimitiveType::TimestamptzNs => ConnectorValueType::TimestampTzNanos,
+        PrimitiveType::String => ConnectorValueType::Varchar,
+        PrimitiveType::Uuid => ConnectorValueType::Uuid,
+        PrimitiveType::Fixed(length) if *length <= u64::from(u32::MAX) => {
+            ConnectorValueType::Fixed {
+                length: u32::try_from(*length).ok()?,
+            }
+        }
+        PrimitiveType::Binary => ConnectorValueType::Varbinary,
+        PrimitiveType::Decimal { .. } | PrimitiveType::Fixed(_) => {
+            return None;
+        }
+    })
+}
+
+/// Borrow a manifest literal as a value of its declared or legally promoted
+/// type. NaN has no place in the order used by predicate ranges.
+pub(crate) fn connector_value_ref<'a>(
+    value: &'a PrimitiveLiteral,
+    target: &PrimitiveType,
+) -> Option<ConnectorValueRef<'a>> {
+    use ConnectorValueRef as Value;
+    use PrimitiveLiteral as L;
+    use PrimitiveType as P;
+    Some(match (target, value) {
+        (P::Boolean, L::Boolean(v)) => Value::Boolean(*v),
+        (P::Int, L::Int(v)) => Value::Integer(*v),
+        (P::Long, L::Long(v)) => Value::BigInt(*v),
+        (P::Long, L::Int(v)) => Value::BigInt(i64::from(*v)),
+        (P::Float, L::Float(v)) if !v.is_nan() => Value::Real(v.0),
+        (P::Double, L::Double(v)) if !v.is_nan() => Value::Double(v.0),
+        (P::Double, L::Float(v)) if !v.is_nan() => Value::Double(f64::from(v.0)),
+        (P::Decimal { precision, scale }, L::Int128(v)) => Value::Decimal {
+            unscaled: *v,
+            precision: u8::try_from(*precision).ok()?,
+            scale: i8::try_from(*scale).ok()?,
+        },
+        (P::Date, L::Int(v)) => Value::Date(*v),
+        (P::Time, L::Long(v)) => Value::TimeMicros(*v),
+        (P::Timestamp, L::Long(v)) => Value::TimestampMicros(*v),
+        (P::Timestamptz, L::Long(v)) => Value::TimestampTzMicros(*v),
+        (P::TimestampNs, L::Long(v)) => Value::TimestampNanos(*v),
+        (P::TimestamptzNs, L::Long(v)) => Value::TimestampTzNanos(*v),
+        (P::String, L::String(v)) => Value::Varchar(v),
+        (P::Uuid, L::UInt128(v)) => Value::Uuid(v.to_be_bytes()),
+        (P::Fixed(n), L::Binary(v)) if usize::try_from(*n).ok() == Some(v.len()) => Value::Fixed(v),
+        (P::Binary, L::Binary(v)) => Value::Varbinary(v),
         _ => return None,
     })
 }

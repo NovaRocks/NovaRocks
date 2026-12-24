@@ -38,7 +38,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_types::{
-    StatisticsBasisRelation, StatisticsColumnSelection, StatisticsDataVersion, StatisticsEvidence,
+    StatisticsColumnSelection, StatisticsDataVersion, StatisticsEvidence,
     StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
     StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsMissing,
     StatisticsMissingKind, StatisticsNumericNature, StatisticsRowCoverage, StatisticsScanColumn,
@@ -56,7 +56,6 @@ use crate::iceberg::spec::Type;
 use crate::manifest::{DataFileWithStats, extract_data_files_with_requested_average_sizes_at};
 use crate::metadata::{IcebergMetadata, IcebergTablePayload};
 use crate::statistics_ancestry::{AncestorNdvObservation, observe_ancestor_ndv_from_metadata};
-use crate::statistics_basis::basis_relation;
 use crate::statistics_codec::{statistics_data_version, statistics_metric_column};
 #[path = "statistics/async_publication.rs"]
 mod async_publication;
@@ -212,7 +211,6 @@ impl StatisticsReader for IcebergMetadata {
                                 expected.clone(),
                                 StatisticsMetricSource::CurrentManifest,
                                 StatisticsNumericNature::Exact,
-                                StatisticsBasisRelation::Identical,
                             ));
                         (metric, state)
                     })
@@ -340,7 +338,6 @@ impl StatisticsReader for IcebergMetadata {
                 &wanted_ndv,
                 observed.is_none_or(|source| source.snapshots == SnapshotLoading::All),
             );
-            let mut history = None;
             if !ndv.incomplete.is_empty()
                 && let Some(location) = physical
                     .table
@@ -377,7 +374,6 @@ impl StatisticsReader for IcebergMetadata {
                             &wanted_ndv,
                             true,
                         );
-                        history = Some(table);
                     }
                     Err(error)
                         if matches!(
@@ -393,7 +389,7 @@ impl StatisticsReader for IcebergMetadata {
                 }
             }
             project_statistics_evidence(
-                history.as_ref().map_or(metadata, |table| table.metadata()),
+                metadata,
                 &schema,
                 snapshot_id,
                 &request,
@@ -612,7 +608,6 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
                     // A Theta sketch estimates in both directions however
                     // complete its input was.
                     StatisticsNumericNature::TwoSidedApproximate,
-                    basis_relation(metadata, resolved.basis_snapshot_id, snapshot_id),
                 ))
             }
             None if field.is_some_and(|field| ndv.incomplete.contains(field)) => incomplete(
@@ -1402,15 +1397,14 @@ fn manifest_metric<F: StatisticsFileFacts>(
     has_deletes: bool,
     basis_version: &StatisticsDataVersion,
 ) -> StatisticsMetricState {
-    // Every manifest-derived value describes the queried snapshot itself, so
-    // the basis relation is identity; only the numeric direction varies.
+    // Every manifest-derived value is measured on the queried snapshot itself;
+    // only the numeric direction varies.
     let available = |value: StatisticsMetricValue| {
         StatisticsMetricState::Available(StatisticsMetricObservation::new(
             value,
             basis_version.clone(),
             StatisticsMetricSource::CurrentManifest,
             manifest_numeric_nature(metric, has_deletes),
-            StatisticsBasisRelation::Identical,
         ))
     };
     match metric {

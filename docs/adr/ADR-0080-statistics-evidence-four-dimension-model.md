@@ -5,12 +5,16 @@ domain: [connector-spi]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0388
+    scope: "The relation between a metric's rows and the queried rows, and the rule that admits only an identical relation."
+    link: "ADR-0388-reuse-each-columns-nearest-ndv-sketch.md"
 date: 2026-08-17
 provenance:
   - "PR: pending (per-metric statistics evidence in novarocks/spi/src/connector/statistics.rs)"
   - "discussion: 2026-08-15 统计新鲜度语义与 FE durable 记录边界"
 code-anchors:
-  - "novarocks/spi/src/connector/statistics.rs (StatisticsEvidence, StatisticsMetricObservation)"
+  - "novarocks/connector/types/src/statistics_facts.rs (StatisticsEvidence, StatisticsMetricObservation)"
 ---
 
 ## 问题

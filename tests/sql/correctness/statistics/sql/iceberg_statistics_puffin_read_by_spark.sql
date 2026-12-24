@@ -76,6 +76,40 @@ printf '%s\n' "$spark_out"
 printf '%s\n' "$spark_out" | grep -F "SPARK_PUFFIN_STATISTICS_OK"
 
 -- query 4
+-- Measuring one column rewrites the snapshot's file. It must still hold both.
+-- @skip_result_check=true
+ANALYZE ice_rest.${uuid0}.puffin_spark_${uuid0} WITH (columns = ARRAY['value']);
+
+-- query 5
+-- @result_contains=SPARK_PUFFIN_BOTH_SKETCHES_OK
+shell: set -eu
+tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-ndv-XXXXXX.scala")"
+trap 'rm -f "$tmp_scala"' EXIT
+cat > "$tmp_scala" <<'SPARK_SCALA'
+import scala.jdk.CollectionConverters._
+import org.apache.iceberg.puffin.Puffin
+import org.apache.iceberg.spark.Spark3Util
+import org.apache.iceberg.util.ByteBuffers
+import org.apache.iceberg.shaded.org.apache.datasketches.memory.Memory
+import org.apache.iceberg.shaded.org.apache.datasketches.theta.CompactSketch
+
+val table = Spark3Util.loadIcebergTable(spark, "ice_rest.${uuid0}.puffin_spark_${uuid0}")
+val current = table.currentSnapshot().snapshotId()
+val Seq(file) = table.statisticsFiles().asScala.filter(_.snapshotId() == current).toSeq
+val reader = Puffin.read(table.io().newInputFile(file.path())).withFileSize(file.fileSizeInBytes()).withFooterSize(file.fileFooterSizeInBytes()).build()
+val estimates = reader.readAll(reader.fileMetadata().blobs()).asScala.map { blob =>
+  val sketch = CompactSketch.wrap(Memory.wrap(ByteBuffers.toByteArray(blob.second())))
+  blob.first().inputFields().asScala.map(_.toInt).toSeq -> sketch.getEstimate
+}.toMap
+reader.close()
+require(estimates == Map(Seq(1) -> 3.0, Seq(2) -> 3.0), "unexpected sketches in the current file: " + estimates)
+println("SPARK_PUFFIN_BOTH_SKETCHES_OK")
+SPARK_SCALA
+spark_out="$("${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$tmp_scala" 2>&1)"
+printf '%s\n' "$spark_out"
+printf '%s\n' "$spark_out" | grep -F "SPARK_PUFFIN_BOTH_SKETCHES_OK"
+
+-- query 6
 -- @result_contains=SPARK_STATISTICS_SOURCE_DROPPED
 shell: set -eu
 tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-statistics-drop-XXXXXX.sql")"

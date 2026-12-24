@@ -126,20 +126,25 @@ impl<'a> SnapshotSources<'a> {
         select: impl Fn(&ManifestFile) -> bool,
         mut entry: impl FnMut(BoundEntry<'_>) -> Result<()>,
     ) -> Result<()> {
-        self.fold_indexed(io, active, select, |_, bound| entry(bound))
-            .await
+        self.fold_indexed(
+            io,
+            active,
+            |manifest| Ok(select(manifest)),
+            |_, bound| entry(bound),
+        )
+        .await
     }
 
     pub(super) async fn fold_indexed(
         &self,
         io: &FileIO,
         active: impl Fn() -> Result<()>,
-        select: impl Fn(&ManifestFile) -> bool,
+        select: impl Fn(&ManifestFile) -> Result<bool>,
         mut entry: impl FnMut(usize, BoundEntry<'_>) -> Result<()>,
     ) -> Result<()> {
         for (index, source) in self.sources().enumerate() {
             active()?;
-            if !select(source.descriptor) {
+            if !select(source.descriptor)? {
                 continue;
             }
             let raw = source.load(io).await?;
@@ -162,7 +167,7 @@ impl<'a> SnapshotSources<'a> {
         self.fold_indexed(
             io,
             active,
-            |_| true,
+            |_| Ok(true),
             |source_index, entry| {
                 if entry.raw.is_alive() {
                     let located = LocatedEntry::from_bound(source_index, &entry)?;

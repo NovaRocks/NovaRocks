@@ -15,7 +15,7 @@
 # KIND, either express or implied. See the License for the
 # specific language governing permissions and limitations
 # under the License.
-"""Run the five Iceberg 1.12.0 manifests against NovaRocks and Trino 484."""
+"""Run the eight Iceberg 1.12.0 tables against NovaRocks and Trino 484."""
 
 import argparse
 import hashlib
@@ -200,6 +200,11 @@ class Reference(Probe):
             "minimum_integer": ("x < 100", lambda x: x < 100),
             "wrapped_hour": ("ts >= TIMESTAMP '1970-01-01 00:00:00'", lambda x: x >= 0),
             "promoted_integer": ("x = 1000000000", lambda x: x == 1_000_000_000),
+            "bucketed_integer": ("x = 42", lambda x: x == 42),
+            "recent_hour": ("ts >= TIMESTAMP '2026-05-03 09:00:00'",
+                            lambda x: x >= 1_777_798_800_000_000),
+            "fractional_negative_day": ("ts >= TIMESTAMP '1969-12-31 00:00:00'",
+                                        lambda x: x >= -86_400_000_000),
         }
         for relation, (sql, matches) in predicates.items():
             all_rows = fixtures[relation]
@@ -226,9 +231,11 @@ class Reference(Probe):
                     "minimum_integer": [],
                     "wrapped_hour": ["later"] if snapshot is None else [],
                     "promoted_integer": ["new_long"],
+                    # Iceberg Java stores 1969-12-31 00:00:00.999999 in day -2.
+                    "fractional_negative_day": ["noon"] if snapshot is None else [],
                 }.get(relation, selected)
                 require_reference(comparison, trino, name + "-filtered")
-                if relation in ("minimum_integer", "wide_integer", "promoted_integer"):
+                if relation in ("minimum_integer", "wide_integer", "promoted_integer", "bucketed_integer"):
                     needle = historical["value"]
                     equality = expected_bag(row for row in rows if row["value"] == needle)
                     inclusion = self.paired(name + "-in", relation, snapshot, f"x IN ({needle}, 7)", equality)
