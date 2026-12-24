@@ -244,12 +244,12 @@ fn original_map_backing_observed<E: From<MetadataMaterializationError>>(
     Ok(bytes)
 }
 
-// Sort the existing freshly published loan buffer in place. No allocation,
-// map, payload clone, deduplication or metadata receipt conversion occurs.
-// Shared tables are immutable; a previously published sorted table stays so.
+// Every published namespace is ordered by address, so lookups can search it
+// without checking the order again. A fresh loan buffer is sorted in place.
+// A shared table is immutable, so an unsorted one is copied first.
 fn index_original_loans(mut fields: Arc<[MetadataFieldLoan]>) -> Arc<[MetadataFieldLoan]> {
-    if let Some(unique) = Arc::get_mut(&mut fields) {
-        unique.sort_unstable_by_key(MetadataFieldLoan::original_address);
+    if !fields.is_sorted_by_key(MetadataFieldLoan::original_address) {
+        Arc::make_mut(&mut fields).sort_unstable_by_key(MetadataFieldLoan::original_address);
     }
     fields
 }
@@ -709,10 +709,7 @@ impl SchemaMetadataMaterializations {
             .then_some(&self.fields)
     }
     pub fn field_namespace(&self) -> MaterializedFieldNamespace {
-        MaterializedFieldNamespace {
-            fields: self.fields.clone(),
-            _storage: crate::ValueTypeStorageLifetime::pure(),
-        }
+        MaterializedFieldNamespace::from_original_loans(self.fields.clone())
     }
     pub fn field_origin(&self, field: &FieldRef) -> Option<MetadataCloneOrigin> {
         self.fields
