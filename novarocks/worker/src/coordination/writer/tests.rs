@@ -27,7 +27,7 @@ use crate::{
 };
 use novarocks_cluster_types::testkit::{coordinator_process_id, worker_process_id};
 use novarocks_execution::runtime::{
-    execution_health::ExecutionHealth,
+    execution_health::{ExecutionExitOrigin, ExecutionExitStage, ExecutionHealth},
     task::{ExecutionFailure, io::RootResultWriteSpec},
     task_control::TaskExecutionPort,
     termination::Termination,
@@ -773,6 +773,47 @@ async fn a_cleanup_error_decides_only_when_it_arrives_before_every_conclusion() 
             assert_eq!(cleanup, 1);
         }
         assert!(snapshot.convergence.actual_stopped());
+        f.shutdown().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_root_turn_panic_replaces_a_peer_abort_and_a_root_cleanup_panic_does_not() {
+    for (stage, state) in [
+        (ExecutionExitStage::Execution, TaskState::Failed),
+        (ExecutionExitStage::Cleanup, TaskState::Aborted),
+    ] {
+        let mut f = Fixture::active(false).await;
+        f.running().await;
+        let control = f.writer.tasks[&task(1)].execution.control.clone();
+        control.submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
+        f.writer
+            .services
+            .execution
+            .ports
+            .execution_health()
+            .report_unresolved(
+                ExecutionExitOrigin::TaskWithoutPhase(task(1)),
+                stage,
+                ExecutionFault("root producer panicked").failure_fact(),
+            );
+        f.host.finish();
+        f.until(|w| w.business.is_empty()).await;
+        let snapshot = f
+            .writer
+            .route
+            .published
+            .binding(task(1))
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        assert_eq!(snapshot.status.state(), state);
+        let cleanup = snapshot
+            .diagnostics
+            .entries()
+            .filter(|entry| entry.kind() == crate::TaskDiagnosticKind::Cleanup)
+            .count();
+        assert_eq!(cleanup, usize::from(stage == ExecutionExitStage::Cleanup));
         f.shutdown().await;
     }
 }

@@ -24,7 +24,7 @@ use super::{ExecutionFault, Stage};
 use crate::{WorkerLocalWork, task_conclusion::PreparedTaskConclusion};
 use novarocks_execution::runtime::{
     execution_health::{
-        ExecutionExitFault, ExecutionExitNotice, ExecutionExitOrigin, ExecutionExitRegistration,
+        ExecutionExitFault, ExecutionExitNotice, ExecutionExitRegistration, ExecutionExitStage,
         ExecutionHealth,
     },
     observable::Observable,
@@ -35,7 +35,7 @@ use novarocks_execution::runtime::{
 use novarocks_execution_types::{
     AcceptedConclusion, AcceptedTaskConclusion, TaskConclusion, TaskConclusionPort,
     TaskConclusionProposal, TaskFailurePhase, TaskIdentity, TerminationDetail,
-    failure::{FailureEvidence, FailureFact, FailureProjection},
+    failure::{FailureEvidence, FailureProjection},
 };
 use novarocks_resource_api::stop::StopSource;
 use novarocks_worker_decisions::proposal_summary::{
@@ -50,7 +50,6 @@ use std::{
     },
     time::Duration,
 };
-use tokio::sync::Notify;
 
 type Receipt = Arc<AcceptedTaskConclusion<ExecutionFailure>>;
 
@@ -68,10 +67,7 @@ pub(crate) struct Control {
     observable: Arc<Observable>,
     changed: Condvar,
     wait: Mutex<bool>,
-    health: Arc<ExecutionHealth>,
     registration: OnceLock<ExecutionExitRegistration>,
-    fault: OnceLock<ExecutionExitFault>,
-    unresolved: Notify,
 }
 
 impl Control {
@@ -86,7 +82,6 @@ impl Control {
         let result = Arc::new(Self {
             task,
             local,
-            health,
             queue,
             ids,
             sender: Arc::downgrade(sender),
@@ -98,13 +93,10 @@ impl Control {
             observable: Arc::new(Observable::new()),
             wait: Mutex::new(false),
             changed: Condvar::new(),
-            fault: OnceLock::new(),
-            unresolved: Notify::new(),
             registration: OnceLock::new(),
         });
         let notice: Arc<dyn ExecutionExitNotice> = result.clone();
-        let registration = result
-            .health
+        let registration = health
             .register_task(task, Arc::downgrade(&notice))
             .expect("unique Task execution");
         assert!(result.registration.set(registration).is_ok());
@@ -199,10 +191,6 @@ impl Control {
             TaskConclusion::Succeeded => None,
         }
     }
-    pub async fn fault(&self) -> ExecutionExitFault {
-        self.unresolved.notified().await;
-        *self.fault.get().expect("notified exit fault")
-    }
     pub fn fail(&self, phase: TaskFailurePhase, fault: ExecutionFault) {
         self.submit(TaskConclusionProposal::Failed {
             cause: ExecutionFailure::from_domain(fault),
@@ -212,8 +200,13 @@ impl Control {
 }
 impl ExecutionExitNotice for Control {
     fn unresolved(&self, fault: ExecutionExitFault) {
-        if self.fault.set(fault).is_ok() {
-            self.unresolved.notify_one()
+        let phase = TaskFailurePhase::Execution;
+        let cause = ExecutionFailure::from_domain(fault);
+        match fault.stage() {
+            ExecutionExitStage::Execution => {
+                self.submit(TaskConclusionProposal::Failed { cause, phase });
+            }
+            ExecutionExitStage::Cleanup => self.report_cleanup(&cause, phase),
         }
     }
 }
@@ -229,9 +222,6 @@ impl TaskConclusionPort<ExecutionFailure> for Control {
     }
 }
 impl TaskExecutionPort for Control {
-    fn execution_health(&self) -> Arc<ExecutionHealth> {
-        self.health.clone()
-    }
     fn execution_measurements(&self) -> Option<&TaskExecutionMeasurements> {
         Some(&self.measurements)
     }
@@ -263,22 +253,6 @@ impl TaskExecutionPort for Control {
                 batch,
             });
         }
-    }
-    fn report_unresolved_exit(&self, fact: FailureFact, phase: TaskFailurePhase) {
-        self.health.report_unresolved(
-            ExecutionExitOrigin::Task {
-                identity: self.task,
-                phase,
-            },
-            fact,
-        );
-    }
-    fn report_unresolved_failure(&self, cause: &ExecutionFailure, phase: TaskFailurePhase) {
-        self.submit(TaskConclusionProposal::Failed {
-            cause: cause.clone(),
-            phase,
-        });
-        self.report_unresolved_exit(cause.failure_fact(), phase);
     }
     fn is_stopped(&self) -> bool {
         self.stop.is_stopped()

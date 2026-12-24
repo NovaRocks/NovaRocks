@@ -663,7 +663,6 @@ fn real_fragment_encoder_map_call_and_owned_retirement_preserve_their_actual_rol
             .error()
             .expect("an unusable finalization fails the writer");
         assert!(owner.error().unwrap().same_occurrence(&original));
-        assert!(signal.local_exit_fault().is_none());
         let opaque = usize::from(mode != Mode::KnownCall);
         assert_eq!(primary.load(Ordering::SeqCst), opaque);
         assert_eq!(secondary.load(Ordering::SeqCst), opaque);

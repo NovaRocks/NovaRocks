@@ -1910,7 +1910,6 @@ pub(crate) mod test_support {
                 state.error().is_none(),
                 "Box cleanup cannot become an originating Task failure"
             );
-            assert!(state.error_state().local_exit_fault().is_none());
             drop(driver);
             drop(io);
             for i in 0..2 {

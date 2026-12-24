@@ -315,20 +315,8 @@ impl novarocks_execution_types::TaskConclusionPort<ExecutionFailure> for Cleanup
     }
 }
 impl novarocks_execution::runtime::task_control::TaskExecutionPort for CleanupPort {
-    fn execution_health(
-        &self,
-    ) -> Arc<novarocks_execution::runtime::execution_health::ExecutionHealth> {
-        Arc::default()
-    }
     fn report_cleanup(&self, _: &ExecutionFailure, _: novarocks_execution_types::TaskFailurePhase) {
         self.events.lock().unwrap().push("cleanup");
-    }
-    fn report_unresolved_exit(
-        &self,
-        _: novarocks_execution_types::failure::FailureFact,
-        _: novarocks_execution_types::TaskFailurePhase,
-    ) {
-        self.events.lock().unwrap().push("unresolved");
     }
     fn is_stopped(&self) -> bool {
         false

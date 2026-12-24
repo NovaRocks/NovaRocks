@@ -555,7 +555,6 @@ mod tests {
                 control.error().is_none(),
                 "an exit panic is never an origin"
             );
-            assert!(control.local_exit_fault().is_none());
         }
     }
     struct HookEvents {
@@ -814,7 +813,6 @@ mod tests {
             assert_eq!(fixture.exits.load(Ordering::SeqCst), 0);
             assert_eq!(primary.load(Ordering::SeqCst), 1);
             assert!(failures.error().is_none());
-            assert!(failures.local_exit_fault().is_none());
             // The abandoned job keeps its own data until it really ends.
             assert_eq!(fixture.resource.upgrade().unwrap().values, [7, 11, 19]);
             fixture.gate.0.add_permits(1);

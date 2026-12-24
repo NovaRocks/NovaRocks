@@ -5190,13 +5190,6 @@ mod root_grant_retirement_tests {
             );
             assert!(f.authority.is_available());
             assert!(f.driver.runtime_state.error().is_none());
-            assert!(
-                f.driver
-                    .runtime_state
-                    .error_state()
-                    .local_exit_fault()
-                    .is_none()
-            );
             assert!(f.health.is_healthy());
             drop(f.driver);
             assert_eq!(f.counts.source_drop.load(Ordering::SeqCst), 1);

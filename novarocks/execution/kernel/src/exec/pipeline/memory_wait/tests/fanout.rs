@@ -348,12 +348,12 @@ fn fanout_sibling_deadline_wakes_a_memory_park_in_the_executor() {
     let completion = DriverGroupCompletion::new(1, state.error_state());
     let context = Arc::new(TaskContext::new(None, state.clone(), Some(key), None, None));
     let executor = GlobalDriverExecutor::new(1);
-    assert!(executor.submit(vec![DriverRunner::new(
+    executor.submit_all(vec![DriverRunner::new(
         driver,
         completion.clone(),
         context,
-        TURN
-    )]));
+        TURN,
+    )]);
     wait_until(|| schedule.is_in_blocked());
     assert!(Instant::now() < deadline.at());
     wait_until(|| timed.consumed.load(Ordering::Acquire) == 1);

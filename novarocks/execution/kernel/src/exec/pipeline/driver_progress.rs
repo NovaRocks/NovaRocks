@@ -167,7 +167,6 @@ mod tests {
         assert_eq!(drops.load(Ordering::SeqCst), 1);
         assert!(weak.upgrade().is_none());
         assert!(control.error().is_none());
-        assert!(control.local_exit_fault().is_none());
     }
     #[test]
     fn a_progress_panic_disables_only_the_endpoint_and_releases_its_payload() {
@@ -203,7 +202,10 @@ mod tests {
                 control.error().is_none(),
                 "progress never accepts a Task failure"
             );
-            assert!(control.local_exit_fault().is_none());
+            assert_eq!(
+                control.local_cleanup_count(),
+                u64::from(call_panic) + u64::from(drop_panic)
+            );
             drop(control);
             assert!(
                 weak_control.upgrade().is_none(),

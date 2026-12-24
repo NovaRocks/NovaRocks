@@ -40,7 +40,7 @@ use std::thread;
 use std::time::Instant;
 
 use crate::exec::pipeline::dependency::DependencyHandle;
-use crate::exec::pipeline::global_driver_executor::{DriverRunner, DriverRunners, ExecutorShared};
+use crate::exec::pipeline::global_driver_executor::{DriverRunner, ExecutorShared, Runners};
 use crate::exec::pipeline::operator::{BlockedReason, DriverBlockDeadline};
 use crate::exec::pipeline::schedule::observer::{Observable, PipelineObserver};
 use crate::runtime::dispatch_metrics::{
@@ -406,7 +406,7 @@ impl EventDispatcherState {
             .collect()
     }
 
-    fn close_and_drain(&self) -> DriverRunners {
+    fn close_and_drain(&self) -> Runners {
         if self.shutdown.swap(true, Ordering::AcqRel) {
             return Vec::new();
         }
@@ -440,7 +440,7 @@ pub(crate) struct EventDispatcherCloser {
 impl EventDispatcherCloser {
     /// Closes the dispatcher, joins its thread and returns drivers that were
     /// still parked on it.
-    pub(crate) fn close_and_join(self) -> DriverRunners {
+    pub(crate) fn close_and_join(self) -> Runners {
         let tasks = self.state.close_and_drain();
         let _ = self.thread.join();
         tasks
@@ -502,7 +502,7 @@ impl EventDispatcher {
     }
 
     #[cfg(test)]
-    pub(crate) fn close_and_drain(&self) -> DriverRunners {
+    pub(crate) fn close_and_drain(&self) -> Runners {
         self.state.close_and_drain()
     }
 
@@ -710,7 +710,7 @@ impl EventScheduler {
         let _ = self.shutdown_and_take_blocked();
     }
 
-    pub(crate) fn shutdown_and_take_blocked(&self) -> DriverRunners {
+    pub(crate) fn shutdown_and_take_blocked(&self) -> Runners {
         let mut blocked_guard = self.blocked.lock().expect("event scheduler blocked lock");
         let mut queue_guard = self
             .reschedule_queue

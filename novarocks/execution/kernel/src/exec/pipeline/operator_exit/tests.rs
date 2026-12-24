@@ -192,7 +192,6 @@ fn a_panicking_entry_is_not_called_again_and_the_operator_still_leaves() {
         assert_eq!(*calls.lock().unwrap(), expected);
         assert_eq!(control.local_cleanup_count(), 1);
         assert!(control.error().is_none());
-        assert!(control.local_exit_fault().is_none());
     }
 }
 

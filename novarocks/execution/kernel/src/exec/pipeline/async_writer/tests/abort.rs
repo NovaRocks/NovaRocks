@@ -736,7 +736,6 @@ fn lifecycle_poll_panic_drops_actual_future_once_before_reusing_writer_for_abort
         assert!(signal.error().unwrap().same_occurrence(&original));
         assert_eq!(polls.load(Ordering::SeqCst), 1);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert!(signal.local_exit_fault().is_none());
     });
 }
 
@@ -854,7 +853,6 @@ fn append_panic_with_a_panicking_payload_releases_its_batch_and_exits() {
         Ok(_) => panic!("a failed writer cannot accept new input"),
     };
     assert!(refusal.same_occurrence(&cause));
-    assert!(signal.local_exit_fault().is_none());
 }
 
 #[test]

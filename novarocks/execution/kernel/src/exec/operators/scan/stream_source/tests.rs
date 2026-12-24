@@ -483,7 +483,6 @@ fn a_close_construction_panic_is_an_exit_with_an_error_and_still_stops_the_scan(
         .expect("the panic is the close's error");
     assert_eq!(control.terminations.load(Ordering::Acquire), 1);
     assert_eq!(exit_error(&mut scan).failure_fact(), scan_exit_fact(580));
-    assert!(state.error_state().local_exit_fault().is_none());
     assert!(state.error().is_none());
 }
 
@@ -505,7 +504,6 @@ fn a_close_poll_panic_is_an_exit_with_an_error_and_is_not_polled_again() {
     assert_eq!(exit_error(&mut scan).failure_fact(), scan_exit_fact(581));
     assert_eq!(calls.load(Ordering::Acquire), 1);
     assert_eq!(Arc::strong_count(&calls), 1, "the close future is dropped");
-    assert!(state.error_state().local_exit_fault().is_none());
 }
 
 struct CloseDropPanic(ExecutionResult<()>);
@@ -644,7 +642,7 @@ fn a_close_construction_panic_stops_the_driver_with_its_original_failure() {
     let context = Arc::new(TaskContext::new(None, state.clone(), None, None, None));
     let runner = DriverRunner::new(pipeline.driver, completion.clone(), context, TURN);
     let executor = GlobalDriverExecutor::new(1);
-    assert!(executor.submit(vec![runner]));
+    executor.submit_all(vec![runner]);
     executor.shutdown().expect("the driver stops");
 
     assert!(completion.stopped_fact().is_some());

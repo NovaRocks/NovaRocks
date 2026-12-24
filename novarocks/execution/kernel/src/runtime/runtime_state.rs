@@ -106,8 +106,6 @@ impl LocalCleanupFacts {
 }
 #[derive(Default)]
 struct LocalFailureState {
-    // A local encoding/evaluation domain has no Task identity to invent.
-    health: std::sync::Arc<crate::runtime::execution_health::ExecutionHealth>,
     cleanup: std::sync::Mutex<LocalCleanupFacts>,
     error: std::sync::Mutex<Option<ExecutionFailure>>,
     has_error: std::sync::atomic::AtomicBool,
@@ -133,9 +131,6 @@ impl std::fmt::Debug for RuntimeErrorState {
 impl crate::runtime::task::ExecutionFailureReporter for RuntimeErrorState {
     fn report_cleanup(&self, cause: &ExecutionFailure) {
         RuntimeErrorState::report_cleanup(self, cause);
-    }
-    fn report_unresolved_exit(&self, cause: &ExecutionFailure) {
-        RuntimeErrorState::report_unresolved_exit(self, cause);
     }
     fn report_failure(&self, error: ExecutionFailure) {
         self.set_error(error);
@@ -170,27 +165,6 @@ impl RuntimeErrorState {
             control: RuntimeFailureControl::Task(control),
         }
     }
-    /// Local callers supervise their explicitly local execution scope. Task
-    /// work wakes its original owner through a neutral exit reporter.
-    pub(crate) fn exit_health_reporter(
-        &self,
-    ) -> crate::runtime::task_control::ExecutionExitReporter {
-        match &self.control {
-            RuntimeFailureControl::Task(owner) => owner.exit_health_reporter(),
-            RuntimeFailureControl::Local(local) => {
-                crate::runtime::task_control::ExecutionExitReporter::new(
-                    local.health.clone(),
-                    crate::runtime::execution_health::ExecutionExitOrigin::Local,
-                )
-            }
-        }
-    }
-    pub fn local_exit_fault(&self) -> Option<crate::runtime::execution_health::ExecutionExitFault> {
-        match &self.control {
-            RuntimeFailureControl::Local(local) => local.health.failure(),
-            RuntimeFailureControl::Task(_) => None,
-        }
-    }
     pub fn report_cleanup(&self, cause: &ExecutionFailure) {
         match &self.control {
             RuntimeFailureControl::Task(owner) => owner.report_cleanup(cause),
@@ -213,18 +187,6 @@ impl RuntimeErrorState {
         };
         let cleanup = local.cleanup.lock().unwrap();
         cleanup.facts.iter().flatten().count() as u64 + cleanup.dropped
-    }
-    pub fn report_unresolved_exit(&self, cause: &ExecutionFailure) {
-        match &self.control {
-            RuntimeFailureControl::Task(owner) => owner.report_unresolved_exit(cause),
-            RuntimeFailureControl::Local(local) => {
-                use novarocks_failure_types::FailureProjection;
-                local.health.report_unresolved(
-                    crate::runtime::execution_health::ExecutionExitOrigin::Local,
-                    cause.failure_fact(),
-                );
-            }
-        }
     }
     pub fn set_error(&self, err: impl Into<ExecutionFailure>) {
         let err = err.into();
@@ -759,22 +721,16 @@ mod secondary_exit_tests {
     use novarocks_failure_types::FailureProjection;
 
     #[test]
-    fn local_cleanup_and_unknown_exit_cannot_create_or_replace_the_execution_error() {
+    fn local_cleanup_cannot_create_or_replace_the_execution_error() {
         let state = RuntimeErrorState::default();
         let cause = ExecutionFailure::from(novarocks_functions::KernelFailure::ResourceExhausted);
         state.report_cleanup(&cause);
-        state.report_unresolved_exit(&cause);
         assert!(state.error().is_none());
         assert!(!state.is_stopped());
-        assert_eq!(
-            state.local_exit_fault().unwrap().fact(),
-            cause.failure_fact()
-        );
         state.set_error(cause.clone());
         let before = state.error().unwrap();
         for _ in 0..8 {
             state.report_cleanup(&cause);
-            state.report_unresolved_exit(&cause);
         }
         assert_eq!(state.error(), Some(before));
         let RuntimeFailureControl::Local(local) = &state.control else {
@@ -788,9 +744,5 @@ mod secondary_exit_tests {
                 .all(|record| *record == Some(cause.failure_fact()))
         );
         assert_eq!(facts.dropped, 5);
-        assert_eq!(
-            state.local_exit_fault().unwrap().origin(),
-            crate::runtime::execution_health::ExecutionExitOrigin::Local
-        );
     }
 }

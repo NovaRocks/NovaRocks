@@ -21,6 +21,7 @@ use crate::{
     HostRejection, PreparedTaskInstallation, TaskIngressRetirement, TaskPreparationView,
     TaskScanSourceIssuer,
 };
+pub use novarocks_execution::runtime::task::handle::StartOutcome;
 use novarocks_execution::runtime::{task::ExecutionResult, task_control::TaskExecutionControl};
 use novarocks_execution_types::{
     NodeExecutionRef, TaskCreationInput, TaskDescriptor, TaskDomainApplication, TaskDomainUpdate,
@@ -28,7 +29,10 @@ use novarocks_execution_types::{
 };
 use novarocks_resource_api::stop::StopToken;
 pub use novarocks_worker_decisions::node_execution::ExecutionOutcome;
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    task::{Context, Poll, Waker},
+};
 use tokio::sync::oneshot;
 
 /// A single queue entry. All fields belong to the same admitted Task.
@@ -43,12 +47,21 @@ pub struct PreparationWork {
     pub statistics: TaskStatisticsProducer,
     pub dynamic_filters: TaskDynamicFilterProducer,
     pub final_statistics: TaskStatisticsFinalizer,
+    /// Wakes the execution job. Every resource that this preparation leaves
+    /// behind registers this waker for its exit.
+    pub exit_wake: Waker,
 }
 
-/// Return partially installed resources to the job for blocking cleanup.
+/// The execution job submits the failure, then advances the rollback.
 pub struct PreparationFailure {
     pub failure: HostRejection,
-    pub cleanup: Option<Box<dyn FnOnce() + Send>>,
+    pub rollback: Option<Box<dyn PreparationRollback>>,
+}
+
+/// Resources of a failed preparation. Each poll runs on a blocking thread,
+/// which the job gives back while the rollback waits.
+pub trait PreparationRollback: Send {
+    fn poll_rollback(&mut self, cx: &mut Context<'_>) -> Poll<()>;
 }
 
 pub trait TaskPreparer: Send + Sync {
@@ -71,9 +84,11 @@ pub trait PreparedTask: Send + Sync {
     fn take_installation(&self) -> PreparedTaskInstallation;
     fn take_stopped(&self) -> oneshot::Receiver<StoppedExecution>;
     fn endpoints(&self) -> Arc<dyn TaskEndpoints>;
-    fn start(&self);
-    fn recover_activation(&self);
+    fn start(&self) -> StartOutcome;
     fn finish_without_start(&self);
+    /// Advance the runners that the executor did not take, also after a
+    /// panicked start. The group stops when the last one has left.
+    fn poll_unstarted(&self, cx: &mut Context<'_>) -> Poll<()>;
     fn notify_stop(&self, cause: TerminationDetail);
     fn retire_execution(&self, stopped: StoppedExecution) -> ExecutionOutcome;
     fn retire_receiver(&self, mode: TaskIngressRetirement) -> Result<(), HostRejection>;
@@ -114,6 +129,7 @@ impl PreparationWork {
         input: TaskCreationInput,
         view: TaskPreparationView,
         control: Arc<TaskExecutionControl>,
+        exit_wake: Waker,
     ) -> Self {
         let task = descriptor.identity();
         let sender = Arc::new(super::message::Sender::default());
@@ -134,6 +150,32 @@ impl PreparationWork {
             statistics,
             dynamic_filters,
             final_statistics,
+            exit_wake,
+        }
+    }
+}
+
+/// Drives an exit on the calling thread, for tests without an execution job.
+#[cfg(novarocks_dev_controls)]
+#[derive(Default)]
+pub struct ThreadExitWake {
+    woken: std::sync::Mutex<bool>,
+    changed: std::sync::Condvar,
+}
+#[cfg(novarocks_dev_controls)]
+impl std::task::Wake for ThreadExitWake {
+    fn wake(self: Arc<Self>) {
+        *self.woken.lock().unwrap() = true;
+        self.changed.notify_one();
+    }
+}
+#[cfg(novarocks_dev_controls)]
+impl ThreadExitWake {
+    pub fn drive(self: &Arc<Self>, mut poll: impl FnMut(&mut Context<'_>) -> Poll<()>) {
+        let waker = Waker::from(self.clone());
+        while poll(&mut Context::from_waker(&waker)).is_pending() {
+            let woken = self.woken.lock().unwrap();
+            *self.changed.wait_while(woken, |woken| !*woken).unwrap() = false;
         }
     }
 }

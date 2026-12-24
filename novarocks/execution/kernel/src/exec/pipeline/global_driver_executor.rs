@@ -38,7 +38,7 @@ use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use std::collections::{TryReserveError, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Condvar, Mutex, Weak};
 use std::task::{Context, Poll, ready};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -46,7 +46,7 @@ use std::time::{Duration, Instant};
 use super::driver::{Driver, DriverState};
 use super::operator::{BlockedReason, DriverBlockDeadline};
 use super::operator_exit::{dispose_payload, isolate, release};
-use super::schedule::event_scheduler::EventDispatcher;
+use super::schedule::event_scheduler::{EventDispatcher, EventScheduler};
 use super::task_context::TaskContext;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::runtime::dispatch_metrics::{
@@ -60,8 +60,7 @@ pub(crate) mod stop_callback;
 
 #[path = "driver_batch.rs"]
 mod driver_batch;
-pub(crate) use driver_batch::DriverBatch;
-use driver_batch::{Poll as ReaperPoll, ReaperEntry};
+pub(crate) use driver_batch::{Runners, build, poll_unstarted};
 
 pub(crate) const DEFAULT_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 // Drivers synchronously encode online units and destroy their source arrays.
@@ -77,7 +76,7 @@ pub struct DriverGroupCompletion {
     control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
 }
 
-/// Immutable proof that every submitted driver has actually stopped.
+/// Immutable proof that every driver of the group has actually stopped.
 ///
 /// A failed conclusion may be available before this fact. Observers must use
 /// this fact when they release execution-owned resources or publish a stopped
@@ -85,19 +84,24 @@ pub struct DriverGroupCompletion {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DriverGroupStoppedFact {
     conclusion: ExecutionResult<()>,
+    submitted: bool,
 }
 
 impl DriverGroupStoppedFact {
     pub fn conclusion(&self) -> ExecutionResult<()> {
         self.conclusion.clone()
     }
+
+    /// The executor accepted the group. Otherwise no driver ever ran.
+    pub fn submitted(&self) -> bool {
+        self.submitted
+    }
 }
 
 struct DriverGroupCompletionState {
+    /// Drivers that have not left, plus one while the submission is open.
     remaining: usize,
-    activated: bool,
-    // Cold start/capture obligations, separate from actual driver exit receipts.
-    start_holds: usize,
+    submitted: bool,
     stopped: Option<DriverGroupStoppedFact>,
 }
 
@@ -108,12 +112,12 @@ impl DriverGroupCompletion {
     ) -> Arc<Self> {
         let stopped = (driver_count == 0).then(|| DriverGroupStoppedFact {
             conclusion: control.error().map_or(Ok(()), Err),
+            submitted: false,
         });
         Arc::new(Self {
             mu: Mutex::new(DriverGroupCompletionState {
                 remaining: driver_count,
-                activated: true,
-                start_holds: 0,
+                submitted: false,
                 stopped,
             }),
             cv: Condvar::new(),
@@ -125,53 +129,23 @@ impl DriverGroupCompletion {
         })
     }
 
-    pub(crate) fn new_prepared(
+    /// A group that cannot stop before the returned share is dropped, even
+    /// when every driver leaves while its submission still runs.
+    pub(crate) fn with_submission(
         driver_count: usize,
         control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
-    ) -> Arc<Self> {
-        let completion = Self::new(driver_count, control);
-        {
-            let mut state = completion.mu.lock().unwrap_or_else(|e| e.into_inner());
-            state.activated = false;
-            state.stopped = None;
-        }
-        completion
-    }
-
-    pub(crate) fn defer_start(&self) {
-        let mut state = self.mu.lock().unwrap_or_else(|e| e.into_inner());
-        if state.stopped.is_none() {
-            state.start_holds = state
-                .start_holds
-                .checked_add(1)
-                .expect("start holders are derived from original prepared slots");
-            state.activated = false;
-        }
-    }
-
-    pub(crate) fn activate(&self) {
-        let stopped = {
-            let mut state = self.mu.lock().unwrap_or_else(|e| e.into_inner());
-            if state.start_holds != 0 {
-                state.start_holds -= 1;
-            } else if state.activated {
-                return;
-            }
-            if state.start_holds != 0 {
-                return;
-            }
-            state.activated = true;
-            if state.remaining != 0 {
-                return;
-            }
-            let stopped = DriverGroupStoppedFact {
-                conclusion: self.control.error().map_or(Ok(()), Err),
-            };
-            state.stopped = Some(stopped.clone());
-            self.cv.notify_all();
-            stopped
+        scheduler: Arc<EventScheduler>,
+    ) -> (Arc<Self>, SubmissionShare) {
+        let completion = Self::new(driver_count + 1, control);
+        let share = SubmissionShare {
+            completion: Arc::clone(&completion),
+            scheduler,
         };
-        self.run_completion_work(&stopped);
+        (completion, share)
+    }
+
+    fn mark_submitted(&self) {
+        self.mu.lock().expect("fragment completion lock").submitted = true;
     }
 
     pub fn should_abort(&self) -> bool {
@@ -190,21 +164,20 @@ impl DriverGroupCompletion {
             if st.remaining == 0 {
                 return false;
             }
-            // A real exit receipt can precede the start-work capture's exit.
-            // Preserve it; activation later publishes only after both facts.
             st.remaining -= 1;
-            if st.remaining != 0 || !st.activated {
+            if st.remaining != 0 {
                 return false;
             }
 
-            let conclusion = self.control.error().map_or(Ok(()), Err);
-            let stopped = DriverGroupStoppedFact { conclusion };
+            let stopped = DriverGroupStoppedFact {
+                conclusion: self.control.error().map_or(Ok(()), Err),
+                submitted: st.submitted,
+            };
             st.stopped = Some(stopped.clone());
             self.cv.notify_all();
             stopped
         };
-        // The body proof is frozen before either named role. Their independent
-        // capture scopes cannot revoke it or suppress the sibling role.
+        // Outside the lock: a callback may inspect this group.
         self.run_completion_work(&stopped);
         true
     }
@@ -313,9 +286,24 @@ impl DriverGroupCompletion {
     }
 }
 
-/// A temporary collection for transfer. Each runner stays in the original
-/// allocation as it moves between the batch, FIFO and blocked table.
-pub(crate) type DriverRunners = Vec<Box<DriverRunner>>;
+/// The group's extra share, held by the step that starts the group or gives
+/// that up. A panic in this step returns the share too.
+pub(crate) struct SubmissionShare {
+    completion: Arc<DriverGroupCompletion>,
+    scheduler: Arc<EventScheduler>,
+}
+impl SubmissionShare {
+    pub(crate) fn mark_submitted(&self) {
+        self.completion.mark_submitted();
+    }
+}
+impl Drop for SubmissionShare {
+    fn drop(&mut self) {
+        if self.completion.driver_finished() {
+            self.scheduler.shutdown();
+        }
+    }
+}
 
 /// Schedulable driver task containing execution context and completion hooks.
 pub struct DriverRunner {
@@ -491,7 +479,22 @@ impl DriverRunner {
     /// Executor workers and the execution job advance the same step.
     ///
     /// A driver without a verdict of its own is canceled.
+    ///
+    /// A panic here gives up on this runner only. Its caller drops it, and
+    /// the drop returns its share of the group.
     pub(crate) fn exit_step(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        match catch_unwind(AssertUnwindSafe(|| self.leave(cx))) {
+            Ok(progress) => progress,
+            Err(payload) => {
+                let cause = super::driver_failure::DriverFailure::from_panic(payload.as_ref());
+                dispose_payload(payload);
+                self.completion.control.report_cleanup(&cause.into());
+                Poll::Ready(())
+            }
+        }
+    }
+
+    fn leave(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         if self.exited {
             return Poll::Ready(());
         }
@@ -622,10 +625,15 @@ impl Drop for DriverRunner {
             driver_id = self.driver.as_ref().map(Driver::driver_id),
             "driver runner was discarded before its exit completed"
         );
+        let scheduler = self.task_ctx.as_ref().map(|ctx| ctx.event_scheduler());
         isolate(|| drop(self.driver.take()));
         isolate(|| drop(self.task_ctx.take()));
         drop(self.driver_live_guard.take());
-        self.completion.driver_finished();
+        if self.completion.driver_finished()
+            && let Some(scheduler) = scheduler
+        {
+            scheduler.shutdown();
+        }
     }
 }
 
@@ -767,8 +775,23 @@ impl novarocks_failure_types::FailureProjection for ExecutorDrainDeadline {
     }
 }
 
-#[cfg(test)]
-type StartActivationGate = Arc<(Mutex<bool>, Condvar)>;
+/// The executor did not take the runners. All of them are still with the
+/// caller, who finishes their exit.
+#[derive(Debug)]
+pub(crate) enum SubmitRefusal {
+    Closed,
+    QueueStorage(TryReserveError),
+}
+impl From<SubmitRefusal> for ExecutionFailure {
+    fn from(refusal: SubmitRefusal) -> Self {
+        match refusal {
+            SubmitRefusal::Closed => super::driver_failure::DriverFailure::ExecutorShutdown.into(),
+            SubmitRefusal::QueueStorage(source) => {
+                super::executor::allocation_failure("reserve executor ready queue", source)
+            }
+        }
+    }
+}
 
 /// Global executor that schedules and runs driver tasks across worker threads.
 pub struct GlobalDriverExecutor {
@@ -776,8 +799,6 @@ pub struct GlobalDriverExecutor {
     admission_gate: Mutex<()>,
     event_dispatcher: EventDispatcher,
     lifecycle: Arc<ExecutorLifecycleOwner>,
-    #[cfg(test)]
-    start_activation_gate: Mutex<Option<StartActivationGate>>,
 }
 
 #[cfg(test)]
@@ -828,9 +849,6 @@ impl GlobalDriverExecutor {
         queue_observation: Option<novarocks_memory::lane::LaneShards>,
     ) -> Self {
         let num_threads = num_threads.max(1);
-        // The existing bounded cleanup owner exists before any prepared Task
-        // can be accepted. Rejection never performs the first thread spawn.
-        let _ = rejected_driver_reaper();
         let shared = Arc::new(ExecutorShared::with_queue_observation(
             queue_observation.clone(),
         ));
@@ -856,8 +874,6 @@ impl GlobalDriverExecutor {
         Self {
             shared,
             admission_gate: Mutex::new(()),
-            #[cfg(test)]
-            start_activation_gate: Mutex::new(None),
             event_dispatcher,
             lifecycle: Arc::new(ExecutorLifecycleOwner {
                 state: Mutex::new(ExecutorLifecycle {
@@ -869,71 +885,52 @@ impl GlobalDriverExecutor {
         }
     }
 
-    /// Attempts to admit a batch of drivers.
-    ///
-    /// Returns `false` after shutdown has closed admission. Rejected drivers
-    /// receive cooperative cancellation, but a driver with live asynchronous
-    /// finish work does not publish a forged stopped fact.
-    #[cfg(test)]
-    pub(crate) fn submit(&self, tasks: DriverRunners) -> bool {
-        let batch = DriverBatch::new(tasks);
-        self.submit_owned(&batch, false)
+    // Design: ADR-0361 (docs/adr/ADR-0361-assemble-local-pipelines-and-transfer-prepared-drivers.md)
+    /// Take every runner or none of them.
+    pub(crate) fn submit(&self, runners: &mut Runners) -> Result<(), SubmitRefusal> {
+        self.submit_reserving(runners, ExecutorShared::try_reserve_batch)
     }
 
-    // Design: ADR-0361 (docs/adr/ADR-0361-assemble-local-pipelines-and-transfer-prepared-drivers.md)
-    /// Borrow the original prepared slots. Only the final queue transfer
-    /// consumes tasks; every earlier hook runs while its slot still owns it.
-    pub(crate) fn submit_owned(
+    /// Submit component fixtures to an open executor.
+    #[cfg(test)]
+    pub(crate) fn submit_all(&self, mut runners: Runners) {
+        self.submit(&mut runners).expect("open test executor");
+    }
+
+    pub(super) fn submit_reserving(
         &self,
-        batch: &DriverBatch,
-        initial_failure_submitted: bool,
-    ) -> bool {
-        #[derive(Clone, Copy)]
-        enum Admission {
-            Accepted,
-            Closed,
-            Refused,
+        runners: &mut Runners,
+        reserve: impl FnOnce(
+            &ExecutorShared,
+            &mut VecDeque<Box<DriverRunner>>,
+            usize,
+        ) -> Result<(), TryReserveError>,
+    ) -> Result<(), SubmitRefusal> {
+        if runners.is_empty() {
+            return Ok(());
         }
-        batch.defer_activation();
-        if !batch.begin_submission() {
-            return false;
-        }
-        if batch.len() == 0 {
-            batch.mark_metadata_complete();
-            return true;
-        }
-        let control =
-            std::mem::ManuallyDrop::new(batch.control().expect("a nonempty original driver batch"));
-        let mut refusal = None;
-        let admitted = batch.metadata(3, &control, || {
-            if self.shared.admission_closed.load(Ordering::Acquire) {
-                return Admission::Closed;
+        // One Task shares one scheduler. Component batches can also contain
+        // runners from independent Task contexts.
+        let mut schedulers: Vec<Arc<EventScheduler>> = Vec::new();
+        for runner in runners.iter() {
+            let scheduler = runner.task_ctx().event_scheduler();
+            if !schedulers
+                .iter()
+                .any(|known| Arc::ptr_eq(known, &scheduler))
+            {
+                schedulers.push(scheduler);
             }
-            // One Task shares one scheduler. Component batches can also
-            // contain runners from independent Task contexts.
-            let mut first = None;
-            let mut others = Vec::new();
-            for index in 0..batch.len() {
-                batch.attach(index, |task| {
-                    let scheduler = task.task_ctx().event_scheduler();
-                    match &first {
-                        None => first = Some(scheduler),
-                        Some(original) if !Arc::ptr_eq(original, &scheduler) => {
-                            others.push(scheduler)
-                        }
-                        _ => {}
-                    }
-                    task.driver().print_pipeline_structure();
-                });
-            }
-            let admission = self
+            runner.driver().print_pipeline_structure();
+        }
+        {
+            let _admission = self
                 .admission_gate
                 .lock()
                 .expect("global executor admission gate lock");
             if self.shared.admission_closed.load(Ordering::Acquire) {
-                return Admission::Closed;
+                return Err(SubmitRefusal::Closed);
             }
-            for scheduler in first.iter().chain(&others) {
+            for scheduler in &schedulers {
                 scheduler.attach_executor(Arc::clone(&self.shared), &self.event_dispatcher);
             }
             let mut queue = self
@@ -941,67 +938,15 @@ impl GlobalDriverExecutor {
                 .queue
                 .lock()
                 .expect("global executor queue lock");
-            let reserve = ExecutorShared::try_reserve_batch;
-            #[cfg(test)]
-            let reserve = batch.test_reserve.unwrap_or(reserve);
-            if let Err(source) = reserve(&self.shared, &mut queue, batch.len()) {
-                refusal = Some(source);
-                return Admission::Refused;
+            reserve(&self.shared, &mut queue, runners.len())
+                .map_err(SubmitRefusal::QueueStorage)?;
+            for mut runner in runners.drain(..) {
+                runner.driver_live_guard = Some(LiveDriverGuard::acquire(&self.shared));
+                ExecutorShared::push_ready(&mut queue, runner, ReadyEnqueueCause::FirstDispatch);
             }
-            batch.move_to_queue(&mut queue, &self.shared);
-            self.shared.cv.notify_all();
-            drop(queue);
-            drop(admission);
-            Admission::Accepted
-        });
-        let outcome = match admitted {
-            Some(admitted) => {
-                #[cfg(test)]
-                let activation_gate = self.start_activation_gate.lock().unwrap().take();
-                #[cfg(test)]
-                if let Some(gate) = activation_gate {
-                    let (lock, cv) = &*gate;
-                    let mut open = lock.lock().unwrap();
-                    while !*open {
-                        open = cv.wait(open).unwrap();
-                    }
-                }
-                // Workers can have exited after queue unlock. Their original
-                // receipts were preserved until this start-work handoff.
-                match admitted {
-                    Admission::Accepted => {
-                        batch.activate();
-                        true
-                    }
-                    Admission::Closed => {
-                        batch.activate();
-                        batch.drain(true);
-                        false
-                    }
-                    Admission::Refused => {
-                        // An initial proposal can still be awaiting a verdict.
-                        // A stopped drain also retains its original failure.
-                        let source = refusal.expect("refused queue reservation");
-                        if initial_failure_submitted
-                            || control.is_stopped()
-                            || batch.report_queue_failure(&control, source)
-                        {
-                            batch.activate();
-                        }
-                        batch.drain(false);
-                        false
-                    }
-                }
-            }
-            None => {
-                // A metadata/construction unwind is not proof of shutdown and
-                // cannot author ExecutorShutdown or allow an Ok stopped fact.
-                batch.drain(false);
-                false
-            }
-        };
-        batch.retire_submit_control(std::mem::ManuallyDrop::into_inner(control));
-        outcome
+        }
+        self.shared.cv.notify_all();
+        Ok(())
     }
 
     /// Close task admission and start abort/drain for every admitted driver.
@@ -1126,85 +1071,6 @@ impl Drop for GlobalDriverExecutor {
         // RuntimeState owner. Transfer join ownership to the process reaper so
         // destruction never joins itself or waits for an uncooperative driver.
         self.start_shutdown_reaper();
-    }
-}
-
-struct RejectedDriverReaperState {
-    pending: VecDeque<ReaperEntry>,
-}
-
-struct RejectedDriverReaper {
-    state: Mutex<RejectedDriverReaperState>,
-    wake: Condvar,
-    #[cfg(test)]
-    threads_started: AtomicUsize,
-}
-
-impl RejectedDriverReaper {
-    fn enqueue_entry(&self, entry: ReaperEntry) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        // Original admission bounds accepted work. Blocking on a second,
-        // synthetic cleanup quota can deadlock scopes whose exit depends on
-        // another accepted batch. Exactly one entry is installed per batch.
-        state.pending.push_back(entry);
-        self.wake.notify_one();
-    }
-}
-
-#[expect(
-    clippy::disallowed_methods,
-    reason = "The driver service retains rejected drivers through actual asynchronous finish; see ADR-0218."
-)]
-fn rejected_driver_reaper() -> &'static Arc<RejectedDriverReaper> {
-    static REAPER: OnceLock<Arc<RejectedDriverReaper>> = OnceLock::new();
-    REAPER.get_or_init(|| {
-        let reaper = Arc::new(RejectedDriverReaper {
-            state: Mutex::new(RejectedDriverReaperState {
-                pending: VecDeque::new(),
-            }),
-            wake: Condvar::new(),
-            #[cfg(test)]
-            threads_started: AtomicUsize::new(0),
-        });
-        let owner = Arc::clone(&reaper);
-        thread::Builder::new()
-            .name("rejected_driver_reaper".to_string())
-            .spawn(move || run_rejected_driver_reaper(owner))
-            .expect("spawn rejected driver reaper");
-        reaper
-    })
-}
-
-fn run_rejected_driver_reaper(reaper: Arc<RejectedDriverReaper>) {
-    #[cfg(test)]
-    reaper.threads_started.fetch_add(1, Ordering::AcqRel);
-    loop {
-        let mut pending = {
-            let mut state = reaper.state.lock().expect("rejected driver reaper lock");
-            while state.pending.is_empty() {
-                state = reaper
-                    .wake
-                    .wait(state)
-                    .unwrap_or_else(|error| error.into_inner());
-            }
-            std::mem::take(&mut state.pending)
-        };
-        let mut still_pending = VecDeque::new();
-        while let Some(entry) = pending.pop_front() {
-            match entry.poll() {
-                ReaperPoll::Pending => still_pending.push_back(entry),
-                ReaperPoll::Exited => {
-                    // Only this batch's poll-entry has exited. Unknown slots
-                    // retain their original holders and completion obligations.
-                }
-            }
-        }
-        let mut state = reaper.state.lock().expect("rejected driver reaper lock");
-        state.pending.extend(still_pending);
-        if !state.pending.is_empty() {
-            drop(state);
-            thread::sleep(Duration::from_millis(10));
-        }
     }
 }
 

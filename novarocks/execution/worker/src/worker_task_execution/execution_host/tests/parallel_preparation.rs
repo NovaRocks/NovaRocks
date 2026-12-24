@@ -63,7 +63,10 @@ fn finish_count(task: TaskIdentity, prepared: Arc<dyn PreparedTask>, rows: u64) 
     let channel = channel.expect("prepared CountOnly output");
     channel.mark_node_execution_owned().unwrap();
     let stopped = prepared.take_stopped();
-    prepared.start();
+    assert_eq!(
+        prepared.start(),
+        novarocks_execution::runtime::task::handle::StartOutcome::Submitted
+    );
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -106,6 +109,7 @@ fn run_pair(query: i64, fail_second: bool) {
     let ports = tasks.map(RpcNodePreparation::new);
     let (entered, waiting) = mpsc::sync_channel(2);
     let mut release = Vec::new();
+    let wake = Arc::new(novarocks_worker::ThreadExitWake::default());
     let mut joins = Vec::new();
     let started = Arc::new(Mutex::new(Vec::new()));
     for (i, task) in tasks.into_iter().enumerate() {
@@ -115,6 +119,7 @@ fn run_pair(query: i64, fail_second: bool) {
             Body::bounded_root(FrozenRootOutput::CountOnly, &[1, 2, 3][..i + 1]).input(),
             original.stop_view(),
             original.execution_control(),
+            std::task::Waker::from(wake.clone()),
         );
         let (send, resume) = mpsc::sync_channel(1);
         release.push(send);
@@ -174,7 +179,8 @@ fn run_pair(query: i64, fail_second: bool) {
         };
         assert!(host.task_runtime(tasks[1]).is_some());
         ports[1].report_failure(failure.failure.into_failure());
-        failure.cleanup.expect("retained partial installation")();
+        let mut rollback = failure.rollback.expect("retained partial installation");
+        wake.drive(|cx| rollback.poll_rollback(cx));
     } else {
         finish_count(
             tasks[1],

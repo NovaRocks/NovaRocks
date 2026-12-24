@@ -472,7 +472,7 @@ fn root_driver_uses_real_scheduler_through_full_finish_and_actual_exit() {
             )
         })
         .collect();
-    assert!(executor.submit(tasks));
+    executor.submit_all(tasks);
     await_fact(|| session.acquisitions.load(Ordering::Acquire) >= 2);
     assert_eq!(pulls.load(Ordering::Acquire), 0);
     assert!(completion.conclusion().is_none());
@@ -1341,11 +1341,10 @@ fn a_pull_panic_destroys_its_data_before_returning_the_grant() {
     assert!(poll_driver_exit(&mut driver).is_ready());
 }
 
-/// Keep the established Task acceptance fixture, while exposing this
-/// scope's health.
+/// Keep the established Task acceptance fixture, while exposing its
+/// cleanup errors.
 struct InputExitTaskPort {
     owner: Arc<crate::runtime::task_control::test_support::Owner>,
-    health: Arc<crate::runtime::execution_health::ExecutionHealth>,
     cleanup: Mutex<[Option<novarocks_failure_types::FailureFact>; 4]>,
 }
 impl novarocks_execution_types::TaskConclusionPort<crate::runtime::task::ExecutionFailure>
@@ -1375,9 +1374,6 @@ impl novarocks_execution_types::TaskConclusionPort<crate::runtime::task::Executi
     }
 }
 impl crate::runtime::task_control::TaskExecutionPort for InputExitTaskPort {
-    fn execution_health(&self) -> Arc<crate::runtime::execution_health::ExecutionHealth> {
-        self.health.clone()
-    }
     fn report_cleanup(
         &self,
         cause: &crate::runtime::task::ExecutionFailure,
@@ -1388,20 +1384,6 @@ impl crate::runtime::task_control::TaskExecutionPort for InputExitTaskPort {
         if let Some(slot) = cleanup.iter_mut().find(|slot| slot.is_none()) {
             *slot = Some(cause.failure_fact());
         }
-    }
-    fn report_unresolved_exit(
-        &self,
-        fact: novarocks_failure_types::FailureFact,
-        phase: novarocks_execution_types::TaskFailurePhase,
-    ) {
-        use novarocks_execution_types::TaskConclusionPort;
-        self.health.report_unresolved(
-            crate::runtime::execution_health::ExecutionExitOrigin::Task {
-                identity: self.identity(),
-                phase,
-            },
-            fact,
-        );
     }
     fn is_stopped(&self) -> bool {
         crate::runtime::task_control::TaskExecutionPort::is_stopped(self.owner.as_ref())
@@ -1425,7 +1407,6 @@ fn input_exit_task_fixture() -> (
     use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
     let port = Arc::new(InputExitTaskPort {
         owner: crate::runtime::task_control::test_support::Owner::new(),
-        health: Arc::new(crate::runtime::execution_health::ExecutionHealth::new()),
         cleanup: Mutex::new([None; 4]),
     });
     let control = Arc::new(
@@ -1567,7 +1548,6 @@ fn accepted_original_cancelled_before_prepare_retires_real_backing_before_its_pe
     assert_backing_exited_before_position(&session);
     assert!(pending_exit(&mut sink));
     assert!(Arc::ptr_eq(&port.accepted().unwrap(), &accepted));
-    assert!(port.health.is_healthy());
     assert!(port.cleanup.lock().unwrap().iter().all(Option::is_none));
     session.actual_exit();
     assert!(!pending_exit(&mut sink));
@@ -1660,7 +1640,6 @@ fn a_panicking_input_destructor_is_a_cleanup_error_and_keeps_the_task_cause() {
         assert!(pending_exit(&mut sink));
         session.actual_exit();
         assert!(!pending_exit(&mut sink));
-        assert!(port.health.is_healthy());
         assert!(Arc::ptr_eq(&port.accepted().unwrap(), &accepted));
         assert!(
             state
@@ -1710,7 +1689,6 @@ fn accepted_slot_followed_by_host_error_still_waits_for_actual_producer_exit() {
     );
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     assert!(session.position_held());
-    assert!(port.health.is_healthy());
     session.actual_exit();
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_backing_exited_before_position(&session);

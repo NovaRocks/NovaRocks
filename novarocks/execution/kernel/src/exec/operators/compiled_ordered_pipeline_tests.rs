@@ -119,7 +119,6 @@ fn compiled_ordered_pipeline_direct_checked_scan_runs_the_actual_two_partition_c
     });
     let drivers = prepared.driver_count();
     assert!(drivers > 0);
-    assert_eq!(prepared.submitted_driver_count(), 0);
     let running = prepared.start();
     assert_eq!(running.submitted_driver_count(), drivers);
     running.join().unwrap();

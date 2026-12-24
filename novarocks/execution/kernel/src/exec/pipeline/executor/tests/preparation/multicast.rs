@@ -47,6 +47,8 @@ struct Observations {
     rows: [Mutex<Vec<i32>>; 3],
     ended: Mutex<Vec<(usize, i32)>>,
     refusal: Option<ExecutionFailure>,
+    /// Taken to this many bytes when the last driver prepares its sink.
+    late_growth: Mutex<Option<(novarocks_memory::MemoryGrowth, u64)>>,
 }
 
 enum Site {
@@ -119,6 +121,11 @@ impl OperatorLifecycle for SendProbe {
             && self.1.sources.lock().unwrap().len() == 7
         {
             return Err(error.clone());
+        }
+        if self.1.sources.lock().unwrap().len() == 8
+            && let Some((growth, bytes)) = self.1.late_growth.lock().unwrap().as_mut()
+        {
+            growth.set_bytes(*bytes).unwrap();
         }
         Ok(())
     }
@@ -232,15 +239,10 @@ fn exchange_multicast_prepares_one_task_and_delivers_every_row_to_each_destinati
         let (prepared, verify) = build(readers, &observed, None);
         let prepared = prepared.unwrap();
         assert_eq!(prepared.driver_count(), count);
-        assert_eq!(prepared.completion.remaining_drivers(), count);
-        assert_eq!(prepared.submitted_driver_count(), 0);
+        // The start step holds one share of its own.
+        assert_eq!(prepared.completion.remaining_drivers(), count + 1);
         for index in 0..count {
-            assert_eq!(
-                prepared
-                    .tasks
-                    .borrow_prepared(index, DriverRunner::driver_id),
-                Some(index as i32)
-            );
+            assert_eq!(prepared.runners[index].driver_id(), index as i32);
         }
         assert_eq!(*observed.sources.lock().unwrap(), instances(1 + readers));
         assert_eq!(*observed.roots.lock().unwrap(), [0, 1]);
@@ -299,26 +301,30 @@ fn seventh_driver_refusal_releases_completed_drivers_and_partial_reader() {
 }
 
 #[test]
-fn slot_growth_refused_after_all_drivers_were_built() {
-    let observed = Arc::new(Observations::default());
+fn runner_storage_refused_after_all_drivers_were_built() {
     let memory = limited_test_binding();
     let peer = memory.clone().for_task(2).unwrap();
     let context = peer.memory_context();
-    let available = 8 * size_of::<DriverKey>() as u64;
-    let allocated = context.query().limit_bytes() - available;
-    let mut held = context.growth();
-    held.set_bytes(allocated).unwrap();
+    // The wake queue is reserved first and needs more than the runners do.
+    // Only a query that grows in between refuses the last step.
+    let requested =
+        8 * size_of::<Box<crate::exec::pipeline::global_driver_executor::DriverRunner>>() as u64;
+    let allocated = context.query().limit_bytes() - requested + 1;
+    let observed = Arc::new(Observations {
+        late_growth: Mutex::new(Some((context.growth(), allocated))),
+        ..Default::default()
+    });
     let error = build(3, &observed, Some(memory))
         .0
         .err()
-        .expect("slot growth refused");
+        .expect("runner storage refused");
     let fact = error.failure_fact();
     let resource = fact.resource().unwrap();
-    assert!(resource.requested.unwrap() > available);
+    assert_eq!(resource.requested, Some(requested));
     assert_eq!(resource.required_growth, resource.requested);
     assert_eq!(resource.committed, Some(allocated));
     assert_not_started(&observed, 8);
     assert_eq!(context.query().outstanding_growth_bytes(), allocated);
-    drop(held);
+    drop(observed.late_growth.lock().unwrap().take());
     assert_eq!(context.query().accounted_bytes(), 0);
 }

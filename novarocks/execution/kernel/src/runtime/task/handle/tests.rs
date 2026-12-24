@@ -43,8 +43,8 @@ use novarocks_execution_types::QueryId;
 use novarocks_local_program::SlotId;
 
 use super::{
-    CompiledTaskSubmission, LocalTaskOutcome, LocalTaskPrepareContext, TaskCancelDetail,
-    TestExecution, prepare_compiled_task,
+    CompiledTaskSubmission, JobTaskExecution, LocalTaskOutcome, LocalTaskPrepareContext,
+    StartOutcome, TaskCancelDetail, TestExecution, prepare_compiled_task,
 };
 
 /// Loan the actual registration to the two preparation rollback fixtures;
@@ -1143,6 +1143,10 @@ fn prepared_execution_job(id: i64) -> PreparedTaskExecution {
     .unwrap()
 }
 
+fn drain_unstarted(job: &mut JobTaskExecution) {
+    futures::executor::block_on(std::future::poll_fn(|cx| job.poll_unstarted(cx)));
+}
+
 #[test]
 fn empty_group_sends_stop_before_start_returns_and_validation_precedes_it() {
     let mut prepared = prepared_execution_job(1);
@@ -1154,7 +1158,7 @@ fn empty_group_sends_stop_before_start_returns_and_validation_precedes_it() {
     let control = prepared.prepared.failure_control();
     let (send, mut receive) = tokio::sync::oneshot::channel();
     let mut job = prepared.into_execution_job(send);
-    job.start(None);
+    assert_eq!(job.start(None), StartOutcome::Submitted);
     let result = receive.try_recv().expect("empty group stops inline");
     assert!(result.as_ref().unwrap_err().same_occurrence(&original));
     assert!(control.error().unwrap().same_occurrence(&original));
@@ -1166,7 +1170,7 @@ fn empty_group_sends_stop_before_start_returns_and_validation_precedes_it() {
 }
 
 #[test]
-fn stopped_dormant_group_drains_without_submitting_or_validating_success() {
+fn a_stopped_group_drains_without_validating_success() {
     for (id, explicit) in [(2, false), (3, true)] {
         let prepared = prepared_execution_job(id).with_success_validator(|| {
             panic!("a discarded dormant group cannot produce a successful result")
@@ -1183,9 +1187,10 @@ fn stopped_dormant_group_drains_without_submitting_or_validating_success() {
         if explicit {
             job.finish_without_start();
         } else {
-            job.start(None);
+            // A Task stopped before its start submits nothing.
+            assert_eq!(job.start(None), StartOutcome::Unstarted);
         }
-        assert!(job.running.is_none());
+        drain_unstarted(&mut job);
         let result = receive.blocking_recv().expect("dormant runners drained");
         assert!(result.as_ref().unwrap_err().same_occurrence(&original));
         assert!(matches!(
@@ -1214,8 +1219,8 @@ fn refused_and_closed_executor_drain_original_group_once() {
         }
         let (send, receive) = tokio::sync::oneshot::channel();
         let mut job = prepared.into_execution_job(send);
-        job.start(None);
-        assert_eq!(job.running.as_ref().unwrap().submitted_driver_count(), 0);
+        assert_eq!(job.start(None), StartOutcome::Unstarted);
+        drain_unstarted(&mut job);
         let result = receive.blocking_recv().expect("refused runner retirement");
         assert!(result.is_err());
         assert!(matches!(
@@ -1232,8 +1237,7 @@ fn failed_start_keeps_the_original_error_through_driver_retirement() {
         novarocks_functions::KernelFailure::DeadlineExceeded.into();
     let (send, receive) = tokio::sync::oneshot::channel();
     let mut job = prepared.into_execution_job(send);
-    job.start(Some(original.clone()));
-    assert!(job.running.as_ref().unwrap().submitted_driver_count() > 0);
+    assert_eq!(job.start(Some(original.clone())), StartOutcome::Submitted);
     let result = receive
         .blocking_recv()
         .expect("all submitted runners exited");
@@ -1263,7 +1267,7 @@ fn execution_job_reads_accepted_cancellation_after_group_stop() {
     .unwrap();
     let (send, receive) = tokio::sync::oneshot::channel();
     let mut job = prepared.into_execution_job(send);
-    job.start(None);
+    assert_eq!(job.start(None), StartOutcome::Submitted);
     let result = receive.blocking_recv().unwrap();
     assert!(result.is_ok());
     owner.submit(TaskConclusionProposal::Canceled(

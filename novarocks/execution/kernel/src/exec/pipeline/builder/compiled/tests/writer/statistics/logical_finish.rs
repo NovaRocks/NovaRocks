@@ -562,7 +562,6 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
         finish_dop + 1,
         "writer ExchangeSource drivers plus the one logical finish; no second summary ExchangeSource pipeline"
     );
-    assert_eq!(prepared.submitted_driver_count(), 0);
     let running = prepared.start();
     assert_eq!(running.submitted_driver_count(), finish_dop + 1);
     std::thread::scope(|scope| {

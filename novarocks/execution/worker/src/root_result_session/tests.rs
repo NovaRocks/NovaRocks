@@ -82,18 +82,16 @@ impl novarocks_execution_types::failure::FailureProjection for RootPreparationRe
         )
     }
 }
-use crate::worker_task_execution::{
-    execution_host::execution_job::PreparationReady, prepared_owner::PreparedResources,
-};
+use crate::worker_task_execution::prepared_owner::{PreparedResources, ResourceRollback};
 
 pub(crate) struct RootPreparation {
-    ready: Arc<PreparationReady>,
+    exit_wake: std::task::Waker,
     child: Arc<PreparedResources>,
     control: Arc<TaskExecutionControl>,
 }
 impl RootPreparation {
     pub(crate) fn readiness_waker(&self) -> std::task::Waker {
-        std::task::Waker::from(self.ready.clone())
+        self.exit_wake.clone()
     }
     pub(crate) fn runtime_control(&self) -> Arc<TaskExecutionControl> {
         // Each borrower has its own scope over the same original Task.
@@ -102,6 +100,18 @@ impl RootPreparation {
             self.control
                 .in_phase(novarocks_execution_types::TaskFailurePhase::Execution),
         )
+    }
+}
+struct RootRollback {
+    preparation: RootPreparation,
+    resources: Option<ResourceRollback>,
+}
+impl novarocks_worker::PreparationRollback for RootRollback {
+    fn poll_rollback(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        let child = &self.preparation.child;
+        self.resources
+            .get_or_insert_with(|| child.begin_rollback())
+            .poll(cx)
     }
 }
 type RootPreparationCallback = Box<dyn FnOnce(&RootPreparation) + Send>;
@@ -119,7 +129,7 @@ impl TaskPreparer for RootCallbackHost {
         _: &novarocks_worker::StopToken,
     ) -> Result<Arc<dyn PreparedTask>, PreparationFailure> {
         let preparation = RootPreparation {
-            ready: Arc::default(),
+            exit_wake: work.exit_wake,
             child: PreparedResources::new(work.descriptor.identity(), None),
             control: work.control,
         };
@@ -129,8 +139,9 @@ impl TaskPreparer for RootCallbackHost {
                 novarocks_execution_types::TaskFailureCategory::Execution,
                 RootPreparationReturned,
             ),
-            cleanup: Some(Box::new(move || {
-                preparation.child.rollback_job(|| preparation.ready.wait())
+            rollback: Some(Box::new(RootRollback {
+                preparation,
+                resources: None,
             })),
         })
     }

@@ -224,7 +224,10 @@ impl RootInputAuthorityInner {
         self.publish_receipt();
     }
     fn report_readiness_fault(&self, invariant: bool) {
-        use crate::runtime::{execution_health::ExecutionExitOrigin, task::ExecutionReason};
+        use crate::runtime::{
+            execution_health::{ExecutionExitOrigin, ExecutionExitStage},
+            task::ExecutionReason,
+        };
         use novarocks_failure_types::{FailureClass, FailureFact};
         self.unresolved
             .store(true, std::sync::atomic::Ordering::Release);
@@ -233,6 +236,7 @@ impl RootInputAuthorityInner {
                 identity: self.task,
                 phase: novarocks_execution_types::TaskFailurePhase::Execution,
             },
+            ExecutionExitStage::Cleanup,
             FailureFact::new(
                 if invariant {
                     FailureClass::Invariant
@@ -347,7 +351,10 @@ impl RootInputAuthorityInner {
         changed: bool,
         publishing: Option<std::mem::ManuallyDrop<std::task::Waker>>,
     ) {
-        use crate::runtime::{execution_health::ExecutionExitOrigin, task::ExecutionReason};
+        use crate::runtime::{
+            execution_health::{ExecutionExitOrigin, ExecutionExitStage},
+            task::ExecutionReason,
+        };
         use novarocks_failure_types::{FailureClass, FailureFact};
         let index = phase as usize;
         {
@@ -366,6 +373,7 @@ impl RootInputAuthorityInner {
                 identity: self.task,
                 phase: novarocks_execution_types::TaskFailurePhase::Execution,
             },
+            ExecutionExitStage::Cleanup,
             FailureFact::new(
                 if changed {
                     FailureClass::Invariant

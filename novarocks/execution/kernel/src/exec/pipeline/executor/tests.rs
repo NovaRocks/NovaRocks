@@ -31,9 +31,7 @@ use arrow::record_batch::RecordBatch;
 use crate::exec::operators::{ResultSinkBuffer, ResultSinkFactory};
 use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::exec::pipeline::driver::Driver;
-use crate::exec::pipeline::global_driver_executor::{
-    DriverBatch, DriverGroupCompletion, DriverRunner,
-};
+use crate::exec::pipeline::global_driver_executor::DriverGroupStoppedFact;
 use crate::exec::pipeline::operator::Operator;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::exec::pipeline::task_context::TaskContext;
@@ -45,8 +43,8 @@ use novarocks_execution_types::QueryId;
 use novarocks_local_program::SlotId;
 
 use super::{
-    PreparedPipelineExecution, prepare_compiled_program_pipeline_execution_with_profiler,
-    test_driver_executor,
+    PreparedPipelineExecution, build_runners,
+    prepare_compiled_program_pipeline_execution_with_profiler, test_driver_executor,
 };
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 
@@ -196,19 +194,16 @@ fn manually_prepared_execution(
         query_id,
         None,
     ));
-    let completion = DriverGroupCompletion::new_prepared(1, runtime_state.error_state());
-    let task = DriverRunner::new(
-        driver,
-        Arc::clone(&completion),
-        Arc::clone(&task_ctx),
-        Duration::from_millis(10),
-    );
+    let (runners, completion, submission) =
+        build_runners(vec![driver], &task_ctx, Duration::from_millis(10)).unwrap();
     PreparedPipelineExecution {
-        tasks: DriverBatch::new(vec![task]),
+        runners,
         completion,
+        submission: Some(submission),
         task_ctx,
         runtime_state,
         task_profiler: None,
+        refuse_reservation: false,
     }
 }
 
@@ -367,13 +362,6 @@ fn check_deferred_initial_failure(refuse: bool) {
             .originating_failure()
             .unwrap()
             .same_occurrence(&original)
-    );
-    assert!(
-        runtime_state
-            .error_state()
-            .exit_health_reporter()
-            .failure()
-            .is_none()
     );
 }
 #[test]
@@ -820,7 +808,8 @@ fn stopped_dormant_scan_joins_unclaimed_data_through_its_original_driver() {
     let (notify, mut stopped) = tokio::sync::oneshot::channel();
     let mut job = dormant.into_execution_job(notify);
     let runner = std::thread::spawn(move || {
-        job.start(None);
+        assert_eq!(job.start(None), super::StartOutcome::Unstarted);
+        futures::executor::block_on(std::future::poll_fn(|cx| job.poll_unstarted(cx)));
         job
     });
     let drop_started = entered.recv_timeout(Duration::from_secs(2)).is_ok();
@@ -861,7 +850,6 @@ fn prepared_pipeline_defers_submission_until_start_then_joins() {
     .expect("prepare pipeline without submitting drivers");
 
     assert_eq!(prepared.driver_count(), 1);
-    assert_eq!(prepared.submitted_driver_count(), 0);
     assert!(handle.take_chunks().is_empty());
 
     let running = prepared.start();
@@ -1351,11 +1339,9 @@ struct StartSecondary {
 }
 struct StartPrimary {
     storage: Option<Arc<StartSourceStorage>>,
-    control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
 }
 impl Drop for StartPrimary {
     fn drop(&mut self) {
-        assert!(self.control.local_exit_fault().is_some());
         std::panic::panic_any(StartSecondary {
             _storage: self.storage.take().unwrap(),
         });
@@ -1367,7 +1353,6 @@ struct StartSourceProbe {
     entered: Arc<AtomicBool>,
     gate: Arc<(std::sync::Mutex<bool>, std::sync::Condvar)>,
     unknown: bool,
-    control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
 }
 impl std::fmt::Display for StartSourceProbe {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1392,7 +1377,6 @@ impl Drop for StartSourceProbe {
         if self.unknown {
             std::panic::panic_any(StartPrimary {
                 storage: self.storage.take(),
-                control: self.control.clone(),
             });
         }
         let (lock, cv) = &*self.gate;
@@ -1446,8 +1430,6 @@ type StartSourceProbeFixture = (
 fn start_source_probe(unknown: bool) -> StartSourceProbeFixture {
     let runtime = Arc::new(RuntimeState::default());
     let control = runtime.error_state();
-    let original: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
-    control.set_error(original);
     let polls = Arc::new(AtomicUsize::new(0));
     let drops = Arc::new(AtomicUsize::new(0));
     let driver = Driver::new(
@@ -1464,6 +1446,8 @@ fn start_source_probe(unknown: bool) -> StartSourceProbeFixture {
         None,
     );
     let prepared = manually_prepared_execution(driver, runtime, None);
+    // The Task fails between its preparation and its start.
+    control.set_error(novarocks_functions::KernelFailure::ResourceExhausted);
     let entered = Arc::new(AtomicBool::new(false));
     let gate = Arc::new((std::sync::Mutex::new(false), std::sync::Condvar::new()));
     let data_drops = Arc::new(AtomicUsize::new(0));
@@ -1477,7 +1461,6 @@ fn start_source_probe(unknown: bool) -> StartSourceProbeFixture {
         entered: entered.clone(),
         gate: gate.clone(),
         unknown,
-        control: control.clone(),
     });
     (
         prepared, source, control, entered, gate, weak, data_drops, polls, drops,
@@ -1511,31 +1494,39 @@ fn original_failure_source_drop_exits_before_prepared_driver_handoff() {
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_eq!(polls.load(Ordering::SeqCst), 0);
 }
+/// The caller's failure can carry a destructor that panics. The start step
+/// unwinds; the runners stay behind, and leave without having run.
 #[test]
-fn unknown_original_failure_capture_does_not_mint_stopped_after_real_driver_drop() {
-    let (prepared, source, control, entered, _gate, storage, data_drops, polls, drops) =
+fn a_panicked_start_leaves_its_runners_to_the_caller_and_stops_once() {
+    let (mut prepared, source, control, entered, _gate, storage, _, polls, drops) =
         start_source_probe(true);
     let original = control.error().unwrap();
-    let running = prepared.start_failed(source);
-    let end = Instant::now() + Duration::from_secs(3);
-    while drops.load(Ordering::SeqCst) != 1 && Instant::now() < end {
-        std::thread::yield_now();
-    }
+    let stops = Arc::new(AtomicUsize::new(0));
+    let seen = stops.clone();
+    let mut finisher: Option<
+        crate::exec::pipeline::global_driver_executor::stop_callback::Callback<
+            DriverGroupStoppedFact,
+        >,
+    > = Some(Box::new(move |fact| {
+        assert!(!fact.submitted());
+        seen.fetch_add(1, Ordering::SeqCst);
+    }));
+    prepared.bind_resources_finisher(&mut finisher).unwrap();
+    let start = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        prepared.launch(Some(source))
+    }));
+    std::mem::forget(start.expect_err("the capture's destructor panicked"));
     assert!(entered.load(Ordering::SeqCst));
+    assert!(storage.upgrade().is_some());
+    assert_eq!(prepared.driver_count(), 1);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    assert_eq!(stops.load(Ordering::SeqCst), 0);
+    let probe = crate::exec::pipeline::operator_exit::test_support::ExitProbe::new();
+    assert!(prepared.poll_unstarted(&mut probe.context()).is_ready());
     assert_eq!(drops.load(Ordering::SeqCst), 1);
     assert_eq!(polls.load(Ordering::SeqCst), 0);
-    assert!(storage.upgrade().is_some());
-    assert_eq!(data_drops.load(Ordering::SeqCst), 0);
-    assert!(
-        running.stopped_fact().is_none(),
-        "real driver receipt is retained behind source-capture exit"
-    );
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
+    assert!(prepared.poll_unstarted(&mut probe.context()).is_ready());
+    assert_eq!(stops.load(Ordering::SeqCst), 1);
     assert!(control.error().unwrap().same_occurrence(&original));
-    assert_eq!(
-        control.local_exit_fault().unwrap().fact().reason(),
-        novarocks_failure_types::FailureReason::new(
-            novarocks_failure_types::domain::EXECUTION,
-            crate::runtime::task::ExecutionReason::DriverStartInitialFailureCaptureDrop.code()
-        )
-    );
 }

@@ -633,7 +633,7 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
             None,
             None,
         ));
-        let completion = DriverGroupCompletion::new_prepared(2, control);
+        let completion = DriverGroupCompletion::new(2, control);
         let (stopped_tx, stopped_rx) = mpsc::channel();
         let mut finisher: Option<Callback<DriverGroupStoppedFact>> =
             Some(Box::new(move |stopped| {
@@ -656,10 +656,10 @@ fn cte_retained_exit_yields_to_a_sibling_on_the_same_worker() {
         });
         let reader = state.reader_factory(0, ExchangeEdgeId::from_physical_ordinal(4).unwrap(), 1);
         let executor = GlobalDriverExecutor::new(1);
-        assert!(executor.submit(vec![
+        executor.submit_all(vec![
             runner(0, vec![reader.create(1, 0), branch(&facts)]),
             runner(1, vec![Box::new(sibling)]),
-        ]));
+        ]);
 
         let (step, generation, remaining) = sibling_rx
             .recv_timeout(timeout)

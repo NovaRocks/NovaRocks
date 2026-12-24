@@ -31,7 +31,6 @@ use crate::exec::pipeline::{
     step::{NextStep, StepResult},
 };
 use crate::runtime::{
-    execution_health::{ExecutionExitOrigin, ExecutionHealth},
     observable::Observable,
     runtime_state::{RuntimeErrorState, RuntimeState},
     task::{ExecutionFailure, ExecutionResult},
@@ -41,7 +40,6 @@ use novarocks_execution_types::{
     AbortCause, AcceptedTaskConclusion, TaskConclusionPort, TaskConclusionProposal,
     TaskFailurePhase, TaskIdentity,
 };
-use novarocks_failure_types::FailureFact;
 use std::{
     future::Future,
     mem::ManuallyDrop,
@@ -83,7 +81,6 @@ impl FanoutRouter for ExitRouter {
 // port supplies the one shared Health used by this complete Driver/Fanout.
 struct Port {
     task: Arc<TaskOwner>,
-    health: Arc<ExecutionHealth>,
     cleanups: AtomicUsize,
 }
 impl TaskConclusionPort<ExecutionFailure> for Port {
@@ -98,21 +95,9 @@ impl TaskConclusionPort<ExecutionFailure> for Port {
     }
 }
 impl TaskExecutionPort for Port {
-    fn execution_health(&self) -> Arc<crate::runtime::execution_health::ExecutionHealth> {
-        self.health.clone()
-    }
     fn report_cleanup(&self, cause: &ExecutionFailure, phase: TaskFailurePhase) {
         self.cleanups.fetch_add(1, Ordering::SeqCst);
         self.task.report_cleanup(cause, phase);
-    }
-    fn report_unresolved_exit(&self, fact: FailureFact, phase: TaskFailurePhase) {
-        self.health.report_unresolved(
-            ExecutionExitOrigin::Task {
-                identity: self.identity(),
-                phase,
-            },
-            fact,
-        );
     }
     fn is_stopped(&self) -> bool {
         self.task.is_stopped()
@@ -127,7 +112,6 @@ impl TaskExecutionPort for Port {
 fn state() -> (Arc<Port>, Arc<RuntimeState>) {
     let port = Arc::new(Port {
         task: TaskOwner::new(),
-        health: Arc::new(ExecutionHealth::default()),
         cleanups: AtomicUsize::new(0),
     });
     let control =
@@ -403,7 +387,6 @@ fn a_failed_branch_exit_keeps_the_peer_conclusion_and_waits_for_the_sibling_job(
         }
         assert_eq!(f.driver.terminal(), Some(&DriverState::Canceled));
         assert!(Arc::ptr_eq(&peer, &f.port.accepted().unwrap()));
-        assert!(f.port.health.is_healthy());
         assert_eq!(
             f.port.cleanups.load(Ordering::SeqCst),
             usize::from(!matches!(mode, HookFault::None)),

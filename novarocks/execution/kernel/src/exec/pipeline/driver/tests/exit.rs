@@ -315,7 +315,6 @@ fn a_panicking_exit_hook_is_reported_and_neither_keeps_its_owner_nor_stops_sibli
         assert!(poll_driver_exit(&mut driver).is_ready(), "{fault:?}");
         let control = driver.runtime_state.error_state();
         assert!(control.error().is_none());
-        assert!(control.local_exit_fault().is_none());
         assert_eq!(control.local_cleanup_count(), 1, "{fault:?}");
         let events = events(&log);
         for index in 0..3 {

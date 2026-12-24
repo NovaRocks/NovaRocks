@@ -103,12 +103,12 @@ fn memory_park_releases_worker_and_accepts_control_or_owner_wakeup() {
         let schedule = driver.schedule_state();
         let completion = DriverGroupCompletion::new(1, state.error_state());
         let context = Arc::new(TaskContext::new(None, state.clone(), Some(key), None, None));
-        assert!(executor.submit(vec![DriverRunner::new(
+        executor.submit_all(vec![DriverRunner::new(
             driver,
             completion.clone(),
             context,
             TURN,
-        )]));
+        )]);
         wait_until(|| schedule.is_in_blocked());
         assert_eq!(source.polls.load(Ordering::Acquire), 1);
         assert!(scope.peak_bytes() >= 1 << 20);
@@ -125,12 +125,12 @@ fn memory_park_releases_worker_and_accepts_control_or_owner_wakeup() {
             None,
         ));
         let next_done = DriverGroupCompletion::new(1, next_state.error_state());
-        assert!(executor.submit(vec![DriverRunner::new(
+        executor.submit_all(vec![DriverRunner::new(
             memory_driver(2, next_state, next_key, WaitSource::new(true), None),
             next_done.clone(),
             next_context,
             TURN,
-        )]));
+        )]);
         wait_until(|| next_done.stopped_fact().is_some());
         assert_eq!(next_done.conclusion(), Some(Ok(())));
         assert!(schedule.is_in_blocked());
@@ -470,12 +470,12 @@ fn input_publication_while_restricted_rechecks_then_parks_until_control_stops_th
     let schedule = driver.schedule_state();
     let completion = DriverGroupCompletion::new(1, fixture.state.error_state());
     let executor = GlobalDriverExecutor::new(1);
-    assert!(executor.submit(vec![DriverRunner::new(
+    executor.submit_all(vec![DriverRunner::new(
         driver,
         completion.clone(),
         fixture.context(),
         TURN,
-    )]));
+    )]);
     wait_until(|| schedule.is_in_blocked());
     let stop: ExecutionFailure = TaskCancelDetail::new("cancel restricted intake").into();
     fixture.state.error_state().set_error(stop.clone());

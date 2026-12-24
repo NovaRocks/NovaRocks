@@ -20,7 +20,7 @@
 //! producer was started before the kernel could be constructed.
 use crate::root_result_session::RpcRootPreparation;
 use novarocks_execution::runtime::{
-    task::{ExecutionFailure, ExecutionResult, PreparedTaskExecution},
+    task::{ExecutionFailure, ExecutionResult, PreparedTaskExecution, handle::JobTaskExecution},
     task_control::TaskExecutionControl,
 };
 use novarocks_execution_types::{
@@ -28,7 +28,10 @@ use novarocks_execution_types::{
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
 };
 use novarocks_worker::root_result_channel::{RootPhysicalExitObservation, RootResultChannel};
-use std::sync::{Arc, Mutex};
+use std::{
+    sync::{Arc, Mutex},
+    task::{Context, Poll, ready},
+};
 
 #[derive(Debug)]
 enum DuplicateRoot {
@@ -178,36 +181,70 @@ impl PreparedResources {
         }
         state.dormant.take().expect("prepared kernel")
     }
-    pub(crate) fn rollback_job(&self, wait: impl Fn()) {
+    /// Take what a failed preparation installed. The Root producer is asked to
+    /// stop here; every remaining step belongs to the returned rollback.
+    pub(crate) fn begin_rollback(&self) -> ResourceRollback {
         let mut state = std::mem::take(&mut *self.state.lock().unwrap());
         if let Some(root) = &state.root {
             root.request_rollback()
         }
+        ResourceRollback {
+            #[cfg(novarocks_dev_controls)]
+            gate: self
+                .prepared_exit_gate
+                .lock()
+                .unwrap()
+                .take()
+                .map(|gate| (gate, state.control.take().expect("prepared Task control"))),
+            dormant: state.dormant.take(),
+            kernel: None,
+            root: state.root.take(),
+        }
+    }
+}
+
+/// The remaining resources in the order they leave: the runners, the Root
+/// producer that may still read for them, then the kernel's own resources.
+pub(crate) struct ResourceRollback {
+    #[cfg(novarocks_dev_controls)]
+    gate: Option<(
+        super::prepared_exit_control::PreparedExitGate,
+        Arc<TaskExecutionControl>,
+    )>,
+    dormant: Option<PreparedTaskExecution>,
+    kernel: Option<JobTaskExecution>,
+    root: Option<RpcRootPreparation>,
+}
+impl ResourceRollback {
+    pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
         #[cfg(novarocks_dev_controls)]
-        if let Some(mut gate) = self.prepared_exit_gate.lock().unwrap().take() {
-            let control = state.control.take().expect("prepared Task control");
-            while control.accepted().is_none_or(|decision| {
+        if let Some((gate, control)) = &mut self.gate {
+            let held = control.accepted().is_none_or(|decision| {
                 decision
                     .originating_failure()
                     .is_some_and(|source| source.same_occurrence(gate.cause()))
-            }) && !gate.poll_open()
-            {
-                wait();
+            });
+            if held && !gate.poll_open() {
+                return Poll::Pending;
             }
+            self.gate = None;
         }
-        if let Some(dormant) = state.dormant.take() {
-            let (send, receive) = tokio::sync::oneshot::channel();
-            let mut kernel = dormant.into_execution_job(send);
+        if let Some(dormant) = self.dormant.take() {
+            // Nobody waits for this group: the poll below ends with it.
+            let (stopped, _) = tokio::sync::oneshot::channel();
+            let kernel = self.kernel.insert(dormant.into_execution_job(stopped));
             kernel.finish_without_start();
-            let _stopped = receive
-                .blocking_recv()
-                .expect("the failed preparation retains its group");
+        }
+        if let Some(kernel) = &mut self.kernel {
+            ready!(kernel.poll_unstarted(cx));
+        }
+        if let Some(root) = &self.root {
+            ready!(root.poll_exit());
+            self.root = None;
+        }
+        if let Some(kernel) = self.kernel.take() {
             kernel.rollback();
         }
-        if let Some(root) = state.root {
-            while root.poll_exit().is_pending() {
-                wait();
-            }
-        }
+        Poll::Ready(())
     }
 }

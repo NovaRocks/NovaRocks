@@ -1094,12 +1094,6 @@ mod tests {
             self.cleanup.lock().unwrap().push(cause.clone());
             self.runtime.report_cleanup(cause);
         }
-        fn report_unresolved_exit(
-            &self,
-            cause: &novarocks_execution::runtime::task::ExecutionFailure,
-        ) {
-            self.runtime.report_unresolved_exit(cause);
-        }
     }
     /// A claimed stream with the reporter it was given.
     struct ObservedTestOutput {
@@ -1667,10 +1661,6 @@ mod tests {
         assert!(
             reports.runtime.error().is_none(),
             "cleanup cannot accept an originating Task failure"
-        );
-        assert!(
-            reports.runtime.local_exit_fault().is_none(),
-            "an ordinary close error is not missing exit proof"
         );
         let recorded = reports.cleanup.lock().unwrap().clone();
         assert_eq!(recorded.len(), 1);

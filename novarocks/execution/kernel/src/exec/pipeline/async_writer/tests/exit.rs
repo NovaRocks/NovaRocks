@@ -495,7 +495,6 @@ fn never_polled_executor_cancellation_releases_the_accepted_queue_and_typed_fund
         signal.error().is_none(),
         "unstarted cancellation is not an OpenWriter failure"
     );
-    assert!(signal.local_exit_fault().is_none());
 }
 
 #[test]
