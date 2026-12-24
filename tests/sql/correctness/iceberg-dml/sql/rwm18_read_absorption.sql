@@ -32,8 +32,8 @@ INSERT INTO ${case_db}.rwm18_read_time VALUES
 -- query 2
 -- @skip_result_check=true
 -- @result_contains=connector-read={connector=iceberg
--- @result_contains=connector-guarantee root=
--- @result_contains=kind=exact
+-- @result_contains=disposition=exact
+-- @result_contains=sql_guarantee=exact
 -- @result_not_contains=residual root=
 EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 SELECT id FROM ${case_db}.rwm18_read_time WHERE ts >= TIMESTAMP '1969-12-31 00:00:00.000000' AND ts < TIMESTAMP '1970-01-01 00:00:00.000000' ORDER BY id;
@@ -45,7 +45,7 @@ SELECT id FROM ${case_db}.rwm18_read_time WHERE ts >= TIMESTAMP '1969-12-31 00:0
 -- @skip_result_check=true
 -- @result_contains=connector-read={connector=iceberg
 -- @result_contains=residual root=
--- @result_not_contains=kind=exact
+-- @result_not_contains=sql_guarantee=exact
 EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT'
 SELECT id FROM ${case_db}.rwm18_read_time WHERE ts >= TIMESTAMP '1969-12-31 12:00:00.000000' AND ts < TIMESTAMP '1970-01-01 00:00:00.000000' ORDER BY id;
 

@@ -155,7 +155,6 @@ pub(in crate::physical_package_v2) fn checked_read(metadata: bool) -> p::Fragmen
 
             selection_digest: [8; 32],
             schema: Box::from([field]),
-            predicate_guarantees: Box::default(),
             provided_properties: properties(),
             coverage_evidence: Box::from([4]),
         })
@@ -165,7 +164,6 @@ pub(in crate::physical_package_v2) fn checked_read(metadata: bool) -> p::Fragmen
 
             selection_digest: [8; 32],
             schema: Box::from([field]),
-            predicate_guarantees: Box::default(),
             provided_properties: properties(),
         })
     };
@@ -472,7 +470,6 @@ fn relation_limits() -> RelationProjectionLimits {
     RelationProjectionLimits {
         max_definitions: 1000,
         max_schema_fields: 1000,
-        max_predicate_guarantees: 1000,
         max_metadata_kind_bytes: 1024,
         max_coverage_bytes: 1024,
         max_allocation_requests: 100_000,

@@ -22,9 +22,10 @@ mod rendering;
 
 use std::collections::BTreeMap;
 
+use crate::compiler::ScanFilterDecision;
 use novarocks_connector_api::connector::read_stack::negotiation::ReadPushdownDisposition;
 use novarocks_connector_types::{ConnectorValue, Constraint, Domain, TupleDomain};
-use novarocks_physical_plan::{ConnectorReadOccurrenceId, PredicateGuaranteeKind};
+use novarocks_physical_plan::ConnectorReadOccurrenceId;
 
 use super::{ExplainRenderBudget, ExplainRenderOutput};
 use crate::compiler::{ConnectorConstraintDisplay, ConnectorFilterDisplay, fixtures};
@@ -36,7 +37,7 @@ fn raw_exact_can_retain_every_original_expression_including_an_empty_summary() {
     let original = |summary, exact_eligible| ConnectorConstraintDisplay {
         constraint: Constraint::of_summary(summary),
         exact_eligible,
-        guarantee: PredicateGuaranteeKind::PruningOnly,
+        guarantee: ScanFilterDecision::PruningOnly,
     };
     let domain = TupleDomain::with_column_domains(BTreeMap::from([
         (

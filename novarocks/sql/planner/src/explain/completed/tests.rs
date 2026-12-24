@@ -18,13 +18,12 @@
 //! Inspect diagnostic writers, injected runtime filters, completed profile
 //! maps and planner-only scan sources that cannot be supplied by SQL text.
 
+use crate::compiler::ScanFilterDecision;
 use crate::fixtures::{category_payload as encoded, connector_binding};
 use crate::testkit::completion::{display_request, exact_profile};
 use arrow::datatypes::DataType;
 use novarocks_connector_types::ConnectorCodecCategory;
-use novarocks_physical_plan::{
-    ConnectorColumnReference, PipelineDopDomain, PlanVersionId, PredicateGuaranteeKind,
-};
+use novarocks_physical_plan::{ConnectorColumnReference, PipelineDopDomain, PlanVersionId};
 
 use super::*;
 use crate::binding::SqlTableBindingId;
@@ -183,7 +182,7 @@ fn resolved_table(need: &CatalogRelationNeed) -> ResolvedAnalyzerTable {
 
 fn connector_contract(
     need: &crate::compiler::ConnectorReadNeed,
-    guarantee: PredicateGuaranteeKind,
+    guarantee: ScanFilterDecision,
 ) -> crate::compiler::ConnectorReadStaticContract {
     crate::fixtures::projected_read_contract(need, guarantee, Box::default())
 }
@@ -191,7 +190,7 @@ fn connector_contract(
 fn completed_external_sql(
     sql: &str,
     version_byte: u8,
-    guarantee: PredicateGuaranteeKind,
+    guarantee: ScanFilterDecision,
 ) -> SqlCompletedPlan {
     completed_external_sql_with_tables(
         request(
@@ -261,7 +260,7 @@ fn table_rows(
 
 fn completed_external_sql_with_tables(
     request: SqlFinalPlanCompileRequest,
-    guarantee: PredicateGuaranteeKind,
+    guarantee: ScanFilterDecision,
     table: fn(&CatalogRelationNeed) -> ResolvedAnalyzerTable,
     row_count: Option<u64>,
 ) -> SqlCompletedPlan {
@@ -427,7 +426,7 @@ fn original_cte_join_on_in_subquery_resolves_optional_runtime_filter_waits() {
             crate::compiler::DEFAULT_COMPLETION_LIMITS,
         );
         let completed =
-            completed_external_sql_with_tables(request, PredicateGuaranteeKind::Exact, table, rows);
+            completed_external_sql_with_tables(request, ScanFilterDecision::Exact, table, rows);
         let plan = completed.plan();
         let shared = plan
             .fragments()
@@ -500,7 +499,7 @@ fn verbose_scan_reports_min_max_eligibility_for_canonical_byte_views() {
             },
             86,
         ),
-        PredicateGuaranteeKind::Exact,
+        ScanFilterDecision::Exact,
         table_with_views,
         None,
     );
@@ -1066,19 +1065,19 @@ fn wide_values_and_deep_join_chains_remain_budgeted_and_iterative() {
 fn connector_guarantee_and_residual_facts_change_the_complete_explain() {
     // Use a BIGINT literal to isolate connector negotiation from cast folding.
     let sql = "select order_key from orders where order_key > 2147483648";
-    let exact = completed_external_sql(sql, 60, PredicateGuaranteeKind::Exact)
+    let exact = completed_external_sql(sql, 60, ScanFilterDecision::Exact)
         .render_explain_lines()
         .expect("exact connector explain")
         .join("\n");
-    let pruning = completed_external_sql(sql, 60, PredicateGuaranteeKind::PruningOnly)
+    let pruning = completed_external_sql(sql, 60, ScanFilterDecision::PruningOnly)
         .render_explain_lines()
         .expect("pruning connector explain")
         .join("\n");
 
     assert_ne!(exact, pruning);
-    assert!(exact.contains("connector-guarantee root=n"), "{exact}");
-    assert!(exact.contains("kind=exact"), "{exact}");
-    assert!(pruning.contains("kind=pruning-only"), "{pruning}");
+    assert!(exact.contains("sql_guarantee=exact"), "{exact}");
+    assert!(!exact.contains("residual root="), "{exact}");
+    assert!(pruning.contains("sql_guarantee=pruning-only"), "{pruning}");
     assert!(pruning.contains("residual root=n"), "{pruning}");
     assert!(
         pruning.contains("occurrence=cr0, relation=data"),

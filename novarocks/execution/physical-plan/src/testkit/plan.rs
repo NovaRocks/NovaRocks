@@ -245,7 +245,6 @@ pub fn metadata_relation(
             column,
             ty: ty(DataType::Int64, false),
         }]),
-        predicate_guarantees: Box::default(),
         provided_properties: unconstrained(),
         coverage_evidence: Box::from([4]),
     })

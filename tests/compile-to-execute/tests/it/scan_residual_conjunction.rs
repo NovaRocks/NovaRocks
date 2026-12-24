@@ -207,7 +207,7 @@ fn scan_ordered_required_actual_indexed_roots_and_sparse_empty_slices() {
 }
 
 #[test]
-fn decimal_join_keeps_the_exact_scan_equality_and_hashes_the_division() {
+fn decimal_join_omits_the_absorbed_scan_equality_and_hashes_the_division() {
     use arrow::datatypes::{DataType, Field};
     use novarocks_expression_types::ExprKind;
     use novarocks_physical_plan::NodeKind;
@@ -233,7 +233,6 @@ fn decimal_join_keeps_the_exact_scan_equality_and_hashes_the_division() {
 
     let mut joins = 0;
     let mut divisions = 0;
-    let mut exact_guarantees = 0;
     for fragment in source.plan().fragments().values() {
         for node in fragment.nodes().values() {
             if let Some(unit) = fragment.unit(node.id) {
@@ -259,22 +258,16 @@ fn decimal_join_keeps_the_exact_scan_equality_and_hashes_the_division() {
                     assert!(!keys[0].null_safe);
                     joins += 1;
                 }
-                NodeKind::Scan { relation, .. } => {
-                    for guarantee in relation.predicate_guarantees() {
-                        assert_eq!(
-                            guarantee.kind,
-                            novarocks_physical_plan::PredicateGuaranteeKind::Exact
-                        );
-                        let root = guarantee.predicate;
+                NodeKind::Scan { residuals, .. } => {
+                    for &root in residuals {
                         let unit = fragment.unit(node.id).unwrap();
                         let expression = unit
                             .definition(unit.root(root).unwrap().definition)
                             .unwrap();
-                        if matches!(&expression.kind, ExprKind::FunctionCall { function, .. }
+                        assert!(
+                            !matches!(&expression.kind, ExprKind::FunctionCall { function, .. }
                             if function.function_id == OperatorFunction::Equal.function_id())
-                        {
-                            exact_guarantees += 1;
-                        }
+                        );
                     }
                 }
                 _ => {}
@@ -283,7 +276,6 @@ fn decimal_join_keeps_the_exact_scan_equality_and_hashes_the_division() {
     }
     assert_eq!(joins, 1);
     assert_eq!(divisions, 1);
-    assert_eq!(exact_guarantees, 1);
 }
 
 #[derive(Default)]

@@ -33,6 +33,48 @@ use crate::common::binary_operator::{
     permits_equality_substitution, typed_comparison, typed_in_list, typed_operands,
 };
 
+/// Exact carrier domains in which a connector scan can use ordinary comparison
+/// of its own column against a checked non-NULL constant.
+fn supports_connector_scan_comparison(ty: &novarocks_physical_plan::ValueType) -> bool {
+    use arrow::datatypes::{DataType, TimeUnit};
+    use novarocks_scalar_types::{TemporalType, ValueKind, ValueLogicalType};
+
+    match ty.value_type().kind() {
+        ValueKind::Temporal(temporal) => {
+            return matches!(
+                temporal,
+                TemporalType::Time(_)
+                    | TemporalType::Timestamp(_)
+                    | TemporalType::TimestampWithTimeZone(_)
+            );
+        }
+        ValueKind::BoundedCharacter(_) => return false,
+        _ => {}
+    }
+    ty.logical_type() == ValueLogicalType::Physical
+        && match ty.data_type() {
+            DataType::Boolean
+            | DataType::Int8
+            | DataType::Int16
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::Date32
+            | DataType::Time64(TimeUnit::Microsecond)
+            | DataType::Timestamp(
+                TimeUnit::Millisecond | TimeUnit::Microsecond | TimeUnit::Nanosecond,
+                None,
+            )
+            | DataType::Utf8
+            | DataType::Utf8View
+            | DataType::Binary
+            | DataType::BinaryView => true,
+            DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Nanosecond, Some(zone)) => {
+                zone.eq_ignore_ascii_case("UTC")
+            }
+            _ => false,
+        }
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -353,10 +395,7 @@ impl Resolver<'_> {
                 )
                 || [left, right].iter().any(|operand| {
                     !permits_equality_substitution(&operand.value_type)
-                        || (connector
-                            && !novarocks_physical_plan::supports_connector_scan_comparison(
-                                &operand.value_type,
-                            ))
+                        || (connector && !supports_connector_scan_comparison(&operand.value_type))
                 })
             {
                 return Ok(Translated(None));

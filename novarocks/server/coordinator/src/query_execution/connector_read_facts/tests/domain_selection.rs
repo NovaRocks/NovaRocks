@@ -239,9 +239,9 @@ fn actual_endpoint_bytes_price_each_accepted_column_once_and_select_only_before_
                 !relaxed
             );
             let guaranteed = if relaxed {
-                PredicateGuaranteeKind::PruningOnly
+                ScanFilterDecision::PruningOnly
             } else {
-                PredicateGuaranteeKind::Exact
+                ScanFilterDecision::Exact
             };
             assert!(
                 predicate_facts(&need, &selected, &answer.outcomes)

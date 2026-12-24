@@ -176,7 +176,6 @@ pub(crate) fn completed_scan_candidate(version: [u8; 16]) -> CompletedPhysicalPl
             column: field.clone(),
             ty: ValueType::new(DataType::Int64, false),
         }]),
-        predicate_guarantees: Box::default(),
         provided_properties: properties,
         coverage_evidence: Box::from([4]),
     });

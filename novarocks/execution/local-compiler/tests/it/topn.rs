@@ -710,7 +710,6 @@ mod scan_split {
 
                         selection_digest: [7; 32],
                         schema,
-                        predicate_guarantees: Box::default(),
                         // Runtime splits land on any instance and driver.
                         provided_properties: PhysicalProperties {
                             distribution: Distribution::Unconstrained,

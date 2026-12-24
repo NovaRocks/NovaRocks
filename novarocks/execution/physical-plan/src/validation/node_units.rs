@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::{Fragment, NodeKind, PhysicalNode, RootScope, UnitLimits};
+use crate::{Fragment, NodeKind, PhysicalNode, UnitLimits};
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::collections::BTreeSet;
 
@@ -62,29 +62,6 @@ pub(super) fn validate_node_unit_in(
         }
         Ok(())
     })?;
-    // A connector guarantee is a metadata reference, not an additional runtime
-    // field occurrence. Exact guarantees need not be residuals; a guarantee
-    // may also name the same root an existing residual evaluates. Cover and
-    // check that root without manufacturing another evaluation obligation.
-    if let NodeKind::Scan { relation, .. } = &node.kind {
-        for guarantee in relation.predicate_guarantees() {
-            work.step()?;
-            referenced.insert(guarantee.predicate);
-            let root = node
-                .expressions
-                .as_ref()
-                .and_then(|unit| unit.root(guarantee.predicate));
-            if !root.is_some_and(|root| {
-                root.demand == novarocks_scalar_types::EvaluationDemand::TruthOnly
-                    && root.scope == RootScope::Port(0)
-            }) {
-                errors.push(ValidationError::new(
-                    &path,
-                    "scan guarantee requires a TruthOnly root over the connector port",
-                ));
-            }
-        }
-    }
     let Some(unit) = &node.expressions else {
         return Ok(());
     };

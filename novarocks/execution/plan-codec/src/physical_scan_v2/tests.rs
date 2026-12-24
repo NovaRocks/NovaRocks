@@ -104,7 +104,7 @@ fn relation_limits() -> RelationProjectionLimits {
     RelationProjectionLimits {
         max_definitions: 1024,
         max_schema_fields: 4096,
-        max_predicate_guarantees: 4096,
+
         max_metadata_kind_bytes: 4096,
         max_coverage_bytes: 1024 * 1024,
         max_allocation_requests: 32768,
@@ -258,10 +258,6 @@ fn source() -> p::PhysicalNode {
                 ty: ty.clone(),
             })
             .collect(),
-        predicate_guarantees: Box::from([p::PredicateGuarantee {
-            predicate: RootOrdinal::new(1),
-            kind: p::PredicateGuaranteeKind::PruningOnly,
-        }]),
         provided_properties: property(),
     });
     // Same contents, deliberately distinct original outer owner (the actual FE
@@ -647,7 +643,6 @@ fn scan_metadata_relation_preserves_kind_coverage_read_purpose_and_complete_head
 
         selection_digest: data.selection_digest,
         schema: data.schema,
-        predicate_guarantees: data.predicate_guarantees,
         provided_properties: data.provided_properties,
         coverage_evidence: Box::from([0, 255, 7]),
     });
@@ -800,11 +795,10 @@ fn scan_independent_layout_selected_child_and_all_seven_caps_in_both_directions(
             let child = *child.facts();
             let child_bytes = std::alloc::Layout::array::<usize>(1).unwrap().size()
                 + std::mem::size_of::<p::Relation>()
-                + 4 * std::mem::size_of::<p::RelationField>()
-                + 2 * std::mem::size_of::<p::PredicateGuarantee>();
-            assert_eq!(child.allocation_requests_upper_bound, 6);
+                + 4 * std::mem::size_of::<p::RelationField>();
+            assert_eq!(child.allocation_requests_upper_bound, 4);
             assert_eq!(child.allocation_request_bytes_upper_bound, child_bytes);
-            assert_eq!(d.allocation_requests_upper_bound, 11 + 6);
+            assert_eq!(d.allocation_requests_upper_bound, 11 + 4);
             assert_eq!(
                 d.allocation_request_bytes_upper_bound,
                 2 * (std::mem::size_of::<p::NodeId>()

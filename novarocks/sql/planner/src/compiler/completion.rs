@@ -36,7 +36,7 @@ use novarocks_connector_types::{
 use novarocks_connector_types::{ConnectorReadBinding, ConnectorReadRelationKind};
 use novarocks_physical_plan::{
     ConnectorColumnReference, ConnectorReadOccurrenceId, ConnectorReadReference, NullOrdering,
-    PlanVersionId, PredicateGuaranteeKind, SortDirection, ValueType,
+    PlanVersionId, SortDirection, ValueType,
 };
 use novarocks_scalar_types::{BucketLayoutAlgorithm, PartitionHashAlgorithm};
 
@@ -1843,16 +1843,24 @@ impl fmt::Debug for ConnectorReadColumnFact {
     }
 }
 
+/// Final FE decision for an offered SQL predicate. A connector disposition
+/// alone does not authorize removing the original filter.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ScanFilterDecision {
+    Exact,
+    PruningOnly,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConnectorReadPredicateFact {
     occurrence: ConnectorPredicateOccurrenceId,
-    guarantee: PredicateGuaranteeKind,
+    guarantee: ScanFilterDecision,
 }
 
 impl ConnectorReadPredicateFact {
     pub const fn new(
         occurrence: ConnectorPredicateOccurrenceId,
-        guarantee: PredicateGuaranteeKind,
+        guarantee: ScanFilterDecision,
     ) -> Self {
         Self {
             occurrence,
@@ -1864,7 +1872,7 @@ impl ConnectorReadPredicateFact {
         self.occurrence
     }
 
-    pub const fn guarantee(&self) -> PredicateGuaranteeKind {
+    pub const fn guarantee(&self) -> ScanFilterDecision {
         self.guarantee
     }
 }
@@ -2058,7 +2066,7 @@ impl fmt::Debug for ConnectorReadStaticContract {
             .field("relation_kind", &self.read.relation.kind())
             .field("metadata_kind", &self.metadata_kind)
             .field("schema_columns", &self.schema.len())
-            .field("predicate_guarantees", &self.predicates.len())
+            .field("predicate_decisions", &self.predicates.len())
             .field("limit", &self.limit)
             .field("provided_properties", &self.provided_properties)
             .field("coverage_evidence_bytes", &self.coverage_evidence.len())
@@ -2109,7 +2117,7 @@ impl ConnectorReadFact {
                     && contract
                         .predicates
                         .iter()
-                        .any(|predicate| predicate.guarantee == PredicateGuaranteeKind::Exact)))
+                        .any(|predicate| predicate.guarantee == ScanFilterDecision::Exact)))
         {
             return Err(CompletionProtocolError::ConnectorPredicateMismatch { id: need.id });
         }
@@ -2231,7 +2239,7 @@ pub(crate) struct ConnectorFilterDisplay {
 pub(crate) struct ConnectorConstraintDisplay {
     pub(crate) constraint: Constraint<u32>,
     pub(crate) exact_eligible: bool,
-    pub(crate) guarantee: PredicateGuaranteeKind,
+    pub(crate) guarantee: ScanFilterDecision,
 }
 
 pub(crate) type ConnectorFilterDisplays =
@@ -3592,7 +3600,7 @@ fn validate_connector_contract(
     let claims_exact = contract
         .predicates
         .iter()
-        .any(|fact| fact.guarantee == PredicateGuaranteeKind::Exact);
+        .any(|fact| fact.guarantee == ScanFilterDecision::Exact);
     if actual_predicates.len() != contract.predicates.len()
         || actual_predicates != expected_predicates
         || (claims_exact
@@ -3600,7 +3608,7 @@ fn validate_connector_contract(
                 || contract
                     .predicates
                     .iter()
-                    .any(|fact| fact.guarantee != PredicateGuaranteeKind::Exact)))
+                    .any(|fact| fact.guarantee != ScanFilterDecision::Exact)))
     {
         return Err(CompletionProtocolError::ConnectorPredicateMismatch { id: need.id });
     }

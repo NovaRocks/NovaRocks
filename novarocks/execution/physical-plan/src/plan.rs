@@ -930,9 +930,7 @@ pub enum NodeKind {
         occurrence: crate::ConnectorReadOccurrenceId,
         relation: Box<Relation>,
         connector_outputs: Box<[(ConnectorColumnReference, ValueId)]>,
-        /// Predicates that the engine must evaluate at the scan. This may also
-        /// contain an `Exact` connector guarantee when deliberate rechecking is
-        /// required, and may contain predicates that were never pushed down.
+        /// Ordered SQL predicates still evaluated at the scan.
         residuals: Box<[RootOrdinal]>,
     },
     /// Retains rows for which every predicate holds.
@@ -1085,22 +1083,9 @@ impl NodeKind {
         }
     }
     /// Ordered root references stored directly in this node kind.
-    /// Metadata guarantee references do not request another runtime evaluation.
     pub fn root_references(&self, output: &mut Vec<RootOrdinal>) {
         match self {
-            Self::Scan {
-                relation,
-                residuals,
-                ..
-            } => {
-                output.extend(
-                    relation
-                        .predicate_guarantees()
-                        .iter()
-                        .map(|guarantee| guarantee.predicate),
-                );
-                output.extend(residuals.iter().copied());
-            }
+            Self::Scan { residuals, .. } => output.extend(residuals.iter().copied()),
             Self::Filter { predicates } => output.extend(predicates.iter().copied()),
             Self::Project { expressions } => {
                 output.extend(expressions.iter().map(|(expr, _)| *expr));

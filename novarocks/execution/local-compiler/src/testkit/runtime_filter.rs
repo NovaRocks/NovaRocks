@@ -244,7 +244,6 @@ pub fn add_scan_typed_at(
                             ty: ty.clone(),
                         })
                         .collect(),
-                    predicate_guarantees: Box::default(),
                     provided_properties: properties(distribution, RowMultiplicity::SingleCopy),
                 })),
                 connector_outputs: columns.iter().cloned().zip(connector.clone()).collect(),

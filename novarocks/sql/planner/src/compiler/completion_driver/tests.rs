@@ -44,10 +44,11 @@ fn collect_connector_test_needs(
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::compiler::ScanFilterDecision;
 use arrow::datatypes::DataType;
 use novarocks_connector_types::StatisticsMetric;
+use novarocks_physical_plan::NodeKind;
 use novarocks_physical_plan::ValueType;
-use novarocks_physical_plan::{NodeKind, PredicateGuaranteeKind};
 
 use super::*;
 use crate::catalog::ResolvedAnalyzerTable;
@@ -471,7 +472,7 @@ pub(super) fn connector_contract(need: &ConnectorReadNeed) -> ConnectorReadStati
     } else {
         Box::default()
     };
-    crate::fixtures::projected_read_contract(need, PredicateGuaranteeKind::Exact, coverage)
+    crate::fixtures::projected_read_contract(need, ScanFilterDecision::Exact, coverage)
 }
 
 fn catalog_facts(compilation: &SqlCompilation) -> SqlFactBatch {
@@ -618,7 +619,7 @@ fn ordinary_connector_read_offers_folded_bigint_bound_and_keeps_pruning_residual
     let mut offer = connector_contract(read);
     offer.predicates = Box::from([ConnectorReadPredicateFact::new(
         predicate.occurrence(),
-        PredicateGuaranteeKind::PruningOnly,
+        ScanFilterDecision::PruningOnly,
     )]);
     let fact = ConnectorReadFact::negotiated(read, offer).unwrap();
     let completed = SqlCompiler::finish(
@@ -631,19 +632,10 @@ fn ordinary_connector_read_offers_folded_bigint_bound_and_keeps_pruning_residual
     .unwrap();
     assert!(completed.plan().fragments().values().any(|fragment| {
         fragment.nodes().values().any(|node| {
-            let NodeKind::Scan {
-                relation,
-                residuals,
-                ..
-            } = &node.kind
-            else {
+            let NodeKind::Scan { residuals, .. } = &node.kind else {
                 return false;
             };
-            matches!(
-                relation.predicate_guarantees(),
-                [guarantee] if guarantee.kind == PredicateGuaranteeKind::PruningOnly
-                    && residuals.as_ref() == [guarantee.predicate]
-            )
+            residuals.len() == 1
         })
     }));
 }
@@ -703,7 +695,7 @@ fn connector_answer_keeps_the_entire_set_and_independent_pruning_filters() {
     }
     let contract = crate::fixtures::projected_read_contract(
         read,
-        PredicateGuaranteeKind::PruningOnly,
+        ScanFilterDecision::PruningOnly,
         Box::default(),
     );
     let fact = ConnectorReadFact::negotiated(read, contract).unwrap();
@@ -716,31 +708,18 @@ fn connector_answer_keeps_the_entire_set_and_independent_pruning_filters() {
     .unwrap()
     .into_complete()
     .unwrap();
-    let (relation, residuals) = plan
+    let residuals = plan
         .plan()
         .fragments()
         .values()
         .flat_map(|f| f.nodes().values())
         .find_map(|node| match &node.kind {
-            NodeKind::Scan {
-                relation,
-                residuals,
-                ..
-            } => Some((relation, residuals)),
+            NodeKind::Scan { residuals, .. } => Some(residuals),
             _ => None,
         })
         .expect("completed scan");
-    let guarantees = relation.predicate_guarantees();
-    assert_eq!(guarantees.len(), 2);
-    assert!(
-        guarantees
-            .iter()
-            .all(|g| g.kind == PredicateGuaranteeKind::PruningOnly)
-    );
-    assert_eq!(
-        residuals.as_ref(),
-        [guarantees[0].predicate, guarantees[1].predicate]
-    );
+    assert_eq!(residuals.len(), 2);
+    assert_ne!(residuals[0], residuals[1]);
 }
 
 #[test]

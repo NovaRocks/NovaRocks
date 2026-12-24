@@ -27,8 +27,9 @@ use novarocks_connector_types::{
     ConnectorTablePlanningFacts, ConnectorValue, ConnectorValueType, Domain,
     MAX_CONNECTOR_VALUE_BYTES, MAX_VALUE_SET_RANGES, Range, ValueSet,
 };
-use novarocks_physical_plan::{NodeKind, PredicateGuaranteeKind};
+use novarocks_physical_plan::NodeKind;
 use novarocks_sql::binding::SqlTableBindingAllocator;
+use novarocks_sql::compiler::ScanFilterDecision;
 use novarocks_sql::compiler::{
     CatalogRelationFact, ConnectorReadFact, ConnectorReadNeed, ConnectorReadPredicateFact,
     ExplainLevel, ExplainRenderBudget, SessionOptimizerSettings, SqlCompileControl,
@@ -159,9 +160,9 @@ fn compile_with(
                                 ConnectorReadPredicateFact::new(
                                     predicate.occurrence(),
                                     if exact {
-                                        PredicateGuaranteeKind::Exact
+                                        ScanFilterDecision::Exact
                                     } else {
-                                        PredicateGuaranteeKind::PruningOnly
+                                        ScanFilterDecision::PruningOnly
                                     },
                                 )
                             })
@@ -302,7 +303,6 @@ fn explain_separates_raw_filter_answers_engine_guarantees_and_absent_offers() {
             "{text}"
         );
         assert_eq!(text.contains("residual root="), guarantee != "exact");
-        assert!(text.contains("connector-guarantee root="));
         assert!(
             !plan
                 .plan()
@@ -339,6 +339,31 @@ fn explain_separates_raw_filter_answers_engine_guarantees_and_absent_offers() {
     )
     .unwrap();
     assert!(!bare.iter().any(|line| line.contains("connector-filter")));
+}
+
+#[test]
+fn exact_answer_removes_only_the_offered_roots() {
+    let completed = compile(
+        "SELECT qty FROM orders WHERE k = 7 AND qty > k",
+        explain(ExplainLevel::Contract),
+        |need| {
+            assert_eq!(need.predicates().len(), 1);
+            Some(Answer::Exact)
+        },
+    );
+    let text = completed.render_explain_lines().unwrap().join("\n");
+    assert!(text.contains("sql_guarantee=exact"), "{text}");
+    assert_eq!(text.matches("residual root=").count(), 1, "{text}");
+    for fragment in completed.plan().fragments().values() {
+        for node in fragment.nodes().values() {
+            if let NodeKind::Scan { residuals, .. } = &node.kind {
+                assert_eq!(residuals.len(), 1);
+                let unit = fragment.unit(node.id).unwrap();
+                assert_eq!(unit.roots().len(), 1);
+                assert!(unit.root(residuals[0]).is_some());
+            }
+        }
+    }
 }
 
 #[test]
@@ -496,7 +521,6 @@ fn exact_connector_answer_cannot_eliminate_a_cross_column_or() {
         "{text}"
     );
     assert!(text.contains("residual root="), "{text}");
-    assert!(!text.contains("connector-guarantee root="), "{text}");
 }
 
 #[test]

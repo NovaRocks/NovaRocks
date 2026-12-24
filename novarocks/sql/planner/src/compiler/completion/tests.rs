@@ -296,7 +296,7 @@ fn connector_contract(
         &binding,
         payload,
         Box::from([column]),
-        PredicateGuaranteeKind::Exact,
+        ScanFilterDecision::Exact,
         Box::default(),
     )
 }
@@ -963,7 +963,7 @@ fn connector_contract_classifies_every_predicate_occurrence_once() {
     let mut missing = connector_contract(&need, b"private");
     missing.predicates = Box::from([ConnectorReadPredicateFact::new(
         ConnectorPredicateOccurrenceId::new(5),
-        PredicateGuaranteeKind::Exact,
+        ScanFilterDecision::Exact,
     )]);
     assert!(matches!(
         ConnectorReadFact::negotiated(&need, missing),
@@ -974,15 +974,33 @@ fn connector_contract_classifies_every_predicate_occurrence_once() {
     duplicate.predicates = Box::from([
         ConnectorReadPredicateFact::new(
             ConnectorPredicateOccurrenceId::new(5),
-            PredicateGuaranteeKind::Exact,
+            ScanFilterDecision::Exact,
         ),
         ConnectorReadPredicateFact::new(
             ConnectorPredicateOccurrenceId::new(5),
-            PredicateGuaranteeKind::PruningOnly,
+            ScanFilterDecision::PruningOnly,
         ),
     ]);
     assert!(matches!(
         ConnectorReadFact::negotiated(&need, duplicate),
+        Err(CompletionProtocolError::ConnectorPredicateMismatch { .. })
+    ));
+
+    let mut mixed = connector_contract(&need, b"private");
+    mixed.predicates[1].guarantee = ScanFilterDecision::PruningOnly;
+    assert!(matches!(
+        ConnectorReadFact::negotiated(&need, mixed),
+        Err(CompletionProtocolError::ConnectorPredicateMismatch { .. })
+    ));
+
+    let mut compound = need;
+    compound.predicates[1].exact_eligible = false;
+    let mut unjustified = connector_contract(&compound, b"private");
+    for answer in &mut unjustified.predicates {
+        answer.guarantee = ScanFilterDecision::Exact;
+    }
+    assert!(matches!(
+        ConnectorReadFact::negotiated(&compound, unjustified),
         Err(CompletionProtocolError::ConnectorPredicateMismatch { .. })
     ));
 }

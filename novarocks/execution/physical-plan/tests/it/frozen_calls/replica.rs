@@ -91,22 +91,10 @@ fn package_property_projection_requires_each_explicit_ceiling_and_original_sourc
         }
         let rejected =
             FragmentPackage::try_new(input.clone(), admission, &ReplicaControl::default());
-        if variant == 3 {
-            // The complete projection includes the guarantee source walk.
-            // This one-under still admits the earlier occurrence-only index.
-            let Err(FragmentPackageError::Structure(errors)) = rejected else {
-                panic!("expected the combined guarantee-work envelope rejection");
-            };
-            assert!(errors.errors().iter().any(|error| {
-                error.category() == ValidationErrorCategory::ResourceLimit
-                    && error.path() == "fragment.guarantees.resources"
-            }));
-        } else {
-            assert!(matches!(
-                rejected,
-                Err(FragmentPackageError::Calls(FrozenCallError::TooManyItems))
-            ));
-        }
+        assert!(matches!(
+            rejected,
+            Err(FragmentPackageError::Calls(FrozenCallError::TooManyItems))
+        ));
     }
     let exact = FragmentPackageAdmission {
         property_projection_limits: PropertyProofProjectionLimits {
