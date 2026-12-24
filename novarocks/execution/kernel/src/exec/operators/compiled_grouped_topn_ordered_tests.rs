@@ -121,16 +121,18 @@ pub(super) fn physical_filter(
     }
 }
 
-fn ordered_fixture() -> Fixture {
+pub(in crate::exec::operators) fn ordered_fixture() -> Fixture {
     ordered_fixture_with_residual(None)
 }
-fn ordered_fixture_with_residual(residual: Option<ScanResidualAuthor>) -> Fixture {
+pub(in crate::exec::operators) fn ordered_fixture_with_residual(
+    residual: Option<ScanResidualAuthor>,
+) -> Fixture {
     ordered_fixture_with_parameters(
         residual,
         novarocks_scalar_types::SemanticParameters::try_new([]).unwrap(),
     )
 }
-fn ordered_fixture_with_parameters(
+pub(in crate::exec::operators) fn ordered_fixture_with_parameters(
     residual: Option<ScanResidualAuthor>,
     parameters: novarocks_scalar_types::SemanticParameters,
 ) -> Fixture {
@@ -172,14 +174,14 @@ fn ordered_fixture_with_parameters(
 }
 
 #[derive(Debug)]
-enum Event {
+pub(in crate::exec::operators) enum Event {
     Submit(u32, u64, rf::RuntimeFilterContribution),
     Close(u32, u64),
     Fail(rf::RuntimeFilterProducerFailure),
 }
 #[derive(Default)]
-struct Recorder {
-    events: Mutex<Vec<Event>>,
+pub(in crate::exec::operators) struct Recorder {
+    pub(in crate::exec::operators) events: Mutex<Vec<Event>>,
 }
 impl rf::RuntimeFilterProducer for Recorder {
     fn max_contribution_bytes(&self) -> usize {
@@ -217,10 +219,10 @@ impl rf::RuntimeFilterProducer for Recorder {
         Ok(rf::RuntimeFilterSubmitOutcome::Applied)
     }
 }
-struct Session {
-    expected: rf::RuntimeFilterProducerContract,
-    opened: Mutex<Vec<rf::RuntimeFilterProducerOpenRequest>>,
-    recorder: Arc<Recorder>,
+pub(in crate::exec::operators) struct Session {
+    pub(in crate::exec::operators) expected: rf::RuntimeFilterProducerContract,
+    pub(in crate::exec::operators) opened: Mutex<Vec<rf::RuntimeFilterProducerOpenRequest>>,
+    pub(in crate::exec::operators) recorder: Arc<Recorder>,
 }
 fn refused() -> rf::RuntimeFilterContractViolation {
     rf::RuntimeFilterContractViolation::new(
@@ -261,10 +263,13 @@ impl rf::RuntimeFilterSession for Session {
         Err(refused())
     }
 }
-fn session(f: &Fixture) -> Arc<Session> {
+pub(in crate::exec::operators) fn session(f: &Fixture) -> Arc<Session> {
     session_for(&f.program, f.partial)
 }
-fn session_for(program: &LocalProgram, producer: ProgramNodeId) -> Arc<Session> {
+pub(in crate::exec::operators) fn session_for(
+    program: &LocalProgram,
+    producer: ProgramNodeId,
+) -> Arc<Session> {
     let ProgramNodeKind::Aggregate { topn_filters, .. } =
         program.graph().nodes()[producer.index()].kind()
     else {
@@ -361,7 +366,7 @@ pub(in crate::exec::operators) fn ordered_pressure_input(
     })
 }
 
-fn state(tracker: Arc<LayoutProbe>) -> RuntimeState {
+pub(in crate::exec::operators) fn state(tracker: Arc<LayoutProbe>) -> RuntimeState {
     let mut state = RuntimeState::for_local_execution(
         None,
         None,
@@ -373,7 +378,7 @@ fn state(tracker: Arc<LayoutProbe>) -> RuntimeState {
     state.construction_probe = Some(tracker);
     state
 }
-fn construction(
+pub(in crate::exec::operators) fn construction(
     tracker: &Arc<LayoutProbe>,
     state: &RuntimeState,
 ) -> Arc<dyn InputConstructionFactory> {
@@ -382,7 +387,7 @@ fn construction(
         state.error_state(),
     )
 }
-fn initialize(
+pub(in crate::exec::operators) fn initialize(
     operator: &mut dyn Operator,
     _tracker: &Arc<LayoutProbe>,
     creation: &Arc<dyn InputConstructionFactory>,
@@ -398,7 +403,7 @@ fn initialize(
     let instance = state.clone().with_query_memory(Some(binding));
     operator.bind_runtime_state(&instance).unwrap();
 }
-fn slice(
+pub(in crate::exec::operators) fn slice(
     input: &Chunk,
     offset: usize,
     rows: usize,
@@ -414,7 +419,7 @@ fn slice(
         )
         .unwrap()
 }
-fn drain<O: Operator + ?Sized>(
+pub(in crate::exec::operators) fn drain<O: Operator + ?Sized>(
     operator: &mut TestDriver<'_, O>,
     _state: &RuntimeState,
 ) -> Vec<Chunk> {
@@ -650,4 +655,4 @@ fn compiled_ordered_partial_keeps_the_first_failure_and_releases_actual_groups()
 }
 
 #[path = "compiled_ordered_scan_tests.rs"]
-mod scan_consumer_tests;
+pub(in crate::exec::operators) mod scan_consumer_tests;

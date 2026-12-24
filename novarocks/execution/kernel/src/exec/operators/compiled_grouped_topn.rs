@@ -257,7 +257,7 @@ impl OperatorFactory for GroupedTopNOperatorFactory {
 #[cfg(test)]
 use super::{aggregate_fixture, family_fixture};
 #[cfg(test)]
-pub(super) mod tests;
+pub(in crate::exec::operators) mod tests;
 
 struct Candidate {
     key: AggregateVec<u8>,

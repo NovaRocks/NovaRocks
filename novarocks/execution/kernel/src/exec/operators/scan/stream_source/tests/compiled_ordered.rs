@@ -20,18 +20,32 @@
 //! original operation-exit fence. This component is not distributed qualification.
 use super::*;
 use crate::exec::node::scan::{ScanChunkStream, ScanOp, ScanOutputStream, ScanStreamSource};
+use crate::exec::operators::compiled_grouped_topn::tests::ordered_tests::{
+    self as ordered, scan_consumer_tests::*,
+};
 use crate::exec::operators::scan::StreamScanSourceOperatorFactory;
 use crate::exec::pipeline::OperatorInstance;
 use crate::exec::pipeline::driver_step::{DriverStep, DriverTurn};
 use crate::exec::pipeline::operator::ExitReason;
+use crate::exec::pipeline::operator::InputConstructionFactory;
 use crate::exec::pipeline::operator_exit::test_support::ExitProbe;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::shape::StepOperator;
+use crate::runtime::task::ExecutionFailureCause;
 use crate::runtime::task::ExecutionResult;
+use crate::runtime_filter as rf;
+use crate::runtime_filter::evaluator::*;
+use arrow::array::{Array, Int64Array, StringArray};
 use futures::{Stream, future::BoxFuture};
 use novarocks_connector_api::connector::read_stack::{ConnectorTurn, Cooperate};
+use novarocks_connector_types::ConnectorScalarValue;
+use novarocks_expression_types::ExprKind;
 use novarocks_expression_types::{RootOrdinal, RootScope};
+use novarocks_functions::{KernelEvaluationControl, KernelFailure};
+use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
+use novarocks_physical_plan::{NodeId, ValueId};
 use novarocks_scalar_types::EvaluationDemand;
+use novarocks_scalar_types::FunctionValueType;
 use std::future::Future;
 use std::{
     pin::Pin,
@@ -39,18 +53,18 @@ use std::{
     task::{Context, Poll, Waker},
 };
 
-struct Pages {
+pub(in crate::exec::operators) struct Pages {
     chunks: Mutex<VecDeque<Chunk>>,
     ended: AtomicBool,
     waker: Mutex<Option<Waker>>,
     polls: AtomicUsize,
-    closes: AtomicUsize,
+    pub(in crate::exec::operators) closes: AtomicUsize,
     stops: AtomicUsize,
-    consumed: AtomicUsize,
-    exit: crate::exec::node::scan::TestScanExit,
+    pub(in crate::exec::operators) consumed: AtomicUsize,
+    pub(in crate::exec::operators) exit: crate::exec::node::scan::TestScanExit,
 }
 impl Pages {
-    fn new() -> Arc<Self> {
+    pub(in crate::exec::operators) fn new() -> Arc<Self> {
         Arc::new(Self {
             chunks: Mutex::new(VecDeque::new()),
             ended: AtomicBool::new(false),
@@ -62,11 +76,11 @@ impl Pages {
             exit: Default::default(),
         })
     }
-    fn push(&self, chunk: Chunk) {
+    pub(in crate::exec::operators) fn push(&self, chunk: Chunk) {
         self.chunks.lock().unwrap().push_back(chunk);
         self.wake();
     }
-    fn end(&self) {
+    pub(in crate::exec::operators) fn end(&self) {
         self.ended.store(true, Ordering::SeqCst);
         self.wake();
     }
@@ -120,10 +134,10 @@ impl ScanChunkStream for PageStream {
         })
     }
 }
-struct Source {
-    pages: Arc<Pages>,
-    claims: AtomicUsize,
-    construction: Arc<dyn InputConstructionFactory>,
+pub(in crate::exec::operators) struct Source {
+    pub(in crate::exec::operators) pages: Arc<Pages>,
+    pub(in crate::exec::operators) claims: AtomicUsize,
+    pub(in crate::exec::operators) construction: Arc<dyn InputConstructionFactory>,
 }
 impl ScanStreamSource for Source {
     fn claim(
@@ -149,7 +163,7 @@ impl ScanStreamSource for Source {
         }))
     }
 }
-struct BoundOp(Arc<Source>);
+pub(in crate::exec::operators) struct BoundOp(pub(in crate::exec::operators) Arc<Source>);
 impl ScanOp for BoundOp {
     fn stream_source(&self) -> Arc<dyn ScanStreamSource> {
         self.0.clone()
@@ -355,7 +369,7 @@ fn compiled_ordered_source_empty_survivors_continue_to_the_next_actual_page() {
     // The original first row is 'c' (rejected); the next is 'a' (kept).
     // Both pages use the original observed typed slice constructor.
     for offset in [0, 1] {
-        source.source.pages.push(super::super::slice(
+        source.source.pages.push(ordered::slice(
             &source.consumer.fixture.input,
             offset,
             1,
@@ -664,7 +678,7 @@ fn compiled_ordered_source_actual_residual_finishes_before_live_key_evaluation()
     }
     let consumer = Consumer::with_fixture(
         Bind::Live,
-        super::super::ordered_fixture_with_residual(Some(residual)),
+        ordered::ordered_fixture_with_residual(Some(residual)),
     );
     let query = LiteralQuery::new();
     consumer.script([rf::LivePollOutcome::Updated {
@@ -727,7 +741,7 @@ fn compiled_ordered_source_empty_actual_residual_never_polls_an_invalid_live_sna
     }
     let consumer = Consumer::with_fixture(
         Bind::Live,
-        super::super::ordered_fixture_with_residual(Some(residual)),
+        ordered::ordered_fixture_with_residual(Some(residual)),
     );
     let query = LiteralQuery::new();
     let invalid = Arc::new(rf::RuntimeFilterSnapshot::new(
@@ -807,10 +821,8 @@ fn compiled_ordered_source_required_residual_row_error_precedes_invalid_live_sna
             .root(definition, EvaluationDemand::TruthOnly, RootScope::Port(0))
             .unwrap()])
     }
-    let fixture = super::super::ordered_fixture_with_parameters(
-        Some(residual),
-        SemanticParameters::default(),
-    );
+    let fixture =
+        ordered::ordered_fixture_with_parameters(Some(residual), SemanticParameters::default());
     let consumer = Consumer::with_fixture(Bind::Live, fixture);
     let query = LiteralQuery::new();
     consumer.script([rf::LivePollOutcome::Updated {
@@ -881,11 +893,5 @@ fn compiled_ordered_source_required_residual_row_error_precedes_invalid_live_sna
     source.finish();
 }
 
-#[path = "compiled_ordered_pipeline_tests.rs"]
-mod pipeline_tests;
-
-#[path = "compiled_ordered_membership_source_tests.rs"]
-mod membership_tests;
-
-#[path = "compiled_ordered_page_source_tests.rs"]
-mod page_source_tests;
+mod membership;
+mod pages;

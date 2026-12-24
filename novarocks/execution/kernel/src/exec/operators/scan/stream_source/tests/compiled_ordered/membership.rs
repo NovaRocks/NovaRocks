@@ -169,7 +169,7 @@ impl rf::RuntimeFilterSession for MixedSession {
 
 #[test]
 fn compiled_ordered_source_checked_component_membership_keeps_full_ordinal_gate_and_limit_order() {
-    let mut fixture = super::super::super::ordered_fixture();
+    let mut fixture = ordered::ordered_fixture();
     let (program, scan, membership) =
         crate::exec::pipeline::builder::ordered_scan_with_numeric_membership_fixture(
             &fixture.program,

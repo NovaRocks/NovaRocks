@@ -718,7 +718,7 @@ impl<O: Send + 'static> AsyncWriterOwner<O> {
         self.sender = None;
         if self.start.take().is_some() {
             // No actor was admitted. Dropping the unopened connector request is
-            // already a complete abort and must not strand PendingFinish.
+            // already a complete abort and must not leave the exit pending.
             self.shared.set_done();
             return;
         }

@@ -1114,5 +1114,6 @@ fn the_scan_keeps_producing_while_a_second_worker_runs_the_downstream() {
         let _ = worker.join().expect("downstream worker");
     });
 }
+pub(in crate::exec::operators) mod compiled_ordered;
 mod cooperation;
 mod stepping;

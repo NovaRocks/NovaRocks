@@ -241,8 +241,8 @@ fn exchange_multicast_prepares_one_task_and_delivers_every_row_to_each_destinati
         assert_eq!(prepared.driver_count(), count);
         // The start step holds one share of its own.
         assert_eq!(prepared.completion.remaining_drivers(), count + 1);
-        for index in 0..count {
-            assert_eq!(prepared.runners[index].driver_id(), index as i32);
+        for (index, runner) in prepared.runners.iter().enumerate() {
+            assert_eq!(runner.driver_id(), index as i32);
         }
         assert_eq!(*observed.sources.lock().unwrap(), instances(1 + readers));
         assert_eq!(*observed.roots.lock().unwrap(), [0, 1]);

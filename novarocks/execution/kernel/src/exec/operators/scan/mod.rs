@@ -22,3 +22,5 @@ mod output_filter;
 mod stream_source;
 
 pub(crate) use stream_source::StreamScanSourceOperatorFactory;
+#[cfg(test)]
+pub(in crate::exec::operators) use stream_source::tests::compiled_ordered as ordered_source_fixture;

@@ -20,8 +20,10 @@
 //! or partition width. Literal group results and recorded public port requests
 //! are independent oracles. This component owns no external service/process.
 
-use super::super::super::super::{Event, session_for};
+use super::super::super::{Event, session_for};
 use super::*;
+use crate::exec::operators::scan::StreamScanSourceOperatorFactory;
+use crate::exec::operators::scan::ordered_source_fixture::{BoundOp, Pages, Source};
 use crate::exec::pipeline::operator::ExitReason;
 use crate::exec::pipeline::operator_exit::test_support::exit_now;
 #[cfg(test)]

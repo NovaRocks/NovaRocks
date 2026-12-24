@@ -87,12 +87,12 @@ const ROWS: &[Input] = &[
     (Some(1), Some(-3)),
 ];
 
-struct Fixture {
-    program: Arc<LocalProgram>,
-    input: Chunk,
-    partial: ProgramNodeId,
-    grouped: ProgramNodeId,
-    final_node: ProgramNodeId,
+pub(in crate::exec::operators) struct Fixture {
+    pub(in crate::exec::operators) program: Arc<LocalProgram>,
+    pub(in crate::exec::operators) input: Chunk,
+    pub(in crate::exec::operators) partial: ProgramNodeId,
+    pub(in crate::exec::operators) grouped: ProgramNodeId,
+    pub(in crate::exec::operators) final_node: ProgramNodeId,
 }
 fn fixture(limit: usize, asc: bool, nulls_first: bool) -> Fixture {
     fixture_with_keys(
@@ -1362,7 +1362,7 @@ mod exchange_tests;
 mod error_tests;
 
 #[path = "../compiled_grouped_topn_ordered_tests.rs"]
-mod ordered_tests;
+pub(in crate::exec::operators) mod ordered_tests;
 
 pub(in crate::exec::operators) use ordered_tests::ordered_pressure_input;
 mod replacement;

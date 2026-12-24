@@ -2028,13 +2028,10 @@ impl Driver {
         guard: &mut Option<&mut novarocks_memory::MemoryContextGuard<'_>>,
     ) -> ExecutionResult<DataflowRound> {
         let edges = self.edge_chunks.len();
-        loop {
-            let Some((action, successor)) =
-                self.dataflow_position
-                    .next(self.operators.len(), edges, self.source_drains.len())
-            else {
-                break;
-            };
+        while let Some((action, successor)) =
+            self.dataflow_position
+                .next(self.operators.len(), edges, self.source_drains.len())
+        {
             if self.runtime_state.error().is_some() || self.is_finished() {
                 break;
             }

@@ -610,4 +610,4 @@ impl SourceKernel for StreamScanSourceOperator {
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::exec::operators) mod tests;
