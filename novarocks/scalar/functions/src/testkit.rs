@@ -23,6 +23,7 @@ mod control;
 mod counting_allocator;
 pub mod custody;
 pub mod invocation;
+pub mod preimage;
 pub mod scalar;
 pub mod selected_copy;
 

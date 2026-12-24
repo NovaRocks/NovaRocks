@@ -408,7 +408,88 @@ fn date_bounds_are_row_errors_only_after_calendar_arithmetic_succeeds() {
     ];
     let mut case = ScalarCase::new(call, 4, &runtime, &date, Some(&expected), &rows);
     case.additional_selection = Some(&[1, 2, 3]);
-    verify(case);
+    let report = verify(case);
+    let bound =
+        novarocks_functions::testkit::preimage::bind(&catalog, report.pair.bound(), Some("week"))
+            .unwrap();
+    assert!(!bound.total());
+}
+
+#[test]
+fn truncating_the_first_partial_day_can_raise_even_at_picosecond_precision() {
+    use novarocks_functions::{preimage::Value as Cut, testkit::preimage::check_comparisons};
+    let catalog = installed();
+    for p in [P::MICROSECONDS, P::PICOSECONDS] {
+        let ty = T::Timestamp(p);
+        let timestamp = temporal_type(ty);
+        let arguments = args(&[text(3, DataType::Utf8), timestamp.clone()]);
+        let call = CallCase::scalar(
+            "date_trunc",
+            &catalog,
+            CallBinding::User("date_trunc"),
+            &arguments,
+        );
+        let units = strings(&DataType::Utf8, vec![Some("day"); 6]);
+        let stamp = |micros| TemporalValue::Timestamp(TemporalMicros::whole_micros(micros));
+        let first = stamp(i64::MIN);
+        let first_midnight = stamp(-106_751_991 * 86_400_000_000);
+        let last_midnight = stamp(106_751_991 * 86_400_000_000);
+        let input = temporal_array(
+            [
+                Some(stamp(0)),
+                Some(first),
+                Some(first_midnight),
+                Some(stamp(-1)),
+                None,
+                Some(stamp(i64::MAX)),
+            ],
+            ty,
+        );
+        let expected = temporal_array(
+            [
+                Some(stamp(0)),
+                None,
+                Some(first_midnight),
+                Some(stamp(-86_400_000_000)),
+                None,
+                Some(last_midnight),
+            ],
+            ty,
+        );
+        let runtime = [
+            EvaluatedArgument::Column(&units),
+            EvaluatedArgument::Column(&input),
+        ];
+        let rows = [
+            Value,
+            error(NUMERIC_OUT_OF_RANGE, "Timestamp out of range"),
+            Value,
+            Value,
+            SqlNull,
+            Value,
+        ];
+        let case = ScalarCase::new(
+            call,
+            rows.len(),
+            &runtime,
+            &timestamp,
+            Some(&expected),
+            &rows,
+        );
+        check_comparisons(
+            &case,
+            Some("day"),
+            false,
+            &[
+                first,
+                first_midnight,
+                stamp(0),
+                last_midnight,
+                stamp(i64::MAX),
+            ]
+            .map(Cut::Temporal),
+        );
+    }
 }
 
 #[test]

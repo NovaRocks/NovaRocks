@@ -29,6 +29,7 @@ use novarocks_functions::{
     },
     date_shift::{self, ShiftError, Unit},
     datetime_value::parse_trino_date32,
+    preimage::PreimageHook,
     temporal_arithmetic::Value,
     temporal_cast::{Facts, Input, Output, Pair},
 };
@@ -52,6 +53,7 @@ pub(super) fn contribute(
     ];
     let register = |builder: &mut EngineFunctionCatalogBuilder,
                     name: &'static str,
+                    hook: Option<PreimageHook>,
                     declarations: Vec<(Signature, RowKernelFactory)>| {
         let id = PureImplementationId::try_new(format!("builtin.scalar/{name}/calendar-v1"))?;
         builder.register_partial_scalar(
@@ -69,7 +71,14 @@ pub(super) fn contribute(
                 overloads: declarations
                     .into_iter()
                     .map(|(signature, body)| {
-                        overload(signature, &id, body, &[], Some(strict_result))
+                        let mut entry = overload(signature, &id, body, &[], Some(strict_result));
+                        if matches!(
+                            entry.signature.args.last(),
+                            Some(TypeSpec::Date | TypeSpec::Timestamp(_))
+                        ) {
+                            entry.preimage = hook;
+                        }
+                        entry
                     })
                     .collect(),
             },
@@ -119,6 +128,11 @@ pub(super) fn contribute(
         register(
             builder,
             name,
+            if field == Field::Year {
+                Some(date_shift::preimage::year)
+            } else {
+                None
+            },
             types
                 .into_iter()
                 .map(|ty| {
@@ -136,6 +150,7 @@ pub(super) fn contribute(
     register(
         builder,
         "timezone",
+        None,
         [TimeWithTimeZone("p"), zoned.clone()]
             .into_iter()
             .map(|ty| {
@@ -177,9 +192,14 @@ pub(super) fn contribute(
             },
         ));
     }
-    register(builder, "date_add", additions)?;
-    register(builder, "date_diff", differences)?;
-    register(builder, "date_trunc", truncations)?;
+    register(builder, "date_add", None, additions)?;
+    register(builder, "date_diff", None, differences)?;
+    register(
+        builder,
+        "date_trunc",
+        Some(date_shift::preimage::truncate),
+        truncations,
+    )?;
     let mut projections = vec![(
         Signature::new(vec![varchar("x")], TypeSpec::Date),
         RowKernelFactory::new(TextDate),
@@ -195,11 +215,17 @@ pub(super) fn contribute(
             RowKernelFactory::new(Format),
         ));
     }
-    register(builder, "date", projections)?;
-    register(builder, "date_format", formats)?;
+    register(
+        builder,
+        "date",
+        Some(date_shift::preimage::date),
+        projections,
+    )?;
+    register(builder, "date_format", None, formats)?;
     register(
         builder,
         "date_parse",
+        None,
         vec![(
             Signature::new(
                 vec![varchar("x"), varchar("y")],
