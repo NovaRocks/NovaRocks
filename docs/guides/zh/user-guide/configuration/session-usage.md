@@ -157,53 +157,41 @@ DROP TABLE sales;
 
 在 FE 的 `config.properties` 中设置 [`join_max_broadcast_table_size`](#join_max_broadcast_table_size) 的默认值。默认 `100MB`，即 104,857,600 字节。例如，配置 `join-max-broadcast-table-size=32MB` 并重启 FE 后，若会话覆盖了上限，执行 `RESET SESSION join_max_broadcast_table_size` 会恢复到 `32MB`。
 
-### `novarocks_cbo_enable_dp_join_reorder`
+### `join_reordering_strategy`
 
 <!-- doc:session 系统 -->
 
-`boolean`，true 或 false。公开基准为 `true`，来源为内置。允许动态规划搜索连接顺序。关闭后其他搜索方式仍可能更改顺序，按同一批关系对照连接树。
+`varchar`，不区分大小写。默认 `AUTOMATIC`，来源为部署。决定优化器能在多大程度上改变 FROM 中内连接的书写顺序。
 
-`SET SESSION novarocks_cbo_enable_dp_join_reorder = false` · `RESET SESSION novarocks_cbo_enable_dp_join_reorder`
+| 取值 | 行为 |
+| --- | --- |
+| `NONE` | 保持书写顺序。 |
+| `ELIMINATE_CROSS_JOINS` | 只消除可以避免的笛卡尔积，其余保持书写顺序。 |
+| `AUTOMATIC` | 先消除可以避免的笛卡尔积，再按代价从全部可用顺序中选择。 |
 
-### `novarocks_cbo_enable_greedy_join_reorder`
+这项设置不决定哪一侧作构建输入。外连接、半连接和聚合两侧的连接分别重排。参与连接的某张表缺少行数统计时，那一段保持原有顺序。
 
-<!-- doc:session 系统 -->
+`SET SESSION join_reordering_strategy = 'NONE'` · `RESET SESSION join_reordering_strategy`
 
-`boolean`，true 或 false。公开基准为 `true`，来源为内置。允许贪心搜索。结合搜索规模阈值检查多表计划与规划时间。
-
-`SET SESSION novarocks_cbo_enable_greedy_join_reorder = false` · `RESET SESSION novarocks_cbo_enable_greedy_join_reorder`
-
-### `novarocks_cbo_max_reorder_node`
-
-<!-- doc:session 系统 -->
-
-`bigint`，平台可表示的非负计数。公开基准为 `50`，来源为内置。限定考虑重排的连接规模。对照基表次序与物理连接树，单个二表查询通常不足以判断搜索范围。
-
-`SET SESSION novarocks_cbo_max_reorder_node = 20` · `RESET SESSION novarocks_cbo_max_reorder_node`
-
-### `novarocks_cbo_max_reorder_node_use_dp`
+### `max_reordered_joins`
 
 <!-- doc:session 系统 -->
 
-`bigint`，平台可表示的非负计数。公开基准为 `10`，来源为内置。动态规划搜索的连接规模上限。还要检查总上限和动态规划开关。
+`integer`，2 到 62。默认 `8`，来源为部署。限定一次重排最多包含多少个连接，8 个连接即 9 张表。更大的查询照常执行，分段重排，跨段的顺序不会尝试。调大后规划时间可能快速增长，事实表连接很多维表，或者许多表用同一个键相连时尤其明显。只在 `AUTOMATIC` 下生效，不限制笛卡尔积的消除。
 
-`SET SESSION novarocks_cbo_max_reorder_node_use_dp = 8` · `RESET SESSION novarocks_cbo_max_reorder_node_use_dp`
+`SET SESSION max_reordered_joins = 10` · `RESET SESSION max_reordered_joins`
 
-### `novarocks_cbo_max_reorder_node_use_exhaustive`
+### `optimizer.join-reordering-strategy`
 
-<!-- doc:session 系统 -->
+<!-- doc:config config.properties -->
 
-`bigint`，平台可表示的非负计数。公开基准为 `4`，来源为内置。穷举搜索的连接规模上限，过大可能显著增加规划开销。比较同一 SQL 的规划耗时。
+在 FE 的 `config.properties` 中设置 [`join_reordering_strategy`](#join_reordering_strategy) 的默认值。默认 `AUTOMATIC`，也可配置为 `ELIMINATE_CROSS_JOINS` 或 `NONE`。修改后重启 FE。
 
-`SET SESSION novarocks_cbo_max_reorder_node_use_exhaustive = 3` · `RESET SESSION novarocks_cbo_max_reorder_node_use_exhaustive`
+### `optimizer.max-reordered-joins`
 
-### `novarocks_cbo_max_reorder_node_use_greedy`
+<!-- doc:config config.properties -->
 
-<!-- doc:session 系统 -->
-
-`bigint`，平台可表示的非负计数。公开基准为 `16`，来源为内置。贪心重排的连接规模上限。配合贪心开关和总上限，查看多表查询的实际树形。
-
-`SET SESSION novarocks_cbo_max_reorder_node_use_greedy = 12` · `RESET SESSION novarocks_cbo_max_reorder_node_use_greedy`
+在 FE 的 `config.properties` 中设置 [`max_reordered_joins`](#max_reordered_joins) 的默认值。默认 `8`，可取 2 到 62 的整数。修改后重启 FE。
 
 ### `novarocks_disable_optimizer_rules`
 
