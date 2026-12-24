@@ -150,7 +150,7 @@ fn reported(effects: &[AttemptEffect], task: TaskIdentity) -> Option<TaskState> 
         .filter_map(|change| change.status.as_ref())
         .filter(|status| status.identity() == task)
         .map(TaskStatus::state)
-        .last()
+        .next_back()
 }
 
 fn failure(effects: &[AttemptEffect]) -> Option<&AttemptFailure> {
