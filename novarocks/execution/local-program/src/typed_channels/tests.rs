@@ -21,7 +21,6 @@
 use super::*;
 use crate::testkit::typed_channels::*;
 use arrow_schema::{DataType, Field};
-use novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES;
 
 #[test]
 fn channel_count_position_and_ordinal_preserve_their_own_boundaries() {
@@ -59,9 +58,9 @@ fn channel_count_position_and_ordinal_preserve_their_own_boundaries() {
 
 #[test]
 fn schema_channel_positions_are_independent_of_expression_uses() {
-    // Actual schema width beyond the invocation budget remains legal. Each
-    // entry is a channel position, not an expression use or selected call.
-    let width = MAX_CONTROL_USE_REFERENCES + 1;
+    // Each entry is a channel position, not an expression use or selected
+    // call. The width exceeds what a 16-bit ordinal can address.
+    let width = 65_537;
     let source = values_program(
         (0..width)
             .map(|ordinal| Field::new(format!("column_{ordinal}"), DataType::Null, true))

@@ -350,7 +350,7 @@ fn deep_node_paths_render_every_level() {
 
 #[test]
 fn deep_scalars_render_in_full_within_the_byte_budget() {
-    const DEPTH: usize = 90;
+    const DEPTH: usize = 200;
     let plan = project(
         |builder, node, ty| {
             let mut expression = builder.constant(node, ty.clone(), checked::boolean(true));

@@ -103,9 +103,7 @@ pub fn read_unit(
     use novarocks_expression_types::*;
     use novarocks_scalar_types::*;
     let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::LowerProgram).unwrap();
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: MAX_CONTROL_DEPTH,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let mut definitions = std::collections::BTreeMap::new();
     for (definition, demand) in roots {
         let id = *definitions.entry(*definition).or_insert_with(|| {
@@ -166,9 +164,7 @@ pub fn constant_unit(
     use novarocks_expression_types::*;
     use novarocks_scalar_types::*;
     let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::LowerProgram).unwrap();
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: MAX_CONTROL_DEPTH,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let mut pools = environment.constants.clone();
     let mut definitions = Vec::new();
     for value in values {

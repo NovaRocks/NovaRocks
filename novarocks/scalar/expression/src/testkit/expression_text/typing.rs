@@ -87,24 +87,16 @@ impl<'a> TextTyping<'a> {
         self.used.iter().copied().collect()
     }
 
+    #[recursive::recursive]
     pub(super) fn lower(
         &mut self,
         expr: &ast::Expr,
         work: &mut CompileCheckpoints<'_>,
-        depth: usize,
     ) -> Result<TextNode, TextError> {
         work.step()?;
-        // Stop at the standalone unit's existing expression depth before
-        // descending further on the host stack. N-ary terms share a level.
-        if depth > crate::MAX_STATIC_EXPRESSION_DEPTH {
-            return Err(TextError::Unit(
-                novarocks_expression_types::UnitError::Resource("expression semantic depth"),
-            ));
-        }
         let span = expr.span();
-        let next = depth + 1;
         if let ast::Expr::Extract(extract) = expr {
-            let source = self.lower(&extract.expression, work, next)?;
+            let source = self.lower(&extract.expression, work)?;
             work.flush()?;
             let binding = crate::typing::bind_extract(
                 self.context.catalog,
@@ -129,11 +121,11 @@ impl<'a> TextTyping<'a> {
                 let children = call
                     .arguments
                     .into_iter()
-                    .map(|arg| self.lower(arg, work, next))
+                    .map(|arg| self.lower(arg, work))
                     .collect::<Result<Vec<_>, _>>()?;
                 return self.type_call(shape, children, span, work);
             }
-            return self.lower_call(call.name, call.arguments, span, work, next);
+            return self.lower_call(call.name, call.arguments, span, work);
         }
         if let Some((syntax, target)) =
             crate::typing::clock_syntax(expr).map_err(|cause| typing_error(cause, span))?
@@ -224,11 +216,10 @@ impl<'a> TextTyping<'a> {
                     call.arguments.iter().map(|arg| &arg.value),
                     span,
                     work,
-                    next,
                 )
             }
             ast::Expr::Unary(unary) if unary.operator == ast::UnaryOperator::Minus => {
-                let child = self.lower(&unary.expression, work, next)?;
+                let child = self.lower(&unary.expression, work)?;
                 let form = negated_integer_form(&child.typing);
                 let operator = OperatorFunction::Negation;
                 let mut node =
@@ -237,7 +228,7 @@ impl<'a> TextTyping<'a> {
                 Ok(node)
             }
             ast::Expr::Unary(unary) if unary.operator == ast::UnaryOperator::Not => {
-                let child = self.lower(&unary.expression, work, next)?;
+                let child = self.lower(&unary.expression, work)?;
                 self.type_call(
                     NodeShape::Operator(novarocks_scalar_types::OperatorFunction::BooleanNot),
                     vec![child],
@@ -246,29 +237,29 @@ impl<'a> TextTyping<'a> {
                 )
             }
             ast::Expr::Unary(unary) if unary.operator == ast::UnaryOperator::Plus => {
-                let child = self.lower(&unary.expression, work, next)?;
+                let child = self.lower(&unary.expression, work)?;
                 let (_, mut children) =
                     self.type_value(NodeShape::UnaryPlus, vec![child], span, work)?;
                 Ok(children.pop().expect("one unary plus operand"))
             }
             ast::Expr::Binary(binary) => {
-                let left = self.lower(&binary.left, work, next)?;
-                let right = self.lower(&binary.right, work, next)?;
+                let left = self.lower(&binary.left, work)?;
+                let right = self.lower(&binary.right, work)?;
                 let operator = syntax_arithmetic(binary.operator);
                 self.type_call(NodeShape::Operator(operator), vec![left, right], span, work)
             }
             ast::Expr::AtLocal(node) => {
-                let source = self.lower(&node.value, work, next)?;
+                let source = self.lower(&node.value, work)?;
                 self.type_at_zone(source, None, span, work)
             }
             ast::Expr::AtTimeZone(node) => {
-                let source = self.lower(&node.value, work, next)?;
-                let zone = self.lower(&node.time_zone, work, next)?;
+                let source = self.lower(&node.value, work)?;
+                let zone = self.lower(&node.time_zone, work)?;
                 self.type_at_zone(source, Some(zone), span, work)
             }
             ast::Expr::IntervalValueExpression(node) => {
-                let left = self.lower(&node.left, work, next)?;
-                let right = self.lower(&node.right, work, next)?;
+                let left = self.lower(&node.left, work)?;
+                let right = self.lower(&node.right, work)?;
                 let [left_type, right_type, target] = crate::typing::qualified_datetime_difference(
                     &left.typing.value_type,
                     &right.typing.value_type,
@@ -289,7 +280,7 @@ impl<'a> TextTyping<'a> {
                 use crate::typing::declaration::resolve_trino_type;
                 use novarocks_scalar_types::TrinoCastMode;
 
-                let input = self.lower(&cast.expression, work, next)?;
+                let input = self.lower(&cast.expression, work)?;
                 let target =
                     resolve_trino_type(&cast.data_type, true, work.control()).map_err(|cause| {
                         let span = cause.span;
@@ -331,7 +322,7 @@ impl<'a> TextTyping<'a> {
                 Ok(TextNode::cast(input, conversion))
             }
             ast::Expr::Dereference(dereference) => {
-                let base = self.lower(&dereference.base, work, next)?;
+                let base = self.lower(&dereference.base, work)?;
                 use crate::typing::{RowFieldResolution, resolve_row_field_name};
                 let field = dereference.field.as_ref().ok_or_else(|| {
                     typing_error(
@@ -366,7 +357,7 @@ impl<'a> TextTyping<'a> {
                 self.row_field(base, ordinal, span, work)
             }
             ast::Expr::Subscript(subscript) => {
-                let base = self.lower(&subscript.base, work, next)?;
+                let base = self.lower(&subscript.base, work)?;
                 if let DataType::Struct(fields) = base.typing.value_type.data_type() {
                     let ast::Expr::Literal(ast::Literal {
                         kind: ast::LiteralKind::Long { parsed_value, .. },
@@ -392,7 +383,7 @@ impl<'a> TextTyping<'a> {
                         })?;
                     return self.row_field(base, ordinal, span, work);
                 }
-                let index = self.lower(&subscript.index, work, next)?;
+                let index = self.lower(&subscript.index, work)?;
                 self.type_call(
                     NodeShape::ArrayOrVariantSubscript,
                     vec![base, index],
@@ -411,7 +402,7 @@ impl<'a> TextTyping<'a> {
                     {
                         pending.extend(inner.terms.iter().rev());
                     } else {
-                        children.push(self.lower(term, work, next)?);
+                        children.push(self.lower(term, work)?);
                     }
                 }
                 let shape = match operator {
@@ -423,8 +414,8 @@ impl<'a> TextTyping<'a> {
             }
             ast::Expr::Predicated(node) => match &node.predicate {
                 ast::Predicate::Comparison(predicate) => {
-                    let left = self.lower(&node.value, work, next)?;
-                    let right = self.lower(&predicate.right, work, next)?;
+                    let left = self.lower(&node.value, work)?;
+                    let right = self.lower(&predicate.right, work)?;
                     self.type_call(
                         NodeShape::Operator(syntax_comparison(predicate.operator)),
                         vec![left, right],
@@ -433,8 +424,8 @@ impl<'a> TextTyping<'a> {
                     )
                 }
                 ast::Predicate::DistinctFrom(predicate) => {
-                    let left = self.lower(&node.value, work, next)?;
-                    let right = self.lower(&predicate.right, work, next)?;
+                    let left = self.lower(&node.value, work)?;
+                    let right = self.lower(&predicate.right, work)?;
                     self.type_call(
                         NodeShape::Operator(syntax_distinct_from(predicate.negated)),
                         vec![left, right],
@@ -443,7 +434,7 @@ impl<'a> TextTyping<'a> {
                     )
                 }
                 ast::Predicate::IsNull(predicate) => {
-                    let child = self.lower(&node.value, work, next)?;
+                    let child = self.lower(&node.value, work)?;
                     let (ty, mut children) =
                         self.type_value(NodeShape::IsNull, vec![child], span, work)?;
                     let child = Box::new(children.pop().expect("IS NULL has one operand"));
@@ -460,11 +451,11 @@ impl<'a> TextTyping<'a> {
                     let ast::WhenMatch::Operand(condition) = &clause.match_value else {
                         return Err(legacy("partial WHEN predicate", clause.span));
                     };
-                    children.push(self.lower(condition, work, next)?);
-                    children.push(self.lower(&clause.result, work, next)?);
+                    children.push(self.lower(condition, work)?);
+                    children.push(self.lower(&clause.result, work)?);
                 }
                 if let Some(default) = &case.default_value {
-                    children.push(self.lower(default, work, next)?);
+                    children.push(self.lower(default, work)?);
                 }
                 let (ty, children) = self.type_value(
                     NodeShape::SearchedCase {
@@ -510,7 +501,6 @@ impl<'a> TextTyping<'a> {
         arguments: impl IntoIterator<Item = &'expr ast::Expr>,
         span: Span,
         work: &mut CompileCheckpoints<'_>,
-        depth: usize,
     ) -> Result<TextNode, TextError> {
         let name = name.to_ascii_lowercase();
         if self
@@ -547,11 +537,11 @@ impl<'a> TextTyping<'a> {
                     )),
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            return self.lower_collection_lambda(&name, collection, &lambdas, span, work, depth);
+            return self.lower_collection_lambda(&name, collection, &lambdas, span, work);
         }
         let children = arguments
             .into_iter()
-            .map(|arg| self.lower(arg, work, depth))
+            .map(|arg| self.lower(arg, work))
             .collect::<Result<Vec<_>, _>>()?;
         self.type_call(
             NodeShape::CatalogCall {
@@ -571,11 +561,10 @@ impl<'a> TextTyping<'a> {
         lambdas: &[&ast::LambdaExpr],
         span: Span,
         work: &mut CompileCheckpoints<'_>,
-        depth: usize,
     ) -> Result<TextNode, TextError> {
         let collections = collection
             .iter()
-            .map(|expr| self.lower(expr, work, depth))
+            .map(|expr| self.lower(expr, work))
             .collect::<Result<Vec<_>, _>>()?;
         let types = |args: &[TextNode]| args.iter().map(|n| n.typing.clone()).collect::<Vec<_>>();
         let arities = lambdas
@@ -618,7 +607,7 @@ impl<'a> TextTyping<'a> {
                     }
                 }
                 self.lambda_frames.push(frame);
-                let body = self.lower(&lambda.body, work, depth + 1);
+                let body = self.lower(&lambda.body, work);
                 self.lambda_frames.pop();
                 let body = body?;
                 let ty = body.typing.value_type.clone();
@@ -948,6 +937,14 @@ enum TextKind {
     Case(Vec<TextNode>),
 }
 
+impl Drop for TextNode {
+    // The derived drop would recurse once per expression level on the caller's stack.
+    #[recursive::recursive]
+    fn drop(&mut self) {
+        drop(std::mem::replace(&mut self.kind, TextKind::Literal));
+    }
+}
+
 impl TextNode {
     fn new(value_type: FunctionValueType, kind: TextKind) -> Self {
         Self {
@@ -1014,6 +1011,7 @@ impl TextNode {
         self.emit_in_scope(draft, constants, context, &mut Vec::new(), work)
     }
 
+    #[recursive::recursive]
     fn emit_in_scope(
         &self,
         draft: &mut BoundExprSetBuilder,
@@ -1407,8 +1405,8 @@ mod tests {
             let mut work =
                 CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
             let mut text = TextTyping::new(&[], &context, &mut work).unwrap();
-            let node = text.lower(&ast, &mut work, 1).unwrap();
-            let mut draft = BoundExprSetBuilder::new(super::super::unit_limits());
+            let node = text.lower(&ast, &mut work).unwrap();
+            let mut draft = BoundExprSetBuilder::new();
             let mut constants = ConstantPools::empty();
             let root = node
                 .emit(&mut draft, &mut constants, &context, &mut work)

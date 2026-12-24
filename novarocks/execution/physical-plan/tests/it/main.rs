@@ -33,7 +33,6 @@ mod package_contract;
 mod partition_scan;
 mod partitioning;
 mod plan;
-mod predicate_sites;
 mod properties;
 mod property_law;
 mod runtime_filter;

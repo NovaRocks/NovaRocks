@@ -31,7 +31,7 @@ use arrow::{
 };
 use novarocks_constant_types::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression_types::{
-    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_functions::FunctionArgument;
 use novarocks_functions::KernelEvaluationControl;
@@ -264,9 +264,7 @@ fn rand_lt_half(
 }
 
 pub fn fixture(catalog: PureEngineFunctionCatalog, shape: FilterShape) -> Fixture {
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let mut constants = ConstantPools::empty();
     let mut authors = BTreeMap::new();
 

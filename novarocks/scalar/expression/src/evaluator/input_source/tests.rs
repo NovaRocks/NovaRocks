@@ -699,7 +699,7 @@ fn nested_passthrough_results_keep_one_custody_layer() {
     ] {
         assert_eq!(
             retained(&nest(1, open, close)),
-            retained(&nest(30, open, close)),
+            retained(&nest(2_000, open, close)),
             "{open}"
         );
     }

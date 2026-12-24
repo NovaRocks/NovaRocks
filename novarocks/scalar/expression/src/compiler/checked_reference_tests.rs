@@ -20,7 +20,7 @@ use super::*;
 use arrow::array::{Array, ArrayRef, Int64Array, StructArray};
 use arrow::datatypes::{DataType, Field};
 use novarocks_constant_types::{ConstantPool, ConstantPoolId, ConstantPools, ConstantReference};
-use novarocks_expression_types::{BoundExprSetBuilder, RootScope, UnitLimits};
+use novarocks_expression_types::{BoundExprSetBuilder, RootScope};
 
 use novarocks_scalar_types::{EvaluationDemand, FunctionValueType, SemanticParameters};
 use std::{collections::HashMap, sync::Mutex};
@@ -104,9 +104,7 @@ fn checked_package(pool: &ConstantPool, ordinals: &[u32]) -> (BoundExprSet, Cons
     pools
         .insert(ConstantPoolId::new(u32::MAX), pool.clone())
         .unwrap();
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     for &ordinal in ordinals {
         let definition = builder
             .add(

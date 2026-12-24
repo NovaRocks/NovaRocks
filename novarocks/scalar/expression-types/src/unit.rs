@@ -50,12 +50,6 @@ pub struct ExprRoot {
     pub demand: EvaluationDemand,
     pub scope: RootScope,
 }
-/// Only the existing semantic depth is supplied by the enclosing owner.
-/// Control definition/use/reference limits retain their shared constants.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct UnitLimits {
-    pub expression_semantic_depth: usize,
-}
 /// Authenticated construction material, never a retained second authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DefinitionControl {
@@ -128,7 +122,6 @@ impl BoundExprSet {
     /// The caller owns source/header admission, entry and completion.
     pub fn try_from_parts_in(
         parts: UnitParts,
-        limits: UnitLimits,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitError> {
         crate::validation::validate(
@@ -136,7 +129,6 @@ impl BoundExprSet {
             &parts.definitions,
             &parts.roots,
             &parts.expansions,
-            limits,
             work,
         )?;
         Self::finish_sealed_parts(parts, work)
@@ -166,32 +158,29 @@ impl BoundExprSet {
     /// payloads and an already checked control flow are never reconstructed.
     pub fn try_from_parts_with_creator_in<H>(
         parts: UnitParts,
-        limits: UnitLimits,
         temporary: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         retained: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitConstructionFailure<H>> {
         let mut creation = crate::unit_creation::UnitValidationCreation::new(temporary, retained);
-        Self::try_from_parts_created_in(parts, limits, &mut creation, work)
+        Self::try_from_parts_created_in(parts, &mut creation, work)
     }
     /// The same validation core may borrow one actual caller scope for both
     /// scratch and diagnostic storage. No second scope or identity is minted;
     /// the original host retains its own conservative lifetime/refund policy.
     pub fn try_from_parts_with_single_creator_in<H>(
         parts: UnitParts,
-        limits: UnitLimits,
         creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitConstructionFailure<H>> {
         let mut creation = crate::unit_creation::UnitValidationCreation::single(creation);
-        Self::try_from_parts_created_in(parts, limits, &mut creation, work)
+        Self::try_from_parts_created_in(parts, &mut creation, work)
     }
     /// Observe actual allocation extents and the original opaque SDK bounds
     /// before the corresponding creator call. The observer and creator keep
     /// separate failure provenance, using the caller's enclosing error type.
     pub fn try_from_parts_with_creator_observed_in<H>(
         parts: UnitParts,
-        limits: UnitLimits,
         temporary: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         retained: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         observer: &mut dyn FnMut(crate::UnitConstructionRequest) -> Result<(), H>,
@@ -199,37 +188,34 @@ impl BoundExprSet {
     ) -> Result<Self, crate::UnitConstructionFailure<H>> {
         let mut creation = crate::unit_creation::UnitValidationCreation::new(temporary, retained)
             .with_observer(observer);
-        Self::try_from_parts_created_in(parts, limits, &mut creation, work)
+        Self::try_from_parts_created_in(parts, &mut creation, work)
     }
     /// The numerical observer and single original creator borrow the same
     /// construction operation. Neither opens a scope or traverses a second DAG.
     pub fn try_from_parts_with_single_creator_observed_in<H>(
         parts: UnitParts,
-        limits: UnitLimits,
         creation: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         observer: &mut dyn FnMut(crate::UnitConstructionRequest) -> Result<(), H>,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitConstructionFailure<H>> {
         let mut creation =
             crate::unit_creation::UnitValidationCreation::single(creation).with_observer(observer);
-        Self::try_from_parts_created_in(parts, limits, &mut creation, work)
+        Self::try_from_parts_created_in(parts, &mut creation, work)
     }
     /// Pure receiving may observe the same numerical construction facts while
     /// supplying no creator at all. This performs no capacity admission and
     /// never fabricates a successful creation port.
     pub fn try_from_parts_observed_in<H>(
         parts: UnitParts,
-        limits: UnitLimits,
         observer: &mut dyn FnMut(crate::UnitConstructionRequest) -> Result<(), H>,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitConstructionFailure<H>> {
         let mut creation =
             crate::unit_creation::UnitValidationCreation::pure().with_observer(observer);
-        Self::try_from_parts_created_in(parts, limits, &mut creation, work)
+        Self::try_from_parts_created_in(parts, &mut creation, work)
     }
     fn try_from_parts_created_in<H>(
         parts: UnitParts,
-        limits: UnitLimits,
         creation: &mut crate::unit_creation::UnitValidationCreation<'_, H>,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<Self, crate::UnitConstructionFailure<H>> {
@@ -238,7 +224,6 @@ impl BoundExprSet {
             &parts.definitions,
             &parts.roots,
             &parts.expansions,
-            limits,
             creation,
             work,
         )
@@ -333,12 +318,11 @@ impl PartialEq for BoundExprSet {
     }
 }
 impl BoundExprSet {
-    /// Recheck immutable structure under the enclosing deployment's limits.
+    /// Recheck immutable structure.
     /// The same unit author owns these rules; this authenticates no installed
     /// implementation and creates no new work entry, footer or resource grant.
     pub fn validate_structure_in(
         &self,
-        limits: crate::UnitLimits,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<(), crate::UnitError> {
         crate::validation::validate(
@@ -346,7 +330,6 @@ impl BoundExprSet {
             &self.definitions,
             &self.roots,
             &self.expansions,
-            limits,
             work,
         )
     }
@@ -358,7 +341,6 @@ impl BoundExprSet {
     /// This creates no success storage, control flow, or expression payload.
     pub fn validate_structure_with_creator_in<H>(
         &self,
-        limits: crate::UnitLimits,
         temporary: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         retained: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
@@ -369,7 +351,6 @@ impl BoundExprSet {
             &self.definitions,
             &self.roots,
             &self.expansions,
-            limits,
             &mut creation,
             work,
         )

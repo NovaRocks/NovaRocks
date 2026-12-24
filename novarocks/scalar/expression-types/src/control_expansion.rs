@@ -58,11 +58,6 @@ impl ControlExpansions {
         self.roots.get(definition.get() as usize).copied().flatten()
     }
 
-    pub fn shares_source_position(&self, parent: ExprId, child: ExprId) -> bool {
-        self.source_position(parent)
-            .is_some_and(|source| self.source_position(child) == Some(source))
-    }
-
     pub fn try_new_observed(
         records: Box<[ControlExpansion]>,
         definitions: &[ExprNode],

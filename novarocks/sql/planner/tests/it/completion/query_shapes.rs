@@ -87,33 +87,17 @@ fn start_deep(
     SqlCompiler::start(request, control)
 }
 
-/// A deep source either completes or reports a typed resource refusal.
-pub(super) fn assert_plan_or_resource_refusal(
+pub(super) fn assert_complete(
     name: &str,
     result: Result<SqlCompileProgress, SqlCompileProgressError>,
 ) {
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-    use novarocks_sql::compiler::CompletionProtocolError;
-
-    match result {
-        Ok(SqlCompileProgress::Complete(completed)) => {
-            let port = completed.plan().result_port().expect("deep result port");
-            assert_eq!(port.fields.len(), 1, "{name}");
-        }
+    let completed = match result {
+        Ok(SqlCompileProgress::Complete(completed)) => completed,
         Ok(SqlCompileProgress::Incomplete(_)) => panic!("{name} requires no external facts"),
-        Err(SqlCompileProgressError::Compile(SqlCompileError::CompilationSource(source))) => {
-            assert_eq!(
-                source.failure_fact().class(),
-                FailureClass::Resource,
-                "{name}: {source:?}"
-            );
-        }
-        Err(SqlCompileProgressError::Compile(SqlCompileError::ResourceExhausted)) => {}
-        Err(SqlCompileProgressError::Protocol(CompletionProtocolError::PlanValidation(
-            message,
-        ))) => assert!(message.contains("[resource-limit]"), "{name}: {message}"),
-        Err(error) => panic!("{name}: unexpected compiler error: {error}"),
-    }
+        Err(error) => panic!("{name}: {error}"),
+    };
+    let port = completed.plan().result_port().expect("deep result port");
+    assert_eq!(port.fields.len(), 1, "{name}");
 }
 
 /// Cancels at one exact observation and counts how many were made.
@@ -146,7 +130,7 @@ fn check_deep_shape(shape: &str) {
             deep_expression(shape)
         );
         let (observed, control) = cancel_at(usize::MAX);
-        assert_plan_or_resource_refusal(shape, start_deep(&sql, &control));
+        assert_complete(shape, start_deep(&sql, &control));
         let total = observed.observations.load(Relaxed);
         for quarter in 0..4 {
             let (_, control) = cancel_at(total * quarter / 4);
@@ -171,15 +155,15 @@ macro_rules! deep_shapes {
 }
 
 deep_shapes! {
-    deep_addition_compiles_or_is_refused_on_a_small_stack => "add",
-    deep_function_calls_compile_or_are_refused_on_a_small_stack => "abs",
-    deep_concatenation_compiles_or_is_refused_on_a_small_stack => "concat",
-    deep_case_compiles_or_is_refused_on_a_small_stack => "case",
-    deep_if_compiles_or_is_refused_on_a_small_stack => "if",
-    deep_casts_compile_or_are_refused_on_a_small_stack => "cast",
-    deep_coalesce_compiles_or_is_refused_on_a_small_stack => "coalesce",
-    deep_negations_compile_or_are_refused_on_a_small_stack => "negation",
-    deep_parentheses_compile_or_are_refused_on_a_small_stack => "parentheses",
+    deep_addition_compiles_on_a_small_stack => "add",
+    deep_function_calls_compile_on_a_small_stack => "abs",
+    deep_concatenation_compiles_on_a_small_stack => "concat",
+    deep_case_compiles_on_a_small_stack => "case",
+    deep_if_compiles_on_a_small_stack => "if",
+    deep_casts_compile_on_a_small_stack => "cast",
+    deep_coalesce_compiles_on_a_small_stack => "coalesce",
+    deep_negations_compile_on_a_small_stack => "negation",
+    deep_parentheses_compile_on_a_small_stack => "parentheses",
 }
 
 /// Each statement position reaches different analysis and planning code.
@@ -213,22 +197,19 @@ fn check_deep_positions(shape: &str) {
         for (position, template) in POSITIONS {
             let sql = template.replace("{}", &expression);
             on_scoped_deep_stack(scope, move || {
-                assert_plan_or_resource_refusal(
-                    position,
-                    start_deep(&sql, &SqlCompileControl::unbounded()),
-                );
+                assert_complete(position, start_deep(&sql, &SqlCompileControl::unbounded()));
             });
         }
     });
 }
 
 #[test]
-fn deep_addition_compiles_or_is_refused_in_every_query_position() {
+fn deep_addition_compiles_in_every_query_position() {
     check_deep_positions("add");
 }
 
 #[test]
-fn deep_case_compiles_or_is_refused_in_every_query_position() {
+fn deep_case_compiles_in_every_query_position() {
     check_deep_positions("case");
 }
 
@@ -287,8 +268,6 @@ fn generated_sql_corpus() -> Vec<(&'static str, String)> {
 }
 
 /// Ordinary wide AND/OR chains complete on a bounded planning stack.
-/// The 20,000-term witness also reaches the original typed control limit
-/// when its physical expression unit exceeds the reference budget.
 #[test]
 #[expect(
     clippy::disallowed_methods,
@@ -304,9 +283,6 @@ fn wide_boolean_chains_compile_through_the_original_complete_pipeline() {
 }
 
 fn check_wide_boolean_chains_compile() {
-    use novarocks_failure_types::FailureProjection;
-    use novarocks_scalar_types::ExpressionControlFlowError;
-
     let baseline = completed_sql(
         "SELECT c0 FROM (VALUES (1, 2)) AS t(c0, c1)",
         SqlCompileIntent::Query,
@@ -322,15 +298,6 @@ fn check_wide_boolean_chains_compile() {
         let sql = format!("SELECT c0 FROM (VALUES (1, 2)) AS t(c0, c1) WHERE {conditions}");
         let completed = match complete_sql_progress(&sql, SqlCompileIntent::Query, 7) {
             Ok(SqlCompileProgress::Complete(completed)) => completed,
-            Err(SqlCompileProgressError::Compile(SqlCompileError::CompilationSource(source)))
-                if count == 20_000 =>
-            {
-                assert_eq!(
-                    source.failure_fact(),
-                    ExpressionControlFlowError::TooManyItems.failure_fact()
-                );
-                continue;
-            }
             _ => panic!("expected a completed {keyword} plan at {count} terms"),
         };
         let physical = completed.plan();

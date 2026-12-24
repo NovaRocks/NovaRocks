@@ -20,7 +20,7 @@
 use crate::{
     BoundExprSet, ControlExpansion, ControlExpansions, DefinitionControl, ExprId, ExprKind,
     ExprNode, ExprPort, ExprRoot, ExpressionCallClaim, PhysicalCallRequest, RootOrdinal, RootScope,
-    UnitError, UnitLimits, UnitParts,
+    UnitError, UnitParts,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, EvaluationDemand, ExpressionUseId,
@@ -59,7 +59,6 @@ fn pure_source_error(
 }
 
 pub struct BoundExprSetBuilder {
-    limits: UnitLimits,
     definitions: Vec<Option<ExprNode>>,
     roots: Vec<ExprRoot>,
     controls: BTreeMap<ExprId, DefinitionControl>,
@@ -67,10 +66,14 @@ pub struct BoundExprSetBuilder {
     requests: BTreeMap<ExprId, PhysicalCallRequest>,
     storage: ValueTypeStorageLifetime,
 }
+impl Default for BoundExprSetBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl BoundExprSetBuilder {
-    pub fn new(limits: UnitLimits) -> Self {
+    pub fn new() -> Self {
         Self {
-            limits,
             definitions: Vec::new(),
             roots: Vec::new(),
             controls: BTreeMap::new(),
@@ -126,13 +129,9 @@ impl BoundExprSetBuilder {
         Ok(id)
     }
     fn next_definition_id(&self) -> Result<ExprId, UnitError> {
-        if self.definitions.len() == novarocks_scalar_types::MAX_CONTROL_DEFINITIONS {
-            return Err(novarocks_scalar_types::ExpressionControlFlowError::TooManyItems.into());
-        }
-        Ok(ExprId::new(
-            u32::try_from(self.definitions.len())
-                .map_err(|_| CompileControlError::ResourceExhausted)?,
-        ))
+        Ok(ExprId::new(u32::try_from(self.definitions.len()).map_err(
+            |_| novarocks_scalar_types::ExpressionControlFlowError::TooManyItems,
+        )?))
     }
     /// Request this author's actual new definition-buffer extent before growth.
     /// The supplied scope is retained even when a later operation refuses.
@@ -413,7 +412,6 @@ impl BoundExprSetBuilder {
             &definitions,
             &self.roots,
             &expansions,
-            self.limits,
             creation,
             work,
         )
@@ -422,7 +420,6 @@ impl BoundExprSetBuilder {
             &definitions,
             &self.roots,
             &self.controls,
-            &expansions,
             creation,
             work,
         )

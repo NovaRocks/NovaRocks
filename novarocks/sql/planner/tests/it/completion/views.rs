@@ -606,8 +606,8 @@ fn missing_definer_identity_is_a_contract_error() {
 }
 
 #[test]
-fn deep_view_definitions_compile_or_are_refused_on_a_small_stack() {
-    use super::query_shapes::{assert_plan_or_resource_refusal, deep_expression, on_deep_stack};
+fn deep_view_definitions_compile_on_a_small_stack() {
+    use super::query_shapes::{assert_complete, deep_expression, on_deep_stack};
 
     for shape in ["add", "case"] {
         on_deep_stack(|| {
@@ -629,7 +629,7 @@ fn deep_view_definitions_compile_or_are_refused_on_a_small_stack() {
                 "SELECT {} AS x FROM (VALUES (1)) AS t(x)",
                 deep_expression(shape)
             );
-            assert_plan_or_resource_refusal(shape, answer(compilation, &sql));
+            assert_complete(shape, answer(compilation, &sql));
         });
     }
 }

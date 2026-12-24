@@ -61,7 +61,7 @@ fn replace_source_fragment(
 
 #[test]
 fn remote_execution_growth_does_not_expand_local_boundary_facts() {
-    use novarocks_expression_types::{BoundExprSet, BoundExprSetBuilder, UnitLimits};
+    use novarocks_expression_types::{BoundExprSet, BoundExprSetBuilder};
     use novarocks_scalar_types::{
         CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand,
         PureCompileControl, ValueTypeStorageHold, ValueTypeStorageLifetime,
@@ -97,13 +97,11 @@ fn remote_execution_growth_does_not_expand_local_boundary_facts() {
                 };
                 let ty = definition.ty.clone();
                 let ports = source.ports().to_vec();
-                let mut draft = BoundExprSetBuilder::new(UnitLimits {
-                    expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
-                })
-                .with_storage_lifetime(ValueTypeStorageLifetime::held(Arc::new(Source {
-                    _unit: source,
-                })))
-                .unwrap();
+                let mut draft = BoundExprSetBuilder::new()
+                    .with_storage_lifetime(ValueTypeStorageLifetime::held(Arc::new(Source {
+                        _unit: source,
+                    })))
+                    .unwrap();
                 let shared_definition = draft.add(None, ty, ExprKind::Constant(reference)).unwrap();
                 let mut rows = Vec::with_capacity(count);
                 for _ in 0..count {

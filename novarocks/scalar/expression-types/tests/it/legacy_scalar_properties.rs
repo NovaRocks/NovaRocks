@@ -39,7 +39,7 @@ fn physical_nested_decimal_cast_preserves_its_frozen_mode() {
         novarocks_scalar_types::TrinoCastMode::Try,
         novarocks_scalar_types::TrinoCastMode::Implicit,
     ] {
-        let mut builder = BoundExprSetBuilder::new(limits());
+        let mut builder = BoundExprSetBuilder::new();
         let input_type = ValueType::new(source.clone(), true);
         let (pools, reference) = null_source(&input_type);
         let operand = builder
@@ -65,7 +65,7 @@ fn physical_nested_decimal_cast_preserves_its_frozen_mode() {
 }
 #[test]
 fn lambda_parameter_type_is_part_of_its_declaration() {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let lambda = builder.reserve().unwrap();
     let utf8 = ValueType::new(DataType::Utf8, false);
     let parameter = builder
@@ -121,7 +121,7 @@ fn lambda_parameter_type_is_part_of_its_declaration() {
 fn wide_connective_is_width_while_below_arity_two_has_no_meaning() {
     for disjunction in [false, true] {
         for count in [0, 1, 512] {
-            let mut builder = BoundExprSetBuilder::new(limits());
+            let mut builder = BoundExprSetBuilder::new();
             let value = novarocks_constant_types::ConstantValue::from_boolean(
                 Arc::new(Field::new("source", DataType::Boolean, false)),
                 boolean(false),
@@ -179,16 +179,13 @@ fn wide_connective_is_width_while_below_arity_two_has_no_meaning() {
 }
 
 #[test]
-fn original_257_cast_semantic_depth_is_a_resource_refusal_before_control_expansion() {
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    });
+fn four_hundred_nested_casts_seal_with_one_use_per_level() {
+    let mut builder = BoundExprSetBuilder::new();
     let (pools, reference) = i64_source(1);
     let mut definition = builder
         .add(None, integer(false), ExprKind::Constant(reference))
         .unwrap();
-    for _ in 1..=256 {
+    for _ in 0..400 {
         definition = builder
             .add(
                 None,
@@ -204,8 +201,9 @@ fn original_257_cast_semantic_depth_is_a_resource_refusal_before_control_expansi
     builder
         .root(definition, EvaluationDemand::Value, RootScope::AllPorts)
         .unwrap();
-    let error = no_calls(builder, vec![], &Control::good()).unwrap_err();
-    assert_eq!(error.failure_fact().class(), FailureClass::Resource);
-    assert!(error.to_string().contains("semantic depth"));
+    let unit = no_calls(builder, vec![], &Control::good()).unwrap();
+    assert_eq!(unit.definitions().len(), 401);
+    assert_eq!(unit.control_flow().uses().len(), 401);
+    assert_eq!(unit.control_flow().physical_use_depth(), 401);
     drop(pools);
 }

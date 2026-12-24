@@ -418,47 +418,6 @@ fn complete_pure_plan(builder: FragmentBuilder, node: NodeId) -> PhysicalPlan {
     plan.finish().unwrap()
 }
 #[test]
-fn fragment_checks_the_callers_semantic_depth_against_an_already_sealed_unit() {
-    let mut builder = FragmentBuilder::new(FragmentId::new(0));
-    let input = builder.reserve_node_id().unwrap();
-    let value = source(&mut builder, input, &[boolean(false)])[0];
-    let node = builder.reserve_node_id().unwrap();
-    let draft = builder.unit(node).unwrap();
-    let mut definition = draft
-        .add(None, boolean(false), ExprKind::input(value))
-        .unwrap();
-    for _ in 0..2 {
-        definition = draft
-            .add(
-                None,
-                boolean(false),
-                ExprKind::IsNull {
-                    negated: true,
-                    expr: definition,
-                },
-            )
-            .unwrap();
-    }
-    let root = draft
-        .root(definition, EvaluationDemand::TruthOnly, RootScope::Port(0))
-        .unwrap();
-    builder.add_filter(node, input, Box::new([root])).unwrap();
-    let ports = builder.node_ports(node).unwrap();
-    install(&mut builder, node, ports);
-    let plan = complete_pure_plan(builder, node);
-    let errors = validate_plan_with_limits(
-        &plan,
-        PlanLimits {
-            expression_semantic_depth: 2,
-            ..PlanLimits::FROZEN
-        },
-    )
-    .unwrap_err();
-    assert!(errors.has(ValidationErrorCategory::ResourceLimit));
-    assert!(!errors.is_producer_defect());
-    assert!(errors.to_string().contains("semantic depth"));
-}
-#[test]
 fn adjacent_filter_units_bind_their_own_definitions() {
     let (mut builder, first, _) = filter(EvaluationDemand::TruthOnly, RootScope::Port(0));
     let ports = builder.node_ports(first).unwrap();
@@ -994,4 +953,239 @@ fn completed_relation_table_moves_without_copy_and_rechecks_actual_source_and_co
         assert_eq!(control.1.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
     assert_eq!(retained.entries().len(), 1);
+}
+
+#[derive(Clone, Copy)]
+enum AggregateFilterDefinition {
+    BooleanInput,
+    ComputedBoolean,
+    IntegerInput,
+    WrongScope,
+}
+
+fn aggregate_filter(
+    phase: AggregatePhase,
+    predicate: AggregateFilterDefinition,
+) -> Result<Fragment, FragmentStructureError> {
+    use novarocks_expression_types::BoundFunction;
+    use novarocks_scalar_types::{AggregateStateArgumentContract, TypedFactSlice};
+
+    let mut builder = FragmentBuilder::new(FragmentId::new(773));
+    let input = builder.reserve_node_id().unwrap();
+    let value_type = ValueType::new(DataType::Int64, false);
+    let state_type = ValueType::new(DataType::Binary, false);
+    let argument_type = if phase.consumes_logical_arguments() {
+        value_type.clone()
+    } else {
+        state_type.clone()
+    };
+    let filter_type = match predicate {
+        AggregateFilterDefinition::IntegerInput => value_type.clone(),
+        _ => boolean(true),
+    };
+    let input_values = source(
+        &mut builder,
+        input,
+        &[filter_type.clone(), argument_type.clone()],
+    );
+    let node = builder.reserve_node_id().unwrap();
+    let draft = builder.unit(node).unwrap();
+    let filter_input = draft
+        .add(None, filter_type.clone(), ExprKind::input(input_values[0]))
+        .unwrap();
+    let filter_definition = match predicate {
+        AggregateFilterDefinition::ComputedBoolean => draft
+            .add(
+                None,
+                boolean(false),
+                ExprKind::IsNull {
+                    negated: true,
+                    expr: filter_input,
+                },
+            )
+            .unwrap(),
+        _ => filter_input,
+    };
+    let filter_demand = match predicate {
+        // The unit itself rejects non-Boolean TruthOnly roots. Seal a valid
+        // Value root here so the aggregate field checks the wrong source.
+        AggregateFilterDefinition::IntegerInput => EvaluationDemand::Value,
+        _ => EvaluationDemand::TruthOnly,
+    };
+    let filter_scope = match predicate {
+        AggregateFilterDefinition::WrongScope => RootScope::AllPorts,
+        _ => RootScope::Port(0),
+    };
+    let filter_root = draft
+        .root(filter_definition, filter_demand, filter_scope)
+        .unwrap();
+    let argument = draft
+        .add(None, argument_type, ExprKind::input(input_values[1]))
+        .unwrap();
+    let argument_root = draft
+        .root(argument, EvaluationDemand::Value, RootScope::Port(0))
+        .unwrap();
+    let call = AggregateCallId::new(0);
+    let (output_type, origin, grouping) = if phase.produces_final_result() {
+        (
+            value_type.clone(),
+            ValueOrigin::AggregateResult { call },
+            AggregateGrouping::Complete,
+        )
+    } else {
+        (
+            state_type.clone(),
+            ValueOrigin::AggregateState { call, phase },
+            AggregateGrouping::Partial,
+        )
+    };
+    let output = builder.add_value(output_type, origin).unwrap();
+    let properties = builder.node_output_properties(input).unwrap().clone();
+    builder
+        .insert_node_unchecked(PhysicalNode {
+            id: node,
+            inputs: Box::new([input]),
+            required_inputs: Box::new([properties.clone()]),
+            output_properties: properties,
+            output: OutputPort {
+                node,
+                columns: Box::new([output]),
+            },
+            kind: NodeKind::Aggregate {
+                group_by: Box::default(),
+                calls: Box::new([AggregateCall {
+                    id: call,
+                    binding: AggregateBinding {
+                        function: BoundFunction::from_exact_signature(
+                            FunctionId::try_new("fixture/aggregate/count").unwrap(),
+                            FunctionOverloadId::try_new("fixture/aggregate/count/i64").unwrap(),
+                            FunctionKind::Aggregate,
+                            TypedFactSlice::from_pure_boxed(Box::new([
+                                FunctionArgumentType::Value(value_type.clone()),
+                            ])),
+                            value_type,
+                        ),
+                        phase,
+                        logical_argument_count: 1,
+                        merge_state: Some(novarocks_physical_plan::AggregateMergeBinding {
+                            intermediate_type: state_type,
+                            state_format: AggregateStateFormatId::try_new(
+                                "fixture/aggregate/state",
+                            )
+                            .unwrap(),
+                            state_argument_contract: AggregateStateArgumentContract::ExactSignature,
+                            state_interpretation: None,
+                        }),
+                    },
+                    arguments: Box::new([argument_root]),
+                    distinct: false,
+                    order_by: Box::default(),
+                    filter_root: Some(filter_root),
+                    output,
+                }]),
+                grouping,
+            },
+            expressions: None,
+        })
+        .unwrap();
+    let ports = builder.node_ports(node).unwrap();
+    install(&mut builder, node, ports);
+    builder.finish_structure(
+        node,
+        FragmentSink::Result,
+        PipelineDopDomain {
+            min: 1,
+            max: 1,
+            requires_power_of_two: false,
+        },
+        PlanLimits::FROZEN,
+        &Control,
+        StagePlacementPolicy::Singleton,
+    )
+}
+
+#[test]
+fn aggregate_filter_root_reads_the_original_boolean_input_only_on_update() {
+    for phase in [AggregatePhase::Single, AggregatePhase::Partial] {
+        let fragment = aggregate_filter(phase, AggregateFilterDefinition::BooleanInput).unwrap();
+        let node = &fragment.nodes()[&fragment.root()];
+        let NodeKind::Aggregate { calls, .. } = &node.kind else {
+            panic!("expected aggregate update");
+        };
+        let root = calls[0].filter_root.unwrap();
+        assert_eq!(root.get(), 0);
+        let expression = fragment.root_expression(node.id, root).unwrap();
+        let filter_value = fragment.nodes()[&node.inputs[0]].output.columns[0];
+        assert_eq!(expression.kind.input_value(), Some(filter_value));
+        assert_eq!(expression.ty, boolean(true));
+    }
+    for phase in [AggregatePhase::Intermediate, AggregatePhase::Final] {
+        let error = aggregate_filter(phase, AggregateFilterDefinition::BooleanInput).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("state-consuming aggregate phase cannot apply FILTER")
+        );
+    }
+}
+
+#[test]
+fn aggregate_filter_field_rejects_computed_nonboolean_and_out_of_scope_roots() {
+    for (predicate, diagnostic) in [
+        (
+            AggregateFilterDefinition::ComputedBoolean,
+            "aggregate FILTER must directly reference a BOOLEAN input value",
+        ),
+        (
+            AggregateFilterDefinition::IntegerInput,
+            "aggregate FILTER must directly reference a BOOLEAN input value",
+        ),
+        (
+            AggregateFilterDefinition::WrongScope,
+            "unit root demand or scope differs from its node field",
+        ),
+    ] {
+        let error = aggregate_filter(AggregatePhase::Single, predicate).unwrap_err();
+        assert!(error.to_string().contains(diagnostic), "{error}");
+    }
+}
+
+#[test]
+fn installed_unit_keeps_the_exact_source_arc_and_original_hold_after_fragment_drop() {
+    use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
+    struct Hold;
+    impl ValueTypeStorageHold for Hold {}
+    let hold = Arc::new(Hold);
+    let weak = Arc::downgrade(&hold);
+    let (mut b, node, _) = filter(EvaluationDemand::TruthOnly, RootScope::Port(0));
+    let ports = b.node_ports(node).unwrap();
+    let draft = b
+        .take_unit_builder(node)
+        .unwrap()
+        .with_storage_lifetime(ValueTypeStorageLifetime::held(hold.clone()))
+        .unwrap();
+    let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
+    let unit = Arc::new(
+        draft
+            .seal(ports, &mut work)
+            .unwrap()
+            .finish(BTreeMap::new(), &mut work)
+            .unwrap(),
+    );
+    work.finish().unwrap();
+    let original = Arc::clone(&unit);
+    b.install_unit(node, unit).unwrap();
+    let fragment = finish(b, node).unwrap();
+    assert!(Arc::ptr_eq(
+        &original,
+        fragment.nodes()[&node].expressions.as_ref().unwrap()
+    ));
+    let late = Arc::clone(fragment.nodes()[&node].expressions.as_ref().unwrap());
+    drop(original);
+    drop(fragment);
+    drop(hold);
+    assert!(weak.upgrade().is_some());
+    assert_eq!(late.root_use_ids().len(), 1);
+    drop(late);
+    assert!(weak.upgrade().is_none());
 }

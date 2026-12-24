@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Nested evaluations at the deepest shape the expression limits admit, each on
-//! a thread whose stack is far smaller than the nesting needs.
+//! Deeply nested evaluations, each on a thread whose stack is far smaller than
+//! the nesting needs.
 
 use crate::catalogue::{Collection, Json, Numeric, Text, Value, installed};
 use arrow::{
@@ -39,7 +39,7 @@ use novarocks_expression::{
 };
 use novarocks_expression_types::{
     BoundExprSetBuilder, BoundFunction, ExprId, ExprKind, ExprPort, PhysicalCallRequest,
-    RootOrdinal, RootScope, UnitLimits, ValueId,
+    RootOrdinal, RootScope, ValueId,
 };
 use novarocks_function_types::{
     FunctionArgument as StaticFunctionArgument, FunctionBindingRequest,
@@ -62,6 +62,7 @@ use novarocks_scalar_types::{
 use std::{collections::BTreeMap, sync::Arc};
 
 const SMALL_STACK: usize = 512 * 1024;
+const DEEP: usize = 2_000;
 const DIVISION_BY_ZERO: Outcome = Err(DataFailureReason::DivisionByZero);
 
 type Outcome = Result<Option<i64>, DataFailureReason>;
@@ -220,7 +221,7 @@ fn nested_lambda_bodies_evaluate_on_a_small_stack() {
             Some(&[Some(2), Some(0)]),
         ]),
     )];
-    for depth in [1, 46] {
+    for depth in [1, DEEP] {
         // Every body reads its own parameter, so none of them is reusable.
         let mut text = format!("10 / x{depth} > 0");
         for level in (1..=depth).rev() {
@@ -255,7 +256,7 @@ fn nested_outer_row_reuse_evaluates_on_a_small_stack() {
         ),
         ("d", integers(&[Some(2), None, Some(0), Some(0), Some(0)])),
     ];
-    for depth in [1, 46] {
+    for depth in [1, DEEP] {
         // No body reads a parameter, so each one is evaluated for its outer row.
         let text = format!(
             "{}10 / d > 0{}",
@@ -278,7 +279,7 @@ fn nested_outer_row_reuse_evaluates_on_a_small_stack() {
 
 #[test]
 fn nested_late_regexp_arguments_evaluate_on_a_small_stack() {
-    let digits = "1".repeat(200);
+    let digits = "1".repeat(DEEP + 10);
     let columns = vec![
         (
             "digits",
@@ -288,7 +289,7 @@ fn nested_late_regexp_arguments_evaluate_on_a_small_stack() {
         // A NULL text or start leaves the failing occurrence unevaluated.
         ("d", integers(&[Some(1), Some(0), Some(0), Some(0)])),
     ];
-    for depth in [1, 94] {
+    for depth in [1, DEEP] {
         // The second digit from any start is one position further.
         let text = format!(
             "{}s{}",
@@ -339,9 +340,7 @@ impl Calls {
     fn new(columns: &Columns) -> Self {
         Self {
             functions: functions(),
-            builder: BoundExprSetBuilder::new(UnitLimits {
-                expression_semantic_depth: 256,
-            }),
+            builder: BoundExprSetBuilder::new(),
             values: columns
                 .iter()
                 .zip(0..)
@@ -588,7 +587,7 @@ fn nested_json_path_inputs_and_defaults_evaluate_on_a_small_stack() {
         // A found member or a NULL document leaves the default unevaluated.
         ("d", integers(&[Some(2), None, Some(0), Some(0), Some(0)])),
     ];
-    for depth in [2, 94] {
+    for depth in [2, DEEP] {
         let mut calls = Calls::new(&columns);
         let args = ["n", "d"].map(|name| calls.input(None, name));
         let mut value = calls.call(None, OperatorFunction::Divide.catalog_name(), &args);
@@ -616,7 +615,7 @@ fn nested_json_path_inputs_and_defaults_evaluate_on_a_small_stack() {
 
 #[test]
 fn mixed_nested_evaluations_run_on_a_small_stack() {
-    let digits = "1".repeat(200);
+    let digits = "1".repeat(DEEP + 10);
     let items: &[Option<i32>] = &[Some(10)];
     let columns = vec![
         ("digits", strings(&[Some(digits.as_str()); 4])),
@@ -679,7 +678,7 @@ fn mixed_nested_evaluations_run_on_a_small_stack() {
         let [digits, pattern] = ["digits", "pattern"].map(|name| calls.input(scope, name));
         calls.call(scope, "regexp_position", &[digits, pattern, start, two])
     }
-    for depth in [1, 23] {
+    for depth in [1, DEEP / 3] {
         let mut calls = Calls::new(&columns);
         let root = level(&mut calls, None, depth);
         check(

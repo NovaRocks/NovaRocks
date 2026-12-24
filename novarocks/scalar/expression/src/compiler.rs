@@ -29,9 +29,8 @@ use novarocks_functions::{
 };
 use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompileControlError, CompilePhase, ControlShape,
-    EffectContractError, ExpressionUseId, FunctionArgumentType, FunctionKind,
-    MAX_CONTROL_DEFINITIONS, MAX_CONTROL_DEPTH, OperatorFunction, PureCompileControl,
-    ValueTypeError,
+    EffectContractError, ExpressionUseId, FunctionArgumentType, FunctionKind, OperatorFunction,
+    PureCompileControl, ValueTypeError,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -45,7 +44,6 @@ pub(crate) struct LoweredExpressions {
     pub arena: Arc<ImmutableExpressions>,
     pub ids: BTreeMap<ExprId, CompiledExprId>,
     pub types: novarocks_scalar_types::FunctionArgumentTypes,
-    pub source_positions: Vec<Option<u32>>,
 }
 #[derive(Debug)]
 pub enum ExprCompileError {
@@ -283,12 +281,8 @@ fn case_arity(
         .and_then(|count| {
             count.checked_add(usize::from(operand.is_some()) + usize::from(else_expr.is_some()))
         })
-        .filter(|count| {
-            !when_then.is_empty() && *count <= novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES
-        })
-        .ok_or(ExprCompileError::Invalid(
-            "CASE arity is invalid or exceeds the expression bound",
-        ))
+        .filter(|_| !when_then.is_empty())
+        .ok_or(ExprCompileError::Invalid("CASE arity is invalid"))
 }
 
 // Constant-time access preserves the physical tuple order without cloning its
@@ -526,9 +520,6 @@ pub(crate) fn lower_core<H>(
 ) -> Result<LoweredExpressions, ExprCompileFailure<H>> {
     let source = unit;
     let count = unit.definitions().len();
-    if count > MAX_CONTROL_DEFINITIONS {
-        return Err(ExprCompileError::Invalid("expression definition limit exceeded").into());
-    }
     let mut ids: BTreeMap<ExprId, CompiledExprId> = BTreeMap::new();
     let mut nodes: Vec<StaticExprNode> = Vec::new();
     nodes
@@ -539,14 +530,6 @@ pub(crate) fn lower_core<H>(
     // At most one frame per dependency depth. Child lists are borrowed and
     // walked one edge at a time, rather than cloned or enqueued wholesale.
     let mut stack = Vec::new();
-    let expansions = source.control_expansions();
-    let expanded = !expansions.records().is_empty();
-    let mut source_positions = Vec::new();
-    if expanded {
-        source_positions
-            .try_reserve_exact(count)
-            .map_err(|_| CompileControlError::ResourceExhausted)?;
-    }
     for definition in source.definitions() {
         let root = definition.id;
         if ids.contains_key(&root) {
@@ -555,7 +538,6 @@ pub(crate) fn lower_core<H>(
         }
         active.insert(root);
         stack.push((root, 0usize));
-        let mut source_depth = 1usize;
         work.step()?;
         while let Some(&(id, next)) = stack.last() {
             let node = source
@@ -594,15 +576,6 @@ pub(crate) fn lower_core<H>(
                 if !ids.contains_key(&child) {
                     if !active.insert(child) {
                         return Err(ExprCompileError::Invalid("cyclic physical expression").into());
-                    }
-                    source_depth += usize::from(!expansions.shares_source_position(id, child));
-                    if source_depth > MAX_CONTROL_DEPTH
-                        || stack.len() >= novarocks_scalar_types::MAX_EXPANDED_CONTROL_DEPTH
-                    {
-                        return Err(ExprCompileError::Invalid(
-                            "expression dependency depth exceeded",
-                        )
-                        .into());
                     }
                     stack.push((child, 0));
                 }
@@ -791,16 +764,10 @@ pub(crate) fn lower_core<H>(
                 _ => FunctionArgumentType::Value(ty),
             };
             types.push(argument_type);
-            if expanded {
-                source_positions.push(expansions.source_position(id).map(ExprId::get));
-            }
             work.flush()?;
             ids.insert(id, CompiledExprId::new(nodes.len() - 1));
             active.remove(&id);
             stack.pop();
-            if let Some(&(parent, _)) = stack.last() {
-                source_depth -= usize::from(!expansions.shares_source_position(parent, id));
-            }
             work.step()?;
         }
     }
@@ -812,8 +779,7 @@ pub(crate) fn lower_core<H>(
         .map(|owner| owner.storage_lifetime())
         .unwrap_or_else(novarocks_scalar_types::ValueTypeStorageLifetime::pure);
     let arena = Arc::new(
-        ImmutableExpressions::try_new_for_lowering(nodes, &source_positions, control)?
-            .with_storage_lifetime(storage),
+        ImmutableExpressions::try_new_for_compile(nodes, control)?.with_storage_lifetime(storage),
     );
     work.flush()?;
     let types = crate::creation::publish_argument_types(
@@ -833,12 +799,7 @@ pub(crate) fn lower_core<H>(
             Failure::Owner(never) => match never {},
         }
     })?;
-    Ok(LoweredExpressions {
-        arena,
-        ids,
-        types,
-        source_positions,
-    })
+    Ok(LoweredExpressions { arena, ids, types })
 }
 
 pub(crate) type PreparedUnitCalls = (
@@ -1116,7 +1077,6 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
         work.step()?;
     }
     let flow = unit.control_flow();
-    let use_depth_limit = flow.physical_use_depth().max(MAX_CONTROL_DEPTH);
     let mut effects = BTreeMap::<ExpressionUseId, ScopedExpressionEffects>::new();
     let mut tokens = BTreeMap::new();
     let mut lambdas = lambda::CompiledLambdas::default();
@@ -1148,12 +1108,6 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                         return Err(
                             ExprCompileError::Invalid("cyclic expression occurrence").into()
                         );
-                    }
-                    if stack.len() >= use_depth_limit {
-                        return Err(ExprCompileError::Invalid(
-                            "expression occurrence depth exceeded",
-                        )
-                        .into());
                     }
                     stack.push((child, 0));
                 }

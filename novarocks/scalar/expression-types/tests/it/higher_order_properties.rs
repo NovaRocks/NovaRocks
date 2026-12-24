@@ -33,7 +33,7 @@ enum HigherOrderFixture {
 }
 
 fn higher_order_function_fragment(fixture: HigherOrderFixture) -> Result<BoundExprSet, UnitError> {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let lambda = builder.reserve().unwrap();
     let parameter_type = ty(DataType::Int64, false);
     let parameter = builder

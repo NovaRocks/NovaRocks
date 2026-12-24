@@ -32,9 +32,7 @@ use novarocks_functions::{
     KernelDiagnostic, KernelFailure, PureEngineFunctionCatalog, ScalarInvocationActivation,
     ScalarInvocationScope, ScalarResourceError, Selection,
 };
-use novarocks_scalar_types::{
-    CompileCheckpoints, CompilePhase, ExpressionControlFlowError, PureCompileControl,
-};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use super::admission::{admit_result, compiled_unit_can_fold};
 use crate::binding::LogicalCallArgumentCaptureError;
@@ -158,13 +156,11 @@ fn has_only_pure_constants(
 fn lower_for_fold(
     source: Result<StandaloneScalarEmission, ContractLoweringError>,
 ) -> Result<Option<StandaloneScalarEmission>, SqlCompileError> {
-    use ExpressionControlFlowError::{TooDeep, TooManyItems};
     use FunctionBindingError::UnavailableImplementation;
     match source {
         Ok(source) => Ok(Some(source)),
         Err(
             ContractLoweringError::UnsupportedExpression { .. }
-            | ContractLoweringError::Unit(UnitError::Flow(TooDeep | TooManyItems))
             | ContractLoweringError::Unit(UnitError::Binding(UnavailableImplementation(_)))
             | ContractLoweringError::FunctionBinding(UnavailableImplementation(_))
             | ContractLoweringError::LogicalCallSource(LogicalCallArgumentCaptureError::Binding(

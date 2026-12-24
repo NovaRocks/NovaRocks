@@ -62,16 +62,13 @@ fn compose(
     validate_static_shapes(unit, inputs, work)?;
     let requests = materialize_requests(unit, inputs, work)?;
     let flow = unit.control_flow();
-    let depth_limit = flow
-        .physical_use_depth()
-        .max(novarocks_scalar_types::MAX_CONTROL_DEPTH);
     let mut summaries = BTreeMap::new();
     let mut claims = BTreeMap::new();
     let mut active = BTreeSet::new();
     let mut stack = Vec::new();
     work.flush()?;
     stack
-        .try_reserve_exact(depth_limit)
+        .try_reserve_exact(flow.physical_use_depth())
         .map_err(|_| CompileControlError::ResourceExhausted)?;
     for &root in unit.root_use_ids() {
         active.insert(root);
@@ -92,11 +89,6 @@ fn compose(
                 if !unique {
                     return Err(CallAuthorError::effects_invalid(
                         "actual use edges contain a shared or cyclic invocation",
-                    ));
-                }
-                if stack.len() == depth_limit {
-                    return Err(CallAuthorError::effects_invalid(
-                        "actual use depth exceeds the checked control bound",
                     ));
                 }
                 stack.push((child, 0));

@@ -36,24 +36,8 @@ use std::{
 /// Count and membership must describe the same backing. Both operations are
 /// bounded and perform no I/O; the view is never retained in a control graph.
 pub trait ExpressionDefinitionMembership<D> {
-    fn definition_count(&self) -> usize;
     fn contains_definition(&self, definition: D) -> bool;
-    /// A checked expansion moves multiple definitions into one source position.
-    fn control_source_position(&self, _definition: D) -> Option<u32> {
-        None
-    }
-    fn has_control_expansions(&self) -> bool {
-        false
-    }
 }
-
-/// Existing expression-arena and invocation limits, shared by both projections.
-pub const MAX_CONTROL_DEFINITIONS: usize = 262_144;
-pub const MAX_CONTROL_DEPTH: usize = 96;
-/// The checked expansion grammar has at most four physical controls in one
-/// position: an optional wrapper, an optional binding, a branch, and a call.
-pub const MAX_EXPANDED_CONTROL_DEPTH: usize = 4 * MAX_CONTROL_DEPTH;
-pub const MAX_CONTROL_USE_REFERENCES: usize = 65_536;
 
 /// Original zero-based pattern position in every ordered regexp overload.
 pub const ORDERED_REGEXP_PATTERN_ORDINAL: usize = 1;
@@ -255,11 +239,6 @@ pub struct ExpressionControlFlow<D> {
     physical_use_depth: usize,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct UseDepth {
-    source: u32,
-    physical: u32,
-}
 /// Private immutable backing; an independently cloned graph retains only its
 /// own maps/root array and their original creation responsibility.
 struct ControlFlowOwned<T> {
@@ -302,7 +281,6 @@ pub enum ExpressionControlFlowError {
     InvalidDemand,
     SharedUse,
     Cycle,
-    TooDeep,
     SourceModel(&'static str),
 }
 impl fmt::Display for ExpressionControlFlowError {
@@ -428,13 +406,6 @@ impl<D: Copy> ExpressionControlFlow<D> {
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, ExpressionControlCreationFailure<H>> {
         use ExpressionControlCreationFailure as Failure;
-        // Preserve the existing first header law before any admission/traversal.
-        if regions.len() > MAX_CONTROL_DEFINITIONS
-            || uses.len() > MAX_CONTROL_DEFINITIONS
-            || definitions.definition_count() > MAX_CONTROL_DEFINITIONS
-        {
-            return Err(Failure::Owner(ExpressionControlFlowError::TooManyItems));
-        }
         // The sole constructor geometry visitor also supplies the existing
         // cumulative pure model. It quotes no input payload or source bytes.
         creation::observe::<D, H>(regions.len(), uses.len(), creation, work)?;
@@ -490,24 +461,10 @@ impl<D: Copy> ExpressionControlFlow<D> {
         observed: bool,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<FlowParts<D>, ExpressionControlFlowError> {
-        let definition_count = definitions.definition_count();
-        // Keep the original first header law ahead of source traversal.
-        if regions.len() > MAX_CONTROL_DEFINITIONS
-            || uses.len() > MAX_CONTROL_DEFINITIONS
-            || definition_count > MAX_CONTROL_DEFINITIONS
-        {
-            return Err(ExpressionControlFlowError::TooManyItems);
-        }
         if observed {
             preflight_flow(&regions, &uses, admit, work)?;
         }
         (|| {
-            let expanded = definitions.has_control_expansions();
-            let physical_limit = if expanded {
-                MAX_EXPANDED_CONTROL_DEPTH
-            } else {
-                MAX_CONTROL_DEPTH
-            };
             let mut region_index = BTreeMap::new();
             for region in regions {
                 if observed {
@@ -527,9 +484,6 @@ impl<D: Copy> ExpressionControlFlow<D> {
             }
             let mut use_index = BTreeMap::new();
             let mut references = uses.len();
-            if references > MAX_CONTROL_USE_REFERENCES {
-                return Err(ExpressionControlFlowError::TooManyItems);
-            }
             for value in uses {
                 if observed {
                     work.flush()?;
@@ -537,9 +491,6 @@ impl<D: Copy> ExpressionControlFlow<D> {
                 references = references
                     .checked_add(value.arguments.len())
                     .ok_or(ExpressionControlFlowError::TooManyItems)?;
-                if references > MAX_CONTROL_USE_REFERENCES {
-                    return Err(ExpressionControlFlowError::TooManyItems);
-                }
                 if !definitions.contains_definition(value.definition)
                     || !region_index.contains_key(&value.context.region)
                 {
@@ -563,14 +514,12 @@ impl<D: Copy> ExpressionControlFlow<D> {
             let mut children: BTreeMap<EvaluationRegionId, Vec<_>> = BTreeMap::new();
             let mut ready = VecDeque::new();
             reserve_deque(&mut ready, region_index.len(), observed, work)?;
-            let mut depths = BTreeMap::new();
             for region in region_index.values() {
                 if observed {
                     work.flush()?;
                 }
                 match (region.parent, region.guard) {
                     (None, None) => {
-                        depths.insert(region.id, 1usize);
                         ready.push_back(region.id);
                     }
                     (Some(parent), Some(guard)) => {
@@ -613,15 +562,10 @@ impl<D: Copy> ExpressionControlFlow<D> {
                 }
                 let Some(parent) = next else { break };
                 visited += 1;
-                let depth = depths[&parent];
-                if depth > physical_limit {
-                    return Err(ExpressionControlFlowError::TooDeep);
-                }
                 for child in children.get(&parent).into_iter().flatten() {
                     if observed {
                         work.flush()?;
                     }
-                    depths.insert(*child, depth + 1);
                     ready.push_back(*child);
                     work.step()?;
                     if observed {
@@ -725,13 +669,7 @@ impl<D: Copy> ExpressionControlFlow<D> {
                 if *degree == 0 {
                     roots.push(*id);
                     ready.push_back(*id);
-                    use_depths.insert(
-                        *id,
-                        UseDepth {
-                            source: 1,
-                            physical: 1,
-                        },
-                    );
+                    use_depths.insert(*id, 1usize);
                 }
                 work.step()?;
                 if observed {
@@ -751,17 +689,8 @@ impl<D: Copy> ExpressionControlFlow<D> {
                 let Some(id) = next else { break };
                 visited += 1;
                 let depth = use_depths[&id];
-                if depth.source as usize > MAX_CONTROL_DEPTH
-                    || depth.physical as usize > physical_limit
-                {
-                    return Err(ExpressionControlFlowError::TooDeep);
-                }
-                physical_use_depth = physical_use_depth.max(depth.physical as usize);
-                let parent = &use_index[&id];
-                let source = expanded
-                    .then(|| definitions.control_source_position(parent.definition))
-                    .flatten();
-                for child in &parent.arguments {
+                physical_use_depth = physical_use_depth.max(depth);
+                for child in &use_index[&id].arguments {
                     if observed {
                         work.flush()?;
                     }
@@ -769,17 +698,7 @@ impl<D: Copy> ExpressionControlFlow<D> {
                     *degree -= 1;
                     if *degree == 0 {
                         ready.push_back(*child);
-                        let same_source = source.is_some_and(|position| {
-                            definitions.control_source_position(use_index[child].definition)
-                                == Some(position)
-                        });
-                        use_depths.insert(
-                            *child,
-                            UseDepth {
-                                source: depth.source + u32::from(!same_source),
-                                physical: depth.physical + 1,
-                            },
-                        );
+                        use_depths.insert(*child, depth + 1);
                     }
                     work.step()?;
                     if observed {
@@ -818,7 +737,7 @@ impl<D: Copy> ExpressionControlFlow<D> {
         &self.uses
     }
     /// Invocation entries plus their ordered argument references, counted by
-    /// the same bounded constructor. No unobserved edge scan is needed later.
+    /// the same constructor. No unobserved edge scan is needed later.
     pub const fn use_reference_count(&self) -> usize {
         self.use_references
     }
@@ -1080,9 +999,6 @@ pub fn control_argument_semantics(
     ordinal: usize,
     owner: crate::EvaluationDemand,
 ) -> Result<(crate::EvaluationDemand, Option<GuardKind>), ExpressionControlFlowError> {
-    if argument_count > MAX_CONTROL_USE_REFERENCES {
-        return Err(ExpressionControlFlowError::TooManyItems);
-    }
     validate_arity(shape, argument_count)?;
     if ordinal >= argument_count {
         return Err(ExpressionControlFlowError::InvalidReference);
@@ -1133,13 +1049,9 @@ mod tests {
     }
 
     struct Definitions {
-        count: usize,
         lookups: Cell<usize>,
     }
     impl ExpressionDefinitionMembership<u32> for Definitions {
-        fn definition_count(&self) -> usize {
-            self.count
-        }
         fn contains_definition(&self, id: u32) -> bool {
             self.lookups.set(self.lookups.get() + 1);
             matches!(id, 1000 | u32::MAX)
@@ -1166,9 +1078,8 @@ mod tests {
             fail,
         }
     }
-    fn definitions(count: usize) -> Definitions {
+    fn definitions() -> Definitions {
         Definitions {
-            count,
             lookups: Cell::new(0),
         }
     }
@@ -1198,7 +1109,7 @@ mod tests {
         let graph = ExpressionControlFlow::try_new(
             vec![root()],
             vec![parent, invocation(3, 1000), invocation(u32::MAX, 1000)],
-            &definitions(2),
+            &definitions(),
             CompilePhase::Validate,
             &control(None),
         )
@@ -1213,53 +1124,13 @@ mod tests {
             ExpressionControlFlow::try_new(
                 vec![root()],
                 vec![invocation(0, 1)],
-                &definitions(2),
+                &definitions(),
                 CompilePhase::Validate,
                 &control(None)
             )
             .unwrap_err(),
             ExpressionControlFlowError::InvalidReference
         );
-    }
-    #[test]
-    fn excessive_definition_count_is_rejected_before_membership_lookup() {
-        let definitions = definitions(MAX_CONTROL_DEFINITIONS + 1);
-        assert_eq!(
-            ExpressionControlFlow::try_new(
-                vec![root()],
-                vec![invocation(0, 1000)],
-                &definitions,
-                CompilePhase::Validate,
-                &control(None)
-            )
-            .unwrap_err(),
-            ExpressionControlFlowError::TooManyItems
-        );
-        assert_eq!(definitions.lookups.get(), 0);
-    }
-    #[test]
-    fn uses_and_argument_edges_share_one_bounded_expansion_budget() {
-        let count = MAX_CONTROL_USE_REFERENCES / 2;
-        let mut parent = invocation(u32::MAX, 1000);
-        parent.arguments = (0..count as u32).map(ExpressionUseId::new).collect();
-        let mut uses = (0..count as u32)
-            .map(|id| invocation(id, 1000))
-            .collect::<Vec<_>>();
-        uses.push(parent);
-        let definitions = definitions(2);
-        assert_eq!(
-            ExpressionControlFlow::try_new(
-                vec![root()],
-                uses,
-                &definitions,
-                CompilePhase::Validate,
-                &control(None)
-            )
-            .unwrap_err(),
-            ExpressionControlFlowError::TooManyItems
-        );
-        // The oversized parent was rejected without walking its child edges.
-        assert_eq!(definitions.lookups.get(), count);
     }
     #[test]
     fn control_failures_preserve_phase_and_bounded_work_classification() {
@@ -1275,7 +1146,7 @@ mod tests {
                     ExpressionControlFlow::try_new(
                         vec![root()],
                         uses,
-                        &definitions(2),
+                        &definitions(),
                         phase,
                         &owner
                     )

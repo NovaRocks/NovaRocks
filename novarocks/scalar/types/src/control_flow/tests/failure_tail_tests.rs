@@ -73,7 +73,7 @@ fn assert_prefixes(
                 ExpressionControlFlow::try_new(
                     regions.to_vec(),
                     uses.to_vec(),
-                    &definitions(2),
+                    &definitions(),
                     phase,
                     &owner,
                 )
@@ -134,7 +134,7 @@ fn malformed_flow_owners_observe_completed_tail_without_reclassifying_graph_erro
                 ExpressionControlFlow::try_new(
                     regions.clone(),
                     uses.clone(),
-                    &definitions(2),
+                    &definitions(),
                     phase,
                     &owner,
                 )
@@ -170,7 +170,7 @@ fn duplicate_region_failure_observes_exact_255_256_257_completed_work_boundaries
                 ExpressionControlFlow::try_new(
                     regions.clone(),
                     vec![],
-                    &definitions(2),
+                    &definitions(),
                     phase,
                     &owner,
                 )
@@ -200,7 +200,7 @@ fn checked_flow_success_preserves_sparse_child_order_phase_and_primary_callback_
         let graph = ExpressionControlFlow::try_new(
             regions.clone(),
             uses.clone(),
-            &definitions(2),
+            &definitions(),
             phase,
             &owner,
         )
@@ -222,35 +222,11 @@ fn checked_flow_success_preserves_sparse_child_order_phase_and_primary_callback_
 }
 
 #[test]
-fn zero_work_owner_error_and_empty_success_both_observe_the_original_tail() {
+fn empty_success_observes_the_original_tail() {
     for phase in phases() {
-        let members = definitions(MAX_CONTROL_DEFINITIONS + 1);
-        let owner = PrefixControl::default();
-        assert_eq!(
-            ExpressionControlFlow::<u32>::try_new(vec![], vec![], &members, phase, &owner)
-                .unwrap_err(),
-            ExpressionControlFlowError::TooManyItems,
-        );
-        assert_eq!(members.lookups.get(), 0);
-        let trace = owner.observations.lock().unwrap().clone();
-        assert_eq!(trace, [(phase, 0), (phase, 0)]);
-        for at in 0..trace.len() {
-            for cause in causes() {
-                let owner = PrefixControl {
-                    fail_at: Some((at, cause.clone())),
-                    ..Default::default()
-                };
-                assert_eq!(
-                    ExpressionControlFlow::<u32>::try_new(vec![], vec![], &members, phase, &owner)
-                        .unwrap_err(),
-                    ExpressionControlFlowError::Control(cause),
-                );
-                assert_eq!(*owner.observations.lock().unwrap(), trace[..=at]);
-            }
-        }
         let owner = PrefixControl::default();
         let graph =
-            ExpressionControlFlow::<u32>::try_new(vec![], vec![], &definitions(0), phase, &owner)
+            ExpressionControlFlow::<u32>::try_new(vec![], vec![], &definitions(), phase, &owner)
                 .unwrap();
         assert!(graph.root_use_ids().is_empty());
         assert_eq!(

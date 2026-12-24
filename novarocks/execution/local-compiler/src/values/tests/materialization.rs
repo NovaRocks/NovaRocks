@@ -26,11 +26,11 @@ use crate::values::lower_values;
 use arrow_array::{Array, ArrayRef, Int64Array, StructArray};
 use arrow_schema::{DataType, Field};
 use novarocks_expression::{EvaluationEnvironment, ScopeLayouts, StaticExprKind};
-use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, RootScope, UnitLimits};
+use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, RootScope};
 use novarocks_functions::ConstantValue;
 use novarocks_local_program::{ProgramNodeKind, ProgramRootRef, SlotId};
 use novarocks_physical_plan::{
-    ConstantPoolId, ConstantPools, ConstantReference, FragmentPackage, NodeId, PlanLimits,
+    ConstantPoolId, ConstantPools, ConstantReference, FragmentPackage, NodeId,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
@@ -82,9 +82,7 @@ fn replace_constant(
 ) {
     let original = lowered.units[reference.unit.index()].as_ref().unwrap();
     let mut pools = ConstantPools::empty();
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     for (ordinal, root) in original.roots().iter().enumerate() {
         let actual = if ordinal == reference.root.get() as usize {
             value.clone()

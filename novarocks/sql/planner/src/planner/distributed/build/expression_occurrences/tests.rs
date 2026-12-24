@@ -23,7 +23,7 @@ use super::super::expression_component_test_fixture::{
 use super::*;
 use crate::test_constants as checked;
 use arrow::datatypes::DataType;
-use novarocks_expression_types::{BoundFunction, ExprId, ExprKind, RootOrdinal, UnitError};
+use novarocks_expression_types::{BoundFunction, ExprId, ExprKind, RootOrdinal};
 use novarocks_functions::EngineFunctionCatalog;
 use novarocks_functions::FunctionArgument;
 use novarocks_functions::FunctionBindingError;
@@ -35,10 +35,9 @@ use novarocks_physical_plan::{
     ValueOrigin, WindowBound, WindowCallSpec, WindowFrame, WindowFrameExclusion, WindowFrameUnits,
     WindowSpec,
 };
-use novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES;
 use novarocks_scalar_types::{
-    ControlShape, EvaluationDemand, ExpressionControlFlowError, ExpressionInvocation,
-    ExpressionUseId, FunctionArgumentEvaluation, GuardKind, RegionGuard,
+    ControlShape, EvaluationDemand, ExpressionInvocation, ExpressionUseId,
+    FunctionArgumentEvaluation, GuardKind, RegionGuard,
 };
 use std::sync::Mutex;
 const CAUSES: [CompileControlError; 3] = [
@@ -795,7 +794,7 @@ fn occurrence_real_320_values_rows_expand_shared_definition_and_observe_actual_q
     prefixes(|| source().0, &installed![Identity], true, true);
 }
 #[test]
-fn occurrence_shared_and_dag_reference_limit_counts_expanded_uses_before_publication() {
+fn occurrence_shared_and_dag_counts_expanded_uses_before_publication() {
     fn source(levels: usize) -> FixtureBuilder {
         let mut b = FixtureBuilder::new();
         let mut root = boolean(&mut b, true);
@@ -810,7 +809,6 @@ fn occurrence_shared_and_dag_reference_limit_counts_expanded_uses_before_publica
         project(&mut b, &[root]);
         b
     }
-    assert_eq!(MAX_CONTROL_USE_REFERENCES, 65_536);
     let near = source(14);
     assert_eq!(near.definitions().len(), 15);
     let near_control = Control::default();
@@ -828,7 +826,6 @@ fn occurrence_shared_and_dag_reference_limit_counts_expanded_uses_before_publica
     assert_eq!(near_uses.flow().uses().len() + edges, 65_533);
     // Successful expansion reaches the SDK's original completed-flow
     // preflight: one real step per captured use before the map operations.
-    // The over-limit branch below refuses before entering that stage.
     let near_trace = near_control.trace.lock().unwrap().clone();
     assert_eq!(near_trace.first(), Some(&(CompilePhase::Validate, 0)));
     let quantum = near_trace
@@ -854,30 +851,6 @@ fn occurrence_shared_and_dag_reference_limit_counts_expanded_uses_before_publica
             assert_eq!(*control.trace.lock().unwrap(), near_trace[..=at]);
         }
     }
-    let over = source(15);
-    assert_eq!(over.definitions().len(), 16);
-    let control = Control::default();
-    assert!(matches!(
-        run(over, &installed![Identity], &control),
-        Err(ComponentSealError::Unit(UnitError::Flow(
-            ExpressionControlFlowError::TooManyItems
-        )))
-    ));
-    let trace = control.trace.lock().unwrap();
-    assert_eq!(trace.first(), Some(&(CompilePhase::Validate, 0)));
-    assert!(
-        trace
-            .iter()
-            .all(|(phase, units)| *phase == CompilePhase::Validate && *units <= 256)
-    );
-    // Every admitted reference contributes a real step. On the ordinary
-    // refusal at most the original checkpoint budget can remain unobserved.
-    let observed: u64 = trace.iter().map(|(_, units)| u64::from(*units)).sum();
-    let minimum =
-        MAX_CONTROL_USE_REFERENCES - novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK as usize;
-    assert!(observed >= u64::try_from(minimum).unwrap());
-    assert!(trace.len() > 2);
-    // The sole SDK expansion author refuses before producing SealedUnit.
 }
 
 mod relational;

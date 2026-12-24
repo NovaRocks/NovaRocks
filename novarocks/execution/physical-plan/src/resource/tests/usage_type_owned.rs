@@ -157,8 +157,7 @@ fn checked_scalar_unit() -> (
     ConstantPools,
 ) {
     use novarocks_expression_types::{
-        BoundExprSetBuilder, DefinitionControl, ExpressionCallClaim, PhysicalCallRequest,
-        RootScope, UnitLimits,
+        BoundExprSetBuilder, DefinitionControl, ExpressionCallClaim, PhysicalCallRequest, RootScope,
     };
     use novarocks_scalar_types::{
         ArgumentControl, CallEffects, CallProofScope, ControlShape, EvaluationDemand,
@@ -181,9 +180,7 @@ fn checked_scalar_unit() -> (
     };
     let mut pools = ConstantPools::empty();
     pools.insert(reference.pool, value.pool().clone()).unwrap();
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let lambda = builder.reserve().unwrap();
     let body = builder
         .add(

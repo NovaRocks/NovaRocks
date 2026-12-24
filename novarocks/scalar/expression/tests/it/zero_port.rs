@@ -27,9 +27,7 @@ use novarocks_expression::{
     ExprCompileError, ScopeLayouts, compile_expr_set_pure,
     testkit::{HarnessControl, PassThroughCallHost, constant_policy, register_constant},
 };
-use novarocks_expression_types::{
-    BoundExprSetBuilder, ExprId, ExprKind, RootOrdinal, RootScope, UnitLimits,
-};
+use novarocks_expression_types::{BoundExprSetBuilder, ExprId, ExprKind, RootOrdinal, RootScope};
 use novarocks_functions::{
     ConstantValue, ScalarInvocationActivation, ScalarInvocationScope, SelectedValues, Selection,
 };
@@ -63,9 +61,7 @@ pub(super) fn primitive(
     kind: impl FnOnce(Vec<ExprId>) -> ExprKind,
     parameters: &SemanticParameters,
 ) -> Result<Arc<CompiledExprSet>, ExprCompileError> {
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 64,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let mut constants = ConstantPools::empty();
     let inputs = arrays
         .into_iter()

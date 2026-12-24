@@ -35,7 +35,6 @@ pub enum UnitError {
         root: Option<RootOrdinal>,
         message: String,
     },
-    Resource(&'static str),
 }
 impl UnitError {
     pub(crate) fn association(message: &'static str) -> Self {
@@ -108,7 +107,6 @@ impl fmt::Display for UnitError {
                 f,
                 "invalid expression unit (root {root:?}, definition {definition:?}): {message}"
             ),
-            Self::Resource(message) => f.write_str(message),
         }
     }
 }
@@ -120,7 +118,7 @@ impl Error for UnitError {
             Self::Binding(error) => Some(error),
             Self::Effects(error) => Some(error),
             Self::Type(error) => Some(error),
-            Self::Invalid { .. } | Self::Resource(_) => None,
+            Self::Invalid { .. } => None,
         }
     }
 }
@@ -128,7 +126,6 @@ impl Error for UnitError {
 #[repr(u16)]
 enum UnitReason {
     Invalid = 1,
-    Resource = 2,
     MissingLegacy = 3,
     Materialization = 4,
 }
@@ -150,7 +147,6 @@ impl FailureProjection for UnitError {
             Self::Effects(source) => source.failure_fact(),
             Self::Type(source) => source.failure_fact(),
             Self::Invalid { .. } => fact(FailureClass::Invariant, UnitReason::Invalid),
-            Self::Resource(_) => fact(FailureClass::Resource, UnitReason::Resource),
         }
     }
 }

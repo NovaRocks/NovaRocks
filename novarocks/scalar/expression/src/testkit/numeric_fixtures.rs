@@ -26,8 +26,7 @@ use crate::{
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef, i256};
 use novarocks_constant_types::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression_types::{
-    BoundExprSet, BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope,
-    UnitLimits, ValueId,
+    BoundExprSet, BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_functions::{CastOperation, FunctionArgument, PureEngineFunctionCatalog};
@@ -106,9 +105,7 @@ impl CompiledFixture {
 
 fn unit_draft() -> BoundExprSetBuilder {
     // Match the original frozen source PlanLimits::FROZEN expression depth.
-    BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    })
+    BoundExprSetBuilder::new()
 }
 fn named_single_port(unit: &BoundExprSet, names: &[&str]) -> ScopeLayout {
     let [port] = unit.ports() else {

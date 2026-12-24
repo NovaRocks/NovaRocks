@@ -25,7 +25,7 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, ControlShape, EvaluationDemand,
     EvaluationRegionId, ExpressionControlFlow, ExpressionControlFlowError, ExpressionEffectContext,
     ExpressionEvaluationRegion, ExpressionInvocation, ExpressionUseId, GuardKind,
-    MAX_CONTROL_DEFINITIONS, MAX_CONTROL_USE_REFERENCES, PureCompileControl, RegionGuard,
+    PureCompileControl, RegionGuard,
 };
 use std::{alloc::Layout, fmt};
 mod resources;
@@ -106,27 +106,12 @@ fn reserve<T>(
     }
     Ok(())
 }
-struct UnitDefinitions<'a>(
-    &'a [ExprNode],
-    Option<&'a novarocks_expression_types::ControlExpansions>,
-);
+struct UnitDefinitions<'a>(&'a [ExprNode]);
 impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId> for UnitDefinitions<'_> {
-    fn definition_count(&self) -> usize {
-        self.0.len()
-    }
     fn contains_definition(&self, id: ExprId) -> bool {
         self.0
             .get(id.get() as usize)
             .is_some_and(|node| node.id == id)
-    }
-    fn control_source_position(&self, id: ExprId) -> Option<u32> {
-        self.1
-            .and_then(|expansions| expansions.source_position(id))
-            .map(ExprId::get)
-    }
-    fn has_control_expansions(&self) -> bool {
-        self.1
-            .is_some_and(|expansions| !expansions.records().is_empty())
     }
 }
 
@@ -570,14 +555,6 @@ fn boxed<T>(
     }
     Ok(v)
 }
-fn original_decode_header(input: &wire::ExpressionControl) -> Result<(), ControlCodecError> {
-    if input.regions.len() > MAX_CONTROL_DEFINITIONS
-        || input.uses.len() > MAX_CONTROL_USE_REFERENCES
-    {
-        return Err(ExpressionControlFlowError::TooManyItems.into());
-    }
-    Ok(())
-}
 fn decode_parts_model_core(
     input: &wire::ExpressionControl,
     b: usize,
@@ -673,7 +650,7 @@ fn decode_expression_control_core(
     let flow = ExpressionControlFlow::try_new_in(
         regions,
         uses,
-        &UnitDefinitions(definitions, expansions),
+        &UnitDefinitions(definitions),
         &mut |facts| {
             child = *facts;
             match model.gate_with(*facts, admit) {
@@ -778,7 +755,7 @@ pub(crate) fn decode_expression_control_with_creator_observed_in<
         ExpressionControlFlow::try_new_with_creator_in(
             regions,
             uses,
-            &UnitDefinitions(definitions, Some(expansions)),
+            &UnitDefinitions(definitions),
             &mut temporary,
             &mut retained,
             work,
@@ -791,7 +768,7 @@ pub(crate) fn decode_expression_control_with_creator_observed_in<
         ExpressionControlFlow::try_new_with_single_creator_in(
             regions,
             uses,
-            &UnitDefinitions(definitions, Some(expansions)),
+            &UnitDefinitions(definitions),
             creation,
             work,
         )
@@ -1067,7 +1044,6 @@ fn project_decode_core<P: ControlPartsProjection>(
 ) -> Result<ControlProjectionParts, P::Error> {
     projection.gate(m)?;
     (|| {
-        original_decode_header(input)?;
         let mut references = input.uses.len();
         for invocation in &input.uses {
             references = references
@@ -1075,11 +1051,6 @@ fn project_decode_core<P: ControlPartsProjection>(
                 .ok_or(ControlCodecError::Flow(
                     ExpressionControlFlowError::TooManyItems,
                 ))?;
-            if references > MAX_CONTROL_USE_REFERENCES {
-                return Err(
-                    ControlCodecError::Flow(ExpressionControlFlowError::TooManyItems).into(),
-                );
-            }
             m.counts[1] = references;
             m.resources
                 .buffer::<ExpressionUseId>(invocation.argument_use_ids.len(), 2)

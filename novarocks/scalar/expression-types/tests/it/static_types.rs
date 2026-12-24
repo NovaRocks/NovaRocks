@@ -91,7 +91,7 @@ fn checked(
     demand: EvaluationDemand,
     control: &Control,
 ) -> Result<(BoundExprSet, ExprId), UnitError> {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let definitions: Vec<_> = inputs
         .iter()
         .enumerate()
@@ -450,7 +450,7 @@ fn checked_cast(
     unused: bool,
 ) -> Result<(BoundExprSet, ExprId), UnitError> {
     let input = ValueId::new(0);
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let child = builder.add(None, source.clone(), source_kind).unwrap();
     let cast = builder
         .add(
@@ -736,7 +736,7 @@ fn physical_nary_source_rejects_integer_children_and_nullable_result_narrowing()
 #[test]
 fn case_without_else_cannot_claim_a_nonnullable_result() {
     for simple in [false, true] {
-        let mut b = BoundExprSetBuilder::new(limits());
+        let mut b = BoundExprSetBuilder::new();
         let mut pools = ConstantPools::empty();
         let mut values = vec![(ValueId::new(0), boolean(true))];
         let (operand, when) = if simple {

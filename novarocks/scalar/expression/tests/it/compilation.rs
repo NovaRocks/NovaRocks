@@ -85,11 +85,6 @@ fn policy_fixture() -> novarocks_constant_types::ConstantPolicy {
         max_library_validation_bytes: 67_108_864,
     }
 }
-fn limits() -> UnitLimits {
-    UnitLimits {
-        expression_semantic_depth: MAX_CONTROL_DEPTH,
-    }
-}
 fn int(nullable: bool) -> ValueType {
     ValueType::new(DataType::Int64, nullable)
 }
@@ -97,7 +92,7 @@ fn boolean(nullable: bool) -> ValueType {
     ValueType::new(DataType::Boolean, nullable)
 }
 fn builder() -> BoundExprSetBuilder {
-    BoundExprSetBuilder::new(limits())
+    BoundExprSetBuilder::new()
 }
 fn finish(b: BoundExprSetBuilder, ports: Vec<ExprPort>) -> BoundExprSet {
     let c = Control::good();
@@ -806,10 +801,18 @@ fn nested_lambda_bodies_read_each_outer_value_from_its_own_source() {
 }
 
 #[test]
-fn nested_lambda_compilation_requests_grow_with_the_layer_count() {
+fn deep_lambda_bodies_reading_every_layer_compile_in_proportion_and_evaluate() {
     use crate::catalogue::{Collection, Numeric, Value, installed};
-    use novarocks_expression::testkit::expression_text::{
-        TextColumn, TextContext, type_expression_text,
+    use arrow::{
+        array::{Array, BooleanArray, ListArray, types::Int32Type},
+        record_batch::RecordBatch,
+    };
+    use novarocks_expression::testkit::{
+        CallbackControl, CountingAllocator, PassThroughCallHost,
+        expression_text::{TextColumn, TextContext, type_expression_text},
+    };
+    use novarocks_functions::{
+        KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, Selection,
     };
 
     let columns = [TextColumn {
@@ -828,13 +831,20 @@ fn nested_lambda_compilation_requests_grow_with_the_layer_count() {
         decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
         parameters: &parameters,
     };
+    let items = ListArray::from_iter_primitive::<Int32Type, _, _>([
+        Some(vec![Some(1)]),
+        Some(vec![Some(0)]),
+        Some(vec![None]),
+        Some(vec![]),
+        None,
+    ]);
     // The innermost body reads the parameter of every layer once.
     let requested = |layers: usize| {
         let mut text = (1..=layers)
             .map(|layer| format!("x{layer}"))
             .collect::<Vec<_>>()
             .join(" + ");
-        text.push_str(" > 0");
+        text.push_str(&format!(" = {layers}"));
         for layer in (1..=layers).rev() {
             text = format!("any_match(items, x{layer} -> {text})");
         }
@@ -850,7 +860,7 @@ fn nested_lambda_compilation_requests_grow_with_the_layer_count() {
         let [mut temporary, mut retained] = [factory.scope(), factory.scope()];
         let mut work =
             CompileCheckpoints::try_new(control.as_ref(), CompilePhase::LowerProgram).unwrap();
-        compile_expr_set(
+        let program = compile_expr_set(
             typed.unit(),
             typed.environment(),
             ScopeLayouts {
@@ -868,9 +878,44 @@ fn nested_lambda_compilation_requests_grow_with_the_layer_count() {
         )
         .unwrap();
         work.finish().unwrap();
-        factory.events.lock().unwrap().iter().sum::<usize>()
+        let bytes = factory.events.lock().unwrap().iter().sum::<usize>();
+
+        let schema = program.scope(RootScope::Port(0)).unwrap().schema().clone();
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(items.clone())]).unwrap();
+        let evaluation = CallbackControl::bounded(
+            KernelFailure::Cancelled,
+            usize::MAX,
+            "evaluation never waits",
+        );
+        let mut instance = CompiledExpressionInstance::try_new_with_allocator(
+            program,
+            RootOrdinal::new(0),
+            &evaluation,
+            Some(Arc::new(CountingAllocator::new(usize::MAX))),
+        )
+        .unwrap();
+        let selection = Selection::all(batch.num_rows());
+        let output = instance
+            .evaluate(
+                EvaluationInput::Batch {
+                    batch: &batch,
+                    source: None,
+                },
+                ScalarInvocationScope::new(selection, selection),
+                ScalarInvocationActivation::Activated,
+                &evaluation,
+                &mut PassThroughCallHost,
+            )
+            .unwrap();
+        assert!(output.errors().is_empty(), "{layers} layers");
+        assert_eq!(
+            output.values().to_data(),
+            BooleanArray::from(vec![Some(true), Some(false), None, Some(false), None]).to_data(),
+            "{layers} layers"
+        );
+        bytes
     };
-    let bytes = [6, 12, 24].map(requested);
+    let bytes = [500, 1_000, 2_000].map(requested);
     for pair in bytes.windows(2) {
         assert!(2 * pair[1] <= 5 * pair[0], "requested bytes: {bytes:?}");
     }
@@ -1509,9 +1554,6 @@ fn missing_pool_bad_ordinal_and_full_source_mismatch_keep_original_owner() {
 
 struct Definitions(Vec<ExprId>);
 impl ExpressionDefinitionMembership<ExprId> for Definitions {
-    fn definition_count(&self) -> usize {
-        self.0.len()
-    }
     fn contains_definition(&self, id: ExprId) -> bool {
         self.0.contains(&id)
     }
@@ -1594,7 +1636,7 @@ fn neutral_parts_preserve_sparse_non_dfs_use_ids_and_root_specific_port_bindings
         BTreeMap::new(),
         BTreeMap::new(),
     );
-    let unit = BoundExprSet::try_from_parts_in(parts, limits(), &mut work).unwrap();
+    let unit = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     assert_eq!(
         unit.root_use_ids(),
@@ -3360,7 +3402,6 @@ fn sparse_non_dfs_nested_shared_calls_keep_actual_edges_claims_and_compile_prefi
             claims,
             sealed.requests().clone(),
         ),
-        limits(),
         &mut work,
     )
     .unwrap();
@@ -3396,7 +3437,6 @@ fn sparse_non_dfs_nested_shared_calls_keep_actual_edges_claims_and_compile_prefi
                 unit.claims().clone(),
                 unit.requests().clone(),
             ),
-            limits(),
             &mut work,
         );
         if matches!(&out, Err(UnitError::Control(_))) {
