@@ -21,7 +21,7 @@
 use super::family_fixture::{
     FixtureControl, cell, compile, constant_policy, int64_rows, package, run, try_run,
 };
-use crate::exec::pipeline::test_driver::TestDriver;
+use crate::exec::pipeline::{operator_exit::test_support::ExitProbe, test_driver::TestDriver};
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use arrow::array::{Array, ArrayRef, Int64Array};
@@ -783,7 +783,11 @@ fn compiled_generate_series_batch_allocation_refusal_is_observed_before_publicat
     assert_eq!(tracker.current(), prepared_bytes);
     assert_eq!(processor.drive().unwrap_err(), refusal);
     drop(processor);
-    operator.close().unwrap();
+    // The failed driver already began this exit.
+    assert_eq!(
+        ExitProbe::new().poll(operator.as_mut()),
+        std::task::Poll::Ready(Ok(()))
+    );
     drop(operator);
     assert_eq!(tracker.current(), 0);
 }

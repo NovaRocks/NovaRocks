@@ -86,5 +86,6 @@ curl -fsS -H "$USER_HEADER" "$FE/v1/query/$QID?pruned=true" |
 在[HTTP 练习](../clients/http.md)中，取消自己的等待查询后可按 ID 查到 `FAILED` 和 `USER_CANCELED`。运行中的普通查询也可用 `CALL system.runtime.kill_query('查询ID')`。先确认目标和授权，尤其避免把观察查询误当成业务查询。
 
 - 取消请求得到确认后，继续检查执行和清理。外部写入若已派发，先用快照、引用和目标数据判断结果，切勿靠取消返回码决定重复写入。
+- worker 日志出现 `connector writer cleanup failed` 时，可能有未提交的数据文件没有删掉。它们不在任何快照里，查询读不到。先确认没有提交未决的写入，再按 Iceberg 的[孤儿文件回收](../connectors/iceberg/maintenance.md)处理，不要手工按文件名删除。
 - 正常停机先摘除入口，再停 FE，最后停 BE。对照 `client_drain_started` 之后的进度和等待时间。如果日志出现 `NOVAROCKS_ROLE_FINAL_TIMEOUT`，即使进程返回码为 0 也应保留排空和最终清理的完整日志。
 - 确认安装目录对应进程已停、监听已释放。重启后核对进程 ID 已变化、全部预期节点恢复资格，再读实际业务表。遇到持续未退出工作时记录[终止后指标](metrics-migration.md#查询停止后仍在运行的工作)与节点时间。

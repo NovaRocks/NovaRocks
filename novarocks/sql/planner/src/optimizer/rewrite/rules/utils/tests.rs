@@ -73,33 +73,6 @@ fn unset_column_ref_collects_nothing() {
     assert!(result.is_empty(), "UNSET must be excluded from the result");
 }
 
-#[test]
-fn scalar_column_ref_strict_collects_its_id() {
-    let id = ColumnId::new_for_test(42);
-    let mut arena = ScalarArena::new();
-    let expr = arena.intern(
-        ScalarNode::ColumnRef(id),
-        novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-    );
-
-    let result = collect_scalar_column_id_refs_strict(&arena, expr)
-        .expect("resolved scalar column refs should be collected");
-
-    assert_eq!(result.len(), 1);
-    assert!(result.contains(&id));
-}
-
-#[test]
-fn scalar_unset_column_ref_strict_returns_none() {
-    let mut arena = ScalarArena::new();
-    let expr = arena.intern(
-        ScalarNode::ColumnRef(ColumnId::UNSET),
-        novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-    );
-
-    assert!(collect_scalar_column_id_refs_strict(&arena, expr).is_none());
-}
-
 // -----------------------------------------------------------------------
 // collect_output_ids / collect_output_ids_ordered tests
 // -----------------------------------------------------------------------

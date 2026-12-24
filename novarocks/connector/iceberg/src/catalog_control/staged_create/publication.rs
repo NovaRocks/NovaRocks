@@ -1786,14 +1786,15 @@ mod tests {
             let snapshot = published.current_snapshot().unwrap();
             let io = fixture.prepared.staged.table.file_io();
             let statistics = published.statistics_for_snapshot(snapshot.snapshot_id()).unwrap();
-            let bodies = crate::stats_loader::StatsLoader::load_theta_bodies_from_file(
+            let bodies = crate::stats_loader::StatsLoader::load_theta_blobs(
                 &statistics.statistics_path,
+                &std::collections::BTreeSet::from([1]),
                 io,
             )
             .await
             .unwrap();
-            assert_eq!(bodies.len(), 1);
-            assert_eq!(bodies.get(&1).unwrap().as_slice(), statistics_body.as_ref());
+            assert_eq!(statistics.blob_metadata.len(), 1);
+            assert_eq!(bodies[&1].data(), statistics_body.as_ref());
             let list_bytes = io
                 .new_input(snapshot.manifest_list())
                 .unwrap()

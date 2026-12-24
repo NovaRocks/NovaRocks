@@ -32,6 +32,7 @@ mod distributed_limit;
 mod limit_zero;
 pub(super) mod single_attempt;
 mod task_protocol_fences;
+mod unreachable_peer;
 mod worker_partition;
 
 const REQUIRED_BACKENDS: usize = 3;
@@ -82,6 +83,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(NoEffectReadAfterBackendExit::default()),
         Box::new(worker_partition::LiveWorkerPartition::default()),
         Box::new(data_outage::DataOutage::default()),
+        Box::new(unreachable_peer::UnreachablePeerLocalExit::default()),
         Box::new(limit_zero::LimitZeroUnknownSender::default()),
         Box::new(distributed_limit::DistributedLimitStages::default()),
         Box::new(task_protocol_fences::CreateRejectedAfterApply::default()),

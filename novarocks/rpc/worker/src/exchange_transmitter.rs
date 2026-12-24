@@ -1,14 +1,17 @@
+use std::any::Any;
 use std::future::Future;
-use std::mem::ManuallyDrop;
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use novarocks_execution::runtime::task::io::ExchangeFrameTransmitter;
 #[cfg(novarocks_dev_controls)]
 use novarocks_execution::runtime::task::io::exchange::ExchangeSendTestPhase;
 use novarocks_execution::runtime::task::io::exchange_unit::ExchangeCallActivity;
+use novarocks_execution::runtime::task::io::{
+    ExchangeFrameTransmitter, TaskIoError, TaskIoErrorKind, TaskIoOperation,
+};
 
 use crate::rpc_client::PeerRpcFailure;
 use novarocks_proto::novarocks as proto;
@@ -33,7 +36,6 @@ pub struct ExchangeTestHooks {
 pub fn grpc_exchange_transmitter(
     runtime: WorkerDataRuntime,
     send_timeout: Duration,
-    capabilities: Arc<novarocks_worker::TaskInboundCapabilities>,
     #[cfg(novarocks_dev_controls)] test: Option<ExchangeTestHooks>,
 ) -> Arc<dyn ExchangeFrameTransmitter> {
     let grants = crate::exchange_grant_subscription::ExchangeGrantClients::new(
@@ -43,7 +45,6 @@ pub fn grpc_exchange_transmitter(
     Arc::new(GrpcExchangeFrameTransmitter {
         runtime,
         send_timeout,
-        capabilities,
         grants,
         #[cfg(novarocks_dev_controls)]
         test,
@@ -55,7 +56,6 @@ struct GrpcExchangeFrameTransmitter {
     test: Option<ExchangeTestHooks>,
     runtime: WorkerDataRuntime,
     send_timeout: Duration,
-    capabilities: Arc<novarocks_worker::TaskInboundCapabilities>,
     grants: Arc<crate::exchange_grant_subscription::ExchangeGrantClients>,
 }
 
@@ -182,33 +182,56 @@ struct ExchangeCallFuture<F> {
 }
 impl<F> ExchangeCallFuture<F> {
     fn finish(&mut self) {
-        // If capture destruction panics, retain the original activity instead
-        // of authoring a false exit while unwinding the remaining fields.
-        let activity = ManuallyDrop::new(self.activity.take());
+        // Declared before the captures, so it outlives them on every path.
+        let activity = self.activity.take();
         let mut future = self.future.take();
-        if let Some(owner) = activity
-            .as_ref()
-            .and_then(ExchangeCallActivity::task_memory)
-        {
-            if let Err(cause) = owner.run(|| drop(future.take())) {
-                activity
-                    .as_ref()
-                    .unwrap()
-                    .report_memory_binding_failure(cause);
-                drop(future.take());
-            }
-        } else {
-            match activity
-                .as_ref()
-                .and_then(ExchangeCallActivity::memory_observation)
+        let mut panicked = false;
+        let mut release = || {
+            if let Some(future) = future.take()
+                && let Err(payload) = catch_unwind(AssertUnwindSafe(|| drop(future)))
             {
-                Some(observation) => observation.run(|| drop(future)),
-                None => drop(future),
+                panicked = true;
+                discard_panic(payload);
+            }
+        };
+        if let Some(call) = &activity
+            && let Some(owner) = call.task_memory()
+        {
+            if let Err(cause) = owner.run(&mut release) {
+                call.report_memory_binding_failure(cause);
+                release();
+            }
+        } else if let Some(observation) = activity
+            .as_ref()
+            .and_then(ExchangeCallActivity::memory_observation)
+        {
+            observation.run(&mut release);
+        } else {
+            release();
+        }
+        if panicked {
+            const DETAIL: &str = "exchange call captures panicked while they were dropped";
+            tracing::warn!("{DETAIL}");
+            if let Some(activity) = &activity {
+                activity.report_cleanup(TaskIoError::new(
+                    TaskIoOperation::ExchangeTransmit,
+                    TaskIoErrorKind::Internal,
+                    DETAIL,
+                ));
             }
         }
-        drop(ManuallyDrop::into_inner(activity));
+        drop(activity);
     }
 }
+
+fn discard_panic(payload: Box<dyn Any + Send>) {
+    if let Err(secondary) = catch_unwind(AssertUnwindSafe(|| drop(payload))) {
+        // The payload's destructor panicked too. Leak what it raised, because
+        // dropping that may panic again.
+        std::mem::forget(secondary);
+    }
+}
+
 impl<F: Future<Output = ()>> Future for ExchangeCallFuture<F> {
     type Output = ();
 
@@ -249,17 +272,20 @@ impl<F> Drop for ExchangeCallFuture<F> {
 
 #[expect(
     clippy::disallowed_methods,
-    reason = "The original ExchangeCallActivity covers the transmitted future and its captures; see ADR-0218."
+    reason = "The original ExchangeCallActivity covers the transmitted future and its captures; only a send-bounded stop notice carries none; see ADR-0218."
 )]
 fn spawn_exchange_call(
     runtime: &WorkerDataRuntime,
-    activity: ExchangeCallActivity,
+    activity: Option<ExchangeCallActivity>,
     future: impl Future<Output = ()> + Send + 'static,
 ) -> tokio::task::JoinHandle<()> {
-    let observation = activity.memory_observation().cloned();
+    let observation = activity
+        .as_ref()
+        .and_then(ExchangeCallActivity::memory_observation)
+        .cloned();
     let build = || ExchangeCallFuture {
         future: Some(Box::pin(future)),
-        activity: Some(activity),
+        activity,
     };
     let call = match &observation {
         Some(observation) => observation.run(build),
@@ -299,7 +325,7 @@ impl novarocks_execution::runtime::task::io::exchange::ExchangeSendTestHold for 
             observer,
             stream,
         } = *self;
-        spawn_exchange_call(&runtime, activity, async move {
+        spawn_exchange_call(&runtime, Some(activity), async move {
             observe_grant_only(observer.as_deref(), stream, "dispatch_parked");
             tokio::select! {
                 biased;
@@ -548,7 +574,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         }
         let runtime = self.runtime.clone();
         let timeout = self.send_timeout;
-        spawn_exchange_call(&self.runtime, activity, async move {
+        spawn_exchange_call(&self.runtime, Some(activity), async move {
             #[cfg(novarocks_dev_controls)]
             if let Some(scope) = probe_hold {
                 observe_grant_only(observer.as_deref(), stream, "dispatch_parked");
@@ -673,8 +699,6 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             )));
             return;
         }
-        let stopping_one =
-            entries.len() == 1 && entries[0].operation == ExchangeDemandOperation::StopSender;
         let entries = entries
             .into_iter()
             .map(|entry| codec::DecodedExchangeDemandEntry {
@@ -716,24 +740,6 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         }
         // Encoding is complete before the asynchronous request takes over.
         drop(entries);
-        // Same-process routing still uses RPC for data and ordinary
-        // control. Only the exact installed route's stop proof discharges
-        // this already-stopped stream's debt locally.
-        if stopping_one
-            && first.source().task().query_execution_id()
-                == first.destination().query_execution_id()
-            && local
-                == Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(
-                    first.destination().worker_process_id(),
-                ))
-            && matches!(
-                self.capabilities.claim_stream(first),
-                Err(novarocks_worker::InboundFrameClaim::FailureStopped { .. })
-            )
-        {
-            done(ExchangeDemandCallOutcome::RouteRetired(first));
-            return;
-        }
         let runtime = self.runtime.clone();
         let timeout = self.send_timeout;
         #[cfg(novarocks_dev_controls)]
@@ -742,17 +748,9 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             .ok()
             .flatten()
             .and_then(|_| self.probe_observer(first).ok().flatten());
-        spawn_exchange_call(&self.runtime, activity, async move {
+        spawn_exchange_call(&self.runtime, Some(activity), async move {
             #[cfg(novarocks_dev_controls)]
-            observe_grant_only(
-                observer.as_deref(),
-                first,
-                if stopping_one {
-                    "stop_started"
-                } else {
-                    "demand_started"
-                },
-            );
+            observe_grant_only(observer.as_deref(), first, "demand_started");
             let outcome = async move {
                 let client = RpcClient::new_backend_endpoint(
                     runtime,
@@ -780,17 +778,77 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
             }
             .await;
             #[cfg(novarocks_dev_controls)]
-            observe_grant_only(
-                observer.as_deref(),
-                first,
-                if stopping_one {
-                    "stop_exited"
-                } else {
-                    "demand_exited"
-                },
-            );
+            observe_grant_only(observer.as_deref(), first, "demand_exited");
             done(outcome);
         });
+    }
+
+    fn notify_sender_stopped(
+        &self,
+        destination: &novarocks_execution::runtime::endpoint::RuntimeEndpoint,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
+    ) {
+        use novarocks_rpc_codec::exchange_unit_codec as codec;
+        if self.runtime.rpc_trust().local_process_identity()
+            != Some(novarocks_rpc_trust::RpcProcessIdentity::Worker(
+                stream.source().task().worker_process_id(),
+            ))
+        {
+            tracing::debug!(?stream, "exchange stop notice has a foreign sender process");
+            return;
+        }
+        #[cfg(novarocks_dev_controls)]
+        let observer = self
+            .grant_probe(stream)
+            .ok()
+            .flatten()
+            .and_then(|_| self.probe_observer(stream).ok().flatten());
+        let send = || {
+            let request = match codec::encode_demand_request(
+                &[codec::DecodedExchangeDemandEntry {
+                    stream,
+                    operation: codec::ExchangeDemandOperation::StopSender,
+                }],
+                FieldPath::root("outgoing_exchange_stop_notice"),
+            ) {
+                Ok(request) => request,
+                Err(error) => {
+                    tracing::debug!(?stream, ?error, "exchange stop notice was not encoded");
+                    return;
+                }
+            };
+            let runtime = self.runtime.clone();
+            let endpoint = destination.rpc_endpoint().clone();
+            let timeout = self.send_timeout;
+            spawn_exchange_call(&self.runtime, None, async move {
+                #[cfg(novarocks_dev_controls)]
+                observe_grant_only(observer.as_deref(), stream, "stop_started");
+                let result = RpcClient::new_backend_endpoint(
+                    runtime,
+                    endpoint,
+                    stream.destination().worker_process_id(),
+                )
+                .register_exchange_demand_async(request, timeout, CancellationToken::new())
+                .await;
+                #[cfg(novarocks_dev_controls)]
+                observe_grant_only(observer.as_deref(), stream, "stop_exited");
+                match result {
+                    Ok(response) => {
+                        let outcome = demand_outcome(&response, &[stream]);
+                        tracing::debug!(?stream, ?outcome, "exchange stop notice answered");
+                    }
+                    Err(failure) => {
+                        tracing::debug!(?stream, ?failure, "exchange stop notice failed");
+                    }
+                }
+            });
+        };
+        // The caller may be inside its Task's memory scope, which this notice
+        // can outlive. Charge its storage to the process transport instead.
+        match self.runtime.transport_memory_observation() {
+            Some(owner) => owner.run_service(send),
+            None => send(),
+        }
     }
 
     fn watch_unit_facts(
@@ -823,7 +881,7 @@ impl ExchangeFrameTransmitter for GrpcExchangeFrameTransmitter {
         activity: novarocks_execution::runtime::task::io::exchange_unit::ExchangeCallActivity,
         task: Box<dyn FnOnce() + Send + 'static>,
     ) -> Result<(), novarocks_execution_types::failure::FailureFact> {
-        spawn_exchange_call(&self.runtime, activity, async move {
+        spawn_exchange_call(&self.runtime, Some(activity), async move {
             tokio::time::sleep(delay).await;
             task();
         });

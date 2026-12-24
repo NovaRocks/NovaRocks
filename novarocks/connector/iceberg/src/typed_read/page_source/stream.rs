@@ -36,14 +36,13 @@ use std::task::{Context, Poll};
 use futures::Stream;
 use futures::future::BoxFuture;
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorPageStream, ConnectorPreparationControl, ConnectorPreparationExit,
-    ConnectorPreparationProgress, ConnectorTurn, Cooperate, FileReaderFirstBatch,
-    OwnedConnectorPageStream, PageSourceMetrics, SourcePage,
+    ConnectorPageStream, ConnectorPreparationControl, ConnectorPreparationProgress, ConnectorTurn,
+    Cooperate, FileReaderFirstBatch, OwnedConnectorPageStream, PageSourceMetrics, SourcePage,
 };
 use novarocks_connector_types::ConnectorError;
 use novarocks_fs::FileCancellation;
 
-use super::super::preparation::SuccessorPreparationGroup;
+use super::super::preparation::{SuccessorPreparationGroup, first_exit_error};
 use super::{
     AdmittedSplit, IcebergPageSourceRequest, IcebergParquetPageSource,
     IcebergPartitionOnlyPageSource, ParquetSplitRequest, admit_split, partition_only_source,
@@ -332,24 +331,15 @@ impl ConnectorPageStream for IcebergParquetPageStream {
         let successor_control = this.successor_control;
         let pending = this.pending_preparation_control;
         Box::pin(async move {
-            let preparation = async {
-                let successor = successor_control.wait_drained();
-                let promoted = async {
-                    match &pending {
-                        Some(control) => control.wait_drained().await,
-                        None => ConnectorPreparationExit::Exited,
-                    }
-                };
-                futures::future::join(successor, promoted).await
+            let promoted = async {
+                match &pending {
+                    Some(control) => control.wait_drained().await,
+                    None => Ok(()),
+                }
             };
-            let (successor, promoted) = preparation.await;
-            if matches!(successor, ConnectorPreparationExit::Unresolved(_))
-                || matches!(promoted, ConnectorPreparationExit::Unresolved(_))
-            {
-                // Preserve unresolved exit for Driver-managed preparation.
-                return futures::future::pending().await;
-            }
-            reader
+            let (successor, promoted) =
+                futures::future::join(successor_control.wait_drained(), promoted).await;
+            first_exit_error([reader, successor, promoted])
         })
     }
 }
@@ -403,15 +393,10 @@ impl ConnectorPageStream for IcebergPartitionOnlyPageStream {
             control.request_stop();
         }
         Box::pin(async move {
-            if let Some(control) = &pending
-                && matches!(
-                    control.wait_drained().await,
-                    ConnectorPreparationExit::Unresolved(_)
-                )
-            {
-                return futures::future::pending().await;
+            match &pending {
+                Some(control) => control.wait_drained().await,
+                None => Ok(()),
             }
-            Ok(())
         })
     }
 }

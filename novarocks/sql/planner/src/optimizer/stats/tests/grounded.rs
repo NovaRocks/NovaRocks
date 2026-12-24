@@ -428,7 +428,7 @@ fn null_safe_key_with_one_null_free_input_is_usable() {
     );
     check(
         derive(project(j, &[("k", col("l_key"))]), [a, b]),
-        20_000.,
+        10_000.,
         9.,
     );
 }
@@ -600,7 +600,8 @@ fn projected_expression_width_does_not_supply_a_join_distribution_estimate() {
         ],
     );
     assert_eq!(stats.avg_row_size(), 18.);
-    assert_eq!(stats.output_row_count, 12_500_000_000_000.);
+    // The cost estimate stands in the smaller unfiltered input for the count.
+    assert_eq!(stats.output_row_count, 50_000_000.);
     assert_eq!(stats.grounded_rows, GroundedRows::Unbounded);
 }
 

@@ -224,9 +224,11 @@ impl PreparedTask for ReaderTask {
     fn endpoints(&self) -> Arc<dyn TaskEndpoints> {
         self.0.clone()
     }
-    fn start(&self) {}
-    fn recover_activation(&self) {
-        self.0.complete(false)
+    fn start(&self) -> novarocks_worker::StartOutcome {
+        novarocks_worker::StartOutcome::Submitted
+    }
+    fn poll_unstarted(&self, _: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        std::task::Poll::Ready(())
     }
     fn finish_without_start(&self) {
         self.0.complete(false)

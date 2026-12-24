@@ -450,17 +450,6 @@ impl OperatorLifecycle for GenerateSeriesOperator {
     fn name(&self) -> &str {
         &self.name
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.cursor = None;
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
-    }
-    fn cancel(&mut self) {
-        self.failed = true;
-        self.cursor = None;
-    }
 }
 impl InputEncodingPolicy for GenerateSeriesOperator {}
 impl TransformKernel for GenerateSeriesOperator {

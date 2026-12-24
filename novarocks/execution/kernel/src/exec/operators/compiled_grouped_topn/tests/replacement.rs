@@ -143,7 +143,7 @@ fn compiled_grouped_topn_actual_storage_refuses_replacement_coexistence_and_new_
                 .unwrap_err(),
             first
         );
-        operator.close().unwrap();
+        exit_now(&mut operator, ExitReason::Failed).unwrap();
     }
 }
 
@@ -163,23 +163,13 @@ fn compiled_grouped_topn_populated_n_state_drop_cancel_and_host_refusal_release_
     let tracker = LayoutProbe::new("grouped-n-cancel");
     let mut operator = populated_n_consumer(&f, tracker.clone());
     assert!(tracker.current() > 0);
-    operator.cancel();
-    let closed = operator.drive_for_test(&RuntimeState::default()).unwrap();
-    assert!(matches!(closed.next, NextStep::Finished));
-    assert!(closed.output.is_none());
-    assert_eq!(tracker.current(), 0);
-    operator.close().unwrap();
-    assert!(
-        operator
-            .drive_for_test(&RuntimeState::default())
-            .map(|step| step.output)
-            .unwrap()
-            .is_none()
-    );
+    exit_now(&mut operator, ExitReason::Canceled).unwrap();
     assert!(
         operator.kernel_for_test().failed.is_none(),
         "mechanical exit does not invent a Task cancellation cause"
     );
+    drop(operator);
+    assert_eq!(tracker.current(), 0);
 
     let tracker = LayoutProbe::new("grouped-n-host-refusal");
     let mut operator = populated_n_consumer(&f, tracker.clone());
@@ -202,7 +192,7 @@ fn compiled_grouped_topn_populated_n_state_drop_cancel_and_host_refusal_release_
             .unwrap_err(),
         error
     );
-    operator.close().unwrap();
+    exit_now(&mut operator, ExitReason::Failed).unwrap();
 }
 
 // Remove one actual candidate under the same ownership rule as eviction.

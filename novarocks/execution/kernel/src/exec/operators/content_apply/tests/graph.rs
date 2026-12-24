@@ -60,6 +60,8 @@ use crate::{
         pipeline::executor::{
             PreparedPipelineExecution, prepare_compiled_program_with_sink_materializer,
         },
+        pipeline::operator::ExitReason,
+        pipeline::operator_exit::test_support::exit_now,
     },
     runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig,
@@ -1094,8 +1096,8 @@ fn run_content_apply_target_phase(verify_only: bool, withdraw: bool) {
         return;
     }
     handoff.close_consumer(0);
-    probe.begin_exit().unwrap();
-    tail.begin_exit().unwrap();
+    exit_now(probe.as_mut(), ExitReason::DemandEnded).unwrap();
+    exit_now(tail.as_mut(), ExitReason::DemandEnded).unwrap();
     let cause = summary.drive_for_test(&state).unwrap_err();
     assert_eq!(
         cause.failure_fact(),

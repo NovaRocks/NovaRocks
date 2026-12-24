@@ -15,401 +15,383 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_types::ConnectorError;
-use novarocks_connector_types::{Range, TupleDomain};
+use std::collections::BTreeMap;
+
+use novarocks_connector_types::{ConnectorError, Domain, Range, TupleDomain};
 
 use crate::iceberg::spec::{
-    FieldSummary, FormatVersion, ManifestContentType, ManifestFile, PartitionSpec, PrimitiveType,
-    Schema, StructType, TableMetadata, Transform, Type,
+    Datum, FieldSummary, FormatVersion, Literal, ManifestContentType, ManifestFile, PartitionSpec,
+    PrimitiveLiteral, PrimitiveType, Schema, Struct, StructType, TableMetadata, Transform, Type,
 };
 use crate::read_snapshot::owned_backing::ScanBacking;
 use crate::typed_read::IcebergColumnHandle;
 
+use super::domain_projection::connector_value_ref;
+use super::partition_pruning::decode_typed_bound;
 use super::partition_types::legal_partition_type_join;
 
 mod projection;
-use projection::{ScanSummaryBounds, may_match_range, variable_payload};
+pub(crate) use projection::{project_partition, promote};
 
-/// Request-local inclusive selection over a complete list's data descriptors.
-pub(crate) struct ScanManifestSelector<'a> {
-    metadata: &'a TableMetadata,
-    schema: &'a Schema,
-    predicate: &'a TupleDomain<IcebergColumnHandle>,
-    last_source: Option<(i32, Option<FieldTypes>)>,
+/// The partition values that can satisfy one scan's static predicate, kept
+/// per partition spec for as long as the scan is being planned.
+pub(crate) struct PartitionProjections<'scan> {
+    schema: &'scan Schema,
+    version: FormatVersion,
+    predicate: &'scan TupleDomain<IcebergColumnHandle>,
+    specs: BTreeMap<i32, SpecProjection>,
+    /// Manifest bounds can be decoded only with this evidence per source.
+    encodings: BTreeMap<i32, Option<SummaryEncoding>>,
+    backing: ScanBacking<'scan>,
+    /// Total bytes of the kept domains. The backing takes totals too.
+    retained: u64,
+    /// Steps left before the selection yields. Manifests share it because a
+    /// single manifest takes only a few steps.
+    remaining: usize,
 }
 
-impl<'a> ScanManifestSelector<'a> {
+pub(crate) struct SpecProjection {
+    spec: PartitionSpec,
+    partition_type: StructType,
+    fields: Vec<ProjectedField>,
+}
+
+/// A partition field that restricts the scan.
+struct ProjectedField {
+    index: usize,
+    source: i32,
+    transform: Transform,
+    partition: PrimitiveType,
+    domain: Domain,
+}
+
+impl<'scan> PartitionProjections<'scan> {
+    // A scheduler work quantum. The cursor remains inside the same open.
+    const STEPS_PER_POLL: usize = 64;
+
     pub(crate) fn new(
-        metadata: &'a TableMetadata,
-        schema: &'a Schema,
-        predicate: &'a TupleDomain<IcebergColumnHandle>,
+        schema: &'scan Schema,
+        version: FormatVersion,
+        predicate: &'scan TupleDomain<IcebergColumnHandle>,
+        backing: ScanBacking<'scan>,
     ) -> Self {
         Self {
-            metadata,
             schema,
+            version,
             predicate,
-            last_source: None,
+            specs: BTreeMap::new(),
+            encodings: BTreeMap::new(),
+            backing,
+            retained: 0,
+            remaining: Self::STEPS_PER_POLL,
         }
     }
 
-    pub(crate) async fn may_match<E>(
+    /// The partition type of a spec that a manifest was already tested with.
+    pub(crate) fn partition_type(&self, spec_id: i32) -> Option<&StructType> {
+        self.specs.get(&spec_id).map(|spec| &spec.partition_type)
+    }
+
+    /// Whether a data manifest can hold a matching file. `load` supplies the
+    /// spec and its resolved partition type once per spec.
+    pub(crate) async fn manifest_may_match<E>(
         &mut self,
+        metadata: &TableMetadata,
         manifest: &ManifestFile,
-        spec: &PartitionSpec,
-        partition_type: &StructType,
+        load: impl FnOnce() -> Result<(PartitionSpec, StructType), E> + Send,
         mut check: impl FnMut() -> Result<(), E> + Send,
-        backing: Option<&mut ScanBacking<'_>>,
         map_error: fn(ConnectorError) -> E,
     ) -> Result<bool, E> {
         if manifest.content != ManifestContentType::Data {
             return Ok(true);
         }
+        let spec_id = manifest.partition_spec_id;
+        self.step(&mut check).await?;
+        if !self.specs.contains_key(&spec_id) {
+            let mut projection = SpecProjection::new(load()?);
+            for index in 0..projection.spec.fields().len() {
+                self.step(&mut check).await?;
+                self.project_field(&mut projection, index)
+                    .map_err(map_error)?;
+            }
+            self.specs.insert(spec_id, projection);
+        }
+        let spec = &self.specs[&spec_id];
         let Some(summaries) = manifest.partitions.as_deref() else {
             return Ok(true);
         };
-        let fields = spec.fields();
-        let types = partition_type.fields();
-        if fields.is_empty() || summaries.len() != fields.len() || types.len() != fields.len() {
+        if summaries.len() != spec.partition_type.fields().len() {
             return Ok(true);
         }
-        let Some(domains) = self.predicate.domains() else {
-            // The caller has an earlier whole-domain fast path.
-            return Ok(true);
-        };
-        let mut work = ProjectionWork::new(&mut check, backing, map_error);
-        let summary = Summary {
-            spec,
-            partition_type,
-            fields: summaries,
-        };
-        for (column, domain) in domains {
-            work.step().await?;
-            if !column.is_base_column() || domain.is_all() {
-                continue;
-            }
-            let source = column.base_field_id();
-            if !summary.references(source, &mut work).await? {
-                continue;
-            }
-            let Some(types) = self.field_types(source, &mut work).await? else {
+        for field in &spec.fields {
+            let encoding = match self.encodings.get(&field.source) {
+                Some(encoding) => encoding,
+                None => {
+                    let encoding = SummaryEncoding::for_source(metadata, field.source, &mut check)?;
+                    self.encodings.entry(field.source).or_insert(encoding)
+                }
+            };
+            // Conflicting declarations leave the summary without a meaning.
+            let Some(encoding) = encoding else {
                 continue;
             };
-            if domain.null_allowed() && summary.null_may_match(source, &mut work).await? {
+            if !encoding
+                .may_match(&field.domain, &field.partition, &summaries[field.index])
+                .map_err(map_error)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    pub(crate) fn predicate(&self) -> &'scan TupleDomain<IcebergColumnHandle> {
+        self.predicate
+    }
+
+    /// The projection used to test files, shared with the manifest selection.
+    pub(crate) fn for_files(
+        &mut self,
+        spec_id: i32,
+        load: impl FnOnce() -> Result<(PartitionSpec, StructType), ConnectorError>,
+    ) -> Result<&SpecProjection, ConnectorError> {
+        if !self.specs.contains_key(&spec_id) {
+            let mut projection = SpecProjection::new(load()?);
+            for index in 0..projection.spec.fields().len() {
+                self.project_field(&mut projection, index)?;
+            }
+            self.specs.insert(spec_id, projection);
+        }
+        Ok(&self.specs[&spec_id])
+    }
+
+    async fn step<E>(&mut self, check: &mut impl FnMut() -> Result<(), E>) -> Result<(), E> {
+        check()?;
+        if self.remaining == 0 {
+            tokio::task::yield_now().await;
+            check()?;
+            self.remaining = Self::STEPS_PER_POLL;
+        }
+        self.remaining -= 1;
+        Ok(())
+    }
+
+    /// Keep one partition field's values once their backing is admitted.
+    fn project_field(
+        &mut self,
+        projection: &mut SpecProjection,
+        index: usize,
+    ) -> Result<(), ConnectorError> {
+        let field = &projection.spec.fields()[index];
+        let (Some(partition), Some(declared), Some(domains)) = (
+            projection.partition_type.fields().get(index),
+            self.schema.field_by_id(field.source_id),
+            self.predicate.domains(),
+        ) else {
+            return Ok(());
+        };
+        let (Type::Primitive(resolved), Type::Primitive(declared)) =
+            (partition.field_type.as_ref(), declared.field_type.as_ref())
+        else {
+            return Ok(());
+        };
+        if partition.id != field.field_id {
+            return Ok(());
+        }
+        for (column, domain) in domains {
+            if !column.is_base_column()
+                || column.base_field_id() != field.source_id
+                || domain.is_all()
+            {
                 continue;
             }
+            let domain =
+                project_partition(field.transform, declared, self.version, resolved, domain)?;
+            let Some(domain) = domain.filter(|domain| !domain.is_all()) else {
+                continue;
+            };
+            let retained = self.retained.saturating_add(retained_bytes(&domain));
+            self.backing.reserve(retained)?;
+            self.retained = retained;
+            projection.fields.push(ProjectedField {
+                index,
+                source: field.source_id,
+                transform: field.transform,
+                partition: resolved.clone(),
+                domain,
+            });
+        }
+        Ok(())
+    }
+}
 
-            // A range or an IN point is an independent alternative. A single
-            // writer interpretation must agree with every transform of this
-            // source. Different interpretations are combined by union.
-            let mut column_matches = false;
-            for range in domain.values().ranges() {
-                work.step().await?;
-                if summary
-                    .range_may_match(source, &types, range, &mut work)
-                    .await?
-                {
-                    column_matches = true;
-                    break;
+impl SpecProjection {
+    fn new((spec, partition_type): (PartitionSpec, StructType)) -> Self {
+        Self {
+            spec,
+            partition_type,
+            fields: Vec::new(),
+        }
+    }
+
+    pub(crate) fn spec(&self) -> &PartitionSpec {
+        &self.spec
+    }
+
+    /// Whether a file with these resolved partition values can hold a match.
+    /// Identity values already took part in the column statistics.
+    pub(crate) fn file_may_match(
+        &self,
+        partition: Option<&Struct>,
+    ) -> Result<bool, ConnectorError> {
+        let Some(values) = partition.map(Struct::fields) else {
+            return Ok(true);
+        };
+        if values.len() != self.partition_type.fields().len() {
+            return Ok(true);
+        }
+        for field in &self.fields {
+            if field.transform == Transform::Identity {
+                continue;
+            }
+            let value = match &values[field.index] {
+                None => None,
+                Some(Literal::Primitive(value)) => {
+                    match connector_value_ref(value, &field.partition) {
+                        Some(value) => Some(value),
+                        None => continue,
+                    }
                 }
-            }
-            if !column_matches {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    async fn field_types<E>(
-        &mut self,
-        source: i32,
-        work: &mut ProjectionWork<'_, '_, E>,
-    ) -> Result<Option<FieldTypes>, E> {
-        if let Some((previous, result)) = &self.last_source
-            && *previous == source
-        {
-            return Ok(result.clone());
-        }
-        let types = FieldTypes::for_source(self.metadata, self.schema, source, work).await?;
-        self.last_source = Some((source, types.clone()));
-        Ok(types)
-    }
-}
-
-struct Summary<'a> {
-    spec: &'a PartitionSpec,
-    partition_type: &'a StructType,
-    fields: &'a [FieldSummary],
-}
-
-impl Summary<'_> {
-    async fn references<E>(
-        &self,
-        source: i32,
-        work: &mut ProjectionWork<'_, '_, E>,
-    ) -> Result<bool, E> {
-        for field in self.spec.fields() {
-            work.step().await?;
-            if field.source_id == source && supports_pruning(field.transform) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    async fn null_may_match<E>(
-        &self,
-        source: i32,
-        work: &mut ProjectionWork<'_, '_, E>,
-    ) -> Result<bool, E> {
-        for ((field, summary), partition) in self
-            .spec
-            .fields()
-            .iter()
-            .zip(self.fields)
-            .zip(self.partition_type.fields())
-        {
-            work.step().await?;
-            if field.source_id == source
-                && partition.id == field.field_id
-                && matches!(partition.field_type.as_ref(), Type::Primitive(_))
-                && supports_pruning(field.transform)
-                && !summary.contains_null
+                Some(_) => continue,
+            };
+            if !field
+                .domain
+                .overlaps_bounds(value.is_none(), value.is_some(), value, value)?
             {
                 return Ok(false);
             }
         }
         Ok(true)
     }
-
-    async fn range_may_match<E>(
-        &self,
-        source: i32,
-        types: &FieldTypes,
-        range: &Range,
-        work: &mut ProjectionWork<'_, '_, E>,
-    ) -> Result<bool, E> {
-        for writer in types.writers() {
-            let mut matches = true;
-            for ((field, summary), partition) in self
-                .spec
-                .fields()
-                .iter()
-                .zip(self.fields)
-                .zip(self.partition_type.fields())
-            {
-                work.step().await?;
-                if field.source_id != source || !supports_pruning(field.transform) {
-                    continue;
-                }
-                let Type::Primitive(partition_type) = partition.field_type.as_ref() else {
-                    continue;
-                };
-                if partition.id != field.field_id {
-                    continue;
-                }
-                let Ok(Type::Primitive(result)) = field
-                    .transform
-                    .result_type(&Type::Primitive(writer.clone()))
-                else {
-                    // This writer could not have used this known transform in
-                    // the descriptor's spec (for example DATE with hour).
-                    matches = false;
-                    break;
-                };
-                if legal_partition_type_join(types.version, partition_type, &result).is_none() {
-                    continue;
-                }
-                if matches!(field.transform, Transform::Bucket(_)) && range.single_value().is_none()
-                {
-                    continue;
-                }
-                work.reserve_range(partition_type, summary, field.transform, range)?;
-                let bounds = ScanSummaryBounds::new(
-                    partition_type,
-                    summary,
-                    types.has_narrow_encoding(partition_type),
-                );
-                if !may_match_range(field.transform, range, &types.query, &writer, &bounds) {
-                    matches = false;
-                    break;
-                }
-            }
-            if matches {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
 }
 
-fn supports_pruning(transform: Transform) -> bool {
-    !matches!(
-        transform,
-        Transform::Unknown | Transform::Void | Transform::Bucket(0) | Transform::Truncate(0)
-    ) && !matches!(transform, Transform::Bucket(width) | Transform::Truncate(width) if i32::try_from(width).is_err())
+fn retained_bytes(domain: &Domain) -> u64 {
+    let ranges = domain.values().ranges();
+    let payload = |range: &Range| {
+        let bounds = match range.single_value() {
+            // Both ends of a point share one payload.
+            Some(value) => [Some(value), None],
+            None => [range.low().value(), range.high().value()],
+        };
+        bounds
+            .into_iter()
+            .flatten()
+            .filter(|value| {
+                use novarocks_connector_types::ConnectorValue::{Fixed, Varbinary, Varchar};
+                matches!(value, Varchar(_) | Varbinary(_) | Fixed(_))
+            })
+            .map(|value| value.payload_bytes() as u64)
+            .sum::<u64>()
+    };
+    std::mem::size_of_val(ranges) as u64 + ranges.iter().map(payload).sum::<u64>()
 }
 
-#[derive(Clone)]
-struct FieldTypes {
-    version: FormatVersion,
-    query: PrimitiveType,
-    historical: PrimitiveType,
+/// Retained schema evidence for reading the summary bounds of one source.
+pub(crate) struct SummaryEncoding {
     has_int: bool,
     has_float: bool,
 }
 
-impl FieldTypes {
-    async fn for_source<E>(
+impl SummaryEncoding {
+    /// `None` when the retained declarations of the field do not agree.
+    pub(crate) fn for_source<E>(
         metadata: &TableMetadata,
-        schema: &Schema,
         source: i32,
-        work: &mut ProjectionWork<'_, '_, E>,
+        mut check: impl FnMut() -> Result<(), E>,
     ) -> Result<Option<Self>, E> {
-        let Some(field) = schema.field_by_id(source) else {
-            return Ok(None);
-        };
-        let Type::Primitive(query) = field.field_type.as_ref() else {
-            return Ok(None);
-        };
-        let version = metadata.format_version();
-        let mut history = Self {
-            version,
-            query: query.clone(),
-            historical: query.clone(),
+        let mut joined: Option<PrimitiveType> = None;
+        let mut encoding = Self {
             has_int: false,
             has_float: false,
         };
-        let mut found = false;
         for schema in metadata.schemas_iter() {
-            work.step().await?;
+            check()?;
             let Some(field) = schema.field_by_id(source) else {
                 continue;
             };
             let Type::Primitive(writer) = field.field_type.as_ref() else {
                 return Ok(None);
             };
-            let Some(join) = legal_partition_type_join(version, &history.historical, writer) else {
-                return Ok(None);
+            joined = match joined {
+                None => Some(writer.clone()),
+                Some(previous) => {
+                    let join =
+                        legal_partition_type_join(metadata.format_version(), &previous, writer);
+                    if join.is_none() {
+                        return Ok(None);
+                    }
+                    join
+                }
             };
-            history.historical = join;
-            history.has_int |= *writer == PrimitiveType::Int;
-            history.has_float |= *writer == PrimitiveType::Float;
-            found = true;
+            encoding.has_int |= *writer == PrimitiveType::Int;
+            encoding.has_float |= *writer == PrimitiveType::Float;
         }
-        Ok(found.then_some(history))
+        Ok(joined.map(|_| encoding))
     }
 
-    fn writers(&self) -> impl Iterator<Item = PrimitiveType> {
-        // A writer schema can be expired while its files remain live. The
-        // wider declaration does not prove that all live inputs were written
-        // with it. Width still needs retained evidence for decoding a bound.
-        let possible_predecessor = match self.historical {
-            PrimitiveType::Long => Some(PrimitiveType::Int),
-            PrimitiveType::Double => Some(PrimitiveType::Float),
-            PrimitiveType::Timestamp | PrimitiveType::TimestampNs
-                if self.version == FormatVersion::V3 =>
-            {
-                Some(PrimitiveType::Date)
-            }
-            _ => None,
-        };
-        [Some(self.historical.clone()), possible_predecessor]
-            .into_iter()
-            .flatten()
-    }
-
-    fn has_narrow_encoding(&self, partition: &PrimitiveType) -> bool {
-        match partition {
-            PrimitiveType::Long => self.has_int,
-            PrimitiveType::Double => self.has_float,
-            _ => false,
-        }
-    }
-}
-
-struct ProjectionWork<'a, 'request, E> {
-    check: &'a mut (dyn FnMut() -> Result<(), E> + Send),
-    backing: Option<&'a mut ScanBacking<'request>>,
-    map_error: fn(ConnectorError) -> E,
-    remaining: usize,
-    reserved: u64,
-}
-
-impl<'a, 'request, E> ProjectionWork<'a, 'request, E> {
-    fn new(
-        check: &'a mut (dyn FnMut() -> Result<(), E> + Send),
-        backing: Option<&'a mut ScanBacking<'request>>,
-        map_error: fn(ConnectorError) -> E,
-    ) -> Self {
-        Self {
-            check,
-            backing,
-            map_error,
-            remaining: Self::WORK_PER_POLL,
-            reserved: 0,
-        }
-    }
-
-    // A scheduler work quantum. The cursor remains inside the same open.
-    const WORK_PER_POLL: usize = 64;
-
-    async fn step(&mut self) -> Result<(), E> {
-        (self.check)()?;
-        if self.remaining == 0 {
-            tokio::task::yield_now().await;
-            (self.check)()?;
-            self.remaining = Self::WORK_PER_POLL;
-        }
-        self.remaining -= 1;
-        Ok(())
-    }
-
-    fn reserve_range(
-        &mut self,
-        ty: &PrimitiveType,
+    /// Whether the summarized partition values can include one of `domain`.
+    pub(crate) fn may_match(
+        &self,
+        domain: &Domain,
+        partition: &PrimitiveType,
         summary: &FieldSummary,
-        transform: Transform,
-        range: &Range,
-    ) -> Result<(), E> {
-        let bytes = |bound: &Option<crate::iceberg::spec::ByteBuf>| {
-            bound
-                .as_ref()
-                .map_or(0, |bytes: &crate::iceberg::spec::ByteBuf| {
-                    bytes.len() as u64
-                })
-        };
-        let summary_bytes = if matches!(
-            ty,
-            PrimitiveType::String | PrimitiveType::Binary | PrimitiveType::Fixed(_)
-        ) {
-            bytes(&summary.lower_bound).saturating_add(bytes(&summary.upper_bound))
+    ) -> Result<bool, ConnectorError> {
+        let floating = matches!(partition, PrimitiveType::Float | PrimitiveType::Double);
+        // SQL can place NaN above regular numbers, while Iceberg bounds
+        // describe only the ordinary values.
+        let decoded = if floating && summary.contains_nan != Some(false) {
+            None
         } else {
-            0
+            let decode = |bound: &Option<crate::iceberg::spec::ByteBuf>| {
+                self.decode(partition, bound.as_ref()?)
+            };
+            decode(&summary.lower_bound).zip(decode(&summary.upper_bound))
         };
-        let value_bytes = [range.low().value(), range.high().value()]
-            .into_iter()
-            .flatten()
-            .map(variable_payload)
-            .max()
-            .unwrap_or(0);
-        // The decoded pair stays live while a literal and its truncated
-        // projection coexist. Bucket/Truncate each box one u32 in the SDK.
-        let temporary = match transform {
-            Transform::Truncate(_) => value_bytes
-                .saturating_mul(2)
-                .saturating_add(size_of::<u32>() as u64),
-            Transform::Bucket(_) => value_bytes.saturating_add(size_of::<u32>() as u64),
-            _ => value_bytes,
-        };
-        let peak = summary_bytes.saturating_add(temporary);
-        if peak > self.reserved
-            && let Some(backing) = &mut self.backing
-        {
-            backing.reserve(peak).map_err(self.map_error)?;
-            (self.check)()?;
-            self.reserved = peak;
+        let bounds = decoded.as_ref().and_then(|(lower, upper)| {
+            let lower = connector_value_ref(lower.literal(), partition)?;
+            let upper = connector_value_ref(upper.literal(), partition)?;
+            (!lower.try_compare_same_type(&upper)?.is_gt()).then_some((lower, upper))
+        });
+        let (lower, upper) = bounds.unzip();
+        domain.overlaps_bounds(summary.contains_null, true, lower, upper)
+    }
+
+    fn decode(&self, ty: &PrimitiveType, bytes: &[u8]) -> Option<Datum> {
+        match ty {
+            PrimitiveType::Long if bytes.len() == 4 && !self.has_int => return None,
+            PrimitiveType::Double if bytes.len() == 4 && !self.has_float => return None,
+            PrimitiveType::Decimal { .. }
+                if bytes.is_empty() || bytes.len() > size_of::<i128>() =>
+            {
+                return None;
+            }
+            // There is no portable total order of UUID bounds across writers.
+            PrimitiveType::Uuid => return None,
+            _ => {}
         }
-        Ok(())
+        let datum = decode_typed_bound(ty, bytes)?;
+        if datum.is_nan() {
+            return None;
+        }
+        if let (PrimitiveType::Decimal { precision, .. }, PrimitiveLiteral::Int128(unscaled)) =
+            (ty, datum.literal())
+        {
+            let limit = 10i128.checked_pow(*precision)?;
+            if unscaled.unsigned_abs() >= limit as u128 {
+                return None;
+            }
+        }
+        Some(datum)
     }
 }
 

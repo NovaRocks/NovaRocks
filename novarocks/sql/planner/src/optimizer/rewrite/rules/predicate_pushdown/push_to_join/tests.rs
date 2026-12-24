@@ -341,4 +341,353 @@ fn throwing_decimal_filter_stays_above_join_while_try_cast_can_push() {
     }
 }
 
+fn binary(op: BinOp, left: TypedExpr, right: TypedExpr) -> TypedExpr {
+    crate::common::binary_operator::test_operator(
+        op,
+        left,
+        right,
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+    )
+}
+
+/// `column * 2 > 3`, which can overflow.
+fn risky_product(column: TypedExpr) -> TypedExpr {
+    binary(
+        BinOp::Gt,
+        binary(BinOp::Mul, column, int_lit(2)),
+        int_lit(3),
+    )
+}
+
+/// `100 / column > 10`, which can divide by zero.
+fn risky_quotient(column: TypedExpr) -> TypedExpr {
+    binary(
+        BinOp::Gt,
+        binary(BinOp::Div, int_lit(100), column),
+        int_lit(10),
+    )
+}
+
+fn is_null(column: TypedExpr) -> TypedExpr {
+    TypedExpr {
+        kind: ExprKind::IsNull {
+            expr: novarocks_sql_parser::ast::AstBox::new(column),
+            negated: false,
+        },
+        value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
+    }
+}
+
+fn intern_all<const N: usize>(arena: &mut ScalarArena, terms: [TypedExpr; N]) -> [ScalarId; N] {
+    terms.map(|term| {
+        intern_typed(
+            arena,
+            &term,
+            crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
+        )
+        .unwrap()
+    })
+}
+
+fn all_of(arena: &mut ScalarArena, terms: &[ScalarId]) -> Option<ScalarId> {
+    scalar_expr::combine_conjuncts(
+        arena,
+        terms.to_vec(),
+        crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
+    )
+    .unwrap()
+}
+
+fn join_on(
+    arena: &mut ScalarArena,
+    join_type: JoinKind,
+    on: &[ScalarId],
+    left: OptExpr,
+    right: OptExpr,
+) -> OptExpr {
+    OptExpr::new(
+        Operator::LogicalJoin(LogicalJoinOp {
+            naa_author: None,
+            join_type,
+            condition: all_of(arena, on),
+        }),
+        vec![left, right],
+    )
+}
+
+fn filter_by(arena: &mut ScalarArena, terms: &[ScalarId], input: OptExpr) -> OptExpr {
+    let predicate = all_of(arena, terms).expect("a filter has terms");
+    OptExpr::new(Operator::LogicalFilter(FilterOp { predicate }), vec![input])
+}
+
+fn terms(arena: &ScalarArena, predicate: Option<ScalarId>) -> Vec<ScalarId> {
+    let mut terms = Vec::new();
+    if let Some(predicate) = predicate {
+        scalar_expr::split_conjuncts(arena, predicate, &mut terms);
+    }
+    terms
+}
+
+/// Terms of the filter at `expr`, or none when another node is there.
+fn filter_terms(arena: &ScalarArena, expr: &OptExpr) -> Vec<ScalarId> {
+    match &expr.op {
+        Operator::LogicalFilter(filter) => terms(arena, Some(filter.predicate)),
+        _ => Vec::new(),
+    }
+}
+
+fn push_once(arena: ScalarArena, input: OptExpr) -> (Option<OptExpr>, RewriteContext<'static>) {
+    let mut ctx = make_ctx(arena);
+    let out = match PushDownPredicateJoin.apply(input, &mut ctx).unwrap() {
+        RewriteResult::Changed(out) => Some(out),
+        RewriteResult::Unchanged => None,
+        RewriteResult::Rejected(_) => panic!("the rule never rejects"),
+    };
+    (out, ctx)
+}
+
+fn push_to_fixpoint(input: OptExpr, ctx: &mut RewriteContext<'static>) -> OptExpr {
+    use crate::optimizer::rewrite::tree::rewrite_with_rule;
+    let mut current = input;
+    for _ in 0..8 {
+        let mut changed = false;
+        for rule in super::super::predicate_pushdown_rules() {
+            let (next, moved) = rewrite_with_rule(current, rule.as_ref(), ctx).unwrap();
+            current = next;
+            changed |= moved;
+        }
+        if !changed {
+            return current;
+        }
+    }
+    panic!("predicate pushdown must reach a fixpoint");
+}
+
+#[test]
+fn outer_join_moves_only_the_safe_terms_of_its_preserved_side() {
+    for (join_type, preserved) in [
+        (JoinKind::LeftOuter, Some(0)),
+        (JoinKind::RightOuter, Some(1)),
+        (JoinKind::FullOuter, None),
+    ] {
+        let mut arena = ScalarArena::new();
+        let [on] = intern_all(&mut arena, [eq(col("a", "k", 1), col("b", "k", 3))]);
+        let (x, k) = match join_type {
+            JoinKind::RightOuter => (col("b", "x", 4), col("b", "k", 3)),
+            _ => (col("a", "x", 2), col("a", "k", 1)),
+        };
+        let [product, key] = intern_all(&mut arena, [risky_product(x), eq(k, int_lit(5))]);
+        let join = join_on(
+            &mut arena,
+            join_type,
+            &[on],
+            scan("a", &[("k", 1), ("x", 2)]),
+            scan("b", &[("k", 3), ("x", 4)]),
+        );
+        let input = filter_by(&mut arena, &[product, key], join);
+        let (out, ctx) = push_once(arena, input);
+        let Some(side) = preserved else {
+            assert!(out.is_none(), "FULL JOIN keeps every WHERE term");
+            continue;
+        };
+        let out = out.expect("the key filter must move");
+        let arena = ctx.scalar_arena();
+        let arena = arena.borrow();
+        assert_eq!(filter_terms(&arena, &out), vec![product]);
+        let join = out.unary_input();
+        assert!(matches!(&join.op, Operator::LogicalJoin(op) if op.join_type == join_type));
+        assert_eq!(terms(&arena, join_condition(join)), vec![on]);
+        assert_eq!(filter_terms(&arena, join.child(side)), vec![key]);
+        assert!(matches!(join.child(1 - side).op, Operator::LogicalScan(_)));
+    }
+}
+
+#[test]
+fn right_join_keeps_unmovable_terms_in_written_order() {
+    let mut arena = ScalarArena::new();
+    let [on, unmatched, quotient, key] = intern_all(
+        &mut arena,
+        [
+            eq(col("a", "k", 1), col("b", "k", 3)),
+            is_null(col("a", "x", 2)),
+            risky_quotient(col("b", "w", 4)),
+            eq(col("b", "k", 3), int_lit(5)),
+        ],
+    );
+    let join = join_on(
+        &mut arena,
+        JoinKind::RightOuter,
+        &[on],
+        scan("a", &[("k", 1), ("x", 2)]),
+        scan("b", &[("k", 3), ("w", 4)]),
+    );
+    let input = filter_by(&mut arena, &[unmatched, quotient, key], join);
+    let (out, ctx) = push_once(arena, input);
+    let out = out.expect("the key filter must move");
+    let arena = ctx.scalar_arena();
+    let arena = arena.borrow();
+    assert_eq!(filter_terms(&arena, &out), vec![unmatched, quotient]);
+    assert_eq!(filter_terms(&arena, out.unary_input().right()), vec![key]);
+    assert!(filter_terms(&arena, out.unary_input().left()).is_empty());
+}
+
+#[test]
+fn full_join_keeps_interleaved_terms_untouched() {
+    let mut arena = ScalarArena::new();
+    let [on, a_key, quotient, a_null, b_key] = intern_all(
+        &mut arena,
+        [
+            eq(col("a", "k", 1), col("b", "k", 3)),
+            eq(col("a", "k", 1), int_lit(5)),
+            risky_quotient(col("b", "w", 4)),
+            is_null(col("a", "x", 2)),
+            eq(col("b", "k", 3), int_lit(5)),
+        ],
+    );
+    let join = join_on(
+        &mut arena,
+        JoinKind::FullOuter,
+        &[on],
+        scan("a", &[("k", 1), ("x", 2)]),
+        scan("b", &[("k", 3), ("w", 4)]),
+    );
+    let input = filter_by(&mut arena, &[a_key, quotient, a_null, b_key], join);
+    assert!(push_once(arena, input).0.is_none());
+}
+
+#[test]
+fn comma_join_keys_reach_their_joins_past_a_fallible_term() {
+    let mut arena = ScalarArena::new();
+    let [ab, bc, product] = intern_all(
+        &mut arena,
+        [
+            eq(col("a", "k", 1), col("b", "k", 3)),
+            eq(col("b", "k", 3), col("c", "k", 4)),
+            risky_product(col("a", "x", 2)),
+        ],
+    );
+    let pair = join_on(
+        &mut arena,
+        JoinKind::Cross,
+        &[],
+        scan("a", &[("k", 1), ("x", 2)]),
+        scan("b", &[("k", 3)]),
+    );
+    let triple = join_on(
+        &mut arena,
+        JoinKind::Cross,
+        &[],
+        pair,
+        scan("c", &[("k", 4)]),
+    );
+    let input = filter_by(&mut arena, &[ab, product, bc], triple);
+    let mut ctx = make_ctx(arena);
+    let out = push_to_fixpoint(input, &mut ctx);
+
+    let arena = ctx.scalar_arena();
+    let arena = arena.borrow();
+    assert_eq!(filter_terms(&arena, &out), vec![product]);
+    let top = out.unary_input();
+    let bottom = top.left();
+    for (join, key) in [(top, bc), (bottom, ab)] {
+        assert!(matches!(&join.op, Operator::LogicalJoin(op) if op.join_type == JoinKind::Inner));
+        assert_eq!(terms(&arena, join_condition(join)), vec![key]);
+    }
+}
+
+#[test]
+fn unshareable_on_keeps_the_join_and_its_filter_as_written() {
+    for join_type in [
+        JoinKind::LeftOuter,
+        JoinKind::RightOuter,
+        JoinKind::FullOuter,
+        JoinKind::Cross,
+    ] {
+        let mut arena = ScalarArena::new();
+        let [on, quotient, a_key, b_key] = intern_all(
+            &mut arena,
+            [
+                eq(col("a", "k", 1), col("b", "k", 3)),
+                risky_quotient(col("b", "w", 4)),
+                eq(col("a", "k", 1), int_lit(5)),
+                eq(col("b", "k", 3), int_lit(5)),
+            ],
+        );
+        let join = join_on(
+            &mut arena,
+            join_type,
+            &[on, quotient],
+            scan("a", &[("k", 1)]),
+            scan("b", &[("k", 3), ("w", 4)]),
+        );
+        let input = filter_by(&mut arena, &[a_key, b_key], join);
+        assert!(push_once(arena, input).0.is_none(), "{join_type:?}");
+    }
+}
+
+#[test]
+fn semi_join_filter_is_still_judged_as_a_whole() {
+    let mut arena = ScalarArena::new();
+    let [on, product, key] = intern_all(
+        &mut arena,
+        [
+            eq(col("a", "k", 1), col("b", "k", 3)),
+            risky_product(col("a", "x", 2)),
+            eq(col("a", "k", 1), int_lit(5)),
+        ],
+    );
+    let join = join_on(
+        &mut arena,
+        JoinKind::LeftSemi,
+        &[on],
+        scan("a", &[("k", 1), ("x", 2)]),
+        scan("b", &[("k", 3)]),
+    );
+    let input = filter_by(&mut arena, &[product, key], join);
+    assert!(push_once(arena, input).0.is_none());
+}
+
+#[test]
+fn two_keys_against_one_column_filter_their_own_input_once() {
+    // The equality may already be there in either spelling.
+    for existing in [None, Some(false), Some(true)] {
+        let mut arena = ScalarArena::new();
+        let [xk, yk, xy, yx] = intern_all(
+            &mut arena,
+            [
+                eq(col("a", "x", 1), col("b", "k", 3)),
+                eq(col("a", "y", 2), col("b", "k", 3)),
+                eq(col("a", "x", 1), col("a", "y", 2)),
+                eq(col("a", "y", 2), col("a", "x", 1)),
+            ],
+        );
+        let mut a = scan("a", &[("x", 1), ("y", 2)]);
+        if let Some(swapped) = existing {
+            a = filter_by(&mut arena, &[if swapped { yx } else { xy }], a);
+        }
+        let join = join_on(
+            &mut arena,
+            JoinKind::Inner,
+            &[xk, yk],
+            a,
+            scan("b", &[("k", 3)]),
+        );
+        let mut ctx = make_ctx(arena);
+        let out = push_to_fixpoint(join, &mut ctx);
+
+        let arena = ctx.scalar_arena();
+        let arena = arena.borrow();
+        assert_eq!(terms(&arena, join_condition(&out)), vec![xk, yk]);
+        let Operator::LogicalScan(a) = &out.left().op else {
+            panic!("the equality must end in the scan");
+        };
+        let expected = if existing == Some(true) { yx } else { xy };
+        assert_eq!(a.predicates, vec![expected]);
+        let Operator::LogicalScan(b) = &out.right().op else {
+            panic!("nothing is implied for the other input");
+        };
+        assert!(b.predicates.is_empty());
+    }
+}
+
 mod selected_boolean_factor;

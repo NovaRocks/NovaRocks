@@ -35,6 +35,7 @@
 //!   recovery evidence. Marker absence during reconciliation is *not* proof of
 //!   non-commit, so an unresolved session stays unknown.
 
+mod incremental_statistics;
 mod logical_rows;
 pub(crate) use publication::WriteStatisticsPreparer;
 pub(in crate::commit) mod publication;
@@ -480,114 +481,6 @@ fn eager_proof_finalization(
             "Iceberg catalog commit proof does not match the eagerly staged snapshot",
         ))
     })
-}
-
-#[cfg(test)]
-async fn artifacts_for_staged_snapshot(
-    base: &crate::iceberg::table::Table,
-    staged: &TableMetadata,
-    target_ref: &str,
-    op_kind: CommitOpKind,
-    current: Vec<novarocks_connector_api::connector::StatisticsArtifactDraft>,
-) -> Result<Vec<novarocks_connector_api::connector::StatisticsArtifactDraft>, ConnectorError> {
-    let parent = crate::ref_snapshot::resolve_branch_head_snapshot_id(base.metadata(), target_ref)
-        .map_err(invalid)?;
-    artifacts_for_staged_metadata(
-        base.metadata(),
-        base.file_io(),
-        parent,
-        staged,
-        target_ref,
-        op_kind,
-        current,
-    )
-    .await
-}
-
-async fn artifacts_for_staged_metadata(
-    base: &TableMetadata,
-    file_io: &crate::iceberg::io::FileIO,
-    parent_id: Option<i64>,
-    staged_metadata: &TableMetadata,
-    target_ref: &str,
-    op_kind: CommitOpKind,
-    current: Vec<novarocks_connector_api::connector::StatisticsArtifactDraft>,
-) -> Result<Vec<novarocks_connector_api::connector::StatisticsArtifactDraft>, ConnectorError> {
-    if current.is_empty() || op_kind == CommitOpKind::FullRefresh {
-        return Ok(current);
-    }
-    let Some(parent_id) = parent_id else {
-        return Ok(current);
-    };
-    let parent_is_empty = base
-        .snapshot_by_id(parent_id)
-        .and_then(|snapshot| {
-            snapshot
-                .summary()
-                .additional_properties
-                .get("total-records")
-        })
-        .and_then(|value| value.parse::<u64>().ok())
-        == Some(0);
-    if parent_is_empty {
-        return Ok(current);
-    }
-    let Some(parent_statistics) = base.statistics_for_snapshot(parent_id) else {
-        // A non-empty parent without an artifact for a field cannot prove
-        // whole-table coverage for that field after append.
-        return Ok(Vec::new());
-    };
-    let parent_bodies = crate::stats_loader::StatsLoader::load_theta_bodies_from_file(
-        &parent_statistics.statistics_path,
-        file_io,
-    )
-    .await
-    .map_err(corrupt)?;
-    let parent_snapshot = base
-        .snapshot_by_id(parent_id)
-        .ok_or_else(|| corrupt(format!("Iceberg parent snapshot {parent_id} is absent")))?;
-    let current_snapshot = staged_metadata
-        .snapshot_by_id(
-            crate::ref_snapshot::resolve_branch_head_snapshot_id(staged_metadata, target_ref)
-                .map_err(corrupt)?
-                .ok_or_else(|| corrupt("staged Iceberg snapshot is absent"))?,
-        )
-        .ok_or_else(|| corrupt("staged Iceberg snapshot is absent"))?;
-    let parent_schema = parent_snapshot
-        .schema(base)
-        .map_err(|error| corrupt(format!("resolve Iceberg parent statistics schema: {error}")))?;
-    let current_schema = current_snapshot
-        .schema(staged_metadata)
-        .map_err(|error| corrupt(format!("resolve staged Iceberg statistics schema: {error}")))?;
-
-    let mut merged = Vec::new();
-    for artifact in current {
-        let [field_id] = artifact.identity().input_fields() else {
-            return Err(corrupt(
-                "Iceberg Theta write artifact must identify exactly one field",
-            ));
-        };
-        let compatible = match (
-            parent_schema.field_by_id(*field_id),
-            current_schema.field_by_id(*field_id),
-        ) {
-            (Some(parent), Some(current)) => parent.field_type == current.field_type,
-            _ => false,
-        };
-        let Some(parent_body) = compatible.then(|| parent_bodies.get(field_id)).flatten() else {
-            continue;
-        };
-        let body = novarocks_iceberg_functions::union_compact_theta([
-            parent_body.as_slice(),
-            artifact.body().as_ref(),
-        ])
-        .map_err(|error| corrupt(error.to_string()))?;
-        merged.push(normalized_theta_artifact(
-            artifact.identity().clone(),
-            Bytes::from(body),
-        )?);
-    }
-    Ok(merged)
 }
 
 /// Immutable inputs that survive an eager OCC conflict.
@@ -2014,6 +1907,13 @@ pub(crate) fn session_plan_from_targets(
         handle.commit_op_kind(),
         CommitOpKind::FastAppend | CommitOpKind::FullRefresh
     ) && writes_rows;
+    // One choice for the whole session, against the base it was admitted on.
+    let statistics_columns = match statistics_metadata {
+        Some(metadata) if statistics_enabled && statistics_eligible => Some(
+            incremental_statistics::columns_to_compute(metadata, &handle),
+        ),
+        _ => None,
+    };
     let mut expectations = BTreeMap::new();
     // Every data target belongs to this one immutable table observation.
     let mut domains = None;
@@ -2034,7 +1934,7 @@ pub(crate) fn session_plan_from_targets(
                 &writer,
                 &input,
                 statistics_metadata.zip(domains.as_ref()),
-                statistics_enabled && statistics_eligible,
+                statistics_columns.as_ref(),
                 statistics_context,
             )?;
             if !statistics.is_empty() {
@@ -2163,7 +2063,7 @@ fn write_statistics_contract(
         &TableMetadata,
         &crate::scalar_integer_domain::ScalarIntegerDomains,
     )>,
-    enabled: bool,
+    columns: Option<&incremental_statistics::ComputedColumns>,
     context: Option<&novarocks_connector_api::connector::ConnectorRequestContext>,
 ) -> Result<WriteStatisticsContract, ConnectorError> {
     let Some(data_recipe) = writer.data() else {
@@ -2184,9 +2084,9 @@ fn write_statistics_contract(
             }
         }
     }
-    if !enabled {
+    let Some(columns) = columns else {
         return WriteStatisticsContract::try_new(input, Vec::new());
-    }
+    };
     let (metadata, domains) = metadata
         .ok_or_else(|| invalid("Iceberg collect-on-write requires authoritative table metadata"))?;
     let context = context
@@ -2234,7 +2134,9 @@ fn write_statistics_contract(
         else {
             continue;
         };
-        if !novarocks_iceberg_functions::supports_theta_input_type(field.data_type()) {
+        if !columns.includes(field_id)
+            || !novarocks_iceberg_functions::supports_theta_input_type(field.data_type())
+        {
             continue;
         }
         let input = StatisticsScanColumn::try_new(
@@ -4899,11 +4801,12 @@ mod eager_attempt_io_tests {
             .snapshot_for_ref("main")
             .unwrap()
             .snapshot_id();
-        let artifacts = artifacts_for_staged_snapshot(
-            &table,
+        let artifacts = incremental_statistics::artifacts_for_staged_metadata(
             &staged_metadata,
+            table.file_io(),
             "main",
             CommitOpKind::FastAppend,
+            incremental_statistics::sketch_scope(false),
             fixture.reusable.statistics_for_attempt(),
         )
         .await

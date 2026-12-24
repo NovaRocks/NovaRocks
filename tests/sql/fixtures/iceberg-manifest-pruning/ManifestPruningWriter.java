@@ -64,12 +64,13 @@ public final class ManifestPruningWriter {
     }
 
     Table create(String name, Type source, String transform, int width) {
-        String column = transform.equals("truncate") ? "x" : "ts";
+        String column = source instanceof Types.TimestampType ? "ts" : "x";
         Schema schema = new Schema(Types.NestedField.required(1, column, source),
             Types.NestedField.required(2, "payload", Types.StringType.get()));
         var spec = PartitionSpec.builderFor(schema);
         switch (transform) {
             case "truncate" -> spec.truncate(column, width);
+            case "bucket" -> spec.bucket(column, width);
             case "day" -> spec.day(column);
             case "hour" -> spec.hour(column);
             default -> throw new IllegalArgumentException(transform);
@@ -157,6 +158,22 @@ public final class ManifestPruningWriter {
         var hour = create("wrapped_hour", ts, "hour", 0);
         facts.put("wrapped_hour", List.of(append(hour, 7_730_941_132_800_000_000L, "needle", Integer.MIN_VALUE),
             append(hour, 86_400_000_000L, "later", 24)));
+
+        var bucketed = create("bucketed_integer", ints, "bucket", 16);
+        facts.put("bucketed_integer", List.of(append(bucketed, 42, "needle", 14),
+            append(bucketed, 34, "other_bucket", 3)));
+
+        // 2026-05-03 09:00:00 and 08:30:00.
+        var recent = create("recent_hour", ts, "hour", 0);
+        facts.put("recent_hour", List.of(append(recent, 1_777_798_800_000_000L, "needle", 493_833),
+            append(recent, 1_777_797_000_000_000L, "earlier", 493_832)));
+
+        // 1969-12-31 00:00:00.999999 and 12:00:00. Iceberg Java 1.12.0 subtracts one day too
+        // many from the first value. A release with the fix fails the partition check in append;
+        // then write partition -2 explicitly instead of taking it from the transform.
+        var fraction = create("fractional_negative_day", ts, "day", 0);
+        facts.put("fractional_negative_day", List.of(append(fraction, -86_399_000_001L, "needle", -2),
+            append(fraction, -43_200_000_000L, "noon", -1)));
 
         var mixed = create("promoted_integer", ints, "truncate", 1_500_000_000);
         var old = append(mixed, 1_000_000_000, "old_int", 1_294_967_296);

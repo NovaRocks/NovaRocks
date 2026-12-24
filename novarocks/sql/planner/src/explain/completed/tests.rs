@@ -213,10 +213,10 @@ fn table_rows(
     rows: u64,
 ) -> DmlStatisticsEvidence {
     use novarocks_connector_types::{
-        StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence,
-        StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
-        StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsMissing,
-        StatisticsMissingKind, StatisticsNumericNature, StatisticsRowCoverage,
+        StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric,
+        StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
+        StatisticsMetricValue, StatisticsMissing, StatisticsMissingKind, StatisticsNumericNature,
+        StatisticsRowCoverage,
     };
     let basis = StatisticsDataVersion::new(bytes::Bytes::from_static(b"cte-version"));
     let metrics = need
@@ -232,7 +232,6 @@ fn table_rows(
                             basis.clone(),
                             StatisticsMetricSource::CurrentManifest,
                             StatisticsNumericNature::Exact,
-                            StatisticsBasisRelation::Identical,
                         ))
                     }
                     _ => StatisticsMetricState::Missing(StatisticsMissing {

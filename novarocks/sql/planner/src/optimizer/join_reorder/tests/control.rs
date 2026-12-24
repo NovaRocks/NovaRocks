@@ -1,0 +1,77 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+//! A stop request ends the pass with its own error, wherever it arrives.
+
+use super::*;
+use novarocks_scalar_types::CompileControlError;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+struct StopAt {
+    calls: AtomicUsize,
+    at: usize,
+    error: CompileControlError,
+}
+
+impl PureCompileControl for StopAt {
+    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
+        if self.calls.fetch_add(1, Ordering::Relaxed) == self.at {
+            return Err(self.error.clone());
+        }
+        Ok(())
+    }
+}
+
+fn run(at: usize, error: CompileControlError) -> (Result<(), SqlCompileError>, usize, Memo) {
+    let mut arena = ScalarArena::new();
+    let plan = keyed(&mut arena, 4, &star(4));
+    let (mut memo, root) = memo_of(arena, &plan);
+    known_rows(&mut memo, 1000.);
+    let control = StopAt {
+        calls: AtomicUsize::new(0),
+        at,
+        error,
+    };
+    let result = reorder_joins(&mut memo, root, 8, &no_statistics(), &control).map(|_| ());
+    (result, control.calls.into_inner(), memo)
+}
+
+#[test]
+fn stop_requests_keep_their_kind_at_the_entry_in_the_middle_and_at_the_end() {
+    let (result, calls, _) = run(usize::MAX, CompileControlError::Cancelled);
+    result.unwrap();
+    assert!(calls > 20);
+    for error in [
+        CompileControlError::Cancelled,
+        CompileControlError::DeadlineExceeded,
+        CompileControlError::ResourceExhausted,
+    ] {
+        for at in [0, calls / 2, calls - 1] {
+            let (result, _, memo) = run(at, error.clone());
+            let expected = SqlCompileError::from(error.clone());
+            assert_eq!(
+                format!("{:?}", result.unwrap_err()),
+                format!("{expected:?}")
+            );
+            for group in &memo.groups {
+                if let Some(props) = &group.logical_props {
+                    assert!(props.row_count.is_finite());
+                    assert!(!props.output_columns.is_empty());
+                }
+            }
+        }
+    }
+}

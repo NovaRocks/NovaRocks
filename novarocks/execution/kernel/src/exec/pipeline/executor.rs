@@ -31,6 +31,7 @@ use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_local_program::KernelAbiVersion;
 
 use std::sync::Arc;
+use std::task::{Context, Poll};
 
 use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::runtime::runtime_state::RuntimeState;
@@ -40,7 +41,10 @@ use super::builder::{
     CompiledOrderedFilterContext, PipelineGraph, build_compiled_pipeline_graph_typed,
 };
 use super::dependency::DependencyManager;
-use super::global_driver_executor::{DriverBatch, DriverGroupCompletion, DriverGroupStoppedFact};
+use super::global_driver_executor::{
+    DriverGroupCompletion, DriverGroupStoppedFact, Runners, SubmissionShare,
+    build as build_runners, poll_unstarted,
+};
 use super::operator_factory::OperatorFactory;
 use super::pipeline::DriverFactory;
 use super::task_context::TaskContext;
@@ -103,26 +107,41 @@ pub(super) fn allocation_failure(
     )
 }
 
-/// A fully materialized pipeline that has not submitted any drivers to the global executor.
+/// Whether the executor took the runners of a prepared pipeline.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[must_use = "runners the executor did not take still have to leave"]
+pub enum StartOutcome {
+    Submitted,
+    Unstarted,
+}
+
+/// A fully materialized pipeline. Its runners stay here until the executor
+/// takes all of them, or until each one left without ever running.
 pub(crate) struct PreparedPipelineExecution {
-    tasks: DriverBatch,
+    runners: Runners,
     completion: Arc<DriverGroupCompletion>,
+    /// Returned once the start is decided.
+    submission: Option<SubmissionShare>,
     task_ctx: Arc<TaskContext>,
     runtime_state: Arc<RuntimeState>,
     task_profiler: Option<Profiler>,
+    #[cfg(test)]
+    refuse_reservation: bool,
 }
 
 impl PreparedPipelineExecution {
     #[cfg(test)]
     pub(crate) fn use_empty_group(&mut self) {
-        (self.tasks, self.completion) =
-            DriverBatch::from_drivers(Vec::new(), &self.task_ctx, std::time::Duration::ZERO)
-                .unwrap();
+        let (runners, completion, submission) =
+            build_runners(Vec::new(), &self.task_ctx, std::time::Duration::ZERO).unwrap();
+        self.runners = runners;
+        self.completion = completion;
+        self.submission = Some(submission);
     }
 
     #[cfg(test)]
     pub(crate) fn refuse_ready_reservation(&mut self) {
-        self.tasks.test_reserve = Some(|_, queue, _| queue.try_reserve(usize::MAX));
+        self.refuse_reservation = true;
     }
 
     pub(crate) fn failure_control(&self) -> Arc<crate::runtime::runtime_state::RuntimeErrorState> {
@@ -145,139 +164,131 @@ impl PreparedPipelineExecution {
         self.runtime_state.task_protocol_observation.clone()
     }
 
+    /// Runners still waiting here.
     #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn driver_count(&self) -> usize {
-        self.tasks.len()
+        self.runners.len()
     }
 
-    pub const fn submitted_driver_count(&self) -> usize {
-        0
-    }
-
-    /// Release the original prepared group without putting any runner on
-    /// the ready queue. Pending finish work still owns its real exit.
-    pub(crate) fn finish_without_start(self) {
-        self.tasks.defer_activation();
-        if self.tasks.len() == 0 {
-            self.completion.activate();
-        } else {
-            self.tasks.activate();
+    /// Give the runners to the executor, all or none. A failure that ended
+    /// the Task before its start is submitted first.
+    ///
+    /// Runners that were not taken still have to leave through
+    /// [`Self::poll_unstarted`]. That also holds after a panic.
+    pub(crate) fn launch(&mut self, initial_failure: Option<ExecutionFailure>) -> StartOutcome {
+        let submission = self.submission.take().expect("one start per pipeline");
+        let mut wall_timer = self
+            .task_profiler
+            .as_ref()
+            .map(|profiler| profiler.scoped_timer("TaskWallTime"));
+        let mut wall_time: Option<
+            super::global_driver_executor::stop_callback::Callback<DriverGroupStoppedFact>,
+        > = Some(Box::new(move |_| drop(wall_timer.take())));
+        self.completion
+            .bind_wall_time(&mut wall_time)
+            .expect("one wall-time owner per prepared pipeline");
+        if let Some(error) = initial_failure {
+            self.task_ctx.set_final_status(error);
         }
-        self.tasks.drain(false);
+        match self.submit() {
+            Ok(()) => {
+                submission.mark_submitted();
+                StartOutcome::Submitted
+            }
+            Err(cause) => {
+                if !self.failure_control().is_stopped() {
+                    self.task_ctx.set_final_status(cause);
+                }
+                StartOutcome::Unstarted
+            }
+        }
     }
 
-    /// Submit this execution exactly once by consuming its dormant task collection.
+    fn submit(&mut self) -> ExecutionResult<()> {
+        let installed = self
+            .runtime_state
+            .execution_runtime()
+            .map(|runtime| runtime.driver_executor());
+        #[cfg(test)]
+        let executor = installed
+            .as_deref()
+            .unwrap_or_else(|| test_driver_executor());
+        #[cfg(not(test))]
+        let executor = installed
+            .ok_or(crate::runtime::runtime_state::RuntimeBindingFailure::MissingExecutionRuntime)?;
+        #[cfg(test)]
+        if self.refuse_reservation {
+            return executor
+                .submit_reserving(&mut self.runners, |_, queue, _| {
+                    queue.try_reserve(usize::MAX)
+                })
+                .map_err(Into::into);
+        }
+        executor.submit(&mut self.runners).map_err(Into::into)
+    }
+
+    /// The runners will never run. They leave through [`Self::poll_unstarted`].
+    pub(crate) fn finish_without_start(&mut self) {
+        drop(self.submission.take());
+    }
+
+    /// Advance every runner the executor did not take.
+    pub(crate) fn poll_unstarted(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        // A start that panicked early may not have returned its share.
+        self.finish_without_start();
+        poll_unstarted(&mut self.runners, cx)
+    }
+
+    /// Start, and finish the runners here when the executor refuses them.
+    #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn start(self) -> RunningPipelineExecution {
-        self.start_with_initial_failure(None)
+        self.launch_and_drain(None)
     }
 
-    /// Submit this execution with a terminal failure already latched.
+    #[cfg(test)]
     pub(crate) fn start_failed(
         self,
         error: impl Into<ExecutionFailure>,
     ) -> RunningPipelineExecution {
-        self.start_with_initial_failure(Some(error.into()))
+        self.launch_and_drain(Some(error.into()))
     }
 
-    fn start_with_initial_failure(
-        self,
+    #[cfg(any(test, novarocks_dev_controls))]
+    fn launch_and_drain(
+        mut self,
         initial_failure: Option<ExecutionFailure>,
     ) -> RunningPipelineExecution {
-        let Self {
-            tasks,
-            completion,
-            task_ctx,
-            runtime_state,
-            task_profiler,
-        } = self;
-        let initial_failure_submitted = initial_failure.is_some();
         #[cfg(test)]
-        let mut submitted_driver_count = 0;
-        let control = runtime_state.error_state();
-        tasks.defer_activation();
-        // The original batch was installed during preparation. Every start
-        // callback borrows it, so unwind cannot discard a raw driver Vec.
-        tasks.metadata(0, &control, || {
-            let mut task_wall_timer = task_profiler
-                .as_ref()
-                .map(|p| p.scoped_timer("TaskWallTime"));
-            let mut wall_time: Option<
-                super::global_driver_executor::stop_callback::Callback<DriverGroupStoppedFact>,
-            > = Some(Box::new(move |_| {
-                drop(task_wall_timer.take());
-            }));
-            completion
-                .bind_wall_time(&mut wall_time)
-                .expect("one wall-time owner per prepared pipeline");
-        });
-        let mut start_work_exited = true;
-        if let Some(error) = initial_failure {
-            // Keep the actual source before the accepting call. A clone is
-            // offered through the same control; no catch invents another cause.
-            let proposal = tasks.install_initial_failure(error);
-            let handed_off = tasks
-                .metadata(1, &control, || task_ctx.set_final_status(proposal))
-                .is_some();
-            if handed_off {
-                start_work_exited = tasks.dispose_initial_failure(&control);
-            } else {
-                // Unwind cannot distinguish a pre-handoff panic from a
-                // post-handoff notification panic. Retain the original source
-                // and start-work obligation rather than infer acceptance.
-                start_work_exited = false;
-            }
+        let drivers = self.driver_count();
+        let outcome = self.launch(initial_failure);
+        if outcome == StartOutcome::Unstarted {
+            futures::executor::block_on(std::future::poll_fn(|cx| self.poll_unstarted(cx)));
         }
-        if start_work_exited {
-            if tasks.len() == 0 {
-                completion.activate();
-            }
-            let submitted = if let Some(runtime) = runtime_state.execution_runtime() {
-                runtime
-                    .driver_executor()
-                    .submit_owned(&tasks, initial_failure_submitted)
-            } else {
-                #[cfg(test)]
-                {
-                    test_driver_executor().submit_owned(&tasks, initial_failure_submitted)
-                }
-                #[cfg(not(test))]
-                {
-                    // Missing runtime is an invariant of preparation, not a
-                    // reason to drop original drivers or author a Task cause.
-                    tasks.record_invariant(&control);
-                    tasks.drain(false);
-                    false
-                }
-            };
-            #[cfg(not(test))]
-            let _ = submitted;
-            #[cfg(test)]
-            if submitted {
-                submitted_driver_count = tasks.len();
-            }
-        } else {
-            // Cancellation runs on the original slots; it does not activate
-            // ordinary connector work or turn a failed publication into success.
-            tasks.drain(false);
-        }
-
         RunningPipelineExecution {
-            completion,
-            task_ctx,
+            completion: self.completion,
             #[cfg(test)]
-            submitted_driver_count,
+            task_ctx: self.task_ctx,
+            #[cfg(test)]
+            submitted_driver_count: if outcome == StartOutcome::Submitted {
+                drivers
+            } else {
+                0
+            },
         }
     }
 }
 
-/// A submitted fragment-local pipeline execution.
+/// A pipeline whose runners the executor owns, observed by its caller.
+#[cfg(any(test, novarocks_dev_controls))]
 pub(crate) struct RunningPipelineExecution {
     completion: Arc<DriverGroupCompletion>,
+    #[cfg(test)]
     task_ctx: Arc<TaskContext>,
     #[cfg(test)]
     submitted_driver_count: usize,
 }
 
+#[cfg(any(test, novarocks_dev_controls))]
 impl RunningPipelineExecution {
     #[cfg(test)]
     pub const fn submitted_driver_count(&self) -> usize {
@@ -310,13 +321,9 @@ impl RunningPipelineExecution {
         self.completion.stopped_fact()
     }
 
-    /// Drain submitted drivers and return their local terminal result.
+    /// Wait for every driver and return the group's result.
     pub(crate) fn join(&self) -> ExecutionResult<()> {
-        let result = self.completion.wait();
-        if let Err(err) = &result {
-            self.task_ctx.set_final_status(err.clone());
-        }
-        result
+        self.completion.wait()
     }
 }
 
@@ -735,22 +742,21 @@ fn prepare_pipeline_execution_from_graph(
         execution_config.driver_time_slice.as_millis()
     );
 
-    let prepare_batch =
-        || DriverBatch::from_drivers(all_drivers, &ctx, execution_config.driver_time_slice);
-    let (tasks, completion) = match memory {
-        Some(binding) => binding.run_attributed(prepare_batch)??,
-        None => prepare_batch()?,
+    // The last step. Nothing may refuse the Task once its runners exist.
+    let build = || build_runners(all_drivers, &ctx, execution_config.driver_time_slice);
+    let (runners, completion, submission) = match memory {
+        Some(binding) => binding.run_attributed(build)??,
+        None => build()?,
     };
-    ctx.check_preparation()?;
-    if let Some(binding) = memory {
-        binding.check_publication()?;
-    }
     Ok(PreparedPipelineExecution {
-        tasks,
+        runners,
         completion,
+        submission: Some(submission),
         task_ctx: ctx,
         runtime_state,
         task_profiler: profiler,
+        #[cfg(test)]
+        refuse_reservation: false,
     })
 }
 

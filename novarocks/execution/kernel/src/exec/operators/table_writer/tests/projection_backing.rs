@@ -724,7 +724,7 @@ fn run(source: Source, case: Case, limit: u64) -> u64 {
         eprintln!("first={cause:?}");
         assert!(state.error().is_none());
         state.error_state().set_error(failure.clone());
-        operator.on_driver_failure();
+        operator.begin_exit(ExitReason::Failed).unwrap();
         assert!(state.error().unwrap().same_occurrence(&failure));
         drop(input);
     } else {
@@ -740,11 +740,11 @@ fn run(source: Source, case: Case, limit: u64) -> u64 {
             )
         })
         .unwrap();
+        operator.begin_exit(ExitReason::Finished).unwrap();
     }
-    assert!(poll_until(|| exits_ready(&mut operator), WAIT));
+    wait_for_exit(&mut operator).unwrap();
     assert!(operator.kernel_for_test().writer.actor_exited());
     assert_eq!(operator.kernel_for_test().writer.queued_usage(), (0, 0));
-    operator.close().unwrap();
     drop(operator);
     let calls = events.calls.lock().unwrap();
     let expected: &[&str] = if refused {

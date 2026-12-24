@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0385
+  - id: ADR-0389
     scope: "Coverage witnesses as participant state. Backend ownership of the participant lifecycle remains active."
-    link: "ADR-0385-derive-runtime-filter-completion-from-join-distribution.md"
+    link: "ADR-0389-derive-runtime-filter-completion-from-join-distribution.md"
 date: 2026-08-09
 provenance:
   - "PR: #848 https://github.com/NovaRocks/NovaRocks/pull/848"

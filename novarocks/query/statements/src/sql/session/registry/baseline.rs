@@ -18,7 +18,9 @@
 //! The FE's typed deployment input for new sessions and RESET.
 use super::super::ClusterMemoryLimits;
 use super::*;
-use novarocks_sql::compiler::{JoinDistributionType, SessionOptimizerSettings};
+use novarocks_sql::compiler::{
+    JoinDistributionType, JoinReorderingStrategy, SessionOptimizerSettings,
+};
 
 #[derive(Clone, Debug)]
 pub struct SessionPropertyBaseline {
@@ -31,6 +33,10 @@ pub struct SessionPropertyBaseline {
     pub(super) enable_dynamic_filtering: bool,
     pub(super) join_distribution_type: JoinDistributionType,
     pub(super) join_distribution_type_visibility: SessionPropertyDefaultVisibility,
+    pub(super) join_reordering_strategy: JoinReorderingStrategy,
+    pub(super) join_reordering_strategy_visibility: SessionPropertyDefaultVisibility,
+    pub(super) max_reordered_joins: usize,
+    pub(super) max_reordered_joins_visibility: SessionPropertyDefaultVisibility,
     pub(super) join_max_broadcast_table_size_bytes: u64,
     pub(super) join_max_broadcast_table_size_display: String,
     pub(super) join_max_broadcast_table_size_visibility: SessionPropertyDefaultVisibility,
@@ -77,6 +83,10 @@ impl SessionPropertyBaseline {
             enable_dynamic_filtering,
             join_distribution_type: JoinDistributionType::default(),
             join_distribution_type_visibility: SessionPropertyDefaultVisibility::Public,
+            join_reordering_strategy: JoinReorderingStrategy::default(),
+            join_reordering_strategy_visibility: SessionPropertyDefaultVisibility::Public,
+            max_reordered_joins: SessionOptimizerSettings::DEFAULT_MAX_REORDERED_JOINS,
+            max_reordered_joins_visibility: SessionPropertyDefaultVisibility::Public,
             join_max_broadcast_table_size_bytes:
                 SessionOptimizerSettings::DEFAULT_JOIN_MAX_BROADCAST_TABLE_SIZE_BYTES,
             join_max_broadcast_table_size_display: "100MB".into(),
@@ -95,6 +105,31 @@ impl SessionPropertyBaseline {
         self.join_distribution_type = mode;
         self.join_distribution_type_visibility = visibility;
         self
+    }
+
+    pub fn with_join_reordering_strategy(
+        mut self,
+        strategy: JoinReorderingStrategy,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Self {
+        self.join_reordering_strategy = strategy;
+        self.join_reordering_strategy_visibility = visibility;
+        self
+    }
+
+    pub fn with_max_reordered_joins(
+        mut self,
+        joins: usize,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Result<Self, SessionPropertyError> {
+        if !SessionOptimizerSettings::MAX_REORDERED_JOINS_RANGE.contains(&joins) {
+            return Err(SessionPropertyError::InvalidDeclaration {
+                detail: "optimizer.max-reordered-joins must be from 2 to 62",
+            });
+        }
+        self.max_reordered_joins = joins;
+        self.max_reordered_joins_visibility = visibility;
+        Ok(self)
     }
 
     pub fn with_join_max_broadcast_table_size(
@@ -139,6 +174,8 @@ impl SessionPropertyBaseline {
             .set_query_max_run_time(self.query_max_run_time);
         state.optimizer_settings.enable_global_runtime_filter = Some(self.enable_dynamic_filtering);
         state.optimizer_settings.join_distribution_type = Some(self.join_distribution_type);
+        state.optimizer_settings.join_reordering_strategy = Some(self.join_reordering_strategy);
+        state.optimizer_settings.max_reordered_joins = Some(self.max_reordered_joins);
         state.optimizer_settings.join_max_broadcast_table_size_bytes =
             Some(self.join_max_broadcast_table_size_bytes);
         state.sql_semantics = state

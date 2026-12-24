@@ -33,7 +33,7 @@ use super::win_magic_util::{
 use crate::column_id::ColumnId;
 use crate::common::ApplyKind;
 use crate::common::{JoinKind, OutputColumn};
-use crate::optimizer::cascades_rules::implement::safe_key_operand;
+use crate::optimizer::hash_join_key::safe_key_operand;
 use crate::optimizer::operator::{
     ApplyOp, LogicalAggregateOp, Operator, ScalarAggregateSpec, SortOp, WindowOp,
 };

@@ -20,16 +20,16 @@
 use super::{
     ControlStep, DriverStep, InputResult, NextStep, RawInput, SourceDrain, StepOperator, StepResult,
 };
-#[cfg(test)]
-use crate::exec::pipeline::operator::ExitProgress;
-use crate::exec::pipeline::operator::OperatorLifecycle;
-use crate::exec::pipeline::operator::{ExitObservation, FinishWatch, InputConstructionFactory};
+use crate::exec::pipeline::operator::{ExitReason, InputConstructionFactory, OperatorLifecycle};
 use crate::runtime::{
     profile::OperatorProfiles,
     runtime_state::RuntimeState,
     task::{ExecutionFailure, ExecutionResult, io::TaskEventSink},
 };
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    task::{Context, Poll},
+};
 
 pub trait SourceKernel: Send {
     fn poll_control(&mut self, _ctx: &mut DriverStep<'_>) -> ExecutionResult<ControlStep> {
@@ -269,31 +269,12 @@ impl<K: SourceKernel + OperatorLifecycle> OperatorLifecycle for Source<K> {
     fn set_task_event_sink(&mut self, sink: Arc<dyn TaskEventSink>) {
         self.kernel.set_task_event_sink(sink);
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
         self.next = NextStep::Finished;
-        self.kernel.begin_exit()
+        self.kernel.begin_exit(reason)
     }
-    fn observe_exit(&mut self) -> ExitObservation {
-        self.kernel.observe_exit()
-    }
-    fn visit_exits(&mut self, visit: &mut dyn FnMut(ExitObservation)) {
-        self.kernel.visit_exits(visit);
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.next = NextStep::Finished;
-        self.kernel.close()
-    }
-    fn cancel(&mut self) {
-        self.next = NextStep::Finished;
-        self.kernel.cancel();
-    }
-    fn on_driver_failure(&mut self) {
-        self.next = NextStep::Finished;
-        self.kernel.on_driver_failure();
-    }
-
-    fn pending_finish(&self) -> Option<FinishWatch> {
-        self.kernel.pending_finish()
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        self.kernel.poll_exit(cx)
     }
 }
 
@@ -408,7 +389,11 @@ mod tests {
 #[cfg(test)]
 mod exit_tests {
     use super::*;
-    use crate::exec::pipeline::{driver_step::DriverTurn, schedule::observer::Observable};
+    use crate::exec::pipeline::{
+        driver_step::DriverTurn,
+        operator_exit::{ExitWait, test_support::ExitProbe},
+        schedule::observer::Observable,
+    };
     use crate::runtime::runtime_state::RuntimeErrorState;
     use std::{
         num::NonZeroU64,
@@ -418,6 +403,7 @@ mod exit_tests {
     struct Exiting {
         exited: Arc<AtomicBool>,
         event: Arc<Observable>,
+        exit_wait: ExitWait,
         payload_calls: Arc<AtomicUsize>,
         failure: Option<ExecutionFailure>,
     }
@@ -425,12 +411,9 @@ mod exit_tests {
         fn name(&self) -> &str {
             "EXITING_SOURCE"
         }
-        fn observe_exit(&mut self) -> ExitObservation {
-            if self.exited.load(Ordering::Acquire) {
-                ExitObservation::exited()
-            } else {
-                ExitObservation::pending(FinishWatch::Notify(self.event.clone()))
-            }
+        fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+            self.exit_wait
+                .poll(&self.event, cx, || Ok(self.exited.load(Ordering::Acquire)))
         }
     }
     impl SourceKernel for Exiting {
@@ -445,19 +428,19 @@ mod exit_tests {
     #[test]
     fn ending_source_dataflow_does_not_certify_its_real_owner_exit() {
         let exited = Arc::new(AtomicBool::new(false));
+        let event = Arc::new(Observable::new());
         let payload_calls = Arc::new(AtomicUsize::new(0));
         let mut source = Source::new(Exiting {
             exited: exited.clone(),
-            event: Arc::new(Observable::new()),
+            event: event.clone(),
+            exit_wait: ExitWait::default(),
             payload_calls: payload_calls.clone(),
             failure: None,
         });
-        source.begin_exit().unwrap();
+        let probe = ExitProbe::new();
+        source.begin_exit(ExitReason::Finished).unwrap();
         assert!(matches!(source.next, NextStep::Finished));
-        assert!(matches!(
-            source.observe_exit().progress,
-            ExitProgress::Pending(_)
-        ));
+        assert!(probe.poll(&mut source).is_pending());
         let control = RuntimeErrorState::default();
         let mut work = DriverTurn::new(NonZeroU64::new(1).unwrap());
         let mut value_conversions =
@@ -467,24 +450,23 @@ mod exit_tests {
         assert!(step.output.is_none());
         assert!(matches!(step.next, NextStep::Finished));
         assert_eq!(payload_calls.load(Ordering::Relaxed), 0);
-        assert!(matches!(
-            source.observe_exit().progress,
-            ExitProgress::Pending(_)
-        ));
+        assert!(probe.poll(&mut source).is_pending());
+        assert_eq!(probe.wakes(), 0);
         exited.store(true, Ordering::Release);
-        assert!(matches!(
-            source.observe_exit().progress,
-            ExitProgress::Exited
-        ));
+        event.notify_observers();
+        assert_eq!(probe.wakes(), 1, "the real exit wakes its waiter");
+        assert!(matches!(probe.poll(&mut source), Poll::Ready(Ok(()))));
     }
     #[test]
     fn a_source_failure_stops_payload_reentry_without_certifying_actual_exit_or_deciding_task() {
         let exited = Arc::new(AtomicBool::new(false));
+        let event = Arc::new(Observable::new());
         let polls = Arc::new(AtomicUsize::new(0));
         let first = ExecutionFailure::from(novarocks_functions::KernelFailure::ResourceExhausted);
         let mut source = Source::new(Exiting {
             exited: exited.clone(),
-            event: Arc::new(Observable::new()),
+            event: event.clone(),
+            exit_wait: ExitWait::default(),
             payload_calls: polls.clone(),
             failure: Some(first.clone()),
         });
@@ -497,21 +479,15 @@ mod exit_tests {
         assert_eq!(source.drive(&mut ctx).unwrap_err(), first);
         assert_eq!(polls.load(Ordering::Relaxed), 1);
         assert!(matches!(source.next, NextStep::Finished));
-        assert!(matches!(
-            source.observe_exit().progress,
-            ExitProgress::Pending(_)
-        ));
         assert!(control.error().is_none());
-        source.begin_exit().unwrap();
-        assert!(matches!(
-            source.observe_exit().progress,
-            ExitProgress::Pending(_)
-        ));
+        let probe = ExitProbe::new();
+        source.begin_exit(ExitReason::Failed).unwrap();
+        assert!(probe.poll(&mut source).is_pending());
         exited.store(true, Ordering::Release);
-        assert!(matches!(
-            source.observe_exit().progress,
-            ExitProgress::Exited
-        ));
+        event.notify_observers();
+        assert_eq!(probe.wakes(), 1, "the real exit wakes its waiter");
+        assert!(matches!(probe.poll(&mut source), Poll::Ready(Ok(()))));
         assert_eq!(polls.load(Ordering::Relaxed), 1);
+        assert!(control.error().is_none());
     }
 }

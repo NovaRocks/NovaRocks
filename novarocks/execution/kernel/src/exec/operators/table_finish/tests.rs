@@ -15,7 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::exec::pipeline::{shape::StepOperator, test_driver::TestDriver};
+use crate::exec::pipeline::{
+    operator_exit::test_support::{ExitProbe, exit_now},
+    shape::StepOperator,
+    test_driver::TestDriver,
+};
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use std::sync::Arc;
@@ -939,7 +943,7 @@ fn table_finish_records_fragment_validation_on_the_finish_instance() {
     assert_eq!(finish_columns(&outputs[0]).2.value(0), 7);
     assert_eq!(finish_columns(&outputs[1]).3.value(0), bytes);
     drop(outputs);
-    operator.close().unwrap();
+    exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
     drop(operator);
     drop(state);
     let (operators, truncated) = measurements.operator_snapshot();
@@ -1358,7 +1362,7 @@ fn table_finish_emits_nothing_before_eos_and_releases_its_buffer_on_abort() {
         );
     }
 
-    operator.cancel();
+    exit_now(operator.as_mut(), ExitReason::Canceled).unwrap();
     let mut processor = TestDriver::new(operator.as_mut(), &state);
     assert!(
         processor
@@ -1458,8 +1462,7 @@ fn native_finish_applies_accepted_rows_before_eos_and_signals_once() {
             .value(0),
         vec![3; 2048]
     );
-    operator.begin_exit().unwrap();
-    operator.close().unwrap();
+    exit_now(&mut operator, ExitReason::Finished).unwrap();
     drop(outputs);
     drop(operator);
     assert_eq!(tracker.current(), 0);
@@ -1990,14 +1993,9 @@ fn composite_finish_forwards_child_readiness_before_and_after_gather_eos() {
             break;
         }
     }
-    let wait =
-        parked.expect("finalization reports its exact event instead of pending physical exit");
+    let wait = parked.expect("finalization reports its exact event as normal dataflow");
     assert!(!wait.is_ready());
     assert!(Arc::ptr_eq(&source_identity, &wait.observable));
-    assert!(
-        operator.pending_finish().is_none(),
-        "waiting computation remains normal dataflow"
-    );
     ready.store(true, Ordering::Release);
     observable.notify_observers();
     assert!(wait.is_ready());
@@ -2013,7 +2011,7 @@ fn composite_finish_forwards_child_readiness_before_and_after_gather_eos() {
     }
     assert_eq!(summaries, 1);
     assert_eq!(artifacts, 1);
-    operator.close().unwrap();
+    exit_now(&mut operator, ExitReason::Finished).unwrap();
     assert!(
         profiles
             .common
@@ -2116,7 +2114,7 @@ fn composite_finish_counts_final_aggregate_work_wait_as_one_interval() {
             .collect_until_finished()
             .is_ok()
     );
-    operator.close().expect("close");
+    exit_now(&mut operator, ExitReason::Finished).expect("exit");
     assert_eq!(
         profiles.common.counter_value("FinalAggregateBlockedCount"),
         Some(1),
@@ -2171,17 +2169,19 @@ fn composite_finish_closes_final_aggregate_work_wait_on_failure() {
     assert!(!wait.is_ready());
     std::thread::sleep(Duration::from_millis(1));
 
-    operator.on_driver_failure();
+    operator.begin_exit(ExitReason::Failed).unwrap();
     let ended = operator.drive_for_test(&state).unwrap();
     assert!(ended.output.is_none());
     assert!(matches!(ended.next, NextStep::Finished));
-    assert!(operator.pending_finish().is_none());
     let elapsed_after_failure = profiles
         .common
         .counter_value("FinalAggregateBlockedTime")
         .expect("failure must publish the closed interval");
     std::thread::sleep(Duration::from_millis(1));
-    operator.close().expect("close after failure");
+    assert!(matches!(
+        ExitProbe::new().poll(&mut operator),
+        Poll::Ready(Ok(()))
+    ));
     assert_eq!(
         profiles.common.counter_value("FinalAggregateBlockedCount"),
         Some(1)
@@ -2281,8 +2281,7 @@ fn composite_finish_fails_closed_when_final_aggregate_rejects_finalize() {
             .unwrap_err()
             .same_occurrence(&error)
     );
-    operator.begin_exit().unwrap();
-    operator.close().unwrap();
+    exit_now(&mut operator, ExitReason::Failed).unwrap();
     drop(operator);
     assert_eq!(tracker.current(), 0, "failed finalize releases all buffers");
 }
@@ -2467,8 +2466,7 @@ fn composite_finish_streams_more_than_one_thousand_channels_and_releases_memory(
     }
     assert_eq!((artifact_rows, artifact_batches), (1, 1));
     drop(outputs);
-    operator.begin_exit().unwrap();
-    operator.close().unwrap();
+    exit_now(&mut operator, ExitReason::Finished).unwrap();
     assert_eq!(
         tracker.current(),
         prepared_schema_bytes,
@@ -2622,31 +2620,28 @@ fn composite_finish_cancel_releases_fragment_final_and_output_memory() {
     .expect("buffer input");
     assert!(tracker.current() > 0);
     operator.finish_for_test(&state).expect("finalize");
-    operator.cancel();
+    exit_now(operator.as_mut(), ExitReason::Canceled).unwrap();
     drop(operator);
     assert_eq!(tracker.current(), 0, "cancel releases every retained owner");
 }
 #[test]
 fn composite_cleanup_errors_keep_actual_grouped_exit_and_original_failure_binding() {
-    use crate::exec::pipeline::operator::{
-        ExitObservation, ExitProgress, FinishWatch, InputEncodingPolicy,
-    };
     struct CleanupAggregate {
         failure: ExecutionFailure,
         begins: Arc<AtomicUsize>,
-        closes: Arc<AtomicUsize>,
+        exits: Arc<AtomicUsize>,
     }
     impl OperatorLifecycle for CleanupAggregate {
         fn name(&self) -> &str {
             "ACTUAL_TABLE_FINISH_CLEANUP"
         }
-        fn begin_exit(&mut self) -> ExecutionResult<()> {
+        fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
             self.begins.fetch_add(1, Ordering::SeqCst);
             Err(self.failure.clone())
         }
-        fn close(&mut self) -> ExecutionResult<()> {
-            self.closes.fetch_add(1, Ordering::SeqCst);
-            Err(self.failure.clone())
+        fn poll_exit(&mut self, _: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+            self.exits.fetch_add(1, Ordering::SeqCst);
+            Poll::Ready(Err(self.failure.clone()))
         }
     }
     impl InputEncodingPolicy for CleanupAggregate {}
@@ -2674,55 +2669,31 @@ fn composite_cleanup_errors_keep_actual_grouped_exit_and_original_failure_bindin
             self.0.add_permits(1);
         }
     }
-    struct Wake(Arc<Observable>);
-    impl futures::task::ArcWake for Wake {
-        fn wake_by_ref(this: &Arc<Self>) {
-            this.0.notify_observers();
-        }
-    }
     struct GatedGrouped {
         join: Option<tokio::task::JoinHandle<()>>,
-        event: Arc<Observable>,
         joined: Arc<AtomicBool>,
         begins: Arc<AtomicUsize>,
-        closes: Arc<AtomicUsize>,
+        exits: Arc<AtomicUsize>,
     }
     impl OperatorLifecycle for GatedGrouped {
         fn name(&self) -> &str {
             "ACTUAL_GATED_GROUPED_EXIT"
         }
-        fn begin_exit(&mut self) -> ExecutionResult<()> {
+        fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
             self.begins.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-        fn close(&mut self) -> ExecutionResult<()> {
-            assert!(
-                self.joined.load(Ordering::Acquire),
-                "real grouped task must join before close"
-            );
-            self.closes.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-        fn observe_exit(&mut self) -> ExitObservation {
-            use std::{
-                future::Future,
-                task::{Context, Poll},
+        fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+            let join = self.join.as_mut().expect("exit is polled until it ends");
+            let Poll::Ready(result) = std::future::Future::poll(std::pin::Pin::new(join), cx)
+            else {
+                return Poll::Pending;
             };
-            let Some(join) = self.join.as_mut() else {
-                return ExitObservation::exited();
-            };
-            let wake = Arc::new(Wake(self.event.clone()));
-            let waker = futures::task::waker_ref(&wake);
-            let mut cx = Context::from_waker(&waker);
-            match std::pin::Pin::new(join).poll(&mut cx) {
-                Poll::Pending => ExitObservation::pending(FinishWatch::Notify(self.event.clone())),
-                Poll::Ready(result) => {
-                    result.expect("actual grouped task exit");
-                    self.join = None;
-                    self.joined.store(true, Ordering::Release);
-                    ExitObservation::exited()
-                }
-            }
+            result.expect("actual grouped task exit");
+            self.join = None;
+            self.joined.store(true, Ordering::Release);
+            self.exits.fetch_add(1, Ordering::SeqCst);
+            Poll::Ready(Ok(()))
         }
     }
     impl SourceKernel for GatedGrouped {
@@ -2753,14 +2724,14 @@ fn composite_cleanup_errors_keep_actual_grouped_exit_and_original_failure_bindin
     operator.prepare().unwrap();
     operator.bind_runtime_state(&state).unwrap();
     let begin = Arc::new(AtomicUsize::new(0));
-    let close = Arc::new(AtomicUsize::new(0));
+    let exits = Arc::new(AtomicUsize::new(0));
     let cleanup = finish_contract(FinishContractSite::Binding, "actual child cleanup error");
     operator
         .kernel_for_test_mut()
         .install_aggregate(Box::new(Transform::hydrating(CleanupAggregate {
             failure: cleanup,
             begins: begin.clone(),
-            closes: close.clone(),
+            exits: exits.clone(),
         })))
         .unwrap();
     let gate = Release(Arc::new(tokio::sync::Semaphore::new(0)));
@@ -2771,71 +2742,64 @@ fn composite_cleanup_errors_keep_actual_grouped_exit_and_original_failure_bindin
         drops: drops.clone(),
     });
     let weak = Arc::downgrade(&resource);
-    let event = Arc::new(Observable::new());
     let joined = Arc::new(AtomicBool::new(false));
     let grouped_begins = Arc::new(AtomicUsize::new(0));
-    let grouped_closes = Arc::new(AtomicUsize::new(0));
+    let grouped_exits = Arc::new(AtomicUsize::new(0));
     let grouped = GatedGrouped {
         join: Some(runtime.spawn(async move {
             let original = resource;
             task_gate.acquire().await.unwrap().forget();
             assert_eq!(original.data, [5, 8, 13]);
         })),
-        event: event.clone(),
         joined: joined.clone(),
         begins: grouped_begins.clone(),
-        closes: grouped_closes.clone(),
+        exits: grouped_exits.clone(),
     };
     operator
         .kernel_for_test_mut()
         .install_statistics_rows(grouped, failures.clone());
-    operator.begin_exit().unwrap();
+    operator.begin_exit(ExitReason::Finished).unwrap();
     assert_eq!(begin.load(Ordering::SeqCst), 1);
     assert_eq!(
         grouped_begins.load(Ordering::SeqCst),
         1,
         "aggregate cleanup error cannot skip grouped sibling"
     );
-    let mut observations = Vec::new();
-    operator.visit_exits(&mut |observation| observations.push(observation));
-    assert!(
-        observations
-            .iter()
-            .any(|observation| matches!(observation.progress, ExitProgress::Pending(_)))
+    let probe = ExitProbe::new();
+    assert!(probe.poll(&mut operator).is_pending());
+    assert_eq!(
+        exits.load(Ordering::SeqCst),
+        1,
+        "the aggregate leaves while its sibling still waits"
     );
-    assert!(
-        observations
-            .iter()
-            .all(|observation| observation.failure.is_none())
+    assert_eq!(
+        failures.local_cleanup_count(),
+        1,
+        "one owner reports its first cleanup error only"
     );
     assert!(failures.error().is_none());
     assert_eq!(weak.upgrade().unwrap().data, [5, 8, 13]);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     assert!(!joined.load(Ordering::Acquire));
+    assert_eq!(probe.wakes(), 0);
     gate.0.add_permits(1);
     let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let mut pending = false;
-        operator.visit_exits(&mut |observation| {
-            assert!(observation.failure.is_none());
-            pending |= !matches!(observation.progress, ExitProgress::Exited);
-        });
-        if !pending {
-            break;
-        }
-        assert!(Instant::now() < deadline, "actual grouped join must exit");
+    while probe.wakes() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the grouped join must wake the exit"
+        );
         std::thread::yield_now();
     }
+    assert!(matches!(probe.poll(&mut operator), Poll::Ready(Ok(()))));
     assert!(joined.load(Ordering::Acquire));
     assert!(weak.upgrade().is_none());
     assert_eq!(drops.load(Ordering::SeqCst), 1);
-    operator.close().unwrap();
-    operator.close().unwrap();
-    operator.begin_exit().unwrap();
     assert_eq!(begin.load(Ordering::SeqCst), 1);
-    assert_eq!(close.load(Ordering::SeqCst), 1);
+    assert_eq!(exits.load(Ordering::SeqCst), 1);
     assert_eq!(grouped_begins.load(Ordering::SeqCst), 1);
-    assert_eq!(grouped_closes.load(Ordering::SeqCst), 1);
+    assert_eq!(grouped_exits.load(Ordering::SeqCst), 1);
+    assert_eq!(failures.local_cleanup_count(), 1);
     assert!(
         failures.error().is_none(),
         "cleanup never enters original Runtime originating error"
@@ -3870,8 +3834,7 @@ fn typed_finish_cannot_replace_one_kinds_missing_source_with_another_complete_ki
                 .to_string()
                 .contains(&missing.to_string())
         );
-        source.cancel();
-        source.close().unwrap();
+        exit_now(source.as_mut(), ExitReason::Failed).unwrap();
     }
 }
 #[test]
@@ -4036,7 +3999,7 @@ fn typed_finish_waits_for_every_kind_end_and_emits_exact_verification_after_row_
                 .value(0),
             &fingerprint
         );
-        source.close().unwrap();
+        exit_now(source.as_mut(), ExitReason::Finished).unwrap();
     }
 }
 #[test]
@@ -4126,8 +4089,7 @@ fn logical_finish_drain_preserves_selected_but_unaccepted_inputs() {
     }
     assert!(writers.need_input());
     assert_eq!(queued(), 0);
-    source.cancel();
-    source.close().unwrap();
+    exit_now(source.as_mut(), ExitReason::Canceled).unwrap();
 }
 
 #[test]

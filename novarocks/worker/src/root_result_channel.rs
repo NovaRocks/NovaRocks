@@ -24,7 +24,9 @@ use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, TryLockError, Weak};
 
-use novarocks_execution::runtime::execution_health::{ExecutionExitOrigin, ExecutionHealth};
+use novarocks_execution::runtime::execution_health::{
+    ExecutionExitOrigin, ExecutionExitStage, ExecutionHealth,
+};
 use novarocks_execution::runtime::observable::{BoundedNotification, Observable};
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
 use novarocks_execution::runtime::task::io::buffer_pressure::BufferPressure;
@@ -575,6 +577,7 @@ impl PhysicalOwners {
                 identity: self.task,
                 phase: novarocks_execution_types::TaskFailurePhase::Execution,
             },
+            ExecutionExitStage::Cleanup,
             FailureFact::new(
                 if invariant {
                     FailureClass::Invariant

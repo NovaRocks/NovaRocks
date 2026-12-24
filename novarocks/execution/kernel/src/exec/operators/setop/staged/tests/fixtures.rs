@@ -208,6 +208,16 @@ impl Fixture {
         )
     }
 
+    pub(super) fn finalize_operator(&self, slot: i32) -> Box<dyn Operator> {
+        self.prepare_input_operator(
+            super::super::SetOpFinalizeOperatorFactory::new(
+                self.declaration.clone(),
+                self.runtime.error_state(),
+            )
+            .create(3, slot),
+        )
+    }
+
     pub(super) fn build_operator(&self) -> Box<dyn Operator> {
         self.prepare_input_operator(
             SetOpInputOperatorFactory::build(self.declaration.clone(), self.runtime.error_state())

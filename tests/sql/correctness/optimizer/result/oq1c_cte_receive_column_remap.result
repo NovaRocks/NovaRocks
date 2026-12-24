@@ -34,7 +34,7 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:GATHER stats={rows=3}
+0:GATHER stats={rows=2}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -43,8 +43,8 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:SORT BY [k ASC NULLS FIRST] stats={rows=3}
-  2:GATHER stats={rows=3}
+1:SORT BY [k ASC NULLS FIRST] stats={rows=2}
+  2:GATHER stats={rows=2}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -70,12 +70,12 @@ PLAN FRAGMENT 3
   STREAM DATA SINK
     EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-5:PROJECT [k, payload] stats={rows=3}
-  6:HASH JOIN (BROADCAST, INNER, eq: [k = k]) bcast_verdict=feasible stats={rows=3}
+5:PROJECT [k, payload] stats={rows=2}
+  6:HASH JOIN (BROADCAST, INNER, eq: [k = k]) bcast_verdict=feasible stats={rows=2}
     7:FILTER stats={rows=3}
       predicate: k IS NOT NULL
       8:RANDOM EXCHANGE stats={rows=3}
-    9:BROADCAST EXCHANGE stats={rows=1}
+    9:BROADCAST EXCHANGE stats={rows=2}
 PLAN FRAGMENT 4
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2])
@@ -84,7 +84,7 @@ PLAN FRAGMENT 4
   STREAM DATA SINK
     EXCHANGE ID: 9
     PARTITION: BROADCAST
-10:FILTER stats={rows=1}
+10:FILTER stats={rows=2}
   predicate: k IS NOT NULL
   11:FILTER stats={rows=2}
     predicate: 20 <= v

@@ -715,7 +715,7 @@ fn run_worker_with_input(
         task_owner,
         joined: false,
     };
-    assert!(executor.submit(tasks));
+    executor.submit_all(tasks);
     let deadline = Instant::now() + Duration::from_secs(5);
     let expected_units = if compiled_hash { 1 } else { destinations };
     let normal_eos = matches!(shape, Shape::CountOnly) && !expect_key_rejection;

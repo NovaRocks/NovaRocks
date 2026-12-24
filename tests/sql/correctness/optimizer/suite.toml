@@ -95,6 +95,10 @@ session = { pipeline_dop = 5 }
 [case_conditions.cost_model_explain]
 session = { pipeline_dop = 5 }
 
+[case_conditions.cross_join_elimination_dist]
+real_backends = 3
+query_timeout_secs = 300
+
 [case_conditions.cse_agg]
 session = { pipeline_dop = 5 }
 
@@ -171,6 +175,10 @@ session = { pipeline_dop = 5 }
 real_backends = 3
 session = { pipeline_dop = 5 }
 
+[case_conditions.join_reordering_dist]
+real_backends = 3
+query_timeout_secs = 300
+
 [case_conditions.join_residual_effects]
 session = { pipeline_dop = 5 }
 
@@ -186,6 +194,10 @@ session = { pipeline_dop = 5 }
 
 [case_conditions.oq1w_window_pruning]
 session = { pipeline_dop = 5 }
+
+[case_conditions.outer_join_filter_order]
+real_backends = 3
+query_timeout_secs = 300
 
 [case_conditions.p8_boundary_schema_explain]
 session = { pipeline_dop = 5 }
@@ -414,6 +426,9 @@ primary = "optimizer.column-pruning"
 [case_functions.oq1w_window_pruning]
 primary = "optimizer.column-pruning"
 
+[case_functions.outer_join_filter_order]
+primary = "optimizer.predicate"
+
 [case_functions.p8_boundary_schema_explain]
 primary = "optimizer.column-pruning"
 
@@ -500,7 +515,10 @@ primary = "optimizer.aggregate"
 
 [case_selection_groups]
 broadcast_grounded_build_dist = ["targeted"]
+cross_join_elimination_dist = ["targeted"]
 join_distribution_policy_dist = ["targeted"]
+join_reordering_dist = ["targeted"]
+outer_join_filter_order = ["targeted"]
 aggregate_filter_left_outer_join = ["smoke", "targeted"]
 aggregate_pushdown_count_star_rejected = ["smoke", "targeted"]
 aggregate_pushdown_disabled = ["smoke", "targeted"]

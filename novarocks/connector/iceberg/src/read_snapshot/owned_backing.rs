@@ -45,7 +45,7 @@ pub(crate) struct ScanBacking<'a> {
 }
 
 impl<'a> ScanBacking<'a> {
-    pub(super) fn new(context: Option<&'a ConnectorRequestContext>) -> Self {
+    pub(crate) fn new(context: Option<&'a ConnectorRequestContext>) -> Self {
         Self {
             context,
             receipt: None,

@@ -17,6 +17,7 @@
 
 use super::*;
 use crate::common::naa::NaaAuthorFacts;
+use arrow::datatypes::DataType;
 use novarocks_scalar_types::FunctionValueType;
 
 fn intern(arena: &mut ScalarArena, node: ScalarNode, ty: DataType, nullable: bool) -> ScalarId {

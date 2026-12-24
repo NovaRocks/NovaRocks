@@ -39,7 +39,8 @@ use crate::exec::{
     pipeline::{
         driver_step::{DriverStep, DriverTurn, WorkPages},
         input::RawInput,
-        operator::Operator,
+        operator::{ExitReason, Operator},
+        operator_exit::test_support::{ExitProbe, exit_now},
         operator_factory::OperatorFactory,
         step::{InputResult, NextStep},
         test_driver::TestDriver,
@@ -54,6 +55,7 @@ use novarocks_physical_plan::JoinKind;
 use novarocks_value_arrays::decode::ValueConversionContext;
 use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
+use std::task::Poll;
 
 fn drive_probe_input(
     probe: &mut dyn Operator,
@@ -241,8 +243,7 @@ fn inner_nested_loop_resumes_with_and_without_matches() {
         );
         assert_eq!(sorted([first, second, terminal].concat()), expected);
         for operator in [&mut build, &mut finalizer, &mut probe] {
-            operator.begin_exit().unwrap();
-            operator.close().unwrap();
+            exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
         }
         assert!(runtime.error().is_none());
     }
@@ -309,7 +310,7 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
         {
             bind(op.as_mut(), &runtime, &tracker, &construction);
         }
-        consumers[0].begin_exit().unwrap();
+        exit_now(consumers[0].as_mut(), ExitReason::DemandEnded).unwrap();
         assert!(!handoff.all_consumers_closed());
         for (id, rows) in [&RIGHT_ROWS[..4], &RIGHT_ROWS[4..]].into_iter().enumerate() {
             let mut driver = TestDriver::new(inputs[id].as_mut(), &runtime);
@@ -453,10 +454,9 @@ fn b3_independent_t_sources_wait_for_q_and_last_page_handoff_with_partial_consum
             .chain(probes.iter_mut())
             .chain(tails.iter_mut())
             .chain(sinks.iter_mut())
-            .chain(consumers.iter_mut())
+            .chain(consumers[1..].iter_mut())
         {
-            op.begin_exit().unwrap();
-            op.close().unwrap();
+            exit_now(op.as_mut(), ExitReason::Finished).unwrap();
         }
         assert!(runtime.error().is_none());
     }
@@ -636,8 +636,7 @@ fn join_tail_drains_the_held_range_before_another_driver_claims_fresh_rows() {
         .chain(sinks.iter_mut())
         .chain(std::iter::once(&mut consumer))
     {
-        operator.begin_exit().unwrap();
-        operator.close().unwrap();
+        exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
     }
     assert!(runtime.error().is_none());
 }
@@ -737,8 +736,7 @@ fn b3_phased_e2_f2_q4_preserves_compiled_hash_and_nl_multisets() {
             .chain(finalizers.iter_mut())
             .chain(probes.iter_mut())
         {
-            op.begin_exit().unwrap();
-            op.close().unwrap();
+            exit_now(op.as_mut(), ExitReason::Finished).unwrap();
         }
         assert!(runtime.error().is_none());
     }
@@ -814,7 +812,7 @@ fn finite_probe_demand_stops_before_an_unrequested_residual_error() {
             );
         }
         if withdraw {
-            probe.begin_exit().unwrap();
+            exit_now(probe.as_mut(), ExitReason::DemandEnded).unwrap();
             assert!(runtime.error().is_none());
         } else {
             let failure = probe_driver
@@ -825,9 +823,16 @@ fn finite_probe_demand_stops_before_an_unrequested_residual_error() {
             };
             assert_eq!(required.batch_row(), if limit == 4 { 0 } else { 2 });
             assert!(required.error().message().contains("Arithmetic overflow"));
+            // The failed driver already began this exit.
+            assert_eq!(ExitProbe::new().poll(probe.as_mut()), Poll::Ready(Ok(())));
         }
-        for operator in [&mut build, &mut finalizer, &mut probe] {
-            operator.close().unwrap();
+        let reason = if withdraw {
+            ExitReason::Finished
+        } else {
+            ExitReason::Failed
+        };
+        for operator in [&mut build, &mut finalizer] {
+            exit_now(operator.as_mut(), reason).unwrap();
         }
     }
 }
@@ -903,7 +908,7 @@ fn hash_probe_resumes_the_pair_already_visited_beyond_its_byte_prefix() {
     );
     assert!(drive_probe_input(probe.as_mut(), &runtime, &mut turn, None, |_, _, _| {}).is_empty());
     for operator in [&mut build, &mut finalizer, &mut probe] {
-        operator.close().unwrap();
+        exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
     }
     drop((build, finalizer, probe, construction));
     assert_eq!(tracker.current(), 0);

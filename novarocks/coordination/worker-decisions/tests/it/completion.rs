@@ -34,6 +34,13 @@ fn failure(n: u64) -> Proposal {
     proposal
 }
 
+fn cleanup(n: u64) -> Proposal {
+    let mut proposal = failure(n);
+    proposal.cleanup = true;
+    proposal.diagnostic.as_mut().unwrap().cleanup = true;
+    proposal
+}
+
 fn peer() -> Proposal {
     proposal(TaskConclusion::Terminated(TerminationDetail::Aborted(
         AbortCause::PeerTaskFailed,
@@ -138,6 +145,21 @@ fn a_peer_abort_refines_once_without_reissuing_stop_and_never_after_sealing() {
 }
 
 #[test]
+fn a_cleanup_error_fails_only_a_task_without_a_conclusion() {
+    let mut m = Model::running();
+    let effects = m.send(propose([cleanup(1)]));
+    assert!(matches!(effects.as_slice(), [
+        Effect::PublishConclusion { source: Some(SourceId(1)), cleanup: true, .. },
+        Effect::PublishTask { snapshot, .. }, Effect::StopTask { .. }
+    ] if snapshot.state() == TaskState::Failing));
+    m.finish(false);
+    m.send(exited(1));
+    let record = m.core.decided_task(task(1)).unwrap();
+    assert_eq!(record.status().state(), TaskState::Failed);
+    assert!(record.diagnostics().entries.is_empty());
+}
+
+#[test]
 fn adjacent_proposals_match_individual_decisions_and_expected_first_cause() {
     let canceled = proposal(TaskConclusion::Terminated(TerminationDetail::Canceled(
         CancelReason::UpstreamNoLongerNeeded,
@@ -156,9 +178,31 @@ fn adjacent_proposals_match_individual_decisions_and_expected_first_cause() {
             2,
         ),
         (
-            vec![failure(7), canceled, failure(8)],
+            vec![failure(7), canceled.clone(), failure(8)],
             TaskState::Failed,
             Some(SourceId(7)),
+            1,
+        ),
+        // A cleanup error never replaces an earlier conclusion, including
+        // the abort derived from a failed peer. A real failure still does.
+        (vec![peer(), cleanup(3)], TaskState::Aborted, None, 1),
+        (
+            vec![peer(), cleanup(3), failure(4)],
+            TaskState::Failed,
+            Some(SourceId(4)),
+            1,
+        ),
+        (vec![canceled, cleanup(3)], TaskState::Canceled, None, 1),
+        (
+            vec![failure(1), cleanup(3)],
+            TaskState::Failed,
+            Some(SourceId(1)),
+            1,
+        ),
+        (
+            vec![cleanup(3), failure(1), peer()],
+            TaskState::Failed,
+            Some(SourceId(3)),
             1,
         ),
     ] {

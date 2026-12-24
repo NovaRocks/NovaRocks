@@ -110,7 +110,7 @@ impl Scenario for DataOutage {
     }
 }
 
-fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
+pub(super) fn field<'a>(line: &'a str, name: &str) -> Option<&'a str> {
     line.split_whitespace()
         .filter_map(|part| part.split_once('='))
         .find_map(|(key, value)| (key == name).then_some(value))
@@ -133,11 +133,11 @@ struct Target {
     generation: u64,
 }
 
-fn find_target(
+/// The execution a statement's Tasks reported, once one of them did.
+pub(super) fn selected_execution(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
-) -> Result<Option<Target>> {
-    let mut execution = None;
+) -> Result<Option<String>> {
     for index in 0..REQUIRED_BACKENDS {
         if let Some(binding) = context.handle().selected_execution_observation_binding(
             index,
@@ -146,16 +146,22 @@ fn find_target(
             None,
         )? {
             let id = binding.execution()?;
-            execution = Some(format!(
+            return Ok(Some(format!(
                 "{}:{}:{}",
                 id.query_id().high(),
                 id.query_id().low(),
                 id.attempt_id().get()
-            ));
-            break;
+            )));
         }
     }
-    let Some(execution) = execution else {
+    Ok(None)
+}
+
+fn find_target(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+) -> Result<Option<Target>> {
+    let Some(execution) = selected_execution(context, selected)? else {
         return Ok(None);
     };
     let roots =

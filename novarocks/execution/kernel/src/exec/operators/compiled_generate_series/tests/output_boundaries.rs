@@ -20,24 +20,36 @@ use super::*;
 #[test]
 fn compiled_generate_series_cancellation_keeps_the_first_batch_boundary() {
     let state = RuntimeState::default();
-    let control = control(None, KernelFailure::Cancelled);
-    let (mut operator, chunk) = instance([i64::MIN, i64::MAX, 1], Arc::clone(&control));
-    operator.batch_rows = std::num::NonZeroU32::new(3).unwrap();
-    apply(&mut operator, &state, chunk).unwrap();
-    assert_eq!(*control.trace.lock().unwrap(), [0, 3]);
-    let output = drive(&mut operator, &state).unwrap();
-    assert!(matches!(output.next, NextStep::Runnable));
-    let output = output.output.unwrap();
-    let values = output.record_batch().column(0);
-    let values = values.as_any().downcast_ref::<Int64Array>().unwrap();
+    let first_batch = |control: &Arc<Control>| {
+        let (mut operator, chunk) = instance([i64::MIN, i64::MAX, 1], Arc::clone(control));
+        operator.batch_rows = std::num::NonZeroU32::new(3).unwrap();
+        apply(&mut operator, &state, chunk).unwrap();
+        assert_eq!(*control.trace.lock().unwrap(), [0, 3]);
+        let output = drive(&mut operator, &state).unwrap();
+        assert!(matches!(output.next, NextStep::Runnable));
+        let output = output.output.unwrap();
+        let values = output.record_batch().column(0);
+        let values = values.as_any().downcast_ref::<Int64Array>().unwrap();
+        assert_eq!(
+            values.values().as_ref(),
+            &[i64::MIN, i64::MIN + 1, i64::MIN + 2]
+        );
+        assert_eq!(operator.cursor.unwrap().current, i128::from(i64::MIN) + 3);
+        operator
+    };
+    let baseline = control(None, KernelFailure::Cancelled);
+    first_batch(&baseline);
+    let checkpoints = baseline.trace.lock().unwrap().len();
+
+    // The stop arrives between two batches of one input row.
+    let stopped = control(Some(checkpoints), KernelFailure::Cancelled);
+    let mut operator = first_batch(&stopped);
+    let error = drive(&mut operator, &state).unwrap_err();
     assert_eq!(
-        values.values().as_ref(),
-        &[i64::MIN, i64::MIN + 1, i64::MIN + 2]
+        error.cause(),
+        &ExecutionFailureCause::Kernel(KernelFailure::Cancelled)
     );
-    assert_eq!(operator.cursor.unwrap().current, i128::from(i64::MIN) + 3);
-    let checkpoints = control.trace.lock().unwrap().len();
-    operator.cancel();
     assert!(operator.cursor.is_none());
     assert_failed_instance(drive(&mut operator, &state).unwrap_err());
-    assert_eq!(control.trace.lock().unwrap().len(), checkpoints);
+    assert_eq!(stopped.trace.lock().unwrap().len(), checkpoints + 1);
 }

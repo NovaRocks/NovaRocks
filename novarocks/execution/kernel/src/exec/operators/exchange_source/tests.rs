@@ -432,7 +432,7 @@ fn submit_waiting_pipeline(
     );
     let parked = driver.schedule_state();
     let task = DriverRunner::new(driver, completion, fragment, Duration::from_millis(5));
-    executor.submit(vec![task]);
+    executor.submit_all(vec![task]);
     parked
 }
 
@@ -785,7 +785,7 @@ fn every_parked_driver_observes_the_shared_three_sender_eos() {
     }
 
     let executor = GlobalDriverExecutor::new(2);
-    executor.submit(tasks);
+    executor.submit_all(tasks);
     let park_deadline = Instant::now() + Duration::from_secs(1);
     while parked.iter().any(|state| !state.is_in_blocked()) && Instant::now() < park_deadline {
         std::thread::yield_now();

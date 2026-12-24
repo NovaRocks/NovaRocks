@@ -20,7 +20,7 @@ use super::*;
 // Each pass starts from the same input. A missing metric in one pass cannot
 // be supplied by a value derived in the other.
 #[derive(Copy, Clone, PartialEq, Eq)]
-pub(super) enum Lane {
+pub(in crate::optimizer::stats) enum Lane {
     Cost,
     Grounded,
 }
@@ -183,6 +183,21 @@ fn set_estimate(
     )
 }
 
+/// Share of a column's distinct values inside part of its bounds. Values far
+/// apart say nothing about how many of them the part holds.
+pub(in crate::optimizer::stats) fn covered_fraction(
+    (min, max): (f64, f64),
+    (low, high): (f64, f64),
+    ndv: Option<f64>,
+) -> f64 {
+    let width = max - min;
+    if width == 0. || ndv.is_some_and(|d| d / width < 0.001) {
+        1.
+    } else {
+        (high - low) / width
+    }
+}
+
 fn interval(lane: Lane, t: Target, c: GroundedColumn, r: &Range, discrete: bool) -> Estimate {
     if r.empty() {
         return Estimate::known(0.);
@@ -227,11 +242,10 @@ fn interval(lane: Lane, t: Target, c: GroundedColumn, r: &Range, discrete: bool)
     if low == high && (!full || (temporal && c.ndv != Some(1.))) {
         return set_estimate(lane, t, c, 1, Some((low, high)), discrete);
     }
-    let width = max - min;
-    let f = if full || width == 0. || c.ndv.is_some_and(|d| d / width < 0.001) {
+    let f = if full {
         1.
     } else {
-        (high - low) / width
+        covered_fraction((min, max), (low, high), c.ndv)
     };
     let next = GroundedColumn {
         ndv: c.ndv.map(|n| (n * f).max(1.)),
@@ -239,6 +253,32 @@ fn interval(lane: Lane, t: Target, c: GroundedColumn, r: &Range, discrete: bool)
         nulls: Some(0.),
     };
     positive(t, lane, c, next, Some(f), default, false)
+}
+
+/// Trino's equality estimate for two columns of the same rows. Both keep the
+/// smaller distinct count, so a chain of equalities divides by every count
+/// except the smallest one in whichever order its terms are applied.
+pub(super) fn equal(
+    lane: Lane,
+    (l, left): (Target, GroundedColumn),
+    (r, right): (Target, GroundedColumn),
+) -> Estimate {
+    if lane == Lane::Grounded && !(l.direct && r.direct) {
+        return Estimate::fallback(lane, 1.);
+    }
+    let after = GroundedColumn {
+        ndv: least(left.ndv, right.ndv),
+        bounds: shared_bounds(left.bounds, right.bounds),
+        nulls: Some(0.),
+    };
+    match left.ndv.zip(right.ndv) {
+        Some((a, b)) => Estimate::known(
+            (1. - left.nulls.unwrap_or(0.)) * (1. - right.nulls.unwrap_or(0.)) / a.max(b).max(1.),
+        ),
+        None => Estimate::fallback(lane, PREDICATE_UNKNOWN_FILTER),
+    }
+    .output(l, after)
+    .output(r, after)
 }
 
 pub(super) fn column(

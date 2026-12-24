@@ -42,7 +42,6 @@ use sha2::{Digest, Sha256};
 
 mod condition;
 mod metrics;
-mod projection;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FileVerdict {
@@ -103,19 +102,19 @@ impl FilterDeletePreparer {
     fn manifest_may_match(
         &self,
         _metadata: &crate::iceberg::spec::TableMetadata,
-        prepared: Option<&ConditionJudge<'_>>,
+        prepared: Option<&ConditionJudge>,
         manifest: &ManifestFile,
-    ) -> bool {
+    ) -> Result<bool> {
         #[cfg(test)]
         if let Selection::Scripted(filter, judge) = &self.selection {
-            return judge.manifest_may_match(filter, _metadata, manifest);
+            return Ok(judge.manifest_may_match(filter, _metadata, manifest));
         }
-        prepared.is_none_or(|judge| judge.manifest_may_match(manifest))
+        prepared.map_or(Ok(true), |judge| judge.manifest_may_match(manifest))
     }
 
     fn file_verdict(
         &self,
-        prepared: Option<&ConditionJudge<'_>>,
+        prepared: Option<&ConditionJudge>,
         file: &CandidateFile<'_>,
     ) -> Result<FileVerdict> {
         #[cfg(test)]
@@ -153,7 +152,7 @@ async fn collect_partition_entries(
         .fold_indexed(
             io,
             active,
-            |_| true,
+            |_| Ok(true),
             |index, entry| {
                 if !entry.raw.is_alive() {
                     return Ok(());

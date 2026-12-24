@@ -18,6 +18,7 @@
 //! FE-only connector-neutral statistics contract.
 //! Design: ADR-0136 (docs/adr/ADR-0136-ordinary-aggregate-statistics-dataflow.md)
 //! Design: ADR-0080 (docs/adr/ADR-0080-statistics-evidence-four-dimension-model.md)
+//! Design: ADR-0388 (docs/adr/ADR-0388-reuse-each-columns-nearest-ndv-sketch.md)
 
 mod scoped_cpu;
 pub use scoped_cpu::*;

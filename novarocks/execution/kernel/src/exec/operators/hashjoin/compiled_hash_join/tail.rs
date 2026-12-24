@@ -27,7 +27,10 @@ use super::super::{
 };
 use super::*;
 use super::{frame::CompiledJoinFrame, phased_probe::PairPage};
-use crate::exec::pipeline::shape::{ControlStep, Source, SourceKernel};
+use crate::exec::pipeline::{
+    operator::ExitReason,
+    shape::{ControlStep, Source, SourceKernel},
+};
 use crate::exec::{chunk::output_batch::OutputExtent, operators::output_batch::BatchedOutput};
 use novarocks_functions::KernelEvaluationControl;
 
@@ -288,19 +291,8 @@ impl OperatorLifecycle for JoinTailSourceOperator {
         };
         self.frame()?.activate(&work, self.control.query_memory())
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
         self.exit()
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.exit()
-    }
-    fn cancel(&mut self) {
-        if let Err(cause) = self.exit() {
-            self.error.report_cleanup(&cause);
-        }
-    }
-    fn on_driver_failure(&mut self) {
-        self.cancel();
     }
 }
 impl SourceKernel for JoinTailSourceOperator {

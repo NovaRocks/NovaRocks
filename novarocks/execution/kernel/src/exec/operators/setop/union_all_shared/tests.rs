@@ -26,6 +26,8 @@ use crate::exec::{
     pipeline::{
         driver_step::{DriverStep, DriverTurn},
         input::RawInput,
+        operator::ExitReason,
+        operator_exit::test_support::{ExitProbe, exit_now},
         operator_factory::OperatorFactory,
         shape::SourceRead,
         step::{AdmissionNext, InputResult},
@@ -113,21 +115,19 @@ fn consumer_cancel_drains_custody_and_wakes_blocked_producers() {
     let observable = shared.observable();
     let generation = observable.generation();
     let mut active = UnionAllSourceOperatorFactory::new(shared.clone(), 7).create(1, 0);
-    active.cancel();
+    active.begin_exit(ExitReason::Canceled).unwrap();
     assert!(weak.upgrade().is_none());
     assert_eq!(tracker.current(), 0);
     assert!(observable.generation() > generation);
     assert!(shared.consumer_closed());
     assert!(matches!(shared.next_chunk(), SourceRead::Finished));
     let closed_generation = observable.generation();
-    active.cancel();
-    active.close().unwrap();
+    assert!(ExitProbe::new().poll(active.as_mut()).is_ready());
     assert_eq!(observable.generation(), closed_generation);
     let mut sink = UnionAllSinkOperatorFactory::new(shared.clone(), 7).create(1, 0);
     sink.bind_runtime_state(&rt).unwrap();
     with_test_step(&rt, |ctx| sink.poll_control(ctx)).unwrap();
-    sink.close().unwrap();
-    sink.cancel();
+    exit_now(sink.as_mut(), ExitReason::DemandEnded).unwrap();
     assert_eq!(
         shared.inner.lock().unwrap().remaining_producers,
         1,
@@ -189,7 +189,7 @@ fn drain_observes_publication_and_last_close_without_claiming_a_queued_tail() {
         let ended = source.drive_for_test(&state).unwrap();
         assert!(matches!(ended.next, NextStep::Finished));
         assert!(ended.output.is_none());
-        source.close().unwrap();
+        exit_now(source.as_mut(), ExitReason::Finished).unwrap();
     }
 }
 
@@ -203,13 +203,11 @@ fn producer_cancel_wakes_empty_source_and_last_retained_row_precedes_eos() {
     second.bind_runtime_state(&rt).unwrap();
     let observable = shared.observable();
     let before = observable.generation();
-    first.cancel();
-    first.close().unwrap();
+    exit_now(first.as_mut(), ExitReason::Canceled).unwrap();
     assert!(observable.generation() > before);
     assert!(matches!(shared.next_chunk(), SourceRead::Pending));
     shared.push_chunk(chunk(3)).unwrap();
-    second.cancel();
-    second.close().unwrap();
+    exit_now(second.as_mut(), ExitReason::Canceled).unwrap();
     let SourceRead::Chunk(output) = shared.next_chunk() else {
         panic!("tail is retained before EOS");
     };

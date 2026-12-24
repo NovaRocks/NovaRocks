@@ -219,12 +219,44 @@ printf '%s\n' "$spark_out"
 printf '%s\n' "$spark_out" | grep -F "COLLECT_ON_WRITE_DELETE_BASIS_OK"
 
 -- query 16
+-- The next INSERT continues from the sketches before the DELETE. The deleted
+-- value stays counted until the ANALYZE below.
+-- @skip_result_check=true
+INSERT INTO ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0}
+VALUES ROW(5, 50);
+
+-- query 17
+-- @result_contains=COLLECT_ON_WRITE_AFTER_DELETE_OK
+shell: set -eu
+tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-ndv-XXXXXX.scala")"
+trap 'rm -f "$tmp_scala"' EXIT
+cat > "$tmp_scala" <<'SPARK_SCALA'
+import scala.jdk.CollectionConverters._
+import org.apache.iceberg.puffin.StandardBlobTypes
+import org.apache.iceberg.spark.Spark3Util
+
+val table = Spark3Util.loadIcebergTable(spark, "ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0}")
+val current = table.currentSnapshot().snapshotId()
+val theta = table.statisticsFiles().asScala
+  .filter(_.snapshotId() == current)
+  .flatMap(_.blobMetadata().asScala)
+  .filter(_.`type`() == StandardBlobTypes.APACHE_DATASKETCHES_THETA_V1)
+  .toSeq
+require(theta.size == 2, "INSERT after DELETE did not publish both Theta blobs")
+require(theta.forall(_.properties().get("ndv") == "5"), "INSERT after DELETE did not publish NDV 5")
+println("COLLECT_ON_WRITE_AFTER_DELETE_OK")
+SPARK_SCALA
+spark_out="$("${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$tmp_scala" 2>&1)"
+printf '%s\n' "$spark_out"
+printf '%s\n' "$spark_out" | grep -F "COLLECT_ON_WRITE_AFTER_DELETE_OK"
+
+-- query 18
 -- A full ANALYZE after an ineligible mutation must restore exact evidence for
 -- the mutation snapshot instead of leaving the optimizer on ancestor data.
 -- @skip_result_check=true
 ANALYZE ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0};
 
--- query 17
+-- query 19
 -- @result_contains=COLLECT_ON_WRITE_MUTATION_REPAIR_OK
 shell: set -eu
 tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-collect-on-write-repair-XXXXXX.scala")"
@@ -242,13 +274,13 @@ val theta = table.statisticsFiles().asScala
   .filter(_.`type`() == StandardBlobTypes.APACHE_DATASKETCHES_THETA_V1)
   .toSeq
 require(theta.size == 2, "full ANALYZE did not repair both fields after DELETE")
-require(theta.forall(_.properties().get("ndv") == "3"), "full ANALYZE did not publish repaired NDV 3")
+require(theta.forall(_.properties().get("ndv") == "4"), "full ANALYZE did not publish repaired NDV 4")
 println("COLLECT_ON_WRITE_MUTATION_REPAIR_OK")
 SPARK_SCALA
 spark_out="$("${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$tmp_scala" 2>&1)"
 printf '%s\n' "$spark_out"
 printf '%s\n' "$spark_out" | grep -F "COLLECT_ON_WRITE_MUTATION_REPAIR_OK"
 
--- query 18
+-- query 20
 -- @skip_result_check=true
 DROP TABLE ice_rest.nr_collect_on_write_${uuid0}.cow_missing_parent_${uuid0} ;

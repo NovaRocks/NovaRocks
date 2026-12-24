@@ -23,8 +23,9 @@ use crate::exec::node::scan::ScanOp;
 use crate::exec::operators::scan::StreamScanSourceOperatorFactory;
 use crate::exec::pipeline::{
     driver_step::with_test_step,
-    operator::input_construction::try_runtime_input_construction_factory,
-    operator_factory::OperatorFactory, pipeline::representation_construction_profile,
+    operator::{ExitReason, input_construction::try_runtime_input_construction_factory},
+    operator_factory::OperatorFactory,
+    pipeline::representation_construction_profile,
     schedule::observer::Observable,
 };
 use crate::runtime::{
@@ -568,7 +569,9 @@ pub fn run_scan_membership_for_test(
             .output
             .expect("real published membership delivers one row");
         let claims = op.claims();
-        operator.close().unwrap();
+        // One row is enough; the endless scan still owns its stream.
+        operator.begin_exit(ExitReason::DemandEnded).unwrap();
+        futures::executor::block_on(std::future::poll_fn(|cx| operator.poll_exit(cx))).unwrap();
         drop(operator);
         runtime.shutdown_driver_execution().unwrap();
         runtime.shutdown_sink_io().unwrap();

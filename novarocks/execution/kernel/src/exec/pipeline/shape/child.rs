@@ -25,9 +25,9 @@ use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::{
     driver_step::DriverStep,
     input::{RawInput, derived_raw_input},
-    operator::{ExitFailure, ExitObservation, ExitProgress, FinishWatch, Operator},
-    operator_exit::{ExitAction, ExitObservations, OperatorExitScope, OwnedOperator},
-    step::{AdmissionNext, InputResult, NextStep, StepResult, WaitFact},
+    operator::{ExitReason, Operator},
+    operator_exit::{OperatorOwner, exit_waker, release},
+    step::{AdmissionNext, InputResult, NextStep, StepResult, WaitFact, WaitReason},
 };
 use crate::runtime::{
     observable::{Observable, ObserverSubscription},
@@ -37,14 +37,13 @@ use crate::runtime::{
 use std::{
     ops::{Deref, DerefMut},
     sync::Arc,
+    task::{Context, Poll},
 };
 
 #[derive(Debug)]
 enum ChildContractFailure {
     InputSlotOccupied,
     UnexpectedInputRequest,
-    InvalidExitWatch,
-    CleanupPanic(&'static str),
     MissingFailurePort,
     FailurePortChanged,
 }
@@ -53,8 +52,6 @@ impl std::fmt::Display for ChildContractFailure {
         f.write_str(match self {
             Self::InputSlotOccupied => "composite child input slot is occupied or closed",
             Self::UnexpectedInputRequest => "composite child requested input after EOS",
-            Self::InvalidExitWatch => "composite child has an invalid exit recheck interval",
-            Self::CleanupPanic(hook) => return write!(f, "composite child {hook} hook panicked"),
             Self::MissingFailurePort => "composite child has no original failure binding",
             Self::FailurePortChanged => {
                 "composite child failure binding differs from its original owner"
@@ -70,19 +67,10 @@ impl novarocks_failure_types::FailureProjection for ChildContractFailure {
         let code = match self {
             Self::InputSlotOccupied => ExecutionReason::ChildInputSlotOccupied,
             Self::UnexpectedInputRequest => ExecutionReason::ChildUnexpectedInputRequest,
-            Self::InvalidExitWatch => ExecutionReason::ChildInvalidExitWatch,
-            Self::CleanupPanic(_) => ExecutionReason::ChildCleanupPanicked,
             Self::MissingFailurePort => ExecutionReason::ChildMissingFailurePort,
             Self::FailurePortChanged => ExecutionReason::ChildFailurePortChanged,
         };
-        FailureFact::new(
-            if matches!(self, Self::CleanupPanic(_)) {
-                FailureClass::Unexpected
-            } else {
-                FailureClass::Invariant
-            },
-            code.reason(),
-        )
+        FailureFact::new(FailureClass::Invariant, code.reason())
     }
 }
 fn fault(cause: ChildContractFailure) -> ExecutionFailure {
@@ -99,7 +87,7 @@ fn subscribe(source: &Arc<Observable>, target: &Arc<Observable>) -> ObserverSubs
 
 pub(crate) struct ChildStep {
     pending: Option<RawInput>,
-    operator: OwnedOperator,
+    operator: OperatorOwner,
     next: NextStep,
     admission: Option<AdmissionNext>,
     finishing: bool,
@@ -107,21 +95,13 @@ pub(crate) struct ChildStep {
     target: Arc<Observable>,
     control: Option<(Arc<Observable>, ObserverSubscription)>,
     wait: Option<(Arc<Observable>, ObserverSubscription)>,
-    exit_sources: Vec<(Arc<Observable>, ObserverSubscription)>,
-    exit_recheck: Option<(
-        std::time::Duration,
-        crate::exec::pipeline::operator::DriverBlockDeadline,
-    )>,
-    exit_scope: OperatorExitScope,
     failures: Option<Arc<RuntimeErrorState>>,
-    close_started: bool,
-    exit_started: bool,
 }
 impl ChildStep {
     pub(crate) fn new(operator: Box<dyn Operator>, target: Arc<Observable>) -> Self {
         Self {
             pending: None,
-            operator: OwnedOperator::new(operator),
+            operator: OperatorOwner::new(operator),
             next: NextStep::Runnable,
             admission: None,
             finishing: false,
@@ -129,12 +109,7 @@ impl ChildStep {
             target,
             control: None,
             wait: None,
-            exit_sources: Vec::new(),
-            exit_recheck: None,
-            exit_scope: OperatorExitScope::new(),
             failures: None,
-            close_started: false,
-            exit_started: false,
         }
     }
     pub(crate) fn prepare(&mut self) -> ExecutionResult<()> {
@@ -348,166 +323,27 @@ impl ChildStep {
             .clone()
             .ok_or_else(|| fault(ChildContractFailure::MissingFailurePort))
     }
-    fn discard(&mut self, failures: &RuntimeErrorState) {
+    fn leave(&mut self, reason: ExitReason, failures: &RuntimeErrorState) {
         self.finishing = true;
-        let pending = &mut self.pending;
-        let admission = &mut self.admission;
-        let next = &mut self.next;
-        let wait = &mut self.wait;
-        let result = self
-            .exit_scope
-            .run(
-                ExitAction::ReleaseInput,
-                failures,
-                || fault(ChildContractFailure::CleanupPanic("release_input")),
-                || {
-                    drop(pending.take());
-                    *admission = None;
-                    *next = NextStep::Finished;
-                    *wait = None;
-                    Ok(())
-                },
-            )
-            .into_cleanup_result();
-        if let Err(error) = result {
-            failures.report_cleanup(&error);
-        }
+        self.next = NextStep::Finished;
+        self.admission = None;
+        self.wait = None;
+        let pending = self.pending.take();
+        release(failures, || drop(pending));
+        self.operator.begin_exit(reason, failures);
     }
-    fn run_hook(&mut self, action: ExitAction, failures: &RuntimeErrorState) {
-        self.exit_started = true;
-        self.discard(failures);
-        if !self.operator.is_live() {
-            return;
-        }
-        let operator = &mut self.operator;
-        let result = self
-            .exit_scope
-            .run(
-                action,
-                failures,
-                || {
-                    fault(ChildContractFailure::CleanupPanic(match action {
-                        ExitAction::Begin => "begin_exit",
-                        ExitAction::Close => "close",
-                        ExitAction::Cancel => "cancel",
-                        ExitAction::FailureStop => "on_driver_failure",
-                        _ => unreachable!("closed lifecycle hook set"),
-                    }))
-                },
-                || match action {
-                    ExitAction::Begin => operator.begin_exit(),
-                    ExitAction::Close => operator.close(),
-                    ExitAction::Cancel => {
-                        operator.cancel();
-                        Ok(())
-                    }
-                    ExitAction::FailureStop => {
-                        operator.on_driver_failure();
-                        Ok(())
-                    }
-                    _ => unreachable!("closed lifecycle hook set"),
-                },
-            )
-            .into_cleanup_result();
-        if let Err(error) = result {
-            failures.report_cleanup(&error);
-        }
-        if action == ExitAction::Close {
-            self.close_started = true;
-        }
-    }
-    pub(crate) fn begin_exit(&mut self) -> ExecutionResult<()> {
+    pub(crate) fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
         let failures = self.bound_failures()?;
-        self.run_hook(ExitAction::Begin, &failures);
+        self.leave(reason, &failures);
         Ok(())
     }
-    pub(crate) fn close(&mut self) -> ExecutionResult<()> {
-        let failures = self.bound_failures()?;
-        self.run_hook(ExitAction::Close, &failures);
-        Ok(())
-    }
-    fn observe_owner(&mut self, failures: &RuntimeErrorState) -> (ExitObservations, bool, bool) {
-        let operator = &mut self.operator;
-        let mut returned = false;
-        let mut waiting = false;
-        let observations = self.exit_scope.observe(
-            failures,
-            || fault(ChildContractFailure::CleanupPanic("observe_exit")),
-            |collect| {
-                if operator.is_live() {
-                    operator.visit_exits(&mut |event| {
-                        waiting |= !matches!(&event.progress, ExitProgress::Exited);
-                        collect(event);
-                    });
-                } else {
-                    collect(ExitObservation::exited());
-                }
-                returned = true;
-            },
-        );
-        (observations, returned, waiting)
-    }
-    fn advance_exit(&mut self, failures: &RuntimeErrorState) -> (ExitObservations, bool, bool) {
-        let (mut events, mut returned, mut waiting) = self.observe_owner(failures);
-        if self.exit_started && returned && !waiting && !self.close_started {
-            self.run_hook(ExitAction::Close, failures);
-            let (next, done, pending) = self.observe_owner(failures);
-            events.extend(next);
-            returned = done;
-            waiting = pending;
+    pub(crate) fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        match &self.failures {
+            Some(failures) => self.operator.poll_exit(cx, failures),
+            None => Poll::Ready(()),
         }
-        if self.exit_started
-            && self.close_started
-            && returned
-            && !waiting
-            && !self.exit_scope.is_unresolved()
-            && self.operator.is_live()
-        {
-            let operator = &mut self.operator;
-            let result = self
-                .exit_scope
-                .run(
-                    ExitAction::Dispose,
-                    failures,
-                    || fault(ChildContractFailure::CleanupPanic("dispose")),
-                    || {
-                        operator.dispose();
-                        Ok(())
-                    },
-                )
-                .into_cleanup_result();
-            if let Err(cause) = result {
-                failures.report_cleanup(&cause);
-            }
-            let (next, done, pending) = self.observe_owner(failures);
-            events.extend(next);
-            returned = done;
-            waiting = pending;
-        }
-        (events, returned, waiting)
     }
-    fn collect_retirement(
-        &mut self,
-        failures: &RuntimeErrorState,
-    ) -> (Vec<FinishWatch>, Option<ExecutionFailure>, bool, bool) {
-        let (observations, author_returned, author_wait) = self.advance_exit(failures);
-        let mut watches = Vec::new();
-        let mut required = None;
-        for observation in observations {
-            if let Some(ExitFailure::Required(error)) = &observation.failure {
-                required.get_or_insert_with(|| error.clone());
-            }
-            match observation.report_to(failures) {
-                ExitProgress::Pending(watch) | ExitProgress::Unresolved(watch) => {
-                    watches.push(watch)
-                }
-                ExitProgress::Exited => {}
-            }
-        }
-        (watches, required, author_returned, author_wait)
-    }
-    /// Observe every accepted child exit before returning an originating error.
-    /// Cleanup cannot hide an independent wait or become a data-step failure.
+    /// End a completed child while its parent keeps running.
     pub(crate) fn retire(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<NextStep> {
         let failures = ctx.failure_port();
         if self
@@ -517,118 +353,23 @@ impl ChildStep {
         {
             return Err(fault(ChildContractFailure::FailurePortChanged));
         }
-        self.run_hook(ExitAction::Begin, failures);
-        let generation = self.target.generation();
-        let observations = self
-            .control
-            .iter()
-            .chain(self.exit_sources.iter())
-            .map(|(event, _)| (event.clone(), event.generation()))
-            .collect::<Vec<_>>();
-        let (watches, required, _, _) = self.collect_retirement(failures);
-        if watches.is_empty() {
-            self.exit_sources.clear();
+        self.leave(ExitReason::Finished, failures);
+        let observed_generation = self.target.generation();
+        let waker = exit_waker(&self.target);
+        if self
+            .operator
+            .poll_exit(&mut Context::from_waker(&waker), failures)
+            .is_ready()
+        {
             self.control = None;
-            self.exit_recheck = None;
-            return required.map_or(Ok(NextStep::Finished), Err);
+            return Ok(NextStep::Finished);
         }
-        self.exit_sources.retain(|(source, _)| {
-            watches.iter().any(
-                |watch| matches!(watch,FinishWatch::Notify(event) if Arc::ptr_eq(source,event)),
-            )
-        });
-        let mut recheck = None;
-        let mut installed = false;
-        let mut notified = false;
-        let mut invalid_watch = None;
-        for watch in watches {
-            match watch {
-                FinishWatch::Notify(event) => {
-                    if let Some((_, observed)) = observations
-                        .iter()
-                        .find(|(source, _)| Arc::ptr_eq(source, &event))
-                    {
-                        notified |= event.generation() != *observed;
-                    } else {
-                        if self
-                            .exit_sources
-                            .iter()
-                            .all(|(source, _)| !Arc::ptr_eq(source, &event))
-                        {
-                            self.exit_sources
-                                .push((event.clone(), subscribe(&event, &self.target)));
-                        }
-                        installed = true;
-                    }
-                }
-                FinishWatch::RecheckAfter(duration) => {
-                    if duration.is_zero() {
-                        invalid_watch
-                            .get_or_insert_with(|| fault(ChildContractFailure::InvalidExitWatch));
-                    } else {
-                        recheck = Some(
-                            recheck.map_or(duration, |old: std::time::Duration| old.min(duration)),
-                        );
-                    }
-                }
-            }
-        }
-        // All valid sibling watches have been retained before either error.
-        if let Some(error) = required {
-            return Err(error);
-        }
-        if let Some(error) = invalid_watch {
-            return Err(error);
-        }
-        if installed || notified || self.target.generation() != generation {
-            return Ok(NextStep::Runnable);
-        }
-        self.exit_recheck = match (recheck, self.exit_recheck) {
-            (None, _) => None,
-            (Some(duration), Some((old, deadline)))
-                if duration == old && std::time::Instant::now() < deadline.at() =>
-            {
-                Some((old, deadline))
-            }
-            (Some(duration), _) => Some((
-                duration,
-                crate::exec::pipeline::operator::DriverBlockDeadline::new(
-                    std::time::Instant::now()
-                        .checked_add(duration)
-                        .ok_or_else(|| fault(ChildContractFailure::InvalidExitWatch))?,
-                    ctx.turn_generation().get(),
-                ),
-            )),
-        };
-        Ok(NextStep::Wait(crate::exec::pipeline::step::WaitFact {
-            reason: crate::exec::pipeline::step::WaitReason::Finish,
+        Ok(NextStep::Wait(WaitFact {
+            reason: WaitReason::Finish,
             observable: self.target.clone(),
-            observed_generation: generation,
-            deadline: self.exit_recheck.map(|(_, deadline)| deadline),
+            observed_generation,
+            deadline: None,
         }))
-    }
-    pub(crate) fn cancel(&mut self) {
-        let failures = self
-            .bound_failures()
-            .unwrap_or_else(|_| std::panic::panic_any(ChildContractFailure::MissingFailurePort));
-        self.run_hook(ExitAction::Cancel, &failures);
-    }
-    pub(crate) fn on_driver_failure(&mut self) {
-        let failures = self
-            .bound_failures()
-            .unwrap_or_else(|_| std::panic::panic_any(ChildContractFailure::MissingFailurePort));
-        self.run_hook(ExitAction::FailureStop, &failures);
-    }
-    pub(crate) fn visit_exits(&mut self, visit: &mut dyn FnMut(ExitObservation)) {
-        let failures = self
-            .bound_failures()
-            .unwrap_or_else(|_| std::panic::panic_any(ChildContractFailure::MissingFailurePort));
-        let (observations, _, _) = self.advance_exit(&failures);
-        // Forward original roles/sources. Only the outer worker consumes Task
-        // events, after its entire foreign visit/catch has returned.
-        for observation in observations {
-            visit(observation);
-        }
     }
 }
 impl Deref for ChildStep {
@@ -646,9 +387,16 @@ impl DerefMut for ChildStep {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::exec::pipeline::driver_step::DriverTurn;
     use crate::exec::pipeline::operator::OperatorLifecycle;
     use crate::exec::pipeline::shape::fanout::test_support::{Probe, context, sink, typed_i32};
-    use std::sync::atomic::Ordering;
+    use std::{
+        pin::Pin,
+        sync::{
+            Mutex,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+    };
 
     #[test]
     fn admission_wait_keeps_the_same_raw_and_eos_waits_for_acceptance() {
@@ -703,68 +451,33 @@ mod tests {
         let token = probe.event.subscribe(Arc::new(|| {}));
         drop(token);
     }
-    struct ExitWake(Arc<Observable>, Arc<std::sync::atomic::AtomicBool>);
-    impl futures::task::ArcWake for ExitWake {
-        fn wake_by_ref(this: &Arc<Self>) {
-            this.0.notify_observers();
-            this.1.store(true, Ordering::Release);
-        }
-    }
+    /// Leaves once its spawned job has really been joined.
     struct ExitingKernel {
         join: Option<tokio::task::JoinHandle<()>>,
-        event: Arc<Observable>,
-        begins: Arc<std::sync::atomic::AtomicUsize>,
-        closes: Arc<std::sync::atomic::AtomicUsize>,
-        joined: Arc<std::sync::atomic::AtomicBool>,
-        close_panics: bool,
-        wake_complete: Arc<std::sync::atomic::AtomicBool>,
+        begins: Arc<Mutex<Vec<ExitReason>>>,
+        exits: Arc<AtomicUsize>,
+        joined: Arc<AtomicBool>,
+        exit_panics: bool,
     }
     impl OperatorLifecycle for ExitingKernel {
         fn name(&self) -> &str {
             "EXITING_CHILD"
         }
-        fn begin_exit(&mut self) -> ExecutionResult<()> {
-            self.begins.fetch_add(1, Ordering::AcqRel);
+        fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+            self.begins.lock().unwrap().push(reason);
             Ok(())
         }
-        fn close(&mut self) -> ExecutionResult<()> {
-            assert!(
-                self.joined.load(Ordering::Acquire),
-                "close requires the actual joined owner"
-            );
-            self.closes.fetch_add(1, Ordering::AcqRel);
-            assert!(!self.close_panics, "injected close panic");
-            Ok(())
-        }
-        fn observe_exit(&mut self) -> ExitObservation {
-            use std::{
-                future::Future,
-                task::{Context, Poll},
+        fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+            let join = self.join.as_mut().expect("exit is polled until it ends");
+            let Poll::Ready(result) = Pin::new(join).poll(cx) else {
+                return Poll::Pending;
             };
-            let Some(join) = self.join.as_mut() else {
-                return ExitObservation::exited();
-            };
-            let wake = Arc::new(ExitWake(self.event.clone(), self.wake_complete.clone()));
-            let waker = futures::task::waker_ref(&wake);
-            let mut context = Context::from_waker(&waker);
-            match std::pin::Pin::new(join).poll(&mut context) {
-                Poll::Pending => ExitObservation::pending(
-                    crate::exec::pipeline::operator::FinishWatch::Notify(self.event.clone()),
-                ),
-                Poll::Ready(result) => {
-                    result.expect("owned exit task");
-                    self.join = None;
-                    self.joined.store(true, Ordering::Release);
-                    ExitObservation::exited()
-                }
-            }
-        }
-        fn visit_exits(&mut self, visit: &mut dyn FnMut(ExitObservation)) {
-            let observation = self.observe_exit();
-            if let ExitProgress::Pending(watch) = &observation.progress {
-                visit(ExitObservation::pending(watch.clone()));
-            }
-            visit(observation);
+            result.expect("owned exit task");
+            self.join = None;
+            self.joined.store(true, Ordering::Release);
+            self.exits.fetch_add(1, Ordering::AcqRel);
+            assert!(!self.exit_panics, "injected exit panic");
+            Poll::Ready(Ok(()))
         }
     }
     impl crate::exec::pipeline::operator::InputEncodingPolicy for ExitingKernel {}
@@ -778,36 +491,26 @@ mod tests {
         }
     }
     #[test]
-    fn retirement_subscribes_then_rechecks_and_requires_join_and_successful_close() {
-        use crate::exec::pipeline::driver_step::DriverTurn;
-        use crate::runtime::runtime_state::RuntimeErrorState;
-        use std::{
-            sync::atomic::{AtomicBool, AtomicUsize},
-            time::{Duration, Instant},
-        };
+    fn retirement_waits_for_the_real_join_and_an_exit_panic_is_only_cleanup() {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .enable_all()
             .build()
             .unwrap();
-        for close_panics in [false, true] {
-            let event = Arc::new(Observable::try_bounded(1).unwrap());
+        for exit_panics in [false, true] {
             let gate = Arc::new(tokio::sync::Semaphore::new(0));
             let task_gate = gate.clone();
-            let begins = Arc::new(AtomicUsize::new(0));
-            let closes = Arc::new(AtomicUsize::new(0));
+            let begins = Arc::new(Mutex::new(Vec::new()));
+            let exits = Arc::new(AtomicUsize::new(0));
             let joined = Arc::new(AtomicBool::new(false));
-            let wake_complete = Arc::new(AtomicBool::new(false));
             let operator = super::super::Transform::hydrating(ExitingKernel {
                 join: Some(runtime.spawn(async move {
                     task_gate.acquire().await.unwrap().forget();
                 })),
-                event: event.clone(),
                 begins: begins.clone(),
-                closes: closes.clone(),
+                exits: exits.clone(),
                 joined: joined.clone(),
-                close_panics,
-                wake_complete: wake_complete.clone(),
+                exit_panics,
             });
             let mut child = ChildStep::new(Box::new(operator), Arc::new(Observable::new()));
             child.prepare().unwrap();
@@ -816,98 +519,65 @@ mod tests {
             let mut value_conversions =
                 novarocks_value_arrays::decode::ValueConversionContext::default();
             let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
-            assert!(
-                matches!(child.retire(&mut ctx).unwrap(), NextStep::Runnable),
-                "a newly installed exit watch requires a worker recheck"
-            );
+            for _ in 0..2 {
+                let NextStep::Wait(wait) = child.retire(&mut ctx).unwrap() else {
+                    panic!("owned task is still gated");
+                };
+                assert!(!wait.is_ready());
+                assert!(wait.deadline.is_none());
+            }
             let NextStep::Wait(wait) = child.retire(&mut ctx).unwrap() else {
                 panic!("owned task is still gated");
             };
-            assert!(!wait.is_ready());
-            assert!(wait.deadline.is_none());
-            assert_eq!(begins.load(Ordering::Acquire), 1);
-            assert_eq!(closes.load(Ordering::Acquire), 0);
+            assert_eq!(*begins.lock().unwrap(), [ExitReason::Finished]);
+            assert_eq!(exits.load(Ordering::Acquire), 0);
             assert!(!joined.load(Ordering::Acquire));
             gate.add_permits(1);
-            let deadline = Instant::now() + Duration::from_secs(5);
-            while !wait.is_ready() {
-                assert!(Instant::now() < deadline);
-                std::thread::yield_now();
-            }
-            let result = child.retire(&mut ctx);
-            assert!(
-                joined.load(Ordering::Acquire),
-                "the join is actually consumed before close"
+            wait_until_exit_ready(|| wait.is_ready());
+            assert_eq!(
+                exits.load(Ordering::Acquire),
+                0,
+                "the wake only asks for a poll"
             );
-            if close_panics {
-                assert!(
-                    control.error().is_none(),
-                    "close panic is cleanup/health, never Task origin"
-                );
-                assert!(control.local_exit_fault().is_some());
-                assert!(
-                    matches!(result.unwrap(), NextStep::Runnable),
-                    "install original unknown watch"
-                );
-                assert!(
-                    matches!(child.retire(&mut ctx).unwrap(), NextStep::Wait(_)),
-                    "failed close never certifies successful EOS"
-                );
-            } else {
-                assert!(matches!(result.unwrap(), NextStep::Finished));
+            for _ in 0..2 {
                 assert!(matches!(
                     child.retire(&mut ctx).unwrap(),
                     NextStep::Finished
                 ));
             }
-            // Join readiness can precede its waker's notification snapshot
-            // exit. The bounded slot remains correctly covered until both end.
-            while !wake_complete.load(Ordering::Acquire) {
-                assert!(Instant::now() < deadline, "completion waker exits");
-                std::thread::yield_now();
-            }
-            assert_eq!(closes.load(Ordering::Acquire), 1);
-            drop(
-                event
-                    .try_subscribe(Arc::new(|| {}))
-                    .expect("retirement returned the sole watch slot"),
+            assert!(
+                joined.load(Ordering::Acquire),
+                "the join is actually consumed before the exit ends"
+            );
+            assert_eq!(*begins.lock().unwrap(), [ExitReason::Finished]);
+            assert_eq!(exits.load(Ordering::Acquire), 1);
+            assert!(
+                control.error().is_none(),
+                "an exit panic is never an origin"
             );
         }
     }
     struct HookEvents {
         inner: ExitingKernel,
         begin_error: Option<ExecutionFailure>,
-        close_error: Option<ExecutionFailure>,
-        event: Option<ExitFailure>,
+        exit_error: Option<ExecutionFailure>,
         begin_panic: Option<Box<dyn std::any::Any + Send>>,
-        cancels: Arc<std::sync::atomic::AtomicUsize>,
     }
     impl OperatorLifecycle for HookEvents {
         fn name(&self) -> &str {
             "ACTUAL_EXIT_EVENTS"
         }
-        fn begin_exit(&mut self) -> ExecutionResult<()> {
-            self.inner.begin_exit()?;
+        fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+            self.inner.begin_exit(reason)?;
             if let Some(payload) = self.begin_panic.take() {
                 std::panic::resume_unwind(payload);
             }
             self.begin_error.take().map_or(Ok(()), Err)
         }
-        fn close(&mut self) -> ExecutionResult<()> {
-            self.inner.close()?;
-            self.close_error.take().map_or(Ok(()), Err)
-        }
-        fn cancel(&mut self) {
-            self.cancels.fetch_add(1, Ordering::SeqCst);
-        }
-        fn observe_exit(&mut self) -> ExitObservation {
-            self.inner.observe_exit()
-        }
-        fn visit_exits(&mut self, visit: &mut dyn FnMut(ExitObservation)) {
-            if let Some(failure) = self.event.take() {
-                visit(ExitObservation::exited().with_failure(failure));
-            }
-            self.inner.visit_exits(visit);
+        fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+            self.inner
+                .poll_exit(cx)
+                .map(|result| result.and(self.exit_error.take().map_or(Ok(()), Err)))
         }
     }
     impl crate::exec::pipeline::operator::InputEncodingPolicy for HookEvents {}
@@ -922,7 +592,7 @@ mod tests {
     }
     struct ValueDropCount {
         values: Vec<u64>,
-        drops: Arc<std::sync::atomic::AtomicUsize>,
+        drops: Arc<AtomicUsize>,
     }
     impl Drop for ValueDropCount {
         fn drop(&mut self) {
@@ -938,23 +608,18 @@ mod tests {
     struct ExitFixture {
         gate: ReleaseGate,
         resource: std::sync::Weak<ValueDropCount>,
-        resource_drops: Arc<std::sync::atomic::AtomicUsize>,
-        begins: Arc<std::sync::atomic::AtomicUsize>,
-        closes: Arc<std::sync::atomic::AtomicUsize>,
-        cancels: Arc<std::sync::atomic::AtomicUsize>,
-        joined: Arc<std::sync::atomic::AtomicBool>,
-        wake_complete: Arc<std::sync::atomic::AtomicBool>,
-        event: Arc<Observable>,
+        resource_drops: Arc<AtomicUsize>,
+        begins: Arc<Mutex<Vec<ExitReason>>>,
+        exits: Arc<AtomicUsize>,
+        joined: Arc<AtomicBool>,
     }
     fn exit_child(
         runtime: &tokio::runtime::Runtime,
         failures: Arc<RuntimeErrorState>,
-        event: Option<ExitFailure>,
         begin_error: Option<ExecutionFailure>,
-        close_error: Option<ExecutionFailure>,
+        exit_error: Option<ExecutionFailure>,
         begin_panic: Option<Box<dyn std::any::Any + Send>>,
     ) -> (ChildStep, ExitFixture) {
-        use std::sync::atomic::{AtomicBool, AtomicUsize};
         let gate = Arc::new(tokio::sync::Semaphore::new(0));
         let task_gate = gate.clone();
         let drops = Arc::new(AtomicUsize::new(0));
@@ -963,12 +628,9 @@ mod tests {
             drops: drops.clone(),
         });
         let weak = Arc::downgrade(&resource);
-        let begins = Arc::new(AtomicUsize::new(0));
-        let closes = Arc::new(AtomicUsize::new(0));
-        let cancels = Arc::new(AtomicUsize::new(0));
+        let begins = Arc::new(Mutex::new(Vec::new()));
+        let exits = Arc::new(AtomicUsize::new(0));
         let joined = Arc::new(AtomicBool::new(false));
-        let wake_complete = Arc::new(AtomicBool::new(false));
-        let observable = Arc::new(Observable::try_bounded(1).unwrap());
         let kernel = HookEvents {
             inner: ExitingKernel {
                 join: Some(runtime.spawn(async move {
@@ -976,18 +638,14 @@ mod tests {
                     task_gate.acquire().await.unwrap().forget();
                     assert_eq!(original.values, [7, 11, 19]);
                 })),
-                event: observable.clone(),
                 begins: begins.clone(),
-                closes: closes.clone(),
+                exits: exits.clone(),
                 joined: joined.clone(),
-                close_panics: false,
-                wake_complete: wake_complete.clone(),
+                exit_panics: false,
             },
             begin_error,
-            close_error,
-            event,
+            exit_error,
             begin_panic,
-            cancels: cancels.clone(),
         };
         let mut child = ChildStep::new(
             Box::new(super::super::Transform::hydrating(kernel)),
@@ -1002,11 +660,8 @@ mod tests {
                 resource: weak,
                 resource_drops: drops,
                 begins,
-                closes,
-                cancels,
+                exits,
                 joined,
-                wake_complete,
-                event: observable,
             },
         )
     }
@@ -1022,7 +677,7 @@ mod tests {
     }
 
     #[test]
-    fn returned_cleanup_keeps_peer_and_real_pending_sibling_while_required_refines_once() {
+    fn returned_exit_errors_keep_the_peer_conclusion_and_the_real_join() {
         use crate::runtime::task_control::test_support::Owner;
         use novarocks_execution_types::{
             AbortCause, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
@@ -1031,110 +686,59 @@ mod tests {
             .worker_threads(1)
             .build()
             .unwrap();
-        for required in [false, true] {
-            let task = Owner::new();
-            task.submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
-            let accepted = task.accepted().unwrap();
-            let failures = Arc::new(RuntimeErrorState::for_task(Arc::new(
-                task.view(TaskFailurePhase::Execution),
-            )));
-            let cleanup = fault(ChildContractFailure::CleanupPanic("returned_begin_error"));
-            let original: ExecutionFailure = novarocks_functions::KernelFailure::InvalidProgram(
-                novarocks_functions::KernelDiagnostic::new("original child output failure"),
+        let task = Owner::new();
+        task.submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
+        let accepted = task.accepted().unwrap();
+        let failures = Arc::new(RuntimeErrorState::for_task(Arc::new(
+            task.view(TaskFailurePhase::Execution),
+        )));
+        let error = |message| -> ExecutionFailure {
+            novarocks_functions::KernelFailure::InvalidProgram(
+                novarocks_functions::KernelDiagnostic::new(message),
             )
-            .into();
-            let event = if required {
-                ExitFailure::Required(original.clone())
-            } else {
-                ExitFailure::Cleanup(original.clone())
-            };
-            let (mut child, fixture) = exit_child(
-                &runtime,
-                failures.clone(),
-                Some(event),
-                Some(cleanup),
-                Some(fault(ChildContractFailure::CleanupPanic(
-                    "returned_close_error",
-                ))),
-                None,
-            );
-            let mut work =
-                crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
-            let mut value_conversions =
-                novarocks_value_arrays::decode::ValueConversionContext::default();
-            let mut ctx = DriverStep::new(&failures, &mut work, &mut value_conversions);
-            let first = child.retire(&mut ctx);
-            if required {
-                assert!(first.unwrap_err().same_occurrence(&original));
-                assert!(
-                    task.accepted()
-                        .unwrap()
-                        .originating_failure()
-                        .unwrap()
-                        .same_occurrence(&original)
-                );
-            } else {
-                assert!(matches!(first.unwrap(), NextStep::Runnable));
-                assert!(
-                    Arc::ptr_eq(&accepted, &task.accepted().unwrap()),
-                    "neither returned hook Err nor Cleanup event refines Peer"
-                );
-            }
-            assert_eq!(
-                child.exit_sources.len(),
-                1,
-                "all duplicate sibling waits retained even after Required Err"
-            );
-            assert_eq!(fixture.resource.upgrade().unwrap().values, [7, 11, 19]);
-            assert_eq!(fixture.resource_drops.load(Ordering::SeqCst), 0);
-            assert!(!fixture.joined.load(Ordering::Acquire));
-            let NextStep::Wait(wait) = child.retire(&mut ctx).unwrap() else {
-                panic!("independent task remains gated");
-            };
-            assert!(!wait.is_ready());
-            assert!(wait.deadline.is_none());
-            fixture.gate.0.add_permits(1);
-            wait_until_exit_ready(|| wait.is_ready());
+            .into()
+        };
+        let (mut child, fixture) = exit_child(
+            &runtime,
+            failures.clone(),
+            Some(error("returned begin error")),
+            Some(error("returned exit error")),
+            None,
+        );
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
+        let mut value_conversions =
+            novarocks_value_arrays::decode::ValueConversionContext::default();
+        let mut ctx = DriverStep::new(&failures, &mut work, &mut value_conversions);
+        let NextStep::Wait(wait) = child.retire(&mut ctx).unwrap() else {
+            panic!("a begin error does not skip the gated task");
+        };
+        assert!(
+            Arc::ptr_eq(&accepted, &task.accepted().unwrap()),
+            "a returned exit error never refines Peer"
+        );
+        assert_eq!(fixture.resource.upgrade().unwrap().values, [7, 11, 19]);
+        assert_eq!(fixture.resource_drops.load(Ordering::SeqCst), 0);
+        assert!(!fixture.joined.load(Ordering::Acquire));
+        assert!(!wait.is_ready());
+        assert!(wait.deadline.is_none());
+        fixture.gate.0.add_permits(1);
+        wait_until_exit_ready(|| wait.is_ready());
+        for _ in 0..4 {
             assert!(matches!(
                 child.retire(&mut ctx).unwrap(),
                 NextStep::Finished
             ));
-            assert!(fixture.joined.load(Ordering::Acquire));
-            assert!(fixture.resource.upgrade().is_none());
-            assert_eq!(fixture.resource_drops.load(Ordering::SeqCst), 1);
-            assert_eq!(fixture.begins.load(Ordering::SeqCst), 1);
-            assert_eq!(fixture.closes.load(Ordering::SeqCst), 1);
-            for _ in 0..3 {
-                assert!(matches!(
-                    child.retire(&mut ctx).unwrap(),
-                    NextStep::Finished
-                ));
-            }
-            assert_eq!(fixture.closes.load(Ordering::SeqCst), 1);
-            wait_until_exit_ready(|| fixture.wake_complete.load(Ordering::Acquire));
-            drop(
-                fixture
-                    .event
-                    .try_subscribe(Arc::new(|| {}))
-                    .expect("real join retired actual bounded watch slot"),
-            );
-            if required {
-                assert!(
-                    task.accepted()
-                        .unwrap()
-                        .originating_failure()
-                        .unwrap()
-                        .same_occurrence(&original)
-                );
-            } else {
-                assert!(Arc::ptr_eq(&accepted, &task.accepted().unwrap()));
-            }
         }
+        assert!(fixture.joined.load(Ordering::Acquire));
+        assert!(fixture.resource.upgrade().is_none());
+        assert_eq!(fixture.resource_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(*fixture.begins.lock().unwrap(), [ExitReason::Finished]);
+        assert_eq!(fixture.exits.load(Ordering::SeqCst), 1);
+        assert!(Arc::ptr_eq(&accepted, &task.accepted().unwrap()));
     }
 
     #[test]
-    fn ordinary_and_opaque_begin_panic_never_repeat_and_safe_actual_exit_still_closes() {
-        use std::sync::atomic::AtomicUsize;
+    fn ordinary_and_opaque_begin_panic_never_repeat_and_retire_the_child_at_once() {
         struct Data {
             values: Vec<u64>,
             drops: Arc<AtomicUsize>,
@@ -1193,68 +797,30 @@ mod tests {
                 opaque,
             });
             let (mut child, fixture) =
-                exit_child(&runtime, failures.clone(), None, None, None, Some(payload));
-            let mut work =
-                crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
+                exit_child(&runtime, failures.clone(), None, None, Some(payload));
+            let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
             let mut value_conversions =
                 novarocks_value_arrays::decode::ValueConversionContext::default();
             let mut ctx = DriverStep::new(&failures, &mut work, &mut value_conversions);
-            assert!(matches!(
-                child.retire(&mut ctx).unwrap(),
-                NextStep::Runnable
-            ));
-            assert_eq!(
-                child.exit_sources.len(),
-                2,
-                "safe join plus independent stable unknown"
-            );
+            for _ in 0..4 {
+                assert!(
+                    matches!(child.retire(&mut ctx).unwrap(), NextStep::Finished),
+                    "an unwound begin leaves nothing to wait for"
+                );
+            }
+            child.begin_exit(ExitReason::Canceled).unwrap();
+            assert_eq!(*fixture.begins.lock().unwrap(), [ExitReason::Finished]);
+            assert_eq!(fixture.exits.load(Ordering::SeqCst), 0);
+            assert_eq!(primary.load(Ordering::SeqCst), 1);
+            assert!(failures.error().is_none());
+            // The abandoned job keeps its own data until it really ends.
+            assert_eq!(fixture.resource.upgrade().unwrap().values, [7, 11, 19]);
+            fixture.gate.0.add_permits(1);
+            wait_until_exit_ready(|| fixture.resource_drops.load(Ordering::SeqCst) == 1);
+            assert!(!fixture.joined.load(Ordering::Acquire));
+            drop(child);
             assert_eq!(primary.load(Ordering::SeqCst), 1);
             assert_eq!(secondary.load(Ordering::SeqCst), 0);
-            assert!(failures.error().is_none());
-            assert!(failures.local_exit_fault().is_some());
-            let health = failures.local_exit_fault();
-            let NextStep::Wait(wait) = child.retire(&mut ctx).unwrap() else {
-                panic!("safe owner still gated");
-            };
-            assert!(!wait.is_ready());
-            assert!(!fixture.joined.load(Ordering::Acquire));
-            assert_eq!(fixture.closes.load(Ordering::SeqCst), 0);
-            fixture.gate.0.add_permits(1);
-            wait_until_exit_ready(|| wait.is_ready());
-            let next = child.retire(&mut ctx).unwrap();
-            assert!(
-                !matches!(next, NextStep::Finished),
-                "safe sibling exit cannot certify unwound Begin"
-            );
-            assert!(fixture.joined.load(Ordering::Acquire));
-            assert_eq!(fixture.resource_drops.load(Ordering::SeqCst), 1);
-            assert!(fixture.resource.upgrade().is_none());
-            assert_eq!(
-                fixture.closes.load(Ordering::SeqCst),
-                1,
-                "close advances only after actual independent join"
-            );
-            for _ in 0..3 {
-                assert!(!matches!(
-                    child.retire(&mut ctx).unwrap(),
-                    NextStep::Finished
-                ));
-            }
-            child.cancel();
-            child.cancel();
-            assert_eq!(fixture.cancels.load(Ordering::SeqCst), 1);
-            assert_eq!(fixture.begins.load(Ordering::SeqCst), 1);
-            assert_eq!(fixture.closes.load(Ordering::SeqCst), 1);
-            assert_eq!(primary.load(Ordering::SeqCst), 1);
-            assert_eq!(failures.local_exit_fault(), health);
-            assert!(failures.error().is_none());
-            wait_until_exit_ready(|| fixture.wake_complete.load(Ordering::Acquire));
-            drop(
-                fixture
-                    .event
-                    .try_subscribe(Arc::new(|| {}))
-                    .expect("safe actual join released its watch despite unknown peer hook"),
-            );
             if opaque {
                 assert_eq!(weak.upgrade().unwrap().values, [31, 37]);
                 assert_eq!(data_drops.load(Ordering::SeqCst), 0);
@@ -1262,39 +828,17 @@ mod tests {
                 assert!(weak.upgrade().is_none());
                 assert_eq!(data_drops.load(Ordering::SeqCst), 1);
             }
-            drop(child);
-            assert_eq!(secondary.load(Ordering::SeqCst), 0);
-            if opaque {
-                assert_eq!(weak.upgrade().unwrap().values, [31, 37]);
-            }
         }
     }
 
     #[test]
-    fn public_visit_keeps_original_event_unconsumed_until_outer_worker_and_rebinding_is_rejected() {
-        use crate::runtime::task_control::test_support::Owner;
-        use novarocks_execution_types::{
-            AbortCause, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
-        };
+    fn rebinding_another_failure_port_is_rejected_and_the_original_still_retires() {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(1)
             .build()
             .unwrap();
-        let task = Owner::new();
-        task.submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
-        let accepted = task.accepted().unwrap();
-        let failures = Arc::new(RuntimeErrorState::for_task(Arc::new(
-            task.view(TaskFailurePhase::Execution),
-        )));
-        let original = fault(ChildContractFailure::CleanupPanic("actual_required_event"));
-        let (mut child, fixture) = exit_child(
-            &runtime,
-            failures.clone(),
-            Some(ExitFailure::Required(original.clone())),
-            None,
-            None,
-            None,
-        );
+        let failures = Arc::new(RuntimeErrorState::default());
+        let (mut child, fixture) = exit_child(&runtime, failures.clone(), None, None, None);
         child.bind_failure_port(failures.clone()).unwrap();
         assert!(
             child
@@ -1302,35 +846,24 @@ mod tests {
                 .is_err()
         );
         assert!(Arc::ptr_eq(child.failures.as_ref().unwrap(), &failures));
-        let mut events = Vec::new();
-        child.visit_exits(&mut |event| events.push(event));
+        let foreign = RuntimeErrorState::default();
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
+        let mut value_conversions =
+            novarocks_value_arrays::decode::ValueConversionContext::default();
+        let mut ctx = DriverStep::new(&foreign, &mut work, &mut value_conversions);
+        assert!(child.retire(&mut ctx).is_err());
         assert!(
-            Arc::ptr_eq(&accepted, &task.accepted().unwrap()),
-            "foreign visit only collects; it never consumes Task events"
+            fixture.begins.lock().unwrap().is_empty(),
+            "a foreign port cannot start the exit"
         );
-        for event in events {
-            event.report_to(&failures);
-        }
-        let origin = task.accepted().unwrap();
-        assert!(
-            origin
-                .originating_failure()
-                .unwrap()
-                .same_occurrence(&original)
-        );
-        let mut repeated = Vec::new();
-        child.visit_exits(&mut |event| repeated.push(event));
-        assert!(repeated.iter().all(|event| event.failure.is_none()));
         fixture.gate.0.add_permits(1);
-        let mut work =
-            crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
+        let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&failures, &mut work, &mut value_conversions);
         wait_until_exit_ready(|| matches!(child.retire(&mut ctx).unwrap(), NextStep::Finished));
         assert!(fixture.joined.load(Ordering::Acquire));
         assert_eq!(fixture.resource_drops.load(Ordering::SeqCst), 1);
-        assert_eq!(fixture.closes.load(Ordering::SeqCst), 1);
-        assert!(Arc::ptr_eq(&origin, &task.accepted().unwrap()));
+        assert_eq!(fixture.exits.load(Ordering::SeqCst), 1);
     }
 }

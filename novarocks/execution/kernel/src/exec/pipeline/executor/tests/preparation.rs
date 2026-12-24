@@ -262,7 +262,7 @@ impl OperatorFactory for StopDuringPreparation {
             TypedFailureSource {
                 error: self.error.clone(),
                 during_activation: false,
-                failure_signals: Arc::default(),
+                exits: ExitReasons::default(),
             },
         ))
     }
@@ -313,11 +313,12 @@ fn preparing_another_driver_observes_cancellation_and_shortened_deadlines() {
     }
 }
 
+/// The checks come before the first runner, so a stop there leaves drivers
+/// that never belonged to a group.
 #[test]
-fn interrupted_private_fill_retires_only_the_installed_prefix() {
+fn a_stop_before_the_batch_is_built_creates_no_driver_group() {
     let state = test_runtime_state();
     let ctx = Arc::new(TaskContext::new(None, state.clone(), None, None, None));
-    let completion = DriverGroupCompletion::new_prepared(2, state.error_state());
     let driver = Driver::new(
         0,
         vec![
@@ -329,17 +330,11 @@ fn interrupted_private_fill_retires_only_the_installed_prefix() {
         state.clone(),
         None,
     );
-    let runner = DriverRunner::new(
-        driver,
-        completion.clone(),
-        ctx.clone(),
-        Duration::from_millis(10),
-    );
-    let (batch, released) = DriverBatch::prepared_prefix(2, runner);
-    assert_eq!(batch.len(), 1);
-    drop(batch);
-    assert!(released());
+    let original: ExecutionFailure = novarocks_functions::KernelFailure::DeadlineExceeded.into();
+    state.error_state().set_error(original.clone());
+    let failure = build_runners(vec![driver], &ctx, Duration::from_millis(10))
+        .err()
+        .expect("stopped preparation");
+    assert!(failure.same_occurrence(&original));
     assert_eq!(Arc::strong_count(&ctx), 1);
-    assert_eq!(completion.remaining_drivers(), 1);
-    assert!(completion.stopped_fact().is_none());
 }

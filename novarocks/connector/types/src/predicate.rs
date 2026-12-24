@@ -589,13 +589,15 @@ fn append_sorted(merged: &mut Vec<Range>, range: Range) -> Result<(), ConnectorE
     Ok(())
 }
 
-fn checked_ranges(merged: Vec<Range>) -> Result<Vec<Range>, ConnectorError> {
+fn checked_ranges(mut merged: Vec<Range>) -> Result<Vec<Range>, ConnectorError> {
     if merged.len() > MAX_VALUE_SET_RANGES {
         return Err(ConnectorError::new(
             ConnectorErrorKind::ResourceExhausted,
             "connector value set range count exceeds the hard limit",
         ));
     }
+    // Inputs can merge into far fewer ranges than were reserved for them.
+    merged.shrink_to_fit();
     Ok(merged)
 }
 

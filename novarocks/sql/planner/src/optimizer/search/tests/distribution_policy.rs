@@ -82,7 +82,7 @@ fn commute(memo: &mut Memo, root: GroupId) {
     }
     let key = &mut join.condition.keys_mut()[0];
     std::mem::swap(&mut key.left, &mut key.right);
-    memo.add_expr_to_group(root, swapped);
+    memo.push_alternative(root, swapped);
 }
 
 #[test]
@@ -385,6 +385,93 @@ fn automatic_broadcast_uses_filtered_evidence_even_when_costs_are_lower() {
         assert!((stats.output_row_count * stats.avg_row_size() - estimate).abs() < 0.001);
         assert!((crate::optimizer::cost::grounded_bytes(&stats).unwrap() - grounded).abs() < 0.001);
         memo.groups[right].logical_props = Some(LogicalProperties::from_statistics(outputs, stats));
+        let choices =
+            distribution::candidates(&ctx, &memo, root, &PhysicalPropertySet::any(), &mut work)
+                .unwrap();
+        assert_eq!(choices[0].iter().any(|c| c.decision.is_some()), eligible);
+    }
+}
+
+/// The estimate is taken as given: nothing checks the distinct count against the
+/// input's size, so an outdated low count makes a large grouped side eligible.
+#[test]
+fn a_grouped_side_is_broadcast_when_its_distinct_count_is_low() {
+    use crate::optimizer::stats_input::{
+        BaseColumnStatistics, BaseTableStatistics, QueryStatsSnapshot, StatValue, StatsRef,
+        StatsSource,
+    };
+
+    // One BIGINT key is 9 bytes wide, so 100 groups take 900 bytes and 1e9 groups
+    // take 9 GB. The default limit is 100 MiB.
+    for (ndv, groups, eligible) in [(100., 100., true), (1_000_000_000., 1_000_000_000., false)] {
+        let (mut memo, root, _, right) = fixture(JoinKind::Inner);
+        let key = crate::analysis::OutputColumn {
+            column_id: ColumnId(2),
+            name: "b_id".into(),
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
+            is_internal: false,
+        };
+        let Operator::PhysicalScan(mut scan) = memo.groups[right].physical_exprs[0].op.clone()
+        else {
+            unreachable!()
+        };
+        scan.columns = vec![key.clone()];
+        scan.stats_ref = Some(StatsRef::new(1));
+        let input = memo.new_group(MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::PhysicalScan(scan),
+            children: vec![],
+        });
+        let group_by = intern_typed(
+            &mut memo.scalars,
+            &test_col(2, "b_id"),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
+        let grouped = memo.new_group(MExpr {
+            id: memo.next_expr_id(),
+            op: Operator::LogicalAggregate(LogicalAggregateOp::single(
+                vec![group_by],
+                vec![],
+                AggregateOutputLayout::new(vec![key.clone()], vec![]),
+                vec![key],
+            )),
+            children: vec![input],
+        });
+
+        let mut column = BaseColumnStatistics::missing("b_id");
+        column.ndv = StatValue::known(ndv, Confidence::Estimated, StatsSource::IcebergPuffin);
+        let mut tables = QueryStatsSnapshot::empty();
+        tables.insert(
+            StatsRef::new(1),
+            "db.right_t",
+            BaseTableStatistics {
+                row_count: StatValue::known(
+                    1_000_000_000,
+                    Confidence::Exact,
+                    StatsSource::IcebergManifest,
+                ),
+                columns: HashMap::from([("b_id".to_string(), column)]),
+                source: StatsSource::IcebergManifest,
+            },
+        );
+        let ctx = SearchContext::new_with_options_for_test(
+            OptimizerStatsInput::from_query_stats(&tables),
+            CostOptions::default(),
+        );
+        crate::optimizer::stats::derive_group_statistics(&mut memo, &ctx.stats_input, ctx.control)
+            .unwrap();
+        assert_eq!(
+            memo.groups[grouped]
+                .logical_props
+                .as_ref()
+                .unwrap()
+                .grounded_rows,
+            GroundedRows::Known(groups)
+        );
+
+        memo.groups[root].physical_exprs[0].children[1] = grouped;
+        let mut work = CompileCheckpoints::try_new(ctx.control, CompilePhase::Validate).unwrap();
         let choices =
             distribution::candidates(&ctx, &memo, root, &PhysicalPropertySet::any(), &mut work)
                 .unwrap();

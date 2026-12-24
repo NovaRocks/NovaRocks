@@ -15,8 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Finds each column's most recent NDV by walking a snapshot's ancestry.
+//! Finds each column's most recent Theta sketch by walking a snapshot's ancestry.
 //! Design: ADR-0081 (docs/adr/ADR-0081-statistics-are-versioned-and-may-be-stale.md)
+//! Design: ADR-0388 (docs/adr/ADR-0388-reuse-each-columns-nearest-ndv-sketch.md)
 //!
 //! Statistics are published against the snapshot they were measured on, and the
 //! table keeps moving afterwards, so the newest statistics file is rarely the
@@ -28,47 +29,190 @@
 //! StarRocks do — would let a recent single-column ANALYZE mask complete
 //! statistics published one snapshot earlier. Every other column would report
 //! as missing while its data sat one hop further back.
+//!
+//! Queries, `SHOW STATS`, INSERT and ANALYZE share this one walk. It reads table
+//! metadata only and never opens a Puffin file.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::convert::Infallible;
+use std::ops::ControlFlow;
 
-use crate::iceberg::io::FileIO;
-use crate::iceberg::spec::{StatisticsFile, TableMetadata};
-use crate::stats_loader::StatsLoader;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
-/// How far back the walk looks before giving up.
+use crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1;
+use crate::iceberg::spec::{BlobMetadata, Schema, StatisticsFile, TableMetadata};
+use crate::snapshot_history::SnapshotHistory;
+use crate::stats_loader::{NDV_PROPERTY, parse_ndv_property};
+
+/// What the caller needs from a registered sketch.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum SketchNeed {
+    /// The registered `ndv` number. Iceberg makes the property optional, so a
+    /// registration without one is passed over.
+    RegisteredNdv,
+    /// The sketch itself, usable whether or not `ndv` was registered.
+    Body,
+}
+
+/// How far back a search may look.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum SketchScope {
+    /// The starting snapshot and all of its ancestors.
+    History,
+    /// Only what is registered on the starting snapshot. Which ancestors a
+    /// catalog returns varies, so a caller that must not depend on them says so.
+    StartSnapshot,
+}
+
+/// Where one column's nearest sketch is registered.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RegisteredSketch<'a> {
+    pub(crate) snapshot_id: i64,
+    pub(crate) file: &'a StatisticsFile,
+    pub(crate) blob: &'a BlobMetadata,
+}
+
+#[derive(Debug)]
+enum StopReason {
+    CorruptRegistration(String),
+    SnapshotAbsent,
+}
+
+struct NearestSketches<'a> {
+    found: BTreeMap<i32, (RegisteredSketch<'a>, Option<u64>)>,
+    stopped_by: Option<StopReason>,
+}
+
+/// Visits the starting snapshot and its ancestors, newest first. Returns whether
+/// the walk ended at a snapshot whose body the metadata does not hold; that
+/// snapshot's id is still visited, because its statistics may be registered.
 ///
-/// Deliberately bounded even though the walk is metadata-only.
-const MAX_STATISTICS_ANCESTRY_STEPS: usize = 64;
+/// A chain visits each snapshot once, plus one id without a body. The bound only
+/// ends a cycle in corrupt metadata; it is not a limit on history.
+fn walk_ancestry<'a, E>(
+    metadata: &'a TableMetadata,
+    start: i64,
+    mut active: impl FnMut() -> Result<(), E>,
+    mut visit: impl FnMut(i64, Option<&'a StatisticsFile>) -> ControlFlow<()>,
+) -> Result<bool, E> {
+    let mut history = SnapshotHistory::new(metadata, start);
+    for _ in 0..=metadata.snapshots().len() {
+        let Some(snapshot_id) = history.next_id() else {
+            break;
+        };
+        active()?;
+        if visit(snapshot_id, metadata.statistics_for_snapshot(snapshot_id)).is_break() {
+            break;
+        }
+        if history.next().is_none() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// The one column a Theta blob describes. A blob over several fields estimates
+/// their combinations, which is not the NDV of any one of them.
+fn theta_field(blob: &BlobMetadata) -> Option<i32> {
+    match blob.fields.as_slice() {
+        [field] if blob.r#type == APACHE_DATASKETCHES_THETA_V1 => Some(*field),
+        _ => None,
+    }
+}
+
+fn nearest_sketches<'a, E>(
+    metadata: &'a TableMetadata,
+    start: i64,
+    wanted: &BTreeSet<i32>,
+    need: SketchNeed,
+    scope: SketchScope,
+    active: impl FnMut() -> Result<(), E>,
+) -> Result<NearestSketches<'a>, E> {
+    let mut found = BTreeMap::new();
+    let mut stopped_by = None;
+    if wanted.is_empty() {
+        return Ok(NearestSketches { found, stopped_by });
+    }
+    let mut outstanding = wanted.clone();
+    let reached_absent = walk_ancestry(metadata, start, active, |snapshot_id, file| {
+        if let Some(file) = file {
+            match registered_sketches(snapshot_id, file, &outstanding, need) {
+                Ok(sketches) => {
+                    outstanding.retain(|field| !sketches.contains_key(field));
+                    found.extend(sketches);
+                }
+                Err(error) => {
+                    stopped_by = Some(StopReason::CorruptRegistration(error));
+                    return ControlFlow::Break(());
+                }
+            }
+        }
+        if outstanding.is_empty() || scope == SketchScope::StartSnapshot {
+            return ControlFlow::Break(());
+        }
+        ControlFlow::Continue(())
+    })?;
+    if reached_absent {
+        stopped_by = Some(StopReason::SnapshotAbsent);
+    }
+    Ok(NearestSketches { found, stopped_by })
+}
+
+/// Sketches one file registers for the columns still being looked for. Other
+/// columns are not checked: a bad entry cannot affect a column found already.
+fn registered_sketches<'a>(
+    snapshot_id: i64,
+    file: &'a StatisticsFile,
+    outstanding: &BTreeSet<i32>,
+    need: SketchNeed,
+) -> Result<BTreeMap<i32, (RegisteredSketch<'a>, Option<u64>)>, String> {
+    let mut sketches = BTreeMap::new();
+    for blob in &file.blob_metadata {
+        let Some(field) = theta_field(blob).filter(|field| outstanding.contains(field)) else {
+            continue;
+        };
+        let ndv = match (need, blob.properties.get(NDV_PROPERTY)) {
+            (SketchNeed::Body, _) => None,
+            (SketchNeed::RegisteredNdv, None) => continue,
+            (SketchNeed::RegisteredNdv, Some(rendered)) => Some(
+                parse_ndv_property(rendered)
+                    .map_err(|error| format!("Theta ndv for field {field} is invalid: {error}"))?,
+            ),
+        };
+        let sketch = RegisteredSketch {
+            snapshot_id,
+            file,
+            blob,
+        };
+        if sketches.insert(field, (sketch, ndv)).is_some() {
+            return Err(format!(
+                "statistics metadata contains duplicate Theta blobs for field {field}"
+            ));
+        }
+    }
+    Ok(sketches)
+}
+
+fn log_corrupt_registration(start: i64, stopped_by: Option<&StopReason>) {
+    if let Some(StopReason::CorruptRegistration(error)) = stopped_by {
+        tracing::warn!(
+            snapshot_id = start,
+            error = %error,
+            "iceberg statistics registration is corrupt; stopping the ancestor walk",
+        );
+    }
+}
+
+fn uninterrupted<T>(result: Result<T, Infallible>) -> T {
+    let Ok(value) = result;
+    value
+}
 
 /// One column's NDV together with the snapshot it was measured on.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct AncestorNdv {
-    pub basis_snapshot_id: i64,
-    pub ndv: f64,
-}
-
-/// Resolves the nearest NDV for each requested field id.
-///
-/// Field ids with no sketch anywhere in the walked ancestry are simply absent
-/// from the result: an unanalyzed column is missing a statistic, not an error.
-/// Corrupt metadata stops the walk conservatively. The ordinary optimizer path
-/// never opens a Puffin body; `ndv` is read from registered blob metadata.
-pub async fn resolve_ancestor_ndv(
-    metadata: &TableMetadata,
-    _file_io: &FileIO,
-    queried_snapshot: i64,
-    wanted: &BTreeSet<i32>,
-) -> HashMap<i32, AncestorNdv> {
-    resolve_ancestor_ndv_from_metadata(metadata, queried_snapshot, wanted)
-}
-
-/// The registered metadata-only resolver, used by the admitted pure CPU phase.
-pub(crate) fn resolve_ancestor_ndv_from_metadata(
-    metadata: &TableMetadata,
-    queried_snapshot: i64,
-    wanted: &BTreeSet<i32>,
-) -> HashMap<i32, AncestorNdv> {
-    observe_ancestor_ndv_from_metadata(metadata, queried_snapshot, wanted, true).resolved
+pub(crate) struct AncestorNdv {
+    pub(crate) basis_snapshot_id: i64,
+    pub(crate) ndv: f64,
 }
 
 #[derive(Default)]
@@ -77,483 +221,141 @@ pub(crate) struct AncestorNdvObservation {
     pub(crate) incomplete: BTreeSet<i32>,
 }
 
-/// Report requested fields that might have a sketch behind an omitted parent.
+/// Resolves the nearest NDV for each requested field id, for the optimizer.
+///
+/// A field with no sketch in the walked ancestry is absent from `resolved`: an
+/// unanalyzed column is missing a statistic, not an error. A corrupt
+/// registration ends the walk and keeps what was found before it. When the
+/// history is not complete, `incomplete` reports the fields that might have an
+/// NDV behind an omitted parent.
 pub(crate) fn observe_ancestor_ndv_from_metadata(
     metadata: &TableMetadata,
     queried_snapshot: i64,
     wanted: &BTreeSet<i32>,
     complete_history: bool,
 ) -> AncestorNdvObservation {
-    let mut observation = AncestorNdvObservation::default();
-    if wanted.is_empty() {
-        return observation;
+    let nearest = uninterrupted(nearest_sketches(
+        metadata,
+        queried_snapshot,
+        wanted,
+        SketchNeed::RegisteredNdv,
+        SketchScope::History,
+        || Ok(()),
+    ));
+    log_corrupt_registration(queried_snapshot, nearest.stopped_by.as_ref());
+    let resolved = nearest
+        .found
+        .into_iter()
+        .filter_map(|(field, (sketch, ndv))| {
+            Some((
+                field,
+                AncestorNdv {
+                    basis_snapshot_id: sketch.snapshot_id,
+                    ndv: ndv? as f64,
+                },
+            ))
+        })
+        .collect::<HashMap<_, _>>();
+    let mut incomplete = BTreeSet::new();
+    if !complete_history && matches!(nearest.stopped_by, Some(StopReason::SnapshotAbsent)) {
+        incomplete.extend(
+            metadata
+                .statistics_iter()
+                .flat_map(|file| &file.blob_metadata)
+                .filter(|blob| blob.properties.contains_key(NDV_PROPERTY))
+                .filter_map(theta_field)
+                .filter(|field| wanted.contains(field) && !resolved.contains_key(field)),
+        );
     }
-    let mut outstanding = wanted.clone();
-    let mut visited = BTreeSet::new();
-    let mut cursor = Some(queried_snapshot);
-
-    for step in 0..MAX_STATISTICS_ANCESTRY_STEPS {
-        let Some(snapshot_id) = cursor else {
-            break;
-        };
-        if !complete_history {
-            visited.insert(snapshot_id);
-        }
-        if let Some(statistics) = metadata.statistics_for_snapshot(snapshot_id) {
-            match StatsLoader::load_ndv_from_metadata(statistics) {
-                Ok(by_field) => {
-                    // Each field id is satisfied by the first ancestor that has
-                    // it, independently of the others.
-                    outstanding.retain(|field_id| {
-                        match by_field.get(field_id).copied().filter(|ndv| {
-                            // A negative or non-finite estimate is not a usable
-                            // count; keep looking rather than publish nonsense.
-                            ndv.is_finite() && *ndv >= 0.0
-                        }) {
-                            Some(ndv) => {
-                                observation.resolved.insert(
-                                    *field_id,
-                                    AncestorNdv {
-                                        basis_snapshot_id: snapshot_id,
-                                        ndv,
-                                    },
-                                );
-                                false
-                            }
-                            None => true,
-                        }
-                    });
-                    if outstanding.is_empty() {
-                        break;
-                    }
-                }
-                Err(error) => {
-                    tracing::debug!(
-                        snapshot_id,
-                        error = %error,
-                        "iceberg statistics metadata is corrupt; stopping ancestor walk",
-                    );
-                    break;
-                }
-            }
-        }
-        let Some(snapshot) = metadata.snapshot_by_id(snapshot_id) else {
-            if !complete_history && step + 1 < MAX_STATISTICS_ANCESTRY_STEPS {
-                for statistics in metadata.statistics_iter() {
-                    if visited.contains(&statistics.snapshot_id) {
-                        continue;
-                    }
-                    for blob in &statistics.blob_metadata {
-                        if blob.r#type == crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1
-                            && let [field] = blob.fields.as_slice()
-                            && outstanding.contains(field)
-                        {
-                            observation.incomplete.insert(*field);
-                        }
-                    }
-                }
-            }
-            break;
-        };
-        cursor = snapshot.parent_snapshot_id();
+    AncestorNdvObservation {
+        resolved,
+        incomplete,
     }
+}
 
-    observation
+/// Resolves the nearest NDV for each requested field id, for `SHOW STATS`. It
+/// answers by the same rule as the optimizer, but reports a corrupt registration
+/// instead of leaving the affected columns empty.
+pub(crate) fn resolve_summary_ndv_from_metadata(
+    metadata: &TableMetadata,
+    current_snapshot_id: i64,
+    field_ids: &BTreeSet<i32>,
+    active: impl FnMut() -> Result<(), ConnectorError>,
+) -> Result<HashMap<i32, u64>, ConnectorError> {
+    let nearest = nearest_sketches(
+        metadata,
+        current_snapshot_id,
+        field_ids,
+        SketchNeed::RegisteredNdv,
+        SketchScope::History,
+        active,
+    )?;
+    if let Some(StopReason::CorruptRegistration(error)) = nearest.stopped_by {
+        return Err(ConnectorError::new(ConnectorErrorKind::CorruptData, error));
+    }
+    Ok(nearest
+        .found
+        .into_iter()
+        .filter_map(|(field, (_, ndv))| Some((field, ndv?)))
+        .collect())
+}
+
+/// Finds the earlier sketches a new statistics file may build on: the nearest one
+/// for each field, when that field had the same type then as in `target`.
+///
+/// Only the nearest sketch is considered. One computed over another type hashes
+/// equal values differently, and an older one would not cover the rows since.
+/// A corrupt registration leaves the columns not yet found without a sketch, so
+/// an old bad entry cannot block today's write.
+pub(crate) fn reusable_sketches<'a>(
+    metadata: &'a TableMetadata,
+    start: i64,
+    fields: &BTreeSet<i32>,
+    target: &Schema,
+    scope: SketchScope,
+) -> BTreeMap<i32, RegisteredSketch<'a>> {
+    let nearest = uninterrupted(nearest_sketches(
+        metadata,
+        start,
+        fields,
+        SketchNeed::Body,
+        scope,
+        || Ok(()),
+    ));
+    log_corrupt_registration(start, nearest.stopped_by.as_ref());
+    nearest
+        .found
+        .into_iter()
+        .filter_map(|(field, (sketch, _))| {
+            let measured = metadata
+                .snapshot_by_id(sketch.snapshot_id)?
+                .schema(metadata)
+                .ok()?;
+            let same_type =
+                measured.field_by_id(field)?.field_type == target.field_by_id(field)?.field_type;
+            same_type.then_some((field, sketch))
+        })
+        .collect()
 }
 
 /// Find the nearest complete registered statistics file on one snapshot walk.
 pub(crate) fn first_registered_statistics<E>(
     metadata: &TableMetadata,
-    mut cursor: Option<i64>,
-    mut active: impl FnMut() -> Result<(), E>,
+    start: Option<i64>,
+    active: impl FnMut() -> Result<(), E>,
 ) -> Result<Option<&StatisticsFile>, E> {
-    while let Some(snapshot_id) = cursor {
-        active()?;
-        if let Some(statistics) = metadata.statistics_for_snapshot(snapshot_id) {
-            return Ok(Some(statistics));
-        }
-        cursor = metadata
-            .snapshot_by_id(snapshot_id)
-            .and_then(|snapshot| snapshot.parent_snapshot_id());
+    let mut nearest = None;
+    if let Some(start) = start {
+        walk_ancestry(metadata, start, active, |_, file| {
+            nearest = file;
+            match file {
+                Some(_) => ControlFlow::Break(()),
+                None => ControlFlow::Continue(()),
+            }
+        })?;
     }
-    Ok(None)
-}
-
-/// SHOW STATS follows Trino's first-statistics-file rule, independently of
-/// the optimizer's per-column and bounded ancestry policy above. Registered
-/// metadata is sufficient; this never opens a Puffin object.
-pub(crate) fn resolve_summary_ndv_from_metadata(
-    metadata: &TableMetadata,
-    current_snapshot_id: i64,
-    field_ids: &BTreeSet<i32>,
-    mut active: impl FnMut() -> Result<(), novarocks_connector_types::ConnectorError>,
-) -> Result<HashMap<i32, u64>, novarocks_connector_types::ConnectorError> {
-    let Some(statistics) =
-        first_registered_statistics(metadata, Some(current_snapshot_id), &mut active)?
-    else {
-        return Ok(HashMap::new());
-    };
-    let mut resolved = HashMap::new();
-    let mut seen = BTreeSet::new();
-    for blob in &statistics.blob_metadata {
-        active()?;
-        if blob.r#type != crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1 {
-            continue;
-        }
-        let [field_id] = blob.fields.as_slice() else {
-            continue;
-        };
-        if !field_ids.contains(field_id) {
-            continue;
-        }
-        let Some(rendered) = blob.properties.get(crate::stats_loader::NDV_PROPERTY) else {
-            continue;
-        };
-        if !seen.insert(*field_id) {
-            return Err(novarocks_connector_types::ConnectorError::new(
-                novarocks_connector_types::ConnectorErrorKind::CorruptData,
-                format!("statistics metadata contains duplicate Theta blobs for field {field_id}"),
-            ));
-        }
-        resolved.insert(
-            *field_id,
-            crate::stats_loader::parse_ndv_property(rendered).map_err(|error| {
-                novarocks_connector_types::ConnectorError::new(
-                    novarocks_connector_types::ConnectorErrorKind::CorruptData,
-                    error,
-                )
-            })?,
-        );
-    }
-    Ok(resolved)
+    Ok(nearest)
 }
 
 #[cfg(test)]
-mod tests {
-    use std::collections::HashMap as StdHashMap;
-    use std::sync::Arc;
-
-    use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
-
-    use crate::iceberg::spec::{
-        FormatVersion, NestedField, Operation, PartitionSpec, PrimitiveType, Schema, Snapshot,
-        SortOrder, StatisticsFile, Summary, TableMetadataBuilder, Type,
-    };
-
-    fn local_test_binding() -> crate::access_binding::IcebergReadBinding {
-        let runtime = tokio::runtime::Handle::current();
-        crate::access_binding::IcebergReadBinding::new(
-            None,
-            FsAccessResolver::new(),
-            Arc::new(TokioFileIoRuntime::new(runtime.clone())),
-            novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
-            Arc::new(TokioFileIoSpawner::new(runtime)),
-        )
-    }
-    use crate::stats_assembler::write_puffin_artifacts;
-
-    use super::*;
-
-    fn snapshot(snapshot_id: i64, parent_snapshot_id: Option<i64>) -> Snapshot {
-        Snapshot::builder()
-            .with_snapshot_id(snapshot_id)
-            .with_parent_snapshot_id(parent_snapshot_id)
-            .with_sequence_number(snapshot_id)
-            .with_timestamp_ms(1_700_000_000_000 + snapshot_id)
-            .with_manifest_list(format!("file:///tmp/manifest-list-{snapshot_id}.avro"))
-            .with_summary(Summary {
-                operation: Operation::Append,
-                additional_properties: StdHashMap::new(),
-            })
-            .with_schema_id(0)
-            .build()
-    }
-
-    /// A linear chain 1..=len, newest last, plus any statistics files given.
-    fn chain(len: i64, statistics: Vec<StatisticsFile>) -> TableMetadata {
-        let schema = Schema::builder()
-            .with_fields(vec![Arc::new(NestedField::required(
-                1,
-                "id",
-                Type::Primitive(PrimitiveType::Long),
-            ))])
-            .build()
-            .expect("schema");
-        let mut builder = TableMetadataBuilder::new(
-            schema,
-            PartitionSpec::unpartition_spec(),
-            SortOrder::unsorted_order(),
-            "/tmp/statistics-ancestry-test".to_string(),
-            FormatVersion::V2,
-            StdHashMap::new(),
-        )
-        .expect("metadata builder");
-        for id in 1..=len {
-            builder = builder
-                .add_snapshot(snapshot(id, (id > 1).then(|| id - 1)))
-                .expect("add snapshot");
-        }
-        for file in statistics {
-            builder = builder.set_statistics(file);
-        }
-        builder.build().expect("metadata").metadata
-    }
-
-    /// Writes a real Puffin holding a Theta sketch for each given field id.
-    async fn statistics_file(
-        dir: &std::path::Path,
-        snapshot_id: i64,
-        fields: &[(i32, i64)],
-    ) -> StatisticsFile {
-        let path = format!(
-            "file://{}",
-            dir.join(format!("s{snapshot_id}.puffin")).display()
-        );
-        let file_io = crate::fs_io::build_file_io_for_location(&path, local_test_binding());
-        let artifacts = fields
-            .iter()
-            .map(|(field_id, distinct)| {
-                novarocks_connector_api::connector::StatisticsArtifactDraft::try_new(
-                    vec![*field_id],
-                    crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1,
-                    bytes::Bytes::from_static(&[1, 3, 3, 0, 0, 0x1e, 0, 0]),
-                    std::collections::BTreeMap::from([(
-                        crate::stats_loader::NDV_PROPERTY.to_string(),
-                        distinct.to_string(),
-                    )]),
-                )
-                .expect("artifact")
-            })
-            .collect::<Vec<_>>();
-        write_puffin_artifacts(&file_io, &path, snapshot_id, snapshot_id, &artifacts)
-            .await
-            .expect("write puffin")
-            .expect("statistics file")
-    }
-
-    #[tokio::test]
-    async fn an_empty_request_reads_nothing() {
-        let metadata = chain(3, Vec::new());
-        let file_io = crate::fs_io::build_file_io_for_location("file:///tmp", local_test_binding());
-        assert!(
-            resolve_ancestor_ndv(&metadata, &file_io, 3, &BTreeSet::new())
-                .await
-                .is_empty()
-        );
-    }
-
-    #[tokio::test]
-    async fn a_chain_without_statistics_files_resolves_nothing() {
-        let metadata = chain(3, Vec::new());
-        let file_io = crate::fs_io::build_file_io_for_location("file:///tmp", local_test_binding());
-        assert!(
-            resolve_ancestor_ndv(&metadata, &file_io, 3, &BTreeSet::from([1, 2]))
-                .await
-                .is_empty(),
-            "a column nobody analyzed is missing, not an error"
-        );
-    }
-
-    /// The reason the search is per column: a recent statistics file covering
-    /// only field 7 must not hide field 5's statistics one snapshot further
-    /// back. First-file-wins would report field 5 as missing.
-    #[tokio::test]
-    async fn a_recent_partial_file_does_not_mask_an_older_complete_one() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let older = statistics_file(dir.path(), 1, &[(5, 400), (7, 100)]).await;
-        let newer = statistics_file(dir.path(), 3, &[(7, 900)]).await;
-        let metadata = chain(3, vec![older, newer]);
-        let file_io = crate::fs_io::build_file_io_for_location(
-            &format!("file://{}", dir.path().display()),
-            local_test_binding(),
-        );
-
-        let resolved = resolve_ancestor_ndv(&metadata, &file_io, 3, &BTreeSet::from([5, 7])).await;
-
-        let field_7 = resolved.get(&7).expect("field 7 resolves");
-        assert_eq!(
-            field_7.basis_snapshot_id, 3,
-            "field 7 takes the nearest file that has it"
-        );
-        let field_5 = resolved.get(&5).expect("field 5 must not be masked");
-        assert_eq!(
-            field_5.basis_snapshot_id, 1,
-            "field 5 reaches past the newer file that lacks it"
-        );
-        assert!(
-            field_5.ndv > 100.0,
-            "the recovered estimate belongs to field 5, not to its neighbour"
-        );
-    }
-
-    #[tokio::test]
-    async fn a_field_absent_from_every_ancestor_stays_unresolved() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let only = statistics_file(dir.path(), 2, &[(5, 50)]).await;
-        let metadata = chain(3, vec![only]);
-        let file_io = crate::fs_io::build_file_io_for_location(
-            &format!("file://{}", dir.path().display()),
-            local_test_binding(),
-        );
-
-        let resolved = resolve_ancestor_ndv(&metadata, &file_io, 3, &BTreeSet::from([5, 9])).await;
-        assert!(resolved.contains_key(&5));
-        assert!(
-            !resolved.contains_key(&9),
-            "an unanalyzed column resolves to nothing rather than borrowing a value"
-        );
-    }
-
-    /// Ordinary optimizer ancestry consumes the standard `ndv` property from
-    /// Iceberg metadata. The Puffin body may already have been moved or deleted
-    /// without turning a metadata-only planning lookup into object I/O.
-    #[tokio::test]
-    async fn an_unreadable_body_is_not_opened_by_optimizer_ancestry() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let reachable = statistics_file(dir.path(), 3, &[(7, 100)]).await;
-        let mut vanished = statistics_file(dir.path(), 1, &[(5, 400)]).await;
-        vanished.statistics_path =
-            format!("file://{}", dir.path().join("expired.puffin").display());
-        let metadata = chain(3, vec![reachable, vanished]);
-        let file_io = crate::fs_io::build_file_io_for_location(
-            &format!("file://{}", dir.path().display()),
-            local_test_binding(),
-        );
-
-        StatsLoader::reset_theta_body_reads_for_test();
-        let resolved = resolve_ancestor_ndv(&metadata, &file_io, 3, &BTreeSet::from([5, 7])).await;
-        assert!(
-            resolved.contains_key(&7),
-            "current metadata resolves without opening its body"
-        );
-        assert!(
-            resolved.contains_key(&5),
-            "ancestor metadata resolves even when its body path is unreadable"
-        );
-        assert_eq!(StatsLoader::theta_body_reads(), 0);
-    }
-    fn summary_statistics(snapshot_id: i64, fields: &[(i32, Option<&str>)]) -> StatisticsFile {
-        StatisticsFile {
-            snapshot_id,
-            statistics_path: "file:///never-opened.puffin".into(),
-            file_size_in_bytes: 1,
-            file_footer_size_in_bytes: 1,
-            key_metadata: None,
-            blob_metadata: fields
-                .iter()
-                .map(|(field_id, ndv)| crate::iceberg::spec::BlobMetadata {
-                    r#type: crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1.into(),
-                    snapshot_id,
-                    sequence_number: snapshot_id,
-                    fields: vec![*field_id],
-                    properties: ndv
-                        .map(|value| {
-                            StdHashMap::from([(
-                                crate::stats_loader::NDV_PROPERTY.into(),
-                                value.into(),
-                            )])
-                        })
-                        .unwrap_or_default(),
-                })
-                .collect(),
-        }
-    }
-
-    #[test]
-    fn refs_need_history_only_for_unresolved_registered_theta_fields() {
-        let full = chain(
-            3,
-            vec![
-                summary_statistics(1, &[(5, Some("400"))]),
-                summary_statistics(3, &[(7, Some("900"))]),
-            ],
-        );
-        let mut refs_json = serde_json::to_value(&full).unwrap();
-        refs_json["snapshots"]
-            .as_array_mut()
-            .unwrap()
-            .retain(|snapshot| snapshot["snapshot-id"].as_i64() == Some(3));
-        let refs: TableMetadata = serde_json::from_value(refs_json).unwrap();
-
-        let observed =
-            observe_ancestor_ndv_from_metadata(&refs, 3, &BTreeSet::from([5, 7, 9]), false);
-        assert_eq!(observed.resolved[&7].basis_snapshot_id, 3);
-        assert_eq!(observed.incomplete, BTreeSet::from([5]));
-        let completed =
-            observe_ancestor_ndv_from_metadata(&full, 3, &BTreeSet::from([5, 7, 9]), true);
-        assert_eq!(completed.resolved[&5].basis_snapshot_id, 1);
-        assert_eq!(completed.resolved[&7], observed.resolved[&7]);
-        assert!(completed.incomplete.is_empty());
-    }
-
-    #[test]
-    fn summary_recent_partial_file_masks_an_older_complete_file() {
-        let metadata = chain(
-            3,
-            vec![
-                summary_statistics(1, &[(5, Some("400")), (7, Some("100"))]),
-                summary_statistics(3, &[(7, Some("900"))]),
-            ],
-        );
-        assert_eq!(
-            resolve_summary_ndv_from_metadata(&metadata, 3, &BTreeSet::from([5, 7]), || Ok(()))
-                .unwrap(),
-            HashMap::from([(7, 900)])
-        );
-    }
-
-    #[test]
-    fn summary_skips_missing_properties_and_walks_beyond_optimizer_depth() {
-        let metadata = chain(
-            70,
-            vec![summary_statistics(1, &[(5, None), (7, Some("100"))])],
-        );
-        assert_eq!(
-            resolve_summary_ndv_from_metadata(&metadata, 70, &BTreeSet::from([5, 7]), || Ok(()))
-                .unwrap(),
-            HashMap::from([(7, 100)])
-        );
-        assert!(resolve_ancestor_ndv_from_metadata(&metadata, 70, &BTreeSet::from([7])).is_empty());
-    }
-    #[test]
-    fn summary_skips_absent_ndv_before_duplicate_column_validation() {
-        let metadata = chain(
-            1,
-            vec![summary_statistics(1, &[(7, None), (7, Some("100"))])],
-        );
-        assert_eq!(
-            resolve_summary_ndv_from_metadata(&metadata, 1, &BTreeSet::from([7]), || Ok(()))
-                .unwrap(),
-            HashMap::from([(7, 100)])
-        );
-        let invalid = chain(
-            1,
-            vec![summary_statistics(1, &[(7, Some("100")), (7, Some("101"))])],
-        );
-        assert_eq!(
-            resolve_summary_ndv_from_metadata(&invalid, 1, &BTreeSet::from([7]), || Ok(()))
-                .unwrap_err()
-                .kind(),
-            novarocks_connector_types::ConnectorErrorKind::CorruptData
-        );
-    }
-    #[test]
-    fn summary_ancestry_preserves_original_cancellation() {
-        let metadata = chain(70, Vec::new());
-        let original = novarocks_connector_types::ConnectorError::new(
-            novarocks_connector_types::ConnectorErrorKind::Interrupted,
-            "original summary cancelled",
-        );
-        let mut checks = 0;
-        let error = resolve_summary_ndv_from_metadata(&metadata, 70, &BTreeSet::from([7]), || {
-            checks += 1;
-            if checks == 2 {
-                Err(original.clone())
-            } else {
-                Ok(())
-            }
-        })
-        .unwrap_err();
-        assert_eq!(error, original);
-    }
-}
+mod tests;

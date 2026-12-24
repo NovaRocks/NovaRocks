@@ -6,9 +6,9 @@ status: active
 supersedes: [ADR-0041]
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0385
+  - id: ADR-0389
     scope: "FinalDomain as an exchanged value. The Execution-owned evaluators and the artifact query boundary remain active."
-    link: "ADR-0385-derive-runtime-filter-completion-from-join-distribution.md"
+    link: "ADR-0389-derive-runtime-filter-completion-from-join-distribution.md"
 date: 2026-08-08
 provenance:
   - "PR: pending"

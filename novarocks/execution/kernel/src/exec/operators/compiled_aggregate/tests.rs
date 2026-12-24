@@ -1099,7 +1099,7 @@ fn compiled_aggregate_output_later_sum_overflow_runs_only_on_demand_and_latches_
         let first = first.output.unwrap();
         assert_eq!(operator.emission, Some(3));
         if withdraw {
-            operator.begin_exit().unwrap();
+            operator.begin_exit(ExitReason::DemandEnded).unwrap();
             assert!(control.error().is_none());
             assert!(state.error().is_none());
             assert!(operator.failed.is_none());
@@ -1456,7 +1456,7 @@ fn compiled_aggregate_second_column_wait_keeps_initialized_prefix_and_exact_bala
                 assert_eq!(operator.states.as_ref().unwrap()[index].len(), lens[index]);
             }
             if stop && index == 1 {
-                operator.cancel();
+                operator.begin_exit(ExitReason::Canceled).unwrap();
                 assert!(operator.pending.is_none() && operator.states.is_none());
                 assert_eq!(pressure.posted(), 0);
                 assert_eq!(
@@ -1520,7 +1520,7 @@ fn reduce_agg_growth_resumes_once_or_cancels_before_update_or_combine() {
                 pressure.assert_parked(&result, pressure.posted());
                 assert_eq!(COUNTS.get(), before);
                 if cancel == Some(stage) {
-                    operator.cancel();
+                    operator.begin_exit(ExitReason::Canceled).unwrap();
                     assert!(operator.pending.is_none() && operator.states.is_none());
                     assert_eq!(pressure.posted(), 0);
                     assert_eq!(
@@ -1583,7 +1583,7 @@ fn map_aggregate_growth_resumes_once_or_cancels_at_either_stage() {
                     assert!(pressure.posted() > 0);
                     pressure.assert_parked(&result, pressure.posted());
                     if cancel_at == Some(index) {
-                        operator.cancel();
+                        operator.begin_exit(ExitReason::Canceled).unwrap();
                         assert!(operator.pending.is_none() && operator.states.is_none());
                         assert_eq!(pressure.posted(), 0);
                         assert_eq!(
@@ -1747,7 +1747,7 @@ fn compiled_aggregate_empty_global_finish_resumes_through_transform_drive() {
             .output
             .is_none()
     );
-    operator.close().unwrap();
+    operator.begin_exit(ExitReason::Finished).unwrap();
 }
 
 #[test]
@@ -1983,7 +1983,7 @@ fn compiled_aggregate_cancel_directory_drops_initialized_and_unpublished_groups(
     assert!(target > 0);
     pressure.assert_parked(&result, target);
     assert_eq!(operator.groups, 2);
-    operator.cancel();
+    operator.begin_exit(ExitReason::Canceled).unwrap();
     assert!(
         operator.pending.is_none() && operator.states.is_none() && operator.key_table.is_none()
     );

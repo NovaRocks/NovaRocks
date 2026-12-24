@@ -789,6 +789,7 @@ impl<'a> DriverStep<'a> {
         &mut self.work.step_work
     }
 
+    #[cfg(test)]
     pub(crate) fn turn_generation(&self) -> NonZeroU64 {
         self.work.generation()
     }

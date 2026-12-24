@@ -32,7 +32,7 @@ use super::*;
 use crate::exec::{
     operators::compiled_expression::evaluate_chunk_all,
     pipeline::{
-        operator::{ExitFailure, ExitObservation, OperatorLifecycle},
+        operator::{ExitReason, OperatorLifecycle},
         shape::{ControlStep, SinkKernel, SinkStep},
     },
 };
@@ -117,8 +117,6 @@ impl OperatorFactory for JoinInputSinkOperatorFactory {
                 .as_ref()
                 .map(|factory| factory.local_partition_count()),
             normal: false,
-            exited: false,
-            exit_failure: None,
             _prepared_storage: None,
         }))
     }
@@ -146,8 +144,6 @@ struct JoinInputSinkOperator {
     producers: Option<WorkerRuntimeFilterProducerSet>,
     producer_count: Option<u32>,
     normal: bool,
-    exited: bool,
-    exit_failure: Option<ExecutionFailure>,
     _prepared_storage: Option<ValueTypeStorageLifetime>,
 }
 impl JoinInputSinkOperator {
@@ -287,9 +283,6 @@ impl JoinInputSinkOperator {
     }
 
     fn end_owned(&mut self) -> ExecutionResult<()> {
-        if self.exited {
-            return Ok(());
-        }
         let mut reason = RuntimeFilterProducerFailure::UpstreamUnavailable;
         let disposition: ExecutionResult<()> = (|| {
             if let Some(frame) = &self.frame {
@@ -301,18 +294,16 @@ impl JoinInputSinkOperator {
                     if self.requires_build_presence()
                         || frame.completion.remaining_demand()? != RemainingDemand::Released
                     {
-                        let cause = self.fail(build_contract(
-                            "join input exited before its normal sealed EOS",
-                        ));
-                        self.exit_failure.get_or_insert(cause);
                         reason = RuntimeFilterProducerFailure::ExecutionFailed;
-                    } else {
-                        frame
-                            .inputs
-                            .withdraw_input_if_pending(self.slot.ok_or_else(|| {
-                                build_contract("join input exit has no installed E slot")
-                            })?)?;
+                        return Err(self.fail(build_contract(
+                            "join input exited before its normal sealed EOS",
+                        )));
                     }
+                    frame
+                        .inputs
+                        .withdraw_input_if_pending(self.slot.ok_or_else(|| {
+                            build_contract("join input exit has no installed E slot")
+                        })?)?;
                 }
             }
             Ok(())
@@ -328,7 +319,6 @@ impl JoinInputSinkOperator {
             .producers
             .as_mut()
             .map_or(Ok(()), |set| set.fail(reason));
-        self.exited = true;
         match (disposition, rf) {
             (Err(first), Err(secondary)) => {
                 self.error.report_cleanup(&secondary);
@@ -443,25 +433,7 @@ impl OperatorLifecycle for JoinInputSinkOperator {
         }
         Ok(())
     }
-    fn cancel(&mut self) {
-        if let Some(cause) = self.error.error()
-            && let Some(frame) = &self.frame
-        {
-            frame.fail(cause);
-        }
-    }
-    fn on_driver_failure(&mut self) {
-        self.cancel();
-    }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.end_owned()
-    }
-    fn observe_exit(&mut self) -> ExitObservation {
-        let mut observation = ExitObservation::exited();
-        observation.failure = self.exit_failure.take().map(ExitFailure::Required);
-        observation
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
         self.end_owned()
     }
 }

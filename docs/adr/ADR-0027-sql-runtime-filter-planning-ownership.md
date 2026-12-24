@@ -7,9 +7,9 @@ supersedes: []
 superseded-by: null
 partially-superseded-by:
   - ADR-0209
-  - id: ADR-0385
+  - id: ADR-0389
     scope: "Coverage and progress as planned facts. SQL-owned placement, activation and wait proofs remain active."
-    link: "ADR-0385-derive-runtime-filter-completion-from-join-distribution.md"
+    link: "ADR-0389-derive-runtime-filter-completion-from-join-distribution.md"
 date: 2026-08-02
 provenance:
   - "discussion: 2026-08-02 SQL runtime-filter planning ownership"

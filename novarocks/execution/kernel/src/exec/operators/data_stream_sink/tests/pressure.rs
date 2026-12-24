@@ -30,6 +30,7 @@ use crate::exec::pipeline::{
     driver_step::DriverTurn,
     input::RawInput,
     operator::BlockedReason,
+    operator_exit::test_support::poll_driver_exit,
     step::{AdmissionNext, InputResult, UpstreamPull},
     test_driver::TestDriver,
 };
@@ -137,6 +138,19 @@ fn run(driver: &mut Driver) -> DriverState {
     panic!("the finite exchange input never reached a boundary")
 }
 
+/// The driver ran out of work, but its sink still owes the peer a tail.
+fn assert_leaving_with_tail(driver: &mut Driver) {
+    assert_eq!(driver.terminal(), Some(&DriverState::Finished));
+    assert!(poll_driver_exit(driver).is_pending());
+}
+
+fn grant_tail(driver: &mut Driver, transport: &UnitTransport) {
+    let (wake, generation) = driver.exit_wait();
+    transport.grant_pending();
+    assert_ne!(wake.generation(), generation);
+    assert!(poll_driver_exit(driver).is_ready());
+}
+
 fn assert_output(fixture: &Fixture, destinations: &[i64], batches: &[&[i64]]) {
     let decoder = prepared_destination(fixture);
     let frames = fixture.transport().frames();
@@ -221,7 +235,8 @@ fn a_full_pool_allows_a_sealed_first_publication_and_only_eof_seals_a_tail() {
             assert_eq!(transport.demands().len(), usize::from(eager));
             assert_eq!(output.snapshot().0 > 0, eager);
             if abort {
-                assert_eq!(driver.cancel_for_task_abort(), DriverState::Canceled);
+                driver.finish_with_state(DriverState::Canceled);
+                assert!(poll_driver_exit(&mut driver).is_ready());
                 assert_eq!(output.snapshot().0, 0);
                 assert!(transport.take_ends().is_empty());
                 assert!(transport.frames().is_empty());
@@ -232,12 +247,12 @@ fn a_full_pool_allows_a_sealed_first_publication_and_only_eof_seals_a_tail() {
             assert!(source.finish_producer());
             assert_ne!(generation, wake.generation());
         }
-        assert_eq!(run(&mut driver), DriverState::PendingFinish);
+        assert_eq!(run(&mut driver), DriverState::Finished);
+        assert_leaving_with_tail(&mut driver);
         assert!(pool.is_full());
         assert!(output.snapshot().0 > 0);
         assert!(transport.frames().is_empty());
-        transport.grant_pending();
-        assert_eq!(run(&mut driver), DriverState::Finished);
+        grant_tail(&mut driver, &transport);
         assert_eq!(output.snapshot().0, 0);
         assert!(pool.is_full());
         assert_output(&fixture, &[41], &[&[7, 8]]);
@@ -276,11 +291,14 @@ fn saturated_output_observes_eof_without_taking_the_next_source_batch() {
         if more {
             assert_eq!(state, DriverState::Blocked(BlockedReason::OutputFull));
             assert!(transport.take_ends().is_empty());
+            transport.grant_pending();
+            assert_eq!(run(&mut driver), DriverState::Finished);
+            assert!(poll_driver_exit(&mut driver).is_ready());
         } else {
-            assert_eq!(state, DriverState::PendingFinish);
+            assert_eq!(state, DriverState::Finished);
+            assert_leaving_with_tail(&mut driver);
+            grant_tail(&mut driver, &transport);
         }
-        transport.grant_pending();
-        assert_eq!(run(&mut driver), DriverState::Finished);
         if more {
             assert_output(&fixture, &[41], &[&[7, 8], &[9]]);
         } else {
@@ -393,6 +411,7 @@ fn multicast_continues_one_parent_under_pressure_but_never_pulls_the_next() {
         pool.publish_capacity_bytes(capacity);
         pump.dispatch();
         assert_eq!(run(&mut driver), DriverState::Finished);
+        assert!(poll_driver_exit(&mut driver).is_ready());
         assert_output(
             &fixture,
             if withdraw { &[41] } else { &[41, 42] },
@@ -747,13 +766,13 @@ fn a_sealed_tail_waits_for_the_first_unit_then_publishes_while_the_pool_stays_fu
     transport.grant_stream(demands[0].stream);
     assert_ne!(generation, wake.generation());
     assert_eq!(output.snapshot().0, 0);
-    assert_eq!(run(&mut driver), DriverState::PendingFinish);
+    assert_eq!(run(&mut driver), DriverState::Finished);
+    assert_leaving_with_tail(&mut driver);
     assert_eq!(transport.demands().len(), 2);
     assert!(transport.take_ends().is_empty());
     assert!(output.snapshot().0 > 1);
     assert!(pool.is_full());
-    transport.grant_pending();
-    assert_eq!(run(&mut driver), DriverState::Finished);
+    grant_tail(&mut driver, &transport);
     assert!(pool.is_full());
     assert_output(&fixture, &[41], &[&[11, 12], &[13]]);
     runtime.shutdown_driver_execution().unwrap();

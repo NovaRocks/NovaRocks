@@ -34,8 +34,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use super::*;
 use crate::analysis::{ExprKind, JoinKind, LiteralValue, OutputColumn, ProjectItem, TypedExpr};
 use crate::binding::{SqlTableBindingId, SqlTableBindingScopeId};
-use crate::optimizer::estimate::selectivity::estimate_selectivity;
-use crate::optimizer::memo::Memo;
+use crate::optimizer::memo::{GroupId, Memo};
 use crate::optimizer::operator::AggregateOutputLayout;
 use crate::optimizer::stats_input::{
     BaseColumnStatistics, BaseTableStatistics, QueryStatsSnapshot, StatValue, StatsMissingReason,
@@ -94,7 +93,14 @@ fn estimate_selectivity_for_test(
 ) -> f64 {
     let mut arena = ScalarArena::new();
     let id = intern_typed(&mut arena, expr, crate::optimizer::test_optimizer_control()).unwrap();
-    estimate_selectivity(&arena, id, column_stats)
+    let mut work = CompileCheckpoints::try_new(
+        crate::optimizer::test_optimizer_control(),
+        CompilePhase::Validate,
+    )
+    .unwrap();
+    estimate_selectivity_scalar(&arena, id, column_stats, column_stats, &mut work)
+        .unwrap()
+        .cost
 }
 
 fn sql_test_scan_source(table: &str) -> ScanSource {
@@ -1719,10 +1725,11 @@ fn filter_group_stats() {
 }
 
 #[test]
-fn physical_hash_join_stats_use_shared_cardinality_estimator() {
+fn every_inner_join_operator_gets_the_same_estimate() {
     use crate::optimizer::memo::{LogicalProperties, MExpr};
     use crate::optimizer::operator::{
-        JoinDistribution, Operator, PhysicalHashJoinEqCondition, PhysicalHashJoinOp, ValuesOp,
+        JoinDistribution, LogicalJoinOp, Operator, PhysicalHashJoinEqCondition, PhysicalHashJoinOp,
+        PhysicalNestLoopJoinOp, ValuesOp,
     };
 
     fn column_stat(ndv: f64) -> ColumnStatistic {
@@ -1808,16 +1815,55 @@ fn physical_hash_join_stats_use_shared_cardinality_estimator() {
         children: vec![left, right],
     };
 
-    let stats = derive_statistics(&join, &memo, &empty_stats_input());
-
-    assert!(
-        (stats.output_row_count - 1_000.0).abs() < 1.0,
-        "expected shared estimator output, got {}",
-        stats.output_row_count
+    let condition = and_expr(
+        eq_expr(col_ref("l_k1"), col_ref("r_k1")),
+        eq_expr(col_ref("l_k2"), col_ref("r_k2")),
     );
-    assert_eq!(stats.row_count_confidence, Confidence::Estimated);
-    assert!(has_stat(&stats.column_statistics, "l_k1"));
-    assert!(has_stat(&stats.column_statistics, "r_k1"));
+    let condition = Some(
+        intern_typed(
+            &mut memo.scalars,
+            &condition,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap(),
+    );
+    let logical = MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::LogicalJoin(LogicalJoinOp {
+            naa_author: None,
+            join_type: JoinKind::Inner,
+            condition,
+        }),
+        children: vec![left, right],
+    };
+    let nested_loop = MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+            join_type: JoinKind::Inner,
+            condition,
+        }),
+        children: vec![left, right],
+    };
+
+    // The second key counts with the fourth root of its selectivity.
+    for join in [&join, &logical, &nested_loop] {
+        let stats = derive_statistics(join, &memo, &empty_stats_input());
+        assert!(
+            (stats.output_row_count - 10_000.0 * 0.01_f64.powf(0.25)).abs() < 1.0,
+            "{:?}: {}",
+            join.op,
+            stats.output_row_count
+        );
+        assert_eq!(stats.row_count_confidence, Confidence::Estimated);
+        for name in ["l_k1", "l_k2", "r_k1", "r_k2"] {
+            assert_eq!(
+                stat_by_name(&stats.column_statistics, name).ndv_value(),
+                Some(100.0),
+                "{:?}: {name}",
+                join.op
+            );
+        }
+    }
 }
 
 #[test]
@@ -2164,7 +2210,7 @@ fn selected_comparison_keeps_scan_selectivity_and_unknown_join_residual() {
         ColumnStatistic::for_test_with_ndv(20.0, Confidence::Exact),
     )]);
     assert_eq!(
-        estimate_selectivity_scalar(&arena, predicate, &known, &mut work)
+        estimate_selectivity_scalar(&arena, predicate, &known, &HashMap::new(), &mut work)
             .unwrap()
             .cost,
         0.05
@@ -2175,9 +2221,15 @@ fn selected_comparison_keeps_scan_selectivity_and_unknown_join_residual() {
         ColumnStatistic::for_test_with_ndv(4.0, Confidence::Exact),
     )]);
     assert_eq!(
-        estimate_join_residual_selectivity_scalar(&arena, predicate, &quarter, &mut work)
-            .unwrap()
-            .cost,
+        estimate_join_residual_selectivity_scalar(
+            &arena,
+            predicate,
+            &quarter,
+            &HashMap::new(),
+            &mut work
+        )
+        .unwrap()
+        .cost,
         0.25
     );
     let unknown = HashMap::from([(test_col_id("l_filter"), ColumnStatistic::unknown())]);
@@ -2320,13 +2372,6 @@ fn logical_join_nested_and_condition_merges_multiple_key_pairs() {
         crate::optimizer::test_optimizer_control(),
     )
     .unwrap();
-    assert_eq!(
-        collect_equi_join_column_pairs_scalar(&memo.scalars, Some(condition)),
-        vec![
-            (test_col_id("l_k1"), test_col_id("r_k1")),
-            (test_col_id("r_k2"), test_col_id("l_k2")),
-        ]
-    );
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
@@ -2339,7 +2384,13 @@ fn logical_join_nested_and_condition_merges_multiple_key_pairs() {
 
     let stats = derive_statistics(&join, &memo, &empty_stats_input());
 
-    assert_eq!(stats.output_row_count, 8_000.0);
+    // The strongest key counts in full and the other one with its fourth root.
+    let expected = 10_000.0 * 4_000.0 / 500.0 * 0.01_f64.powf(0.25);
+    assert!(
+        (stats.output_row_count - expected).abs() < 1.0,
+        "{}",
+        stats.output_row_count
+    );
     assert_eq!(
         stat_by_name(&stats.column_statistics, "l_k1").ndv_or_legacy_unknown_sentinel_for_test(),
         20.0
@@ -2417,22 +2468,10 @@ fn logical_join_unknown_key_ndv_does_not_collapse_real_side_to_one() {
         stat_by_name(&stats.column_statistics, "l_key").ndv_or_legacy_unknown_sentinel_for_test(),
         100.0
     );
-    assert!(
-        stat_by_name(&stats.column_statistics, "r_key")
-            .ndv_value()
-            .is_none()
-    );
+    // Matched rows hold only values of the counted side.
     assert_eq!(
-        stat_by_name(&stats.column_statistics, "r_key").ndv_or_legacy_unknown_sentinel_for_test(),
-        1.0
-    );
-    assert_eq!(
-        stat_by_name(&stats.column_statistics, "l_key").confidence,
-        Confidence::Exact
-    );
-    assert_eq!(
-        stat_by_name(&stats.column_statistics, "r_key").confidence,
-        Confidence::Fallback
+        stat_by_name(&stats.column_statistics, "r_key").ndv_value(),
+        Some(100.0)
     );
 }
 
@@ -3445,115 +3484,6 @@ fn table_function_passes_through_child_column_statistics() {
     );
 }
 
-/// Build a leaf memo group exposing one column with the given NDV/row count.
-fn join_leaf_group(memo: &mut Memo, col_id: u32, ndv: f64, rows: f64) -> usize {
-    use crate::optimizer::memo::{LogicalProperties, MExpr};
-    use crate::optimizer::operator::{Operator, ValuesOp};
-    let g = memo.new_group(MExpr {
-        id: memo.next_expr_id(),
-        op: Operator::LogicalValues(ValuesOp {
-            rows: vec![],
-            columns: vec![],
-        }),
-        children: vec![],
-    });
-    let mut props = LogicalProperties::new(vec![stats_output_column(col_id, "c")], rows);
-    props.row_count_confidence = Confidence::Estimated;
-    props.column_statistics.insert(
-        ColumnId::new_for_test(col_id),
-        set_op_column_stat(0.0, ndv, 0.0, 8.0, ndv, Confidence::Estimated),
-    );
-    memo.groups[g].logical_props = Some(props);
-    g
-}
-
-/// `(A join B) join C` over the three leaf groups, inner joins (no explicit
-/// condition — irrelevant for materialization/dedup tests).
-fn abc_join_tree(a: usize, b: usize, c: usize) -> crate::optimizer::memo::JoinTree {
-    use crate::optimizer::memo::JoinTree;
-    use crate::optimizer::operator::LogicalJoinOp;
-    let inner = || LogicalJoinOp {
-        naa_author: None,
-        join_type: JoinKind::Inner,
-        condition: None,
-    };
-    JoinTree::Join {
-        left: Box::new(JoinTree::Join {
-            left: Box::new(JoinTree::Leaf(a)),
-            right: Box::new(JoinTree::Leaf(b)),
-            op: inner(),
-        }),
-        right: Box::new(JoinTree::Leaf(c)),
-        op: inner(),
-    }
-}
-
-#[test]
-fn copy_in_join_tree_stamps_stats_on_new_groups() {
-    let mut memo = Memo::new();
-    let a = join_leaf_group(&mut memo, 1, 100.0, 1000.0);
-    let b = join_leaf_group(&mut memo, 2, 100.0, 1000.0);
-    let c = join_leaf_group(&mut memo, 3, 50.0, 500.0);
-    let tree = abc_join_tree(a, b, c);
-
-    let groups_before = memo.groups.len();
-    let root = copy_in_join_tree(
-        &mut memo,
-        &tree,
-        &empty_stats_input(),
-        crate::optimizer::test_optimizer_control(),
-    )
-    .unwrap();
-
-    // Two new groups materialized: (A join B) and the root.
-    assert_eq!(memo.groups.len(), groups_before + 2);
-    // Each new join group must have stamped logical_props at creation time;
-    // otherwise implement() runs before the re-derive and bushy joins
-    // degrade to NestLoop (M1).
-    for (gid, group) in memo.groups.iter().enumerate().skip(groups_before) {
-        let props = group.logical_props.as_ref();
-        assert!(
-            props.is_some(),
-            "new join group {gid} must have stamped logical_props"
-        );
-        assert!(props.unwrap().row_count > 0.0);
-    }
-    assert!(memo.groups[root].logical_props.is_some());
-}
-
-#[test]
-fn copy_in_join_tree_dedups_repeated_subtrees() {
-    let mut memo = Memo::new();
-    let a = join_leaf_group(&mut memo, 1, 100.0, 1000.0);
-    let b = join_leaf_group(&mut memo, 2, 100.0, 1000.0);
-    let c = join_leaf_group(&mut memo, 3, 50.0, 500.0);
-    let tree = abc_join_tree(a, b, c);
-
-    let r1 = copy_in_join_tree(
-        &mut memo,
-        &tree,
-        &empty_stats_input(),
-        crate::optimizer::test_optimizer_control(),
-    )
-    .unwrap();
-    let after_first = memo.groups.len();
-    // Re-materializing the identical tree reuses every group: same root,
-    // zero new groups (dedup via join_group_index).
-    let r2 = copy_in_join_tree(
-        &mut memo,
-        &tree,
-        &empty_stats_input(),
-        crate::optimizer::test_optimizer_control(),
-    )
-    .unwrap();
-    assert_eq!(r1, r2, "identical tree must dedup to the same root group");
-    assert_eq!(
-        memo.groups.len(),
-        after_first,
-        "re-copying an identical tree must not mint new groups"
-    );
-}
-
 #[test]
 fn project_group_stats_preserve_project_item_output_column_id() {
     let out_id = ColumnId::new_for_test(42);
@@ -3734,7 +3664,7 @@ fn pick_representative_argmax_picks_higher_source_confidence_not_first() {
     // the pick is argmax and not `first()`.
     let mut memo = Memo::new();
     let group = memo.new_group(scan_mexpr("no_stats", "a"));
-    memo.add_expr_to_group(group, scan_mexpr("with_stats", "a"));
+    memo.push_alternative(group, scan_mexpr("with_stats", "a"));
 
     // Sanity: confirm the two members really do derive different confidence.
     let m0 = memo.groups[group].logical_exprs[0].clone();
@@ -3803,7 +3733,7 @@ fn pick_representative_all_equal_degenerates_to_first() {
     // was picked.
     let mut memo = Memo::new();
     let group = memo.new_group(scan_mexpr("eq_tbl", "a"));
-    memo.add_expr_to_group(group, scan_mexpr("eq_tbl", "b"));
+    memo.push_alternative(group, scan_mexpr("eq_tbl", "b"));
 
     let (chosen, _) = pick_group_representative(
         &memo,
@@ -3836,7 +3766,7 @@ fn pick_representative_member_consistency_props_match_argmax_member() {
     // Index 0 = Fallback (first()); index 1 = Exact (argmax winner).
     let mut memo = Memo::new();
     let group = memo.new_group(scan_mexpr("unregistered_tbl", "a"));
-    memo.add_expr_to_group(group, scan_mexpr("consistent_tbl", "a"));
+    memo.push_alternative(group, scan_mexpr("consistent_tbl", "a"));
 
     derive_group_statistics_for(
         &mut memo,
@@ -3948,7 +3878,7 @@ fn pick_representative_ffewerconj_prefers_fewer_join_conjuncts() {
         children: vec![left, right],
     });
     let id1 = memo.next_expr_id();
-    memo.add_expr_to_group(
+    memo.push_alternative(
         group,
         MExpr {
             id: id1,
@@ -4034,7 +3964,7 @@ fn eager_rederive_picks_late_higher_confidence_member() {
     // ── Step 3: append a strictly-higher-key member (Exact). ──────────
     // This simulates a future producer (e.g. MV-rewrite) adding a member
     // with a higher source_confidence AFTER the group was already derived.
-    memo.add_expr_to_group(group, scan_mexpr("registered_tbl", "a"));
+    memo.push_alternative(group, scan_mexpr("registered_tbl", "a"));
 
     // ── Step 4: hazard — bulk pass SKIPS the group. ───────────────────
     // The guard sees `logical_props.is_some()` and does not re-run argmax.
@@ -4082,7 +4012,10 @@ fn eager_rederive_picks_late_higher_confidence_member() {
 }
 
 mod control;
+mod expression_estimate;
+mod join_estimate;
 mod join_widening;
+mod rewritten_join;
 mod selectivity_constant;
 mod sort_partition_limit;
 mod values_constant;
