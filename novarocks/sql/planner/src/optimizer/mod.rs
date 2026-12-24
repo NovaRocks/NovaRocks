@@ -545,14 +545,9 @@ fn optimizer_rejects_unbound_scan_stats() {
 /// the standard `optimize()` rule pipelines (query logical rewrite,
 /// CBO transformations, CBO implementations).
 ///
-/// Used by the server-side `SET disable_optimizer_rules` parser to
-/// detect typos in rule names so they can be surfaced via `warn!`
-#[allow(
-    dead_code,
-    reason = "Retained for staged SQL planner migration consumers and test helpers."
-)]
-/// without rejecting the SET statement.
-pub(crate) fn is_known_rule_name(name: &str) -> bool {
+/// The session registry rejects a `novarocks_disable_optimizer_rules` value
+/// that contains any other name.
+pub fn is_known_rule_name(name: &str) -> bool {
     cascades_rules::all_transformation_rules()
         .iter()
         .any(|r| r.name() == name)

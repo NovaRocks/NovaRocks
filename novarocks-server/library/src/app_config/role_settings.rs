@@ -1056,6 +1056,10 @@ pub(crate) fn apply_query_settings(
     let size = public_declaration("join-max-broadcast-table-size");
     let configured_distribution = input.take_public(distribution)?;
     let configured_size = input.take_public(size)?;
+    let reordering = public_declaration("optimizer.join-reordering-strategy");
+    let reordered_joins = public_declaration("optimizer.max-reordered-joins");
+    let configured_reordering = input.take_public(reordering)?;
+    let configured_reordered_joins = input.take_public(reordered_joins)?;
     if input.role() == ClusterRole::Worker {
         return Ok(None);
     }
@@ -1225,6 +1229,38 @@ pub(crate) fn apply_query_settings(
         public_record(input, size.key, &value, value.as_str(), size.description);
     } else {
         public_default(input, size.key, "100MB", size.description);
+    }
+    if let Some(value) = configured_reordering {
+        let strategy = value
+            .as_str()
+            .parse::<novarocks_sql::compiler::JoinReorderingStrategy>()
+            .map_err(|reason| invalid(input, &value, reason))?;
+        baseline = baseline.with_join_reordering_strategy(strategy, take_visibility(Some(&value)));
+        public_record(
+            input,
+            reordering.key,
+            &value,
+            strategy.as_str(),
+            reordering.description,
+        );
+    } else {
+        public_default(input, reordering.key, "AUTOMATIC", reordering.description);
+    }
+    if let Some(value) = configured_reordered_joins {
+        let reason = "Expected an integer from 2 to 62";
+        let joins = scalar(input, &value, reason)?;
+        baseline = baseline
+            .with_max_reordered_joins(joins, take_visibility(Some(&value)))
+            .map_err(|_| invalid(input, &value, reason))?;
+        public_record(
+            input,
+            reordered_joins.key,
+            &value,
+            joins,
+            reordered_joins.description,
+        );
+    } else {
+        public_default(input, reordered_joins.key, 8, reordered_joins.description);
     }
     Ok(Some(baseline))
 }

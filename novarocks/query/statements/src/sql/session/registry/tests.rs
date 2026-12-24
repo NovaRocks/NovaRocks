@@ -165,10 +165,15 @@ fn strict_header_values_reject_incomplete_numbers_and_overflow() {
 
 #[test]
 fn join_settings_use_applied_trino_defaults_and_hide_the_worker_estimate() {
-    use novarocks_sql::compiler::JoinDistributionType;
+    use novarocks_sql::compiler::{JoinDistributionType, JoinReorderingStrategy};
     let registry = registry();
     let state = registry.new_session_sql_state();
     let settings = &state.optimizer_settings;
+    assert_eq!(
+        settings.join_reordering_strategy,
+        Some(JoinReorderingStrategy::Automatic)
+    );
+    assert_eq!(settings.max_reordered_joins, Some(8));
     assert_eq!(
         settings.join_distribution_type,
         Some(JoinDistributionType::Automatic)
@@ -192,6 +197,12 @@ fn join_settings_use_applied_trino_defaults_and_hide_the_worker_estimate() {
             "join-max-broadcast-table-size",
             "100MB",
         ),
+        (
+            "join_reordering_strategy",
+            "optimizer.join-reordering-strategy",
+            "AUTOMATIC",
+        ),
+        ("max_reordered_joins", "optimizer.max-reordered-joins", "8"),
     ] {
         let property = registry
             .lookup_system(name, SessionPropertyOrigin::Header)
@@ -220,22 +231,35 @@ fn join_settings_use_applied_trino_defaults_and_hide_the_worker_estimate() {
     assert_eq!(workers.default_value(), None);
     assert!(workers.hidden());
     assert!(visible.iter().all(|row| row.name != workers.name()));
-    for name in ["join_reordering_strategy", "max_reordered_joins"] {
-        let property = registry
-            .lookup_system(name, SessionPropertyOrigin::Header)
-            .unwrap();
-        assert_eq!(
-            property.support(),
-            SessionPropertySupport::AcceptedWithoutExecutionEffect
-        );
-    }
 }
 
 #[test]
 fn join_settings_validate_boundaries_and_preserve_the_execution_memory_boundary() {
-    use novarocks_sql::compiler::JoinDistributionType;
+    use novarocks_sql::compiler::{JoinDistributionType, JoinReorderingStrategy};
     let registry = registry();
     let mut state = registry.new_session_sql_state();
+    for (input, expected) in [
+        ("nOne", JoinReorderingStrategy::None),
+        (
+            "eliminate_CROSS_joins",
+            JoinReorderingStrategy::EliminateCrossJoins,
+        ),
+        ("AuToMaTiC", JoinReorderingStrategy::Automatic),
+    ] {
+        state
+            .apply_session_property_text(&registry, "join_reordering_strategy", input)
+            .unwrap();
+        assert_eq!(
+            state.optimizer_settings.join_reordering_strategy,
+            Some(expected)
+        );
+    }
+    for joins in [2, 62] {
+        state
+            .apply_session_property_text(&registry, "max_reordered_joins", &joins.to_string())
+            .unwrap();
+        assert_eq!(state.optimizer_settings.max_reordered_joins, Some(joins));
+    }
     for (input, expected) in [
         ("brOadcast", JoinDistributionType::Broadcast),
         ("partitioned", JoinDistributionType::Partitioned),
@@ -297,6 +321,8 @@ fn join_settings_validate_boundaries_and_preserve_the_execution_memory_boundary(
             "cost_estimation_worker_count",
             &["0", "-1", "1.5", "2147483648"][..],
         ),
+        ("join_reordering_strategy", &["", "COST_BASED", " NONE"][..]),
+        ("max_reordered_joins", &["1", "63", "-1", "2.5", ""][..]),
     ] {
         for text in invalid {
             assert!(
@@ -314,8 +340,11 @@ fn join_settings_validate_boundaries_and_preserve_the_execution_memory_boundary(
 fn resetting_join_settings_restores_private_deployment_defaults() {
     use crate::session_effects::SessionEffects;
     use SessionPropertyDefaultVisibility::Private;
-    use novarocks_sql::compiler::JoinDistributionType;
+    use novarocks_sql::compiler::{JoinDistributionType, JoinReorderingStrategy};
     let baseline = SessionPropertyBaseline::trino_defaults()
+        .unwrap()
+        .with_join_reordering_strategy(JoinReorderingStrategy::EliminateCrossJoins, Private)
+        .with_max_reordered_joins(12, Private)
         .unwrap()
         .with_join_distribution_type(JoinDistributionType::Partitioned, Private)
         .with_join_max_broadcast_table_size("2MB", Private)
@@ -328,7 +357,14 @@ fn resetting_join_settings_restores_private_deployment_defaults() {
         Some(JoinDistributionType::Partitioned)
     );
     assert_eq!(defaults.join_max_broadcast_table_size_bytes, Some(2 << 20));
+    assert_eq!(
+        defaults.join_reordering_strategy,
+        Some(JoinReorderingStrategy::EliminateCrossJoins)
+    );
+    assert_eq!(defaults.max_reordered_joins, Some(12));
     let overrides = [
+        ("join_reordering_strategy", "NONE"),
+        ("max_reordered_joins", "2"),
         ("join_distribution_type", "BROADCAST"),
         ("join_max_broadcast_table_size", "0B"),
         ("cost_estimation_worker_count", "16"),
@@ -346,7 +382,7 @@ fn resetting_join_settings_restores_private_deployment_defaults() {
             .iter()
             .all(|row| row.name != "cost_estimation_worker_count")
     );
-    for (name, expected) in &overrides[..2] {
+    for (name, expected) in &overrides[..4] {
         let row = visible.iter().find(|row| row.name == *name).unwrap();
         assert_eq!(row.default, None);
         assert_eq!(row.value.as_deref(), Some(*expected));
@@ -367,6 +403,156 @@ fn resetting_join_settings_restores_private_deployment_defaults() {
     }
     assert!(state.property_inputs().raw_values().is_empty());
     assert_eq!(state.optimizer_settings, defaults);
+}
+
+/// Apply one property through each entry that accepts a session value.
+fn assign_through_every_entry(
+    registry: &SessionPropertyRegistry,
+    original: &SessionSqlState,
+    name: &str,
+    value: &SessionPropertyValue,
+) -> [(&'static str, Result<SessionSqlState, QueryServiceError>); 3] {
+    use crate::session_effects::SessionEffects;
+    use crate::sql::session::session_property_error;
+    use arrow::array::{ArrayRef, Int32Array, StringArray};
+    use novarocks_scalar_types::FunctionValueType;
+
+    let catalogs = NoCatalog {
+        calls: AtomicUsize::new(0),
+    };
+    let array: ArrayRef = match value {
+        SessionPropertyValue::Integer(value) => Arc::new(Int32Array::from(vec![*value])),
+        SessionPropertyValue::Varchar(value) => Arc::new(StringArray::from(vec![value.as_str()])),
+        _ => panic!("unexpected fixture value"),
+    };
+    let ty = FunctionValueType::new(array.data_type().clone(), false);
+    let constant = constant_pool(array, ty).value(0).unwrap();
+    let source = format!("WITH SESSION {name} = 1 SELECT 1");
+    let query = novarocks_sql_parser::parser::parse_query(&source).unwrap();
+
+    let set = registry
+        .resolve_sql_property(&query.session_properties[0].name, &catalogs)
+        .unwrap()
+        .validate_sql_value(&constant, &ConstantControl(None))
+        .map_err(session_property_error)
+        .and_then(|property| {
+            let mut state = original.clone();
+            state.apply_effects(&SessionEffects::property(property))?;
+            Ok(state)
+        });
+    let header = registry
+        .prepare_header_inputs(&[(name.into(), value.render().unwrap())], &catalogs)
+        .map_err(session_property_error)
+        .map(|inputs| {
+            let mut state = original.clone();
+            inputs.project_into(&mut state).unwrap();
+            state.property_inputs = inputs;
+            state
+        });
+    let with_session = registry.prepare_query_session(
+        &source,
+        &query.session_properties,
+        original,
+        &catalogs,
+        &ConstantControl(None),
+        |_, _, _| Ok(constant.clone()),
+    );
+    [
+        ("SET", set),
+        ("header", header),
+        ("WITH SESSION", with_session),
+    ]
+}
+
+#[test]
+fn join_reordering_overrides_agree_through_every_entry() {
+    use novarocks_sql::compiler::{JoinReorderingStrategy, SessionOptimizerSettings};
+    let registry = registry();
+    let original = registry.new_session_sql_state();
+    for (name, value, expected) in [
+        (
+            "join_reordering_strategy",
+            SessionPropertyValue::Varchar("eliminate_cross_joins".into()),
+            SessionOptimizerSettings {
+                join_reordering_strategy: Some(JoinReorderingStrategy::EliminateCrossJoins),
+                ..original.optimizer_settings.clone()
+            },
+        ),
+        (
+            "max_reordered_joins",
+            SessionPropertyValue::Integer(3),
+            SessionOptimizerSettings {
+                max_reordered_joins: Some(3),
+                ..original.optimizer_settings.clone()
+            },
+        ),
+    ] {
+        for (entry, state) in assign_through_every_entry(&registry, &original, name, &value) {
+            let state = state.unwrap();
+            assert_eq!(state.optimizer_settings, expected, "{entry}");
+            let shown = registry
+                .visible_metadata(state.property_inputs(), &[])
+                .unwrap()
+                .into_iter()
+                .find(|row| row.name == name)
+                .unwrap();
+            assert_eq!(shown.value, Some(value.render().unwrap()), "{entry}");
+        }
+    }
+}
+
+#[test]
+fn disabled_optimizer_rules_are_registered_names_through_every_entry() {
+    const NAME: &str = "novarocks_disable_optimizer_rules";
+    let registry = registry();
+    let mut original = registry.new_session_sql_state();
+    original
+        .apply_session_property_text(&registry, NAME, "FoldConstant")
+        .unwrap();
+    for (text, expected) in [
+        ("JoinCommutativity", &["JoinCommutativity"][..]),
+        (
+            " PushDownPredicateScan ,\tCommonSubexpressionReuse ",
+            &["PushDownPredicateScan", "CommonSubexpressionReuse"][..],
+        ),
+        ("", &[][..]),
+        ("  ", &[][..]),
+    ] {
+        let value = SessionPropertyValue::Varchar(text.into());
+        for (entry, state) in assign_through_every_entry(&registry, &original, NAME, &value) {
+            assert_eq!(
+                state.unwrap().optimizer_settings.disabled_rules,
+                expected,
+                "{entry}={text:?}"
+            );
+        }
+    }
+    for text in [
+        "NoSuchRule",
+        "JoinCommutativity, NoSuchRule",
+        "joincommutativity",
+    ] {
+        let value = SessionPropertyValue::Varchar(text.into());
+        for (entry, state) in assign_through_every_entry(&registry, &original, NAME, &value) {
+            let error = state.err().expect("an unregistered rule is refused");
+            assert_eq!(
+                error.user_error().unwrap().code().as_str(),
+                "sql.admit.invalid_session_property",
+                "{entry}={text:?}"
+            );
+        }
+        // The registered name in a mixed list must not take effect either.
+        assert!(
+            original
+                .apply_session_property_text(&registry, NAME, text)
+                .is_err()
+        );
+        assert_eq!(original.optimizer_settings.disabled_rules, ["FoldConstant"]);
+        assert_eq!(
+            original.property_inputs().raw_system_value(NAME),
+            Some("FoldConstant")
+        );
+    }
 }
 
 #[test]
