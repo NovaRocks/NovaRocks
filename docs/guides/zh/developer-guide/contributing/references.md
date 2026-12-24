@@ -119,7 +119,7 @@ JS
 
 ## 核对声明来源
 
-[文档链接工作流](../../../../../.github/workflows/docs-links.yml)静态检查已提交的资料。核对源码与索引是否一致时，注意注册表以外的默认值和类型来源。
+[文档链接工作流](../../../../../.github/workflows/docs-links.yml)静态检查已提交的资料，并在 `docs-reference` 作业中从 Rust 声明重建后比较。重建只覆盖四份声明，正文的说法仍需人工核对。核对源码与索引是否一致时，注意注册表以外的默认值和类型来源。
 
 - `SessionExecutionSettings::default` 在 [session.rs](../../../../../novarocks/query/statements/src/sql/session.rs)。语义和优化器默认值分别看 [sql_mode.rs](../../../../../novarocks/sql/planner/src/sql_mode.rs)、[options.rs](../../../../../novarocks/sql/planner/src/optimizer/options.rs) 与 [ReorderOptions](../../../../../novarocks/sql/planner/src/optimizer/cascades_rules/multi_join_reorder/pass.rs)。例如 `novarocks_cbo_max_reorder_node_use_exhaustive` 的 4 是这条路径提供的默认值。
 - [部署登记](../../../../../novarocks-server/library/src/deployment_config/declarations.rs)除自身清单外还组合 Iceberg 与 [Paimon 的声明](../../../../../novarocks/connector/paimon/src/role_binding.rs)。配置有条目不足以证明 Connector 当前能读数据。

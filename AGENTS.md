@@ -1381,7 +1381,7 @@ wire、持久格式或公共契约按已知领域扩大，真正无法界定的 
 声明范围外的回归发现由联合全量承担。已获批计划的明确必跑项仍须执行。
 
 按[测试流程与结果判读](docs/guides/zh/developer-guide/testing/workflow.md)区分开发、PR 工程检查、手动默认和手动全量。
-PR 仅运行工程和静态文档检查。开发与默认不执行 Loom/Miri。模型在全量使用本轮身份独立执行。
+PR 运行工程检查、静态文档检查，以及从 Rust 声明重建参考资料的比对，见 [ADR-0384](docs/adr/ADR-0384-rebuild-generated-references-on-pull-requests.md)。开发与默认不执行 Loom/Miri。模型在全量使用本轮身份独立执行。
 手动 `tools/ci/local-full-ci.sh --scope default` 或 `--scope full` 可加 `--collect-all`，遇到准备、身份或清理问题仍须停止。
 从手动运行目录的 `summary.md` 进入 `coverage.json`，分别核对成员、批次、调用终态和必要清理。
 `tools/ci/regression-report.sh --run "$original" --history "$history"` 只比较指定目录，结果另存。

@@ -26,10 +26,14 @@ esac
 
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
-cargo run --locked -p novarocks-server --bin novarocks -- --config-support > "$tmp/config-support.md"
-cargo run --locked -p novarocks-server-application --example documentation -- session > "$tmp/session.md"
-cargo run --locked -p novarocks-server-application --example documentation -- functions > "$tmp/index.md"
-
-cargo run --locked -p novarocks-server-application --example documentation -- table > "$tmp/table-property-index.md"
+# Build both programs in one graph. Separate package selections resolve
+# different features and compile the shared crates twice.
+cargo build --locked -p novarocks-server -p novarocks-server-application \
+    --bin novarocks --example documentation
+bin=${CARGO_TARGET_DIR:-target}/debug
+"$bin/novarocks" --config-support > "$tmp/config-support.md"
+"$bin/examples/documentation" session > "$tmp/session.md"
+"$bin/examples/documentation" functions > "$tmp/index.md"
+"$bin/examples/documentation" table > "$tmp/table-property-index.md"
 
 node tools/ci/docs-links/references.js "$mode" "$tmp"

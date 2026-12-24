@@ -293,7 +293,9 @@ The [PR workflow](../../.github/workflows/admission.yml) runs `precheck` (format
 and `rust-checks` (locked metadata, dependency policy, unused dependencies,
 Clippy). Each cancels previous jobs of its own kind on the same PR. Tool caches
 are separate from Cargo downloads. Both tool versions are checked on hits and
-misses. Static documentation checks retain their own triggers.
+misses. The [documentation workflow](../../.github/workflows/docs-links.yml) has its own
+triggers. `docs-links` checks committed Markdown. `docs-reference` builds the
+product and runs `docs-reference.sh check` against its declarations.
 
 ```bash
 tools/ci/local-full-ci.sh --scope default

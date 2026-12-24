@@ -28,7 +28,7 @@ under the License.
 | 层级 | 覆盖与边界 |
 |---|---|
 | 开发 | Workspace/Rust 按影响选择，SQL/System 按功能与测试自有输入选择。组合只读取本开发运行。 |
-| PR | [工程检查](../../../../../.github/workflows/admission.yml)检查格式、锁定元数据、依赖政策、未使用依赖和 Clippy。[文档检查](../../../../../.github/workflows/docs-links.yml)沿用独立触发规则。 |
+| PR | [工程检查](../../../../../.github/workflows/admission.yml)检查格式、锁定元数据、依赖政策、未使用依赖和 Clippy。[文档检查](../../../../../.github/workflows/docs-links.yml)沿用独立触发规则，另从 Rust 声明重建参考资料并比对。 |
 | 手动默认 | 工程、常规 Workspace、原生声明和默认 System、SQL。只有适用的处置可以影响通过结论。 |
 | 手动全量 | 本轮当前尝试的全部未暂停成员和模式，包括内嵌和专用模型。缺显式 SQL 或 System 时保持未完成。原始失败均阻止通过。 |
 

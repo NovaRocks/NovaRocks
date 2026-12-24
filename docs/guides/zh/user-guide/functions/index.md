@@ -86,12 +86,14 @@
 | [`beta_cdf`](math.md#beta_cdf) | scalar | `double, double, double` | `double` |
 | [`bit_count`](math.md#bit_count) | scalar | `bigint, bigint` | `bigint` |
 | [`bitwise_and`](math.md#bitwise_and) | scalar | `bigint, bigint` | `bigint` |
+| [`bitwise_and_agg`](aggregate.md#bitwise_and_agg) | aggregate | `bigint` | `bigint` |
 | [`bitwise_left_shift`](math.md#bitwise_left_shift) | scalar | `bigint, integer` | `bigint` |
 | [`bitwise_left_shift`](math.md#bitwise_left_shift) | scalar | `integer, integer` | `integer` |
 | [`bitwise_left_shift`](math.md#bitwise_left_shift) | scalar | `smallint, integer` | `smallint` |
 | [`bitwise_left_shift`](math.md#bitwise_left_shift) | scalar | `tinyint, integer` | `tinyint` |
 | [`bitwise_not`](math.md#bitwise_not) | scalar | `bigint` | `bigint` |
 | [`bitwise_or`](math.md#bitwise_or) | scalar | `bigint, bigint` | `bigint` |
+| [`bitwise_or_agg`](aggregate.md#bitwise_or_agg) | aggregate | `bigint` | `bigint` |
 | [`bitwise_right_shift`](math.md#bitwise_right_shift) | scalar | `bigint, integer` | `bigint` |
 | [`bitwise_right_shift`](math.md#bitwise_right_shift) | scalar | `integer, integer` | `integer` |
 | [`bitwise_right_shift`](math.md#bitwise_right_shift) | scalar | `smallint, integer` | `smallint` |
@@ -101,6 +103,7 @@
 | [`bitwise_right_shift_arithmetic`](math.md#bitwise_right_shift_arithmetic) | scalar | `smallint, integer` | `smallint` |
 | [`bitwise_right_shift_arithmetic`](math.md#bitwise_right_shift_arithmetic) | scalar | `tinyint, integer` | `tinyint` |
 | [`bitwise_xor`](math.md#bitwise_xor) | scalar | `bigint, bigint` | `bigint` |
+| [`bitwise_xor_agg`](aggregate.md#bitwise_xor_agg) | aggregate | `bigint` | `bigint` |
 | [`bool_and`](aggregate.md#bool_and) | aggregate | `boolean` | `boolean` |
 | [`bool_or`](aggregate.md#bool_or) | aggregate | `boolean` | `boolean` |
 
@@ -125,6 +128,7 @@
 | [`ceiling`](math.md#ceiling) | scalar | `real` | `real` |
 | [`ceiling`](math.md#ceiling) | scalar | `smallint` | `smallint` |
 | [`ceiling`](math.md#ceiling) | scalar | `tinyint` | `tinyint` |
+| [`checksum`](aggregate.md#checksum) | aggregate | `T` | `varbinary` |
 | [`chr`](strings.md#chr) | scalar | `bigint` | `varchar(1)` |
 | [`coalesce`](../sql-language/predicates.md#coalesce) | scalar | `T...` | `T` |
 | [`codepoint`](strings.md#codepoint) | scalar | `varchar(1)` | `integer` |
@@ -263,6 +267,9 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
+| [`geometric_mean`](statistics.md#geometric_mean) | aggregate | `bigint` | `double` |
+| [`geometric_mean`](statistics.md#geometric_mean) | aggregate | `double` | `double` |
+| [`geometric_mean`](statistics.md#geometric_mean) | aggregate | `real` | `real` |
 | [`greatest`](../sql-language/predicates.md#greatest) | scalar | `T...` | `T` |
 
 ## H
@@ -270,6 +277,7 @@
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
 | [`hamming_distance`](strings.md#hamming_distance) | scalar | `varchar(x), varchar(y)` | `bigint` |
+| [`histogram`](aggregate.md#histogram) | aggregate | `T` | `map(T,bigint)` |
 | [`hmac_md5`](binary.md#hmac_md5) | scalar | `varbinary, varbinary` | `varbinary` |
 | [`hmac_sha1`](binary.md#hmac_sha1) | scalar | `varbinary, varbinary` | `varbinary` |
 | [`hmac_sha256`](binary.md#hmac_sha256) | scalar | `varbinary, varbinary` | `varbinary` |
@@ -341,6 +349,13 @@
 | [`json_size`](json.md#json_size) | scalar | `json, jsonpath` | `bigint` |
 | [`json_size`](json.md#json_size) | scalar | `varchar(x), jsonpath` | `bigint` |
 
+## K
+
+| 名称 | 类别 | 参数类型 | 返回类型 |
+|---|---|---|---|
+| [`kurtosis`](statistics.md#kurtosis) | aggregate | `bigint` | `double` |
+| [`kurtosis`](statistics.md#kurtosis) | aggregate | `double` | `double` |
+
 ## L
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
@@ -386,6 +401,7 @@
 | [`map_filter`](collections.md#map_filter) | scalar | `map(K,V), function(K,V,boolean)` | `map(K,V)` |
 | [`map_from_entries`](collections.md#map_from_entries) | scalar | `array(row(K,V))` | `map(K,V)` |
 | [`map_keys`](collections.md#map_keys) | scalar | `map(K,V)` | `array(K)` |
+| [`map_union`](aggregate.md#map_union) | aggregate | `map(K,V)` | `map(K,V)` |
 | [`map_values`](collections.md#map_values) | scalar | `map(K,V)` | `array(V)` |
 | [`map_zip_with`](collections.md#map_zip_with) | scalar | `map(K,V1), map(K,V2), function(K,V1,V2,V3)` | `map(K,V3)` |
 | [`max`](aggregate.md#max) | aggregate | `T` | `T` |
@@ -416,6 +432,7 @@
 | [`month`](datetime.md#month) | scalar | `interval year to month` | `bigint` |
 | [`month`](datetime.md#month) | scalar | `timestamp(p)` | `bigint` |
 | [`month`](datetime.md#month) | scalar | `timestamp(p) with time zone` | `bigint` |
+| [`multimap_agg`](aggregate.md#multimap_agg) | aggregate | `K, V` | `map(K,array(V))` |
 | [`multimap_from_entries`](collections.md#multimap_from_entries) | scalar | `array(row(K,V))` | `map(K,array(V))` |
 | [`murmur3`](binary.md#murmur3) | scalar | `varbinary` | `varbinary` |
 
@@ -481,6 +498,10 @@
 | [`regexp_position`](strings.md#regexp_position) | scalar | `varchar(x), varchar(p), integer, integer` | `integer` |
 | [`regexp_replace`](strings.md#regexp_replace) | scalar | `varchar(x), varchar(p)` | `varchar(x)` |
 | [`regexp_replace`](strings.md#regexp_replace) | scalar | `varchar(x), varchar(p), varchar(y)` | `varchar(x+max(x*y/2,y)*(x+1))` |
+| [`regr_intercept`](statistics.md#regr_intercept) | aggregate | `double, double` | `double` |
+| [`regr_intercept`](statistics.md#regr_intercept) | aggregate | `real, real` | `real` |
+| [`regr_slope`](statistics.md#regr_slope) | aggregate | `double, double` | `double` |
+| [`regr_slope`](statistics.md#regr_slope) | aggregate | `real, real` | `real` |
 | [`repeat`](collections.md#repeat) | scalar | `T, bigint` | `array(T)` |
 | [`replace`](strings.md#replace) | scalar | `varchar(x), varchar(y)` | `varchar(x)` |
 | [`replace`](strings.md#replace) | scalar | `varchar(x), varchar(y), varchar(z)` | `varchar(x+z*(x+1))` |
@@ -535,6 +556,8 @@
 | [`sign`](math.md#sign) | scalar | `smallint` | `smallint` |
 | [`sign`](math.md#sign) | scalar | `tinyint` | `tinyint` |
 | [`sin`](math.md#sin) | scalar | `double` | `double` |
+| [`skewness`](statistics.md#skewness) | aggregate | `bigint` | `double` |
+| [`skewness`](statistics.md#skewness) | aggregate | `double` | `double` |
 | [`sleep`](scalar.md#sleep) | scalar | `bigint` | `boolean` |
 | [`slice`](collections.md#slice) | scalar | `array(T), bigint, bigint` | `array(T)` |
 | [`soundex`](strings.md#soundex) | scalar | `varchar` | `varchar(4)` |
