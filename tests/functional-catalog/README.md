@@ -474,6 +474,10 @@ Exchange identity, route replay, and independently closing delivery edges
 - `system-scenario:task-execution/multicast-normal-close-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_normal_close.rs)
 - `system-scenario:task-execution/same-edge-normal-close-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_normal_close.rs)
 
+**System secondary**
+
+- `system-scenario:query-cancel/unreachable-peer-local-exit` · [definition](../system-test-runner/src/scenarios/query_lifecycle/unreachable_peer.rs)
+
 ### `filter`
 
 Predicate evaluation, coercion, and SQL three-valued filtering
@@ -1550,6 +1554,7 @@ Query cancellation and cleanup of canceled execution
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:query-cancel/held-iceberg-read` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 - `system-scenario:query-cancel/held-scan-producer` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
+- `system-scenario:query-cancel/unreachable-peer-local-exit` · [definition](../system-test-runner/src/scenarios/query_lifecycle/unreachable_peer.rs)
 - `system-scenario:result-delivery/unread-body-cancel` · [definition](../system-test-runner/src/scenarios/result_delivery_closing.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/query-observation-and-kill` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
@@ -2207,6 +2212,7 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:task-creation/normal-close-retention` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/rejected-after-apply` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 - `system-scenario:task-lifecycle/distributed-baseline` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
+- `system-scenario:task-status/data-outage-recovers` · [definition](../system-test-runner/src/scenarios/query_lifecycle/data_outage.rs)
 - `system-scenario:task-status/foreign-process` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 - `system-scenario:work-termination/root-stage-pending` · [definition](../system-test-runner/src/scenarios/root_stage_pending.rs)
 
