@@ -115,6 +115,7 @@ impl WorkerNodeRuntime {
         let front = Arc::new(Front {
             workers: config.preparation.workers(),
             requests: Default::default(),
+            root_deliveries: Default::default(),
             inventory: initial,
             backend: config.backend,
             clock: config.clock.clone(),

@@ -335,7 +335,7 @@ impl Prepared {
         let failure = match fact.outcome() {
             LocalTaskOutcome::Succeeded if produced => {
                 return TaskTerminalIntent::SuccessfulProduction {
-                    completed_output: Some(TaskOutputFacts::new(true)),
+                    completed_output: TaskOutputFacts::new(true),
                 };
             }
             LocalTaskOutcome::Succeeded => ExecutionFailure::from_domain(RootHandoffMissing),
@@ -474,7 +474,6 @@ impl PreparedTask for Prepared {
             ExecutionOutcome {
                 intent,
                 normal_close_validated,
-                output_released: true,
                 final_memory,
                 final_split_progress,
                 final_statistics,

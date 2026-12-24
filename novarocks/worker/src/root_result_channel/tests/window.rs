@@ -82,7 +82,9 @@ async fn root_ack_uses_the_original_delivery_after_its_attempt_reaches_the_limit
     let (channel, binding) = governed_channel(4 << 20, 512);
     let scope = binding.memory_context();
     publish(&channel, b"a", false);
-    let fetch = channel.begin_read(&read(&channel, Some(1), 0)).unwrap();
+    let fetch = channel
+        .begin_read(&read(&channel, Some(1), 0), &RootDeliveries::default())
+        .unwrap();
     // Offer sequence 1 without keeping a response alias.
     let delivery = fetch.read().await.unwrap();
     drop(delivery);
@@ -100,7 +102,9 @@ async fn root_ack_uses_the_original_delivery_after_its_attempt_reaches_the_limit
                 .reason() == novarocks_execution_types::failure::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
     ));
     assert!(scope.check_limit().is_err());
-    let admitted = channel.begin_read(&read(&channel, None, 1)).unwrap();
+    let admitted = channel
+        .begin_read(&read(&channel, None, 1), &RootDeliveries::default())
+        .unwrap();
     assert_eq!(scope.accounted_bytes(), 0);
     assert_eq!(admitted.apply_consumed().unwrap(), 1);
     assert_eq!(scope.accounted_bytes(), 0);
@@ -122,7 +126,9 @@ async fn governed_root_blocked_and_late_ack_keep_the_same_segment_position() {
     let offered = channel.read(&read(&channel, Some(1), 0)).await.unwrap();
     let send_alias = data(&offered).body().clone();
     drop(offered);
-    let admitted = channel.begin_read(&read(&channel, Some(2), 1)).unwrap();
+    let admitted = channel
+        .begin_read(&read(&channel, Some(2), 1), &RootDeliveries::default())
+        .unwrap();
     assert_eq!(admitted.apply_consumed().unwrap(), 1);
     assert!(channel.try_segment().unwrap().is_some());
     assert!(scope.check_limit().is_ok());
@@ -159,11 +165,15 @@ async fn full_pool_does_not_block_the_original_root_window() {
     .expect("a full pool does not deny a retained window");
     channel.mark_node_execution_owned().unwrap();
     publish(&channel, b"a", false);
-    let fetch = channel.begin_read(&read(&channel, Some(1), 0)).unwrap();
+    let fetch = channel
+        .begin_read(&read(&channel, Some(1), 0), &RootDeliveries::default())
+        .unwrap();
     let delivery = fetch.read().await.unwrap();
     let alias = data(&delivery).body().clone();
     drop(delivery);
-    let ack = channel.begin_read(&read(&channel, None, 1)).unwrap();
+    let ack = channel
+        .begin_read(&read(&channel, None, 1), &RootDeliveries::default())
+        .unwrap();
     assert_eq!(ack.apply_consumed().unwrap(), 1);
     drop(ack);
     assert_eq!(pool.accounted_bytes(), 32 << 20);
@@ -294,7 +304,9 @@ async fn cumulative_ack_reopens_a_growing_queue_before_last_alias_exit() {
         .unwrap();
     assert_eq!(immediate.reply().outcome, RootReadOutcome::NotReady);
     drop(immediate);
-    let ack = channel.begin_read(&read(&channel, None, 3)).unwrap();
+    let ack = channel
+        .begin_read(&read(&channel, None, 3), &RootDeliveries::default())
+        .unwrap();
     assert_eq!(ack.apply_consumed().unwrap(), 3);
     assert_eq!(ack.apply_consumed().unwrap(), 3);
     assert_eq!(channel.queued_bytes(), quantum);

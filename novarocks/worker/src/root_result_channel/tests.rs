@@ -62,7 +62,6 @@ fn last_producer_holder_exit_hands_off_before_a_zero_owner_snapshot() {
     let observed = entered.recv_timeout(Duration::from_secs(5));
     let owners = channel.physical.producer_holders.load(Ordering::Acquire);
     let idle = channel.physical_idle();
-    let joined = channel.try_join_physical();
     // Join real threads before asserting, even if the regression returned
     // a false idle observation. No test failure strands the barrier.
     let _ = resume.send(());
@@ -71,8 +70,7 @@ fn last_producer_holder_exit_hands_off_before_a_zero_owner_snapshot() {
     assert!(exited.is_ok());
     assert_eq!(owners, 0);
     assert!(!idle, "last owner has handed off real notification work");
-    assert!(!joined);
-    assert!(channel.try_join_physical());
+    assert!(channel.physical_idle());
 }
 
 #[test]
@@ -100,7 +98,6 @@ fn pending_notification_pass_has_no_physical_idle_gap() {
     let notification = std::thread::spawn(move || physical.wake());
     let observed = entered.recv_timeout(Duration::from_secs(5));
     let idle = channel.physical_idle();
-    let joined = channel.try_join_physical();
     let _ = resume.send(());
     let exited = notification.join();
     assert!(observed.is_ok());
@@ -109,13 +106,12 @@ fn pending_notification_pass_has_no_physical_idle_gap() {
         !idle,
         "a pending second pass keeps the original physical owner"
     );
-    assert!(!joined);
     assert_eq!(calls.load(Ordering::Acquire), 2);
-    assert!(channel.try_join_physical());
+    assert!(channel.physical_idle());
 }
 
 #[test]
-fn sealed_empty_batch_and_late_wakes_obey_the_join_cut() {
+fn repeated_seals_finish_one_empty_batch() {
     let channel = channel(facts());
     channel.seal_reads(RootRetentionClose::NodeExecutionReleased);
     channel.seal_reads(RootRetentionClose::NodeExecutionReleased);
@@ -123,7 +119,6 @@ fn sealed_empty_batch_and_late_wakes_obey_the_join_cut() {
         !channel.physical_idle(),
         "the first empty seal still has real finish work"
     );
-    assert!(!channel.try_join_physical());
     channel.finish_seal();
     assert!(channel.physical_idle());
     let calls = Arc::new(AtomicUsize::new(0));
@@ -135,19 +130,12 @@ fn sealed_empty_batch_and_late_wakes_obey_the_join_cut() {
         }))
         .unwrap();
     // These public repeated seal calls must not manufacture another empty
-    // retirement or call a foreign observer, even before the join cut.
+    // retirement or call a foreign observer.
     channel.finish_seal();
     channel.seal_reads(RootRetentionClose::NodeExecutionAborted);
     channel.finish_seal();
     assert_eq!(calls.load(Ordering::Acquire), 0);
-    assert!(channel.try_join_physical());
-    channel.physical.wake();
     assert!(channel.physical_idle());
-    assert_eq!(
-        calls.load(Ordering::Acquire),
-        0,
-        "joined notification admission cannot reopen"
-    );
 }
 
 #[test]
@@ -781,7 +769,9 @@ async fn fetch_ack_retires_backing_before_offering_next_payload() {
     let channel = saturated_after_one();
     publish(&channel, b"a", false);
     drop(channel.read(&read(&channel, Some(1), 0)).await.unwrap());
-    let admitted = channel.begin_read(&read(&channel, Some(2), 1)).unwrap();
+    let admitted = channel
+        .begin_read(&read(&channel, Some(2), 1), &RootDeliveries::default())
+        .unwrap();
     assert!(channel.try_segment().unwrap().is_none());
     assert_eq!(channel.snapshot().consumed_through, 0);
     assert_eq!(admitted.apply_consumed().unwrap(), 1);
@@ -819,7 +809,9 @@ async fn root_queue_observes_data_and_actual_removal_once_on_both_ack_routes() {
         publish(&channel, b"a", false);
         drop(channel.read(&read(&channel, Some(1), 0)).await.unwrap());
         let ack = read(&channel, wanted, 1);
-        let admitted = channel.begin_read(&ack).unwrap();
+        let admitted = channel
+            .begin_read(&ack, &RootDeliveries::default())
+            .unwrap();
         assert_eq!(admitted.apply_consumed().unwrap(), 1);
         drop(admitted.read().await.unwrap());
         drop(channel.read(&ack).await.unwrap());
@@ -848,7 +840,9 @@ async fn ack_reopens_the_queue_with_a_live_segment_alias() {
     let alias = data(&offered).body().clone();
     drop(offered);
     assert!(channel.queue_snapshot().1 > 1);
-    let admitted = channel.begin_read(&read(&channel, Some(2), 1)).unwrap();
+    let admitted = channel
+        .begin_read(&read(&channel, Some(2), 1), &RootDeliveries::default())
+        .unwrap();
     assert_eq!(admitted.apply_consumed().unwrap(), 1);
     assert_eq!(channel.snapshot().data_positions, 0);
     assert_eq!(channel.queue_snapshot().1, 0);
@@ -866,7 +860,9 @@ async fn seal_before_ack_preserves_the_applied_frontier() {
     channel.mark_node_execution_owned().unwrap();
     publish(&channel, b"a", false);
     drop(channel.read(&read(&channel, Some(1), 0)).await.unwrap());
-    let admitted = channel.begin_read(&read(&channel, None, 1)).unwrap();
+    let admitted = channel
+        .begin_read(&read(&channel, None, 1), &RootDeliveries::default())
+        .unwrap();
     channel.close(RootRetentionClose::NodeExecutionReleased);
     assert_eq!(admitted.apply_consumed(), Err(RootChannelError::Closed));
     assert_eq!(admitted.accepted_consumed(), 0);
@@ -883,7 +879,9 @@ fn ack_pregrant_refuses_unoffered_data_without_retiring_it() {
     channel.mark_node_execution_owned().unwrap();
     publish(&channel, b"a", false);
     let retained = channel.queue_snapshot().1;
-    let admitted = channel.begin_read(&read(&channel, None, 1)).unwrap();
+    let admitted = channel
+        .begin_read(&read(&channel, None, 1), &RootDeliveries::default())
+        .unwrap();
     assert_eq!(
         admitted.apply_consumed(),
         Err(RootChannelError::Stream(
@@ -1322,137 +1320,4 @@ fn node_execution_cancellation_does_not_replace_explicit_encoder_exit() {
         (0, 1)
     );
     assert!(root.physical_idle());
-}
-
-#[tokio::test]
-async fn installed_root_keeps_the_end_and_commits_ack_even_if_the_observer_leaves() {
-    use crate::coordination::{
-        message::{Inbox, NodeMessage},
-        root::RootCustody,
-    };
-    use novarocks_worker_decisions::node_execution::RootDrainVerdict;
-    let mut inbox = Inbox::default();
-    let roots = RootCustody::default();
-    let channel = channel(FrozenRootOutput::CountOnly);
-    let task = channel.spec().task;
-    let producer = channel.start_producer().unwrap();
-    assert!(roots.adopt(channel.clone()).unwrap().is_none());
-    channel.request_finish().unwrap();
-    channel.publish_end().unwrap();
-    assert!(producer.finish_encoder().is_none());
-    let end = read(&channel, Some(1), 0);
-    let ack = read(&channel, None, 1);
-    let weak = Arc::downgrade(&channel);
-    drop(channel);
-    let held = roots
-        .begin(&end, None, &inbox.sender)
-        .unwrap()
-        .read()
-        .await
-        .unwrap();
-    assert!(matches!(held.reply().outcome, RootReadOutcome::End(_)));
-    let snapshot = roots.try_snapshot(|t| Some(t == task)).unwrap();
-    assert_eq!(snapshot.terminal_task_records, 1);
-    assert_eq!(snapshot.ends_published, 1);
-    assert_eq!(snapshot.ends_acknowledged, 0);
-    let original = roots.begin(&ack, None, &inbox.sender).unwrap();
-    assert!(matches!(
-        roots.begin(&ack, None, &inbox.sender),
-        Err(crate::coordination::root::WorkerRootReadError::Busy(_))
-    ));
-    assert_eq!(original.apply_consumed().unwrap(), 1);
-    drop(original);
-    inbox.mark_batch();
-    let Some(NodeMessage::RootEndAcknowledged {
-        task: identity,
-        reply,
-    }) = inbox.next_in_batch()
-    else {
-        panic!("missing original end acknowledgement")
-    };
-    assert_eq!(identity, task);
-    assert!(
-        reply
-            .commit(RootDrainVerdict::AlreadyTerminal(
-                novarocks_execution_types::TaskState::Finished
-            ))
-            .is_err()
-    );
-    assert!(inbox.next_in_batch().is_none());
-    let mut seals = roots.seal(RootRetentionClose::NodeExecutionReleased);
-    assert_eq!(seals.len(), 1);
-    let seal = seals.pop().unwrap();
-    assert_eq!(seal.task(), task);
-    seal.finish();
-    assert!(
-        roots
-            .seal(RootRetentionClose::NodeExecutionAborted)
-            .is_empty()
-    );
-    let release = roots.wait_for_exit();
-    tokio::pin!(release);
-    assert!(futures::poll!(&mut release).is_pending());
-    drop(held);
-    release.await;
-    assert!(weak.upgrade().is_none());
-    assert_eq!(
-        roots
-            .begin(&ack, None, &inbox.sender)
-            .err()
-            .unwrap()
-            .closed_frontier(),
-        Some(1)
-    );
-}
-
-#[tokio::test]
-async fn end_ack_observes_the_writer_reply_independently_of_its_read_deadline() {
-    use crate::coordination::{
-        message::{Inbox, NodeMessage},
-        root::RootCustody,
-    };
-    use novarocks_execution_types::TaskState;
-    use novarocks_worker_decisions::node_execution::RootDrainVerdict;
-    let roots = RootCustody::default();
-    let mut inbox = Inbox::default();
-    let channel = channel(FrozenRootOutput::CountOnly);
-    let producer = channel.start_producer().unwrap();
-    roots.adopt(channel.clone()).unwrap();
-    channel.request_finish().unwrap();
-    channel.publish_end().unwrap();
-    assert!(producer.finish_encoder().is_none());
-    let end = roots
-        .begin(&read(&channel, Some(1), 0), None, &inbox.sender)
-        .unwrap()
-        .read()
-        .await
-        .unwrap();
-    assert!(matches!(end.reply().outcome, RootReadOutcome::End(_)));
-    drop(end);
-    let original = roots
-        .begin(&read(&channel, None, 1), None, &inbox.sender)
-        .unwrap();
-    original.apply_consumed().unwrap();
-    let mut delivery = original.read().await.unwrap();
-    let mut response = delivery.take_drain_permit().unwrap().submit();
-    assert!(futures::poll!(&mut response).is_pending());
-    inbox.mark_batch();
-    let Some(NodeMessage::RootEndAcknowledged { reply, .. }) = inbox.next_in_batch() else {
-        panic!("missing end acknowledgement")
-    };
-    reply
-        .commit(RootDrainVerdict::AlreadyTerminal(TaskState::Finished))
-        .unwrap();
-    assert!(matches!(
-        response.await,
-        crate::TaskRootDrainOutcome::AlreadyTerminal {
-            state: TaskState::Finished
-        }
-    ));
-    assert!(inbox.next_in_batch().is_none());
-    drop(delivery);
-    for seal in roots.seal(RootRetentionClose::NodeExecutionReleased) {
-        seal.finish()
-    }
-    roots.wait_for_exit().await;
 }

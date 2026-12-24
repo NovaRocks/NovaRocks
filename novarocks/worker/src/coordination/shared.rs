@@ -256,7 +256,7 @@ impl Shared {
                 .send(NodeMessage::EvidenceSealed(evidence.clone()));
         }
         self.filters.join().await;
-        roots.wait_for_exit().await;
+        roots.retire();
         let shared = self.clone();
         let normal = Arc::new(OnceLock::new());
         let result = normal.clone();

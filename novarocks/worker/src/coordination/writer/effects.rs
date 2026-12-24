@@ -202,13 +202,6 @@ impl NodeTask {
                             same_material: self.matches_credential(credential),
                         })?;
                     }
-                    Effect::RootAcknowledged { verdict, .. } => {
-                        let _ = self
-                            .acks
-                            .pop_front()
-                            .ok_or(CoreError::IllegalFact)?
-                            .commit(verdict);
-                    }
                     Effect::CloseExternalAdmission { close, retention } => {
                         self.close_admission(close, retention);
                     }
@@ -365,8 +358,20 @@ impl NodeTask {
         let board = &self.route.published;
         let _ = board.retention.set(retention);
         let first_close = board.closed.set(close).is_ok();
+        let abandoned = matches!(
+            close,
+            NodeExecutionClose::Abort(crate::NodeExecutionAbortOrigin::LocalAbandonment)
+        );
         if first_close {
-            tracing::debug!(node=?self.instance.node,?close,"Worker node execution closing");
+            let since_last_access_ms = abandoned.then(|| {
+                let idle = self
+                    .services
+                    .clock
+                    .now()
+                    .saturating_duration_since(self.route.access.load());
+                u64::try_from(idle.as_millis()).unwrap_or(u64::MAX)
+            });
+            tracing::debug!(node=?self.instance.node,?close,since_last_access_ms,"Worker node execution closing");
         }
         self.local.begin_cleanup();
         self.observe_node_cleanup();
@@ -382,12 +387,7 @@ impl NodeTask {
                 .preparer
                 .abort_node_execution_admission(self.instance.node),
         }
-        if first_close
-            && matches!(
-                close,
-                NodeExecutionClose::Abort(crate::NodeExecutionAbortOrigin::LocalAbandonment)
-            )
-        {
+        if first_close && abandoned {
             self.observe_lifecycle(crate::NodeExecutionLifecycleFact::LocalAbandoned);
         }
         self.business.close(tokio::time::Instant::now());

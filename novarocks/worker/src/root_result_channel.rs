@@ -177,15 +177,6 @@ impl novarocks_execution_types::failure::FailureProjection for RootProducerFailu
     }
 }
 
-pub enum NodeExecutionRootRoute {
-    Read(RootChannelRead),
-    AwaitTerminalControl { accepted_consumed: u64 },
-    Preparing,
-    UnknownRoot,
-    Mismatch,
-    Busy(novarocks_execution_types::failure::ResourceFacts),
-    Refused(RootChannelError),
-}
 impl std::fmt::Display for RootChannelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -478,7 +469,6 @@ struct RootWritableNotification {
     self_pin: Option<Arc<PhysicalOwners>>,
     running: bool,
     pending: bool,
-    joined: bool,
 }
 impl Default for RootWritableNotification {
     fn default() -> Self {
@@ -488,7 +478,6 @@ impl Default for RootWritableNotification {
             self_pin: None,
             running: false,
             pending: false,
-            joined: false,
         }
     }
 }
@@ -514,7 +503,7 @@ impl Drop for RootNotificationRun {
             if failed {
                 slot.running = false;
                 // Unknown foreign work retains its original self pin and
-                // physical notification position; it can never join.
+                // physical notification position.
             }
         }
         if !self.completed {
@@ -595,7 +584,7 @@ impl PhysicalOwners {
     // Only private, inert owner-counter/state mutations may run under this
     // gate. No callback, payload destruction, or foreign owner Drop runs here.
     fn arm_notification_locked(self: &Arc<Self>, slot: &mut RootWritableNotification) -> bool {
-        if slot.joined || slot.failed {
+        if slot.failed {
             return false;
         }
         slot.pending = true;
@@ -1387,39 +1376,6 @@ impl RootResultChannel {
             Err(waker) => Err(waker),
         }
     }
-    /// Close notification admission only after the sealed root's actual
-    /// owners, seal work and entire notification drain have exited. Success
-    /// is stable through the registry's later convergence assertion.
-    pub(crate) fn try_join_physical(&self) -> bool {
-        let state = self.state.lock().unwrap();
-        let mut notification = self
-            .physical
-            .notification
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        if notification.joined {
-            return true;
-        }
-        if !state.stream.snapshot().sealed
-            || self.physical.seal_in_progress.load(Ordering::Acquire)
-            || (self.physical.producer_started.load(Ordering::Acquire)
-                && !self.physical.producer_exited.load(Ordering::Acquire))
-            || self.physical.segments.load(Ordering::Acquire) != 0
-            || self.physical.deliveries.load(Ordering::Acquire) != 0
-            || self.physical.producer_holders.load(Ordering::Acquire) != 0
-            || notification.running
-            || notification.pending
-            || notification.failed
-            || self
-                .physical
-                .metadata_notification_held
-                .load(Ordering::Acquire)
-        {
-            return false;
-        }
-        notification.joined = true;
-        true
-    }
     pub fn close(&self, reason: RootRetentionClose) {
         self.seal_reads(reason);
         self.finish_seal();
@@ -1488,6 +1444,7 @@ impl RootResultChannel {
     pub fn begin_read(
         self: &Arc<Self>,
         read: &RootResultRead,
+        deliveries: &RootDeliveries,
     ) -> Result<RootChannelRead, RootChannelError> {
         if read.root_task() != self.spec.task
             || read.profile() != self.spec.contract.profile()
@@ -1515,7 +1472,7 @@ impl RootResultChannel {
             let guard = RootDeliveryOwner {
                 position: Some(Arc::new(RootDeliveryPosition {
                     physical: Arc::clone(&self.physical),
-                    request_body: std::sync::OnceLock::new(),
+                    _worker: deliveries.occupy(),
                 })),
             };
             Ok(RootChannelRead {
@@ -1529,7 +1486,7 @@ impl RootResultChannel {
         self: &Arc<Self>,
         read: &RootResultRead,
     ) -> Result<RootResultDelivery, RootChannelError> {
-        match self.begin_read(read) {
+        match self.begin_read(read, &RootDeliveries::default()) {
             Ok(admitted) => admitted.read().await,
             Err(RootChannelError::Closed) => {
                 let consumed = self
@@ -1599,7 +1556,7 @@ impl RootResultChannel {
         read: &RootResultRead,
         guard: &RootDeliveryOwner,
     ) -> Result<(RootResultReply, usize), RootChannelError> {
-        let (reply, acknowledged_end, retired) = {
+        let (reply, retired) = {
             let mut state = self.state.lock().unwrap();
             if !state.node_execution_owned {
                 return Err(RootChannelError::Identity);
@@ -1615,13 +1572,6 @@ impl RootResultChannel {
             }
             let retired = state.acknowledge_and_retire(read.consumed())?;
             let accepted = retired.accepted;
-            let acknowledged_end = state
-                .lifetime
-                .end()
-                .filter(|end| {
-                    read.consumed() >= end.sequence.get() && accepted >= end.sequence.get()
-                })
-                .map(|_| RootEndAcknowledged { _private: () });
             let outcome = (|| {
                 if read.wanted().is_some() && state.failed.is_none() {
                     self.check_memory_limit()?;
@@ -1667,15 +1617,9 @@ impl RootResultChannel {
             })();
             (
                 outcome.map(|outcome| (self.reply(accepted, outcome), state.queued_bytes)),
-                acknowledged_end,
                 retired,
             )
         };
-        // The exact admitted R accepts this fact before a foreign retired
-        // payload destructor or a NotReady await can interrupt the reader.
-        if let Some(fact) = acknowledged_end {
-            guard.note_end_acknowledged(fact);
-        }
         self.release_retired(read, retired);
         reply
     }
@@ -1683,13 +1627,9 @@ impl RootResultChannel {
     /// Apply only the request's cumulative ACK. No payload alias or new read
     /// position is constructed here. Retired allocations exit outside the
     /// channel lock, before the admitted read offers a new payload.
-    fn apply_consumed(
-        &self,
-        read: &RootResultRead,
-        guard: &RootDeliveryOwner,
-    ) -> Result<u64, RootChannelError> {
+    fn apply_consumed(&self, read: &RootResultRead) -> Result<u64, RootChannelError> {
         let consumed = read.consumed();
-        let (accepted, acknowledged_end, retired) = {
+        let retired = {
             let mut state = self.state.lock().unwrap();
             if !state.node_execution_owned {
                 return Err(RootChannelError::Identity);
@@ -1697,18 +1637,9 @@ impl RootResultChannel {
             if !state.lifetime.allows_read() {
                 return Err(RootChannelError::Closed);
             }
-            let retired = state.acknowledge_and_retire(consumed)?;
-            let accepted = retired.accepted;
-            let acknowledged_end = state
-                .lifetime
-                .end()
-                .filter(|end| consumed >= end.sequence.get() && accepted >= end.sequence.get())
-                .map(|_| RootEndAcknowledged { _private: () });
-            (accepted, acknowledged_end, retired)
+            state.acknowledge_and_retire(consumed)?
         };
-        if let Some(fact) = acknowledged_end {
-            guard.note_end_acknowledged(fact);
-        }
+        let accepted = retired.accepted;
         self.release_retired(read, retired);
         Ok(accepted)
     }
@@ -1818,33 +1749,34 @@ impl RootProducerExit {
 pub struct RootDeliveryOwner {
     position: Option<Arc<RootDeliveryPosition>>,
 }
-/// The same admitted read's body lifetime and bounded metadata ACK sink.
-/// Only the Worker R body implements this crate-private attachment. The
-/// channel supplies its private receipt outside the channel lock; this grants
-/// no resource factory, new input or physical-exit authority.
-pub(crate) trait RootDeliveryAttachment: Send + Sync {
-    fn end_acknowledged(&self, fact: RootEndAcknowledged);
-}
 struct RootDeliveryPosition {
     physical: Arc<PhysicalOwners>,
-    // The real read R follows the same position already carried by every
-    // returned Bytes clone/slice, rather than only the response wrapper.
-    request_body: std::sync::OnceLock<Arc<dyn RootDeliveryAttachment>>,
+    // Returned last, after the channel's position and memory reference.
+    _worker: CountedDelivery,
+}
+
+/// Root responses being written anywhere in this Worker process. Each read
+/// holds one place until the transport drops its last alias.
+#[derive(Clone, Debug, Default)]
+pub struct RootDeliveries(Arc<AtomicUsize>);
+impl RootDeliveries {
+    pub fn live(&self) -> usize {
+        self.0.load(Ordering::Acquire)
+    }
+    fn occupy(&self) -> CountedDelivery {
+        self.0.fetch_add(1, Ordering::AcqRel);
+        CountedDelivery(self.clone())
+    }
+}
+struct CountedDelivery(RootDeliveries);
+impl Drop for CountedDelivery {
+    fn drop(&mut self) {
+        self.0.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 impl RootDeliveryOwner {
     pub fn memory_context(&self) -> Option<&MemoryTrackingContext> {
         self.position.as_ref()?.physical.memory.as_ref()
-    }
-    fn note_end_acknowledged(&self, fact: RootEndAcknowledged) {
-        if let Some(body) = self
-            .position
-            .as_ref()
-            .and_then(|position| position.request_body.get())
-        {
-            // Attachment and read were bound to the same Task/R before ACK.
-            // A direct channel reader without a Worker R has no such sink.
-            body.end_acknowledged(fact);
-        }
     }
 }
 impl Clone for RootDeliveryOwner {
@@ -1874,30 +1806,12 @@ pub struct RootChannelRead {
     request: RootResultRead,
     guard: RootDeliveryOwner,
 }
-/// Private, non-Clone receipt from this actual admitted read's channel-lock
-/// ACK transaction. Identity is retained by the original position/R binding.
-/// No Root Arc, delivery guard or payment is held by this neutral marker.
-pub(crate) struct RootEndAcknowledged {
-    _private: (),
-}
 impl RootChannelRead {
-    pub(crate) fn attach_delivery_lifetime(
-        &mut self,
-        holder: Arc<dyn RootDeliveryAttachment>,
-    ) -> Result<(), Arc<dyn RootDeliveryAttachment>> {
-        // The once-only attachment cell is the authority for this original
-        // position. Existing lifetime aliases do not grant another attachment
-        // or require replacing the original delivery owner.
-        let Some(position) = self.guard.position.as_ref() else {
-            return Err(holder);
-        };
-        position.request_body.set(holder)
-    }
     /// Apply this original admission's ACK before offering the next payload.
     /// This neither offers a payload nor creates another read holder. A repeat
     /// by `read()` is idempotent; seal winning this cut refuses the late ACK.
     pub fn apply_consumed(&self) -> Result<u64, RootChannelError> {
-        self.channel.apply_consumed(&self.request, &self.guard)
+        self.channel.apply_consumed(&self.request)
     }
     /// Snapshot the actual applied ACK frontier of this original admission.
     /// In particular, metadata admission losing to seal can return a closed marker

@@ -56,29 +56,6 @@ pub fn classify_task_transition(from: TaskState, to: TaskState) -> TaskTransitio
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum RootDrainAction {
-    Finish,
-    RecordOnly,
-    AlreadyTerminal,
-    Illegal,
-}
-
-/// Converts root EOS into a worker action without making the data plane a
-/// second terminal authority.
-pub const fn classify_root_drain(state: TaskState) -> RootDrainAction {
-    match state {
-        TaskState::Running => RootDrainAction::Finish,
-        TaskState::Canceling | TaskState::Aborting | TaskState::Failing => {
-            RootDrainAction::RecordOnly
-        }
-        TaskState::Finished | TaskState::Canceled | TaskState::Aborted | TaskState::Failed => {
-            RootDrainAction::AlreadyTerminal
-        }
-        TaskState::Planned => RootDrainAction::Illegal,
-    }
-}
-
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct TerminationLatch {
     first: Option<TerminationDetail>,
@@ -214,9 +191,8 @@ pub fn classify_operation_admission(
 mod tests {
     use super::{
         LatchOutcome, NodeExecutionEvent, NodeExecutionOperationKind, NodeExecutionTransition,
-        OperationAdmission, RootDrainAction, TaskTransition, TerminationLatch,
-        classify_node_execution_transition, classify_operation_admission, classify_root_drain,
-        classify_task_transition,
+        OperationAdmission, TaskTransition, TerminationLatch, classify_node_execution_transition,
+        classify_operation_admission, classify_task_transition,
     };
     use novarocks_execution_types::{
         AbortCause, NodeExecutionState, SafeDetail, TaskFailure, TaskState, TerminationDetail,
@@ -235,22 +211,6 @@ mod tests {
         assert_eq!(
             classify_task_transition(TaskState::Planned, TaskState::Finished),
             TaskTransition::Illegal
-        );
-    }
-
-    #[test]
-    fn root_drain_records_evidence_without_overwriting_termination() {
-        assert_eq!(
-            classify_root_drain(TaskState::Running),
-            RootDrainAction::Finish
-        );
-        assert_eq!(
-            classify_root_drain(TaskState::Aborting),
-            RootDrainAction::RecordOnly
-        );
-        assert_eq!(
-            classify_root_drain(TaskState::Aborted),
-            RootDrainAction::AlreadyTerminal
         );
     }
 

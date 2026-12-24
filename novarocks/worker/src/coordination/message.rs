@@ -29,7 +29,7 @@ use novarocks_execution_types::{
     UpdateTask,
 };
 use novarocks_worker_decisions::{
-    node_execution::{DomainRefusal, RootDrainVerdict, TaskUpdateRefusal},
+    node_execution::{DomainRefusal, TaskUpdateRefusal},
     observation::SubscriptionId,
     proposal_summary::{Proposal, ProposalSummary, SourceId},
 };
@@ -136,10 +136,6 @@ pub(crate) enum NodeMessage {
     },
     SnapshotReady {
         task: TaskIdentity,
-    },
-    RootEndAcknowledged {
-        task: TaskIdentity,
-        reply: ReplySlot<RootDrainVerdict>,
     },
     EvidenceSealed(crate::FinalNodeExecutionEvidence),
     DeliveryFailed {

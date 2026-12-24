@@ -28,9 +28,7 @@ use novarocks_execution_types::root_result::{
 };
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_worker::root_result_channel::{RootChannelError, RootDeliveryOwner};
-use novarocks_worker::{
-    TaskRootDrainOutcome, WorkerRootRead, WorkerRootReadError, WorkerTaskControl,
-};
+use novarocks_worker::{WorkerRootRead, WorkerRootReadError, WorkerTaskControl};
 
 /// Closed-route responses carry domain facts without admitting a new context read.
 pub enum RpcRootReadResponse {
@@ -362,33 +360,8 @@ impl RpcRootResultReader {
             Ok(delivery) => delivery,
             Err(error) => return worker_refusal(request, error, "read"),
         };
-        let (mut reply, guard, drain) = delivery.into_parts();
-        tracing::debug!(task = ?request.root_task(), consumed = request.consumed(), accepted = reply.accepted_consumed, drain = drain.is_some(), "Root read returned original delivery");
-        if let Some(drain) = drain {
-            // The original R already owns the channel's accepted End fact.
-            // This observer waits for its verdict; cancellation cannot revoke it.
-            tracing::debug!(task = ?request.root_task(), consumed = request.consumed(), "Root awaits acknowledged End verdict");
-            let outcome = drain.submit().await;
-            tracing::debug!(task = ?request.root_task(), outcome = ?outcome, "Root received original End verdict");
-            match outcome {
-                TaskRootDrainOutcome::OwnerFailed { fact } => {
-                    return RpcRootReadResponse::Refused(Box::new(RootReadRefusal::for_request(
-                        request,
-                        fact,
-                        SafeDetail::truncating("the original Worker Root drain owner failed"),
-                    )));
-                }
-                TaskRootDrainOutcome::EndPublished { .. }
-                | TaskRootDrainOutcome::AlreadyTerminal {
-                    state: novarocks_execution_types::TaskState::Finished,
-                } => {}
-                TaskRootDrainOutcome::AlreadyTerminal { .. }
-                | TaskRootDrainOutcome::AwaitTerminalControl
-                | TaskRootDrainOutcome::Refused(_) => {
-                    reply.outcome = novarocks_execution_types::root_result::RootReadOutcome::AwaitTerminalControl;
-                }
-            }
-        }
+        let (reply, guard) = delivery.into_parts();
+        tracing::debug!(task = ?request.root_task(), consumed = request.consumed(), accepted = reply.accepted_consumed, "Root read returned original delivery");
         #[cfg(novarocks_dev_controls)]
         let reply = {
             let mut reply = reply;

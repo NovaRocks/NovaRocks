@@ -6691,32 +6691,22 @@ pub(crate) mod tests {
             }
         });
 
-        let sealed_by = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            if fixture
-                .node
-                .control
-                .try_root_ownership_snapshot()
-                .is_some_and(|actual| actual.sealed == 1)
-            {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < sealed_by,
-                "original Release did not seal Root"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
         let released = received
             .recv_timeout(Duration::from_secs(5))
             .expect("logical release does not wait for the held End");
-        assert!(
-            fixture
-                .manager
-                .node_execution(fixture.node_execution.query_execution_id())
-                .is_some(),
-            "held End keeps actual resources live"
-        );
+        let node_released_by = std::time::Instant::now() + Duration::from_secs(5);
+        while fixture
+            .manager
+            .node_execution(fixture.node_execution.query_execution_id())
+            .is_some()
+        {
+            assert!(
+                std::time::Instant::now() < node_released_by,
+                "the held End must not delay the node resources"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(replay.reply(), &reply, "the held End outlives its node");
         let refused = fixture
             .begin_read(&read)
             .err()

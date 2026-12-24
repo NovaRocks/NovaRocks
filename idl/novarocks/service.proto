@@ -1438,12 +1438,11 @@ message RootReadReceipt {
   }
 }
 message RootReadDeferred {
-  reserved 4;
-  reserved "send_backing_busy";
+  reserved 3, 4;
+  reserved "send_metadata_busy", "send_backing_busy";
   oneof reason {
     bool preparing = 1;
     FailureResourceFacts read_holders_busy = 2;
-    FailureResourceFacts send_metadata_busy = 3;
   }
 }
 message RootReadRefusal {

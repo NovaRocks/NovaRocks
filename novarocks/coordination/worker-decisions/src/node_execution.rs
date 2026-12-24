@@ -212,15 +212,6 @@ pub enum Input {
         task: TaskIdentity,
         statistics: Box<Statistics>,
     },
-    RootEndAcknowledged {
-        task: TaskIdentity,
-    },
-    RootTransferred {
-        task: TaskIdentity,
-    },
-    RootReleased {
-        task: TaskIdentity,
-    },
     /// Each task owns a separate reference to the delivery failure.
     DeliveryFailed {
         failure: Box<Proposal>,
@@ -315,10 +306,6 @@ pub enum Effect {
         request: NonZeroU64,
         payload: PayloadId,
         expected: CredentialState,
-    },
-    RootAcknowledged {
-        task: TaskIdentity,
-        verdict: RootDrainVerdict,
     },
     CloseExternalAdmission {
         close: NodeExecutionClose,
@@ -518,12 +505,6 @@ impl NodeExecutionCore {
                 }
             }
             Input::Snapshot { task, statistics } => self.snapshot(task, *statistics, effects)?,
-            Input::RootEndAcknowledged { task } => {
-                let verdict = self.acknowledge_root(task)?;
-                effects.push(Effect::RootAcknowledged { task, verdict });
-            }
-            Input::RootTransferred { task } => self.root_output(task, true, effects)?,
-            Input::RootReleased { task } => self.root_output(task, false, effects)?,
             Input::DeliveryFailed { failure } => self.delivery_failed(*failure, effects)?,
             Input::JobPanicked(panic) => self.job_panicked(panic, effects)?,
             Input::Drain => {
@@ -638,13 +619,6 @@ pub enum TaskUpdateRefusal {
 pub struct DomainRefusal {
     pub outcome: DomainFailureOutcome,
     pub failure: OperationDomainFailure,
-}
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RootDrainVerdict {
-    Published(u64),
-    AlreadyTerminal(TaskState),
-    Illegal,
-    VersionExhausted,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RequestSettlement {

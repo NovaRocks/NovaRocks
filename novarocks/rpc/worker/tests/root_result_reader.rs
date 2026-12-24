@@ -240,13 +240,12 @@ impl PreparedTask for ReaderTask {
         ExecutionOutcome {
             intent: if self.0.success.load(Ordering::Acquire) {
                 TaskTerminalIntent::SuccessfulProduction {
-                    completed_output: Some(TaskOutputFacts::new(true)),
+                    completed_output: TaskOutputFacts::new(true),
                 }
             } else {
                 TaskTerminalIntent::FinishExistingTermination { output: None }
             },
             normal_close_validated: false,
-            output_released: true,
             final_memory: None,
             final_split_progress: Default::default(),
             final_statistics: None,
@@ -883,7 +882,8 @@ mod root_observation_tests {
         let mut read = Box::pin(reader.read(&request));
         pending(read.as_mut()).await;
         fixture.seal();
-        // Replay the original close while the first delivery still owns its read.
+        // Replay the original close while the first delivery still owns its
+        // read. The release does not wait for that read, so it can be over.
         let replay = await_original(fixture.control.release(
             ReleaseNodeExecution::new(
                 novarocks_execution_types::testkit::task_operation_id(),
@@ -896,7 +896,7 @@ mod root_observation_tests {
             panic!("expected a hosted close")
         };
         assert!(
-            matches!(replay.body(),WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none() && ack.receipt.node_execution()==fixture.node_execution)
+            matches!(replay.body(),WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt) && matches!(ack.receipt.state(),NodeExecutionState::Releasing | NodeExecutionState::TerminalRetained) && ack.receipt.termination_cause().is_none() && ack.receipt.node_execution()==fixture.node_execution)
         );
         drop(replay);
         let reply = owned(
@@ -985,50 +985,6 @@ async fn pending<F: Future>(future: std::pin::Pin<&mut F>) {
         Poll::Ready(())
     })
     .await;
-}
-
-#[tokio::test]
-async fn node_execution_read_survives_task_retirement_and_horizon() {
-    let fixture = Fixture::new(false);
-    fixture.finish();
-    // A covered status subscription keeps this node execution live beyond H.
-    let mut stream = fixture
-        .control
-        .begin_status_subscription(
-            fixture.node_execution,
-            novarocks_execution_types::testkit::task_operation_id(),
-            deadline(&fixture.control),
-            1,
-            0,
-        )
-        .unwrap();
-    let frame = stream.next().await.expect("the original task has a status");
-    frame
-        .delivered()
-        .unwrap_or_else(|_| panic!("status delivery failed"));
-    fixture.clock.advance(INFO_MAX_AGE * 2);
-    fixture
-        .node
-        .lock()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .notify_clock_changed();
-    let request = fixture.request(Some(1), 0, 1);
-    for _ in 0..2 {
-        let reply = owned(fixture.reader.read(&request).await);
-        let RootReadOutcome::Data(data) = &reply.reply().outcome else {
-            panic!("expected Data")
-        };
-        assert_eq!(data.body().as_ref(), b"\x03\0\0\0[1]");
-        assert_eq!(data.end_after_data().unwrap().output_rows, 1);
-        assert_eq!(reply.reply().accepted_consumed, 0);
-    }
-    drop(stream);
-    wait_until(|| fixture.control.metrics_snapshot().requests == 0);
-    let ack = owned(fixture.reader.read(&fixture.request(None, 2, 1)).await);
-    assert_eq!(ack.reply().accepted_consumed, 2);
-    assert_eq!(ack.reply().outcome, RootReadOutcome::AckOnly);
 }
 
 #[tokio::test]
@@ -1187,128 +1143,6 @@ async fn acknowledged_original_alias_keeps_its_own_backing_until_exit() {
 
     drop(alias);
     drop(end);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn final_node_execution_snapshot_and_release_do_not_wait_for_the_original_root_delivery() {
-    let fixture = Fixture::new(false);
-    fixture.finish();
-    let reply = owned(fixture.reader.read(&fixture.request(Some(1), 0, 1)).await);
-    let short_read = || {
-        fixture.control.get_final_node_execution_info(
-            fixture.node_execution,
-            Instant::now() + Duration::from_secs(5),
-        )
-    };
-    let mut early = Box::pin(short_read());
-    pending(early.as_mut()).await;
-    fixture.seal();
-    fixture.released();
-    assert!(early.await.unwrap().runtime_filter().is_none());
-    assert!(short_read().await.unwrap().runtime_filter().is_none());
-    assert!(
-        !fixture.root.physical_idle(),
-        "the outstanding Root delivery has not exited"
-    );
-    drop(reply);
-    wait_until(|| fixture.root.physical_idle());
-}
-
-#[tokio::test]
-async fn release_wakes_admitted_long_poll_and_late_route_uses_real_ack() {
-    let fixture = Fixture::new(false);
-    fixture.finish();
-    drop(owned(
-        fixture.reader.read(&fixture.request(Some(1), 0, 1)).await,
-    ));
-    drop(owned(
-        fixture.reader.read(&fixture.request(None, 1, 1)).await,
-    ));
-    wait_until(|| fixture.control.metrics_snapshot().requests == 0);
-    let request = fixture.request(Some(3), 1, 1000);
-    let mut read = Box::pin(fixture.reader.read(&request));
-    pending(read.as_mut()).await;
-    fixture.seal();
-    assert!(
-        fixture.root.is_closed(),
-        "the original release sealed reads"
-    );
-    let reply = owned(
-        tokio::time::timeout(Duration::from_millis(100), read)
-            .await
-            .unwrap(),
-    );
-    assert_eq!(reply.reply().outcome, RootReadOutcome::AwaitTerminalControl);
-    assert_eq!(reply.reply().accepted_consumed, 1);
-    assert!(matches!(
-        fixture.reader.read(&fixture.request(Some(3), 2, 1)).await,
-        RpcRootReadResponse::AwaitTerminalControl {
-            accepted_consumed: 1
-        }
-    ));
-    assert_eq!(fixture.root.snapshot().consumed_through, 1);
-    drop(reply);
-    fixture.released();
-    assert!(fixture.root.physical_idle());
-}
-
-#[tokio::test]
-async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier() {
-    let fixture = Fixture::new(false);
-    fixture.finish();
-    drop(owned(
-        fixture.reader.read(&fixture.request(Some(1), 0, 1)).await,
-    ));
-    let fired = Arc::new(AtomicBool::new(false));
-    let once = Arc::clone(&fired);
-    let control = fixture.control.clone();
-    let node_execution = fixture.node_execution;
-    let release = Arc::new(Mutex::new(None));
-    let callback_release = release.clone();
-    let root = Arc::downgrade(&fixture.root);
-    let subscription = fixture
-        .root
-        .writable_observable()
-        .try_subscribe(Arc::new(move || {
-            if once.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            // Close admission inside the callback while the original read still owns its delivery.
-            let control = control.clone();
-            *callback_release.lock().unwrap() = Some(std::thread::spawn(move || {
-                let result = await_original(control.release(
-                    ReleaseNodeExecution::new(
-                        novarocks_execution_types::testkit::task_operation_id(),
-                        node_execution,
-                    ),
-                    deadline(&control),
-                ))
-                .unwrap();
-let novarocks_worker::WorkerCloseDelivery::Hosted(result)=result else{panic!("expected a hosted close")};
-                assert!(matches!(
-                    result.body(),
-                    WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none()
-                ));
-            }));
-            wait_until(|| root.upgrade().unwrap().is_closed());
-        }))
-        .unwrap();
-    let reply = owned(fixture.reader.read(&fixture.request(Some(2), 1, 1)).await);
-    assert_eq!(reply.reply().outcome, RootReadOutcome::AwaitTerminalControl);
-    assert_eq!(reply.reply().accepted_consumed, 1);
-    assert!(!fixture.root.physical_idle());
-    drop(reply);
-    assert!(fired.load(Ordering::Acquire));
-    assert_eq!(fixture.root.snapshot().consumed_through, 1);
-    drop(subscription);
-    // Closing reads precedes the actual seal and notification work. The
-    // original Release establishes that both can retire after the reply exits.
-    release.lock().unwrap().take().unwrap().join().unwrap();
-    wait_until(|| fixture.root.physical_idle());
-    assert!(
-        fixture.root.physical_idle(),
-        "original admission and metadata rolled back"
-    );
 }
 
 #[tokio::test]

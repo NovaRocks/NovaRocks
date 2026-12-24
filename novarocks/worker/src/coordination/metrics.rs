@@ -161,6 +161,8 @@ impl WorkerTaskControl {
                 )
             })?)?;
         }
+        // A response can outlive its node's directory entry.
+        root.deliveries = self.front.root_deliveries.live();
         Some(root)
     }
     pub fn try_protocol_retention_snapshot(&self) -> Option<WorkerProtocolRetentionSnapshot> {

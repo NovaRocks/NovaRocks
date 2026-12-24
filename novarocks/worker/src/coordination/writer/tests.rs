@@ -40,10 +40,7 @@ use novarocks_execution_types::{
     FragmentNodeId, FrozenBytes, NodeExecutionCreationHeader, NodeExecutionRef, OperationIdentity,
     PlanNodeId, QueryExecutionId, QueryId, RuntimeEndpoint, SplitOffer, SplitSequence, StageId,
     TaskConclusionPort, TaskCreationInput, TaskDescriptor, TaskId, TaskState, TerminationDetail,
-    UpdateTask,
-    operation::SplitAssignmentIntent,
-    root_result::{RootReadOutcome, RootResultRead},
-    testkit::task_operation_id,
+    UpdateTask, operation::SplitAssignmentIntent, testkit::task_operation_id,
 };
 use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
 use novarocks_worker_decisions::node_execution::RequestResult;
@@ -155,7 +152,7 @@ pub(crate) struct Fixture {
 }
 impl Fixture {
     fn pending(root: bool) -> (Self, ReplyWait<RequestReply>) {
-        let root = root.then(|| {
+        Self::pending_with(root.then(|| {
             RootResultChannel::try_open(
                 RootResultWriteSpec {
                     task: task(1),
@@ -168,7 +165,9 @@ impl Fixture {
                 Arc::default(),
             )
             .unwrap()
-        });
+        }))
+    }
+    fn pending_with(root: Option<Arc<RootResultChannel>>) -> (Self, ReplyWait<RequestReply>) {
         let host = Arc::new(Host {
             root,
             ..Default::default()
@@ -234,7 +233,12 @@ impl Fixture {
         (result, reply)
     }
     pub async fn active(root: bool) -> Self {
-        let (mut result, reply) = Self::pending(root);
+        Self::activate(Self::pending(root)).await
+    }
+    pub async fn active_with(root: Arc<RootResultChannel>) -> Self {
+        Self::activate(Self::pending_with(Some(root))).await
+    }
+    async fn activate((mut result, reply): (Self, ReplyWait<RequestReply>)) -> Self {
         result.writer.turn().unwrap();
         result.until(|w| w.business.is_empty()).await;
         assert!(
@@ -501,77 +505,6 @@ async fn blocked_split_allows_withdrawal_cancellation_and_close() {
     f.writer.turn().unwrap();
     expect(create_again, OperationOutcome::Idempotent).await;
     expect(read, OperationOutcome::Idempotent).await;
-    f.shutdown().await;
-}
-
-#[tokio::test(start_paused = true)]
-async fn root_success_precedes_end_fetch_and_acknowledgement() {
-    let mut f = Fixture::active(true).await;
-    f.running().await;
-    let root = f.host.root.clone().unwrap();
-    let producer = root.start_producer().unwrap();
-    root.request_finish().unwrap();
-    root.publish_end().unwrap();
-    assert!(producer.finish_encoder().is_none());
-    f.host.finish();
-    f.until(|w| w.business.is_empty()).await;
-    let published = f
-        .writer
-        .route
-        .published
-        .binding(task(1))
-        .unwrap()
-        .snapshot()
-        .unwrap();
-    assert_eq!(published.status.state(), TaskState::Finished);
-    assert!(published.convergence.actual_stopped());
-    let read = |wanted, consumed| {
-        let request = RootResultRead::try_new(
-            task(1),
-            root.spec().contract.profile(),
-            root.spec().contract.kind(),
-            wanted,
-            consumed,
-            Duration::from_secs(1),
-        )
-        .unwrap();
-        f.writer
-            .route
-            .published
-            .roots
-            .begin(&request, Some(&published.status), &f.writer.inbox.sender)
-            .unwrap()
-    };
-    let end = read(Some(NonZeroU64::MIN), 0).read().await.unwrap();
-    assert!(matches!(end.reply().outcome, RootReadOutcome::End(_)));
-    drop(end);
-    let ack = read(None, 1);
-    assert_eq!(ack.apply_consumed().unwrap(), 1);
-    let mut delivery = ack.read().await.unwrap();
-    let result = delivery.take_drain_permit().unwrap().submit();
-    f.writer.turn().unwrap();
-    assert!(matches!(
-        result.await,
-        crate::TaskRootDrainOutcome::AlreadyTerminal {
-            state: TaskState::Finished
-        }
-    ));
-    drop(delivery);
-    let late = f.cancel();
-    f.writer.turn().unwrap();
-    assert!(late.await.is_ok());
-    assert_eq!(
-        f.writer
-            .route
-            .published
-            .binding(task(1))
-            .unwrap()
-            .snapshot()
-            .unwrap()
-            .status
-            .state(),
-        TaskState::Finished
-    );
     f.shutdown().await;
 }
 

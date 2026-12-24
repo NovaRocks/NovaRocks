@@ -297,15 +297,17 @@ impl PreparedTask for Fake {
     fn retire_execution(&self, _: StoppedExecution) -> ExecutionOutcome {
         self.0.record(Stage::Retiring);
         ExecutionOutcome {
-            intent: if self.0.root.is_some() {
+            // Only a started Root Task can have produced its output.
+            intent: if self.0.root.is_some()
+                && self.0.history.lock().unwrap().contains(&Stage::Starting)
+            {
                 TerminalIntent::SuccessfulProduction {
-                    completed_output: Some(novarocks_execution_types::TaskOutputFacts::new(true)),
+                    completed_output: novarocks_execution_types::TaskOutputFacts::new(true),
                 }
             } else {
                 TerminalIntent::FinishExistingTermination { output: None }
             },
             normal_close_validated: false,
-            output_released: true,
             final_memory: None,
             final_split_progress: Default::default(),
             final_statistics: None,

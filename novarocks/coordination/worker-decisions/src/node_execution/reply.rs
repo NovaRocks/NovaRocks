@@ -18,7 +18,7 @@
 //! Immutable neutral NodeExecution decisions retained with each exact request.
 //! Shared receipts are borrowed by Arc, never reconstructed from later state.
 
-use super::{DomainRefusal, RequestResult, RequestSettlement, RootDrainVerdict};
+use super::{DomainRefusal, RequestResult, RequestSettlement};
 use crate::creation::{PayloadId, RequestReplyTag};
 use novarocks_execution_types::{
     CreateTaskReceipt, DomainVersion, FinalTaskInfo, NodeExecutionDomainReceipt,
@@ -47,7 +47,6 @@ pub enum NodeExecutionReplyBody {
     },
     NodeExecution(NodeExecutionAcknowledgement),
     FinalInfo(Arc<FinalTaskInfo>),
-    RootDrain(RootDrainVerdict),
     TaskDomain {
         outcome: OperationOutcome,
         receipt: Arc<TaskDomainReceipt>,
@@ -76,14 +75,6 @@ impl NodeExecutionReplyBody {
             }
             Self::NodeExecution(ack) => RequestResult::Outcome(ack.outcome),
             Self::FinalInfo(_) => RequestResult::Outcome(OperationOutcome::Accepted),
-            Self::RootDrain(verdict) => RequestResult::Outcome(match verdict {
-                RootDrainVerdict::Published(_) | RootDrainVerdict::AlreadyTerminal(_) => {
-                    OperationOutcome::Accepted
-                }
-                RootDrainVerdict::Illegal | RootDrainVerdict::VersionExhausted => {
-                    OperationOutcome::InvalidStateOrRequest
-                }
-            }),
             Self::TaskDomain { outcome, .. }
             | Self::NodeExecutionDomain { outcome, .. }
             | Self::ReadPayload { outcome, .. } => RequestResult::Outcome(*outcome),
@@ -137,7 +128,7 @@ impl NodeExecutionRequestSettlement {
 mod tests {
     use super::*;
     use crate::retention::MonotonicInstant;
-    use novarocks_execution_types::{DomainProgression, TaskOperationId, TaskState};
+    use novarocks_execution_types::{DomainProgression, TaskOperationId};
     use std::num::NonZeroU64;
     use std::time::Duration;
 
@@ -146,32 +137,6 @@ mod tests {
         bytes[6] = 0x70;
         bytes[8] = 0x80;
         TaskOperationId::try_from_bytes(bytes).unwrap()
-    }
-
-    #[test]
-    fn root_drain_preserves_typed_verdict_and_its_exact_operation_result() {
-        for (verdict, outcome) in [
-            (RootDrainVerdict::Published(19), OperationOutcome::Accepted),
-            (
-                RootDrainVerdict::AlreadyTerminal(TaskState::Finished),
-                OperationOutcome::Accepted,
-            ),
-            (
-                RootDrainVerdict::Illegal,
-                OperationOutcome::InvalidStateOrRequest,
-            ),
-            (
-                RootDrainVerdict::VersionExhausted,
-                OperationOutcome::InvalidStateOrRequest,
-            ),
-        ] {
-            let body = NodeExecutionReplyBody::RootDrain(verdict);
-            assert!(
-                matches!(body, NodeExecutionReplyBody::RootDrain(original) if original == verdict)
-            );
-            assert!(body.matches(RequestResult::Outcome(outcome)));
-            assert!(!body.matches(RequestResult::TimeoutWhileAccepted));
-        }
     }
 
     #[test]

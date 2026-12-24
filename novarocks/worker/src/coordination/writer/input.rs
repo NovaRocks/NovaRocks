@@ -164,10 +164,6 @@ impl NodeTask {
                 domain_count,
                 payload: PayloadId(version.get()),
             },
-            NodeMessage::RootEndAcknowledged { task, reply } => {
-                self.acks.push_back(reply);
-                Input::RootEndAcknowledged { task }
-            }
             NodeMessage::DeliveryFailed { failure } => {
                 let (mut proposal, source) =
                     PreparedTaskConclusion::new(TaskConclusionProposal::Failed {
