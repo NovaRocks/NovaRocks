@@ -25,7 +25,7 @@ use arrow::record_batch::RecordBatch;
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::sync::Arc;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlanSystemTableNode {
     pub declaration: Arc<SystemTableDeclaration>,
     pub columns: Vec<OutputColumn>,

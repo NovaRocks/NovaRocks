@@ -21,6 +21,7 @@ use super::*;
 use crate::analysis::{BinOp, ExprKind, OutputColumn, TypedExpr};
 use crate::column_id::ColumnId;
 use crate::optimizer::memo::LogicalProperties;
+use crate::optimizer::memo::MExpr;
 use crate::optimizer::operator::ValuesOp;
 use crate::optimizer::statistics::ColumnStatistic;
 use crate::optimizer::stats_input::OptimizerStatsInput;

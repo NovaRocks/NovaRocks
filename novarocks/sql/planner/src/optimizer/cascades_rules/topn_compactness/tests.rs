@@ -281,7 +281,7 @@ fn rule_by_name(name: &str) -> Box<dyn Rule> {
 }
 
 fn add_new_expr_to_group(memo: &mut Memo, group_id: usize, new_expr: NewExpr) {
-    memo.add_expr_to_group(
+    memo.push_alternative(
         group_id,
         MExpr {
             id: memo.next_expr_id(),

@@ -23,7 +23,7 @@ use crate::column_id::ColumnId;
 /// only to correlate CTE producer and consumer artifacts in the same plan.
 pub type CteId = u32;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct OutputColumn {
     pub column_id: ColumnId,
     pub name: String,

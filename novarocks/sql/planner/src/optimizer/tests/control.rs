@@ -16,6 +16,7 @@
 // under the License.
 
 use super::super::*;
+use crate::optimizer::memo::MExpr;
 use crate::optimizer::operator::ValuesOp;
 use std::sync::Mutex;
 

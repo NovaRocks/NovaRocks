@@ -67,7 +67,6 @@ use crate::optimizer::scalar::ScalarArena;
 #[cfg(test)]
 use crate::optimizer::statistics::TableStatistics;
 use crate::optimizer::stats_input::{OptimizerStatsInput, QueryStatsSnapshot};
-use memo::MExpr;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
@@ -641,8 +640,6 @@ fn explore(
                         // live `logical_exprs`: rules only ever APPEND to the
                         // tail during explore (`add_expr_to_group`), never
                         // reorder/remove, so existing indices are stable.
-                        // (MExpr ids are not unique across snapshots, so we key
-                        // on position, not id.)
                         let bindings = crate::optimizer::binder::bind(
                             &pattern, memo, group_id, expr_index, control,
                         )?;
@@ -657,27 +654,9 @@ fn explore(
                             let new_exprs = rule.apply_bound(binding, memo, control)?;
                             for new_expr in new_exprs {
                                 work.step()?;
-                                // Dedup: compare operator AND children to avoid
-                                // infinite JoinCommutativity A<->B oscillation.
-                                let mut already_exists = false;
-                                for existing in &memo.groups[group_id].logical_exprs {
-                                    work.step()?;
-                                    if existing.children == new_expr.children
-                                        && op_equal(&existing.op, &new_expr.op)
-                                    {
-                                        already_exists = true;
-                                        break;
-                                    }
-                                }
-                                if !already_exists {
-                                    let mexpr = MExpr {
-                                        id: next_expr_id_observed(memo, &mut work)?,
-                                        op: new_expr.op,
-                                        children: new_expr.children,
-                                    };
-                                    memo.add_expr_to_group(group_id, mexpr);
-                                    changed = true;
-                                }
+                                // Dedup on operator AND children avoids infinite
+                                // JoinCommutativity A<->B oscillation.
+                                changed |= memo.add_expr_to_group(group_id, new_expr, &mut work)?;
                             }
                         }
                     }
@@ -730,7 +709,7 @@ fn implement(
             }
             for (expr_index, expr) in exprs.iter().enumerate() {
                 work.step()?;
-                for rule in rules {
+                for (rule_index, rule) in rules.iter().enumerate() {
                     work.step()?;
                     if !options.is_enabled(rule.name()) {
                         continue;
@@ -744,13 +723,9 @@ fn implement(
                         continue;
                     }
                     if rule.matches(&expr.op) {
-                        let application_key = (
-                            group_id,
-                            expr.children.clone(),
-                            format!("{:?}", expr.op),
-                            rule.name().to_string(),
-                        );
-                        if !implemented_logical_rules.insert(application_key) {
+                        // Positions identify the application: implement only
+                        // appends, so an expression never moves or changes.
+                        if !implemented_logical_rules.insert((group_id, expr_index, rule_index)) {
                             continue;
                         }
                         let pattern = rule.pattern();
@@ -759,8 +734,7 @@ fn implement(
                         // live `logical_exprs`: implement only appends (physical
                         // alternatives and any newly-allocated groups go
                         // elsewhere/at the tail), so existing logical indices are
-                        // stable. (MExpr ids are not unique, so we key on
-                        // position, not id.)
+                        // stable.
                         let bindings = crate::optimizer::binder::bind(
                             &pattern, memo, group_id, expr_index, control,
                         )?;
@@ -775,25 +749,7 @@ fn implement(
                             let new_exprs = rule.apply_bound(binding, memo, control)?;
                             for new_expr in new_exprs {
                                 work.step()?;
-                                let mut already_exists = false;
-                                for existing in &memo.groups[group_id].physical_exprs {
-                                    work.step()?;
-                                    if existing.children == new_expr.children
-                                        && op_equal(&existing.op, &new_expr.op)
-                                    {
-                                        already_exists = true;
-                                        break;
-                                    }
-                                }
-                                if !already_exists {
-                                    let mexpr = MExpr {
-                                        id: next_expr_id_observed(memo, &mut work)?,
-                                        op: new_expr.op,
-                                        children: new_expr.children,
-                                    };
-                                    memo.add_expr_to_group(group_id, mexpr);
-                                    changed = true;
-                                }
+                                changed |= memo.add_expr_to_group(group_id, new_expr, &mut work)?;
                             }
                         }
                     }
@@ -803,21 +759,6 @@ fn implement(
     }
     work.finish()?;
     Ok(())
-}
-
-fn next_expr_id_observed(
-    memo: &Memo,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<usize, SqlCompileError> {
-    let mut count = 0usize;
-    for group in &memo.groups {
-        work.step()?;
-        count = count
-            .checked_add(group.logical_exprs.len())
-            .and_then(|count| count.checked_add(group.physical_exprs.len()))
-            .ok_or(SqlCompileError::ResourceExhausted)?;
-    }
-    Ok(count)
 }
 
 fn should_skip_single_dedup_implementation(
@@ -850,15 +791,6 @@ fn is_split_global_aggregate(op: &Operator) -> bool {
         Operator::LogicalAggregate(agg)
             if agg.stage == operator::AggStage::Global && agg.is_split
     )
-}
-
-/// Shallow equality check for operators (structural comparison via Debug format).
-///
-/// This is conservative: two operators are equal only if their Debug
-/// representations match exactly. False negatives are harmless (we just
-/// keep a duplicate in the group).
-fn op_equal(a: &Operator, b: &Operator) -> bool {
-    format!("{:?}", a) == format!("{:?}", b)
 }
 
 /// Proof of a new binding authored after SQL analysis.

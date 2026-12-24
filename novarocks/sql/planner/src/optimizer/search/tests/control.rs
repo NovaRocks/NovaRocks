@@ -76,7 +76,7 @@ fn scan_alternatives(count: usize) -> (Memo, GroupId) {
     let (mut memo, group) = super::single_scan_memo();
     let op = memo.groups[group].physical_exprs[0].op.clone();
     for id in 1..count {
-        memo.add_expr_to_group(
+        memo.push_alternative(
             group,
             super::super::super::memo::MExpr {
                 id,
@@ -104,7 +104,7 @@ fn logical_only_scan() -> (Memo, GroupId) {
     let Operator::PhysicalScan(scan) = physical.op else {
         panic!("scan fixture")
     };
-    memo.add_expr_to_group(
+    memo.push_alternative(
         group,
         super::super::super::memo::MExpr {
             id: physical.id,

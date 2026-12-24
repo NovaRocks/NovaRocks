@@ -31,8 +31,9 @@ use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileContro
 use crate::compiler::SqlCompileError;
 
 use crate::common::JoinKind;
-use crate::optimizer::memo::{GroupId, JoinTree, MExpr, Memo};
+use crate::optimizer::memo::{GroupId, JoinTree, Memo};
 use crate::optimizer::operator::{LogicalJoinOp, Operator};
+use crate::optimizer::rule::NewExpr;
 use crate::optimizer::statistics::Confidence;
 use crate::optimizer::stats::copy_in_join_tree;
 use crate::optimizer::stats_input::OptimizerStatsInput;
@@ -101,9 +102,8 @@ pub(crate) fn run_multi_join_reorder(
     Ok(())
 }
 
-// Flattening, order enumeration, operator debug formatting, and memo insertion
-// remain opaque owner operations. Before/after observations do not prove that
-// their internal traversals are cooperative.
+// Flattening and order enumeration remain opaque owner operations. Before/after
+// observations do not prove that their internal traversals are cooperative.
 fn observe_opaque<T>(
     work: &mut CompileCheckpoints<'_>,
     control: &dyn PureCompileControl,
@@ -177,32 +177,11 @@ fn inject_candidate(
     };
     let left_id = copy_in_join_tree(memo, &left, stats_input, control)?;
     let right_id = copy_in_join_tree(memo, &right, stats_input, control)?;
-    let new_op = Operator::LogicalJoin(op);
-    let children = vec![left_id, right_id];
-    for expression in &memo.groups[root].logical_exprs {
-        work.step()?;
-        // Candidate roots always have exactly two ordered children. A different
-        // arity cannot match, so no unbounded vector comparison is needed here.
-        if expression.children.len() == children.len()
-            && expression.children == children
-            && observe_opaque(work, control, || {
-                format!("{:?}", expression.op) == format!("{new_op:?}")
-            })?
-        {
-            return Ok(());
-        }
-    }
-    let id = crate::optimizer::next_expr_id_observed(memo, work)?;
-    observe_opaque(work, control, || {
-        memo.add_expr_to_group(
-            root,
-            MExpr {
-                id,
-                op: new_op,
-                children,
-            },
-        );
-    })?;
+    let expr = NewExpr {
+        op: Operator::LogicalJoin(op),
+        children: vec![left_id, right_id],
+    };
+    memo.add_expr_to_group(root, expr, work)?;
     Ok(())
 }
 
