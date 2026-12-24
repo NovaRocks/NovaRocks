@@ -17,7 +17,8 @@
 
 //! Splits and several targets behind one port. Each test decides which
 //! receipts and which queue snapshots the coordinator sees.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::query_execution::connector_domain::TaskSplitAssignment;
@@ -331,6 +332,38 @@ impl Port {
             .filter(|sent| sent.node == node)
             .flat_map(|sent| sent.sizes)
             .collect()
+    }
+}
+
+/// Hands out its batches in order. The last one is final.
+pub(crate) struct Batches {
+    pub(crate) batches: VecDeque<Vec<read::ConnectorReadSplit>>,
+    pub(crate) fetches: Arc<AtomicUsize>,
+    pub(crate) closes: Arc<AtomicUsize>,
+}
+
+impl read::ConnectorSplitSource for Batches {
+    fn next_batch(
+        &mut self,
+        _: usize,
+        _: &read::ConnectorReadDynamicFilterSnapshot,
+    ) -> Result<
+        read::ConnectorSplitBatch<read::ConnectorReadSplit>,
+        novarocks_connector_types::ConnectorError,
+    > {
+        self.fetches.fetch_add(1, Ordering::SeqCst);
+        let batch = self.batches.pop_front().expect("fetched past the end");
+        Ok(read::ConnectorSplitBatch::new(
+            batch,
+            self.batches.is_empty(),
+        ))
+    }
+    fn is_finished(&self) -> bool {
+        self.batches.is_empty()
+    }
+    fn close(&mut self) -> Result<(), novarocks_connector_types::ConnectorError> {
+        self.closes.fetch_add(1, Ordering::SeqCst);
+        Ok(())
     }
 }
 

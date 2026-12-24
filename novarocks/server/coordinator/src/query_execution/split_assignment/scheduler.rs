@@ -440,8 +440,14 @@ impl SplitAssignmentScheduler {
             || self.target_scans(scan).any(TargetScan::is_needed)
     }
 
+    /// Whether the next batch of this scan may be requested. At most one batch
+    /// waits with the scan while every window is full.
     pub(crate) fn can_fetch(&self, scan: ScanNodeKey) -> bool {
-        !self.has_undelivered(scan) && self.has_demand(scan)
+        self.has_demand(scan)
+            && self
+                .scans
+                .get(&scan)
+                .is_none_or(|assignment| assignment.suffix.is_empty() && !assignment.source_ended)
     }
 
     pub(crate) fn install_deferred_encoder(

@@ -197,3 +197,37 @@ fn a_quiet_source_closes_once_when_no_target_needs_it_any_more() {
     assert_eq!(closes.load(Ordering::SeqCst), 1);
     assert!(transport.inner.requests.lock().unwrap().is_empty());
 }
+
+#[test]
+fn progress_after_every_receipt_places_what_full_windows_held_back() {
+    use crate::fixtures::splits::{Batches, Port, STANDARD, Splits};
+    let splits = Splits::new(8);
+    let port = Port::installed(3, &[7], 64 << 20);
+    let (fetches, closes) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let source = Batches {
+        batches: [(1..=5).map(|id| splits.split(256 * STANDARD, id)).collect()].into(),
+        fetches: fetches.clone(),
+        closes: closes.clone(),
+    };
+    let mut bench = PumpBench::new(Box::new(source), splits.encoder(), port.clone());
+    let received = || {
+        (0..3)
+            .map(|t| port.received(t, 7).len())
+            .collect::<Vec<_>>()
+    };
+    bench.rest(|| received() == [1, 1, 1]);
+    assert!(!bench.guard.is_finished());
+
+    // Nothing is in flight any more. Only a dequeue can move the rest.
+    port.dequeue(2, 7, 1);
+    bench.rest(|| received() == [1, 1, 2]);
+    assert!((0..3).all(|t| port.sent(t).iter().all(|sent| !sent.sealed)));
+
+    port.dequeue(0, 7, 1);
+    bench.finish();
+    assert_eq!(received(), [2, 1, 2]);
+    // Every target got its own seal, the full ones included.
+    assert!((0..3).all(|t| port.sent(t).last().unwrap().sealed));
+    assert_eq!(fetches.load(Ordering::SeqCst), 1);
+    assert_eq!(closes.load(Ordering::SeqCst), 1);
+}
