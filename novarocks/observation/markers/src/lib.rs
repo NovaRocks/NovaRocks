@@ -192,6 +192,7 @@ marker_registry! {
     ROOT_STAGE_ASSIGNED => ("NOVAROCKS_ROOT_STAGE_ASSIGNED", Task, Observation(TaskProtocol), ["backend", "execution_id", "generation", "slot", "stage", "task", "threads"]),
     ROOT_STAGE_PENDING => ("NOVAROCKS_ROOT_STAGE_PENDING", Task, FaultInjection, ["backend", "execution_id", "generation", "phase", "slot", "stage", "task", "token"]),
     ROOT_STAGE_COMPLETED => ("NOVAROCKS_ROOT_STAGE_COMPLETED", Task, FaultInjection, ["backend", "execution_id", "generation", "phase", "slot", "stage", "task", "token"]),
+    ROOT_OUTPUT_COMPLETED => ("NOVAROCKS_ROOT_OUTPUT_COMPLETED", Task, Observation(TaskProtocol), ["accounted", "backend", "consumed", "end_sequence", "execution_id", "limit", "produced", "query_generation", "queued", "stage", "task"]),
     ROOT_ASYNC_MEMORY_COMPLETED => ("NOVAROCKS_ROOT_ASYNC_MEMORY_COMPLETED", Task, Observation(TaskProtocol), ["after_queued","before_queued","after_accounted", "after_consumed", "after_positions", "after_produced", "backend", "before_accounted", "before_consumed", "before_offered", "before_positions", "before_produced", "end_sequence", "execution_id", "input_sealed", "limit", "query_generation", "stage", "task"]),
     POSITION_SHARD_DRIVER_FINISHED => ("NOVAROCKS_POSITION_SHARD_DRIVER_FINISHED", Task, Observation(TaskProtocol), ["driver_id", "emitted_rows", "execution_id", "task_key"]),
     POSITION_SHARD_DRIVER_OPENED => ("NOVAROCKS_POSITION_SHARD_DRIVER_OPENED", Task, Observation(TaskProtocol), ["driver_id", "execution_id", "task_key"]),

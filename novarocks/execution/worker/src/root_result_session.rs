@@ -18,7 +18,6 @@
 //! A finite BE root producer; publication and consumption have separate owners.
 
 use novarocks_execution::runtime::task::{ExecutionFailure, ExecutionResult};
-use novarocks_result_render::BoundedClientRowEncoder;
 use std::mem::ManuallyDrop;
 #[cfg(novarocks_dev_controls)]
 use std::sync::OnceLock;
@@ -33,6 +32,7 @@ use std::task::Poll;
 #[cfg(novarocks_dev_controls)]
 use novarocks_execution::runtime::exchange::TestEventObserver;
 
+#[cfg(test)]
 use novarocks_execution::exec::chunk::Chunk;
 use novarocks_execution::exec::chunk::validate_root_chunk;
 use novarocks_execution::runtime::observable::{Observable, ObserverSubscription};
@@ -46,11 +46,10 @@ use novarocks_execution::runtime::{
 };
 use novarocks_execution_types::root_lifetime::RootRetentionClose;
 use novarocks_memory::LaneShards;
-use novarocks_result_render::{ClientRowEncoder, RenderTurn, RenderTurnStatus};
-use novarocks_result_types::{
-    DeleteVerificationCounts, FrozenRootOutput, InternalResultDomain, RootContractError,
-    RootOutputKind, RootProfileV1,
-};
+use novarocks_result_render::RenderTurnStatus;
+#[cfg(test)]
+use novarocks_result_types::FrozenRootOutput;
+use novarocks_result_types::{RootOutputKind, RootProfileV1};
 use novarocks_worker::root_result_channel::{
     RootProducerExit, RootProducerHolder, RootResultChannel, RootSegmentBuilder,
 };
@@ -62,15 +61,11 @@ use crate::root_producer_pool::{
 };
 pub use crate::root_producer_pool::{RootProducerLimits, RootProducerPool};
 
-use crate::root_statistics_codec::{StatisticsArtifactEncoder, StatisticsCodecStatus};
-use crate::root_write_commit_codec::WriteCommitEncoder;
-use novarocks_rpc_codec::root_statistics_codec::StatisticsCodecTotals;
-use novarocks_rpc_codec::root_write_commit_codec::WriteCommitTotals;
+use crate::root_result_writer::{InputEncoder, RootEncoding};
 
 #[derive(Debug)]
 enum RootSessionFailure {
     StatePoisoned,
-    NoInputCursor,
     InputClosed,
     ForeignPermit,
     InputNotAccepting,
@@ -85,7 +80,6 @@ impl std::fmt::Display for RootSessionFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::StatePoisoned => f.write_str("root producer state was poisoned"),
-            Self::NoInputCursor => f.write_str("root purpose has no input cursor"),
             Self::InputClosed => f.write_str("root input is closed"),
             Self::ForeignPermit => {
                 f.write_str("root input permit belongs to a different issuer or generation")
@@ -112,7 +106,6 @@ impl novarocks_execution_types::failure::FailureProjection for RootSessionFailur
         use novarocks_execution_types::failure::*;
         let (class, code) = match self {
             Self::StatePoisoned => (FailureClass::Unexpected, 500),
-            Self::NoInputCursor => (FailureClass::Invariant, 505),
             Self::InputClosed => (FailureClass::Control, 512),
             Self::ForeignPermit => (FailureClass::Invariant, 513),
             Self::InputNotAccepting => (FailureClass::Invariant, 514),
@@ -151,96 +144,6 @@ impl From<RootSessionFailure> for ExecutionFailure {
         Self::from_domain(cause)
     }
 }
-enum InputEncoder {
-    Client(Box<ClientRowEncoder>),
-    Statistics(Box<StatisticsArtifactEncoder>),
-    WriteCommit(Box<WriteCommitEncoder>),
-    DeleteVerification([u8; DeleteVerificationCounts::RECEIPT_BYTES]),
-}
-impl InputEncoder {
-    fn step(&mut self, output: &mut [u8]) -> ExecutionResult<RenderTurn> {
-        match self {
-            Self::Client(encoder) => encoder.step(output).map_err(ExecutionFailure::from_domain),
-            Self::WriteCommit(encoder) => {
-                encoder.step(output).map_err(ExecutionFailure::from_domain)
-            }
-            Self::DeleteVerification(record) => {
-                let target = output.get_mut(..record.len()).ok_or_else(|| {
-                    ExecutionFailure::from_domain(RootContractError::InvalidPayload)
-                })?;
-                target.copy_from_slice(record);
-                Ok(RenderTurn {
-                    emitted_bytes: record.len(),
-                    examined_bytes: record.len(),
-                    visited_cells: 4,
-                    completed_rows: 1,
-                    status: RenderTurnStatus::InputComplete,
-                })
-            }
-            Self::Statistics(encoder) => encoder
-                .step(output)
-                .map(|turn| RenderTurn {
-                    emitted_bytes: turn.emitted_bytes,
-                    examined_bytes: turn.examined_bytes,
-                    visited_cells: turn.work,
-                    completed_rows: turn.completed_rows,
-                    status: match turn.status {
-                        StatisticsCodecStatus::Yielded => RenderTurnStatus::Yielded,
-                        StatisticsCodecStatus::NeedsOutput => RenderTurnStatus::NeedsOutput,
-                        StatisticsCodecStatus::InputComplete => RenderTurnStatus::InputComplete,
-                    },
-                })
-                .map_err(ExecutionFailure::from_domain),
-        }
-    }
-    fn statistics_totals(&self) -> Option<StatisticsCodecTotals> {
-        match self {
-            Self::Statistics(encoder) => Some(encoder.totals()),
-            _ => None,
-        }
-    }
-    fn write_commit_totals(&self) -> Option<WriteCommitTotals> {
-        match self {
-            Self::WriteCommit(encoder) => Some(encoder.totals()),
-            _ => None,
-        }
-    }
-}
-
-fn deletion_verification_receipt(
-    chunk: &Chunk,
-) -> Result<[u8; DeleteVerificationCounts::RECEIPT_BYTES], RootContractError> {
-    use arrow::array::{Array, ArrayRef, FixedSizeBinaryArray, Int64Array};
-    let invalid = RootContractError::InvalidPayload;
-    let [requested, matched, insufficient, fingerprint] = chunk.columns() else {
-        return Err(invalid);
-    };
-    if chunk.len() != 1 {
-        return Err(invalid);
-    }
-    let count = |column: &ArrayRef| {
-        column
-            .as_any()
-            .downcast_ref::<Int64Array>()
-            .filter(|column| column.null_count() == 0)
-            .map(|column| column.value(0))
-            .ok_or(invalid)
-    };
-    let fingerprint = fingerprint
-        .as_any()
-        .downcast_ref::<FixedSizeBinaryArray>()
-        .filter(|column| column.value_length() == 16 && column.null_count() == 0)
-        .ok_or(invalid)?;
-    DeleteVerificationCounts::try_from_wire(
-        count(requested)?,
-        count(matched)?,
-        count(insufficient)?,
-        fingerprint.value(0).try_into().map_err(|_| invalid)?,
-    )
-    .map(DeleteVerificationCounts::encode_receipt)
-    .map_err(|_| invalid)
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum InputExitPhase {
     Encoder,
@@ -484,16 +387,9 @@ impl Drop for FailureSourceAction<'_> {
 struct ProducerState {
     pool_wait: Option<TaskInputWait>,
     input: Option<Input>,
-    /// Reuse a proof only for the same immutable typed input owner. The cursor
-    /// also retains the proof; no whole input or query is kept by this cache.
-    client_types: Option<novarocks_result_render::ValidatedClientInput>,
+    encoding: RootEncoding,
     builder: Option<RootSegmentBuilder>,
     used: usize,
-    statistics_totals: StatisticsCodecTotals,
-    /// PreparedWriteCommitV1 records completed across every input batch.
-    write_totals: WriteCommitTotals,
-    /// Accepted rows for a root with a single-record contract.
-    single_record_rows: u8,
     sealed: bool,
     channel_sealed: bool,
     /// The producer published its normal End. Its terminal is final: a later
@@ -795,12 +691,9 @@ impl RpcRootResultSession {
                 state: Mutex::new(ProducerState {
                     pool_wait: None,
                     input: None,
-                    client_types: None,
+                    encoding: RootEncoding::default(),
                     builder: None,
                     used: 0,
-                    statistics_totals: StatisticsCodecTotals::default(),
-                    write_totals: WriteCommitTotals::default(),
-                    single_record_rows: 0,
                     sealed: false,
                     channel_sealed: false,
                     completed: false,
@@ -1184,13 +1077,8 @@ impl RootSessionState {
             }
             if input.encoder.is_none() {
                 input.execution = InputExecution::Constructing;
-                let construction = self.begin_encoder(
-                    input,
-                    &mut state.single_record_rows,
-                    state.statistics_totals,
-                    state.write_totals,
-                    &mut state.client_types,
-                );
+                let construction = self
+                    .run_root_memory(|| state.encoding.begin(&self.spec().contract, input.chunk()));
                 input.execution = InputExecution::Idle;
                 let encoder = construction?;
                 input.encoder = Some(std::mem::ManuallyDrop::new(encoder));
@@ -1231,18 +1119,12 @@ impl RootSessionState {
             }
             let input_complete = turn.status == RenderTurnStatus::InputComplete;
             if input_complete {
-                let encoder = input.encoder.as_ref().unwrap();
-                if let Some(totals) = encoder.statistics_totals() {
-                    state.statistics_totals = totals;
-                }
-                if let Some(totals) = encoder.write_commit_totals() {
-                    state.write_totals = totals;
-                }
+                state.encoding.complete(input.encoder.as_ref().unwrap());
                 state.input.as_mut().unwrap().retiring = true;
             }
             let finishing = input_complete && state.sealed;
-            if finishing && let Err(message) = self.sealed_domain_complete(state) {
-                return Err(message);
+            if finishing {
+                state.encoding.check_complete(self.spec().contract.kind())?;
             }
             if finishing && let Err(cause) = self.channel.request_finish() {
                 return Err(cause.into_execution());
@@ -1271,7 +1153,7 @@ impl RootSessionState {
             return Ok(RootProducerTurn::Yielded);
         }
         if state.sealed {
-            self.sealed_domain_complete(state)?;
+            state.encoding.check_complete(self.spec().contract.kind())?;
             if let Err(cause) = self
                 .channel
                 .request_finish()
@@ -1282,103 +1164,6 @@ impl RootSessionState {
             return Ok(RootProducerTurn::Complete);
         }
         Ok(RootProducerTurn::Idle)
-    }
-    /// One cursor for one original input, chosen by the frozen root purpose.
-    fn begin_encoder(
-        &self,
-        input: &Input,
-        single_record_rows: &mut u8,
-        statistics_totals: StatisticsCodecTotals,
-        write_totals: WriteCommitTotals,
-        client_types: &mut Option<novarocks_result_render::ValidatedClientInput>,
-    ) -> ExecutionResult<InputEncoder> {
-        match self.spec().contract.output() {
-            FrozenRootOutput::InternalFacts(InternalResultDomain::StatisticsArtifactV1) => self
-                .run_root_memory(|| {
-                    StatisticsArtifactEncoder::try_new(
-                        input.chunk().record_batch().clone(),
-                        statistics_totals,
-                    )
-                    .map(|encoder| InputEncoder::Statistics(Box::new(encoder)))
-                    .map_err(ExecutionFailure::from_domain)
-                }),
-            FrozenRootOutput::InternalFacts(InternalResultDomain::PreparedWriteCommitV1) => self
-                .run_root_memory(|| {
-                    WriteCommitEncoder::try_new(input.chunk().record_batch().clone(), write_totals)
-                        .map(|encoder| InputEncoder::WriteCommit(Box::new(encoder)))
-                        .map_err(ExecutionFailure::from_domain)
-                }),
-            FrozenRootOutput::InternalFacts(InternalResultDomain::DeleteVerificationV1) => {
-                if *single_record_rows != 0 {
-                    return Err(ExecutionFailure::from_domain(
-                        RootContractError::InvalidPayload,
-                    ));
-                }
-                let receipt = deletion_verification_receipt(input.chunk())
-                    .map_err(ExecutionFailure::from_domain)?;
-                *single_record_rows = 1;
-                Ok(InputEncoder::DeleteVerification(receipt))
-            }
-            FrozenRootOutput::ClientRows(_) => {
-                let types: Arc<dyn novarocks_scalar_types::ClientInputTypeBindings> =
-                    input.chunk().chunk_schema_ref();
-                if !client_types
-                    .as_ref()
-                    .is_some_and(|proof| proof.is_for(&self.spec().contract, &types))
-                {
-                    let proof = self.run_root_memory(|| {
-                        let shared = client_types
-                            .as_ref()
-                            .and_then(|proof| proof.rebind_shared(types.clone()));
-                        Ok(match shared {
-                            Some(proof) => proof,
-                            None => novarocks_result_render::ValidatedClientInput::try_new(
-                                novarocks_scalar_types::ValidatedClientInputTypes::try_new(
-                                    Arc::clone(&self.spec().contract),
-                                    types,
-                                )
-                                .map_err(ExecutionFailure::from_domain)?,
-                            )
-                            .map_err(ExecutionFailure::from_domain)?,
-                        })
-                    })?;
-                    self.channel
-                        .accept_delivery()
-                        .map_err(|cause| cause.into_execution())?;
-                    *client_types = Some(proof);
-                }
-                self.run_root_memory(|| {
-                    let encoder = ClientRowEncoder::try_new_typed_root(
-                        client_types.as_ref().unwrap().clone(),
-                        input.chunk().record_batch().clone(),
-                    )
-                    .map_err(ExecutionFailure::from_domain)?;
-                    Ok(InputEncoder::Client(Box::new(encoder)))
-                })
-            }
-            FrozenRootOutput::CountOnly => Err(RootSessionFailure::NoInputCursor.into()),
-        }
-    }
-    /// Domain facts a normal sealed End must already hold. A write root
-    /// without its SUMMARY fails instead of publishing a success End.
-    fn sealed_domain_complete(&self, state: &ProducerState) -> ExecutionResult<()> {
-        if self.spec().contract.kind()
-            == RootOutputKind::InternalFacts(InternalResultDomain::PreparedWriteCommitV1)
-        {
-            state
-                .write_totals
-                .finish()
-                .map_err(ExecutionFailure::from_domain)?;
-        }
-        if self.spec().contract.kind()
-            == RootOutputKind::InternalFacts(InternalResultDomain::DeleteVerificationV1)
-            && state.single_record_rows != 1
-        {
-            return Err(ExecutionFailure::from_domain(
-                RootContractError::InvalidPayload,
-            ));
-        }
-        Ok(())
     }
 }
 impl RootResultSession for RpcRootResultSession {
@@ -1405,7 +1190,7 @@ impl RootResultSession for RpcRootResultSession {
         }
         // Register once per restricted interval. The driver already sampled
         // readiness, so recovery racing registration cannot be missed.
-        let writable = self.shared.channel.input_writable();
+        let writable = self.shared.channel.below_watermark();
         if let Some(task) = self.shared.channel.memory_context() {
             if !task.is_task_restricted() {
                 state.pool_wait = None;
@@ -1634,7 +1419,7 @@ impl RootProducerJob for RpcRootWork {
         let dispatch = match phase {
             1 => !self.shared.state().completed,
             2..=4 => self.shared.state().input.is_some(),
-            5 => self.shared.state().client_types.is_some(),
+            5 => self.shared.state().encoding.has_client_types(),
             6 => self.shared.state().builder.is_some(),
             13 => self.shared.state().failed.is_some(),
             14 => self.shared.state().cleanup_failure.is_some(),
@@ -1838,7 +1623,7 @@ impl RootSessionState {
             }
             2..=4 => return self.exit_input_phase(InputExitPhase::ALL[(phase - 2) as usize]),
             5 => {
-                let owner = self.state().client_types.take();
+                let owner = self.state().encoding.take_client_types();
                 drop(owner);
             }
             6 => {

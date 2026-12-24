@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod root_result_writer;
 mod task_submission;
 
 mod task_instance;

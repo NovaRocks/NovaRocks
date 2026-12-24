@@ -22,7 +22,7 @@
 use super::RootInputReadinessNotifier;
 use crate::runtime::{
     node_memory::{NodeMemory, TaskPoolWait},
-    observable::ObserverSubscription,
+    observable::{Observable, ObserverSubscription},
 };
 use novarocks_memory::MemoryTrackingContext;
 use std::sync::Arc;
@@ -70,6 +70,16 @@ impl TaskInputWait {
         readiness: RootInputReadinessNotifier,
     ) -> Option<Self> {
         Self::subscribe(node, task, move || readiness.notify())
+    }
+
+    /// Wake the driver through the signal it is already parked on.
+    pub fn watch(
+        node: &NodeMemory,
+        task: &MemoryTrackingContext,
+        readiness: &Arc<Observable>,
+    ) -> Option<Self> {
+        let readiness = Arc::clone(readiness);
+        Self::subscribe(node, task, move || readiness.notify_observers())
     }
 
     fn subscribe(

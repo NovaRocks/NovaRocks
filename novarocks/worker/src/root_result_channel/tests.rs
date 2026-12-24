@@ -703,6 +703,67 @@ fn allocation_failure_releases_owners_without_a_callback_under_channel_lock() {
     assert!(channel.physical_idle());
 }
 #[tokio::test]
+async fn publication_wakes_a_waiting_read_but_not_the_sink() {
+    let channel = channel(facts());
+    channel.mark_node_execution_owned().unwrap();
+    let writable = channel.writable_observable();
+    let waiting = {
+        let channel = Arc::clone(&channel);
+        let spec = channel.spec();
+        let patient = RootResultRead::try_new(
+            spec.task,
+            spec.contract.profile(),
+            spec.contract.kind(),
+            NonZeroU64::new(1),
+            0,
+            Duration::from_secs(1),
+        )
+        .unwrap();
+        tokio::spawn(async move { channel.read(&patient).await })
+    };
+    tokio::task::yield_now().await;
+    channel.publish(&mut b"abc".to_vec(), None).unwrap();
+    let first = waiting.await.unwrap().unwrap();
+    assert_eq!(data(&first).body().as_ref(), b"abc");
+    drop(first);
+    let published = writable.generation();
+    channel.publish(&mut b"de".to_vec(), None).unwrap();
+    assert_eq!(writable.generation(), published);
+    channel.read(&read(&channel, None, 1)).await.unwrap();
+    assert_ne!(writable.generation(), published, "an ACK frees the Sink");
+    let acknowledged = writable.generation();
+    channel.stop_production();
+    channel.close(RootRetentionClose::NodeExecutionReleased);
+    assert_ne!(writable.generation(), acknowledged, "a seal frees the Sink");
+}
+
+#[test]
+fn an_extended_tail_accounts_its_actual_allocation_within_one_segment() {
+    let channel = channel(facts());
+    channel.mark_node_execution_owned().unwrap();
+    let writable = channel.writable_observable().generation();
+    let piece = vec![7_u8; 100 << 10];
+    let mut expected = 0;
+    for published in 1..=30 {
+        let mut segment = piece.clone();
+        channel.publish(&mut segment, None).unwrap();
+        assert!(segment.is_empty());
+        expected += piece.len();
+        let (stream, queued) = channel.queue_snapshot();
+        assert_eq!(stream.payload_bytes, expected);
+        // Ten pieces of 100 KiB fit one segment.
+        assert_eq!(stream.data_positions, (published + 9) / 10);
+        assert!(queued >= expected);
+        assert!(queued <= stream.data_positions * RootProfileV1::SEGMENT_BYTES);
+    }
+    assert_eq!(
+        channel.writable_observable().generation(),
+        writable,
+        "the Sink is not interrupted by its own segments"
+    );
+}
+
+#[tokio::test]
 async fn immutable_replay_atomic_end_and_finish_ignore_consumer_ack() {
     let channel = channel(facts());
     channel.mark_node_execution_owned().unwrap();

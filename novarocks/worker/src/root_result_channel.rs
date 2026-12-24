@@ -19,6 +19,7 @@
 //! ACKs retire queue capacity. Actual aliases retain their allocation and Task attribution.
 
 // Design: ADR-0365 (docs/adr/ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md)
+use bytes::Bytes;
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -223,6 +224,26 @@ impl novarocks_execution_types::failure::FailureProjection for RootChannelError 
     }
 }
 impl RootChannelError {
+    /// The writer could not grow its unpublished segment.
+    pub fn segment_backing(requested: usize, source: std::collections::TryReserveError) -> Self {
+        Self::reserve_backing(
+            "segment",
+            novarocks_execution_types::failure::ResourceDimension::Bytes,
+            requested,
+            source,
+        )
+    }
+    /// The producer's row total no longer fits the carrier of End.
+    pub fn row_count(committed: u64, requested: u64) -> Self {
+        Self::Execution(
+            novarocks_execution::runtime::task::ExecutionFailure::from_domain(
+                RootProducerFailure::RowCount {
+                    committed,
+                    requested,
+                },
+            ),
+        )
+    }
     pub fn into_execution(self) -> novarocks_execution::runtime::task::ExecutionFailure {
         match self {
             Self::Execution(cause) => cause,
@@ -736,9 +757,31 @@ impl Drop for ActiveBuilderPosition {
     }
 }
 
+/// One retained segment. The newest one stays open until a reader is offered
+/// it, so that small batches nobody has read yet share one segment.
 struct QueuedData {
-    data: RootResultData,
+    sequence: NonZeroU64,
+    body: SegmentBody,
+    /// Actual allocation, not the encoded length.
     capacity: usize,
+    /// Set when End was published together with this segment.
+    end: Option<RootResultEnd>,
+}
+enum SegmentBody {
+    Open(Vec<u8>),
+    Frozen(Bytes),
+}
+impl QueuedData {
+    /// The first offer fixes the content. Every replay shares it.
+    fn freeze(&mut self) -> Bytes {
+        if let SegmentBody::Open(bytes) = &mut self.body {
+            self.body = SegmentBody::Frozen(Bytes::from(std::mem::take(bytes)));
+        }
+        match &self.body {
+            SegmentBody::Frozen(bytes) => bytes.clone(),
+            SegmentBody::Open(_) => unreachable!("an offered segment is frozen"),
+        }
+    }
 }
 
 struct ChannelState {
@@ -752,6 +795,8 @@ struct ChannelState {
     node_execution_owned: bool,
     finishing: bool,
     failed: Option<RootFailureObservation>,
+    /// The writer is gone. Published segments stay readable.
+    stopped: bool,
     output_rows: u64,
     active_builder: bool,
 }
@@ -768,6 +813,22 @@ struct Retirement {
 }
 
 impl ChannelState {
+    /// The open tail, when no reader was offered it and `added` more bytes
+    /// still fit one segment.
+    fn extensible_tail(&mut self, added: usize) -> Option<(&mut Vec<u8>, &mut usize)> {
+        let offered = self.stream.snapshot().offered_through;
+        let tail = self.payloads.back_mut()?;
+        if tail.sequence.get() <= offered {
+            return None;
+        }
+        match &mut tail.body {
+            SegmentBody::Open(bytes) if bytes.len() + added <= RootProfileV1::SEGMENT_BYTES => {
+                Some((bytes, &mut tail.capacity))
+            }
+            _ => None,
+        }
+    }
+
     fn acknowledge_and_retire(&mut self, consumed: u64) -> Result<Retirement, RootChannelError> {
         let ack = self.stream.acknowledge(consumed)?;
         let count = ack.retired_data_positions;
@@ -779,7 +840,7 @@ impl ChannelState {
         if count > 0 {
             #[cfg(novarocks_dev_controls)]
             {
-                first = self.payloads[start].data.sequence().get();
+                first = self.payloads[start].sequence.get();
             }
             for entry in self.payloads.range(start..start + count) {
                 self.queued_bytes -= entry.capacity;
@@ -941,6 +1002,7 @@ impl RootResultChannel {
                     node_execution_owned: false,
                     finishing: false,
                     failed: None,
+                    stopped: false,
                     output_rows: 0,
                     active_builder: false,
                 }),
@@ -1011,7 +1073,9 @@ impl RootResultChannel {
             .fetch_add(1, Ordering::AcqRel);
         Ok(RootProducerHolder(self.physical.clone()))
     }
-    pub fn input_writable(&self) -> bool {
+    /// Whether the retained segments leave room for one more. The answer is
+    /// also what the output-blocked gauge reports.
+    pub fn below_watermark(&self) -> bool {
         let mut state = self.state.lock().unwrap();
         let writable = self.pressure.writable(state.queued_bytes);
         state.output_blocked = !writable;
@@ -1154,8 +1218,152 @@ impl RootResultChannel {
         };
         Ok(Some(builder))
     }
-    /// Publication consumes the sole builder. Data(+End) is immutable; a
-    /// later finish publishes a separate End instead of changing old Data.
+    /// Publish encoded bytes, End with the total row count, or both. On
+    /// success `segment` is empty and may keep its allocation for reuse.
+    ///
+    /// The bytes join the newest segment while no reader was offered it and
+    /// the result fits one segment. Otherwise they become the next segment.
+    /// The check, the copy and the sequence change happen under one lock, so
+    /// a reader sees either the old segment or the complete new one. A failed
+    /// call leaves the published content, sequences and End unchanged.
+    pub fn publish(&self, segment: &mut Vec<u8>, end: Option<u64>) -> Result<(), RootChannelError> {
+        let added = segment.len();
+        if added > RootProfileV1::SEGMENT_BYTES
+            || (added != 0 && self.spec.contract.kind() == RootOutputKind::CountOnly)
+            || (added == 0 && end.is_none())
+        {
+            return Err(RootChannelError::Payload);
+        }
+        let mut guard = self.state.lock().unwrap();
+        let state = &mut *guard;
+        if !state.lifetime.allows_read() {
+            return Err(RootChannelError::Closed);
+        }
+        if state.stopped || state.lifetime.end().is_some() {
+            return Err(RootChannelError::Producer);
+        }
+        let terminal = |sequence: Option<u64>| {
+            sequence.map(|sequence| RootResultEnd {
+                sequence: NonZeroU64::new(sequence).expect("published sequences start at one"),
+                output_rows: end.expect("End carries the producer's row count"),
+            })
+        };
+        let (published, extended) = if let Some((tail, capacity)) = state.extensible_tail(added) {
+            let needed = tail.len() + added;
+            if needed > tail.capacity() {
+                let target = needed
+                    .max(tail.capacity().saturating_mul(2))
+                    .min(RootProfileV1::SEGMENT_BYTES);
+                tail.try_reserve_exact(target - tail.len())
+                    .map_err(|source| {
+                        RootChannelError::reserve_backing(
+                            "segment",
+                            novarocks_execution_types::failure::ResourceDimension::Bytes,
+                            target,
+                            source,
+                        )
+                    })?;
+            }
+            let grown = tail.capacity() - *capacity;
+            *capacity += grown;
+            state.queued_bytes += grown;
+            self.check_memory_limit()?;
+            let range = state.stream.extend_tail(added, end.is_some())?;
+            let tail = state.payloads.back_mut().expect("extensible tail");
+            let SegmentBody::Open(bytes) = &mut tail.body else {
+                unreachable!("extensible tail is open")
+            };
+            bytes.extend_from_slice(segment);
+            segment.clear();
+            tail.end = terminal(range.end_sequence);
+            (range, true)
+        } else if added == 0 {
+            let prepared = state.stream.prepare_end()?;
+            self.check_memory_limit()?;
+            (state.stream.commit(prepared)?, false)
+        } else {
+            state.payloads.try_reserve(1).map_err(|source| {
+                RootChannelError::reserve_backing(
+                    "payload queue",
+                    novarocks_execution_types::failure::ResourceDimension::Items,
+                    1,
+                    source,
+                )
+            })?;
+            let prepared = state.stream.prepare_data(added, end.is_some())?;
+            self.check_memory_limit()?;
+            let range = state.stream.commit(prepared)?;
+            let bytes = std::mem::take(segment);
+            let capacity = bytes.capacity();
+            state.payloads.push_back(QueuedData {
+                sequence: NonZeroU64::new(range.data_sequence.expect("Data was published"))
+                    .expect("published sequences start at one"),
+                body: SegmentBody::Open(bytes),
+                capacity,
+                end: terminal(range.end_sequence),
+            });
+            state.queued_bytes += capacity;
+            (range, false)
+        };
+        if let Some(end) = terminal(published.end_sequence) {
+            state
+                .lifetime
+                .end_published(end)
+                .map_err(RootChannelError::Lifetime)?;
+            state.output_blocked = false;
+            state.pool_blocked = false;
+        }
+        #[cfg(novarocks_dev_controls)]
+        let position = (
+            std::time::Instant::now(),
+            state.stream.snapshot().consumed_through,
+            state.queued_bytes,
+        );
+        drop(guard);
+        self.wake_readers();
+        #[cfg(novarocks_dev_controls)]
+        if added != 0 {
+            self.record_progress(
+                if extended { "extended" } else { "published" },
+                published.data_sequence.expect("Data was published"),
+                position.1,
+                position.0,
+                position.2,
+            );
+        }
+        #[cfg(not(novarocks_dev_controls))]
+        let _ = extended;
+        Ok(())
+    }
+
+    /// No more segments will arrive. Published ones stay readable, and a read
+    /// beyond them waits for the Task's own conclusion.
+    pub fn stop_production(&self) {
+        {
+            let mut state = self.state.lock().unwrap();
+            state.output_blocked = false;
+            state.pool_blocked = false;
+            if state.stopped || state.lifetime.end().is_some() {
+                return;
+            }
+            state.stopped = true;
+        }
+        self.wake_readers();
+    }
+
+    /// Wake waiting reads only. The Sink that just published must not be
+    /// interrupted by its own segment. A failing waker cannot fail the caller.
+    fn wake_readers(&self) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            self.physical.changed.notify_waiters()
+        }))
+        .is_err()
+        {
+            tracing::error!(task = ?self.spec.task, "a Root read waker panicked");
+        }
+    }
+
+    /// Publication consumes the sole builder. Its segment is frozen at once.
     pub fn publish_segment(
         &self,
         builder: RootSegmentBuilder,
@@ -1242,7 +1450,12 @@ impl RootResultChannel {
         state.lifetime = lifetime;
         active.0 = None;
         state.active_builder = false;
-        state.payloads.push_back(QueuedData { data, capacity });
+        state.payloads.push_back(QueuedData {
+            sequence: data.sequence(),
+            body: SegmentBody::Frozen(data.body().clone()),
+            capacity,
+            end: data.end_after_data(),
+        });
         state.queued_bytes = queued;
         #[cfg(novarocks_dev_controls)]
         let position = (
@@ -1573,37 +1786,35 @@ impl RootResultChannel {
             let retired = state.acknowledge_and_retire(read.consumed())?;
             let accepted = retired.accepted;
             let outcome = (|| {
-                if read.wanted().is_some() && state.failed.is_none() {
+                let producing = state.failed.is_none() && !state.stopped;
+                if read.wanted().is_some() && producing {
                     self.check_memory_limit()?;
                 }
                 Ok(match read.wanted() {
                     None => RootReadOutcome::AckOnly,
                     Some(wanted) => match state.stream.offer(wanted.get())? {
                         OfferOutcome::Retired { .. } => RootReadOutcome::Retired,
-                        OfferOutcome::NotReady { .. } if state.failed.is_some() => {
+                        OfferOutcome::NotReady { .. } if !producing => {
                             RootReadOutcome::AwaitTerminalControl
                         }
                         OfferOutcome::NotReady { .. } => RootReadOutcome::NotReady,
                         OfferOutcome::Ready { item, .. } => match item.kind {
                             RetainedItemKind::Data { .. } => {
-                                let data = state
+                                let entry = state
                                     .payloads
-                                    .iter()
-                                    .map(|entry| &entry.data)
-                                    .find(|data| data.sequence().get() == item.sequence)
+                                    .iter_mut()
+                                    .find(|entry| entry.sequence.get() == item.sequence)
                                     .ok_or(RootChannelError::Payload)?;
+                                let body = entry.freeze();
                                 let body = self.run_owned(|| {
-                                    crate::guarded_bytes::bytes_with_exit_guard(
-                                        data.body().clone(),
-                                        guard.clone(),
-                                    )
+                                    crate::guarded_bytes::bytes_with_exit_guard(body, guard.clone())
                                 })?;
                                 RootReadOutcome::Data(
                                     RootResultData::try_new(
-                                        data.kind(),
-                                        data.sequence(),
+                                        self.spec.contract.kind(),
+                                        entry.sequence,
                                         body,
-                                        data.end_after_data(),
+                                        entry.end,
                                     )
                                     .map_err(|_| RootChannelError::Payload)?,
                                 )
@@ -1653,7 +1864,7 @@ impl RootResultChannel {
             let mut state = self.state.lock().unwrap();
             state
                 .payloads
-                .pop_front_if(|entry| entry.data.sequence().get() <= retired.accepted)
+                .pop_front_if(|entry| entry.sequence.get() <= retired.accepted)
         } {
             drop(data);
         }
