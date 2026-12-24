@@ -866,6 +866,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `StorageAuthority` acquires and renews vended material for the consumer that
   signs the object request; attempt access still verifies exact scope. See
   ADR-0151 before changing credential ownership or renewal.
+  Parquet 的行组与页由 `novarocks/storage/fs/src/physical_reader/parquet/leaf_facts.rs` 按同一列条件判断，
+  `page_index.rs` 在选组后按列加载索引并逐列选页。叶序号由 Connector 的列绑定给出，见
+  [ADR-0389](docs/adr/ADR-0389-judge-parquet-row-groups-and-pages-on-connector-bound-leaves.md)。
 
 ---
 

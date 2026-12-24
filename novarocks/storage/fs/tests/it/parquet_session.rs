@@ -17,15 +17,15 @@
 
 use arrow::array::Int32Array;
 use bytes::BytesMut;
+use novarocks_connector_types::{Bound, ConnectorValue};
 use novarocks_fs::{
-    FileErrorKind, FileFormat, FileIdentity, FileProjection, FileReadRange, MinMaxPredicateOp,
-    MinMaxPredicateValue, PreparedFileInput, ScanPredicate, ScanPredicateDomain,
-    ScanPredicateSource, inspect_parquet_metadata, inspect_parquet_metadata_from_prepared,
+    FileErrorKind, FileFormat, FileIdentity, FileProjection, FileReadRange, PreparedFileInput,
+    inspect_parquet_metadata, inspect_parquet_metadata_from_prepared,
     open_file_reader_with_parquet_inspection, parquet_footer_range, plan_parquet_input_ranges,
 };
 use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
-use crate::common::{Fixture, collect};
+use crate::common::{Fixture, between, collect, segments};
 
 fn prepared_footer(fixture: &Fixture) -> PreparedFileInput {
     let bytes = std::fs::read(fixture.file.location().path()).expect("fixture bytes");
@@ -141,7 +141,7 @@ fn inspection_reuses_footer_across_row_group_runs_and_preserves_positions() {
             2,
             1024 * 1024,
         );
-        request.pruning.row_groups = Some(vec![group]);
+        request.row_groups = Some(vec![group]);
         let mut reader = open_file_reader_with_parquet_inspection(request, Some(&inspection))
             .expect("open run with inspected footer");
         assert_eq!(
@@ -192,7 +192,7 @@ fn small_file_probe_serves_footer_and_later_runs_from_one_file_read() {
             4,
             1024 * 1024,
         );
-        request.pruning.row_groups = Some(vec![group]);
+        request.row_groups = Some(vec![group]);
         let mut reader = open_file_reader_with_parquet_inspection(request, Some(&inspection))
             .expect("open run from one small-file probe");
         let batches = collect(reader.as_mut()).expect("decode run from retained bytes");
@@ -282,16 +282,14 @@ fn inspection_upgrades_page_index_once_for_later_runs() {
             4,
             1024 * 1024,
         );
-        request.pruning.row_groups = Some(vec![run]);
+        request.row_groups = Some(vec![run]);
         request.options.enable_parquet_reader_page_index = true;
-        request.predicates.push(ScanPredicate::new(
-            "id",
-            ScanPredicateDomain::Range {
-                op: MinMaxPredicateOp::Ge,
-                value: MinMaxPredicateValue::Int32(2),
-            },
-            ScanPredicateSource::Static,
-        ));
+        request.predicates = [between(
+            0,
+            Some(ConnectorValue::Integer(2)),
+            Some(ConnectorValue::Integer(5)),
+        )]
+        .into();
         let mut reader = open_file_reader_with_parquet_inspection(request, Some(&inspection))
             .expect("open indexed run");
         assert_eq!(
@@ -312,7 +310,7 @@ fn metadata_only_plan_uses_projected_column_range_without_decoder() {
         4,
         1024 * 1024,
     );
-    request.pruning.row_groups = Some(vec![0]);
+    request.row_groups = Some(vec![0]);
     request.options.coalesce_reads = false;
     let inspection = inspect_parquet_metadata(
         fixture.file.clone(),
@@ -335,46 +333,6 @@ fn metadata_only_plan_uses_projected_column_range_without_decoder() {
 }
 
 #[test]
-fn metadata_only_plan_uses_page_index_for_selected_pages() {
-    let fixture = Fixture::parquet();
-    let mut request = fixture.request(
-        FileFormat::Parquet(novarocks_fs::ParquetInterpretationPolicy::UseArrowHint),
-        FileProjection::RootIndices(vec![0]),
-        4,
-        1024 * 1024,
-    );
-    request.pruning.row_groups = Some(vec![0]);
-    request
-        .pruning
-        .pages
-        .push(novarocks_fs::PhysicalPageSelection {
-            row_group: 0,
-            page_indices: vec![1],
-        });
-    request.options.coalesce_reads = false;
-    let inspection = inspect_parquet_metadata(
-        fixture.file.clone(),
-        None,
-        request.context.clone(),
-        novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
-    )
-    .expect("inspect footer");
-    let planned = plan_parquet_input_ranges(&request, &inspection).expect("plan selected page");
-    let file = std::fs::File::open(fixture.file.location().path()).expect("fixture file");
-    let footer = ParquetRecordBatchReaderBuilder::try_new(file).expect("fixture metadata");
-    let (_, full_column_bytes) = footer.metadata().row_group(0).column(0).byte_range();
-    let planned_bytes = planned
-        .iter()
-        .map(|range| match range {
-            FileReadRange::Bounded { length, .. } => *length,
-            FileReadRange::WholeFile => panic!("planner must not return whole file"),
-        })
-        .sum::<u64>();
-    assert!(planned_bytes > 0);
-    assert!(planned_bytes < full_column_bytes);
-}
-
-#[test]
 fn push_decoder_preserves_values_and_absolute_positions_across_disjoint_groups() {
     let fixture = Fixture::parquet_three_groups();
     let mut request = fixture.request(
@@ -383,16 +341,15 @@ fn push_decoder_preserves_values_and_absolute_positions_across_disjoint_groups()
         1,
         1024 * 1024,
     );
-    request.pruning.row_groups = Some(vec![0, 2]);
-    for row_group in [0, 2] {
-        request
-            .pruning
-            .pages
-            .push(novarocks_fs::PhysicalPageSelection {
-                row_group,
-                page_indices: vec![1],
-            });
-    }
+    request.row_groups = Some(vec![0, 2]);
+    request.options.enable_parquet_reader_page_index = true;
+    let value = |value| Bound::Inclusive(ConnectorValue::Integer(value));
+    request.predicates = [segments(
+        0,
+        [2, 3, 10, 11].map(|id| (value(id), value(id))),
+        false,
+    )]
+    .into();
     let inspection = inspect_parquet_metadata(
         fixture.file.clone(),
         None,

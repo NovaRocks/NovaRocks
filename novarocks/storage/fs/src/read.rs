@@ -28,7 +28,7 @@ use novarocks_connector_types::StorageAccessDomainId;
 
 use crate::{
     BoundFile, DataCachePolicy, FileCancellation, FileError, FileErrorKind, FileIdentity,
-    FileIoRuntime, FileIoSpawner, FileResult, PhysicalPruning, ScanPredicate,
+    FileIoRuntime, FileIoSpawner, FileResult, ParquetLeafPredicate,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -240,8 +240,12 @@ pub struct FileReadRequest {
     pub range: FileReadRange,
     pub projection: FileProjection,
     pub sizing: ReaderSizing,
-    pub predicates: Vec<ScanPredicate>,
-    pub pruning: PhysicalPruning,
+    /// Leaf domains every returned row group may still satisfy. They narrow
+    /// what is read and never replace the caller's own row check.
+    pub predicates: Arc<[ParquetLeafPredicate]>,
+    /// The only row groups this read may use, by file ordinal. `None` leaves
+    /// the choice to the byte range.
+    pub row_groups: Option<Vec<usize>>,
     pub options: FileReaderOptions,
     pub cache: Option<DataCachePolicy>,
     pub prepared_input: Option<PreparedFileInput>,

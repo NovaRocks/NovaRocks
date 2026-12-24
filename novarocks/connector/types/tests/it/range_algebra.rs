@@ -544,6 +544,214 @@ fn sorted_discrete_overlap_covers_boundaries_gaps_and_disjoint_sets() {
     }
 }
 
+fn half_open(low: Option<(i64, bool)>, high: Option<(i64, bool)>) -> Range {
+    let bound = |side: Option<(i64, bool)>| match side {
+        None => Bound::Unbounded,
+        Some((value, true)) => Bound::Inclusive(big_int(value)),
+        Some((value, false)) => Bound::Exclusive(big_int(value)),
+    };
+    Range::try_new(ConnectorValueType::BigInt, bound(low), bound(high)).expect("valid range")
+}
+
+/// `(may have null, may have non-null, lower, upper)` as statistics state it.
+type Facts = (bool, bool, Option<i64>, Option<i64>);
+
+fn judged(domain: &Domain, (nulls, values, lower, upper): Facts) -> (bool, bool) {
+    let lower = lower.map(ConnectorValueRef::BigInt);
+    let upper = upper.map(ConnectorValueRef::BigInt);
+    let judgement = domain.judge_bounds(nulls, values, lower, upper).unwrap();
+    assert_eq!(
+        judgement.overlaps,
+        domain.overlaps_bounds(nulls, values, lower, upper).unwrap(),
+        "both entries must agree on the overlap"
+    );
+    (judgement.overlaps, judgement.covers)
+}
+
+#[test]
+fn one_judgement_reports_overlap_and_coverage() {
+    let ty = ConnectorValueType::BigInt;
+    let two_ranges = |nullable| {
+        bigint_domain(
+            vec![range(1, true, 3, true), range(26, true, 28, true)],
+            nullable,
+        )
+    };
+    let at_most = |inclusive| bigint_domain(vec![half_open(None, Some((25, inclusive)))], false);
+    let above = |inclusive| bigint_domain(vec![half_open(Some((25, inclusive)), None)], false);
+    let not_null = Domain::new(ValueSet::all(ty), false);
+    let is_null = Domain::new(ValueSet::none(ty), true);
+    let null_or_seven = Domain::new(ValueSet::of_values(ty, vec![big_int(7)]).unwrap(), true);
+    let discrete = Domain::new(
+        ValueSet::of_values(ty, vec![big_int(1), big_int(2), big_int(3)]).unwrap(),
+        false,
+    );
+    let cases: [(&str, Domain, Facts, (bool, bool)); 21] = [
+        (
+            "a gap between two hits",
+            two_ranges(false),
+            (false, true, Some(1), Some(28)),
+            (true, false),
+        ),
+        (
+            "only the gap",
+            two_ranges(false),
+            (false, true, Some(4), Some(25)),
+            (false, false),
+        ),
+        (
+            "one range holds all",
+            two_ranges(false),
+            (false, true, Some(1), Some(3)),
+            (true, true),
+        ),
+        (
+            "nulls may still be excluded",
+            two_ranges(false),
+            (true, true, Some(1), Some(3)),
+            (true, false),
+        ),
+        (
+            "nulls are admitted too",
+            two_ranges(true),
+            (true, true, Some(1), Some(3)),
+            (true, true),
+        ),
+        (
+            "a null hit does not cover values",
+            null_or_seven,
+            (true, true, Some(7), Some(8)),
+            (true, false),
+        ),
+        (
+            "closed end on the only bound",
+            at_most(true),
+            (false, true, None, Some(25)),
+            (true, true),
+        ),
+        (
+            "open end on the only bound",
+            at_most(false),
+            (false, true, None, Some(25)),
+            (true, false),
+        ),
+        (
+            "open start above the only bound",
+            above(false),
+            (false, true, None, Some(25)),
+            (false, false),
+        ),
+        (
+            "closed start on the only bound",
+            above(true),
+            (false, true, None, Some(25)),
+            (true, false),
+        ),
+        (
+            "only a lower bound, covered",
+            above(true),
+            (false, true, Some(25), None),
+            (true, true),
+        ),
+        (
+            "only a lower bound, open start",
+            above(false),
+            (false, true, Some(25), None),
+            (true, false),
+        ),
+        (
+            "only a lower bound, past the end",
+            at_most(false),
+            (false, true, Some(25), None),
+            (false, false),
+        ),
+        (
+            "a missing side needs an open end",
+            at_most(true),
+            (false, true, Some(1), None),
+            (true, false),
+        ),
+        (
+            "no bounds, every value admitted",
+            not_null.clone(),
+            (false, true, None, None),
+            (true, true),
+        ),
+        (
+            "no bounds, some values excluded",
+            at_most(true),
+            (false, true, None, None),
+            (true, false),
+        ),
+        (
+            "nulls excluded by IS NOT NULL",
+            not_null.clone(),
+            (true, true, None, None),
+            (true, false),
+        ),
+        (
+            "only nulls, admitted",
+            is_null.clone(),
+            (true, false, None, None),
+            (true, true),
+        ),
+        (
+            "only nulls, excluded",
+            not_null,
+            (true, false, None, None),
+            (false, false),
+        ),
+        (
+            "no nulls to find",
+            is_null,
+            (false, true, Some(1), Some(3)),
+            (false, false),
+        ),
+        // Adjacent integers stay separate ranges, so coverage is not proven.
+        (
+            "adjacent discrete values",
+            discrete,
+            (false, true, Some(1), Some(3)),
+            (true, false),
+        ),
+    ];
+    for (name, domain, facts, expected) in cases {
+        assert_eq!(judged(&domain, facts), expected, "{name}");
+    }
+}
+
+#[test]
+fn coverage_at_shared_endpoints_needs_closed_query_ends() {
+    for (low_closed, high_closed) in [(true, true), (true, false), (false, true), (false, false)] {
+        let domain = bigint_domain(vec![range(1, low_closed, 5, high_closed)], false);
+        assert_eq!(
+            judged(&domain, (false, true, Some(1), Some(5))),
+            (true, low_closed && high_closed)
+        );
+        assert_eq!(
+            judged(&domain, (false, true, Some(2), Some(4))),
+            (true, true)
+        );
+        assert_eq!(
+            judged(&domain, (false, true, Some(1), Some(1))),
+            (low_closed, low_closed)
+        );
+        assert_eq!(
+            judged(&domain, (false, true, Some(5), Some(5))),
+            (high_closed, high_closed)
+        );
+    }
+}
+
+#[test]
+fn judging_bounds_checks_endpoint_types_before_nulls() {
+    let any = Domain::all(ConnectorValueType::BigInt);
+    let wrong = Some(ConnectorValueRef::Integer(1));
+    for (lower, upper) in [(wrong, None), (None, wrong)] {
+        assert!(any.judge_bounds(true, false, lower, upper).is_err());
+    }
+}
+
 #[test]
 fn overlap_needs_no_capacity_for_the_materialized_intersection() {
     let intervals = |offset| {

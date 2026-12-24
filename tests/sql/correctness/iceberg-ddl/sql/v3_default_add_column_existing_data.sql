@@ -39,5 +39,29 @@ INSERT INTO ${case_db}.t_v3_default_addcol (a) VALUES ROW(3);
 SELECT a, b FROM ${case_db}.t_v3_default_addcol ORDER BY a;
 
 -- query 4
+-- A column re-added under a dropped name is a new column. Old files hold 0
+-- everywhere under that name, which says nothing about it.
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.t_v3_readd_default (id INT, grade INT) WITH (format_version = 3);
+INSERT INTO ${case_db}.t_v3_readd_default VALUES ROW(1, 0), ROW(2, 0), ROW(3, 0);
+ALTER TABLE ${case_db}.t_v3_readd_default DROP COLUMN grade;
+ALTER TABLE ${case_db}.t_v3_readd_default ADD COLUMN grade INT DEFAULT 42;
+CREATE TABLE ${case_db}.t_v3_readd_null (id INT, grade INT) WITH (format_version = 3);
+INSERT INTO ${case_db}.t_v3_readd_null VALUES ROW(1, 0), ROW(2, 0), ROW(3, 0);
+ALTER TABLE ${case_db}.t_v3_readd_null DROP COLUMN grade;
+ALTER TABLE ${case_db}.t_v3_readd_null ADD COLUMN grade INT;
+
+-- query 5
+SELECT id, grade FROM ${case_db}.t_v3_readd_default WHERE grade = 42 ORDER BY id;
+
+-- query 6
+SELECT id, grade FROM ${case_db}.t_v3_readd_null WHERE grade IS NULL ORDER BY id;
+
+-- query 7
+SELECT count(*) AS cnt FROM ${case_db}.t_v3_readd_null WHERE grade = 0;
+
+-- query 8
 -- @skip_result_check=true
 DROP TABLE ${case_db}.t_v3_default_addcol ;
+DROP TABLE ${case_db}.t_v3_readd_default ;
+DROP TABLE ${case_db}.t_v3_readd_null ;

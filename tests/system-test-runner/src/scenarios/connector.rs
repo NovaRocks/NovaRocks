@@ -4507,16 +4507,139 @@ struct StaticPageIndexDefaults {
 const PAGE_INDEX_CATALOG: &str = "cfg3e_page_index";
 const PAGE_INDEX_ENV: &str = "CFG3E_PAGE_INDEX";
 const PAGE_INDEX_TABLE: &str = "cfg3e_page_index.ns.dense";
+/// One row group whose columns run in opposite directions.
+const OPPOSED_TABLE: &str = "cfg3e_page_index.ns.opposed";
+/// One ordered file of many row groups.
+const ROW_GROUP_TABLE: &str = "cfg3e_page_index.ns.grouped";
 const PAGE_INDEX_SESSION: &str = "cfg3e_page_index.parquet_use_column_index";
+const STATIC_PUSHDOWN_SESSION: &str = "novarocks_enable_connector_static_predicate_pushdown";
+
+/// One statement of the scenario and what its readers may decode.
+struct PageIndexRound {
+    label: &'static str,
+    settings: Vec<String>,
+    sql: String,
+    rows: Vec<Vec<i64>>,
+    /// Columns whose condition must reach the scan.
+    constrained_columns: usize,
+    readers: PageIndexReaders,
+    /// The preceding round reads the same rows without the pruning under test.
+    decodes_less_than_previous: bool,
+}
+
+enum PageIndexReaders {
+    /// Which of the two reading Backends prune pages.
+    Backends([bool; 2]),
+    /// How many splits decode rows, and how many rows pages exclude.
+    Splits {
+        decoding: DecodingSplits,
+        page_rows_pruned: u64,
+    },
+}
+
+#[derive(Clone, Copy)]
+enum DecodingSplits {
+    EveryRowGroup,
+    Exactly(usize),
+}
 
 impl StaticPageIndexDefaults {
-    fn selection(with_predicate: bool) -> String {
-        let predicate = if with_predicate {
-            " WHERE v >= 199000"
-        } else {
-            ""
+    fn rounds() -> Vec<PageIndexRound> {
+        let page_index = |enabled| format!("SET SESSION {PAGE_INDEX_SESSION} = {enabled}");
+        let pushdown = |enabled| format!("SET SESSION {STATIC_PUSHDOWN_SESSION} = {enabled}");
+        let summary = |label, settings, predicate: Option<&str>, pruning| {
+            let filter = predicate.map_or(String::new(), |predicate| format!(" WHERE {predicate}"));
+            PageIndexRound {
+                label,
+                settings,
+                sql: format!("SELECT count(*), sum(v) FROM {PAGE_INDEX_TABLE}{filter}"),
+                rows: vec![if predicate.is_some() {
+                    vec![3_003, 599_098_500]
+                } else {
+                    vec![600_000, 60_000_300_000]
+                }],
+                constrained_columns: usize::from(predicate.is_some()),
+                readers: PageIndexReaders::Backends(pruning),
+                decodes_less_than_previous: false,
+            }
         };
-        format!("SELECT count(*), sum(v) FROM {PAGE_INDEX_TABLE}{predicate}")
+        let tail = Some("v >= 199000");
+        let reset = format!("RESET SESSION {PAGE_INDEX_SESSION}");
+        let mut rounds = vec![
+            summary("default", vec![], tail, [true, false]),
+            summary("off", vec![page_index(false)], tail, [false; 2]),
+            summary("on", vec![page_index(true)], tail, [true; 2]),
+            summary("reset", vec![reset], tail, [true, false]),
+            summary("unfiltered", vec![page_index(true)], None, [false; 2]),
+        ];
+        // Statistics prove that every row satisfies the condition, so there
+        // is no page to look for.
+        for (label, enabled) in [("covered-off", false), ("covered-on", true)] {
+            rounds.push(PageIndexRound {
+                label,
+                settings: vec![page_index(enabled)],
+                sql: format!(
+                    "SELECT count(*), min(n), max(n) FROM (SELECT v, count(*) AS n \
+                     FROM {PAGE_INDEX_TABLE} WHERE v >= 1 GROUP BY v) AS per_value"
+                ),
+                rows: vec![vec![200_000, 3, 3]],
+                constrained_columns: 1,
+                readers: PageIndexReaders::Backends([false; 2]),
+                decodes_less_than_previous: false,
+            });
+        }
+        const TWO_RANGES: &str = "v BETWEEN 1 AND 3 OR v BETWEEN 199998 AND 200000";
+        const TWO_RANGE_VALUES: [i64; 6] = [1, 2, 3, 199_998, 199_999, 200_000];
+        for (label, enabled) in [("two-ranges-off", false), ("two-ranges-on", true)] {
+            rounds.push(PageIndexRound {
+                label,
+                settings: vec![page_index(enabled)],
+                sql: format!(
+                    "SELECT v, count(*) FROM {PAGE_INDEX_TABLE} \
+                     WHERE {TWO_RANGES} GROUP BY v ORDER BY v"
+                ),
+                rows: TWO_RANGE_VALUES.map(|value| vec![value, 3]).to_vec(),
+                constrained_columns: 1,
+                readers: PageIndexReaders::Backends([enabled; 2]),
+                decodes_less_than_previous: enabled,
+            });
+        }
+        // Either column alone leaves pages; together they leave no row.
+        for (label, enabled) in [("opposed-off", false), ("opposed-on", true)] {
+            rounds.push(PageIndexRound {
+                label,
+                settings: vec![page_index(enabled)],
+                sql: format!("SELECT v, w FROM {OPPOSED_TABLE} WHERE v <= 1000 AND w <= 1000"),
+                rows: vec![],
+                constrained_columns: 2,
+                readers: PageIndexReaders::Splits {
+                    decoding: DecodingSplits::Exactly(usize::from(!enabled)),
+                    page_rows_pruned: if enabled { 200_000 } else { 0 },
+                },
+                decodes_less_than_previous: enabled,
+            });
+        }
+        // The result holds the first and the last value of the ordered file,
+        // so the two decoding splits are the first and the last row group.
+        for (label, enabled) in [("row-groups-off", false), ("row-groups-on", true)] {
+            rounds.push(PageIndexRound {
+                label,
+                settings: vec![page_index(false), pushdown(enabled)],
+                sql: format!("SELECT v FROM {ROW_GROUP_TABLE} WHERE {TWO_RANGES} ORDER BY v"),
+                rows: TWO_RANGE_VALUES.map(|value| vec![value]).to_vec(),
+                constrained_columns: usize::from(enabled),
+                readers: PageIndexReaders::Splits {
+                    decoding: if enabled {
+                        DecodingSplits::Exactly(2)
+                    } else {
+                        DecodingSplits::EveryRowGroup
+                    },
+                    page_rows_pruned: 0,
+                },
+                decodes_less_than_previous: enabled,
+            });
+        }
+        rounds
     }
 }
 
@@ -4590,13 +4713,10 @@ impl Scenario for StaticPageIndexDefaults {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let specs = [true, true, true, true, false]
+        let specs = Self::rounds()
             .into_iter()
-            .map(|predicate| {
-                connector_control_plan::Spec::observed(
-                    Self::selection(predicate),
-                    &[connector_control_plan::READER],
-                )
+            .map(|round| {
+                connector_control_plan::Spec::observed(round.sql, &[connector_control_plan::READER])
             })
             .collect();
         Ok(Some(self.controls.freeze(
@@ -4624,47 +4744,38 @@ impl Scenario for StaticPageIndexDefaults {
             "dense",
             ["1, 200000"; 3],
         )?;
-        let mut reader_failures = Vec::new();
-        for (index, (label, command, predicate, expected)) in [
-            ("default", None, true, [true, false]),
-            (
-                "off",
-                Some(format!("SET SESSION {PAGE_INDEX_SESSION} = false")),
-                true,
-                [false, false],
-            ),
-            (
-                "on",
-                Some(format!("SET SESSION {PAGE_INDEX_SESSION} = true")),
-                true,
-                [true, true],
-            ),
-            (
-                "reset",
-                Some(format!("RESET SESSION {PAGE_INDEX_SESSION}")),
-                true,
-                [true, false],
-            ),
-            (
-                "unfiltered",
-                Some(format!("SET SESSION {PAGE_INDEX_SESSION} = true")),
-                false,
-                [false, false],
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if let Some(command) = command {
+        actor.execute(format!("CREATE TABLE {OPPOSED_TABLE} (v BIGINT, w BIGINT)"))?;
+        actor.execute(format!(
+            "INSERT INTO {OPPOSED_TABLE} SELECT sequential_number, 200001 - sequential_number \
+             FROM TABLE(sequence(1, 200000))"
+        ))?;
+        actor.execute(format!(
+            "CREATE TABLE {ROW_GROUP_TABLE} (v BIGINT) WITH (parquet_writer_row_group_size = '64kB')"
+        ))?;
+        actor.execute(format!(
+            "INSERT INTO {ROW_GROUP_TABLE} SELECT sequential_number FROM TABLE(sequence(1, 200000))"
+        ))?;
+        let opposed = single_file_row_groups(&mut actor, "opposed")?;
+        ensure!(opposed == 1, "opposed columns take {opposed} row groups");
+        let row_groups = single_file_row_groups(&mut actor, "grouped")?;
+        ensure!(
+            row_groups >= 3,
+            "ordered file has only {row_groups} row groups"
+        );
+
+        let mut failures = Vec::new();
+        let mut previous_decoded = 0;
+        for (index, round) in Self::rounds().into_iter().enumerate() {
+            let label = round.label;
+            for command in &round.settings {
                 actor.execute(command)?;
             }
             let before = backend_log_snapshots(context)?;
-            let sql = Self::selection(predicate);
             let result = connector_control_plan::query(
                 context,
                 &self.controls.take(index)?,
                 &mut actor,
-                &sql,
+                &round.sql,
             )?;
             let logs = backend_log_snapshots(context)?;
             let closed: Vec<Vec<&str>> = appended_since(&logs, &before, label)?
@@ -4684,7 +4795,9 @@ impl Scenario for StaticPageIndexDefaults {
             let receipt = serde_json::json!({
                 "client_query_id": result.query_id,
                 "backends": context.process_ids().backends.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                "expect_pruning": [expected[0], expected[1], false],
+                "settings": round.settings,
+                "sql": round.sql,
+                "file_row_groups": {"opposed": opposed, "grouped": row_groups},
                 "reader_close_markers": closed,
             });
             std::fs::write(
@@ -4693,24 +4806,121 @@ impl Scenario for StaticPageIndexDefaults {
                     .join(format!("page-index-{label}.json")),
                 serde_json::to_vec_pretty(&receipt)?,
             )?;
-            let expected_rows = if predicate {
-                [3_003, 599_098_500]
-            } else {
-                [600_000, 60_000_300_000]
-            };
-            ensure!(
-                result.rows == [expected_rows.map(TrinoValue::Integer).to_vec()],
-                "{label} returned wrong count or sum: {:?}",
-                result.rows
-            );
-            if let Err(error) = check_static_page_index_readers(&closed, expected, label) {
-                reader_failures.push(error.to_string());
+            let expected: Vec<Vec<TrinoValue>> = round
+                .rows
+                .iter()
+                .map(|row| row.iter().copied().map(TrinoValue::Integer).collect())
+                .collect();
+            if result.rows != expected {
+                failures.push(format!("{label} returned {:?}", result.rows));
             }
+            let constrained = constrained_scan_columns(&mut actor, &round.sql)?;
+            if constrained != round.constrained_columns {
+                failures.push(format!(
+                    "{label} constrains {constrained} scan columns, expected {}",
+                    round.constrained_columns
+                ));
+            }
+            let checked = match round.readers {
+                PageIndexReaders::Backends(expected) => {
+                    check_static_page_index_readers(&closed, expected, label)
+                }
+                PageIndexReaders::Splits {
+                    decoding,
+                    page_rows_pruned,
+                } => {
+                    let decoding = match decoding {
+                        DecodingSplits::EveryRowGroup => row_groups,
+                        DecodingSplits::Exactly(splits) => splits,
+                    };
+                    check_decoding_splits(&closed, decoding, page_rows_pruned, label)
+                }
+            };
+            failures.extend(checked.err().map(|error| error.to_string()));
+            let decoded = closed
+                .iter()
+                .flatten()
+                .map(|line| reader_close_count(line, "rows_decoded"))
+                .sum::<Result<u64>>()?;
+            if round.decodes_less_than_previous && decoded >= previous_decoded {
+                failures.push(format!(
+                    "{label} decoded {decoded} rows, no fewer than {previous_decoded} without pruning"
+                ));
+            }
+            previous_decoded = decoded;
         }
         await_resource_convergence(context, &baseline, "static page-index defaults")?;
-        ensure!(reader_failures.is_empty(), "{}", reader_failures.join("\n"));
+        ensure!(failures.is_empty(), "{}", failures.join("\n"));
         Ok(())
     }
+}
+
+/// Row groups of the only data file of a table in the page-index catalog.
+fn single_file_row_groups(control: &mut SqlSession, table: &str) -> Result<usize> {
+    let files = control
+        .execute(format!(
+            "SELECT CAST(cardinality(split_offsets) AS BIGINT) \
+             FROM {PAGE_INDEX_CATALOG}.ns.\"{table}$files\" WHERE content = 0"
+        ))
+        .and_then(connector_bigint_rows)
+        .with_context(|| format!("list the row groups of {table}"))?;
+    ensure!(
+        files.len() == 1,
+        "{table} takes {} data files, expected one",
+        files.len()
+    );
+    Ok(usize::try_from(files[0])?)
+}
+
+/// Columns whose condition the plan hands to the scan.
+fn constrained_scan_columns(control: &mut SqlSession, sql: &str) -> Result<usize> {
+    let plan = control
+        .execute(format!("EXPLAIN {sql}"))
+        .and_then(connector_text_rows)
+        .context("explain the scan condition")?;
+    Ok(plan
+        .iter()
+        .flat_map(|text| text.lines())
+        .filter(|line| line.contains("connector-constraint") && line.contains(" column="))
+        .count())
+}
+
+fn reader_close_count(line: &str, key: &str) -> Result<u64> {
+    let value = line
+        .split_whitespace()
+        .find_map(|part| {
+            part.split_once('=')
+                .and_then(|(name, value)| (name == key).then_some(value))
+        })
+        .with_context(|| format!("reader close omitted {key} in {line}"))?;
+    Ok(value.parse()?)
+}
+
+/// Splits may share a Backend, so only the splits themselves are counted. A
+/// split's sequence is unique within its Backend's Task, not across Backends.
+fn check_decoding_splits(
+    closed: &[Vec<&str>],
+    decoding: usize,
+    page_rows_pruned: u64,
+    label: &str,
+) -> Result<()> {
+    let mut decoded = BTreeMap::<(usize, u64), u64>::new();
+    let mut pruned = 0;
+    for (backend, lines) in closed.iter().enumerate() {
+        for line in lines {
+            let split = reader_close_count(line, "scheduled_split_sequence_id")?;
+            *decoded.entry((backend, split)).or_default() +=
+                reader_close_count(line, "rows_decoded")?;
+            pruned += reader_close_count(line, "page_index_rows_pruned")?;
+        }
+    }
+    let splits = decoded.values().filter(|rows| **rows > 0).count();
+    ensure!(
+        splits == decoding && pruned == page_rows_pruned,
+        "{label} decoded rows in {splits} splits and pruned {pruned} rows by page, \
+         expected {decoding} and {page_rows_pruned}: {decoded:?}"
+    );
+    Ok(())
 }
 
 fn check_static_page_index_readers(
@@ -4741,14 +4951,7 @@ fn check_static_page_index_readers(
             .into_iter()
             .zip(&mut totals)
             {
-                let value = line
-                    .split_whitespace()
-                    .find_map(|part| {
-                        part.split_once('=')
-                            .and_then(|(name, value)| (name == key).then_some(value))
-                    })
-                    .with_context(|| format!("reader close omitted {key} in {line}"))?;
-                *total += value.parse::<u64>()?;
+                *total += reader_close_count(line, key)?;
             }
         }
         let [decoded, attempts, pruned] = totals;

@@ -18,80 +18,24 @@
 //! Physical Iceberg position-delete application for connector batch readers.
 
 use arrow::array::{Array, Int64Array, StringArray};
-use novarocks_fs::{
-    FileProjection, FileReadContext, FileReadRange, FsAccessHandle, MinMaxPredicateOp,
-    MinMaxPredicateValue, ScanPredicate, ScanPredicateDomain, ScanPredicateSource,
+use novarocks_connector_types::{
+    ConnectorError, ConnectorValue, ConnectorValueType, Domain, ValueSet,
 };
+use novarocks_fs::{
+    FileProjection, FileReadContext, FileReadRange, FsAccessHandle, ParquetLeafPredicate,
+};
+use parquet::schema::types::SchemaDescriptor;
 use roaring::RoaringTreemap;
 
-use crate::commit::DeletionVector;
 use crate::delete_file::{IcebergDeleteFileSpec, IcebergFileContent, IcebergFileFormat};
 
 pub const FILE_PATH_COLUMN: &str = "file_path";
 pub const POS_COLUMN: &str = "pos";
 
-/// Loads the delete positions attached to one connector-frozen data file using
-/// the exact cancellation, deadline, and runtime resources of its reader.
-pub fn load_position_deletes_with_context(
-    specs: &[IcebergDeleteFileSpec],
-    data_file_path: &str,
-    access: &FsAccessHandle,
-    context: &FileReadContext,
-) -> Result<RoaringTreemap, String> {
-    let mut deleted = RoaringTreemap::new();
-    for spec in specs {
-        if spec.file_content != IcebergFileContent::PositionDeletes {
-            continue;
-        }
-        match plan_position_delete(spec, data_file_path)? {
-            PositionDeleteRead::DeletionVector(range) => {
-                let payload = crate::file_reader::read_bytes(
-                    access,
-                    &spec.path,
-                    spec.length,
-                    range,
-                    context,
-                )?;
-                apply_deletion_vector(spec, &payload, &mut deleted)?;
-            }
-            PositionDeleteRead::Parquet => {
-                crate::file_reader::visit_parquet_batches(
-                    access,
-                    &spec.path,
-                    spec.length,
-                    position_delete_projection(),
-                    position_delete_predicates(data_file_path),
-                    context.clone(),
-                    |batch| apply_position_delete_batch(spec, data_file_path, batch, &mut deleted),
-                )?;
-            }
-        }
-    }
-    Ok(deleted)
-}
-
-/// Awaited [`load_position_deletes_with_context`]: the same reads, awaited
-/// through the source's range service.
-pub async fn load_position_deletes_async(
-    specs: &[IcebergDeleteFileSpec],
-    data_file_path: &str,
-    access: &FsAccessHandle,
-    context: &FileReadContext,
-) -> Result<RoaringTreemap, String> {
-    load_position_deletes_async_with_metrics(
-        specs,
-        data_file_path,
-        access,
-        context,
-        crate::file_reader::default_parquet_reader_sizing(),
-        |_| {},
-    )
-    .await
-    .map(|(positions, _)| positions)
-    .map_err(|error| error.to_string())
-}
-
-/// Physical decoded rows, including rows later rejected by the exact path check.
+/// Loads the delete positions attached to one connector-frozen data file,
+/// under the cancellation, deadline and I/O windows of its reader.
+///
+/// Also counts the rows decoded, including those the exact path check rejects.
 pub(crate) async fn load_position_deletes_async_with_metrics(
     specs: &[IcebergDeleteFileSpec],
     data_file_path: &str,
@@ -99,7 +43,7 @@ pub(crate) async fn load_position_deletes_async_with_metrics(
     context: &FileReadContext,
     sizing: novarocks_fs::ReaderSizing,
     mut on_decoded: impl FnMut(usize) + Send,
-) -> Result<(RoaringTreemap, usize), novarocks_connector_types::ConnectorError> {
+) -> Result<(RoaringTreemap, usize), ConnectorError> {
     let mut deleted = RoaringTreemap::new();
     let mut decoded_rows = 0;
     for spec in specs {
@@ -126,7 +70,7 @@ pub(crate) async fn load_position_deletes_async_with_metrics(
                 )
                 .await?;
                 let rows = usize::try_from(cardinality).map_err(|_| {
-                    novarocks_connector_types::ConnectorError::new(
+                    ConnectorError::new(
                         novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
                         "DV cardinality exceeds addressable row count",
                     )
@@ -136,14 +80,13 @@ pub(crate) async fn load_position_deletes_async_with_metrics(
                 deleted = positions;
             }
             PositionDeleteRead::Parquet => {
-                crate::file_reader::visit_parquet_batches_async(
+                crate::file_reader::visit_position_deletes_of(
                     access,
                     &spec.path,
                     spec.length,
-                    position_delete_projection(),
-                    position_delete_predicates(data_file_path),
+                    data_file_path,
                     context.clone(),
-                    sizing,
+                    (sizing, Default::default()),
                     |batch| {
                         decoded_rows += batch.batch.num_rows();
                         on_decoded(batch.batch.num_rows());
@@ -208,37 +151,31 @@ fn plan_position_delete(
     Ok(PositionDeleteRead::Parquet)
 }
 
-fn position_delete_predicates(target: &str) -> Vec<ScanPredicate> {
-    vec![
-        ScanPredicate::new(
-            FILE_PATH_COLUMN,
-            ScanPredicateDomain::Range {
-                op: MinMaxPredicateOp::Eq,
-                value: MinMaxPredicateValue::ByteArray(target.as_bytes().to_vec()),
-            },
-            ScanPredicateSource::Static,
-        )
-        .with_physical_field_id(crate::delete_semantics::POSITION_FILE_PATH_FIELD_ID),
-    ]
+/// The condition that a row names `target`, on the column that
+/// [`position_delete_projection`] reads. None when that name does not lead to
+/// one plain column, which the read itself then reports.
+pub(crate) fn path_predicate(
+    parquet: &SchemaDescriptor,
+    target: &str,
+) -> Result<Option<ParquetLeafPredicate>, ConnectorError> {
+    let fields = parquet.root_schema().get_fields().iter().enumerate();
+    let mut roots = fields.filter(|(_, field)| field.name() == FILE_PATH_COLUMN);
+    let (Some((root, _)), None) = (roots.next(), roots.next()) else {
+        return Ok(None);
+    };
+    let Some(leaf) = crate::typed_read::schema_binding::primitive_root_leaf(parquet, root) else {
+        return Ok(None);
+    };
+    let path = ConnectorValue::Varchar(target.into());
+    let values = ValueSet::of_values(ConnectorValueType::Varchar, vec![path])?;
+    Ok(Some(ParquetLeafPredicate::new(
+        leaf,
+        Domain::new(values, false),
+    )))
 }
 
-fn position_delete_projection() -> FileProjection {
+pub(crate) fn position_delete_projection() -> FileProjection {
     FileProjection::RootNames(vec![FILE_PATH_COLUMN.to_string(), POS_COLUMN.to_string()])
-}
-
-fn apply_deletion_vector(
-    spec: &IcebergDeleteFileSpec,
-    payload: &[u8],
-    deleted: &mut RoaringTreemap,
-) -> Result<(), String> {
-    let dv = DeletionVector::from_iceberg_payload(payload).map_err(|error| {
-        format!(
-            "decode Puffin deletion vector {} failed: {error}",
-            spec.path
-        )
-    })?;
-    *deleted |= dv.to_roaring_treemap();
-    Ok(())
 }
 
 /// CRC byte chunks and container chunks bound cooperative work independently
@@ -248,7 +185,7 @@ async fn decode_deletion_vector_into_async(
     context: &FileReadContext,
     seed: RoaringTreemap,
     mut progress: impl FnMut(usize, u64, usize) + Send,
-) -> Result<(RoaringTreemap, u64), novarocks_connector_types::ConnectorError> {
+) -> Result<(RoaringTreemap, u64), ConnectorError> {
     use crate::commit::puffin_dv::DeletionVectorPayloadReader;
     use crate::file_reader::{corrupt_delete_content, map_file_error};
     context.check_active().map_err(map_file_error)?;
@@ -318,7 +255,7 @@ async fn decode_deletion_vector_async(
     payload: &[u8],
     context: &FileReadContext,
     progress: impl FnMut(usize, u64, usize) + Send,
-) -> Result<(RoaringTreemap, u64), novarocks_connector_types::ConnectorError> {
+) -> Result<(RoaringTreemap, u64), ConnectorError> {
     decode_deletion_vector_into_async(payload, context, RoaringTreemap::new(), progress).await
 }
 
@@ -359,7 +296,7 @@ pub(crate) async fn load_position_delete_index(
     access: &FsAccessHandle,
     context: &FileReadContext,
     sizing: novarocks_fs::ReaderSizing,
-) -> Result<PositionDeleteIndex, novarocks_connector_types::ConnectorError> {
+) -> Result<PositionDeleteIndex, ConnectorError> {
     let mut index = PositionDeleteIndex {
         rows: 0,
         by_path: std::collections::BTreeMap::new(),
@@ -369,7 +306,6 @@ pub(crate) async fn load_position_delete_index(
         &spec.path,
         spec.length,
         position_delete_projection(),
-        Vec::new(),
         context.clone(),
         sizing,
         |batch| {
@@ -465,6 +401,7 @@ mod tests {
 
     use super::*;
     use crate::access_binding::IcebergReadBinding;
+    use crate::commit::DeletionVector;
 
     fn dv_context(runtime: &tokio::runtime::Runtime) -> FileReadContext {
         FileReadContext {
@@ -971,13 +908,17 @@ mod tests {
             referenced_data_file: Some("/data/a.parquet".to_string()),
         };
 
-        let deleted = load_position_deletes_with_context(
-            std::slice::from_ref(&spec),
-            "/data/a.parquet",
-            &access,
-            &context,
-        )
-        .expect("read position deletes");
+        let load = |spec: &IcebergDeleteFileSpec| {
+            runtime.block_on(load_position_deletes_async_with_metrics(
+                std::slice::from_ref(spec),
+                "/data/a.parquet",
+                &access,
+                &context,
+                crate::file_reader::default_parquet_reader_sizing(),
+                |_| {},
+            ))
+        };
+        let (deleted, _) = load(&spec).expect("read position deletes");
         assert_eq!(deleted.iter().collect::<Vec<_>>(), vec![2, 5]);
 
         let whole = runtime
@@ -1003,10 +944,13 @@ mod tests {
             referenced_data_file: Some("/data/b.parquet".to_string()),
             ..spec
         };
-        let error =
-            load_position_deletes_with_context(&[foreign], "/data/a.parquet", &access, &context)
-                .expect_err("a delete file for another data file must fail before it is read");
-        assert!(error.contains("belongs to data file /data/b.parquet"));
+        let error = load(&foreign)
+            .expect_err("a delete file for another data file must fail before it is read");
+        assert!(
+            error
+                .to_string()
+                .contains("belongs to data file /data/b.parquet")
+        );
     }
 
     fn write_delete_parquet(path: &std::path::Path, file_paths: &[&str], positions: &[i64]) {

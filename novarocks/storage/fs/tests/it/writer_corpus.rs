@@ -27,8 +27,8 @@ use arrow::array::{
 use novarocks_connector_types::StorageAccessDomainId;
 use novarocks_fs::{
     FileCancellation, FileFormat, FileIdentity, FileIoRuntime, FileIoSpawner, FileProjection,
-    FileReadContext, FileReadRange, FileReadRequest, FsAccessResolver, PhysicalPruning,
-    ReaderSizing, inspect_parquet_metadata, open_file_reader,
+    FileReadContext, FileReadRange, FileReadRequest, FsAccessResolver, ReaderSizing,
+    inspect_parquet_metadata, open_file_reader,
 };
 use sha2::{Digest, Sha256};
 
@@ -299,8 +299,8 @@ fn assert_writer_via_production_fs(writer: Writer) {
             max_read_rows: NonZeroUsize::new(511).expect("positive rows"),
             max_read_bytes: 1024 * 1024,
         },
-        predicates: Vec::new(),
-        pruning: PhysicalPruning::default(),
+        predicates: std::sync::Arc::new([]),
+        row_groups: None,
         options: Default::default(),
         cache: None,
         prepared_input: None,
