@@ -30,11 +30,11 @@ PLAN FRAGMENT 2
 5:SCAN ${case_db}.residual_rng_l (alias=l) stats={rows=16106}
      TABLE: ${case_db}.residual_rng_l
      connector-filter scan=cr0 disposition=pruning-only
-       connector-constraint occurrence=0 column=score ordinal=1 values=[10,20] U [30,40] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
-       connector-constraint occurrence=1 column=score ordinal=1 values=[10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-       connector-constraint occurrence=2 column=score ordinal=1 values=(-inf,40] null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-       connector-constraint occurrence=3 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-       connector-constraint occurrence=4 column=score ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=score ordinal=1 values=[10,20] U [30,40] null_allowed=false exact_eligible=false sql_guarantee=pruning-only extraction_exact=true
+       connector-constraint occurrence=1 column=score ordinal=1 values=[10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+       connector-constraint occurrence=2 column=score ordinal=1 values=(-inf,40] null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+       connector-constraint occurrence=3 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+       connector-constraint occurrence=4 column=score ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: k, score, payload
      min-max stats
      predicates: 10 <= l.score AND l.score <= 20 OR 30 <= l.score AND l.score <= 40 AND 10 <= l.score AND l.score <= 40 AND l.k IS NOT NULL AND l.score IS NOT NULL
@@ -49,10 +49,10 @@ PLAN FRAGMENT 3
 6:SCAN ${case_db}.residual_rng_r (alias=r) stats={rows=23717}
      TABLE: ${case_db}.residual_rng_r
      connector-filter scan=cr1 disposition=pruning-only
-       connector-constraint occurrence=0 column=score ordinal=1 values=[10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-       connector-constraint occurrence=1 column=score ordinal=1 values=(-inf,40] null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-       connector-constraint occurrence=2 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-       connector-constraint occurrence=3 column=score ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=score ordinal=1 values=[10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+       connector-constraint occurrence=1 column=score ordinal=1 values=(-inf,40] null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+       connector-constraint occurrence=2 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+       connector-constraint occurrence=3 column=score ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: k, score, payload
      min-max stats
      predicates: 10 <= r.score AND r.score <= 40 AND r.k IS NOT NULL AND r.score IS NOT NULL

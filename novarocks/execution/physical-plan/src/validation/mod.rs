@@ -21,7 +21,6 @@ mod cuts;
 mod error;
 mod expr;
 mod graph;
-mod guarantee;
 mod index;
 mod io_cuts;
 mod limit;

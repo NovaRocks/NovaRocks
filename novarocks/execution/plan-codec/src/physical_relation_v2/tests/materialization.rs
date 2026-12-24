@@ -89,11 +89,10 @@ fn selected_relation_exact_nine_caps_request_layouts_and_retained_namespace_floo
         let oracle = Layout::array::<usize>(1).unwrap().size()
             + Layout::array::<p::Relation>(1).unwrap().size()
             + 2 * Layout::array::<p::RelationField>(3).unwrap().size()
-            + 2 * Layout::array::<p::PredicateGuarantee>(3).unwrap().size()
             + 2 * Layout::array::<p::OrderingKey>(2).unwrap().size()
             + "files / ✓".len()
             + 2 * 3;
-        assert_eq!(facts.allocation_requests_upper_bound, 11);
+        assert_eq!(facts.allocation_requests_upper_bound, 9);
         assert_eq!(facts.allocation_request_bytes_upper_bound, oracle);
         assert_eq!(
             facts.coexisting_source_and_request_bytes_upper_bound,
@@ -104,7 +103,7 @@ fn selected_relation_exact_nine_caps_request_layouts_and_retained_namespace_floo
             prepare_relation_materialization(d, 0, OWNED_SOURCE, exact)?.emit()?,
             d.relation(0)?.unwrap().clone()
         );
-        for axis in 0..9 {
+        for axis in 0..8 {
             assert!(
                 matches!(
                     prepare_relation_materialization(d, 0, OWNED_SOURCE, under(exact, axis)),

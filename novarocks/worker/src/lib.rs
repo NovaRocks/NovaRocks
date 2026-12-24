@@ -140,7 +140,7 @@ pub use coordination::ports::{
 };
 pub use credential_slot::NodeExecutionCredentialSlot;
 pub use domain::NodeExecutionDomains;
-pub use drain::{WorkerDrainState, WorkerServingState};
+pub use drain::{ShutdownAnnouncement, WorkerDrainState, WorkerServingState, WorkerShutdownHandle};
 pub use host::{
     FinalNodeExecutionEvidence, FrozenCodecContent, HostRejection, NodeExecutionHostInstance,
     NodeExecutionMaterializationControl, PreparationControlLoan, PreparedTaskInstallation,

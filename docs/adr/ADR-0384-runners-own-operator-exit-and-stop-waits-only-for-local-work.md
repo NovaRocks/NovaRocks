@@ -1,5 +1,5 @@
 ---
-id: ADR-0383
+id: ADR-0384
 title: "Runners own operator exit, and stopping waits only for local work"
 domain: [pipeline-execution, distributed-query-lifecycle]
 status: active

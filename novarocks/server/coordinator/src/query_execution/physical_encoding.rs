@@ -3335,7 +3335,6 @@ mod tests {
                 column: field.clone(),
                 ty: ValueType::new(arrow::datatypes::DataType::Int64, false),
             }]),
-            predicate_guarantees: Box::default(),
             provided_properties: PhysicalProperties {
                 distribution: Distribution::Unconstrained,
                 row_multiplicity: RowMultiplicity::SingleCopy,

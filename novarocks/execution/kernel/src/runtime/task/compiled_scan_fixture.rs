@@ -299,7 +299,7 @@ pub(crate) fn add_connector_scan_with_residual(
                             ty: ty.clone(),
                         })
                         .collect(),
-                    predicate_guarantees: Box::default(),
+
                     provided_properties: properties,
                 })),
                 connector_outputs: columns.into_iter().zip(values.iter().copied()).collect(),
@@ -369,15 +369,6 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
                 .unwrap(),
         );
     }
-    // The connector answers the residual for pruning only; the residual still
-    // decides every row.
-    let predicate_guarantees = residuals
-        .iter()
-        .map(|&predicate| PredicateGuarantee {
-            predicate,
-            kind: PredicateGuaranteeKind::PruningOnly,
-        })
-        .collect::<Box<[_]>>();
     let read = ConnectorReadReference {
         binding: binding.clone(),
         input_version: ExactInputVersion::try_new([9]).unwrap(),
@@ -394,7 +385,6 @@ pub(crate) fn scan_program(dop: usize, residual: bool) -> Arc<LocalProgram> {
                 ty: int64(),
             })
             .collect(),
-        predicate_guarantees,
         provided_properties: PhysicalProperties {
             distribution: Distribution::Unconstrained,
             row_multiplicity: RowMultiplicity::SingleCopy,

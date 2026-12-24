@@ -137,6 +137,7 @@ fn prepare(
                     effects,
                     result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: false })),
                     static_row_error: None,
+                    preimage: None,
                     refine_effects: None,
                     dependencies: vec![],
                     may_raise_invocation_data: false,

@@ -911,7 +911,7 @@ impl ExchangeStreamSender {
         Ok(range)
     }
 
-    // Design: ADR-0383 (docs/adr/ADR-0383-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)
+    // Design: ADR-0384 (docs/adr/ADR-0384-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)
     pub fn stop(self: &Arc<Self>) {
         self.run_observed(|| self.terminate(ExchangeStreamSenderStatus::Stopped));
     }

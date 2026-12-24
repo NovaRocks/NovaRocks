@@ -837,6 +837,17 @@ impl PureFunctionMetadataOwner for AuthoredScalar {
         &self.implementations
     }
 
+    fn preimage_hook(
+        &self,
+        overload: &FunctionOverloadId,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Option<crate::preimage::PreimageHook>, FunctionBindingError> {
+        if self.lambda_at(overload).is_some() {
+            return Ok(None);
+        }
+        Ok(self.overload(overload, work)?.definition.preimage)
+    }
+
     fn static_scalar_row_error_observed(
         &self,
         selected: &FunctionBindingSelection,

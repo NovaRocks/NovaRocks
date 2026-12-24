@@ -133,7 +133,7 @@ impl RpcTaskResultTransport {
             &data_runtime.control_rpc,
             data_runtime.observation_execution,
         ) {
-            control.bind_clients(execution, data_runtime.handle(), &clients)?;
+            control.retire_short_reads(execution, clients.values())?;
         }
         Ok(Self {
             clients,

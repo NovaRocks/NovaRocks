@@ -1089,7 +1089,7 @@ async fn selected_call_cannot_borrow_a_different_connection_gate() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn selected_call_moves_ready_channel_into_generated_grpc_and_body_exit() {
+async fn selected_call_moves_ready_channel_into_grpc_and_body_exit() {
     let admission = small_coordinator();
     let mut peer = OriginalH2Peer::start().await.unwrap();
     let mut original = None;
@@ -1097,33 +1097,37 @@ async fn selected_call_moves_ready_channel_into_generated_grpc_and_body_exit() {
     // scenario errors reach the same actual stop and IO-exit observation.
     let primary = bounded(async {
         original = Some(
-            peer.channel_for(&admission, CoordinatorRpcLane::Observation)
+            peer.channel_for(&admission, CoordinatorRpcLane::ResultData)
                 .await?,
         );
         let lane = original.as_ref().ok_or("original channel missing")?;
-        let selected = lane
-            .try_select_subscription()
-            .map_err(|error| error.to_string())?
-            .ok_or("subscription position missing")?;
-        let mut reserved = selected
-            .reserve(RpcMethod::SubscribeTaskStatus)
+        let reserved = lane
+            .select_local_call()
+            .reserve(RpcMethod::FetchRootResult)
             .await
             .map_err(|error| error.to_string())?;
-        let guard = Arc::new(());
-        let retained = Arc::downgrade(&guard);
-        reserved.retain_until_stream_exit(guard);
         if lane.available_streams() != lane.stream_limit() - 1 {
             return Err("reservation did not hold the original stream".into());
         }
         let interceptor = |request: tonic::Request<()>| Ok(request);
-        let mut grpc =
-            crate::generated::worker_service_client::WorkerServiceClient::with_interceptor(
-                reserved,
-                interceptor,
-            );
-        let call = grpc.subscribe_task_status(tonic::Request::new(
-            novarocks_proto::novarocks::SubscribeTaskStatusRequest::default(),
-        ));
+        let mut grpc = tonic::client::Grpc::new(
+            tonic::service::interceptor::InterceptedService::new(reserved, interceptor),
+        );
+        // Read the response as a stream, so the call returns at the headers.
+        let codec = tonic::codec::ProstCodec::<
+            novarocks_proto::novarocks::FetchRootResultRequest,
+            novarocks_proto::novarocks::FetchRootResultResponse,
+        >::default;
+        let path = || {
+            hyper::http::uri::PathAndQuery::from_static(RpcMethod::FetchRootResult.contract().path)
+        };
+        let request = || {
+            tonic::Request::new(tokio_stream::once(
+                novarocks_proto::novarocks::FetchRootResultRequest::default(),
+            ))
+        };
+        grpc.ready().await.map_err(|error| error.to_string())?;
+        let call = grpc.streaming(request(), path(), codec());
         let serve = async {
             let reply = peer
                 .heads
@@ -1146,26 +1150,14 @@ async fn selected_call_moves_ready_channel_into_generated_grpc_and_body_exit() {
         if lane.available_streams() != lane.stream_limit() - 1 {
             return Err("headers prematurely returned original stream position".into());
         }
-        if retained.upgrade().is_none() {
-            return Err("response headers retired the subscription connection".into());
-        }
         drop(response);
         drop(frames);
-        if retained.upgrade().is_some() {
-            return Err("connection retained after subscription exit".into());
-        }
         if lane.available_streams() != lane.stream_limit() {
-            return Err("generated response Drop kept original stream position".into());
+            return Err("response Drop kept original stream position".into());
         }
-        // The generated Grpc cannot consume a second local qualification from
-        // this one-shot carrier. Its normal ready adapter returns an error.
-        if grpc
-            .subscribe_task_status(tonic::Request::new(
-                novarocks_proto::novarocks::SubscribeTaskStatusRequest::default(),
-            ))
-            .await
-            .is_ok()
-        {
+        // Grpc cannot consume a second local qualification from this one-shot
+        // carrier. Its normal ready adapter returns an error.
+        if grpc.ready().await.is_ok() && grpc.streaming(request(), path(), codec()).await.is_ok() {
             return Err("one reservation dispatched more than one request".into());
         }
         Ok::<_, String>(())
@@ -1210,6 +1202,20 @@ async fn selected_call_role_close_refuses_an_already_ready_carrier() {
     );
 }
 
+type Reservation = Pin<Box<dyn Future<Output = Result<ReservedRpcCall, StdError>>>>;
+
+/// An observation waits for the SDK queue and takes no stream position.
+fn waiting_observation(lane: &RpcLaneChannel) -> Reservation {
+    Box::pin(
+        lane.select_local_call()
+            .reserve(RpcMethod::GetFinalTaskInfo),
+    )
+}
+
+async fn is_waiting(reservation: &mut Reservation) -> bool {
+    std::future::poll_fn(|cx| Poll::Ready(reservation.as_mut().poll(cx).is_pending())).await
+}
+
 #[tokio::test(flavor = "current_thread")]
 async fn sdk_waiter_transfers_same_qualification_without_actual_rpc_or_observer_pingpong() {
     let lane = lazy_selected_lane(16);
@@ -1221,45 +1227,27 @@ async fn sdk_waiter_transfers_same_qualification_without_actual_rpc_or_observer_
             other => panic!("actual original Buffer qualification: {other:?}"),
         }
     }
-    let mut a = Some(lane.select_local_call());
-    let mut b = Some(lane.select_local_call());
-    assert!(
-        std::future::poll_fn(|cx| Poll::Ready(a.as_mut().unwrap().poll_sdk_ready(cx)))
-            .await
-            .is_pending()
-    );
-    assert!(
-        std::future::poll_fn(|cx| Poll::Ready(b.as_mut().unwrap().poll_sdk_ready(cx)))
-            .await
-            .is_pending()
-    );
+    let mut a = waiting_observation(&lane);
+    let mut b = waiting_observation(&lane);
+    assert!(is_waiting(&mut a).await);
+    assert!(is_waiting(&mut b).await);
     assert_eq!(lane.available_streams(), 8, "SDK wait holds no stream");
     drop(held.pop());
-    std::future::poll_fn(|cx| a.as_mut().unwrap().poll_sdk_ready(cx))
-        .await
-        .unwrap();
+    assert_eq!(lane.available_streams(), 9);
     assert!(
         matches!(reserve_once(&legacy).await, Poll::Pending),
-        "A retains its exact SDK qualification; nobody steals it between Ready and Acceptance"
+        "A is assigned the returned SDK qualification; nobody steals it before A runs"
     );
-    let mut target = None;
-    std::future::poll_fn(|cx| SelectedRpcCall::try_reserve_qualified_in(&mut a, &mut target, cx))
-        .await
-        .unwrap();
-    assert!(a.is_none());
-    assert!(target.is_some());
-    assert_eq!(lane.available_streams(), 8);
-    drop(target.take());
-    std::future::poll_fn(|cx| b.as_mut().unwrap().poll_sdk_ready(cx))
-        .await
-        .unwrap();
-    std::future::poll_fn(|cx| SelectedRpcCall::try_reserve_qualified_in(&mut b, &mut target, cx))
-        .await
-        .unwrap();
-    drop(target);
+    let first = a.await.unwrap();
+    assert!(is_waiting(&mut b).await);
+    assert_eq!(lane.available_streams(), 9);
+    drop(first);
+    let second = b.await.unwrap();
+    drop(second);
     drop(held);
     assert_eq!(lane.available_streams(), 16);
 }
+
 #[tokio::test(flavor = "current_thread")]
 async fn cancelled_sdk_waiter_releases_assigned_qualification_and_other_backend_progresses() {
     let slow = lazy_selected_lane(16);
@@ -1272,207 +1260,17 @@ async fn cancelled_sdk_waiter_releases_assigned_qualification_and_other_backend_
             other => panic!("original Buffer qualification: {other:?}"),
         }
     }
-    let mut cancelled = Some(slow.select_local_call());
-    let mut next = Some(slow.select_local_call());
-    assert!(
-        std::future::poll_fn(|cx| Poll::Ready(cancelled.as_mut().unwrap().poll_sdk_ready(cx)))
-            .await
-            .is_pending()
-    );
-    assert!(
-        std::future::poll_fn(|cx| Poll::Ready(next.as_mut().unwrap().poll_sdk_ready(cx)))
-            .await
-            .is_pending()
-    );
-    let mut healthy = Some(fast.select_local_call());
-    let mut ready = None;
-    std::future::poll_fn(|cx| healthy.as_mut().unwrap().poll_sdk_ready(cx))
-        .await
-        .unwrap();
-    std::future::poll_fn(|cx| {
-        SelectedRpcCall::try_reserve_qualified_in(&mut healthy, &mut ready, cx)
-    })
-    .await
-    .unwrap();
-    assert!(ready.is_some());
+    let mut cancelled = waiting_observation(&slow);
+    let mut next = waiting_observation(&slow);
+    assert!(is_waiting(&mut cancelled).await);
+    assert!(is_waiting(&mut next).await);
+    drop(waiting_observation(&fast).await.unwrap());
     assert_eq!(slow.available_streams(), 8);
-    drop(ready.take());
     drop(held.pop()); // SDK assigns this qualification to cancelled before its next poll.
-    drop(cancelled.take()); // The SAME assigned qualification must leave, not a synthetic cancellation marker.
-    std::future::poll_fn(|cx| next.as_mut().unwrap().poll_sdk_ready(cx))
-        .await
-        .unwrap();
-    std::future::poll_fn(|cx| SelectedRpcCall::try_reserve_qualified_in(&mut next, &mut ready, cx))
-        .await
-        .unwrap();
-    drop(ready);
+    assert!(is_waiting(&mut next).await);
+    drop(cancelled); // The assigned qualification must leave with its cancelled owner.
+    drop(next.await.unwrap());
     drop(held);
     assert_eq!(slow.available_streams(), 16);
     assert_eq!(fast.available_streams(), 1);
-}
-#[tokio::test(flavor = "current_thread")]
-async fn stream_wait_is_notification_only_and_retains_same_sdk_qualification() {
-    let lane = lazy_selected_lane(1);
-    let legacy = lane.select_local_call();
-    let held = match reserve_once(&legacy).await {
-        Poll::Ready(Ok(call)) => call,
-        other => panic!("original stream: {other:?}"),
-    };
-    let mut selected = Some(lane.select_local_call());
-    std::future::poll_fn(|cx| selected.as_mut().unwrap().poll_sdk_ready(cx))
-        .await
-        .unwrap();
-    let changed = lane.stream_ready_notified();
-    tokio::pin!(changed);
-    changed.as_mut().enable();
-    let mut ready = None;
-    assert!(
-        std::future::poll_fn(|cx| Poll::Ready(SelectedRpcCall::try_reserve_qualified_in(
-            &mut selected,
-            &mut ready,
-            cx
-        )))
-        .await
-        .is_pending()
-    );
-    assert!(selected.is_some());
-    assert!(ready.is_none());
-    assert_eq!(lane.available_streams(), 0);
-    drop(held);
-    changed.await;
-    std::future::poll_fn(|cx| {
-        SelectedRpcCall::try_reserve_qualified_in(&mut selected, &mut ready, cx)
-    })
-    .await
-    .unwrap();
-    assert_eq!(lane.available_streams(), 0);
-    drop(ready);
-    assert_eq!(lane.available_streams(), 1);
-}
-
-struct StreamReleaseReentry {
-    original: RpcLaneStreamGate,
-    seen: std::sync::Mutex<Vec<usize>>,
-}
-impl std::task::Wake for StreamReleaseReentry {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-    fn wake_by_ref(self: &Arc<Self>) {
-        self.seen.lock().unwrap().push(self.original.available());
-    }
-}
-fn arm_stream_reentry(
-    lane: &RpcLaneChannel,
-) -> (
-    Arc<StreamReleaseReentry>,
-    Pin<Box<tokio::sync::futures::OwnedNotified>>,
-) {
-    let wake = Arc::new(StreamReleaseReentry {
-        original: lane.gate.clone(),
-        seen: std::sync::Mutex::new(Vec::new()),
-    });
-    let waker = std::task::Waker::from(wake.clone());
-    let mut cx = Context::from_waker(&waker);
-    let mut changed = Box::pin(lane.stream_ready_notified());
-    changed.as_mut().enable();
-    assert!(changed.as_mut().poll(&mut cx).is_pending());
-    (wake, changed)
-}
-fn assert_stream_reentry_after_release(wake: &StreamReleaseReentry, expected: usize) {
-    let seen = wake.seen.lock().unwrap();
-    assert!(
-        !seen.is_empty(),
-        "real original holder teardown must wake the registered source"
-    );
-    assert!(
-        seen.iter().all(|actual| *actual == expected),
-        "synchronous Waker reentry must see the already released original stream: {seen:?}"
-    );
-}
-#[tokio::test(flavor = "current_thread")]
-async fn reserved_call_notification_reenters_only_after_original_fields_exit() {
-    let lane = lazy_selected_lane(1);
-    let selected = lane.select_local_call();
-    let held = match reserve_once(&selected).await {
-        Poll::Ready(Ok(call)) => call,
-        other => panic!("original local qualification: {other:?}"),
-    };
-    assert_eq!(lane.available_streams(), 0);
-    let (wake, _changed) = arm_stream_reentry(&lane);
-    drop(held);
-    assert_stream_reentry_after_release(&wake, 1);
-}
-#[tokio::test(flavor = "current_thread")]
-async fn sdk_pending_temporary_clone_release_wakes_without_successful_call_exit() {
-    let lane = lazy_selected_lane(8);
-    let mut b = Some(lane.select_local_call());
-    let mut cx = Context::from_waker(std::task::Waker::noop());
-    assert!(matches!(
-        b.as_mut().unwrap().poll_sdk_ready(&mut cx),
-        Poll::Ready(Ok(()))
-    ));
-    let legacy = lane.select_local_call();
-    let mut held = Vec::new();
-    for _ in 0..7 {
-        match reserve_once(&legacy).await {
-            Poll::Ready(Ok(call)) => held.push(call),
-            other => panic!("original Buffer qualification: {other:?}"),
-        }
-    }
-    assert_eq!(lane.available_streams(), 1);
-    // Stage the exact two original author operations of try_reserve_local at
-    // their intervening boundary so B deterministically observes A's partial.
-    let mut partial = lane.clone();
-    partial.reserved = Some(lane.gate.semaphore.clone().try_acquire_owned().unwrap());
-    assert!(Service::poll_ready(&mut partial.channel, &mut cx).is_pending());
-    let (wake, _changed) = arm_stream_reentry(&lane);
-    let mut ready = None;
-    assert!(SelectedRpcCall::try_reserve_qualified_in(&mut b, &mut ready, &mut cx).is_pending());
-    assert_eq!(lane.available_streams(), 0);
-    // No successful call exits at this cut: only A's SDK-Pending temporary.
-    drop(partial);
-    assert_stream_reentry_after_release(&wake, 1);
-    assert!(matches!(
-        SelectedRpcCall::try_reserve_qualified_in(&mut b, &mut ready, &mut cx),
-        Poll::Ready(Ok(()))
-    ));
-    drop(ready);
-    drop(held);
-    assert_eq!(lane.available_streams(), 8);
-}
-#[tokio::test(flavor = "current_thread")]
-async fn assigned_stream_waiter_cancel_wakes_after_pollsemaphore_releases() {
-    let lane = lazy_selected_lane(1);
-    let legacy = lane.select_local_call();
-    let held = match reserve_once(&legacy).await {
-        Poll::Ready(Ok(call)) => call,
-        other => panic!("original stream qualification: {other:?}"),
-    };
-    let mut assigned = lane.clone();
-    let mut cx = Context::from_waker(std::task::Waker::noop());
-    assert!(Service::poll_ready(&mut assigned, &mut cx).is_pending());
-    assert!(assigned.reserved.is_none());
-    drop(held);
-    assert_eq!(
-        lane.available_streams(),
-        0,
-        "original PollSemaphore owns an assigned but not returned qualification"
-    );
-    let mut b = Some(lane.select_local_call());
-    assert!(matches!(
-        b.as_mut().unwrap().poll_sdk_ready(&mut cx),
-        Poll::Ready(Ok(()))
-    ));
-    let (wake, _changed) = arm_stream_reentry(&lane);
-    let mut ready = None;
-    assert!(SelectedRpcCall::try_reserve_qualified_in(&mut b, &mut ready, &mut cx).is_pending());
-    drop(assigned);
-    assert_stream_reentry_after_release(&wake, 1);
-    assert!(matches!(
-        SelectedRpcCall::try_reserve_qualified_in(&mut b, &mut ready, &mut cx),
-        Poll::Ready(Ok(()))
-    ));
-    drop(ready);
-    assert_eq!(lane.available_streams(), 1);
 }

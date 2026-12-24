@@ -128,6 +128,7 @@ fn factory_catalogue(
             implementation_id: PureImplementationId::try_new("test/row-body/v1").unwrap(),
             result_type,
             static_row_error: None,
+            preimage: None,
             refine_effects: None,
             implementation: ScalarImplementation::Row(factory),
         }],

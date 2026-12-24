@@ -533,6 +533,40 @@ DELETE FROM ${case_db}.rwm18_date_month WHERE ts >= TRY_CAST('2020-11-01' AS DAT
 SELECT id FROM ${case_db}.rwm18_date_month ORDER BY id;
 
 -- query 72
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.calendar_month (id BIGINT, d DATE) WITH (partitioning = ARRAY['month(d)'], format_version = 3);
+INSERT INTO ${case_db}.calendar_month VALUES
+  ROW(1, DATE '1994-01-01'), ROW(2, DATE '1994-12-31'),
+  ROW(3, DATE '1995-01-01'), ROW(4, DATE '1995-12-31'),
+  ROW(5, DATE '1996-01-01'), ROW(6, DATE '1996-12-31');
+
+-- query 73
+SELECT count(*) AS snapshots FROM ${case_db}."calendar_month$snapshots";
+
+-- query 74
+-- @skip_result_check=true
+-- @expect_update_count=0
+-- @statement_stats=nodes=0
+DELETE FROM ${case_db}.calendar_month WHERE date_trunc('month', d) = DATE '1995-01-15';
+
+-- query 75
+SELECT count(*) AS snapshots FROM ${case_db}."calendar_month$snapshots";
+
+-- query 76
+-- @skip_result_check=true
+-- @result_contains=TableDelete
+EXPLAIN DELETE FROM ${case_db}.calendar_month WHERE year(d) = 1995;
+
+-- query 77
+-- @skip_result_check=true
+-- @expect_update_count=2
+-- @statement_stats=nodes=0
+DELETE FROM ${case_db}.calendar_month WHERE year(d) = 1995;
+
+-- query 78
+SELECT id FROM ${case_db}.calendar_month ORDER BY id;
+
+-- query 79
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.rwm18_day6;
@@ -541,3 +575,4 @@ DROP TABLE IF EXISTS ${case_db}.rwm18_date_month;
 DROP SCHEMA IF EXISTS ice_rest.c3_nano_${uuid0} CASCADE;
 DROP TABLE IF EXISTS ${case_db}.rwm18_integer_truncate;
 DROP TABLE IF EXISTS ${case_db}.rwm18_bucket;
+DROP TABLE IF EXISTS ${case_db}.calendar_month;

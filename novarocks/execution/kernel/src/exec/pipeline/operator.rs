@@ -166,7 +166,7 @@ pub trait OperatorLifecycle: Send {
 
     fn set_task_event_sink(&mut self, _sink: Arc<dyn TaskEventSink>) {}
 
-    // Design: ADR-0383 (docs/adr/ADR-0383-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)
+    // Design: ADR-0384 (docs/adr/ADR-0384-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)
     /// Stop local work and settle shared state. Called at most once, before
     /// the first [`Self::poll_exit`]. An error is a cleanup error: the driver
     /// reports it and still polls the exit.

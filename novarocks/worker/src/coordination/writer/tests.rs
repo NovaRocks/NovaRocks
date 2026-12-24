@@ -95,9 +95,12 @@ impl ConfidentialContent for Bytes {
     }
 }
 pub(crate) fn header(op: TaskOperationId) -> RequestKind {
+    header_for(op, node())
+}
+pub(crate) fn header_for(op: TaskOperationId, node: NodeExecutionRef) -> RequestKind {
     RequestKind::Header(NodeExecutionCreationHeader::new(
         op,
-        node(),
+        node,
         Arc::new(Bytes),
         Arc::new(Bytes),
         Arc::new(Bytes),

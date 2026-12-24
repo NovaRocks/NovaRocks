@@ -40,7 +40,6 @@ use std::{
 };
 
 mod attempt_panic;
-mod subscriptions;
 const WORKERS: usize = 3;
 const SELECT: &str = "SELECT SUM(i) FROM TABLE(sequence(1, 1000)) AS t(i)";
 const SIBLING: &str = "SELECT COUNT(v) FROM (SELECT sleep(3) AS v UNION ALL SELECT sleep(3)) t";
@@ -128,8 +127,6 @@ impl Scenario for Progress {
             vec![
                 runtime_filter::control_rpc_profile_query(),
                 format!("EXPLAIN ANALYZE {query}"),
-                format!("EXPLAIN ANALYZE {query}"),
-                query,
             ]
         } else {
             vec![SELECT.into(), SIBLING.into()]
@@ -435,20 +432,6 @@ impl Progress {
                 "missing {method} reply: {reads:?}"
             );
         }
-        let filter = reads
-            .iter()
-            .find(|line| {
-                field(line, "method").ok() == Some("filter")
-                    && field(line, "records").is_ok_and(|n| n != "0")
-            })
-            .context("no actual filter producer")?;
-        subscriptions::held_reads(
-            self,
-            context,
-            session,
-            &target.token,
-            field(filter, "backend")?,
-        )?;
         Ok(())
     }
 }

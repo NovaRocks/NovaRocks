@@ -224,13 +224,13 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 `config.properties` · FE、BE · 可选，正则文本。示例为 `http-server.authentication.jwt.user-mapping.pattern=([^@]+)@corp`。
 
-## 管理读和密码认证器
+## 管理身份和密码认证器
 
 ### `management.user`
 
 <!-- doc:config config.properties -->
 
-为 HTTP 管理读配置固定用户。该用户不会自动成为 SQL 用户，先核对可访问管理入口的网络。
+为 HTTP 管理请求配置固定用户，包括管理读取和[远程下线 worker](../administration/lifecycle.md#平滑下线一台-worker)。该用户不会自动成为 SQL 用户，先核对可访问管理入口的网络。不要给它 `system_information` 的写权限，否则能访问该端口的人都能让 worker 下线。
 
 `config.properties` · FE、BE · 非空用户名 · 没有默认值。示例为 `management.user=monitor`。
 
@@ -238,7 +238,7 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 <!-- doc:config config.properties -->
 
-将已设的固定管理用户用于 HTTPS 管理读。核对该入口实际身份，避免用管理读成功推断 SQL 认证成功。
+将已设的固定管理用户用于 HTTPS 管理请求。核对该入口实际身份，避免用管理读成功推断 SQL 认证成功。
 
 `config.properties` · FE、BE · 布尔 · 默认值为 `false`。示例为 `management.user.https-enabled=true`。
 

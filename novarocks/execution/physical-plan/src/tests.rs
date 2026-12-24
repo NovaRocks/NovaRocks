@@ -17,14 +17,8 @@
 
 //! Private fragment edits isolate model invariants that the checked builders enforce before publication.
 
-use crate::testkit::plan::*;
-use crate::*;
-use arrow_schema::DataType;
-use novarocks_connector_types::*;
-
 pub(crate) mod content_apply_contract;
 mod contract_regressions;
-mod guarantee_admission;
 mod ordering_window_assertion_contract;
 pub(crate) mod original_call_requests;
 mod package_contract;

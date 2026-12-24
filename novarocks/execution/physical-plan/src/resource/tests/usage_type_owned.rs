@@ -756,7 +756,6 @@ fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_auth
             },
             ty: ty(),
         }]),
-        predicate_guarantees: Box::default(),
         provided_properties: properties(),
     });
     let (base, _pools) = fragment(0, false, false);

@@ -283,6 +283,8 @@ impl Default for CoordinatorWorkloadRuntimeConfig {
 #[derive(Clone)]
 pub struct RuntimeConfig {
     pub task_termination_timeout_ms: u64,
+    /// Zero is allowed: the worker then stops as soon as its work has exited.
+    pub shutdown_grace_period_ms: u64,
     pub remote_task_max_error_duration_ms: u64,
     pub task_client_timeout_ms: u64,
     pub task_info_max_age_ms: u64,
@@ -530,6 +532,9 @@ fn default_task_client_timeout_ms() -> u64 {
 }
 fn default_task_info_max_age_ms() -> u64 {
     300_000
+}
+fn default_shutdown_grace_period_ms() -> u64 {
+    120_000
 }
 fn default_task_termination_timeout_ms() -> u64 {
     novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT.as_millis() as u64
@@ -928,6 +933,7 @@ impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
             task_termination_timeout_ms: default_task_termination_timeout_ms(),
+            shutdown_grace_period_ms: default_shutdown_grace_period_ms(),
             remote_task_max_error_duration_ms: default_remote_task_max_error_duration_ms(),
             task_client_timeout_ms: default_task_client_timeout_ms(),
             task_info_max_age_ms: default_task_info_max_age_ms(),

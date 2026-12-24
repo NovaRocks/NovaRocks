@@ -3282,7 +3282,8 @@ pub(crate) mod tests {
         .expect("join aggregate IMV pipeline must rewrite and validate");
 
         let pipeline = query_rewrite_pipeline();
-        let mut ctx = RewriteContext::for_query(["FoldConstant".into()]);
+        let mut ctx =
+            RewriteContext::for_query(["FoldConstant".into(), "RewriteCalendarPreimage".into()]);
         ctx.set_function_catalog(
             sql_catalog![Numeric, Text, Collection, Value, Mv, Aggregate].snapshot(),
         );

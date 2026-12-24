@@ -260,7 +260,7 @@ impl Job {
             }
         }
     }
-    // Design: ADR-0383 (docs/adr/ADR-0383-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)
+    // Design: ADR-0384 (docs/adr/ADR-0384-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)
     /// Poll an exit until it completes. A poll may destroy drivers and data,
     /// so it runs on a blocking thread, which is free while the exit waits.
     async fn drive(

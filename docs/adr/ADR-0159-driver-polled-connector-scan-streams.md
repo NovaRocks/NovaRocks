@@ -5,9 +5,9 @@ domain: [pipeline-execution, provider-spi, runtime-filter]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0313, ADR-0320, ADR-0365, ADR-0383]
+partially-superseded-by: [ADR-0313, ADR-0320, ADR-0365, ADR-0384]
 partially-superseded-by-scope:
-  ADR-0383: "Rule 10. FinishWatch and RecheckAfter are retired. An exit is woken by the waiter it registered."
+  ADR-0384: "Rule 10. FinishWatch and RecheckAfter are retired. An exit is woken by the waiter it registered."
   ADR-0365: "Scan handoff queue capacity. Preserve consumer closure and split ownership."
   ADR-0313: "Host scheduling allowance, split and reader cooperation, and the distinction between cooperation and actual I/O pending."
   ADR-0320: "Connector background file I/O cancellation, failure delivery and exit."
@@ -45,7 +45,7 @@ BE 上的 connector scan 由谁推进 CPU、等待远端 I/O 时怎样交还线�
 | driver-owned scan adapter | 经 [`StreamScanSourceFactory`](../../novarocks/execution/kernel/src/exec/pipeline/builder/compiled.rs) 一次性领取这条流；poll 前采样 readiness 代次、每轮补预算、执行 scan 的 conjunct/RF/LIMIT 与指标；EOS 后以 close future 进入退出阶段 | `StreamScanSourceOperator` |
 | scan 分支的扇出 | 目标 DOP=N>1 时，scan 管线为 [adapter → 共享队列 sink]（DOP=1），scan 节点返回 N 个队列 consumer 组成的管线（`Any(N)`）；N=1 直连 | `hand_off_to_dop` |
 | 共享交接队列 | Single 分区整块入队，N 个 consumer 竞争领取；容量是整队列 `operator_buffer_chunks` 块（默认 8），不乘 DOP、不 spill；按 consumer 身份幂等关闭 | `LocalExchanger::new_handoff`、`close_consumer` |
-| driver 与事件调度 | 唯一 DriverTask；Pending 时按稳定 observable 与 poll 前代次挂起；退出中的算子登记自己的唤醒后停放，没有定时复查和独立 poller，见 [ADR-0383](ADR-0383-runners-own-operator-exit-and-stop-waits-only-for-local-work.md) | `Operator::poll_exit`、`EventScheduler` |
+| driver 与事件调度 | 唯一 DriverTask；Pending 时按稳定 observable 与 poll 前代次挂起；退出中的算子登记自己的唤醒后停放，没有定时复查和独立 poller，见 [ADR-0384](ADR-0384-runners-own-operator-exit-and-stop-waits-only-for-local-work.md) | `Operator::poll_exit`、`EventScheduler` |
 | RF gate | 每个 consumer set 在首次被真实触及时冻结唯一总 deadline；scan 在首次提交读取处、exchange 在首次实际收到块、processor 在块已位于输入 edge 时触及；超时按 pass-through 放行 | `poll_gate` |
 | BE query context | 以 (query_id, attempt) 为键：旧 attempt 在自己的 context 里排空，新 attempt 在旁准入并拿到自己的 tracker 与 memory account | `QueryExecutionKey` |
 

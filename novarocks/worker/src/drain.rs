@@ -17,24 +17,55 @@
 
 //! Read-only publication of the Worker process's own admission transitions.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum WorkerServingState {
     Starting,
     Running,
+    /// The process has announced shutdown and still accepts and finishes work.
+    ShuttingDown,
     StoppingBeforeReady,
     Draining,
 }
 
 impl WorkerServingState {
     pub const fn started(self) -> bool {
-        matches!(self, Self::Running | Self::Draining)
+        matches!(self, Self::Running | Self::ShuttingDown | Self::Draining)
+    }
+
+    pub const fn accepts_work(self) -> bool {
+        matches!(self, Self::Running | Self::ShuttingDown)
+    }
+
+    /// Whether observers must stop placing new work on this process.
+    pub const fn announces_shutdown(self) -> bool {
+        matches!(self, Self::ShuttingDown) || self.is_draining()
     }
 
     pub const fn is_draining(self) -> bool {
         matches!(self, Self::StoppingBeforeReady | Self::Draining)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ShutdownAnnouncement {
+    Announced,
+    AlreadyAnnounced,
+    NotReady,
+}
+
+/// Announces a graceful shutdown. It cannot close admission or stop work.
+#[derive(Clone, Debug)]
+pub struct WorkerShutdownHandle(pub(crate) Arc<WorkerDrainState>);
+
+impl WorkerShutdownHandle {
+    pub fn announce(&self) -> ShutdownAnnouncement {
+        self.0.publish_shutdown()
     }
 }
 
@@ -66,6 +97,9 @@ impl WorkerDrainState {
         match self.state.load(Ordering::Acquire) {
             value if value == WorkerServingState::Starting as u8 => WorkerServingState::Starting,
             value if value == WorkerServingState::Running as u8 => WorkerServingState::Running,
+            value if value == WorkerServingState::ShuttingDown as u8 => {
+                WorkerServingState::ShuttingDown
+            }
             value if value == WorkerServingState::StoppingBeforeReady as u8 => {
                 WorkerServingState::StoppingBeforeReady
             }
@@ -85,13 +119,33 @@ impl WorkerDrainState {
             .is_ok()
     }
 
+    fn publish_shutdown(&self) -> ShutdownAnnouncement {
+        match self.state.compare_exchange(
+            WorkerServingState::Running as u8,
+            WorkerServingState::ShuttingDown as u8,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        ) {
+            Ok(_) => ShutdownAnnouncement::Announced,
+            Err(state)
+                if state == WorkerServingState::ShuttingDown as u8
+                    || state == WorkerServingState::Draining as u8 =>
+            {
+                ShutdownAnnouncement::AlreadyAnnounced
+            }
+            Err(_) => ShutdownAnnouncement::NotReady,
+        }
+    }
+
     pub(crate) fn publish_drain(&self) {
         let _ = self
             .state
             .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 if current == WorkerServingState::Starting as u8 {
                     Some(WorkerServingState::StoppingBeforeReady as u8)
-                } else if current == WorkerServingState::Running as u8 {
+                } else if current == WorkerServingState::Running as u8
+                    || current == WorkerServingState::ShuttingDown as u8
+                {
                     Some(WorkerServingState::Draining as u8)
                 } else {
                     None
@@ -106,7 +160,7 @@ impl WorkerDrainState {
 
 #[cfg(test)]
 mod tests {
-    use super::{WorkerDrainState, WorkerServingState};
+    use super::{ShutdownAnnouncement, WorkerDrainState, WorkerServingState};
 
     #[test]
     fn drain_before_ready_cannot_publish_running() {
@@ -129,5 +183,33 @@ mod tests {
         state.publish_drain();
         assert_eq!(state.snapshot(), WorkerServingState::Draining);
         assert!(!state.publish_ready());
+    }
+
+    #[test]
+    fn shutdown_is_announced_once_and_only_leads_to_draining() {
+        use ShutdownAnnouncement::{AlreadyAnnounced, Announced, NotReady};
+        let state = WorkerDrainState::with_state(WorkerServingState::Starting);
+        assert_eq!(state.publish_shutdown(), NotReady);
+        assert_eq!(state.snapshot(), WorkerServingState::Starting);
+        assert!(state.publish_ready());
+
+        assert_eq!(state.publish_shutdown(), Announced);
+        assert_eq!(state.publish_shutdown(), AlreadyAnnounced);
+        let announced = state.snapshot();
+        assert_eq!(announced, WorkerServingState::ShuttingDown);
+        assert!(announced.started() && announced.accepts_work());
+        assert!(announced.announces_shutdown() && !announced.is_draining());
+        assert!(!state.publish_ready());
+
+        state.publish_drain();
+        assert_eq!(state.publish_shutdown(), AlreadyAnnounced);
+        let draining = state.snapshot();
+        assert_eq!(draining, WorkerServingState::Draining);
+        assert!(!draining.accepts_work() && draining.announces_shutdown());
+
+        let stopped = WorkerDrainState::with_state(WorkerServingState::Starting);
+        stopped.publish_drain();
+        assert_eq!(stopped.publish_shutdown(), NotReady);
+        assert_eq!(stopped.snapshot(), WorkerServingState::StoppingBeforeReady);
     }
 }

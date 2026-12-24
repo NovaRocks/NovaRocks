@@ -735,14 +735,18 @@ pub(super) fn type_scalar_call_with_catalog(
 pub(crate) fn type_optimizer_operator(
     catalog: &dyn SqlFunctionCatalog,
     operator: OperatorFunction,
-    operands: [TypedExpr; 2],
+    operands: impl Into<Vec<TypedExpr>>,
     decimal_overflow_policy: DecimalOverflowPolicy,
     constant_policy: ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<TypedExpr, AnalyzeError> {
     let call = type_scalar_call_with_catalog(
         catalog,
-        NodeShape::Operator(operator),
+        if operator == OperatorFunction::InList {
+            NodeShape::InList
+        } else {
+            NodeShape::Operator(operator)
+        },
         operands.into(),
         decimal_overflow_policy,
         constant_policy,

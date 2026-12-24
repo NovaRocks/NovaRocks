@@ -247,6 +247,7 @@ fn query_control_config_rejects_zero_values() {
 fn task_execution_config_uses_operation_waits_and_independent_role_timeouts() {
     let runtime = RuntimeConfig::default();
     assert_eq!(runtime.remote_task_max_error_duration_ms, 60_000);
+    assert_eq!(runtime.shutdown_grace_period_ms, 120_000);
     assert_eq!(runtime.task_client_timeout_ms, 120_000);
     assert_eq!(runtime.task_info_max_age_ms, 300_000);
     assert_eq!(

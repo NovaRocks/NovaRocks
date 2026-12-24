@@ -109,8 +109,7 @@ impl HttpAccess {
     where
         S: Clone + Send + Sync + 'static,
     {
-        if level == AccessLevel::ManagementWrite
-            || self.purpose == ListenerPurpose::Diagnostics
+        if self.purpose == ListenerPurpose::Diagnostics
             || matches!(level, AccessLevel::Statement | AccessLevel::Continuation)
                 && self.purpose == ListenerPurpose::Primary(HttpRole::Worker)
         {
@@ -120,7 +119,13 @@ impl HttpAccess {
             path,
             methods.route_layer(middleware::from_fn(
                 move |mut request: Request, next: Next| async move {
-                    if matches!(level, AccessLevel::ManagementRead | AccessLevel::Statement) {
+                    let purpose = match level {
+                        AccessLevel::Statement => Some(IdentityUse::Statement),
+                        AccessLevel::ManagementRead => Some(IdentityUse::ManagementRead),
+                        AccessLevel::ManagementWrite => Some(IdentityUse::ManagementWrite),
+                        AccessLevel::Public | AccessLevel::Continuation => None,
+                    };
+                    if let Some(purpose) = purpose {
                         let Some(auth) = request
                             .extensions()
                             .get::<Arc<dyn Authenticator>>()
@@ -130,11 +135,6 @@ impl HttpAccess {
                         };
                         let Some(origin) = request.extensions().get::<PublicOrigin>() else {
                             return StatusCode::BAD_REQUEST.into_response();
-                        };
-                        let purpose = if level == AccessLevel::Statement {
-                            IdentityUse::Statement
-                        } else {
-                            IdentityUse::ManagementRead
                         };
                         let result = auth
                             .authenticate(request.headers(), origin.secure, purpose)
@@ -280,4 +280,4 @@ fn unauthorized(challenges: Challenges) -> Response {
 mod tests;
 
 mod node_info;
-pub use node_info::{NodeInfo, NodeInfoLifecycle};
+pub use node_info::{NodeInfo, NodeInfoLifecycle, NodeShutdownOutcome, RequestNodeShutdown};

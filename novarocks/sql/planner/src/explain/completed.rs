@@ -2465,10 +2465,10 @@ fn join_side(side: novarocks_physical_plan::JoinSide) -> &'static str {
     }
 }
 
-fn predicate_guarantee_kind(kind: novarocks_physical_plan::PredicateGuaranteeKind) -> &'static str {
+fn scan_filter_decision(kind: crate::compiler::ScanFilterDecision) -> &'static str {
     match kind {
-        novarocks_physical_plan::PredicateGuaranteeKind::Exact => "exact",
-        novarocks_physical_plan::PredicateGuaranteeKind::PruningOnly => "pruning-only",
+        crate::compiler::ScanFilterDecision::Exact => "exact",
+        crate::compiler::ScanFilterDecision::PruningOnly => "pruning-only",
     }
 }
 
@@ -2866,13 +2866,6 @@ fn render_node_contract(
             if lines.error.is_none() {
                 lines.error = render_connector_filter(context.connector_filters, *occurrence, format_args!("{pad}  "), lines.output).err();
             }
-            for guarantee in relation.predicate_guarantees() {
-                lines.push(format_args!(
-                    "{pad}  connector-guarantee root={} kind={}",
-                    RootRef(node.id, guarantee.predicate),
-                    predicate_guarantee_kind(guarantee.kind)
-                ));
-            }
             for residual in residuals {
                 lines.push(format_args!("{pad}  residual root={}", RootRef(node.id, *residual)));
             }
@@ -2889,9 +2882,8 @@ fn render_node_contract(
                 lines.push(format_args!("{pad}  mv rewrite provenance: {provenance}"));
             }
             lines.push(format_args!(
-                "{pad}  connector-outputs=[{}], guarantees=[{}], residuals=[{}]",
+                "{pad}  connector-outputs=[{}], residuals=[{}]",
                 joined(connector_outputs, ", ", |(_, value): &(novarocks_physical_plan::ConnectorColumnReference, ValueId), output: &mut fmt::Formatter<'_>| write!(output, "v{}", value.get())),
-                joined(relation.predicate_guarantees(), ", ", |guarantee: &novarocks_physical_plan::PredicateGuarantee, output: &mut fmt::Formatter<'_>| write!(output, "{}:{}", RootRef(node.id, guarantee.predicate), predicate_guarantee_kind(guarantee.kind))),
                 format_root_refs(node.id, residuals)
             ));
         }
@@ -3529,8 +3521,7 @@ fn render_annotations(
     Ok(())
 }
 
-/// Both display paths use the same public SQL domains, including offers that
-/// have no corresponding physical guarantee because the whole root is residual.
+/// Both display paths use the same public SQL domains and FE decisions.
 pub(super) fn render_connector_filter(
     filters: Option<&ConnectorFilterDisplays>,
     scan: novarocks_physical_plan::ConnectorReadOccurrenceId,
@@ -3556,13 +3547,14 @@ pub(super) fn render_connector_filter(
     ))?;
     for (position, predicate) in &filter.predicates {
         let occurrence = position.get();
+        let extracted = predicate.extraction_exact;
         let exact = predicate.exact_eligible;
-        let guarantee = predicate_guarantee_kind(predicate.guarantee);
+        let guarantee = scan_filter_decision(predicate.guarantee);
         let summary = predicate.constraint.summary();
         if summary.is_none() || summary.is_all() {
             let kind = if summary.is_none() { "none" } else { "all" };
             lines.push(format_args!(
-                "{pad}  connector-constraint occurrence={occurrence} summary={kind} exact_eligible={exact} sql_guarantee={guarantee}"
+                "{pad}  connector-constraint occurrence={occurrence} summary={kind} exact_eligible={exact} sql_guarantee={guarantee} extraction_exact={extracted}"
             ))?;
             continue;
         }
@@ -3573,7 +3565,7 @@ pub(super) fn render_connector_filter(
                 )
             })?;
             lines.push(format_args!(
-                "{pad}  connector-constraint occurrence={occurrence} column={} ordinal={ordinal} values={} null_allowed={} exact_eligible={exact} sql_guarantee={guarantee}",
+                "{pad}  connector-constraint occurrence={occurrence} column={} ordinal={ordinal} values={} null_allowed={} exact_eligible={exact} sql_guarantee={guarantee} extraction_exact={extracted}",
                 ConstraintColumn(name), ConstraintValues(domain.values()), domain.null_allowed(),
             ))?;
         }

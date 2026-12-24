@@ -36,7 +36,7 @@ pub struct RpcSubmission<F> {
     call: ReservedRpcCall,
     acquired: CachedRpcChannel,
     method: RpcMethod,
-    deadline: Option<Instant>,
+    deadline: Instant,
     submitted: Option<F>,
 }
 
@@ -64,37 +64,28 @@ impl<F: FnOnce()> Service<http::Request<BoxBody>> for RpcSubmission<F> {
                 }
                 // Generate the final relative budget after authentication. Do not
                 // turn an opening deadline into a lifetime for an established stream.
-                if let Some(deadline) = self.deadline {
-                    let remaining = deadline.saturating_duration_since(Instant::now());
-                    if remaining.is_zero() {
-                        return Err(tonic::Status::deadline_exceeded(
-                            "RPC expired before submission",
-                        )
-                        .into());
-                    }
-                    if self.method.contract().body == RpcBodyKind::ServerStream {
-                        return Ok(());
-                    }
-                    let mut timing = tonic::Request::new(());
-                    timing.set_timeout(remaining);
-                    let header = timing
-                        .metadata()
-                        .get("grpc-timeout")
-                        .expect("Tonic set the timeout");
-                    request.headers_mut().insert(
-                        "grpc-timeout",
-                        http::HeaderValue::from_bytes(header.as_encoded_bytes())?,
+                let remaining = self.deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return Err(
+                        tonic::Status::deadline_exceeded("RPC expired before submission").into(),
                     );
                 }
+                if self.method.contract().body == RpcBodyKind::ServerStream {
+                    return Ok(());
+                }
+                let mut timing = tonic::Request::new(());
+                timing.set_timeout(remaining);
+                let header = timing
+                    .metadata()
+                    .get("grpc-timeout")
+                    .expect("Tonic set the timeout");
+                request.headers_mut().insert(
+                    "grpc-timeout",
+                    http::HeaderValue::from_bytes(header.as_encoded_bytes())?,
+                );
                 Ok(())
             },
-            || {
-                submitted();
-                #[cfg(novarocks_dev_controls)]
-                if self.acquired.slot().key.short_read {
-                    self.acquired.record_pool_event("short_read");
-                }
-            },
+            submitted,
         )
     }
 }
@@ -109,17 +100,7 @@ impl Client {
         acquired: &CachedRpcChannel,
         method: RpcMethod,
     ) -> Result<ReservedRpcCall, ChannelAcquisitionError> {
-        self.wait_selected(acquired, method, acquired.channel().select_local_call())
-            .await
-    }
-
-    async fn wait_selected(
-        &self,
-        acquired: &CachedRpcChannel,
-        method: RpcMethod,
-        selected: novarocks_rpc_transport::rpc_lane::SelectedRpcCall,
-    ) -> Result<ReservedRpcCall, ChannelAcquisitionError> {
-        let ready = selected.reserve(method);
+        let ready = acquired.channel().select_local_call().reserve(method);
         tokio::pin!(ready);
         loop {
             let changed = self.original_ready_notified();
@@ -187,7 +168,7 @@ impl Client {
             call,
             acquired: acquired.clone(),
             method,
-            deadline: Some(deadline),
+            deadline,
             submitted: Some(on_submit),
         };
         tonic::client::Grpc::new(InterceptedService::new(
@@ -203,7 +184,7 @@ impl Client {
         call: ReservedRpcCall,
         acquired: CachedRpcChannel,
         method: RpcMethod,
-        deadline: Option<Instant>,
+        deadline: Instant,
     ) -> ObservationClient {
         let submission = RpcSubmission {
             call,
@@ -236,114 +217,29 @@ impl Client {
             ));
         }
         let (call, acquired) = self.ready_call(method, deadline).await?;
-        Ok(self.observation_client(call, acquired, method, Some(deadline)))
+        Ok(self.observation_client(call, acquired, method, deadline))
     }
 
     #[cfg(any(test, novarocks_dev_controls))]
     pub async fn covered_subscription_for_test(
         &self,
     ) -> Result<(ObservationClient, CachedRpcChannel), ChannelAcquisitionError> {
-        self.subscription_client(None).await
+        let deadline = Instant::now() + std::time::Duration::from_secs(10);
+        self.grpc_for_covered_subscription_until(deadline).await
     }
 
-    fn subscription_expired(&self) -> ChannelAcquisitionError {
-        #[cfg(novarocks_dev_controls)]
-        if self
-            .data_runtime
-            .subscription_scope
-            .as_ref()
-            .is_some_and(|scope| scope.is_active())
-            && let Ok(key) = self.channel_key(RpcMethod::SubscribeTaskStatus)
-            && let crate::data_runtime::RpcChannelPeer::Process(backend) = key.peer
-        {
-            eprintln!(
-                "{} backend={backend} event=expired",
-                novarocks_observation_markers::SUBSCRIPTION_POOL_EVENT
-            );
-        }
-        expired()
-    }
-
-    /// Use the caller's original opening deadline at selection and at
-    /// Channel.call. The caller applies the same deadline to the response
-    /// headers. No grpc-timeout is sent for this long-lived stream.
+    /// Open on the next connection of the fixed pool. The deadline covers
+    /// selection and the handoff to the channel. The caller applies the same
+    /// deadline to the response headers. No grpc-timeout is sent, because the
+    /// established stream outlives its opening.
     pub(crate) async fn grpc_for_covered_subscription_until(
         &self,
         deadline: Instant,
     ) -> Result<(ObservationClient, CachedRpcChannel), ChannelAcquisitionError> {
-        if Instant::now() >= deadline {
-            return Err(self.subscription_expired());
-        }
-        let client = timeout_at(deadline, self.subscription_client(Some(deadline)))
-            .await
-            .map_err(|_| self.subscription_expired())??;
-        if Instant::now() >= deadline {
-            return Err(self.subscription_expired());
-        }
-        Ok(client)
-    }
-
-    async fn subscription_client(
-        &self,
-        deadline: Option<Instant>,
-    ) -> Result<(ObservationClient, CachedRpcChannel), ChannelAcquisitionError> {
         let method = RpcMethod::SubscribeTaskStatus;
-        use crate::data_runtime::SubscriptionRoute;
-
-        let key = self.channel_key(method)?;
-        let opening = self.data_runtime.open_subscription(key)?;
-        loop {
-            if deadline.is_some_and(|at| Instant::now() >= at) {
-                return Err(self.subscription_expired());
-            }
-            // Watch the physical holders before rechecking availability. A
-            // returned stream can win even if the new TLS handshake stalls.
-            let acquired = match opening.route()? {
-                SubscriptionRoute::Ready(c) => c,
-                SubscriptionRoute::Dial(dial, siblings) => {
-                    let wait = super::dial::start(&self.data_runtime, *dial);
-                    tokio::select! {
-                        biased;
-                        _=wait_for_return(siblings)=>continue,
-                        result=wait.acquire(&self.data_runtime)=>result?,
-                    }
-                }
-            };
-            let Some(selected) = acquired
-                .channel()
-                .try_select_subscription()
-                .map_err(|e| ChannelAcquisitionError::retryable_network(e.to_string()))?
-            else {
-                continue;
-            };
-            let mut call = self.wait_selected(&acquired, method, selected).await?;
-            opening.bind(&acquired, &mut call)?;
-            return Ok((
-                self.observation_client(call, acquired.clone(), method, deadline),
-                acquired,
-            ));
-        }
-    }
-}
-
-async fn wait_for_return(siblings: Vec<CachedRpcChannel>) {
-    use futures::{StreamExt, stream::FuturesUnordered};
-    let mut returned = FuturesUnordered::new();
-    for sibling in siblings {
-        returned.push(async move {
-            loop {
-                let changed = sibling.channel().stream_ready_notified();
-                tokio::pin!(changed);
-                changed.as_mut().enable();
-                if !sibling.is_retired() && sibling.channel().available_streams() > 0 {
-                    return;
-                }
-                changed.await;
-            }
-        });
-    }
-    if returned.next().await.is_none() {
-        std::future::pending::<()>().await;
+        let (call, acquired) = self.ready_call(method, deadline).await?;
+        let client = self.observation_client(call, acquired.clone(), method, deadline);
+        Ok((client, acquired))
     }
 }
 

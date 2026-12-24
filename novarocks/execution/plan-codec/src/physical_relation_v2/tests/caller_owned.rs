@@ -22,7 +22,6 @@ fn monotone(previous: &mut Option<RelationProjectionFacts>, next: &RelationProje
     if let Some(previous) = previous {
         assert_eq!(previous.definition_count, next.definition_count);
         assert!(previous.schema_field_count <= next.schema_field_count);
-        assert!(previous.predicate_guarantee_count <= next.predicate_guarantee_count);
         assert!(previous.metadata_kind_bytes <= next.metadata_kind_bytes);
         assert!(previous.coverage_bytes <= next.coverage_bytes);
         assert!(previous.allocation_requests_upper_bound <= next.allocation_requests_upper_bound);
@@ -78,17 +77,16 @@ fn relation_caller_owned_hand_wire_layout_and_original_namespace_loans() {
             Err(Error::InvalidShape(_))
         ));
         let kind_bytes = "files / ✓".len();
-        // Two root Vecs, Data three payloads plus ordering, Metadata five
+        // Two root Vecs, Data two payloads plus ordering, Metadata four
         // payloads plus ordering. Shared FieldArcs are not deep copies.
         let expected_bytes = Layout::array::<usize>(2).unwrap().size()
             + Layout::array::<wire::RelationDefinition>(2).unwrap().size()
             + 2 * (Layout::array::<wire::RelationField>(3).unwrap().size()
-                + Layout::array::<wire::PredicateGuarantee>(3).unwrap().size()
                 + 32
                 + Layout::array::<wire::OrderingKey>(2).unwrap().size())
             + kind_bytes
             + 3;
-        assert_eq!(encoded.facts().allocation_requests_upper_bound, 12);
+        assert_eq!(encoded.facts().allocation_requests_upper_bound, 10);
         assert_eq!(
             encoded.facts().allocation_request_bytes_upper_bound,
             expected_bytes
@@ -141,13 +139,12 @@ fn relation_caller_owned_hand_wire_layout_and_original_namespace_loans() {
             (DataType::Struct(a), DataType::Struct(b)) => assert!(Arc::ptr_eq(&a[0], &b[0])),
             _ => panic!("complete Struct source lost"),
         }
-        // Each occurrence owns schema, guarantees and ordering Vec/Box pairs.
+        // Each occurrence owns schema and ordering Vec/Box pairs.
         // Metadata also owns its kind and a coverage Vec/Box pair.
-        assert_eq!(decoded.facts().allocation_requests_upper_bound, 17);
+        assert_eq!(decoded.facts().allocation_requests_upper_bound, 13);
         let expected_bytes = Layout::array::<usize>(2).unwrap().size()
             + Layout::array::<p::Relation>(2).unwrap().size()
             + 2 * (2 * Layout::array::<p::RelationField>(3).unwrap().size()
-                + 2 * Layout::array::<p::PredicateGuarantee>(3).unwrap().size()
                 + 2 * Layout::array::<p::OrderingKey>(2).unwrap().size())
             + kind_bytes
             + 6;
@@ -263,7 +260,7 @@ fn relation_caller_owned_every_actual_success_and_ordinary_footer_prefix_three_c
 }
 
 #[test]
-fn relation_caller_owned_all_nine_axes_exact_and_one_under_original_source() {
+fn relation_caller_owned_all_eight_axes_exact_and_one_under_original_source() {
     let control = Control::default();
     with_sources(&control, |sources, reads, types| {
         let ids = [0, u32::MAX, 42];
@@ -291,7 +288,7 @@ fn relation_caller_owned_all_nine_axes_exact_and_one_under_original_source() {
             &mut work,
         )?;
         work.finish()?;
-        for axis in 0..9 {
+        for axis in 0..8 {
             let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode)?;
             let result = encode_relations_in(
                 &input,
@@ -355,7 +352,7 @@ fn relation_caller_owned_all_nine_axes_exact_and_one_under_original_source() {
             &mut work,
         )?;
         work.finish()?;
-        for axis in 0..9 {
+        for axis in 0..8 {
             let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode)?;
             let result = decode_relations_in(
                 &definitions,
@@ -518,149 +515,6 @@ fn relation_selected_materialization_uses_original_loans_and_every_control_prefi
 }
 
 #[test]
-fn relation_caller_owned_actual_wide_guarantees_keep_order_and_sample_real_quantum() {
-    let control = Control::default();
-    with_source_mode(&control, true, |sources, reads, types| {
-        let input = (0..8)
-            .map(|ordinal| RelationSource {
-                id: u32::MAX - ordinal,
-                relation: &sources[0],
-                value_type_ids: &[],
-            })
-            .collect::<Vec<_>>();
-        control.arm(None);
-        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode)?;
-        let encoded = encode_relations_in(
-            &input,
-            reads,
-            types,
-            SOURCE,
-            limits(),
-            &mut |_| Ok(()),
-            &mut work,
-        )?;
-        assert_eq!(encoded.facts().predicate_guarantee_count, 2560);
-        for (ordinal, definition) in encoded.as_wire().iter().enumerate() {
-            assert_eq!(definition.id, u32::MAX - ordinal as u32);
-            let Some(wire::relation_definition::Kind::Data(data)) = &definition.kind else {
-                panic!("original Data kind changed");
-            };
-            assert_eq!(data.schema.len(), 0);
-            for (ordinal, guarantee) in data.predicate_guarantees.iter().enumerate() {
-                assert_eq!(guarantee.predicate_root, Some(u32::MAX - ordinal as u32));
-                assert_eq!(guarantee.kind, wire::PredicateGuaranteeKind::Exact as i32);
-            }
-        }
-        work.finish()?;
-        let baseline = trace(&control);
-        let quantum = baseline
-            .iter()
-            .position(|(_, units)| *units == 256)
-            .expect("actual guarantee walk quantum");
-        for at in [0, quantum, baseline.len() - 1] {
-            for cause in CAUSES {
-                control.arm(Some((at, cause.clone())));
-                let mut work = match CompileCheckpoints::try_new(&control, CompilePhase::Encode) {
-                    Ok(work) => work,
-                    Err(actual) => {
-                        assert_eq!(actual, cause);
-                        assert_eq!(trace(&control), baseline[..=at]);
-                        continue;
-                    }
-                };
-                let result = encode_relations_in(
-                    &input,
-                    reads,
-                    types,
-                    SOURCE,
-                    limits(),
-                    &mut |_| Ok(()),
-                    &mut work,
-                )
-                .map(|_| ());
-                assert!(
-                    matches!(finish(result, work), Err(Error::Control(actual)) if actual == cause)
-                );
-                assert_eq!(trace(&control), baseline[..=at]);
-            }
-        }
-        control.arm(None);
-        let bindings = decode_connector_bindings(
-            reads.bindings().as_wire(),
-            PRIOR,
-            binding_limits(),
-            &control,
-        )
-        .unwrap();
-        let payloads = decode_connector_payloads(
-            reads.payloads().as_wire(),
-            PRIOR,
-            payload_limits(),
-            &control,
-        )
-        .unwrap();
-        let reads = decode_connector_reads(
-            reads.as_wire(),
-            &bindings,
-            &payloads,
-            256 * 1024,
-            read_limits(),
-        )
-        .unwrap();
-        let types = decode_type_table(types.as_wire(), type_limits(), &control).unwrap();
-        control.arm(None);
-        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode)?;
-        let decoded = decode_relations_in(
-            encoded.as_wire(),
-            &reads,
-            &types,
-            SOURCE,
-            limits(),
-            &mut |_| Ok(()),
-            &mut work,
-        )?;
-        for (actual, source) in decoded.relations.iter().zip(&input) {
-            assert_eq!(actual, source.relation);
-        }
-        work.finish()?;
-        let baseline = trace(&control);
-        let quantum = baseline
-            .iter()
-            .position(|(_, units)| *units == 256)
-            .expect("actual receiving guarantee walk quantum");
-        for at in [0, quantum, baseline.len() - 1] {
-            for cause in CAUSES {
-                control.arm(Some((at, cause.clone())));
-                let mut work = match CompileCheckpoints::try_new(&control, CompilePhase::Decode) {
-                    Ok(work) => work,
-                    Err(actual) => {
-                        assert_eq!(actual, cause);
-                        assert_eq!(trace(&control), baseline[..=at]);
-                        continue;
-                    }
-                };
-                let result = decode_relations_in(
-                    encoded.as_wire(),
-                    &reads,
-                    &types,
-                    SOURCE,
-                    limits(),
-                    &mut |_| Ok(()),
-                    &mut work,
-                )
-                .map(|_| ());
-                assert!(
-                    matches!(finish(result, work), Err(Error::Control(actual)) if actual == cause)
-                );
-                assert_eq!(trace(&control), baseline[..=at]);
-            }
-        }
-        Ok(())
-    })
-    .unwrap();
-}
-
-#[test]
 fn relation_receiver_actual_ordering_request_beats_late_control() {
     let control = Control::default();
     with_sources(&control, |_, reads, types| {
@@ -698,8 +552,8 @@ fn relation_receiver_actual_ordering_request_beats_late_control() {
             SOURCE,
             limits(),
             &mut |facts| {
-                // Index and output, then schema, guarantees and ordering pairs.
-                if facts.allocation_requests_upper_bound == 8 && captured_at.is_none() {
+                // Index and output, then schema and ordering pairs.
+                if facts.allocation_requests_upper_bound == 6 && captured_at.is_none() {
                     captured_at = Some(trace(&control).len());
                 }
                 Ok(())
@@ -714,7 +568,7 @@ fn relation_receiver_actual_ordering_request_beats_late_control() {
             control.arm(Some((at, cause)));
             let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode)?;
             let mut bounded = limits();
-            bounded.max_allocation_requests = 7;
+            bounded.max_allocation_requests = 5;
             let result = decode_relations_in(
                 &definitions,
                 &reads,

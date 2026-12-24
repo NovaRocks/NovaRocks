@@ -183,6 +183,36 @@ fn both_roles_apply_the_termination_minimum_before_rounding() {
 }
 
 #[test]
+fn both_roles_accept_a_shutdown_grace_period_and_only_workers_use_it() {
+    let key = "shutdown.grace-period";
+    let worker = Directory::role("be");
+    for (setting, expected) in [
+        ("", 120_000),
+        ("shutdown.grace-period=0s\n", 0),
+        ("shutdown.grace-period=90s\n", 90_000),
+    ] {
+        worker.config("be", setting);
+        let ResolvedServerLaunch::Be(config) = worker.prepare("be").unwrap() else {
+            panic!("expected Worker")
+        };
+        let millis = config.config.runtime.shutdown_grace_period_ms;
+        assert_eq!(millis, expected, "{setting}");
+    }
+    let coordinator = Directory::role("fe");
+    coordinator.config("fe", "shutdown.grace-period=90s\n");
+    let ResolvedServerLaunch::Fe(config) = coordinator.prepare("fe").unwrap() else {
+        panic!("expected Coordinator")
+    };
+    assert_eq!(config.config.runtime.shutdown_grace_period_ms, 120_000);
+    for (role, fixture) in [("fe", coordinator), ("be", worker)] {
+        for value in ["-1s", "unknown"] {
+            fixture.config(role, &format!("{key}={value}\n"));
+            fixture.refuses(role, DiagnosticKind::InvalidValue, Some(key));
+        }
+    }
+}
+
+#[test]
 fn worker_exchange_target_and_hard_limit_follow_the_receiving_role() {
     const SOFT: &str = "exchange.max-response-size";
     const HARD: &str = "exchange.http-client.max-response-content-length";
@@ -1030,6 +1060,13 @@ fn role_deadlines_are_effective_and_the_deployment_covers_replay() {
                 }
             );
             assert!(e.checked_add(r).unwrap() < a && a < h);
+            if !custom {
+                use novarocks_rpc_codec::rpc::{
+                    SUBSCRIPTION_KEEPALIVE_INTERVAL, SUBSCRIPTION_KEEPALIVE_TIMEOUT,
+                };
+                let detection = SUBSCRIPTION_KEEPALIVE_INTERVAL + SUBSCRIPTION_KEEPALIVE_TIMEOUT;
+                assert!(detection < std::time::Duration::from_millis(e));
+            }
         }
     }
 }

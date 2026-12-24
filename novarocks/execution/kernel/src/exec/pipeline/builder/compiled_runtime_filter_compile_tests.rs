@@ -193,7 +193,6 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
                             ty: int64(),
                         })
                         .collect(),
-                    predicate_guarantees: Box::default(),
                     provided_properties: singleton(),
                 })),
                 connector_outputs: columns.iter().cloned().zip(scan).collect(),

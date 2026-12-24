@@ -658,6 +658,49 @@ async fn served_subscription_holds_its_position_until_the_client_resets_the_stre
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_the_control_listener_limits_the_streams_of_one_connection() {
+    let admission = RpcTransportAdmission::new().unwrap();
+    let trust = coordinator_trust();
+    let [mut data, mut control] = [
+        RpcEndpointDomain::WorkerData,
+        RpcEndpointDomain::WorkerControl,
+    ]
+    .map(|domain| {
+        listener_with_limits(
+            &admission,
+            &trust,
+            LaneProbe(Default::default()),
+            domain,
+            RpcIngressConfig::default(),
+        )
+    });
+
+    let mut client = H2Client::connect(data.bound_addr()).await;
+    let mut subscriptions = Vec::new();
+    for _ in 0..=STREAMS_PER_CONNECTION {
+        let response = client.send(&trust, RpcMethod::SubscribeTaskStatus).await;
+        let response = bounded(response).await.unwrap();
+        assert_eq!(response.status(), 200);
+        subscriptions.push(response);
+    }
+    drop((subscriptions, client.sender));
+
+    let mut client = H2Client::connect(control.bound_addr()).await;
+    let response = client
+        .send(&trust, RpcMethod::ApplyTaskControlOperations)
+        .await;
+    drain(bounded(response).await.unwrap().into_body()).await;
+    assert_eq!(client.sender.current_max_send_streams(), 128);
+    drop(client.sender);
+    bounded(tokio::task::spawn_blocking(move || {
+        data.stop().unwrap();
+        control.stop().unwrap();
+    }))
+    .await
+    .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn split_length_header_alone_rejects_before_the_method_reads_a_payload() {
     use RpcMethod::*;
     use novarocks_rpc_codec::rpc::RpcDirection;

@@ -39,7 +39,8 @@ use crate::planner::optimizer_bridge::logical::to_optimizer_expr;
 use crate::planner::payload::{PlanLimitNode, PlanValuesNode};
 
 fn ctx_with_arena() -> RewriteContext<'static> {
-    let mut ctx = RewriteContext::for_query(["FoldConstant".into()]);
+    let mut ctx =
+        RewriteContext::for_query(["FoldConstant".into(), "RewriteCalendarPreimage".into()]);
     ctx.set_function_catalog(sql_catalog![Value].snapshot());
     ctx.set_query_stats_input(OptimizerStatsInput::from_test_table_statistics(
         &HashMap::new(),
@@ -261,6 +262,7 @@ fn disabled_apply_exception_is_caught_by_backstop() {
     // to the backstop.
     let mut ctx = RewriteContext::for_query(vec![
         "FoldConstant".into(),
+        "RewriteCalendarPreimage".into(),
         "ApplyException".to_string(),
         "ScalarApplyToJoin".to_string(),
         "PushDownApplyAggFilter".to_string(),

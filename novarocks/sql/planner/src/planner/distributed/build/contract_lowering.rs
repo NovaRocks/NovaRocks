@@ -82,11 +82,11 @@ use {
         MetadataRelationKind, NestLoopJoinDistribution, NodeId, NodeKind, NullOrdering,
         OrderingKey, OutputPort, PartitionCountDomain, PartitionCountParameter, PartitionTopNType,
         PhysicalProperties, PipelineDopDomain, PlanAnnotation, PlanBuilder, PlanVersionId,
-        PositionShardAggregation, PositionShardInput, PositionShardOutput, PredicateGuarantee,
-        PredicateGuaranteeKind, ROOT_WRITE_RESULT_SCHEMA_REVISION, Relation, RelationField,
-        RequiredInputs, ResultField, ResultPort, RowCountAssertion, RowCountAssertionSpec,
-        RowMultiplicity, RuntimeFilter, RuntimeFilterArtifactCapability, RuntimeFilterCompletion,
-        RuntimeFilterConsumer, RuntimeFilterConsumerActivation, RuntimeFilterConsumerTarget,
+        PositionShardAggregation, PositionShardInput, PositionShardOutput,
+        ROOT_WRITE_RESULT_SCHEMA_REVISION, Relation, RelationField, RequiredInputs, ResultField,
+        ResultPort, RowCountAssertion, RowCountAssertionSpec, RowMultiplicity, RuntimeFilter,
+        RuntimeFilterArtifactCapability, RuntimeFilterCompletion, RuntimeFilterConsumer,
+        RuntimeFilterConsumerActivation, RuntimeFilterConsumerTarget,
         RuntimeFilterContributionKind, RuntimeFilterCoverage, RuntimeFilterCoverageNode,
         RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterEqualityWitness,
         RuntimeFilterEqualityWitnessId, RuntimeFilterId, RuntimeFilterKind, RuntimeFilterLifecycle,
@@ -3308,46 +3308,10 @@ impl<'a> ContractLoweringVisitor<'a> {
             });
         }
 
-        let mut predicate_expressions = Vec::with_capacity(scan.predicates.len());
-        for predicate in &scan.predicates {
-            if *predicate.value_type.data_type() != DataType::Boolean {
-                return Err(ContractLoweringError::PredicateIsNotBoolean {
-                    actual: predicate.value_type.data_type().clone(),
-                });
-            }
-            let definition = self.lower_expression(node, predicate, &columns)?;
-            predicate_expressions.push(self.root_definition(
-                node,
-                definition,
-                EvaluationDemand::TruthOnly,
-                RootScope::Port(0),
-            )?);
-        }
-        let mut guarantee_by_occurrence = BTreeMap::new();
-        let residual_only_offers = contract
-            .request
-            .predicates()
-            .iter()
-            .filter(|predicate| {
-                !predicate.exact_eligible()
-                    || predicate
-                        .constraint()
-                        .summary()
-                        .domains()
-                        .is_some_and(|domains| {
-                            domains.values().any(|domain| {
-                                matches!(
-                                    domain.value_type(),
-                                    novarocks_connector_types::ConnectorValueType::Temporal(_)
-                                )
-                            })
-                        })
-            })
-            .map(|predicate| predicate.occurrence().get())
-            .collect::<BTreeSet<_>>();
+        let mut decisions = BTreeMap::new();
         for predicate in &contract.predicates {
             let occurrence = predicate.occurrence().get();
-            if guarantee_by_occurrence
+            if decisions
                 .insert(occurrence, predicate.guarantee())
                 .is_some()
             {
@@ -3358,36 +3322,30 @@ impl<'a> ContractLoweringVisitor<'a> {
                 });
             }
         }
-        let mut guarantees = Vec::with_capacity(guarantee_by_occurrence.len());
         let mut residuals = Vec::new();
-        for (ordinal, expression) in predicate_expressions.iter().copied().enumerate() {
+        for (ordinal, predicate) in scan.predicates.iter().enumerate() {
+            if *predicate.value_type.data_type() != DataType::Boolean {
+                return Err(ContractLoweringError::PredicateIsNotBoolean {
+                    actual: predicate.value_type.data_type().clone(),
+                });
+            }
             let occurrence =
                 u32::try_from(ordinal).map_err(|_| ContractLoweringError::OrdinalOverflow {
                     context: "Scan predicate occurrence",
                     ordinal,
                 })?;
-            match guarantee_by_occurrence.remove(&occurrence) {
-                Some(PredicateGuaranteeKind::PruningOnly)
-                    if residual_only_offers.contains(&occurrence) =>
-                {
-                    // The frozen connector scan carries the pruning constraint.
-                    // A composite root or a widening conversion cannot be
-                    // represented by an atomic physical guarantee.
-                    residuals.push(expression);
-                }
-                Some(kind) => {
-                    guarantees.push(PredicateGuarantee {
-                        predicate: expression,
-                        kind,
-                    });
-                    if kind == PredicateGuaranteeKind::PruningOnly {
-                        residuals.push(expression);
-                    }
-                }
-                None => residuals.push(expression),
+            if decisions.remove(&occurrence) == Some(crate::compiler::ScanFilterDecision::Exact) {
+                continue;
             }
+            let definition = self.lower_expression(node, predicate, &columns)?;
+            residuals.push(self.root_definition(
+                node,
+                definition,
+                EvaluationDemand::TruthOnly,
+                RootScope::Port(0),
+            )?);
         }
-        if let Some((occurrence, _)) = guarantee_by_occurrence.first_key_value() {
+        if let Some((occurrence, _)) = decisions.first_key_value() {
             return Err(ContractLoweringError::ConnectorRead {
                 detail: format!(
                     "scan connector contract references unknown predicate occurrence {occurrence}"
@@ -3417,7 +3375,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                     read: contract.read,
                     selection_digest: contract.selection_digest,
                     schema: relation_schema.into_boxed_slice(),
-                    predicate_guarantees: guarantees.into_boxed_slice(),
                     provided_properties: properties.clone(),
                     coverage_evidence: contract.coverage_evidence,
                 })
@@ -3426,7 +3383,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                 read: contract.read,
                 selection_digest: contract.selection_digest,
                 schema: relation_schema.into_boxed_slice(),
-                predicate_guarantees: guarantees.into_boxed_slice(),
                 provided_properties: properties.clone(),
             }),
         };

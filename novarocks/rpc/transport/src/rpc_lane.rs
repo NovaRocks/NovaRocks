@@ -18,9 +18,8 @@
 //! RPC lanes and the stream positions they hold.
 //!
 //! Each request has an exit holder through response end, error/reset or
-//! body drop. Subscription routing, paid work
-//! and BE-to-BE RPC also use local stream positions. Isolated FE unary
-//! requests use peer SETTINGS for HTTP/2 concurrency.
+//! body drop. Paid work and BE-to-BE RPC also use local stream positions.
+//! FE observations and lifecycle control only follow the peer's SETTINGS.
 //!
 //! Client stream gates are per physical channel. Incoming streams are
 //! limited by HTTP/2 on the connection that serves them.
@@ -41,6 +40,13 @@ pub const CONNECT_DEADLINE_MS: u64 = 2000;
 pub const HANDSHAKE_DEADLINE_MS: u64 = 2000;
 pub const H2_STREAM_WINDOW: u32 = 262144;
 pub const H2_CONNECTION_WINDOW: u32 = 1048576;
+/// Receive window of a connection that carries long status subscriptions.
+/// Their number per connection is not limited, so no smaller window can hold
+/// a full stream window for each of them. Subscribers that stop reading must
+/// not consume the window of the others. h2 also derives its limit on
+/// buffered small frames from this window and closes the whole connection
+/// when that limit is exceeded. The value is the HTTP/2 protocol maximum.
+pub const H2_SUBSCRIPTION_CONNECTION_WINDOW: u32 = (1 << 31) - 1;
 pub const H2_HEADER_BYTES: u32 = 16384;
 use novarocks_rpc_codec::rpc::{CoordinatorRpcLane, RpcMethod, RpcTrafficClass};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -126,13 +132,15 @@ impl RpcLane {
     }
 }
 
-/// Separate physical pools carry these unary methods. The peer's
-/// SETTINGS bound their open streams. The Worker still uses its ordinary
-/// or control request gate and response custody for each method.
-pub(crate) fn uses_peer_stream_limit(method: RpcMethod) -> bool {
+/// These methods open streams without a local position. Admitted statements
+/// and their Tasks already decide how many observations exist, so another
+/// limit per connection could only make them wait. Lifecycle control has its
+/// own connection, whose peer SETTINGS still bound its open streams.
+pub(crate) fn bypasses_local_streams(method: RpcMethod) -> bool {
     matches!(
         method,
-        RpcMethod::ApplyTaskControlOperations
+        RpcMethod::SubscribeTaskStatus
+            | RpcMethod::ApplyTaskControlOperations
             | RpcMethod::GetFinalTaskInfo
             | RpcMethod::GetFinalNodeExecutionInfo
             | RpcMethod::FetchTaskDynamicFilters
@@ -195,7 +203,6 @@ pub(crate) type SharedObserver = Option<Arc<dyn RpcTransportObserver>>;
 #[derive(Clone)]
 pub struct RpcLaneStreamGate {
     semaphore: Arc<Semaphore>,
-    ready: Arc<tokio::sync::Notify>,
     lane: RpcLane,
     direction: StreamDirection,
     limit: usize,
@@ -226,7 +233,6 @@ impl RpcLaneStreamGate {
         }
         Self {
             semaphore: Arc::new(Semaphore::new(limit)),
-            ready: Arc::new(tokio::sync::Notify::new()),
             lane,
             direction,
             limit,
@@ -255,17 +261,19 @@ impl RpcLaneStreamGate {
     }
 
     fn permit(&self, permit: OwnedSemaphorePermit) -> RpcLaneStreamPermit {
-        self.permit_with_exit(Some(permit), None)
+        self.permit_with_exit(Some(permit), None, true)
     }
 
     fn permit_with_exit(
         &self,
         permit: Option<OwnedSemaphorePermit>,
         outgoing_exit: Option<CoordinatorOutgoingCallExit>,
+        counted: bool,
     ) -> RpcLaneStreamPermit {
-        // The metric counts local positions. SDK-queued requests are
-        // public-exit holders, not evidence of an open HTTP/2 stream.
-        let observer = self.observer.clone().filter(|_| permit.is_some());
+        // The metric counts local positions and long subscriptions. Other
+        // SDK-queued requests are public-exit holders, not evidence of an
+        // open HTTP/2 stream.
+        let observer = self.observer.clone().filter(|_| counted);
         if let Some(observer) = &observer {
             observer.lane_streams(self.lane, self.direction, 1);
         }
@@ -276,8 +284,6 @@ impl RpcLaneStreamGate {
             observer,
             cache_use: None,
             _outgoing_exit: outgoing_exit,
-            subscription_exit: None,
-            ready: Some(Arc::clone(&self.ready)),
         }
     }
 }
@@ -285,14 +291,12 @@ impl RpcLaneStreamGate {
 /// One request or response holder, including a local position when required.
 pub struct RpcLaneStreamPermit {
     permit: Option<OwnedSemaphorePermit>,
-    ready: Option<Arc<tokio::sync::Notify>>,
     lane: RpcLane,
     direction: StreamDirection,
     observer: SharedObserver,
     cache_use: Option<Arc<crate::rpc_channel_cache::ChannelUse>>,
     // A body/future and its original permit exit before this observation.
     _outgoing_exit: Option<CoordinatorOutgoingCallExit>,
-    subscription_exit: Option<Box<dyn Send + Sync>>,
 }
 
 impl RpcLaneStreamPermit {
@@ -303,13 +307,11 @@ impl RpcLaneStreamPermit {
         }
         Self {
             permit: None,
-            ready: None,
             lane,
             direction,
             observer,
             cache_use: None,
             _outgoing_exit: None,
-            subscription_exit: None,
         }
     }
 }
@@ -325,10 +327,7 @@ impl fmt::Debug for RpcLaneStreamPermit {
 
 impl Drop for RpcLaneStreamPermit {
     fn drop(&mut self) {
-        if let Some(permit) = self.permit.take() {
-            drop(permit);
-            self.ready.as_ref().expect("local gate").notify_waiters();
-        }
+        drop(self.permit.take());
         if let Some(observer) = &self.observer {
             observer.lane_streams(self.lane, self.direction, -1);
         }
@@ -452,22 +451,9 @@ struct RpcStreamDropFailure {
     _custody: Option<StreamCustody>,
 }
 
-// This is the LAST field of RpcLaneChannel. Rust destroys struct fields in
-// declaration order: the real SDK clone/waiter, PollSemaphore assigned holder
-// and raw reserved stream all exit before this notification. It has no grant,
-// counter, or alternate limit. Empty-clone drops may emit a spurious hint;
-// receivers must arm after their own partial Drop and recheck the real gate.
-// No RpcLaneChannel Drop implementation may notify before these fields.
-struct ChannelReleaseNotification(Arc<tokio::sync::Notify>);
-impl Drop for ChannelReleaseNotification {
-    fn drop(&mut self) {
-        self.0.notify_waiters();
-    }
-}
-
 /// One admitted Tonic connection. The ordinary Service path reserves a
 /// local stream position before Tonic's queue and retains it to response
-/// exit. Selected FE calls can instead use the peer's stream limit.
+/// exit. Selected FE calls can instead bypass the local positions.
 pub struct RpcLaneChannel {
     channel: Channel,
     gate: RpcLaneStreamGate,
@@ -477,11 +463,6 @@ pub struct RpcLaneChannel {
     outgoing_admission: Option<RpcTransportAdmission>,
     outgoing_changed: Option<Pin<Box<tokio::sync::futures::OwnedNotified>>>,
     pub(crate) cache_use: Option<Arc<crate::rpc_channel_cache::ChannelUse>>,
-    // Only the reserved call owns this guard. On submission the stream permit
-    // keeps it until every DATA alias and the response have exited.
-    subscription_exit: Option<Box<dyn Send + Sync>>,
-    // Keep last; see ChannelReleaseNotification.
-    _release_notification: ChannelReleaseNotification,
 }
 
 impl fmt::Debug for RpcLaneChannel {
@@ -503,8 +484,6 @@ impl Clone for RpcLaneChannel {
             outgoing_admission: self.outgoing_admission.clone(),
             outgoing_changed: None,
             cache_use: self.cache_use.clone(),
-            subscription_exit: None,
-            _release_notification: ChannelReleaseNotification(Arc::clone(&self.gate.ready)),
         }
     }
 }
@@ -513,32 +492,7 @@ impl RpcLaneChannel {
     /// Bind `channel` to its lane with the frozen per-connection stream
     /// count. Outgoing transitions publish through `admission`'s observer.
     pub fn new(channel: Channel, lane: RpcLane, admission: Option<&RpcTransportAdmission>) -> Self {
-        Self::bind_streams(channel, lane, admission, client_streams_per_connection())
-    }
-
-    /// Exercises the production gate on the authenticated subscription lane.
-    /// Keep a second stream for a sibling on the same connection.
-    #[cfg(novarocks_dev_controls)]
-    pub fn for_subscription_probe(channel: Channel, admission: &RpcTransportAdmission) -> Self {
-        Self::bind_streams(
-            channel,
-            RpcLane::Observation,
-            Some(admission),
-            Self::probe_streams(),
-        )
-    }
-
-    #[cfg(novarocks_dev_controls)]
-    pub fn probe_streams() -> usize {
-        2.min(client_streams_per_connection())
-    }
-
-    fn bind_streams(
-        channel: Channel,
-        lane: RpcLane,
-        admission: Option<&RpcTransportAdmission>,
-        streams: usize,
-    ) -> Self {
+        let streams = client_streams_per_connection();
         let observer = admission.and_then(RpcTransportAdmission::observer);
         let control = if lane == RpcLane::Exchange {
             exchange_control_streams_per_connection()
@@ -586,7 +540,6 @@ impl RpcLaneChannel {
     }
 
     fn with_gate(channel: Channel, gate: RpcLaneStreamGate) -> Self {
-        let release_notification = ChannelReleaseNotification(Arc::clone(&gate.ready));
         Self {
             channel,
             poll: PollSemaphore::new(Arc::clone(&gate.semaphore)),
@@ -596,8 +549,6 @@ impl RpcLaneChannel {
             outgoing_admission: None,
             outgoing_changed: None,
             cache_use: None,
-            subscription_exit: None,
-            _release_notification: release_notification,
         }
     }
 
@@ -612,7 +563,6 @@ impl RpcLaneChannel {
                 .take()
                 .expect("the Exchange connection has control positions");
             self.poll = PollSemaphore::new(Arc::clone(&self.gate.semaphore));
-            self._release_notification = ChannelReleaseNotification(Arc::clone(&self.gate.ready));
         }
         self
     }
@@ -627,14 +577,6 @@ impl RpcLaneChannel {
 
     pub fn available_streams(&self) -> usize {
         self.gate.available()
-    }
-    /// Observation of original stream/SDK holder teardown, including cancelled
-    /// partial qualifications. It may be a spurious hint. An acquire
-    /// observer would compete with the actual nonholding admission and can
-    /// livelock by assigning positions only to other observers. No position is
-    /// issued or held by this notification future.
-    pub fn stream_ready_notified(&self) -> tokio::sync::futures::OwnedNotified {
-        Arc::clone(&self.gate.ready).notified_owned()
     }
 }
 
@@ -687,7 +629,7 @@ impl RpcLaneChannel {
         let Some(reserved) = self.reserved.take() else {
             return Box::pin(async { Err("RPC lane request was not ready".into()) });
         };
-        self.submit(request, Some(reserved), |_| Ok(()), submitted)
+        self.submit(request, Some(reserved), true, |_| Ok(()), submitted)
     }
 }
 
@@ -699,6 +641,7 @@ impl RpcLaneChannel {
         &mut self,
         mut request: hyper::http::Request<BoxBody>,
         reserved: Option<OwnedSemaphorePermit>,
+        counted: bool,
         check: impl FnOnce(&mut hyper::http::Request<BoxBody>) -> Result<(), StdError>,
         submitted: impl FnOnce(),
     ) -> <Self as Service<hyper::http::Request<BoxBody>>>::Future {
@@ -716,9 +659,8 @@ impl RpcLaneChannel {
                 return Box::pin(async move { Err(error.into()) });
             }
         };
-        let mut permit = self.gate.permit_with_exit(reserved, outgoing_exit);
+        let mut permit = self.gate.permit_with_exit(reserved, outgoing_exit, counted);
         permit.cache_use = self.cache_use.clone();
-        permit.subscription_exit = self.subscription_exit.take();
         // Request DATA, the response future and response DATA share one
         // physical stream. Submission alone cannot retire the stream.
         let permit = Arc::new(permit);

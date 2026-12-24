@@ -13,3 +13,6 @@ secondary = ["optimizer.subquery"]
 
 [case_functions.q17]
 secondary = ["optimizer.subquery"]
+
+[case_functions.lineitem_calendar_pruning]
+secondary = ["iceberg.pruning", "optimizer.expression"]

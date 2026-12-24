@@ -105,34 +105,56 @@ impl LogicalRewriteRule for FoldConstant {
         expr: OptExpr,
         ctx: &mut RewriteContext,
     ) -> Result<RewriteResult, SqlCompileError> {
-        let control = ctx.control_view();
-        let work = CompileCheckpoints::try_new(&control, CompilePhase::Validate)?;
+        let mut memo = HashMap::new();
+        rewrite_operator_scalars(expr, ctx, |arena, id, work| {
+            fold_scalar_id(arena, id, ctx, &mut memo, work)
+        })
+    }
+}
 
-        let OptExpr {
-            mut op,
-            children,
-            required_output_columns,
-        } = expr;
+/// Both normalization rules cover the same operator fields. Each supplies
+/// its own scalar traversal and memoization policy.
+pub(super) fn rewrite_operator_scalars(
+    expr: OptExpr,
+    ctx: &RewriteContext<'_>,
+    rewrite: impl FnMut(
+        &mut ScalarArena,
+        ScalarId,
+        &mut CompileCheckpoints<'_>,
+    ) -> Result<ScalarId, SqlCompileError>,
+) -> Result<RewriteResult, SqlCompileError> {
+    let control = ctx.control_view();
+    let work = CompileCheckpoints::try_new(&control, CompilePhase::Validate)?;
 
-        let arena = ctx.scalar_arena();
-        let changed = {
-            let mut arena = arena.borrow_mut();
-            let mut folder = ConstantFolder::new(&mut arena, ctx, work);
-            let changed = folder.fold_operator(&mut op)?;
-            folder.work.finish()?;
-            changed
+    let OptExpr {
+        mut op,
+        children,
+        required_output_columns,
+    } = expr;
+
+    let arena = ctx.scalar_arena();
+    let changed = {
+        let mut arena = arena.borrow_mut();
+        let mut folder = OperatorScalars {
+            arena: &mut arena,
+            ctx,
+            work,
+            rewrite,
         };
+        let changed = folder.fold_operator(&mut op)?;
+        folder.work.finish()?;
+        changed
+    };
 
-        let expr = OptExpr {
-            op,
-            children,
-            required_output_columns,
-        };
-        if changed {
-            Ok(RewriteResult::Changed(expr))
-        } else {
-            Ok(RewriteResult::Unchanged)
-        }
+    let expr = OptExpr {
+        op,
+        children,
+        required_output_columns,
+    };
+    if changed {
+        Ok(RewriteResult::Changed(expr))
+    } else {
+        Ok(RewriteResult::Unchanged)
     }
 }
 
@@ -152,31 +174,23 @@ fn admit_parent(
     Ok(())
 }
 
-/// Traverse shared scalar nodes once per operator. Evaluation outcomes have
-/// their own cache in the rewrite context, keyed by the rebuilt input.
-struct ConstantFolder<'a, 'context, 'control> {
+struct OperatorScalars<'a, 'context, 'control, F> {
     arena: &'a mut ScalarArena,
     ctx: &'context RewriteContext<'context>,
-    memo: HashMap<ScalarId, ScalarId>,
+    rewrite: F,
     work: CompileCheckpoints<'control>,
 }
 
-impl<'a, 'context, 'control> ConstantFolder<'a, 'context, 'control> {
-    fn new(
-        arena: &'a mut ScalarArena,
-        ctx: &'context RewriteContext<'context>,
-        work: CompileCheckpoints<'control>,
-    ) -> Self {
-        Self {
-            arena,
-            ctx,
-            memo: HashMap::new(),
-            work,
-        }
-    }
-
+impl<F> OperatorScalars<'_, '_, '_, F>
+where
+    F: FnMut(
+        &mut ScalarArena,
+        ScalarId,
+        &mut CompileCheckpoints<'_>,
+    ) -> Result<ScalarId, SqlCompileError>,
+{
     fn fold_slot(&mut self, slot: &mut ScalarId) -> Result<bool, SqlCompileError> {
-        let folded = fold_scalar_id(self.arena, *slot, self.ctx, &mut self.memo, &mut self.work)?;
+        let folded = (self.rewrite)(self.arena, *slot, &mut self.work)?;
         let changed = folded != *slot;
         *slot = folded;
         Ok(changed)
@@ -208,7 +222,7 @@ impl<'a, 'context, 'control> ConstantFolder<'a, 'context, 'control> {
         Ok(changed)
     }
 
-    /// Fold every scalar field carried by one operator.
+    /// Rewrite every scalar field carried by one operator.
     ///
     /// The match is exhaustive on purpose: adding a scalar-bearing operator
     /// must be a compile error here, not a silently-skipped field. The covered
@@ -397,9 +411,9 @@ impl<'a, 'context, 'control> ConstantFolder<'a, 'context, 'control> {
 
 /// Whether an operator carries at least one scalar field.
 ///
-/// Kept in lockstep with `ConstantFolder::fold_operator`; both matches are
+/// Kept in lockstep with `OperatorScalars::fold_operator`; both matches are
 /// exhaustive so a new operator cannot slip past either one.
-fn operator_has_scalars(op: &Operator) -> bool {
+pub(super) fn operator_has_scalars(op: &Operator) -> bool {
     match op {
         Operator::LogicalScan(scan) | Operator::PhysicalScan(scan) => !scan.predicates.is_empty(),
         Operator::LogicalFilter(_) | Operator::PhysicalFilter(_) => true,
@@ -558,7 +572,22 @@ fn fold_scalar_uncached(
 
     // Post-order: children first, so a node only ever sees already-folded
     // children and "all children are literals" is decidable locally.
-    match &mut node {
+    rewrite_children(&mut node, |child| {
+        fold_scalar_id(arena, child, ctx, memo, work)
+    })?;
+
+    // Re-intern with the rebuilt children, keeping this node's own type
+    // metadata. `intern` may canonicalize commutative operand order, so the
+    // fold step below reads the children back out of the arena.
+    let rebuilt = arena.intern_observed(node, value_type, work.control())?;
+    Ok(try_fold_node_current(arena, rebuilt, ctx, work)?.unwrap_or(rebuilt))
+}
+
+pub(super) fn rewrite_children(
+    node: &mut ScalarNode,
+    mut rewrite: impl FnMut(ScalarId) -> Result<ScalarId, SqlCompileError>,
+) -> Result<(), SqlCompileError> {
+    match node {
         ScalarNode::ColumnRef(_)
         | ScalarNode::StaticMark
         | ScalarNode::LocalValue(_)
@@ -571,22 +600,22 @@ fn fold_scalar_uncached(
             body: right,
             ..
         } => {
-            *left = fold_scalar_id(arena, *left, ctx, memo, work)?;
-            *right = fold_scalar_id(arena, *right, ctx, memo, work)?;
+            *left = rewrite(*left)?;
+            *right = rewrite(*right)?;
         }
         ScalarNode::Cast { child, .. } | ScalarNode::IsNull { child, .. } => {
-            *child = fold_scalar_id(arena, *child, ctx, memo, work)?;
+            *child = rewrite(*child)?;
         }
         ScalarNode::Nested(child) => {
-            *child = fold_scalar_id(arena, *child, ctx, memo, work)?;
+            *child = rewrite(*child)?;
         }
         ScalarNode::FunctionCall { args, .. } => {
             for arg in args.iter_mut() {
-                *arg = fold_scalar_id(arena, *arg, ctx, memo, work)?;
+                *arg = rewrite(*arg)?;
             }
         }
         ScalarNode::LambdaFunction { body, .. } | ScalarNode::Lambda { body, .. } => {
-            *body = fold_scalar_id(arena, *body, ctx, memo, work)?;
+            *body = rewrite(*body)?;
         }
         ScalarNode::AggregateCall {
             args,
@@ -595,13 +624,13 @@ fn fold_scalar_uncached(
             ..
         } => {
             if let Some(predicate) = filter {
-                *predicate = fold_scalar_id(arena, *predicate, ctx, memo, work)?;
+                *predicate = rewrite(*predicate)?;
             }
             for arg in args.iter_mut() {
-                *arg = fold_scalar_id(arena, *arg, ctx, memo, work)?;
+                *arg = rewrite(*arg)?;
             }
             for key in order_by.iter_mut() {
-                key.expr = fold_scalar_id(arena, key.expr, ctx, memo, work)?;
+                key.expr = rewrite(key.expr)?;
             }
         }
         ScalarNode::WindowCall {
@@ -612,13 +641,13 @@ fn fold_scalar_uncached(
             ..
         } => {
             for arg in args.iter_mut() {
-                *arg = fold_scalar_id(arena, *arg, ctx, memo, work)?;
+                *arg = rewrite(*arg)?;
             }
             for expr in partition_by.iter_mut() {
-                *expr = fold_scalar_id(arena, *expr, ctx, memo, work)?;
+                *expr = rewrite(*expr)?;
             }
             for key in function_order_by.iter_mut().chain(order_by) {
-                key.expr = fold_scalar_id(arena, key.expr, ctx, memo, work)?;
+                key.expr = rewrite(key.expr)?;
             }
         }
         ScalarNode::Case {
@@ -628,23 +657,19 @@ fn fold_scalar_uncached(
             ..
         } => {
             if let Some(operand) = operand {
-                *operand = fold_scalar_id(arena, *operand, ctx, memo, work)?;
+                *operand = rewrite(*operand)?;
             }
             for (when, then) in when_then.iter_mut() {
-                *when = fold_scalar_id(arena, *when, ctx, memo, work)?;
-                *then = fold_scalar_id(arena, *then, ctx, memo, work)?;
+                *when = rewrite(*when)?;
+                *then = rewrite(*then)?;
             }
             if let Some(else_expr) = else_expr {
-                *else_expr = fold_scalar_id(arena, *else_expr, ctx, memo, work)?;
+                *else_expr = rewrite(*else_expr)?;
             }
         }
     }
 
-    // Re-intern with the rebuilt children, keeping this node's own type
-    // metadata. `intern` may canonicalize commutative operand order, so the
-    // fold step below reads the children back out of the arena.
-    let rebuilt = arena.intern_observed(node, value_type, work.control())?;
-    Ok(try_fold_node_current(arena, rebuilt, ctx, work)?.unwrap_or(rebuilt))
+    Ok(())
 }
 
 fn has_strict_constant_null(

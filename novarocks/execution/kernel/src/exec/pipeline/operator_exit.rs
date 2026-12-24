@@ -79,7 +79,7 @@ pub(crate) fn exit_waker(readiness: &Arc<Observable>) -> Waker {
     Waker::from(Arc::new(ExitWake(Arc::clone(readiness))))
 }
 
-// Design: ADR-0383 (docs/adr/ADR-0383-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)
+// Design: ADR-0384 (docs/adr/ADR-0384-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)
 /// One exiting operator's registration on the shared object it waits for.
 #[derive(Default)]
 pub(crate) struct ExitWait(Option<(Waker, ObserverSubscription)>);

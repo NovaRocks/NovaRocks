@@ -71,7 +71,6 @@ fn local_required_scope_fixture() -> (Fragment, RuntimeFilter, NodeId) {
         read,
         selection_digest: metadata.selection_digest,
         schema: metadata.schema.clone(),
-        predicate_guarantees: metadata.predicate_guarantees.clone(),
         provided_properties: metadata.provided_properties.clone(),
     });
     producer.target = RuntimeFilterProducerTarget::JoinBuildPresence;

@@ -23,17 +23,43 @@ use hyper::http::{Request, Response};
 use std::time::Duration;
 
 const SHORT: RpcMethod = RpcMethod::GetFinalTaskInfo;
+const LONG: RpcMethod = RpcMethod::SubscribeTaskStatus;
 
-fn request() -> Request<BoxBody> {
+#[derive(Default)]
+struct OpenStreams(std::sync::atomic::AtomicI64);
+
+impl OpenStreams {
+    fn count(&self) -> i64 {
+        self.0.load(std::sync::atomic::Ordering::Acquire)
+    }
+}
+
+impl RpcTransportObserver for OpenStreams {
+    fn lane_streams(&self, lane: RpcLane, direction: StreamDirection, delta: i64) {
+        assert_eq!(
+            (lane, direction),
+            (RpcLane::Observation, StreamDirection::Outgoing)
+        );
+        self.0.fetch_add(delta, std::sync::atomic::Ordering::AcqRel);
+    }
+}
+
+fn request(method: RpcMethod) -> Request<BoxBody> {
     Request::builder()
         .method("POST")
-        .uri(SHORT.contract().path)
+        .uri(method.contract().path)
         .body(tonic::body::empty_body())
         .unwrap()
 }
 
 #[tokio::test]
 async fn a_full_h2_peer_postpones_stream_open_after_tower_handoff() {
+    for method in [SHORT, LONG] {
+        full_h2_peer_postpones(method).await;
+    }
+}
+
+async fn full_h2_peer_postpones(method: RpcMethod) {
     tokio::time::timeout(Duration::from_secs(5), async {
         let (client, server) = tokio::io::duplex(64 * 1024);
         let mut socket = Some(client);
@@ -52,7 +78,10 @@ async fn a_full_h2_peer_postpones_stream_open_after_tower_handoff() {
         let (channel, server) = tokio::join!(endpoint.connect_with_connector(connector), handshake);
         let mut server = server.unwrap();
         let mut ping = server.ping_pong().unwrap();
-        let admission = RpcTransportAdmission::coordinator(None).unwrap();
+        let streams = Arc::new(OpenStreams::default());
+        let admission = RpcTransportAdmission::coordinator(Some(streams.clone())).unwrap();
+        // Subscriptions stay visible in the stream metric without a position.
+        let counted = |calls: i64| if method == LONG { calls } else { 0 };
         let lane = RpcLaneChannel::new(channel.unwrap(), RpcLane::Observation, Some(&admission));
         let active = || {
             admission.coordinator_outgoing_snapshot().unwrap().requests
@@ -60,14 +89,14 @@ async fn a_full_h2_peer_postpones_stream_open_after_tower_handoff() {
         };
 
         let mut submitted = 0;
-        let mut first = lane.select_local_call().reserve(SHORT).await.unwrap();
-        let mut reply = first.submit(request(), |_| Ok(()), || submitted += 1);
+        let mut first = lane.select_local_call().reserve(method).await.unwrap();
+        let mut reply = first.submit(request(method), |_| Ok(()), || submitted += 1);
         assert_eq!(submitted, 1);
         let (request_one, mut response) = tokio::select! {
             request = server.accept() => request.unwrap().unwrap(),
             result = &mut reply => panic!("reply before request: {result:?}"),
         };
-        assert_eq!(request_one.uri().path(), SHORT.contract().path);
+        assert_eq!(request_one.uri().path(), method.contract().path);
         let mut first_stream = response.send_response(Response::new(()), false).unwrap();
         let first_reply = tokio::select! {
             result = reply => result.unwrap(),
@@ -75,8 +104,10 @@ async fn a_full_h2_peer_postpones_stream_open_after_tower_handoff() {
         };
         assert_eq!(active(), 1, "headers must not release the response holder");
 
-        // Exhaust only the local routing positions. A short read has
-        // its own physical group and should still reach the SDK.
+        assert_eq!(streams.count(), counted(1));
+
+        // Exhaust only the local positions. An observation takes none of
+        // them and should still reach the SDK.
         let _local = lane
             .gate
             .semaphore
@@ -84,14 +115,15 @@ async fn a_full_h2_peer_postpones_stream_open_after_tower_handoff() {
             .acquire_many_owned(u32::try_from(lane.stream_limit()).unwrap())
             .await
             .unwrap();
-        let mut second = lane.select_local_call().reserve(SHORT).await.unwrap();
+        let mut second = lane.select_local_call().reserve(method).await.unwrap();
         assert_eq!(submitted, 1, "local readiness did not submit");
-        let mut second_reply = second.submit(request(), |_| Ok(()), || submitted += 1);
+        let mut second_reply = second.submit(request(method), |_| Ok(()), || submitted += 1);
         assert_eq!(
             submitted, 2,
             "already handed to Tonic before opening a stream"
         );
         assert_eq!(active(), 2);
+        assert_eq!(streams.count(), counted(2));
         // Require a complete transport round trip while the peer advertises
         // a single open stream. No wall-clock delay stands in for progress.
         tokio::select! {
@@ -104,7 +136,7 @@ async fn a_full_h2_peer_postpones_stream_open_after_tower_handoff() {
             request = server.accept() => request.unwrap().unwrap(),
             result = &mut second_reply => panic!("reply before second stream: {result:?}"),
         };
-        assert_eq!(request_two.uri().path(), SHORT.contract().path);
+        assert_eq!(request_two.uri().path(), method.contract().path);
         response.send_response(Response::new(()), true).unwrap();
         let second_reply = tokio::select! {
             result = second_reply => result.unwrap(),
@@ -116,6 +148,7 @@ async fn a_full_h2_peer_postpones_stream_open_after_tower_handoff() {
         assert_eq!(active(), 1);
         drop(second_reply);
         assert_eq!(active(), 0);
+        assert_eq!(streams.count(), 0);
     })
     .await
     .expect("the H2 exchange must progress");
@@ -123,6 +156,12 @@ async fn a_full_h2_peer_postpones_stream_open_after_tower_handoff() {
 
 #[tokio::test]
 async fn ready_isolated_call_cannot_submit_after_close() {
+    for method in [SHORT, LONG] {
+        ready_call_cannot_submit_after_close(method).await;
+    }
+}
+
+async fn ready_call_cannot_submit_after_close(method: RpcMethod) {
     let admission = RpcTransportAdmission::coordinator(None).unwrap();
     let channel = tonic::transport::Endpoint::from_static("http://test.invalid").connect_lazy();
     let lane = RpcLaneChannel::new(channel, RpcLane::Observation, Some(&admission));
@@ -133,10 +172,14 @@ async fn ready_isolated_call_cannot_submit_after_close() {
         .acquire_many_owned(u32::try_from(lane.stream_limit()).unwrap())
         .await
         .unwrap();
-    let mut ready = lane.select_local_call().reserve(SHORT).await.unwrap();
+    let mut ready = lane.select_local_call().reserve(method).await.unwrap();
     admission.close_coordinator_outgoing().unwrap();
     let result = ready
-        .submit(request(), |_| Ok(()), || panic!("closed before submission"))
+        .submit(
+            request(method),
+            |_| Ok(()),
+            || panic!("closed before submission"),
+        )
         .await;
     assert!(result.is_err());
     assert!(

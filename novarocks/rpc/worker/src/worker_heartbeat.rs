@@ -79,9 +79,9 @@ impl WorkerHeartbeatResponder {
 fn reported_state(state: WorkerServingState) -> Result<proto::WorkerReportedState, tonic::Status> {
     match state {
         WorkerServingState::Running => Ok(proto::WorkerReportedState::Running),
-        WorkerServingState::Draining | WorkerServingState::StoppingBeforeReady => {
-            Ok(proto::WorkerReportedState::Draining)
-        }
+        WorkerServingState::ShuttingDown
+        | WorkerServingState::Draining
+        | WorkerServingState::StoppingBeforeReady => Ok(proto::WorkerReportedState::Draining),
         WorkerServingState::Starting => Err(tonic::Status::unavailable(
             "the Worker has not completed startup",
         )),
@@ -143,6 +143,7 @@ mod tests {
             .expect_err("an exact heartbeat cannot attest startup before publication");
         assert_eq!(starting.code(), tonic::Code::Unavailable);
         for state in [
+            WorkerServingState::ShuttingDown,
             WorkerServingState::Draining,
             WorkerServingState::StoppingBeforeReady,
         ] {

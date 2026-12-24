@@ -20,18 +20,10 @@ use super::node_execution::{field, marked, wait};
 use super::*;
 use crate::scenarios::task_creation::RawBackendSession;
 use novarocks_observation_markers as mark;
-use std::collections::BTreeMap;
 
 mod single_stream;
 
-// The selected control-rpc fixture gives each of four physical connections two
-// long stream positions. No assumption about scheduler affinity is needed.
-const BASE: usize = 4;
-const SLOTS: usize = 2;
-const K: usize = BASE * SLOTS;
-const CANDIDATES: usize = K * REQUIRED_BACKENDS + 1;
 const SILENT: &str = "SELECT sleep(25) FROM TABLE(sequence(1, 1))";
-const HELD: &str = "SELECT sleep(15) FROM TABLE(sequence(1, 1))";
 const A: Duration = Duration::from_millis(REMOTE_CLEANUP_TIMEOUT_MS + 2000);
 const OPEN: Duration = Duration::from_secs(5);
 
@@ -47,8 +39,12 @@ impl Scenario for SubscriptionLiveness {
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::container(file!())
             .with_workers(REQUIRED_BACKENDS)
-            .with_observation(ScenarioObservation::Prelaunch("Authorize original SQL, subscription pool and per-connection server observations"))
-            .with_observation(ScenarioObservation::DuringExecution("Match stream generations, admission, extra connections and Data proxy bytes to the verified BE process"));
+            .with_observation(ScenarioObservation::Prelaunch(
+                "Authorize original SQL and per-connection server observations",
+            ))
+            .with_observation(ScenarioObservation::DuringExecution(
+                "Match stream generations and Data proxy bytes to the verified BE process",
+            ));
         for path in [
             "src/scenarios/query_concurrency.rs",
             "src/scenarios/query_concurrency/node_execution.rs",
@@ -67,16 +63,12 @@ impl Scenario for SubscriptionLiveness {
         "query-concurrency/subscription-liveness"
     }
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
-        let mut launch = fault_launch_config(CANDIDATES + 1, REMOTE_CLEANUP_TIMEOUT_MS);
-        // Max simultaneous sleepers on a BE plus the independent short read.
+        let mut launch = fault_launch_config(1, REMOTE_CLEANUP_TIMEOUT_MS);
         for edit in &mut launch.config_overlay.role_overrides {
             // The BE must abandon its unobserved execution before the FE
             // gives up reconnecting and sends Abort over the live Control path.
             if edit.key == "query.remote-task.max-error-duration" {
                 edit.value = Some("10s".into());
-            }
-            if edit.key == "novarocks.runtime.pipeline-exec-thread-pool-thread-num" {
-                edit.value = Some((K + 2).to_string());
             }
         }
         Ok(launch)
@@ -88,13 +80,8 @@ impl Scenario for SubscriptionLiveness {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        // Only the first statement is granted FE exchange-open receipts.
-        // Reserve it for the partition, even though capacity runs first.
-        let candidates = std::iter::once(spec(SILENT))
-            .chain((0..CANDIDATES).map(|_| spec(HELD)))
-            .collect();
         Ok(Some(self.intent.freeze_subscription_liveness(
-            candidates,
+            vec![spec(SILENT)],
             cluster_size,
             deadline,
         )?))
@@ -102,8 +89,6 @@ impl Scenario for SubscriptionLiveness {
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
         let baseline = query_resources(context)?;
-        self.capacity(context)?;
-        await_resource_convergence(context, &baseline)?;
         single_stream::run(context)?;
         await_resource_convergence(context, &baseline)?;
         self.silence(context, &baseline)?;
@@ -153,165 +138,7 @@ impl Held {
     }
 }
 
-fn pool(line: &str, backend: &str, event: &str) -> bool {
-    marked(line, mark::SUBSCRIPTION_POOL_EVENT)
-        && field(line, "backend") == Some(backend)
-        && field(line, "event") == Some(event)
-}
-
-fn originals_live(context: &mut ScenarioContext, held: &[Held]) -> Result<()> {
-    let state = coordinator_state(context)?;
-    let governance = &state.workload.governance;
-    ensure!(
-        governance.admitted_queries == held.len()
-            && governance.queued_queries == 0
-            && governance.peak_queued_queries == 0,
-        "capacity used the admission queue: {}",
-        state.diagnostic()
-    );
-    for index in 0..REQUIRED_BACKENDS {
-        let log = context.handle().be_log_contents(index)?;
-        for original in held.iter().filter(|item| item.stream.index == index) {
-            ensure!(
-                matches!(
-                    original.query.done.try_recv(),
-                    Err(mpsc::TryRecvError::Empty)
-                ) && !original.stream.exited(&log)?
-                    && !log.lines().any(|l| original
-                        .stream
-                        .matches(l, mark::NODE_EXECUTION_RELEASE_APPLIED))
-                    && context.handle().i4_node_execution_records(
-                        index,
-                        &original.selected.token,
-                        1
-                    )?[0]
-                        .is_none(),
-                "original node execution left before pressure ended: {:?}",
-                original.stream
-            );
-        }
-    }
-    Ok(())
-}
-
 impl SubscriptionLiveness {
-    fn capacity(&self, context: &mut ScenarioContext) -> Result<()> {
-        let mut held = Vec::new();
-        let mut groups = BTreeMap::<String, Vec<Stream>>::new();
-        let extra = loop {
-            if !held.is_empty() {
-                originals_live(context, &held)?;
-            }
-            let item = Held::open(context, self.intent.take(1 + held.len())?)?;
-            let stream = item.stream.clone();
-            held.push(item);
-            let group = groups.entry(stream.backend.clone()).or_default();
-            if group.len() == K {
-                let mut counts = BTreeMap::<(u64, std::net::SocketAddr), usize>::new();
-                for s in group.iter() {
-                    ensure!(s.index == stream.index, "placement moved");
-                    *counts.entry((s.connection, s.peer)).or_default() += 1;
-                }
-                ensure!(
-                    counts.len() == BASE
-                        && counts.values().all(|n| *n == SLOTS)
-                        && !counts.contains_key(&(stream.connection, stream.peer)),
-                    "extra node execution reused or replaced a base connection: {counts:?}, {stream:?}"
-                );
-                break stream;
-            }
-            group.push(stream);
-        };
-        originals_live(context, &held)?;
-        let since = Instant::now();
-        let log = context.handle().fe_log_contents()?;
-        let extension = |line: &str, event: &str| {
-            pool(line, &extra.backend, event)
-                && field(line, "slot").and_then(|s| s.parse::<usize>().ok()) == Some(BASE)
-        };
-        ensure!(
-            log.lines().any(|l| extension(l, "expanded"))
-                && !log.lines().any(|l| extension(l, "contracted")),
-            "missing live extension for {extra:?}"
-        );
-        let control = RawBackendSession::connect(context, extra.index, None, None)?;
-        ensure!(
-            control.backend.to_string() == extra.backend,
-            "Control probe reached another process"
-        );
-        // Analysis fetches real Task detail using short reads, independently
-        // of the long status streams. Verify the read on the pressured BE.
-        let mut session =
-            SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-        // A fresh analysis may land on any live worker. Keep probing while
-        // the original K+1 are all live and require a new read on that BE.
-        let short_reads = |log: &str| {
-            log.lines()
-                .filter(|l| pool(l, &extra.backend, "short_read"))
-                .count()
-        };
-        let before = short_reads(&log);
-        loop {
-            originals_live(context, &held)?;
-            let detail =
-                session.execute("EXPLAIN ANALYZE SELECT COUNT(*) FROM TABLE(sequence(1, 100))")?;
-            ensure!(
-                detail.is_result_set() && !detail.rows.is_empty(),
-                "analysis omitted its result"
-            );
-            if short_reads(&context.handle().fe_log_contents()?) > before {
-                break;
-            }
-            context.remaining("observe a fresh short read on the pressured BE")?;
-        }
-        while since.elapsed() < A + SAMPLE_INTERVAL {
-            originals_live(context, &held)?;
-            thread::sleep(
-                context
-                    .remaining("hold original streams across the abandonment interval")?
-                    .min(SAMPLE_INTERVAL),
-            );
-        }
-        originals_live(context, &held)?;
-        context.action(format!("verified {} simultaneous admissions, K={K}, extra {extra:?}, original Control and short read across {:?}",held.len(),since.elapsed()));
-        for original in held {
-            let stream = original.stream.clone();
-            let token = original.selected.token.clone();
-            assert_follow_up(&original.finish(context)??)?;
-            ensure!(
-                context
-                    .handle()
-                    .i4_node_execution_records(stream.index, &token, 1)?[0]
-                    .is_none(),
-                "capacity caused abandonment: {stream:?}"
-            );
-        }
-        loop {
-            let fe = context.handle().fe_log_contents()?;
-            ensure!(
-                !fe.lines().any(|l| marked(l, mark::SUBSCRIPTION_POOL_EVENT)
-                    && field(l, "event") == Some("expired")),
-                "an open expired during pressure"
-            );
-            let log = context.handle().be_log_contents(extra.index)?;
-            if fe.lines().any(|l| extension(l, "contracted"))
-                && log.lines().any(|l| {
-                    marked(l, mark::SUBSCRIPTION_CONNECTION_CLOSED) && extra.same_connection(l)
-                })
-            {
-                break;
-            }
-            wait(
-                context,
-                "observe extra slot reclamation and original socket closure",
-            )?;
-        }
-        context.action(format!(
-            "all typed results succeeded and extra connection retired: {extra:?}"
-        ));
-        Ok(())
-    }
-
     fn silence(
         &self,
         context: &mut ScenarioContext,

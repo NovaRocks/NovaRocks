@@ -40,11 +40,15 @@ use novarocks_execution::runtime::task::io::{
 };
 #[cfg(test)]
 use novarocks_execution_types::task_execution::identity::NodeExecutionRef;
-use novarocks_http_access::{NodeInfo, NodeInfoLifecycle};
+use novarocks_http_access::{
+    NodeInfo, NodeInfoLifecycle, NodeShutdownOutcome, RequestNodeShutdown,
+};
 use novarocks_node_management::management_http::{ManagementWork, MetricsHttpServer};
 use novarocks_node_management::role_stop::RoleStop;
 use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
-use novarocks_worker::{WorkerNodeRuntime, WorkerTaskControl};
+use novarocks_worker::{
+    ShutdownAnnouncement, WorkerNodeRuntime, WorkerShutdownHandle, WorkerTaskControl,
+};
 use novarocks_worker_execution::root_result_session::{RootProducerLimits, RootProducerPool};
 use novarocks_worker_execution::runtime_filter_envelope::WorkerRuntimeFilterEnvelopeIngress;
 use novarocks_worker_execution::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
@@ -236,6 +240,14 @@ pub struct WorkerApplicationHost {
     metrics_http_server: novarocks_node_management::management_http::PrimaryHttpServers,
     process_descriptor: WorkerProcessDescriptor,
     announce_task: WorkerAnnounceSupervisor,
+}
+
+fn node_shutdown(handle: WorkerShutdownHandle) -> RequestNodeShutdown {
+    Arc::new(move || match handle.announce() {
+        ShutdownAnnouncement::Announced => NodeShutdownOutcome::Announced,
+        ShutdownAnnouncement::AlreadyAnnounced => NodeShutdownOutcome::AlreadyAnnounced,
+        ShutdownAnnouncement::NotReady => NodeShutdownOutcome::NotReady,
+    })
 }
 
 impl fmt::Debug for WorkerApplicationHost {
@@ -776,6 +788,11 @@ impl WorkerApplicationHost {
         )
     }
 
+    /// The process state that this role announces to its observers.
+    pub fn serving_observation(&self) -> Arc<novarocks_worker::WorkerDrainState> {
+        self.worker_node.serving_observation()
+    }
+
     pub fn local_activity(&self) -> novarocks_worker::WorkerLocalActivity {
         self.worker_node.local_activity()
     }
@@ -1088,18 +1105,23 @@ impl WorkerApplicationHost {
                 process_descriptor.node_version().as_str().to_owned(),
                 environment.clone(),
                 false,
+                worker_process_id.to_string(),
                 started_at,
             )
-            .routes(metrics_access, {
-                let serving = Arc::clone(&serving);
-                move || {
-                    let state = serving.snapshot();
-                    NodeInfoLifecycle {
-                        started: state.started(),
-                        shutting_down: state.is_draining(),
+            .routes(
+                metrics_access,
+                {
+                    let serving = Arc::clone(&serving);
+                    move || {
+                        let state = serving.snapshot();
+                        NodeInfoLifecycle {
+                            started: state.started(),
+                            shutting_down: state.announces_shutdown(),
+                        }
                     }
-                }
-            });
+                },
+                Some(node_shutdown(services.worker_node.shutdown_handle())),
+            );
             metrics_http_server = Some(
                 novarocks_node_management::management_http::PrimaryHttpServers::start(&primary_http, || {
                     let work = ManagementWork::default();

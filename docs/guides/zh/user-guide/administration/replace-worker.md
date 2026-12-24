@@ -45,7 +45,7 @@ SELECT count(*),sum(amount) FROM lake.orders_check.sales;
 
 ## 一台节点缺席
 
-先确认另两台能承接现有负载，且持有所需 Catalog。若无法证明原工作结束，等原客户端结论并保留[排空记录](lifecycle.md)，不要强制删除 PID 文件。以下是维护窗口内在 be3 主机运行的同版重启步骤。使用原服务账户和已恢复的秘密环境。
+先确认另两台能承接现有负载，且持有所需 Catalog。仍有查询在运行时，优先用[平滑下线](lifecycle.md#平滑下线一台-worker)，等 be3 自己退出，再从下面的状态检查继续。`stop` 发送 SIGTERM，会中止 be3 正在参与的查询。若无法证明原工作结束，等原客户端结论并保留[排空记录](lifecycle.md)，不要强制删除 PID 文件。以下是维护窗口内在 be3 主机运行的同版重启步骤。使用原服务账户和已恢复的秘密环境。
 
 ```bash
 L=/opt/novarocks/bin/launcher

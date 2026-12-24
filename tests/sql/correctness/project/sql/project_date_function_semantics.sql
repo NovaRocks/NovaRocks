@@ -290,3 +290,83 @@ FROM ${case_db}.month_end_inputs ORDER BY id;
 SELECT id, IF(id < 4, hour(date_value), CAST(-1 AS bigint)),
        IF(id = 4, TRY(hour(date_value)), CAST(-1 AS bigint))
 FROM ${case_db}.month_end_inputs ORDER BY id;
+
+-- query 63
+-- @skip_result_check=true
+SET SESSION novarocks_disable_optimizer_rules = 'RewriteCalendarPreimage';
+
+-- query 64
+SELECT TRY(CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00') AS guarded,
+       IF(TRY(CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00'), 1 / (4 - id), 0) AS chosen
+FROM ${case_db}.month_end_inputs WHERE id = 4;
+
+-- query 65
+-- @explain_contains=year(date_value)
+SELECT id, TRY(year(date_value) = 1995) AS in_year
+FROM ${case_db}.month_end_inputs ORDER BY id;
+
+-- query 66
+SELECT id,
+       year(date_value) = 2024 AS this_year,
+       date_trunc('month', date_value) = DATE '2024-02-15' AS impossible,
+       NOT (date_trunc('month', date_value) = DATE '2024-02-15') AS possible,
+       year(date_value) NOT IN (2024, NULL) AS excluded
+FROM ${case_db}.month_end_inputs ORDER BY id;
+
+-- query 67
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT id FROM ${case_db}.month_end_inputs
+WHERE date_trunc('month', date_trunc('hour', date_value)) = DATE '2024-02-15';
+
+-- query 68
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT id FROM ${case_db}.month_end_inputs
+WHERE date_trunc('hour', date_value) IS NULL;
+
+-- query 69
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
+SELECT CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00' AS ordinary
+FROM ${case_db}.month_end_inputs WHERE id = 4;
+
+-- query 70
+-- @skip_result_check=true
+SET SESSION novarocks_disable_optimizer_rules = '';
+
+-- query 71
+SELECT TRY(CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00') AS guarded,
+       IF(TRY(CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00'), 1 / (4 - id), 0) AS chosen
+FROM ${case_db}.month_end_inputs WHERE id = 4;
+
+-- query 72
+-- @explain_not_contains=year(
+-- @explain_contains=1995-01-01 <= date_value
+-- @explain_contains=date_value < 1996-01-01
+SELECT id, TRY(year(date_value) = 1995) AS in_year
+FROM ${case_db}.month_end_inputs ORDER BY id;
+
+-- query 73
+SELECT id,
+       year(date_value) = 2024 AS this_year,
+       date_trunc('month', date_value) = DATE '2024-02-15' AS impossible,
+       NOT (date_trunc('month', date_value) = DATE '2024-02-15') AS possible,
+       year(date_value) NOT IN (2024, NULL) AS excluded
+FROM ${case_db}.month_end_inputs ORDER BY id;
+
+-- query 74
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT id FROM ${case_db}.month_end_inputs
+WHERE date_trunc('month', date_trunc('hour', date_value)) = DATE '2024-02-15';
+
+-- query 75
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT id FROM ${case_db}.month_end_inputs
+WHERE date_trunc('hour', date_value) IS NULL;
+
+-- The same comparison can use the date range outside TRY. Its protected
+-- occurrence must still evaluate the overflowing midnight cast.
+
+-- query 76
+-- @explain_contains=1995-01-02 <= date_value
+SELECT CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00' AS ordinary,
+       TRY(CAST(date_value AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00') AS guarded
+FROM ${case_db}.month_end_inputs WHERE id = 4;

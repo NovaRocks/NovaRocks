@@ -133,7 +133,6 @@ pub fn inspect_ordered_scan_source(source: &SqlAuthoredPhysicalPlan) -> usize {
                 assert_eq!(relation.schema().len(), 1);
                 assert_eq!(relation.schema()[0].ty.data_type().clone(), DataType::Int32);
                 assert!(relation.schema()[0].ty.nullable());
-                assert!(relation.predicate_guarantees().is_empty());
                 for (ordinal, id) in residuals.iter().enumerate() {
                     let unit = fragment.unit(node.id).unwrap();
                     let e = unit.definition(unit.root(*id).unwrap().definition).unwrap();

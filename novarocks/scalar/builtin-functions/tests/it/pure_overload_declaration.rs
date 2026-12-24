@@ -199,6 +199,44 @@ fn prefixes(
 }
 
 #[test]
+fn aggregate_declaration_has_no_scalar_preimage() {
+    let catalog = catalog();
+    let control = DeclarationControl::default();
+    let call = catalog
+        .resolve_bound_user(
+            "count",
+            FunctionKind::Aggregate,
+            FunctionBindingRequest {
+                arguments: &[],
+                logical_argument_count: 0,
+                expected_result_type: None,
+            },
+            &control,
+        )
+        .unwrap();
+    let declaration = catalog
+        .pure_overload_declaration_observed(
+            &call.function_id,
+            call.kind,
+            &call.selected.overload,
+            &control,
+        )
+        .unwrap();
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
+        &control,
+        CompilePhase::FunctionSpecialization,
+    )
+    .unwrap();
+    assert!(
+        declaration
+            .bind_preimage(&call.selected, 0, &[], &mut work)
+            .unwrap()
+            .is_none()
+    );
+    work.finish().unwrap();
+}
+
+#[test]
 fn pure_declaration_actual_installed_kinds_have_independent_abi_and_complete_base_effects() {
     let catalog = catalog();
     for name in [

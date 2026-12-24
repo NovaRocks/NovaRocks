@@ -17,11 +17,13 @@
 
 //! Inspect the private pool generation, stream position and exact Tonic handoff.
 
+use super::super::cold_dial::ObservationPeer;
 use super::super::{RpcEndpoint, RpcEndpointDomain, RpcLane, RpcLaneChannel, WorkerCalls};
 use super::*;
 use novarocks_cluster_types::testkit::worker_process_id;
-use novarocks_rpc_transport::rpc_lane::coordinator_lane_connections;
-use std::time::Duration;
+use novarocks_rpc_codec::rpc::CoordinatorRpcLane;
+use novarocks_rpc_transport::rpc_lane::{STREAMS_PER_CONNECTION, coordinator_lane_connections};
+use std::{collections::BTreeMap, time::Duration};
 
 const SHORT: RpcMethod = RpcMethod::GetFinalTaskInfo;
 const FILTER: RpcMethod = RpcMethod::FetchTaskDynamicFilters;
@@ -109,107 +111,71 @@ fn publish(client: &Client, method: RpcMethod, queue: usize) -> CachedRpcChannel
         .unwrap()
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_waiting_subscription_observes_a_later_sibling_publication() {
-    let runtime = WorkerCalls::new(tokio::runtime::Handle::current());
-    let client = client(&runtime, "127.0.0.1:1".parse().unwrap());
-    let key = client.channel_key(LONG).unwrap();
-    let mut held = Vec::new();
-    for _ in 1..coordinator_lane_connections(key.lane) {
-        let lane = publish(&client, LONG, 128);
-        for _ in 0..lane.channel().stream_limit() {
-            held.push(
-                lane.channel()
-                    .select_local_call()
-                    .reserve(LONG)
-                    .await
-                    .unwrap(),
-            );
-        }
-    }
-    let slot = runtime.select_slot(&key).unwrap();
-    let initial = runtime.reserve_test_dial(slot).unwrap();
-    assert!(initial.job.is_some());
-    let mut opening = Box::pin(client.covered_subscription_for_test());
-    assert!(futures::poll!(&mut opening).is_pending());
-    let connection = tonic::transport::Endpoint::from_static("http://127.0.0.1:1").connect_lazy();
-    let ready = initial
-        .publish(
-            &runtime,
-            RpcLaneChannel::new(
-                connection,
-                RpcLane::Observation,
-                Some(runtime.transport_admission()),
-            ),
-        )
-        .unwrap();
-    let (_, acquired) = timeout_at(Instant::now() + Duration::from_secs(1), opening)
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(ready.same_generation_for_test(&acquired));
-    drop(held);
-    runtime.close_rpc_outgoing().unwrap();
-}
-
+/// Subscriptions are bounded by the statements that own them. A connection
+/// carries more than the local stream positions allow, short reads keep their
+/// own connection and a replaced connection only affects later openings.
 #[tokio::test]
-async fn every_long_slot_can_fill_and_release_a_non_primary_waiter() {
-    let runtime = WorkerCalls::new(tokio::runtime::Handle::current());
-    let client = client(&runtime, "127.0.0.1:1".parse().unwrap());
-    let connections = coordinator_lane_connections(client.channel_key(LONG).unwrap().lane);
-    let mut held = Vec::new();
-    for _ in 0..connections {
-        let lane = publish(&client, LONG, 128);
-        for _ in 0..lane.channel().stream_limit() {
-            held.push(
-                lane.channel()
-                    .select_local_call()
-                    .reserve(LONG)
-                    .await
-                    .unwrap(),
-            );
+async fn a_fixed_pool_carries_every_subscription_across_a_connection_replacement() {
+    ObservationPeer::run(async |runtime, peer| {
+        let pool = coordinator_lane_connections(CoordinatorRpcLane::Observation);
+        let mut held = Vec::new();
+        for _ in 0..=pool * STREAMS_PER_CONNECTION {
+            let mut stream = peer.open().await;
+            stream.advance(1).await;
+            held.push(stream);
         }
-    }
-    let key = client.channel_key(LONG).unwrap();
-    let expanding = runtime.open_subscription(key.clone()).unwrap();
-    let crate::data_runtime::SubscriptionRoute::Dial(expansion, _) = expanding.route().unwrap()
-    else {
-        panic!("no free base position")
-    };
-    assert_eq!(expansion.wait.slot().index, connections);
+        let mut connections = BTreeMap::new();
+        for stream in &held {
+            *connections.entry(stream.connection).or_insert(0) += 1;
+        }
+        assert_eq!(connections.len(), pool);
+        assert!(connections.values().any(|&n| n > STREAMS_PER_CONNECTION));
+        for stream in &mut held {
+            stream.advance(2).await;
+        }
 
-    let mut opening = Box::pin(client.covered_subscription_for_test());
-    assert!(futures::poll!(&mut opening).is_pending());
-
-    let short = publish(&client, SHORT, 1);
-    let deadline = Instant::now() + Duration::from_secs(5);
-    for method in [SHORT, FILTER] {
-        let (_, acquired) = client.ready_call(method, deadline).await.unwrap();
-        assert!(short.same_generation_for_test(&acquired));
-    }
-    drop(held.pop());
-    let (_, acquired) = timeout_at(deadline, opening).await.unwrap().unwrap();
-    assert_eq!(acquired.slot().index, connections - 1);
-    drop(expanding);
-    drop(expansion.wait);
-    expansion
-        .job
-        .unwrap()
-        .finish(Err(ChannelAcquisitionError::retryable_network(
-            "fixture dial refused",
-        )));
-    drop(held);
-    for _ in 0..connections {
-        let slot = runtime
-            .select_slot(&client.channel_key(LONG).unwrap())
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut grpc = peer
+            .client
+            .grpc_for_short_read(SHORT, deadline)
+            .await
             .unwrap();
-        let lane = runtime.cached_channel(&slot).unwrap();
-        assert_eq!(
-            lane.channel().available_streams(),
-            lane.channel().stream_limit()
-        );
-    }
-    runtime.close_rpc_outgoing().unwrap();
+        let reply = grpc
+            .get_final_task_info(novarocks_proto::novarocks::GetFinalTaskInfoRequest::default())
+            .await
+            .unwrap_err();
+        assert_eq!(reply.code(), tonic::Code::FailedPrecondition);
+        assert!(!connections.contains_key(&peer.reads.recv().await.unwrap()));
+        drop(grpc);
+
+        let retired = held[0].connection;
+        assert!(runtime.invalidate_channel_if_current(&held[0].channel));
+        let mut replaced = 0;
+        for _ in 0..pool {
+            let mut stream = peer.open().await;
+            stream.advance(2).await;
+            assert_ne!(stream.connection, retired);
+            replaced += usize::from(!connections.contains_key(&stream.connection));
+            held.push(stream);
+        }
+        assert_eq!(replaced, 1);
+        for stream in &mut held {
+            stream.advance(3).await;
+        }
+
+        drop(held);
+        let admission = runtime.transport_admission();
+        loop {
+            let changed = admission.coordinator_outgoing_notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if admission.coordinator_outgoing_snapshot().unwrap().requests == [0; 4] {
+                break;
+            }
+            changed.await;
+        }
+    })
+    .await;
 }
 
 #[tokio::test(start_paused = true)]
@@ -239,7 +205,7 @@ async fn queue_expiry_cancellation_and_stale_ready_never_submit() {
             call,
             acquired,
             method: SHORT,
-            deadline: Some(if retire { deadline } else { Instant::now() }),
+            deadline: if retire { deadline } else { Instant::now() },
             submitted: Some(|| submitted.set(true)),
         };
         let request = http::Request::builder()
@@ -414,7 +380,7 @@ async fn opening_deadline_is_rechecked_after_ready_without_submitting() {
         call,
         acquired: lane,
         method: LONG,
-        deadline: Some(deadline),
+        deadline,
         submitted: Some(|| submitted.set(true)),
     };
     tokio::time::advance(Duration::from_secs(1)).await;

@@ -66,6 +66,7 @@ pub(super) fn contribute(
                     Ok(ScalarResultType::Declared { nullable: false })
                 }),
                 static_row_error: None,
+                preimage: None,
                 refine_effects: None,
                 implementation: ScalarImplementation::Row(RowKernelFactory::new(Extrema(
                     direction,

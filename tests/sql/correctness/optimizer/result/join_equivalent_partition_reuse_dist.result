@@ -46,8 +46,8 @@ PLAN FRAGMENT 2
 10:SCAN ${case_db}.a (alias=a) stats={rows=3002}
      TABLE: ${case_db}.a
      connector-filter scan=cr0 disposition=pruning-only
-       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-       connector-constraint occurrence=1 column=d_id ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+       connector-constraint occurrence=1 column=d_id ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: k, d_id
      min-max stats
      predicates: a.k IS NOT NULL AND a.d_id IS NOT NULL
@@ -62,7 +62,7 @@ PLAN FRAGMENT 3
 11:SCAN ${case_db}.b (alias=b) stats={rows=3003}
      TABLE: ${case_db}.b
      connector-filter scan=cr1 disposition=pruning-only
-       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: k, v
      min-max stats
      predicates: b.k IS NOT NULL
@@ -77,7 +77,7 @@ PLAN FRAGMENT 4
 12:SCAN ${case_db}.d (alias=d) stats={rows=1}
      TABLE: ${case_db}.d
      connector-filter scan=cr2 disposition=pruning-only
-       connector-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: id, name
      min-max stats
      predicates: d.id IS NOT NULL
@@ -92,7 +92,7 @@ PLAN FRAGMENT 5
 13:SCAN ${case_db}.c (alias=c) stats={rows=3003}
      TABLE: ${case_db}.c
      connector-filter scan=cr3 disposition=pruning-only
-       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: k, v
      min-max stats
      predicates: c.k IS NOT NULL
@@ -152,8 +152,8 @@ PLAN FRAGMENT 2
 10:SCAN ${case_db}.a (alias=a) stats={rows=3002}
      TABLE: ${case_db}.a
      connector-filter scan=cr0 disposition=pruning-only
-       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-       connector-constraint occurrence=1 column=d_id ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+       connector-constraint occurrence=1 column=d_id ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: k, d_id
      min-max stats
      predicates: a.k IS NOT NULL AND a.d_id IS NOT NULL
@@ -168,7 +168,7 @@ PLAN FRAGMENT 3
 11:SCAN ${case_db}.b (alias=b) stats={rows=3003}
      TABLE: ${case_db}.b
      connector-filter scan=cr1 disposition=pruning-only
-       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: k, v
      min-max stats
      predicates: b.k IS NOT NULL
@@ -183,7 +183,7 @@ PLAN FRAGMENT 4
 12:SCAN ${case_db}.d (alias=d) stats={rows=1}
      TABLE: ${case_db}.d
      connector-filter scan=cr2 disposition=pruning-only
-       connector-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: id, name
      min-max stats
      predicates: d.id IS NOT NULL
@@ -198,7 +198,7 @@ PLAN FRAGMENT 5
 13:SCAN ${case_db}.c (alias=c) stats={rows=3003}
      TABLE: ${case_db}.c
      connector-filter scan=cr3 disposition=pruning-only
-       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: k, v
      min-max stats
      predicates: c.k IS NOT NULL

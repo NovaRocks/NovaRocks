@@ -54,8 +54,7 @@ impl CoordinatorServingState {
         match self {
             Self::Starting => "inactive",
             Self::Ready => "active",
-            Self::Draining => "draining",
-            Self::Stopping => "shutting_down",
+            Self::Draining | Self::Stopping => "shutting_down",
         }
     }
 }

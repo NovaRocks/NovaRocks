@@ -15,6 +15,30 @@ sequential_reason = { kind = "derived" }
 catalogs = ["ice_rest"]
 sequential_reason = { kind = "derived" }
 
+[case_conditions.calendar_merge_conflict]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.calendar_metadata_append]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.calendar_row_delete_serializable]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.calendar_row_delete_snapshot]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.calendar_update_conflict]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
+[case_conditions.calendar_update_disjoint]
+catalogs = ["ice_rest"]
+sequential_reason = { kind = "derived" }
+
 [case_conditions.ctas_contracts]
 catalogs = ["ice_rest", "ice_rest_no_warehouse"]
 

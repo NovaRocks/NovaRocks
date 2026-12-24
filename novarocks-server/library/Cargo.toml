@@ -90,6 +90,8 @@ default = ["jemalloc"]
 jemalloc = ["dep:tikv-jemalloc-ctl", "dep:tikv-jemalloc-sys", "dep:tikv-jemallocator"]
 
 [dev-dependencies]
+futures.workspace = true
+novarocks-access-control-testkit.workspace = true
 tokio = { workspace = true, features = ["test-util", "io-util", "net"] }
 tokio-rustls.workspace = true
 rcgen.workspace = true

@@ -39,9 +39,8 @@ use crate::analysis::scalar_effects::ScalarEffectQuery;
 use crate::optimizer::operator::Operator;
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::rewrite::context::RewriteContext;
-use crate::optimizer::rewrite::phase::RewritePhase;
-use crate::optimizer::rewrite::pipeline::{RewritePipeline, RewriteStage};
-use crate::optimizer::rewrite::rules::fold_constant_rules;
+use crate::optimizer::rewrite::pipeline::RewritePipeline;
+use crate::optimizer::rewrite::registry::query_constant_fold_stage;
 use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode};
 use crate::optimizer::scalar_expr::{collect_column_ids_strict, is_true_literal, split_conjuncts};
 use crate::planner::logical::{LogicalPlanKind, LogicalPlanNode};
@@ -73,6 +72,7 @@ impl SqlAnalyzedQuery {
         };
         let mut scan = original_scan.clone();
         let mut arena = ScalarArena::with_constant_policy(self.constant_policy);
+        arena.bind_effect_environment(Arc::clone(&self.function_catalog), control)?;
         let plan = logical::try_to_optimizer_expr(original_filter, &mut arena, control)?;
         let Operator::LogicalFilter(filter) = &plan.op else {
             return Err(SqlCompileError::InvalidRequest(
@@ -90,12 +90,9 @@ impl SqlAnalyzedQuery {
         rewrite.set_function_catalog(Arc::clone(&self.function_catalog));
         rewrite.set_sealed_functions(Arc::clone(&self.sealed_functions));
         rewrite.set_scalar_arena(Rc::clone(&arena));
-        let folded = RewritePipeline::from_stages(vec![RewriteStage::new(
-            "ConstantFold",
-            RewritePhase::LogicalNormalize,
-            fold_constant_rules(),
-        )])
-        .rewrite(plan, &mut rewrite)?;
+        rewrite.set_column_ref_factory(Rc::new(RefCell::new(self.factory.clone())));
+        let folded = RewritePipeline::from_stages(vec![query_constant_fold_stage()])
+            .rewrite(plan, &mut rewrite)?;
         let arena = arena.borrow();
         let Some(predicate) = selection(&folded) else {
             return Ok(DeleteAbsorption::RowLevel);

@@ -55,6 +55,7 @@ pub(super) fn definition() -> Result<ScalarPartialDefinition, FunctionCatalogErr
         implementation_id: id.clone(),
         result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true })),
         static_row_error: None,
+        preimage: None,
         refine_effects: None,
         implementation: ScalarImplementation::Row(implementation),
     };

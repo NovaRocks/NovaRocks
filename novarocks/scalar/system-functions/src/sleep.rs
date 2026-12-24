@@ -66,6 +66,7 @@ pub(super) fn register(
                 may_raise_invocation_data: false,
                 result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true })),
                 static_row_error: None,
+                preimage: None,
                 refine_effects: None,
                 implementation: batch(|_, _, _, _| Ok(Sleep)),
             }],

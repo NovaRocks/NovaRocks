@@ -197,6 +197,7 @@ fn declaration(
             })
         },
         static_row_error: None,
+        preimage: None,
         refine_effects: None,
         implementation: ScalarImplementation::Row(factory),
     })
