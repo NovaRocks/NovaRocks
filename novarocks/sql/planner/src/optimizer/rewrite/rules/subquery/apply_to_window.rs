@@ -45,7 +45,10 @@ use crate::optimizer::rewrite::result::RewriteResult;
 use crate::optimizer::rewrite::rule::LogicalRewriteRule;
 use crate::optimizer::scalar::{ScalarArena, ScalarId};
 
-const WHITELIST: &[&str] = &["count", "sum", "avg", "min", "max"];
+/// Aggregates that do not change when every input row is repeated equally often.
+/// The extra outer table may match a correlation key several times, and each
+/// match repeats the whole partition. Sums and counts would grow with it.
+const WHITELIST: &[&str] = &["avg", "min", "max"];
 
 pub(crate) struct ApplyToWindow;
 
@@ -154,7 +157,7 @@ fn apply_plan_inner(
     // --- 1. Remap the inner aggregate's args to the outer instance of the same physical column. ---
     let outer_map = collect_scan_column_map(&outer_subtree);
     let inner_map = collect_scan_column_map(&apply_right);
-    // Collect the set of inner-scan ColumnIds upfront; used by post-condition guards.
+    // Collect the set of inner-scan ColumnIds upfront; used by the value-expression guard.
     let inner_ids: HashSet<ColumnId> = inner_map.keys().copied().collect();
     let outer_cols = scalar_utils::opt_output_columns(&outer_subtree, arena)
         .map_err(SqlCompileError::Compilation)?;
@@ -174,11 +177,12 @@ fn apply_plan_inner(
         };
         *arg = remapped;
     }
-    // Guard 1: post-condition — verify no inner-scan column survived the remap.
-    // This catches any ExprKind variant that remap_inner_to_outer might have missed.
+    // Guard 1: the window reads the outer rows. An argument may also read a
+    // column the subquery computes, which has no twin and disappears with it.
+    let available: HashSet<ColumnId> = outer_cols.iter().map(|column| column.column_id).collect();
     for arg in &agg_args {
-        if !scalar_utils::collect_column_ids(arena, *arg).is_disjoint(&inner_ids) {
-            return Ok(None); // an inner column survived the remap
+        if !scalar_utils::collect_column_ids(arena, *arg).is_subset(&available) {
+            return Ok(None);
         }
     }
 
@@ -456,7 +460,10 @@ fn check_preconditions_opt(
         m
     };
     let original_conjuncts = scalar_utils::split_and(arena, where_pred);
+    // A derived table keeps its own filter below the join. The window sees only
+    // the rows that pass it, so it takes part in the comparison as well.
     let mut outer_conjuncts = original_conjuncts.clone();
+    collect_filter_conjuncts(apply_left, arena, &mut outer_conjuncts);
 
     // 4a. Each correlation conjunct must have a phys-identical twin among outer conjuncts.
     let mut unmatched_corr = a.correlation_conjuncts.clone();
@@ -515,8 +522,10 @@ fn check_preconditions_opt(
         !only_extra
     });
 
-    // 4d. Remaining outer conjuncts must 1:1 phys-match the subquery's residual Filter conjuncts.
-    let mut sub_residual = subquery_residual_conjuncts(apply_right, arena);
+    // 4d. Remaining outer conjuncts must 1:1 phys-match every Filter conjunct of
+    // the subquery, because the whole subquery subtree is discarded.
+    let mut sub_residual = Vec::new();
+    collect_filter_conjuncts(apply_right, arena, &mut sub_residual);
     if outer_conjuncts.len() != sub_residual.len() {
         return None;
     }
@@ -550,8 +559,9 @@ fn peel_to_aggregate(plan: &OptExpr) -> Option<&LogicalAggregateOp> {
 ///
 /// For `is_subquery = false` (outer subtree): allow Scan, Cross-only Join,
 /// Filter, Project.
-/// For `is_subquery = true` (inner/subquery subtree): additionally allow
-/// Aggregate.
+/// For `is_subquery = true` (inner/subquery subtree): additionally allow the one
+/// Aggregate that becomes the window. Another one below it changes which rows
+/// that aggregate reads, and nothing on the outer side repeats it.
 ///
 /// Any other node (Limit, Sort, Window, Union, Apply, …) returns `false`.
 fn operator_whitelist_ok(plan: &OptExpr, is_subquery: bool) -> bool {
@@ -568,31 +578,20 @@ fn operator_whitelist_ok(plan: &OptExpr, is_subquery: bool) -> bool {
                 && operator_whitelist_ok(plan.right(), is_subquery)
         }
         Operator::LogicalAggregate(_) if is_subquery => {
-            operator_whitelist_ok(plan.unary_input(), is_subquery)
+            operator_whitelist_ok(plan.unary_input(), false)
         }
         _ => false,
     }
 }
 
-/// Collect the residual (non-correlation) Filter conjuncts from the subquery's
-/// aggregate input, if a Filter is present.
-fn subquery_residual_conjuncts(apply_right: &OptExpr, arena: &ScalarArena) -> Vec<ScalarId> {
-    // Peel optional leading Project, then the Aggregate.
-    let aggregate_plan = match &apply_right.op {
-        Operator::LogicalAggregate(_) => apply_right,
-        Operator::LogicalProject(_) => {
-            let input = apply_right.unary_input();
-            match &input.op {
-                Operator::LogicalAggregate(_) => input,
-                _ => return vec![],
-            }
-        }
-        _ => return vec![],
-    };
-    // If the aggregate's input is a Filter, split its predicate into conjuncts.
-    match &aggregate_plan.unary_input().op {
-        Operator::LogicalFilter(f) => scalar_utils::split_and(arena, f.predicate),
-        _ => vec![],
+/// Conjuncts of every Filter in a whitelisted subtree. Only projections and
+/// products lie between those filters, so together they decide its rows.
+fn collect_filter_conjuncts(plan: &OptExpr, arena: &ScalarArena, conjuncts: &mut Vec<ScalarId>) {
+    if let Operator::LogicalFilter(filter) = &plan.op {
+        conjuncts.extend(scalar_utils::split_and(arena, filter.predicate));
+    }
+    for child in &plan.children {
+        collect_filter_conjuncts(child, arena, conjuncts);
     }
 }
 

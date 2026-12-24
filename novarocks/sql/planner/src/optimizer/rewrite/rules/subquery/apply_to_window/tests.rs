@@ -1019,22 +1019,23 @@ fn precond_reads_inner_aggregate_output_from_layout_when_group_key_is_hidden() {
 #[test]
 fn precond_rejects_non_whitelist_agg() {
     let plan = winmagic_filter_apply();
-    let (pred, a_orig, left, right) = extract_filter_apply(&plan);
-    // Replace avg with array_agg (not in whitelist)
-    let a = a_orig.clone();
+    let (pred, a, left, right) = extract_filter_apply(&plan);
     let orig_agg = right.as_aggregate().unwrap();
-    let bad_agg = LogicalAggregateNode {
-        aggregates: vec![AggregateCall {
-            name: "array_agg".to_string(),
-            ..orig_agg.aggregates[0].clone()
-        }],
-        ..orig_agg.clone()
-    };
-    let bad_right = with_kind_like(right, LogicalPlanKind::Aggregate(bad_agg));
-    assert!(
-        check_preconditions(pred, &a, left, &bad_right).is_none(),
-        "non-whitelist agg must reject"
-    );
+    // `part` may repeat a key, and with it every row a sum or a count reads.
+    for name in ["array_agg", "sum", "count"] {
+        let bad_agg = LogicalAggregateNode {
+            aggregates: vec![AggregateCall {
+                name: name.to_string(),
+                ..orig_agg.aggregates[0].clone()
+            }],
+            ..orig_agg.clone()
+        };
+        let bad_right = with_kind_like(right, LogicalPlanKind::Aggregate(bad_agg));
+        assert!(
+            check_preconditions(pred, a, left, &bad_right).is_none(),
+            "{name} must reject"
+        );
+    }
 }
 
 #[test]
@@ -1232,6 +1233,140 @@ fn precond_rejects_predicate_mismatch() {
         check_preconditions(pred, &a, left, &bad_right).is_none(),
         "residual Filter conjunct without outer twin must reject"
     );
+}
+
+/// `quantity > 0` over either lineitem instance.
+fn positive_quantity(quantity: ColumnId, input: LogicalPlanNode) -> LogicalPlanNode {
+    let predicate = crate::common::binary_operator::test_operator(
+        BinOp::Gt,
+        col_ref(quantity, "l_quantity", DataType::Float64),
+        float_lit(0.0),
+        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+    );
+    LogicalPlanNode::new(
+        LogicalPlanKind::Filter(PlanFilterNode { predicate }),
+        vec![input],
+        None,
+    )
+}
+
+/// The inner lineitem columns, with the quantity under the given id.
+fn project_inner(expr: TypedExpr, quantity: ColumnId, input: LogicalPlanNode) -> LogicalPlanNode {
+    LogicalPlanNode::new(
+        LogicalPlanKind::Project(PlanProjectNode {
+            items: vec![
+                ProjectItem {
+                    expr: col_ref(INNER_L_PARTKEY, "l_partkey", DataType::Int64),
+                    output_name: "l_partkey".to_string(),
+                    output_column_id: INNER_L_PARTKEY,
+                },
+                ProjectItem {
+                    expr,
+                    output_name: "l_quantity".to_string(),
+                    output_column_id: quantity,
+                },
+            ],
+            output_qualifier: None,
+        }),
+        vec![input],
+        None,
+    )
+}
+
+fn inner_quantity() -> TypedExpr {
+    col_ref(INNER_L_QUANTITY, "l_quantity", DataType::Float64)
+}
+
+#[test]
+fn precond_compares_filters_at_any_depth_of_both_sides() {
+    let plan = winmagic_filter_apply();
+    let (pred, a, left, right) = extract_filter_apply(&plan);
+    // SELECT avg(l_quantity) FROM (SELECT ... FROM lineitem WHERE l_quantity > 0)
+    let mut filtered_right = right.clone();
+    filtered_right.children = vec![project_inner(
+        inner_quantity(),
+        INNER_L_QUANTITY,
+        positive_quantity(INNER_L_QUANTITY, make_inner_lineitem_scan()),
+    )];
+    // FROM (SELECT ... FROM lineitem WHERE l_quantity > 0), part
+    let mut filtered_left = left.clone();
+    filtered_left.children[0] = positive_quantity(L_QUANTITY, make_outer_lineitem_scan());
+
+    for (left, right, accepted) in [
+        (left, &filtered_right, false),
+        (&filtered_left, right, false),
+        (&filtered_left, &filtered_right, true),
+    ] {
+        assert_eq!(
+            check_preconditions(pred, a, left, right).is_some(),
+            accepted
+        );
+    }
+}
+
+#[test]
+fn precond_rejects_another_version_of_the_table() {
+    let plan = winmagic_filter_apply();
+    let (pred, a, left, right) = extract_filter_apply(&plan);
+    // SELECT avg(l_quantity) FROM lineitem FOR VERSION AS OF ...
+    let mut versioned = right.clone();
+    let LogicalPlanKind::Scan(scan) = &mut versioned.children[0].kind else {
+        panic!("expected Scan")
+    };
+    let crate::planner::table::ScanSource::Sql(source) = &mut scan.table.source;
+    source.binding = crate::binding::SqlTableBindingId::new_for_test(2);
+    assert!(check_preconditions(pred, a, left, &versioned).is_none());
+}
+
+#[test]
+fn precond_rejects_an_aggregate_below_the_subquery_aggregate() {
+    let plan = winmagic_filter_apply();
+    let (pred, a, left, right) = extract_filter_apply(&plan);
+    // SELECT avg(l_quantity) FROM (SELECT DISTINCT l_partkey, l_quantity FROM lineitem)
+    let orig_agg = right.as_aggregate().unwrap();
+    let mut output_columns = orig_agg.output_columns.clone();
+    output_columns[1].column_id = INNER_L_QUANTITY;
+    let distinct = LogicalAggregateNode {
+        group_by: vec![
+            col_ref(INNER_L_PARTKEY, "l_partkey", DataType::Int64),
+            inner_quantity(),
+        ],
+        aggregates: vec![],
+        output_columns,
+        already_pushed: false,
+    };
+    let mut bad_right = right.clone();
+    bad_right.children = vec![LogicalPlanNode::new(
+        LogicalPlanKind::Aggregate(distinct),
+        vec![make_inner_lineitem_scan()],
+        None,
+    )];
+    assert!(check_preconditions(pred, a, left, &bad_right).is_none());
+}
+
+#[test]
+fn transform_unchanged_when_the_argument_is_computed_in_the_subquery() {
+    const DOUBLED: ColumnId = ColumnId(60);
+    let plan = winmagic_filter_apply();
+    let (pred, a, left, right) = extract_filter_apply(&plan);
+    // SELECT avg(y) FROM (SELECT l_partkey, 2 * l_quantity AS y FROM lineitem)
+    let mut agg = right.as_aggregate().unwrap().clone();
+    agg.aggregates[0].source = crate::binding::AggregateArgumentSource::uncertified(
+        vec![col_ref(DOUBLED, "y", DataType::Float64)],
+        vec![],
+        crate::functions::test_resolved_aggregate("avg", &[DataType::Float64], false),
+    );
+    let doubled = project_inner(
+        mul_expr(float_lit(2.0), inner_quantity()),
+        DOUBLED,
+        make_inner_lineitem_scan(),
+    );
+    let right = LogicalPlanNode::new(LogicalPlanKind::Aggregate(agg), vec![doubled], None);
+    let plan = make_filter_apply(pred.clone(), a.clone(), left.clone(), right);
+    let mut ctx = ctx_with_factory();
+    let expr = to_opt_expr(&plan, &mut ctx);
+    let result = ApplyToWindow.apply(expr, &mut ctx).unwrap();
+    assert!(matches!(result, RewriteResult::Unchanged));
 }
 
 #[test]
