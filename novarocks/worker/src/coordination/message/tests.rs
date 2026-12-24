@@ -98,6 +98,7 @@ fn proposal(id: u64) -> Proposal {
         evidence: None,
         source: Some(SourceId(id)),
         diagnostic: None,
+        cleanup: false,
     }
 }
 

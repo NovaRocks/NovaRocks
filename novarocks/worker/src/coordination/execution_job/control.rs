@@ -35,7 +35,7 @@ use novarocks_execution::runtime::{
 use novarocks_execution_types::{
     AcceptedConclusion, AcceptedTaskConclusion, TaskConclusion, TaskConclusionPort,
     TaskConclusionProposal, TaskFailurePhase, TaskIdentity, TerminationDetail,
-    failure::{FailureFact, FailureProjection},
+    failure::{FailureEvidence, FailureFact, FailureProjection},
 };
 use novarocks_resource_api::stop::StopSource;
 use novarocks_worker_decisions::proposal_summary::{
@@ -137,10 +137,15 @@ impl Control {
         proposal
     }
     pub fn propose(&self, proposal: TaskConclusionProposal<ExecutionFailure>) -> (bool, bool) {
+        self.send(self.prepare(proposal))
+    }
+    fn send(&self, proposal: Proposal) -> (bool, bool) {
         let Some(sender) = self.sender.upgrade() else {
+            if let Some(source) = proposal.source {
+                drop(self.take(source))
+            }
             return (false, true);
         };
-        let proposal = self.prepare(proposal);
         let (sent, released) = match sender.propose(self.task, proposal) {
             Ok(released) => (true, released),
             Err(proposal) => (false, proposal.source),
@@ -232,6 +237,19 @@ impl TaskExecutionPort for Control {
     }
     fn report_cleanup(&self, cause: &ExecutionFailure, phase: TaskFailurePhase) {
         let fact = cause.failure_fact();
+        if fact.evidence() != FailureEvidence::StopObservation {
+            let mut proposal = self.prepare(TaskConclusionProposal::Failed {
+                cause: cause.clone(),
+                phase,
+            });
+            proposal.cleanup = true;
+            if let Some(diagnostic) = proposal.diagnostic.as_mut() {
+                diagnostic.cleanup = true;
+            }
+            self.send(proposal);
+            return;
+        }
+        // Cleanup observed this Task's own stop. It proposes no conclusion.
         let mut batch = Box::<ProposalSummary>::default();
         batch.cleanup(Diagnostic {
             fact,
