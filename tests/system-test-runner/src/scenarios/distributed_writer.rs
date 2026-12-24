@@ -3998,8 +3998,8 @@ fn verify_grant_only_writer_stop(
                 && !seen.contains_key("event=deliver_started")
                 && seen.get("event=demand_started") == Some(&register_count)
                 && seen.get("event=demand_exited") == Some(&register_count)
-                && seen.get("event=stop_started") == seen.get("event=stop_exited"),
-            "the held subscriber delivered Data, reopened Demand, or left active cleanup: {seen:?}"
+                && seen.get("event=stop_started").copied().unwrap_or(0) <= 1,
+            "the held subscriber delivered Data, reopened Demand, or repeated its stop notice: {seen:?}"
         );
         // The root's failed Task supplies the FE snapshot above. Worker emits
         // these retained terminals and the acknowledgement of the actual Abort.

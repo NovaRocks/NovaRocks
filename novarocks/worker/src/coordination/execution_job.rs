@@ -21,7 +21,10 @@ use super::{
     dynamic_filters::{TaskDynamicFilterProducer, TaskDynamicFilters},
     jobs::{ExecutionWaits, NodeJob},
     message::{NodeMessage, Sender},
-    ports::{ExecutionOutcome, PreparationWork, PreparedTask, TaskPreparer},
+    ports::{
+        ExecutionOutcome, PreparationFailure, PreparationWork, PreparedTask, StartOutcome,
+        TaskPreparer,
+    },
     preparation::{Preparation, Queue},
     shared::JobHandoff,
     statistics::TaskStatisticsProducer,
@@ -43,10 +46,10 @@ use novarocks_execution_types::{
 };
 use novarocks_worker_decisions::node_execution::TerminalIntent;
 use std::{
-    future::pending,
     sync::{Arc, atomic::AtomicU64},
+    task::{Context, Poll, Wake, Waker},
 };
-use tokio::sync::oneshot;
+use tokio::sync::{Notify, oneshot};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Stage {
@@ -62,8 +65,20 @@ pub(crate) enum Stage {
     AwaitRetirement,
     Removing,
     Disposing,
-    Unresolved,
     Exited,
+}
+
+/// The one wake target of everything this Task waits for while it leaves. It
+/// exists before the preparation and keeps a wake that arrives during a poll.
+#[derive(Default)]
+struct ExitWake(Notify);
+impl Wake for ExitWake {
+    fn wake(self: Arc<Self>) {
+        self.0.notify_one();
+    }
+    fn wake_by_ref(self: &Arc<Self>) {
+        self.0.notify_one();
+    }
 }
 
 #[derive(Debug)]
@@ -134,6 +149,8 @@ impl ExecutionService {
         let (statistics, final_statistics) =
             TaskStatisticsProducer::new(task, sender.clone(), control.measurements.clone());
         let (dynamic_filters, filters) = TaskDynamicFilterProducer::new(task, sender.clone());
+        let exit_wake = Arc::new(ExitWake::default());
+        let waker = Waker::from(exit_wake.clone());
         let work = PreparationWork {
             #[cfg(novarocks_dev_controls)]
             read: super::publication::TaskStatusRead(binding),
@@ -153,6 +170,7 @@ impl ExecutionService {
             statistics: statistics.clone(),
             dynamic_filters,
             final_statistics,
+            exit_wake: waker.clone(),
         };
         let (start, permission) = oneshot::channel();
         let (stopped, ack) = oneshot::channel();
@@ -166,6 +184,8 @@ impl ExecutionService {
             executor: self.executor.clone(),
             blocking: JobScope::new(move |jobs| handoff(jobs)),
             statistics: statistics.clone(),
+            exit_wake,
+            waker,
         };
         assert!(
             jobs.spawn(
@@ -206,6 +226,8 @@ struct Job {
     statistics: TaskStatisticsProducer,
     executor: JobExecutor,
     blocking: JobScope<(), ()>,
+    exit_wake: Arc<ExitWake>,
+    waker: Waker,
 }
 
 impl Job {
@@ -236,6 +258,32 @@ impl Job {
                 }
                 None
             }
+        }
+    }
+    // Design: ADR-0387 (docs/adr/ADR-0387-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)
+    /// Poll an exit until it completes. A poll may destroy drivers and data,
+    /// so it runs on a blocking thread, which is free while the exit waits.
+    async fn drive(
+        &mut self,
+        stage: Stage,
+        poll: impl FnMut(&mut Context<'_>) -> Poll<()> + Send + 'static,
+    ) {
+        let mut poll = poll;
+        loop {
+            let waker = self.waker.clone();
+            let turn = self
+                .step(stage, move || {
+                    match poll(&mut Context::from_waker(&waker)) {
+                        Poll::Ready(()) => None,
+                        Poll::Pending => Some(poll),
+                    }
+                })
+                .await;
+            let Some(Some(next)) = turn else {
+                return;
+            };
+            poll = next;
+            self.exit_wake.0.notified().await;
         }
     }
     fn disconnected(&self) {
@@ -278,12 +326,14 @@ impl Job {
         let prepared = match result.await {
             Ok(Preparation::Ready(prepared)) => prepared,
             Ok(Preparation::Failed(failure)) => {
+                let PreparationFailure { failure, rollback } = *failure;
                 self.control.submit(TaskConclusionProposal::Failed {
                     phase: TaskFailurePhase::Preparation,
-                    cause: failure.failure.into_failure(),
+                    cause: failure.into_failure(),
                 });
-                if let Some(cleanup) = failure.cleanup {
-                    self.step(Stage::Disposing, cleanup).await;
+                if let Some(mut rollback) = rollback {
+                    self.drive(Stage::Disposing, move |cx| rollback.poll_rollback(cx))
+                        .await;
                 }
                 return;
             }
@@ -323,7 +373,7 @@ impl Job {
         };
         let kernel = prepared.clone();
         let check = stop.clone();
-        let activated = self
+        let started = self
             .step(
                 if start {
                     Stage::Starting
@@ -334,30 +384,31 @@ impl Job {
                     if start && !check.is_stopped() {
                         kernel.start()
                     } else {
-                        kernel.finish_without_start()
+                        kernel.finish_without_start();
+                        StartOutcome::Unstarted
                     }
                 },
             )
             .await;
-        if activated.is_none() {
-            // A panic can leave the group dormant. The real kernel only
-            // activates a still-dormant group on this recovery path.
+        let mut notified = false;
+        if started != Some(StartOutcome::Submitted) {
+            // The executor has none of these runners, so this job finishes
+            // them. A start that panicked can leave some behind too.
+            if stop.is_stopped() {
+                notified = true;
+                self.notify_stop(prepared.clone()).await;
+            }
             let kernel = prepared.clone();
-            self.step(Stage::Skipping, move || kernel.recover_activation())
+            self.drive(Stage::Skipping, move |cx| kernel.poll_unstarted(cx))
                 .await;
         }
         let sampler = self.statistics.memory_sampler();
         let mut sample = tokio::time::interval(METRIC_PUBLISH_MIN_INTERVAL);
         sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut notified = false;
         let result = loop {
             self.control.enter(Stage::Running);
             tokio::select! {
                 biased;
-                fault=self.control.fault()=>{
-                    self.control.submit(TaskConclusionProposal::Failed{cause:ExecutionFailure::from_domain(fault),phase:TaskFailurePhase::Execution});
-                    self.hold().await
-                }
                 _=stop.stopped(),if !notified=>{
                     notified=true;
                     self.notify_stop(prepared.clone()).await;
@@ -365,8 +416,9 @@ impl Job {
                 outcome=&mut stopped=>match outcome{
                     Ok(result)=>break result,
                     Err(_)=>{
-                        self.control.fail(TaskFailurePhase::Execution,ExecutionFault("Task group stop signal lost"));
-                        self.hold().await
+                        let cause=ExecutionFailure::from_domain(ExecutionFault("Task group stop signal lost"));
+                        self.control.submit(TaskConclusionProposal::Failed{cause:cause.clone(),phase:TaskFailurePhase::Execution});
+                        break Err(cause)
                     }
                 },
                 _=sample.tick(),if sampler.is_some()=>sampler.as_ref().expect("sampled Task").sample()
@@ -411,11 +463,6 @@ impl Job {
         })
         .await;
         self.control.enter(Stage::Exited);
-    }
-    async fn hold(&mut self) -> ! {
-        self.control.enter(Stage::Unresolved);
-        self.control.local.unresolved();
-        pending().await
     }
 }
 #[cfg(test)]

@@ -474,6 +474,10 @@ Exchange identity, route replay, and independently closing delivery edges
 - `system-scenario:task-execution/multicast-normal-close-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_normal_close.rs)
 - `system-scenario:task-execution/same-edge-normal-close-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_normal_close.rs)
 
+**System secondary**
+
+- `system-scenario:query-cancel/unreachable-peer-local-exit` · [definition](../system-test-runner/src/scenarios/query_lifecycle/unreachable_peer.rs)
+
 ### `filter`
 
 Predicate evaluation, coercion, and SQL three-valued filtering
@@ -761,6 +765,10 @@ Iceberg file, manifest, and partition elimination during scans
 - `sql-case:iceberg/iceberg_scan_pruning_correctness`
 - `sql-case:iceberg/runtime_file_pruning`
 
+**SQL secondary**
+
+- `sql-case:tpc-h/lineitem_calendar_pruning`
+
 **System primary**
 
 - `system-scenario:connector/iceberg-manifest-pruning` · [definition](../system-test-runner/src/scenarios/iceberg_manifest_pruning.rs)
@@ -775,6 +783,12 @@ Iceberg commit validation, conflict handling, and snapshot publication
 
 - `sql-case:iceberg-publication/append_reprepare`
 - `sql-case:iceberg-publication/branch_delete_lost_reply`
+- `sql-case:iceberg-publication/calendar_merge_conflict`
+- `sql-case:iceberg-publication/calendar_metadata_append`
+- `sql-case:iceberg-publication/calendar_row_delete_serializable`
+- `sql-case:iceberg-publication/calendar_row_delete_snapshot`
+- `sql-case:iceberg-publication/calendar_update_conflict`
+- `sql-case:iceberg-publication/calendar_update_disjoint`
 - `sql-case:iceberg-publication/ctas_contracts`
 - `sql-case:iceberg-publication/ctas_publication_failures`
 - `sql-case:iceberg-publication/dangling_dv`
@@ -1404,6 +1418,10 @@ Scalar simplification, constant folding, and expression sharing
 - `sql-case:optimizer/strict_equivalence_facts`
 - `sql-case:optimizer/trino_numeric_operator_folding`
 
+**SQL secondary**
+
+- `sql-case:tpc-h/lineitem_calendar_pruning`
+
 ### `optimizer.plan`
 
 Plan inspection and general optimizer decisions visible in the plan
@@ -1414,9 +1432,11 @@ Plan inspection and general optimizer decisions visible in the plan
 - `sql-case:optimizer/baseline_inner_join`
 - `sql-case:optimizer/column_id_binding_repeat_using`
 - `sql-case:optimizer/cost_model_explain`
+- `sql-case:optimizer/cross_join_elimination_dist`
 - `sql-case:optimizer/disable_join_commutativity`
 - `sql-case:optimizer/explain_analyze_actuals`
 - `sql-case:optimizer/explain_logical`
+- `sql-case:optimizer/join_reordering_dist`
 - `sql-case:optimizer/union_distinct_to_aggregate`
 - `sql-case:optimizer/window_ordering_reuses_child_sort`
 
@@ -1431,6 +1451,7 @@ Predicate derivation, movement, and pushdown in optimized plans
 - `sql-case:optimizer/derive_join_not_null_inner`
 - `sql-case:optimizer/derive_join_not_null_leftsemi`
 - `sql-case:optimizer/join_residual_effects`
+- `sql-case:optimizer/outer_join_filter_order`
 - `sql-case:optimizer/predicate_pushdown_scan_disabled_dist`
 - `sql-case:optimizer/predicate_relation_demand`
 - `sql-case:optimizer/residual_lowest_cover_join`
@@ -1550,6 +1571,7 @@ Query cancellation and cleanup of canceled execution
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:query-cancel/held-iceberg-read` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
 - `system-scenario:query-cancel/held-scan-producer` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
+- `system-scenario:query-cancel/unreachable-peer-local-exit` · [definition](../system-test-runner/src/scenarios/query_lifecycle/unreachable_peer.rs)
 - `system-scenario:result-delivery/unread-body-cancel` · [definition](../system-test-runner/src/scenarios/result_delivery_closing.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/query-observation-and-kill` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
@@ -2013,6 +2035,7 @@ SQL session configuration and property semantics
 
 - `sql-case:session/iceberg_read_block_session_properties`
 - `sql-case:session/join_distribution_session_properties`
+- `sql-case:session/join_reordering_session_properties`
 - `sql-case:session/session_admission_errors`
 - `sql-case:session/session_prepared_identity`
 - `sql-case:session/session_property_registry`
@@ -2509,6 +2532,7 @@ Result correctness for multi-operator analytical workloads
 - `sql-case:tpc-ds/q97`
 - `sql-case:tpc-ds/q98`
 - `sql-case:tpc-ds/q99`
+- `sql-case:tpc-h/lineitem_calendar_pruning`
 - `sql-case:tpc-h/q1`
 - `sql-case:tpc-h/q10`
 - `sql-case:tpc-h/q11`

@@ -15,9 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    task::{Context, Poll},
+};
 
 use crate::exec::pipeline::executor::PreparedPipelineExecution;
+pub use crate::exec::pipeline::executor::StartOutcome;
 use crate::runtime::execution_runtime::ExecutionRuntime;
 
 use crate::runtime::profile::Profiler;
@@ -462,26 +466,23 @@ impl PreparedTaskExecution {
         self.resources.take_exchange_retirement()
     }
 
-    pub const fn submitted_driver_count(&self) -> usize {
-        self.prepared.submitted_driver_count()
-    }
-
     /// Move every resource into the execution job before invoking any
-    /// driver code. The sender is installed even for an empty group.
+    /// driver code. The group reports its stop even if it never starts.
     pub fn into_execution_job(
         self,
         stopped: tokio::sync::oneshot::Sender<super::ExecutionResult<()>>,
     ) -> JobTaskExecution {
+        let mut stopped = Some(stopped);
+        bind_group_stop(&self.prepared, self.success_validator, move |result| {
+            let _ = stopped.take().expect("one group stop").send(result);
+        });
         JobTaskExecution {
             control: self.prepared.failure_control(),
-            dormant: Some(self.prepared),
-            running: None,
+            pipeline: self.prepared,
             resources: self.resources,
             query_id: self.query_id,
             task_key: self.task_key,
             profiler: self.profiler,
-            validator: self.success_validator,
-            stopped: Some(stopped),
         }
     }
 }
@@ -501,9 +502,11 @@ fn bind_group_stop(
         .map(|(facts, task)| (facts, task, prepared.driver_count()));
     let mut callback: Option<Callback<DriverGroupStoppedFact>> = Some(Box::new(move |stopped| {
         let mut result = stopped.conclusion();
-        // An existing termination keeps its source. An originating validation
-        // failure must reach the writer before it receives the stopped fact.
+        // A group that never started has produced nothing to validate, and an
+        // existing termination keeps its source. A validation failure must
+        // reach the writer before it receives the stopped fact.
         if result.is_ok()
+            && stopped.submitted()
             && !control.is_stopped()
             && let Some(validate) = validator.take()
             && let Err(cause) = validate()
@@ -538,60 +541,38 @@ fn bind_group_stop(
 /// these resources and cannot race cancellation or resource retirement.
 pub struct JobTaskExecution {
     control: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
-    dormant: Option<PreparedPipelineExecution>,
-    running: Option<crate::exec::pipeline::executor::RunningPipelineExecution>,
+    pipeline: PreparedPipelineExecution,
     resources: LocalTaskResources,
     query_id: QueryId,
     task_key: novarocks_cluster_types::UniqueId,
     profiler: Option<Profiler>,
-    validator: Option<LocalTaskSuccessValidator>,
-    stopped: Option<tokio::sync::oneshot::Sender<super::ExecutionResult<()>>>,
 }
 
 impl JobTaskExecution {
-    fn bind(&mut self, validate: bool) -> PreparedPipelineExecution {
-        let prepared = self.dormant.take().expect("one activation per Task");
-        let mut stopped = self.stopped.take();
-        let validator = if validate {
-            self.validator.take()
-        } else {
-            None
-        };
-        bind_group_stop(&prepared, validator, move |result| {
-            let _ = stopped.take().expect("one group stop").send(result);
-        });
-        prepared
-    }
-
-    pub fn start(&mut self, initial_failure: Option<super::ExecutionFailure>) {
+    /// Runners the executor did not take leave through [`Self::poll_unstarted`].
+    pub fn start(&mut self, initial_failure: Option<super::ExecutionFailure>) -> StartOutcome {
         if self.control.is_stopped() {
             self.finish_without_start();
-            return;
+            return StartOutcome::Unstarted;
         }
-        let prepared = self.bind(true);
-        self.running = Some(match initial_failure {
-            Some(error) => prepared.start_failed(error),
-            None => prepared.start(),
-        });
-    }
-
-    /// A panic before activation still owes a group-stop signal. Once bound,
-    /// the existing group alone owns that signal.
-    pub fn recover_activation(&mut self) {
-        if self.dormant.is_some() {
-            self.finish_without_start();
-        }
+        self.pipeline.launch(initial_failure)
     }
 
     pub fn finish_without_start(&mut self) {
-        self.bind(false).finish_without_start();
+        self.pipeline.finish_without_start();
+    }
+
+    /// Advance the runners the executor never took, also after a panicked
+    /// start. The group stops once the last one has left.
+    pub fn poll_unstarted(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        self.pipeline.poll_unstarted(cx)
     }
 
     pub fn interrupt(&mut self, reason: &str) {
         self.resources.interrupt(reason);
     }
 
-    /// After a failed preparation the dormant group was never installed.
+    /// After a failed preparation the group was never installed.
     /// Its resource disposition is rollback even if the writer has not
     /// processed the failure proposal yet.
     pub fn rollback(mut self) {

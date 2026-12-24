@@ -31,6 +31,7 @@ pub(super) fn stop(detail: TerminationDetail) -> ProposalSummary {
         evidence: None,
         source: None,
         diagnostic: None,
+        cleanup: false,
     })
 }
 
@@ -252,6 +253,7 @@ impl NodeExecutionCore {
                     source: None,
                     evidence: None,
                     diagnostic: None,
+                    cleanup: false,
                 }),
                 effects,
             )?;
@@ -389,6 +391,7 @@ impl TaskRecord {
                 generation: publication.generation,
                 conclusion: publication.conclusion.clone(),
                 source: publication.source,
+                cleanup: publication.cleanup,
             });
             if let Some(state) = terminating_state(&publication.conclusion) {
                 self.publish(state, effects)?;

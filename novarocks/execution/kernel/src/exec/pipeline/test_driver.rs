@@ -24,7 +24,7 @@
 use super::{
     driver_step::{DriverStep, DriverTurn, WorkPages},
     input::RawInput,
-    operator::Operator,
+    operator::{ExitReason, Operator},
     step::{AdmissionNext, InputResult, NextStep, StepResult},
 };
 use crate::{
@@ -65,9 +65,10 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
             failure: None,
         }
     }
-    /// Match the real driver's local failure notification. This stops owned
-    /// operator work once; it neither accepts a Task conclusion nor claims
-    /// that asynchronous owners have physically exited.
+    /// Match the real driver's local failure: the operator begins its exit
+    /// once, so a fixture that sees a failure only polls the exit. This
+    /// neither accepts a Task conclusion nor claims that asynchronous owners
+    /// have physically exited.
     fn stop_failed(&mut self, failure: ExecutionFailure) -> ExecutionFailure {
         if let Some(original) = &self.failure {
             return original.clone();
@@ -79,7 +80,9 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         )
         .report_failure(failure.clone());
         self.failure = Some(failure.clone());
-        self.operator.on_driver_failure();
+        if let Err(cleanup) = self.operator.begin_exit(ExitReason::Failed) {
+            self.control.report_cleanup(&cleanup);
+        }
         failure
     }
     #[cfg(test)]

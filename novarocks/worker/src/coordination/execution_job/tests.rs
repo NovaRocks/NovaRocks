@@ -18,12 +18,15 @@
 use super::*;
 use crate::PreparedTask;
 use crate::{
-    HostRejection, PreparationFailure, PreparedTaskInstallation, StoppedExecution, TaskEndpoints,
-    TaskExecutionMetrics, TaskPreparationLimits, TaskProtocolEvent, TaskProtocolObserver,
-    WorkerIngressBacking,
+    HostRejection, PreparationFailure, PreparationRollback, PreparedTaskInstallation,
+    StoppedExecution, TaskEndpoints, TaskExecutionMetrics, TaskPreparationLimits,
+    TaskProtocolEvent, TaskProtocolObserver, WorkerIngressBacking,
     coordination::{message::Inbox, preparation::Pool},
 };
-use novarocks_execution::runtime::{execution_health::ExecutionHealth, termination::Termination};
+use novarocks_execution::runtime::{
+    execution_health::{ExecutionExitOrigin, ExecutionExitStage, ExecutionHealth},
+    termination::Termination,
+};
 use novarocks_execution_types::{
     AttemptId, CancelReason, ExchangeTopology, FragmentSinkKind, FrozenBytes, NodeExecutionRef,
     QueryExecutionId, QueryId, StageId, TaskConclusion, TaskDomainApplication, TaskDomainUpdate,
@@ -85,8 +88,35 @@ pub(crate) struct Host {
     pub(crate) history: Mutex<Vec<Stage>>,
     pub(crate) retired: Mutex<Option<TaskIngressRetirement>>,
     pub(crate) drops: AtomicUsize,
+    /// Makes the first exit poll wait and keeps its waker for the test.
+    pub(crate) exit: Mutex<ExitGate>,
+    /// Fails the preparation and leaves this work to the job.
+    pub(crate) fail_preparation: std::sync::atomic::AtomicBool,
+}
+#[derive(Default)]
+pub(crate) enum ExitGate {
+    #[default]
+    Open,
+    Closed,
+    Waiting(std::task::Waker),
 }
 impl Host {
+    fn poll_exit_gate(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        let mut gate = self.exit.lock().unwrap();
+        if matches!(*gate, ExitGate::Open) {
+            return std::task::Poll::Ready(());
+        }
+        *gate = ExitGate::Waiting(cx.waker().clone());
+        self.started.notify_one();
+        std::task::Poll::Pending
+    }
+    fn open_exit_gate(&self) {
+        let gate = std::mem::take(&mut *self.exit.lock().unwrap());
+        let ExitGate::Waiting(waker) = gate else {
+            panic!("the exit was polled")
+        };
+        waker.wake();
+    }
     fn record(&self, stage: Stage) {
         self.history.lock().unwrap().push(stage);
         assert_ne!(self.panic, Some(stage), "injected failure");
@@ -98,6 +128,15 @@ impl Host {
     }
 }
 struct Fake(Arc<Host>);
+/// A failed preparation that still has local work.
+struct Leaving(Arc<Host>);
+impl PreparationRollback for Leaving {
+    fn poll_rollback(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        std::task::ready!(self.0.poll_exit_gate(cx));
+        self.0.record(Stage::Disposing);
+        std::task::Poll::Ready(())
+    }
+}
 impl Drop for Fake {
     fn drop(&mut self) {
         self.0.drops.fetch_add(1, Ordering::SeqCst);
@@ -152,12 +191,21 @@ impl TaskPreparer for Host {
                     novarocks_execution_types::TaskFailureCategory::Internal,
                     ExecutionFault("test installation fenced"),
                 ),
-                cleanup: None,
+                rollback: None,
             });
         }
         self.entered.notify_one();
         self.prepare.block();
         self.record(Stage::Preparing);
+        if self.fail_preparation.load(Ordering::SeqCst) {
+            return Err(PreparationFailure {
+                failure: crate::HostRejection::from_domain(
+                    novarocks_execution_types::TaskFailureCategory::Internal,
+                    ExecutionFault("failed with a producer still running"),
+                ),
+                rollback: Some(Box::new(Leaving(self.clone()))),
+            });
+        }
         Ok(Arc::new(Fake(self)))
     }
     fn close_node_execution_admission(&self, _: NodeExecutionRef) {}
@@ -228,17 +276,19 @@ impl PreparedTask for Fake {
     fn endpoints(&self) -> Arc<dyn TaskEndpoints> {
         self.0.clone()
     }
-    fn start(&self) {
+    fn start(&self) -> StartOutcome {
         self.0.started.notify_one();
         self.0.launch.block();
         self.0.record(Stage::Starting);
+        StartOutcome::Submitted
     }
     fn finish_without_start(&self) {
         self.0.record(Stage::Skipping);
-        self.0.finish()
     }
-    fn recover_activation(&self) {
-        self.0.finish()
+    fn poll_unstarted(&self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        std::task::ready!(self.0.poll_exit_gate(cx));
+        self.0.finish();
+        std::task::Poll::Ready(())
     }
     fn notify_stop(&self, _: TerminationDetail) {
         self.0.finish();
@@ -270,6 +320,7 @@ impl PreparedTask for Fake {
 
 struct Run {
     pool: Pool,
+    health: Arc<ExecutionHealth>,
     host: Arc<Host>,
     inbox: Inbox,
     execution: Execution,
@@ -283,11 +334,12 @@ impl Run {
             panic,
             ..Default::default()
         });
+        let health = Arc::new(ExecutionHealth::for_worker());
         let ports = Arc::new(TaskExecutionPorts::new(
             Termination::worker(Duration::from_secs(1)),
             host.clone(),
             host.clone(),
-            Arc::new(ExecutionHealth::for_worker()),
+            health.clone(),
         ));
         ports
             .local_activity()
@@ -327,6 +379,7 @@ impl Run {
         );
         Self {
             pool,
+            health,
             host,
             inbox,
             execution,
@@ -380,6 +433,12 @@ async fn queued_stop_returns_position_and_bytes_before_disposal() {
 #[tokio::test]
 async fn rollback_releases_the_thread_but_keeps_the_preparation_until_cleanup() {
     let pool = Pool::start(TaskPreparationLimits::try_new(1).unwrap()).unwrap();
+    struct Done;
+    impl PreparationRollback for Done {
+        fn poll_rollback(&mut self, _: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+            std::task::Poll::Ready(())
+        }
+    }
     let (tx, rx) = oneshot::channel();
     let (next, done) = oneshot::channel();
     pool.queue.enqueue(
@@ -391,7 +450,7 @@ async fn rollback_releases_the_thread_but_keeps_the_preparation_until_cleanup() 
                     novarocks_execution_types::TaskFailureCategory::Internal,
                     ExecutionFault("failed after kernel preparation"),
                 ),
-                cleanup: Some(Box::new(|| {})),
+                rollback: Some(Box::new(Done)),
             })
         }),
         tx,
@@ -408,7 +467,7 @@ async fn rollback_releases_the_thread_but_keeps_the_preparation_until_cleanup() 
                     novarocks_execution_types::TaskFailureCategory::Internal,
                     ExecutionFault("failed before kernel preparation"),
                 ),
-                cleanup: None,
+                rollback: None,
             })
         }),
         next,
@@ -424,7 +483,11 @@ async fn rollback_releases_the_thread_but_keeps_the_preparation_until_cleanup() 
         ),
         (0, 1, 712, 1)
     );
-    failure.cleanup.unwrap()();
+    let mut rollback = failure.rollback.unwrap();
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    assert!(rollback.poll_rollback(&mut cx).is_ready());
+    assert_eq!(pool.queue.usage().retained_bytes, 712);
+    drop(rollback);
     let usage = pool.queue.usage();
     assert_eq!(
         (usage.disposing, usage.retained_bytes, usage.exited),
@@ -589,25 +652,121 @@ async fn panics_do_not_consume_the_prepared_task_or_skip_receiver_cleanup() {
     }
 }
 #[tokio::test]
-async fn unresolved_driver_exit_retains_the_job_without_claiming_a_stop() {
+async fn a_lost_group_stop_signal_fails_the_task_and_still_retires_it() {
     let mut run = Run::new(None, false);
     run.host.prepare.release();
     run.installed().await;
     run.execution.waits.start.take().unwrap().send(()).unwrap();
     run.host.launch.release();
     run.host.started.notified().await;
-    let control = &run.execution.control;
-    control.report_unresolved_exit(
-        ExecutionFault("driver exit unknown").failure_fact(),
-        TaskFailurePhase::Execution,
-    );
-    assert!(matches!(run.next().await, NodeMessage::Proposals { .. }));
-    assert_eq!(
-        *run.execution.control.stage.lock().unwrap(),
-        Stage::Unresolved
-    );
-    assert!(run.jobs.try_next().is_none());
-    assert_eq!(run.host.drops.load(Ordering::SeqCst), 0);
-    assert!(run.host.retired.lock().unwrap().is_none());
-    run.pool.join()
+    drop(run.host.stops.lock().unwrap().take().unwrap());
+    let host = finish_job(run, 1).await;
+    assert_eq!(host.history.lock().unwrap().last(), Some(&Stage::Removing));
+}
+
+/// Answer the writer's part of a retirement and return the failures seen.
+async fn finish_job(mut run: Run, failures: usize) -> Arc<Host> {
+    let mut seen = 0;
+    loop {
+        match run.next().await {
+            NodeMessage::Proposals { .. } => seen += 1,
+            NodeMessage::DriversStopped { .. } => {
+                run.execution
+                    .waits
+                    .stopped
+                    .take()
+                    .unwrap()
+                    .send(())
+                    .unwrap();
+            }
+            NodeMessage::ExecutionOutcome { .. } => {
+                let mode = run.execution.waits.retirement.take().unwrap();
+                mode.send(TaskIngressRetirement::Remove).unwrap();
+                break;
+            }
+            _ => panic!("unexpected task message"),
+        }
+    }
+    assert_eq!(seen, failures);
+    let host = run.host.clone();
+    run.join(1).await;
+    host
+}
+
+/// The only blocking thread must be free while an exit waits.
+fn on_one_blocking_thread(body: impl Future<Output = ()>) {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .max_blocking_threads(1)
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(body);
+}
+
+#[test]
+fn unstarted_runners_leave_without_holding_a_blocking_thread() {
+    on_one_blocking_thread(async {
+        let mut run = Run::new(None, false);
+        *run.host.exit.lock().unwrap() = ExitGate::Closed;
+        run.host.prepare.release();
+        run.installed().await;
+        run.stop();
+        run.host.started.notified().await;
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+        assert!(run.jobs.try_next().is_none());
+        run.host.open_exit_gate();
+        let host = finish_job(run, 0).await;
+        assert_eq!(
+            *host.history.lock().unwrap(),
+            [
+                Stage::Preparing,
+                Stage::Skipping,
+                Stage::Notifying,
+                Stage::Retiring,
+                Stage::Removing
+            ]
+        );
+    });
+}
+
+#[test]
+fn a_failed_preparation_is_submitted_before_its_rollback_waits() {
+    on_one_blocking_thread(async {
+        let mut run = Run::new(None, false);
+        *run.host.exit.lock().unwrap() = ExitGate::Closed;
+        run.host.fail_preparation.store(true, Ordering::SeqCst);
+        run.host.prepare.release();
+        run.host.started.notified().await;
+        assert!(matches!(run.next().await, NodeMessage::Proposals { .. }));
+        tokio::task::spawn_blocking(|| ()).await.unwrap();
+        assert!(run.jobs.try_next().is_none());
+        run.host.open_exit_gate();
+        let host = run.host.clone();
+        run.join(0).await;
+        assert_eq!(
+            *host.history.lock().unwrap(),
+            [Stage::Preparing, Stage::Disposing]
+        );
+    });
+}
+
+#[tokio::test]
+async fn a_root_execution_fault_is_queued_when_it_happens() {
+    let mut run = Run::new(None, false);
+    run.host.prepare.release();
+    run.installed().await;
+    let origin = ExecutionExitOrigin::TaskWithoutPhase(run.execution.control.task);
+    let fact = ExecutionFault("producer turn panicked").failure_fact();
+    // No job step may stand between the fault and the node's queue: the
+    // producer's own end follows at once.
+    run.health
+        .report_unresolved(origin, ExecutionExitStage::Execution, fact);
+    run.inbox.mark_batch();
+    assert!(matches!(
+        run.inbox.next_in_batch(),
+        Some(NodeMessage::Proposals { .. })
+    ));
+    run.stop();
+    finish_job(run, 0).await;
 }

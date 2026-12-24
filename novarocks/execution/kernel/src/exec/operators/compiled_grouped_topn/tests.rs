@@ -30,7 +30,9 @@ use super::family_fixture::{FixtureControl, cell, int64};
 use super::*;
 use crate::exec::chunk::ChunkSchema;
 use crate::exec::operators::compiled_aggregate::AggregationOperatorFactory;
-use crate::exec::pipeline::test_driver::TestDriver;
+use crate::exec::pipeline::{
+    operator::ExitReason, operator_exit::test_support::exit_now, test_driver::TestDriver,
+};
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::ExecutionFailureCause;
@@ -85,12 +87,12 @@ const ROWS: &[Input] = &[
     (Some(1), Some(-3)),
 ];
 
-struct Fixture {
-    program: Arc<LocalProgram>,
-    input: Chunk,
-    partial: ProgramNodeId,
-    grouped: ProgramNodeId,
-    final_node: ProgramNodeId,
+pub(in crate::exec::operators) struct Fixture {
+    pub(in crate::exec::operators) program: Arc<LocalProgram>,
+    pub(in crate::exec::operators) input: Chunk,
+    pub(in crate::exec::operators) partial: ProgramNodeId,
+    pub(in crate::exec::operators) grouped: ProgramNodeId,
+    pub(in crate::exec::operators) final_node: ProgramNodeId,
 }
 fn fixture(limit: usize, asc: bool, nulls_first: bool) -> Fixture {
     fixture_with_keys(
@@ -988,8 +990,7 @@ fn compiled_grouped_topn_cancel_destroys_live_owners_and_keeps_the_first_cause()
         first
     );
     assert_eq!(processor.signal_eos().unwrap_err(), first);
-    processor.operator_mut().cancel();
-    processor.operator_mut().close().unwrap();
+    exit_now(processor.operator_mut(), ExitReason::Failed).unwrap();
 }
 
 /// Independent declared scalar values. No Arrow row encoding or candidate
@@ -1361,7 +1362,7 @@ mod exchange_tests;
 mod error_tests;
 
 #[path = "../compiled_grouped_topn_ordered_tests.rs"]
-mod ordered_tests;
+pub(in crate::exec::operators) mod ordered_tests;
 
 pub(in crate::exec::operators) use ordered_tests::ordered_pressure_input;
 mod replacement;

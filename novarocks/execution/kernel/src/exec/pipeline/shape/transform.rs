@@ -19,15 +19,16 @@
 
 use super::{HydrateInput, InputPreparation, NextStep, Transform, TransformKernel};
 use crate::exec::pipeline::operator::OperatorLifecycle;
-use crate::exec::pipeline::operator::{
-    ExitObservation, FinishWatch, InputConstructionFactory, InputEncodingPolicy,
-};
+use crate::exec::pipeline::operator::{ExitReason, InputConstructionFactory, InputEncodingPolicy};
 use crate::runtime::{
     profile::OperatorProfiles,
     runtime_state::RuntimeState,
     task::{ExecutionResult, io::TaskEventSink},
 };
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    task::{Context, Poll},
+};
 
 impl<K: TransformKernel + InputEncodingPolicy> Transform<K, HydrateInput> {
     pub fn hydrating(kernel: K) -> Self {
@@ -95,35 +96,12 @@ impl<K: TransformKernel + InputEncodingPolicy + OperatorLifecycle, P: InputPrepa
     fn set_task_event_sink(&mut self, sink: Arc<dyn TaskEventSink>) {
         self.kernel.set_task_event_sink(sink);
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
         self.next = NextStep::Finished;
         self.receiver.discard();
-        self.kernel.begin_exit()
+        self.kernel.begin_exit(reason)
     }
-    fn observe_exit(&mut self) -> ExitObservation {
-        self.kernel.observe_exit()
-    }
-    fn visit_exits(&mut self, visit: &mut dyn FnMut(ExitObservation)) {
-        self.kernel.visit_exits(visit);
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.next = NextStep::Finished;
-        let result = self.kernel.close();
-        self.receiver.discard();
-        result
-    }
-    fn cancel(&mut self) {
-        self.next = NextStep::Finished;
-        self.receiver.discard();
-        self.kernel.cancel();
-    }
-    fn on_driver_failure(&mut self) {
-        self.next = NextStep::Finished;
-        self.receiver.discard();
-        self.kernel.on_driver_failure();
-    }
-
-    fn pending_finish(&self) -> Option<FinishWatch> {
-        self.kernel.pending_finish()
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        self.kernel.poll_exit(cx)
     }
 }

@@ -82,7 +82,6 @@ fn cancel_a_cooperating_scan_joins_the_original_stream_close_without_delivery() 
         source,
         values,
     } = pipeline();
-    control.requires_close_body.store(true, Ordering::Release);
     control.push(one_row(89));
     let (stop_sent, stop_received) = mpsc::channel();
     let release_close = control.exit.hold();
@@ -107,7 +106,7 @@ fn cancel_a_cooperating_scan_joins_the_original_stream_close_without_delivery() 
     let context = Arc::new(TaskContext::new(None, state.clone(), None, None, None));
     let runner = DriverRunner::new(driver, completion.clone(), context, Duration::ZERO);
     let executor = GlobalDriverExecutor::new(1);
-    let submitted = executor.submit(vec![runner]);
+    executor.submit_all(vec![runner]);
     let requested_operation_stop = stop_received.recv_timeout(Duration::from_secs(2));
     let stopped_while_operation_live = completion.stopped_fact().is_some();
     let closed_while_operation_live = control.close_finished.load(Ordering::Acquire);
@@ -115,7 +114,6 @@ fn cancel_a_cooperating_scan_joins_the_original_stream_close_without_delivery() 
     release_close.request_stop();
     let shutdown = executor.shutdown();
 
-    assert!(submitted);
     assert_eq!(polls_at_cancel, 1);
     assert!(values_at_cancel.is_empty());
     assert!(requested_operation_stop.is_ok());

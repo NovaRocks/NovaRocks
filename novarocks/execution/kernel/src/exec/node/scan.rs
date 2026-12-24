@@ -24,33 +24,6 @@ use crate::exec::chunk::Chunk;
 use crate::runtime::profile::RuntimeProfile;
 use novarocks_connector_api::connector::read_stack::ConnectorTurn;
 
-/// Which work the independently held exit observation actually covers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ScanExitBodyProof {
-    /// The observer covers every work owner; the stream and its close future
-    /// retain only control metadata. The implementation must justify this.
-    Included,
-    /// The stream or close future holds additional reader/data owners. Their
-    /// normal close completion and successful destruction are also required.
-    CloseBodyRequired,
-}
-
-/// Pure proof held independently from the stream and its close body.
-///
-/// This future observes the original work scope. It must register the supplied
-/// waker against that scope with no lost wake, and must not cancel its work on
-/// drop. Authored Required events are reported separately, even before close.
-/// An unresolved proof never permits dropping a receiver with live event sources.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ScanExitProof {
-    Exited,
-    Unresolved,
-}
-pub struct ScanExitObservation {
-    pub actual_exit: BoxFuture<'static, ScanExitProof>,
-    pub body_proof: ScanExitBodyProof,
-}
-
 /// A scan's single output stream, owned by the one driver that polls it.
 ///
 /// `Poll::Pending` registers the context's waker and is never end of
@@ -59,25 +32,16 @@ pub struct ScanExitObservation {
 pub trait ScanChunkStream:
     Stream<Item = crate::runtime::task::ExecutionResult<Chunk>> + Send
 {
-    /// Acquire the original observation immediately after claim, before the first
-    /// data poll. Register the original receiver before work can be observed.
-    /// There is deliberately no default: every author states the real scope
-    /// and whether close still owns an additional body that must exit.
-    fn take_exit_observation(
-        self: Pin<&mut Self>,
-        failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
-    ) -> crate::runtime::task::ExecutionResult<ScanExitObservation>;
-
     /// Ends delivery and asks every operation of the scan to stop, before
-    /// returning. Its result belongs to reader/close cleanup; originating work
-    /// failures belong to the independent observation and its original reporter.
-    /// Completion proves only this body exited, never the independent scope.
-    /// Report cleanup before waiting on another owner. Unknown body exit must
-    /// stay pending and retain its original responsibility.
-    fn close(
-        self: Pin<Box<Self>>,
-        failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
-    ) -> BoxFuture<'static, crate::runtime::task::ExecutionResult<()>>;
+    /// returning.
+    ///
+    /// The returned future is the only evidence that the scan exited. It
+    /// completes once the current split closed and every read-ahead ended, with
+    /// the first error among them; an error is still an exit. A cancellation
+    /// that the stop itself caused is not an error. File reads detached to the
+    /// background are dropped, not waited for.
+    fn close(self: Pin<Box<Self>>)
+    -> BoxFuture<'static, crate::runtime::task::ExecutionResult<()>>;
 }
 
 /// A scan output stream owned by its driver.
@@ -86,13 +50,15 @@ pub type ScanOutputStream = Pin<Box<dyn ScanChunkStream>>;
 /// Hands a scan's single output stream to the driver that runs it.
 pub trait ScanStreamSource: Send + Sync {
     /// Hands the stream over, polled with `turn` in every driver turn and
-    /// reporting into the scan operator's own `profile`. A scan has one
-    /// stream: a second claim is refused, never a second reader.
+    /// reporting into the scan operator's own `profile`. A split that fails to
+    /// close while the scan still runs is reported to `failures`. A scan has
+    /// one stream: a second claim is refused, never a second reader.
     fn claim(
         &self,
         turn: ConnectorTurn,
         profile: Option<RuntimeProfile>,
         construction: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
+        failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
     ) -> crate::runtime::task::ExecutionResult<ScanOutputStream>;
 }
 
@@ -150,6 +116,7 @@ impl ScanStreamSource for UnusedScanStream {
         _turn: ConnectorTurn,
         _profile: Option<RuntimeProfile>,
         _construction: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
+        _failures: Arc<dyn crate::runtime::task::ExecutionFailureReporter>,
     ) -> crate::runtime::task::ExecutionResult<ScanOutputStream> {
         Err(novarocks_functions::KernelFailure::Internal(
             novarocks_functions::KernelDiagnostic::new("this test scan is never run"),
@@ -197,7 +164,7 @@ impl TestScanExit {
                 .is_none_or(novarocks_resource_api::stop::StopSource::is_stopped)
     }
 
-    pub(crate) fn observe(&self) -> BoxFuture<'static, ScanExitProof> {
+    pub(crate) fn observe(&self) -> BoxFuture<'static, ()> {
         let requested = self.requested.view();
         let release = self
             .release
@@ -210,7 +177,6 @@ impl TestScanExit {
             if let Some(release) = release {
                 release.stopped().await;
             }
-            ScanExitProof::Exited
         })
     }
 }

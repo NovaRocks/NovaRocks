@@ -225,12 +225,12 @@ fn final_unbind_delivers_the_query_limit_and_wakes_a_parked_sibling_without_refu
     });
     opened.recv_timeout(EVENT_TIMEOUT).unwrap();
     assert_eq!(query.accounted_bytes(), initial as i64);
-    assert!(executor.submit(vec![DriverRunner::new(
+    executor.submit_all(vec![DriverRunner::new(
         first,
         completion.clone(),
         fixture.context(),
         TURN,
-    )]));
+    )]);
     wait_until(|| schedule.is_in_blocked());
     let allocated = initial + PENDING as u64;
     assert_eq!(query.accounted_bytes(), allocated as i64);

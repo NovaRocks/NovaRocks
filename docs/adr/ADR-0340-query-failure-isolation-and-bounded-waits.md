@@ -5,6 +5,9 @@ domain: [distributed-query-lifecycle, runtime-role]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0387]
+partially-superseded-by-scope:
+  ADR-0387: "Unresolved exits of operator work. Root producer cleanup, query isolation and bounded statement waits remain."
 partially-supersedes:
   - id: ADR-0237
     scope: "Allow the coordinator to transfer the original cleanup or unresolved custody before physical exit. Preserve pure decisions and original work credentials."

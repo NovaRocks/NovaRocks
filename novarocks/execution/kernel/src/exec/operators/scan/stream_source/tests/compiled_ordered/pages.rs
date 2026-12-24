@@ -106,7 +106,8 @@ fn compiled_ordered_page_source_plain_page_is_admitted_before_filter_and_limit()
     assert!(source.operator.is_finished());
     assert!(source.pull().unwrap().is_none());
     assert_eq!(source.source.pages.closes.load(Ordering::SeqCst), 1);
-    assert!(source.operator.pending_finish().is_none());
+    source.begin_exit(ExitReason::Finished);
+    assert!(source.poll_exit().is_ready());
     assert!(source.source.pages.exit.is_exited());
     let data = output.columns()[1].to_data();
     let last = data.buffers()[0].clone();
@@ -163,15 +164,7 @@ fn compiled_ordered_page_source_original_task_limit_precedes_live_queries() {
     assert!(original.upgrade().is_none());
     assert_eq!(source.source.claims.load(Ordering::SeqCst), 1);
     assert_eq!(source.source.pages.consumed.load(Ordering::SeqCst), 0);
-    source.operator.retire_data().unwrap();
-    source.poll_exit();
-    assert!(source.source.pages.exit.is_requested());
-    assert!(matches!(
-        source.operator.pending_finish(),
-        Some(FinishWatch::Notify(_))
-    ));
-    ticket.request_stop();
-    source.poll_exit();
-    assert!(source.operator.pending_finish().is_none());
+    source.end_demand();
+    source.exit_waits_for(ticket);
     source.finish();
 }

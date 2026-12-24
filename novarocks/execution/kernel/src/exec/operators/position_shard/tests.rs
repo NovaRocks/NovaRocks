@@ -24,7 +24,9 @@ use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_local_program::SlotId;
 use novarocks_scalar_types::FunctionValueType;
 
+use crate::exec::pipeline::operator::ExitReason;
 use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
+use crate::exec::pipeline::operator_exit::test_support::exit_now;
 use crate::exec::pipeline::test_driver::TestDriver;
 
 use super::*;
@@ -206,7 +208,7 @@ fn eos_seals_complete_files_and_drain_keeps_actual_low32_and_author() {
     assert_eq!(by_file["b"], [(0, 0, 0, 1, vec![1, 2])]);
     let alias = chunks[0].batch_projection();
     drop(driver);
-    operator.close().unwrap();
+    exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
     drop(operator);
     drop(chunks);
     assert!(tracker.current() > 0);
@@ -228,7 +230,7 @@ fn conflicting_file_metadata_fails_without_emitting_and_releases_state() {
         .unwrap_err();
     assert!(error.detail().contains("Conflicting position metadata"));
     drop(driver);
-    operator.close().unwrap();
+    exit_now(operator.as_mut(), ExitReason::Failed).unwrap();
     drop(operator);
     assert_eq!(tracker.current(), 0);
 }
@@ -257,8 +259,7 @@ fn cancellation_between_input_blocks_releases_actual_state_without_eos() {
         .unwrap();
     assert!(matches!(driver.next(), NextStep::Runnable));
     drop(driver);
-    operator.cancel();
-    operator.close().unwrap();
+    exit_now(operator.as_mut(), ExitReason::Canceled).unwrap();
     drop(operator);
     assert_eq!(tracker.current(), 0);
 }

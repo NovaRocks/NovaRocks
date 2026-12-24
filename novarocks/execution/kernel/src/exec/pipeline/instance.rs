@@ -19,27 +19,19 @@
 //! factory, profiles, accepted input and work cursors belong to the receiver.
 
 use super::{
-    driver_failure::{DriverFailure, ExitHook},
     driver_step::DriverStep,
     input::RawInput,
-    operator::{ExitObservation, Operator},
-    operator_exit::{ExitAction, OperatorExitScope, OwnedOperator},
+    operator::{ExitReason, Operator},
+    operator_exit::OperatorOwner,
     shape::{SourceDrain, StepOperator},
     step::{AdmissionNext, InputResult, NextStep, StepResult, UpstreamPull, WaitFact},
 };
-use crate::runtime::task::{ExecutionFailure, ExecutionResult, PipelineOperation};
+use crate::runtime::task::{ExecutionResult, PipelineOperation};
 use std::{
     ops::{Deref, DerefMut},
     sync::Arc,
+    task::{Context, Poll},
 };
-
-pub(super) enum EdgePull {
-    Complete(StepResult),
-    PublicationRefused {
-        step: StepResult,
-        failure: ExecutionFailure,
-    },
-}
 
 pub(super) enum BufferedInputAdmission<'a> {
     Ready,
@@ -51,14 +43,12 @@ pub(crate) struct OperatorInstance {
     pub(super) memory: Option<Arc<crate::runtime::query_memory::OperatorMemoryContext>>,
     pub(super) measurement: Option<Arc<crate::runtime::task_measurements::OperatorMeasurement>>,
     ordinal: usize,
-    inner: OwnedOperator,
+    inner: OperatorOwner,
     next: NextStep,
     admission_next: Option<AdmissionNext>,
     finishing: bool,
-    exit_started: bool,
-    close_started: bool,
-    observed_owner_exited: bool,
-    exit_scope: OperatorExitScope,
+    /// Its demand ended before its own work completed.
+    withdrawn: bool,
     runtime_error: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
 }
 impl OperatorInstance {
@@ -68,7 +58,7 @@ impl OperatorInstance {
         runtime_error: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
     ) -> Self {
         let next = inner.initial_step();
-        let mut inner = OwnedOperator::new(inner);
+        let mut inner = OperatorOwner::new(inner);
         inner.install_control();
         Self {
             memory: None,
@@ -78,10 +68,7 @@ impl OperatorInstance {
             next,
             admission_next: None,
             finishing: false,
-            exit_started: false,
-            close_started: false,
-            observed_owner_exited: false,
-            exit_scope: OperatorExitScope::new(),
+            withdrawn: false,
             runtime_error,
         }
     }
@@ -104,7 +91,7 @@ impl OperatorInstance {
             .inspect_err(|failure| ctx.report_failure(failure.clone()))?;
         // An exiting owner can still report a failure, but stale readiness
         // cannot restore the data responsibility already retired by demand.
-        if self.exit_started {
+        if self.inner.exit_started() {
             return Ok(super::shape::ControlStep::Active);
         }
         match control {
@@ -117,153 +104,44 @@ impl OperatorInstance {
             }
             super::shape::ControlStep::Withdrawn => {
                 self.admission_next = None;
+                self.withdrawn = true;
                 self.next = NextStep::Finished;
             }
         }
         Ok(control)
     }
-    pub(crate) fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.exit_started = true;
-        if !self.inner.is_live() {
-            return Ok(());
-        }
-        self.exit_scope
-            .run(
-                ExitAction::Begin,
-                &self.runtime_error,
-                || DriverFailure::ExitHookPanicked(ExitHook::BeginExit).into(),
-                || self.inner.begin_exit(),
-            )
-            .into_cleanup_result()
+    pub(crate) fn begin_exit(&mut self, reason: ExitReason) {
+        self.inner.begin_exit(reason, &self.runtime_error);
     }
-    /// Data retirement cannot discharge the same operator's physical scope.
-    pub(crate) fn retire_data(&mut self) -> ExecutionResult<()> {
+    pub(crate) fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        self.inner.poll_exit(cx, &self.runtime_error)
+    }
+    /// The operator leaves while the rest of the driver continues. It either
+    /// completed its own work, or the downstream needs no more of its data.
+    pub(crate) fn end_demand(&mut self) {
+        let reason = if self.is_finished() && !self.withdrawn {
+            ExitReason::Finished
+        } else {
+            ExitReason::DemandEnded
+        };
         self.next = NextStep::Finished;
         self.admission_next = None;
         self.finishing = true;
-        self.begin_exit()
+        self.begin_exit(reason);
     }
-    pub(crate) fn visit_exits(&mut self, visit: &mut dyn FnMut(ExitObservation)) {
-        let mut returned = false;
-        let mut owner_pending = false;
-        let observations = self.exit_scope.observe(
-            &self.runtime_error,
-            || DriverFailure::ExitHookPanicked(ExitHook::Observe).into(),
-            |collect| {
-                if self.inner.is_live() {
-                    self.inner.visit_exits(&mut |observation| {
-                        owner_pending |=
-                            !matches!(&observation.progress, super::operator::ExitProgress::Exited);
-                        collect(observation);
-                    });
-                } else {
-                    collect(ExitObservation::exited());
-                }
-                returned = true;
-            },
-        );
-        // An unknown independent cleanup phase cannot cancel an actual join
-        // proof. Conversely, an observer unwind supplies no safe close proof.
-        self.observed_owner_exited = returned && !owner_pending;
-        for observation in observations {
-            visit(observation);
-        }
-    }
-    /// Close and its asynchronous work must already have actually returned.
-    /// Final Box/foreign capture Drop is itself part of the physical proof.
-    pub(crate) fn dispose_after_observed_exit(&mut self) {
-        if !self.close_started || !self.observed_owner_exited || self.exit_scope.is_unresolved() {
-            return;
-        }
-        let result = self
-            .exit_scope
-            .run(
-                ExitAction::Dispose,
-                &self.runtime_error,
-                || DriverFailure::ExitHookPanicked(ExitHook::Dispose).into(),
-                || {
-                    self.inner.dispose();
-                    Ok(())
-                },
-            )
-            .into_cleanup_result();
-        if let Err(cause) = result {
-            self.runtime_error.report_cleanup(&cause);
-        }
-    }
-    pub(crate) fn close_was_started(&self) -> bool {
-        self.close_started
-    }
-    pub(crate) fn exit_has_started(&self) -> bool {
-        self.exit_started
+    pub(crate) fn is_live(&self) -> bool {
+        self.inner.is_live()
     }
     pub(crate) fn on_downstream_backpressure(&mut self, paused: bool) {
         if self.inner.is_live() {
             self.inner.on_downstream_backpressure(paused);
         }
     }
-    pub(crate) fn owner_exit_observed(&self) -> bool {
-        self.observed_owner_exited
-    }
-    pub(crate) fn close(&mut self) -> ExecutionResult<()> {
-        self.close_started = true;
-        if !self.inner.is_live() {
-            return Ok(());
-        }
-        self.exit_scope
-            .run(
-                ExitAction::Close,
-                &self.runtime_error,
-                || DriverFailure::ExitHookPanicked(ExitHook::Close).into(),
-                || self.inner.close(),
-            )
-            .into_cleanup_result()
-    }
-    pub(crate) fn cancel(&mut self) {
-        if !self.inner.is_live() {
-            return;
-        }
-        let result = self
-            .exit_scope
-            .run(
-                ExitAction::Cancel,
-                &self.runtime_error,
-                || DriverFailure::ExitHookPanicked(ExitHook::Cancel).into(),
-                || {
-                    self.inner.cancel();
-                    Ok(())
-                },
-            )
-            .into_cleanup_result();
-        if let Err(failure) = result {
-            self.runtime_error.report_cleanup(&failure);
-        }
-    }
-    pub(crate) fn on_driver_failure(&mut self) {
-        if !self.inner.is_live() {
-            return;
-        }
-        let result = self
-            .exit_scope
-            .run(
-                ExitAction::FailureStop,
-                &self.runtime_error,
-                || DriverFailure::ExitHookPanicked(ExitHook::FailureStop).into(),
-                || {
-                    self.inner.on_driver_failure();
-                    Ok(())
-                },
-            )
-            .into_cleanup_result();
-        if let Err(failure) = result {
-            self.runtime_error.report_cleanup(&failure);
-        }
-    }
     pub(crate) fn is_finished(&self) -> bool {
         matches!(self.next, NextStep::Finished)
     }
     pub(crate) fn source_drain(&mut self) -> ExecutionResult<Option<SourceDrain>> {
-        if self.exit_started {
+        if self.inner.exit_started() {
             return Ok(None);
         }
         let drain = self
@@ -349,7 +227,9 @@ impl OperatorInstance {
             _ => false,
         }
     }
-    pub(super) fn drive_edge(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<EdgePull> {
+    /// A refused publication drops the unpublished prefix with the step. The
+    /// receiver keeps those units until the attempt ends.
+    pub(super) fn drive_edge(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         let mut ctx = ctx.operator_step(self.ordinal, PipelineOperation::Pull);
         ctx.checkpoint()?;
         if self.waiting_admission().is_none() {
@@ -358,23 +238,16 @@ impl OperatorInstance {
         let step = self
             .inner
             .drive(&mut ctx)
+            .and_then(|step| {
+                if step.exchange_handoff.is_some() {
+                    ctx.checkpoint()?;
+                }
+                ctx.check_publication()?;
+                Ok(step)
+            })
             .inspect_err(|error| ctx.report_failure(error.clone()))?;
-        let exchange_candidate = step.exchange_handoff.is_some();
-        let publication = if exchange_candidate {
-            ctx.checkpoint().and_then(|()| ctx.check_publication())
-        } else {
-            ctx.check_publication()
-        };
-        if let Err(failure) = publication {
-            if exchange_candidate {
-                // The driver installs custody before reporting the failure.
-                return Ok(EdgePull::PublicationRefused { step, failure });
-            }
-            ctx.report_failure(failure.clone());
-            return Err(failure);
-        }
         self.next = step.next.clone();
-        Ok(EdgePull::Complete(step))
+        Ok(step)
     }
 }
 impl Deref for OperatorInstance {
@@ -432,13 +305,7 @@ impl StepOperator for OperatorInstance {
         result
     }
     fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-        match self.drive_edge(ctx)? {
-            EdgePull::Complete(step) => Ok(step),
-            EdgePull::PublicationRefused { failure, .. } => {
-                ctx.report_failure(failure.clone());
-                Err(failure)
-            }
-        }
+        self.drive_edge(ctx)
     }
     fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<()> {
         if self.finishing {

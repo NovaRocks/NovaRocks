@@ -22,10 +22,15 @@
 //! loopback. Every expected relation comes from an independent nested-loop
 //! oracle over the literal rows.
 
-use crate::exec::pipeline::test_driver::TestDriver;
+use crate::exec::pipeline::{
+    operator::ExitReason,
+    operator_exit::test_support::{ExitProbe, exit_now},
+    test_driver::TestDriver,
+};
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::task::Poll;
 
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::UniqueId;
@@ -2348,8 +2353,8 @@ pub(crate) fn with_hash_probe(
         assert!(applied.output.is_none());
         assert!(matches!(applied.next, NextStep::Runnable));
     }
-    build.begin_exit().unwrap();
-    finalize.begin_exit().unwrap();
+    exit_now(build.as_mut(), ExitReason::Finished).unwrap();
+    exit_now(finalize.as_mut(), ExitReason::Finished).unwrap();
     drop((build, finalize));
     let output = inspect(
         step,
@@ -2574,12 +2579,7 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
     assert_eq!(counter("JoinKProgressWorkers"), progressing as i64);
     assert_eq!(counter("JoinFullDirect"), i64::from(full.view.is_direct()));
     for operator in &mut operators {
-        operator.begin_exit().unwrap();
-        assert!(matches!(
-            operator.observe_exit().progress,
-            crate::exec::pipeline::operator::ExitProgress::Exited
-        ));
-        operator.close().unwrap();
+        exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
     }
     assert!(runtime.error().is_none());
 }
@@ -2656,17 +2656,8 @@ fn b3_finalize_source_distinguishes_normal_demand_exit_from_original_failure() {
             let original: crate::runtime::task::ExecutionFailure =
                 novarocks_functions::KernelFailure::DeadlineExceeded.into();
             error.set_error(original.clone());
-            operator.on_driver_failure();
-            operator.begin_exit().unwrap();
-            let observation = operator.observe_exit();
-            assert!(matches!(
-                observation.progress,
-                crate::exec::pipeline::operator::ExitProgress::Exited
-            ));
-            assert!(
-                observation.failure.is_none(),
-                "original required failure was already reported"
-            );
+            exit_now(operator.as_mut(), ExitReason::Failed)
+                .expect("original required failure was already reported");
             assert_eq!(frame.completion.check().unwrap_err(), original);
             assert_eq!(runtime.error().unwrap(), original);
         } else {
@@ -2682,15 +2673,10 @@ fn b3_finalize_source_distinguishes_normal_demand_exit_from_original_failure() {
             let step = operator.drive(&mut context).unwrap();
             assert!(matches!(step.next, NextStep::Finished));
             assert!(step.output.is_none());
-            operator.begin_exit().unwrap();
-            assert!(matches!(
-                operator.observe_exit().progress,
-                crate::exec::pipeline::operator::ExitProgress::Exited
-            ));
+            exit_now(operator.as_mut(), ExitReason::DemandEnded).unwrap();
             assert!(frame.completion.published().unwrap().is_none());
             assert!(runtime.error().is_none());
         }
-        operator.close().unwrap();
     }
 }
 
@@ -2845,19 +2831,20 @@ fn b3_input_sinks_seal_each_real_e_and_leave_construction_to_finalize_sources() 
                 assert!(error.error().is_none());
             }
             for operator in sources.iter_mut().chain(sinks.iter_mut()) {
-                if task_owned {
-                    operator.cancel();
-                }
-                operator.begin_exit().unwrap();
+                let reason = if task_owned {
+                    ExitReason::Canceled
+                } else {
+                    ExitReason::Finished
+                };
+                operator.begin_exit(reason).unwrap();
                 assert!(
                     frame.completion.check().is_ok(),
                     "normal Task conclusion must not manufacture a join failure"
                 );
-                assert!(matches!(
-                    operator.observe_exit().progress,
-                    crate::exec::pipeline::operator::ExitProgress::Exited
-                ));
-                operator.close().unwrap();
+                assert_eq!(
+                    ExitProbe::new().poll(operator.as_mut()),
+                    Poll::Ready(Ok(()))
+                );
             }
             assert!(runtime.error().is_none());
         }
@@ -3121,8 +3108,7 @@ fn b3_residual_gathers_only_original_referenced_columns_from_published_pages() {
         vec![Some(true), None, Some(false)]
     );
     for operator in sources.iter_mut().chain(sinks.iter_mut()) {
-        operator.begin_exit().unwrap();
-        operator.close().unwrap();
+        exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
     }
     assert!(runtime.error().is_none());
 }

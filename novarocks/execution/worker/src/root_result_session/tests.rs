@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use arrow::array::Int64Array;
 use arrow::datatypes::DataType;
 use novarocks_execution::exec::chunk::{ChunkSchema, ChunkSlotSchema};
+use novarocks_execution::runtime::execution_health::ExecutionHealth;
 use novarocks_execution_types::TaskIdentity;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_local_program::SlotId;
@@ -81,18 +82,16 @@ impl novarocks_execution_types::failure::FailureProjection for RootPreparationRe
         )
     }
 }
-use crate::worker_task_execution::{
-    execution_host::execution_job::PreparationReady, prepared_owner::PreparedResources,
-};
+use crate::worker_task_execution::prepared_owner::{PreparedResources, ResourceRollback};
 
 pub(crate) struct RootPreparation {
-    ready: Arc<PreparationReady>,
+    exit_wake: std::task::Waker,
     child: Arc<PreparedResources>,
     control: Arc<TaskExecutionControl>,
 }
 impl RootPreparation {
     pub(crate) fn readiness_waker(&self) -> std::task::Waker {
-        std::task::Waker::from(self.ready.clone())
+        self.exit_wake.clone()
     }
     pub(crate) fn runtime_control(&self) -> Arc<TaskExecutionControl> {
         // Each borrower has its own scope over the same original Task.
@@ -101,6 +100,18 @@ impl RootPreparation {
             self.control
                 .in_phase(novarocks_execution_types::TaskFailurePhase::Execution),
         )
+    }
+}
+struct RootRollback {
+    preparation: RootPreparation,
+    resources: Option<ResourceRollback>,
+}
+impl novarocks_worker::PreparationRollback for RootRollback {
+    fn poll_rollback(&mut self, cx: &mut std::task::Context<'_>) -> std::task::Poll<()> {
+        let child = &self.preparation.child;
+        self.resources
+            .get_or_insert_with(|| child.begin_rollback())
+            .poll(cx)
     }
 }
 type RootPreparationCallback = Box<dyn FnOnce(&RootPreparation) + Send>;
@@ -118,7 +129,7 @@ impl TaskPreparer for RootCallbackHost {
         _: &novarocks_worker::StopToken,
     ) -> Result<Arc<dyn PreparedTask>, PreparationFailure> {
         let preparation = RootPreparation {
-            ready: Arc::default(),
+            exit_wake: work.exit_wake,
             child: PreparedResources::new(work.descriptor.identity(), None),
             control: work.control,
         };
@@ -128,8 +139,9 @@ impl TaskPreparer for RootCallbackHost {
                 novarocks_execution_types::TaskFailureCategory::Execution,
                 RootPreparationReturned,
             ),
-            cleanup: Some(Box::new(move || {
-                preparation.child.rollback_job(|| preparation.ready.wait())
+            rollback: Some(Box::new(RootRollback {
+                preparation,
+                resources: None,
             })),
         })
     }
@@ -1947,6 +1959,95 @@ fn rpc_retiring_input_reentry_blocks_until_slot_reopens_and_second_wake_grants()
     assert!(fixture.health.is_healthy());
 }
 
+#[derive(Clone, Copy)]
+enum InputNotice {
+    Idle,
+    Running,
+    Failed,
+}
+/// Ask for the exit answer while the position notification is in `notice`.
+fn exit_answer(
+    job: Result<RootProducerExitStatus, ()>,
+    notice: InputNotice,
+) -> (Poll<()>, Arc<ExecutionHealth>) {
+    let spec = RootResultWriteSpec {
+        task: TaskIdentity::new(
+            QueryExecutionId::new(QueryId::new(61, 62), AttemptId::new(1).unwrap()).unwrap(),
+            StageId::new(1).unwrap(),
+            TaskId::new(1).unwrap(),
+            novarocks_cluster_types::testkit::worker_process_id(),
+        ),
+        contract: Arc::new(RootOutputContract::new(
+            RootProfileId::V1,
+            FrozenRootOutput::CountOnly,
+        )),
+    };
+    let health = Arc::new(ExecutionHealth::new());
+    let authority = RootInputAuthority::new(&spec, health.clone());
+    let RootInputAdmission::Granted(permit) = authority.try_acquire().unwrap() else {
+        panic!("the first position is free")
+    };
+    let answer = Arc::new(Mutex::new(None));
+    let during = answer.clone();
+    let inside = authority.clone();
+    // The notification is still running exactly while its observer runs.
+    let _subscription = authority
+        .observable()
+        .try_subscribe(Arc::new(move || match notice {
+            InputNotice::Idle => {}
+            InputNotice::Running => {
+                during.lock().unwrap().get_or_insert_with(|| {
+                    poll_root_exit(job, &inside, RootInputAuthority::input_exit_progress)
+                });
+            }
+            InputNotice::Failed => panic!("scripted notification panic"),
+        }))
+        .unwrap();
+    drop(permit);
+    let during = answer.lock().unwrap().take();
+    let after = poll_root_exit(job, &authority, RootInputAuthority::input_exit_progress);
+    (during.unwrap_or(after), health)
+}
+
+#[test]
+fn a_running_job_keeps_the_root_whatever_its_input_notification_did() {
+    for notice in [InputNotice::Idle, InputNotice::Running, InputNotice::Failed] {
+        let (answer, health) = exit_answer(Ok(RootProducerExitStatus::Pending), notice);
+        assert!(answer.is_pending());
+        assert_eq!(health.is_healthy(), !matches!(notice, InputNotice::Failed));
+    }
+}
+
+#[test]
+fn a_failed_exit_registration_does_not_end_the_root() {
+    for notice in [InputNotice::Idle, InputNotice::Running, InputNotice::Failed] {
+        assert!(exit_answer(Err(()), notice).0.is_pending());
+    }
+}
+
+#[test]
+fn an_ended_job_waits_for_a_running_input_notification() {
+    for job in [
+        RootProducerExitStatus::Exited,
+        RootProducerExitStatus::Unresolved,
+    ] {
+        assert!(exit_answer(Ok(job), InputNotice::Running).0.is_pending());
+    }
+}
+
+#[test]
+fn an_ended_job_and_a_finished_or_failed_notification_end_the_root() {
+    for job in [
+        RootProducerExitStatus::Exited,
+        RootProducerExitStatus::Unresolved,
+        RootProducerExitStatus::NoJobInstalled,
+    ] {
+        for notice in [InputNotice::Idle, InputNotice::Failed] {
+            assert!(exit_answer(Ok(job), notice).0.is_ready());
+        }
+    }
+}
+
 struct IssuerExitWake(AtomicUsize);
 impl std::task::Wake for IssuerExitWake {
     fn wake(self: Arc<Self>) {
@@ -2013,8 +2114,8 @@ fn issuer_notification_after_actual_pool_exit_wakes_original_runtime_observer_ag
     drop(subscription);
     assert!(pool_exit.is_ok());
     assert_eq!(pool_status, RootProducerExitStatus::Exited);
-    assert_eq!(initially_pending, RootWorkExitProgress::Pending);
-    assert_eq!(pending_after_pool, RootWorkExitProgress::Pending);
+    assert!(initially_pending.is_pending());
+    assert!(pending_after_pool.is_pending());
     assert_eq!(original_grant_exit.unwrap(), RootWorkExitProgress::Exited);
     assert!(
         wakes_before_notification_exit > 0,
@@ -2024,7 +2125,7 @@ fn issuer_notification_after_actual_pool_exit_wakes_original_runtime_observer_ag
         wakes_after_notification_exit > wakes_before_notification_exit,
         "actual later issuer completion publishes a separate covered wake"
     );
-    assert_eq!(whole_exit, RootWorkExitProgress::Exited);
+    assert!(whole_exit.is_ready());
     assert!(
         weak.upgrade().is_none(),
         "actual notification capture exits after its real thread join"

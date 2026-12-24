@@ -41,7 +41,7 @@
 use crate::exec::fragment::error::{
     FragmentBindingErrorKind as PlanBindingKind, program_binding_failure,
 };
-use crate::exec::pipeline::operator::OperatorLifecycle;
+use crate::exec::pipeline::operator::{ExitReason, OperatorLifecycle};
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use std::alloc::Layout;
@@ -1416,31 +1416,19 @@ impl OperatorLifecycle for AggregationOperator {
             .map_or(Ok(()), CompiledAggregateTopN::bind);
         self.failure_result(result)
     }
-    fn cancel(&mut self) {
-        if let Some(topn) = &mut self.topn {
-            let _ = topn.fail(RuntimeFilterProducerFailure::Cancelled);
-        }
-        self.release_owned();
-    }
-    fn on_driver_failure(&mut self) {
-        if let Some(topn) = &mut self.topn {
-            let _ = topn.fail(RuntimeFilterProducerFailure::ExecutionFailed);
-        }
-        self.release_owned();
-    }
     fn name(&self) -> &str {
         &self.name
     }
 
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
         let result = self.topn.as_mut().map_or(Ok(()), |topn| {
-            topn.fail(RuntimeFilterProducerFailure::ExecutionFailed)
+            topn.fail(match reason {
+                ExitReason::Canceled => RuntimeFilterProducerFailure::Cancelled,
+                _ => RuntimeFilterProducerFailure::ExecutionFailed,
+            })
         });
         self.release_owned();
         result
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
     }
 }
 

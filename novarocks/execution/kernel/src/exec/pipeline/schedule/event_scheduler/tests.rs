@@ -23,7 +23,8 @@ use crate::exec::pipeline::driver::{Driver, DriverState};
 use crate::exec::pipeline::driver_step::DriverStep;
 use crate::exec::pipeline::global_driver_executor::DriverGroupCompletion;
 use crate::exec::pipeline::input::{PreparedInput, RawInput};
-use crate::exec::pipeline::operator::{FinishWatch, InputEncodingPolicy, Operator};
+use crate::exec::pipeline::operator::{ExitReason, InputEncodingPolicy, Operator};
+use crate::exec::pipeline::operator_exit::{ExitWait, exit_waker, test_support::poll_driver_exit};
 use crate::exec::pipeline::shape::{
     SinkKernel, SinkStep, Source, SourceKernel, Transform, TransformStart,
 };
@@ -31,6 +32,13 @@ use crate::exec::pipeline::step::{AdmissionNext, NextStep, StepResult, WaitFact,
 use crate::exec::pipeline::task_context::TaskContext;
 use crate::runtime::runtime_state::RuntimeState;
 use std::sync::atomic::AtomicUsize;
+use std::task::{Context, Poll};
+
+/// Advance a leaving runner with the wake its scheduler parks on.
+fn step_exit(task: &mut DriverRunner) -> Poll<()> {
+    let waker = exit_waker(&task.exit_wait().0);
+    task.exit_step(&mut Context::from_waker(&waker))
+}
 
 #[test]
 fn reserved_task_wake_storage_covers_every_driver_key() {
@@ -312,7 +320,7 @@ fn deadline_index_replace_remove_and_clear_leave_no_stale_entries() {
 enum OwnerStopPark {
     Input,
     Dependency,
-    PendingFinish,
+    Exit,
 }
 
 struct OwnerStopSource {
@@ -341,23 +349,21 @@ impl SourceKernel for OwnerStopSource {
 struct OwnerStopSink {
     pending: Arc<AtomicBool>,
     event: Arc<Observable>,
-    terminal_calls: Arc<AtomicUsize>,
+    exit_wait: ExitWait,
+    exits: Arc<Mutex<Vec<ExitReason>>>,
 }
 impl OperatorLifecycle for OwnerStopSink {
     fn name(&self) -> &str {
         "OWNER_STOP_SINK"
     }
-    fn cancel(&mut self) {
-        self.terminal_calls.fetch_add(1, Ordering::AcqRel);
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+        self.exits.lock().unwrap().push(reason);
+        Ok(())
     }
-    fn observe_exit(&mut self) -> crate::exec::pipeline::operator::ExitObservation {
-        if self.pending.load(Ordering::Acquire) {
-            crate::exec::pipeline::operator::ExitObservation::pending(FinishWatch::Notify(
-                self.event.clone(),
-            ))
-        } else {
-            crate::exec::pipeline::operator::ExitObservation::exited()
-        }
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        self.exit_wait.poll(&self.event, cx, || {
+            Ok(!self.pending.load(Ordering::Acquire))
+        })
     }
 }
 impl InputEncodingPolicy for OwnerStopSink {}
@@ -394,12 +400,10 @@ fn assert_owner_stop_only_wakes_parked_driver(
     ));
     let data_event = Arc::new(Observable::new());
     let finish_event = Arc::new(Observable::new());
-    let pending = Arc::new(AtomicBool::new(matches!(
-        park,
-        OwnerStopPark::PendingFinish
-    )));
-    let terminal_calls = Arc::new(AtomicUsize::new(0));
-    let source: Box<dyn Operator> = if matches!(park, OwnerStopPark::PendingFinish) {
+    let leaving = matches!(park, OwnerStopPark::Exit);
+    let pending = Arc::new(AtomicBool::new(leaving));
+    let exits = Arc::new(Mutex::new(Vec::new()));
+    let source: Box<dyn Operator> = if leaving {
         Box::new(Source::new(DrainedSource))
     } else {
         Box::new(Source::new(OwnerStopSource {
@@ -418,7 +422,8 @@ fn assert_owner_stop_only_wakes_parked_driver(
             Box::new(Transform::hydrating(OwnerStopSink {
                 pending: pending.clone(),
                 event: finish_event.clone(),
-                terminal_calls: terminal_calls.clone(),
+                exit_wait: ExitWait::default(),
+                exits: exits.clone(),
             })),
         ],
         None,
@@ -441,13 +446,14 @@ fn assert_owner_stop_only_wakes_parked_driver(
         Duration::from_millis(10),
     );
     let blocked = match task.process_for_test(Duration::from_secs(1)) {
-        DriverState::PendingFinish if matches!(park, OwnerStopPark::PendingFinish) => None,
-        DriverState::Blocked(reason) if !matches!(park, OwnerStopPark::PendingFinish) => {
-            Some(reason)
+        DriverState::Finished if leaving => {
+            assert!(step_exit(&mut task).is_pending());
+            None
         }
+        DriverState::Blocked(reason) if !leaving => Some(reason),
         state => panic!("the driver must park before the owner stops: {state:?}"),
     };
-    assert!(!task.operator_terminal_signal_delivered());
+    assert_eq!(exits.lock().unwrap().len(), usize::from(leaving));
     let scheduler = Arc::new(EventScheduler::new());
     let executor = Arc::new(ExecutorShared::new());
     assert!(scheduler.shared.set(executor.clone()).is_ok());
@@ -456,9 +462,7 @@ fn assert_owner_stop_only_wakes_parked_driver(
         if let Some(reason) = blocked {
             assert!(scheduler.add_blocked(task, reason).is_ok());
         } else {
-            let mut slot = Some(task);
-            assert!(scheduler.add_pending_finish(&mut slot).unwrap());
-            assert!(slot.is_none());
+            scheduler.park_exit(task);
         }
     };
     // Before-parking checks the generation/initial-state race; after-parking
@@ -501,15 +505,10 @@ fn assert_owner_stop_only_wakes_parked_driver(
         .unwrap();
     scheduler.try_schedule_key(key);
     let mut task = executor.queue.lock().unwrap().pop_front().unwrap();
-    let state = task.process_for_test(Duration::from_secs(1));
-    assert!(task.operator_terminal_signal_delivered());
-    assert_eq!(terminal_calls.load(Ordering::Acquire), 1);
-    if matches!(park, OwnerStopPark::PendingFinish) {
-        assert!(matches!(state, DriverState::PendingFinish));
+    if leaving {
+        assert!(step_exit(&mut task).is_pending());
         assert!(completion.stopped_fact().is_none());
-        let mut slot = Some(task);
-        assert!(scheduler.add_pending_finish(&mut slot).unwrap());
-        assert!(slot.is_none());
+        scheduler.park_exit(task);
         assert_eq!(wakes(), 0, "stop is not a proof of the async owner's exit");
         pending.store(false, Ordering::Release);
         finish_event.notify_observers();
@@ -524,40 +523,35 @@ fn assert_owner_stop_only_wakes_parked_driver(
         scheduler.try_schedule_key(key);
         task = executor.queue.lock().unwrap().pop_front().unwrap();
     } else {
-        assert!(matches!(state, DriverState::Failed(_)));
+        assert!(matches!(
+            task.process_for_test(Duration::from_secs(1)),
+            DriverState::Failed(_)
+        ));
     }
     assert!(
-        task.finish_due_to_abort().is_none(),
+        step_exit(&mut task).is_ready(),
         "actual exit converges the original driver"
     );
     assert!(completion.stopped_fact().is_some());
     assert!(scheduler.blocked.lock().unwrap().is_empty());
     assert!(executor.queue.lock().unwrap().is_empty());
-    assert_eq!(terminal_calls.load(Ordering::Acquire), 1);
+    let exits = exits.lock().unwrap();
+    assert_eq!(exits.len(), 1, "a later stop does not restart the exit");
+    if !leaving {
+        assert_eq!(*exits, [ExitReason::Failed]);
+    }
 }
 
 #[test]
-fn a_pending_finish_driver_wakes_for_a_later_stop() {
+fn a_leaving_driver_wakes_for_a_later_stop() {
     let owner = crate::runtime::task_control::test_support::Owner::new();
-    assert_owner_stop_only_wakes_parked_driver(
-        owner,
-        || {},
-        false,
-        OwnerStopPark::PendingFinish,
-        false,
-    );
+    assert_owner_stop_only_wakes_parked_driver(owner, || {}, false, OwnerStopPark::Exit, false);
 }
 
 #[test]
-fn a_pending_finish_driver_does_not_lose_a_stop_before_parking() {
+fn a_leaving_driver_does_not_lose_a_stop_before_parking() {
     let owner = crate::runtime::task_control::test_support::Owner::new();
-    assert_owner_stop_only_wakes_parked_driver(
-        owner,
-        || {},
-        false,
-        OwnerStopPark::PendingFinish,
-        true,
-    );
+    assert_owner_stop_only_wakes_parked_driver(owner, || {}, false, OwnerStopPark::Exit, true);
 }
 
 #[test]
@@ -565,7 +559,7 @@ fn deferred_parked_drivers_wake_on_stop_notification_alone() {
     for park in [
         OwnerStopPark::Input,
         OwnerStopPark::Dependency,
-        OwnerStopPark::PendingFinish,
+        OwnerStopPark::Exit,
     ] {
         let owner = crate::runtime::task_control::test_support::DeferredOwner::new();
         let pump = owner.clone();
@@ -1071,19 +1065,18 @@ impl crate::exec::pipeline::shape::TransformKernel for OwingAfterFinishProcessor
 struct CountingSink {
     rows: Arc<AtomicUsize>,
     exit: Option<(Arc<AtomicBool>, Arc<Observable>)>,
+    exit_wait: ExitWait,
 }
 impl OperatorLifecycle for CountingSink {
     fn name(&self) -> &str {
         "COUNTING_SINK"
     }
-    fn observe_exit(&mut self) -> crate::exec::pipeline::operator::ExitObservation {
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
         match &self.exit {
-            Some((pending, event)) if pending.load(Ordering::Acquire) => {
-                crate::exec::pipeline::operator::ExitObservation::pending(FinishWatch::Notify(
-                    event.clone(),
-                ))
-            }
-            _ => crate::exec::pipeline::operator::ExitObservation::exited(),
+            Some((pending, event)) => self
+                .exit_wait
+                .poll(event, cx, || Ok(!pending.load(Ordering::Acquire))),
+            None => Poll::Ready(Ok(())),
         }
     }
 }
@@ -1124,6 +1117,7 @@ fn owed_output_after_a_work_wait_reaches_the_sink_before_the_driver_ends() {
                 CountingSink {
                     rows: Arc::clone(&rows),
                     exit: None,
+                    exit_wait: ExitWait::default(),
                 },
             )),
         ],
@@ -1221,21 +1215,18 @@ struct FlushingLimitSink {
     limit: usize,
     flushing: Arc<AtomicBool>,
     observable: Arc<Observable>,
+    exit_wait: ExitWait,
 }
 
 impl OperatorLifecycle for FlushingLimitSink {
     fn name(&self) -> &str {
         "FLUSHING_LIMIT_SINK"
     }
-    fn observe_exit(&mut self) -> crate::exec::pipeline::operator::ExitObservation {
-        if self.rows.load(Ordering::Acquire) >= self.limit && self.flushing.load(Ordering::Acquire)
-        {
-            crate::exec::pipeline::operator::ExitObservation::pending(FinishWatch::Notify(
-                self.observable.clone(),
-            ))
-        } else {
-            crate::exec::pipeline::operator::ExitObservation::exited()
-        }
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        self.exit_wait.poll(&self.observable, cx, || {
+            Ok(self.rows.load(Ordering::Acquire) < self.limit
+                || !self.flushing.load(Ordering::Acquire))
+        })
     }
 }
 
@@ -1260,9 +1251,10 @@ impl SinkKernel for FlushingLimitSink {
 }
 
 #[test]
-fn a_continuously_ready_driver_still_waits_for_its_sinks_pending_finish() {
+fn a_continuously_ready_driver_ends_its_data_and_still_waits_for_its_flushing_sink() {
     let rows = Arc::new(AtomicUsize::new(0));
     let flushing = Arc::new(AtomicBool::new(true));
+    let flushed = Arc::new(Observable::new());
     let mut driver = Driver::new(
         9,
         vec![
@@ -1271,7 +1263,8 @@ fn a_continuously_ready_driver_still_waits_for_its_sinks_pending_finish() {
                 rows: Arc::clone(&rows),
                 limit: 3,
                 flushing: Arc::clone(&flushing),
-                observable: Arc::new(Observable::new()),
+                observable: Arc::clone(&flushed),
+                exit_wait: ExitWait::default(),
             })),
         ],
         None,
@@ -1281,26 +1274,27 @@ fn a_continuously_ready_driver_still_waits_for_its_sinks_pending_finish() {
     );
 
     // The source never runs dry, so nothing but the finished sink ends
-    // the turn: it must end in PendingFinish, not Ready.
-    assert!(matches!(
-        driver.process(Duration::from_secs(5)),
-        DriverState::PendingFinish
-    ));
-    assert_eq!(rows.load(Ordering::Acquire), 3);
-    assert!(driver.pending_finish_wait_on_worker().unwrap().is_some());
-
-    flushing.store(false, Ordering::Release);
-    assert!(driver.pending_finish_wait_on_worker().unwrap().is_none());
+    // the turn: it must end in Finished, not Ready.
     assert!(matches!(
         driver.process(Duration::from_secs(5)),
         DriverState::Finished
     ));
+    assert_eq!(rows.load(Ordering::Acquire), 3);
+    assert!(poll_driver_exit(&mut driver).is_pending());
+    let (wake, generation) = driver.exit_wait();
+    assert_eq!(wake.generation(), generation, "the flush has not ended");
+
+    flushing.store(false, Ordering::Release);
+    flushed.notify_observers();
+    assert_ne!(wake.generation(), generation, "the flush wakes the exit");
+    assert!(poll_driver_exit(&mut driver).is_ready());
     assert_eq!(rows.load(Ordering::Acquire), 3, "no row after the limit");
 }
 
 #[test]
 fn pending_work_that_ended_before_parking_goes_straight_back_to_a_worker() {
     let pending = Arc::new(AtomicBool::new(true));
+    let ended = Arc::new(Observable::new());
     let rows = Arc::new(AtomicUsize::new(0));
     let runtime_state = Arc::new(RuntimeState::default());
     let mut driver = Driver::new(
@@ -1310,7 +1304,8 @@ fn pending_work_that_ended_before_parking_goes_straight_back_to_a_worker() {
             Box::new(crate::exec::pipeline::shape::Transform::hydrating(
                 CountingSink {
                     rows,
-                    exit: Some((pending.clone(), Arc::new(Observable::new()))),
+                    exit: Some((pending.clone(), ended.clone())),
+                    exit_wait: ExitWait::default(),
                 },
             )),
         ],
@@ -1321,18 +1316,16 @@ fn pending_work_that_ended_before_parking_goes_straight_back_to_a_worker() {
     );
     assert!(matches!(
         driver.process(Duration::from_millis(10)),
-        DriverState::PendingFinish
+        DriverState::Finished
     ));
-    // The work ends between the turn and parking, without a notification
-    // the scheduler could still observe.
-    pending.store(false, Ordering::Release);
 
     let scheduler = Arc::new(EventScheduler::new());
     let executor = Arc::new(ExecutorShared::new());
     assert!(scheduler.shared.set(Arc::clone(&executor)).is_ok());
-    let task = DriverRunner::new(
+    let completion = DriverGroupCompletion::new(1, runtime_state.error_state());
+    let mut task = DriverRunner::new(
         driver,
-        DriverGroupCompletion::new(1, runtime_state.error_state()),
+        completion.clone(),
         Arc::new(TaskContext::new(
             None,
             runtime_state,
@@ -1342,9 +1335,19 @@ fn pending_work_that_ended_before_parking_goes_straight_back_to_a_worker() {
         )),
         Duration::from_millis(10),
     );
-    let mut slot = Some(task);
-    assert!(scheduler.add_pending_finish(&mut slot).unwrap());
-    assert!(slot.is_none(), "the original scheduler took the task");
+    assert!(step_exit(&mut task).is_pending());
+    // The work ends between the exit poll and parking, before the scheduler
+    // observes the exit wake.
+    pending.store(false, Ordering::Release);
+    ended.notify_observers();
+
+    scheduler.park_exit(task);
+    let key = {
+        let mut state = scheduler.reschedule_queue.lock().unwrap();
+        assert_eq!(state.queue.len(), 1, "the missed wake is not lost");
+        state.queue.pop_front().unwrap()
+    };
+    scheduler.try_schedule_key(key);
     assert!(scheduler.blocked.lock().expect("blocked lock").is_empty());
     let mut task = executor
         .queue
@@ -1352,10 +1355,8 @@ fn pending_work_that_ended_before_parking_goes_straight_back_to_a_worker() {
         .expect("global executor queue lock")
         .pop_front()
         .expect("driver handed back to a worker");
-    assert!(matches!(
-        task.process_for_test(Duration::from_millis(10)),
-        DriverState::Finished
-    ));
+    assert!(step_exit(&mut task).is_ready());
+    assert!(completion.stopped_fact().is_some());
 }
 
 #[test]
@@ -1640,12 +1641,12 @@ fn old_input_deadline_cannot_wake_a_later_output_full_block() {
     assert_eq!(returned.len(), 1);
     let task = returned.pop().unwrap();
     assert_eq!(address, std::ptr::from_ref(&*task));
-    let task = scheduler
+    let mut task = scheduler
         .add_blocked(task, BlockedReason::OutputFull)
         .err()
         .unwrap();
     assert_eq!(address, std::ptr::from_ref(&*task));
-    assert!(task.finish_due_to_abort().is_none());
+    assert!(step_exit(&mut task).is_ready());
 }
 
 #[test]
@@ -1766,8 +1767,8 @@ fn shutdown_interrupts_a_far_future_deadline_wait() {
     let drained = dispatcher.close_and_drain();
     assert!(start.elapsed() < Duration::from_secs(1));
     assert_eq!(drained.len(), 1);
-    for task in drained {
-        task.reject_due_to_executor_shutdown();
+    for mut task in drained {
+        assert!(step_exit(&mut task).is_ready());
     }
     assert!(completion.stopped_fact().is_some());
     assert!(

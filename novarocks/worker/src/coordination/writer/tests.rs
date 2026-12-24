@@ -27,15 +27,20 @@ use crate::{
 };
 use novarocks_cluster_types::testkit::{coordinator_process_id, worker_process_id};
 use novarocks_execution::runtime::{
-    execution_health::ExecutionHealth, task::io::RootResultWriteSpec, termination::Termination,
+    execution_health::{ExecutionExitOrigin, ExecutionExitStage, ExecutionHealth},
+    task::{ExecutionFailure, io::RootResultWriteSpec},
+    task_control::TaskExecutionPort,
+    termination::Termination,
 };
+use novarocks_execution_types::failure::{FailureEvidence, FailureFact, FailureProjection};
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, AttemptId, CancelReason, CancelTask, CodecOwnedContent,
     ConfidentialContent, ContentFingerprint, CreateTask, CredentialDomainId, CredentialEpoch,
     DataStreamPartitionType, ExchangeDestination, ExchangeEdge, ExchangeEdgeId, ExchangeTopology,
     FragmentNodeId, FrozenBytes, NodeExecutionCreationHeader, NodeExecutionRef, OperationIdentity,
     PlanNodeId, QueryExecutionId, QueryId, RuntimeEndpoint, SplitOffer, SplitSequence, StageId,
-    TaskCreationInput, TaskDescriptor, TaskId, TaskState, UpdateTask,
+    TaskConclusionPort, TaskCreationInput, TaskDescriptor, TaskId, TaskState, TerminationDetail,
+    UpdateTask,
     operation::SplitAssignmentIntent,
     root_result::{RootReadOutcome, RootResultRead},
     testkit::task_operation_id,
@@ -704,6 +709,118 @@ async fn first_failure_wins_before_cancel_and_abort_but_a_late_failure_becomes_a
         f.shutdown().await;
     }
 }
+
+#[tokio::test(start_paused = true)]
+async fn a_cleanup_error_decides_only_when_it_arrives_before_every_conclusion() {
+    #[derive(Debug)]
+    struct StoppedCleanup;
+    impl std::fmt::Display for StoppedCleanup {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("cleanup observed its own stop")
+        }
+    }
+    impl std::error::Error for StoppedCleanup {}
+    impl FailureProjection for StoppedCleanup {
+        fn failure_fact(&self) -> FailureFact {
+            FailureFact::stop_observation(
+                crate::failure_reason::WorkerFailureReason::NodeExecutionWorkUnresolved.reason(),
+            )
+        }
+    }
+    for abort_first in [false, true] {
+        let mut f = Fixture::active(false).await;
+        f.running().await;
+        let control = f.writer.tasks[&task(1)].execution.control.clone();
+        let abort = || {
+            control.submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
+        };
+        // A stop observed during cleanup is diagnostic in either order.
+        control.report_cleanup(
+            &ExecutionFailure::from_domain(StoppedCleanup),
+            TaskFailurePhase::Execution,
+        );
+        if abort_first {
+            abort();
+        }
+        control.report_cleanup(
+            &ExecutionFailure::from_domain(ExecutionFault("injected cleanup failure")),
+            TaskFailurePhase::Execution,
+        );
+        if !abort_first {
+            abort();
+        }
+        f.host.finish();
+        f.until(|w| w.business.is_empty()).await;
+        let snapshot = f
+            .writer
+            .route
+            .published
+            .binding(task(1))
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        let cleanup = snapshot
+            .diagnostics
+            .entries()
+            .filter(|entry| entry.kind() == crate::TaskDiagnosticKind::Cleanup)
+            .count();
+        if abort_first {
+            assert_eq!(snapshot.status.state(), TaskState::Aborted);
+            assert_eq!(cleanup, 2);
+        } else {
+            let Some(TerminationDetail::Failed(failure)) = snapshot.status.termination() else {
+                panic!("cleanup failure must fail the Task");
+            };
+            assert_eq!(failure.fact().evidence(), FailureEvidence::Originating);
+            assert_eq!(failure.phase(), TaskFailurePhase::Execution);
+            assert_eq!(cleanup, 1);
+        }
+        assert!(snapshot.convergence.actual_stopped());
+        f.shutdown().await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_root_turn_panic_replaces_a_peer_abort_and_a_root_cleanup_panic_does_not() {
+    for (stage, state) in [
+        (ExecutionExitStage::Execution, TaskState::Failed),
+        (ExecutionExitStage::Cleanup, TaskState::Aborted),
+    ] {
+        let mut f = Fixture::active(false).await;
+        f.running().await;
+        let control = f.writer.tasks[&task(1)].execution.control.clone();
+        control.submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
+        f.writer
+            .services
+            .execution
+            .ports
+            .execution_health()
+            .report_unresolved(
+                ExecutionExitOrigin::TaskWithoutPhase(task(1)),
+                stage,
+                ExecutionFault("root producer panicked").failure_fact(),
+            );
+        f.host.finish();
+        f.until(|w| w.business.is_empty()).await;
+        let snapshot = f
+            .writer
+            .route
+            .published
+            .binding(task(1))
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        assert_eq!(snapshot.status.state(), state);
+        let cleanup = snapshot
+            .diagnostics
+            .entries()
+            .filter(|entry| entry.kind() == crate::TaskDiagnosticKind::Cleanup)
+            .count();
+        assert_eq!(cleanup, usize::from(stage == ExecutionExitStage::Cleanup));
+        f.shutdown().await;
+    }
+}
+
 #[tokio::test(start_paused = true)]
 async fn original_header_and_replay_return_control_acknowledgements() {
     let mut f = Fixture::active(false).await;

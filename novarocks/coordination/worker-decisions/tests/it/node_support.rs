@@ -91,6 +91,7 @@ pub(super) fn proposal(conclusion: TaskConclusion) -> Proposal {
         evidence: None,
         source: None,
         diagnostic: None,
+        cleanup: false,
     }
 }
 pub(super) fn completion_failure(source: u64) -> Proposal {
@@ -110,6 +111,7 @@ pub(super) fn completion_failure(source: u64) -> Proposal {
         evidence: Some(FailureEvidence::Originating),
         source: Some(SourceId(source)),
         diagnostic: None,
+        cleanup: false,
     }
 }
 

@@ -630,20 +630,6 @@ impl OperatorLifecycle for SortOperator {
     fn name(&self) -> &str {
         &self.name
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.runs.clear();
-        self.buffered_rows = 0;
-        self.instances = None;
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
-    }
-    fn cancel(&mut self) {
-        self.runs.clear();
-        self.buffered_rows = 0;
-        self.instances = None;
-    }
 }
 
 impl InputEncodingPolicy for SortOperator {}

@@ -35,7 +35,6 @@ pub type ExecutionResult<T> = Result<T, ExecutionFailure>;
 pub trait ExecutionFailureReporter: Send + Sync {
     fn report_failure(&self, error: ExecutionFailure);
     fn report_cleanup(&self, cause: &ExecutionFailure);
-    fn report_unresolved_exit(&self, cause: &ExecutionFailure);
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -21,13 +21,15 @@ use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::ExecutionResult;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use super::{BlockedReason, Driver, DriverState, Observable};
 
 use crate::exec::pipeline::driver_step::DriverStep;
 use crate::exec::pipeline::input::PreparedInput;
-use crate::exec::pipeline::operator::{FinishWatch, InputEncodingPolicy};
+use crate::exec::pipeline::operator::InputEncodingPolicy;
+use crate::exec::pipeline::operator_exit::test_support::poll_driver_exit;
 use crate::exec::pipeline::shape::{
     SinkKernel, SinkStep, Source, SourceKernel, SourceStart, Transform,
 };
@@ -250,26 +252,22 @@ fn retained_driver_outputs_follow_the_task_scope_until_final_release() {
     assert_eq!(allocator.snapshot().live_bytes, 0);
 }
 
-struct PendingOnceSource {
-    checks: Arc<AtomicUsize>,
-}
+struct LateExitSource(Arc<AtomicBool>);
 
-impl OperatorLifecycle for PendingOnceSource {
+impl OperatorLifecycle for LateExitSource {
     fn name(&self) -> &str {
-        "PendingOnceSource"
+        "LateExitSource"
     }
-    fn observe_exit(&mut self) -> super::super::operator::ExitObservation {
-        if self.checks.fetch_add(1, Ordering::SeqCst) == 0 {
-            super::super::operator::ExitObservation::pending(FinishWatch::RecheckAfter(
-                Duration::from_millis(1),
-            ))
+    fn poll_exit(&mut self, _: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        if self.0.load(Ordering::SeqCst) {
+            Poll::Ready(Ok(()))
         } else {
-            super::super::operator::ExitObservation::exited()
+            Poll::Pending
         }
     }
 }
 
-impl SourceKernel for PendingOnceSource {
+impl SourceKernel for LateExitSource {
     fn start(&self) -> SourceStart {
         SourceStart::Finished
     }
@@ -405,13 +403,11 @@ impl OperatorLifecycle for ConversionSource {
         "ConversionSource"
     }
 
-    fn observe_exit(&mut self) -> super::super::operator::ExitObservation {
+    fn poll_exit(&mut self, _: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
         if self.exited.load(Ordering::SeqCst) {
-            super::super::operator::ExitObservation::exited()
+            Poll::Ready(Ok(()))
         } else {
-            super::super::operator::ExitObservation::pending(FinishWatch::RecheckAfter(
-                Duration::ZERO,
-            ))
+            Poll::Pending
         }
     }
 }
@@ -570,7 +566,11 @@ fn driver_conversion_ends_before_backpressure_and_only_output_keeps_source_custo
                 novarocks_functions::KernelFailure::ResourceExhausted.into(),
             )),
         };
-        assert_eq!(state, DriverState::PendingFinish);
+        assert!(matches!(
+            (terminal, &state),
+            (0, DriverState::Finished) | (1, DriverState::Canceled) | (2, DriverState::Failed(_))
+        ));
+        assert!(poll_driver_exit(&mut driver).is_pending());
         assert!(
             weak_hold.upgrade().is_some(),
             "published alias keeps actual source custody"
@@ -586,8 +586,7 @@ fn driver_conversion_ends_before_backpressure_and_only_output_keeps_source_custo
             "last published alias releases source custody"
         );
         exited.store(true, Ordering::SeqCst);
-        let final_state = driver.process(Duration::from_secs(1));
-        assert!(!matches!(final_state, DriverState::PendingFinish));
+        assert!(poll_driver_exit(&mut driver).is_ready());
     }
 }
 
@@ -734,21 +733,18 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
     );
 }
 
-/// An asynchronous source can stop being pending between the driver's
-/// first check and its terminal-state check. That transition cannot
-/// complete the driver while the exchange sink still owes its EOS.
+/// A finished source leaves while the sink still runs. The end of its exit
+/// must not complete the driver while the sink still owes its EOS.
 #[test]
-fn clearing_pending_finish_does_not_skip_the_terminal_sink() {
-    let checks = Arc::new(AtomicUsize::new(0));
+fn a_finished_sources_late_exit_does_not_skip_the_terminal_sink() {
+    let exited = Arc::new(AtomicBool::new(false));
     let wait = Arc::new(Mutex::new(FinalizationState::ExternalEvent));
-    let sink = ScriptedSink::new(wait);
-    let finishing_calls = Arc::clone(&sink.finalization_steps);
+    let sink = ScriptedSink::new(wait.clone());
+    let sink_observable = sink.observable.clone();
     let mut driver = Driver::new(
         1,
         vec![
-            Box::new(Source::new(PendingOnceSource {
-                checks: Arc::clone(&checks),
-            })),
+            Box::new(Source::new(LateExitSource(exited.clone()))),
             Box::new(Transform::hydrating(sink)),
         ],
         None,
@@ -756,20 +752,22 @@ fn clearing_pending_finish_does_not_skip_the_terminal_sink() {
         Arc::new(RuntimeState::default()),
         None,
     );
-
+    for source_left in [false, true] {
+        exited.store(source_left, Ordering::SeqCst);
+        driver.set_ready();
+        assert_eq!(
+            driver.process(Duration::from_millis(10)),
+            DriverState::Blocked(BlockedReason::OutputFull)
+        );
+    }
+    *wait.lock().unwrap() = FinalizationState::OwedOutput;
+    sink_observable.notify_observers();
+    driver.set_ready();
     assert_eq!(
         driver.process(Duration::from_millis(10)),
-        DriverState::Blocked(BlockedReason::OutputFull)
+        DriverState::Finished
     );
-    assert!(checks.load(Ordering::SeqCst) >= 1);
-    assert!(finishing_calls.load(Ordering::SeqCst) >= 1);
-
-    let state = driver.process(Duration::from_millis(10));
-    assert!(matches!(
-        state,
-        DriverState::Blocked(BlockedReason::OutputFull)
-    ));
-    assert!(finishing_calls.load(Ordering::SeqCst) >= 1);
+    assert!(poll_driver_exit(&mut driver).is_ready());
 }
 
 /// The defect this catches: a finishing sink can move from waiting on an

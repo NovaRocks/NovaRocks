@@ -41,6 +41,8 @@ use crate::exec::operators::local_exchange::LocalExchangePartitionSpec;
 use crate::exec::operators::{
     LocalExchangeSinkOperatorFactory, LocalExchangeSourceOperatorFactory,
 };
+use crate::exec::pipeline::operator::ExitReason;
+use crate::exec::pipeline::operator_exit::test_support::{ExitProbe, exit_now, poll_driver_exit};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::runtime_state::RuntimeState;
 use novarocks_failure_types::FailureProjection;
@@ -498,7 +500,7 @@ fn cancelling_the_last_consumer_releases_partitioned_and_shared_queue_owners() {
         let closed = local_exchange.closed_observable();
         let before_writable = writable.generation();
         let before_closed = closed.generation();
-        source.cancel();
+        source.begin_exit(ExitReason::Canceled).unwrap();
         poll_control(&mut sink, &rt);
         assert!(matches!(
             source_step(&mut source, &rt).next,
@@ -517,8 +519,7 @@ fn cancelling_the_last_consumer_releases_partitioned_and_shared_queue_owners() {
         assert!(writable.generation() > before_writable);
         assert!(closed.generation() > before_closed);
         let after_closed = closed.generation();
-        source.cancel();
-        source.close().expect("idempotent close after cancel");
+        assert!(ExitProbe::new().poll(source.as_mut()).is_ready());
         assert_eq!(closed.generation(), after_closed);
         let late = chunk_of(&[3]);
         let late_array = Arc::downgrade(&late.columns()[0]);
@@ -544,8 +545,7 @@ fn partial_consumer_close_keeps_the_shared_queue_for_the_others() {
     let mut second = source_factory.create(2, 1);
     push(&mut sink, &rt, &[7]);
 
-    first.close().expect("close first consumer");
-    first.close().expect("a repeated close is a no-op");
+    exit_now(first.as_mut(), ExitReason::DemandEnded).unwrap();
     assert!(!local_exchange.all_consumers_closed());
     assert!(!matches!(
         source_step(&mut sink, &rt).next,
@@ -575,13 +575,13 @@ fn last_consumer_close_finishes_producers_and_drops_the_queue() {
         .control_observable()
         .expect("an open handoff sink exposes its early-finish observable");
     let before = early_finish.generation();
-    first.close().expect("close first consumer");
+    exit_now(first.as_mut(), ExitReason::DemandEnded).unwrap();
     assert_eq!(
         early_finish.generation(),
         before,
         "one consumer is still reading"
     );
-    second.close().expect("close second consumer");
+    exit_now(second.as_mut(), ExitReason::DemandEnded).unwrap();
     poll_control(&mut sink, &rt);
 
     assert!(local_exchange.all_consumers_closed());
@@ -747,6 +747,7 @@ fn local_exchange_limit_zero_wakes_source_blocked_remote_driver() {
         DriverState::Finished,
         "sink-only notification permits actual driver completion"
     );
+    assert!(poll_driver_exit(&mut producer).is_ready());
     // Finished data work releases its old source subscription even while
     // the driver object and its stable control endpoint still exist.
     let retired_generation = wait.generation();
@@ -792,9 +793,7 @@ fn local_exchange_closed_partition_does_not_block_necessary_sibling() {
     assert!(sibling_rows > 0);
     let wake = local_exchange.sink_observable();
     let generation = wake.generation();
-    departed.close().unwrap();
-    departed.cancel();
-    departed.begin_exit().unwrap();
+    exit_now(departed.as_mut(), ExitReason::DemandEnded).unwrap();
     assert!(
         !matches!(
             source_step(&mut sink, &state).next,
@@ -805,7 +804,7 @@ fn local_exchange_closed_partition_does_not_block_necessary_sibling() {
     assert_eq!(
         wake.generation(),
         generation + 1,
-        "close/cancel/exit settle only once"
+        "one departure wakes the producer once"
     );
     assert_eq!(
         local_exchange.stats_snapshot().partitions[0].buffered_chunks,
@@ -843,7 +842,7 @@ fn local_exchange_closed_partition_does_not_block_necessary_sibling() {
         ),
         "necessary sibling receives normal EOS"
     );
-    sibling.close().unwrap();
+    exit_now(sibling.as_mut(), ExitReason::Finished).unwrap();
     assert!(local_exchange.all_consumers_closed());
 }
 #[test]

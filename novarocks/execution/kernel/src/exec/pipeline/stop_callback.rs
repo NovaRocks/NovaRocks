@@ -41,11 +41,7 @@ pub(crate) struct CompletionFailure {
 }
 impl std::fmt::Display for CompletionFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "{:?} {:?} panicked; its original exit scope is unresolved",
-            self.kind, self.phase
-        )
+        write!(f, "{:?} {:?} panicked", self.kind, self.phase)
     }
 }
 impl std::error::Error for CompletionFailure {}
@@ -135,20 +131,10 @@ impl<F> StopCallback<F> {
         phase: Phase,
         payload: Box<dyn std::any::Any + Send>,
     ) {
-        // Panic payloads may themselves panic in Drop. Keep the frozen
-        // group result and let the other observer run independently.
-        std::mem::forget(payload);
-        let cause = ExecutionFailure::from_domain(CompletionFailure {
+        crate::exec::pipeline::operator_exit::dispose_payload(payload);
+        control.report_cleanup(&ExecutionFailure::from_domain(CompletionFailure {
             kind: self.kind,
             phase,
-        });
-        for report in [
-            RuntimeErrorState::report_cleanup as fn(&RuntimeErrorState, &ExecutionFailure),
-            RuntimeErrorState::report_unresolved_exit,
-        ] {
-            if let Err(payload) = catch_unwind(AssertUnwindSafe(|| report(control, &cause))) {
-                std::mem::forget(payload);
-            }
-        }
+        }));
     }
 }

@@ -406,24 +406,14 @@ pub enum ExchangeStreamSenderStatus {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExchangeSenderStopState {
-    NotRequired,
-    Pending,
-    Confirmed,
-    Refused(FailureFact),
-    RouteRetired,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExchangeStreamSenderSnapshot {
     pub retention: RetainedStreamSnapshot,
     pub status: ExchangeStreamSenderStatus,
     pub credit_end_offset: u64,
     pub active_calls: usize,
-    /// Original Stop/Demand request captures that have not actually exited.
+    /// Original demand requests and retry timers that have not actually exited.
     pub active_control_calls: usize,
     pub watching: bool,
-    pub stop_obligation: ExchangeSenderStopState,
 }
 
 /// A borrowed diagnostic sample of existing state, never an exit or capacity proof.
@@ -431,8 +421,6 @@ pub struct ExchangeStreamSenderSnapshot {
 pub(crate) struct ExchangeStreamSenderDiagnosticSnapshot {
     pub(crate) sender: ExchangeStreamSenderSnapshot,
     pub(crate) peer_contact_started: bool,
-    pub(crate) stop_active: bool,
-    pub(crate) stop_retry_waiting: bool,
     pub(crate) demand_active: bool,
     pub(crate) demand_retry_waiting: bool,
 }
@@ -442,8 +430,6 @@ impl fmt::Debug for ExchangeStreamSenderDiagnosticSnapshot {
             .debug_struct("ExchangeStreamSenderDiagnosticSnapshot")
             .field("sender", &self.sender)
             .field("peer_contact_started", &self.peer_contact_started)
-            .field("stop_active", &self.stop_active)
-            .field("stop_retry_waiting", &self.stop_retry_waiting)
             .field("demand_active", &self.demand_active)
             .field("demand_retry_waiting", &self.demand_retry_waiting)
             .finish()
@@ -516,9 +502,9 @@ struct SenderState {
     // Monotonic call-publication fact, independent of current activity. Set
     // under this lock before any demand, subscription or delivery can escape.
     peer_contact_started: bool,
-    stop_obligation: ExchangeSenderStopState,
-    stop_active: bool,
-    stop_retry_waiting: bool,
+    // The peer already reported this exact stream or route stopped, so a stop
+    // notice would tell it nothing.
+    peer_stopped: bool,
     #[cfg(novarocks_dev_controls)]
     test_send: TestSend,
 }
@@ -627,7 +613,6 @@ pub struct ExchangeStreamSender {
     scheduler: Arc<ExchangeUnitSendScheduler>,
     observable: Arc<Observable>,
     cancellation: CancellationToken,
-    stop_cancellation: CancellationToken,
     state: Mutex<SenderState>,
     observation: Option<novarocks_memory::lane::LaneShards>,
     task_memory: Option<ExchangeCallMemory>,
@@ -703,7 +688,6 @@ impl ExchangeStreamSender {
             scheduler,
             observable,
             cancellation: CancellationToken::new(),
-            stop_cancellation: CancellationToken::new(),
             observation,
             task_memory,
             state: Mutex::new(SenderState {
@@ -734,9 +718,7 @@ impl ExchangeStreamSender {
                 refresh_again: false,
                 cleanup_started: false,
                 peer_contact_started: false,
-                stop_obligation: ExchangeSenderStopState::NotRequired,
-                stop_active: false,
-                stop_retry_waiting: false,
+                peer_stopped: false,
                 #[cfg(novarocks_dev_controls)]
                 test_send: TestSend::Unchecked,
             }),
@@ -775,7 +757,6 @@ impl ExchangeStreamSender {
             active_calls: state.active.len(),
             active_control_calls: state.active_control_calls,
             watching: state.watching,
-            stop_obligation: state.stop_obligation,
         }
     }
 
@@ -796,11 +777,8 @@ impl ExchangeStreamSender {
                 active_calls: state.active.len(),
                 active_control_calls: state.active_control_calls,
                 watching: state.watching,
-                stop_obligation: state.stop_obligation,
             },
             peer_contact_started: state.peer_contact_started,
-            stop_active: state.stop_active,
-            stop_retry_waiting: state.stop_retry_waiting,
             demand_active: state.demand_active,
             demand_retry_waiting: state.demand_retry_waiting,
         })
@@ -933,6 +911,7 @@ impl ExchangeStreamSender {
         Ok(range)
     }
 
+    // Design: ADR-0387 (docs/adr/ADR-0387-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)
     pub fn stop(self: &Arc<Self>) {
         self.run_observed(|| self.terminate(ExchangeStreamSenderStatus::Stopped));
     }
@@ -942,7 +921,7 @@ impl ExchangeStreamSender {
     }
 
     fn terminate(self: &Arc<Self>, status: ExchangeStreamSenderStatus) {
-        let retired = {
+        let (retired, notice) = {
             let mut state = self.state.lock().expect("exchange stream sender lock");
             if !matches!(state.status, ExchangeStreamSenderStatus::Failed(_))
                 && (matches!(status, ExchangeStreamSenderStatus::Failed(_))
@@ -951,47 +930,33 @@ impl ExchangeStreamSender {
                 state.status = status;
             }
             if state.cleanup_started {
-                None
-            } else {
-                state.cleanup_started = true;
-                if state.stop_obligation == ExchangeSenderStopState::NotRequired
-                    && state.peer_contact_started
-                {
-                    state.stop_obligation = ExchangeSenderStopState::Pending;
-                }
-                state.watching = false;
-                Some(state.forget_retention())
+                drop(state);
+                self.notify();
+                return;
             }
-        };
-        let Some(retired) = retired else {
-            self.notify();
-            return;
+            state.cleanup_started = true;
+            state.watching = false;
+            (
+                state.forget_retention(),
+                state.peer_contact_started && !state.peer_stopped,
+            )
         };
         drop(retired);
         self.cancellation.cancel();
         self.transmitter.forget_unit_facts(self.config.stream);
-        self.drive_stop();
-        self.notify();
-    }
-
-    /// The Task/context owner calls this only after authoritative retirement of
-    /// this exact route. Cancellation or a local RPC timeout is not that fact.
-    /// P06 must retain and observe a Pending stop obligation while its owner is
-    /// live; local owner destruction is neither confirmation nor route retirement.
-    /// Remote cleanup after owner exit remains with query/context lifecycle authority.
-    pub fn retire_after_route_retirement(self: &Arc<Self>) {
-        {
-            let mut state = self.state.lock().expect("exchange stream sender lock");
-            state.stop_obligation = ExchangeSenderStopState::RouteRetired;
+        if notice {
+            // The peer only returns this stream's window early. Losing the
+            // notice is harmless, so this stream never learns its outcome.
+            self.transmitter
+                .notify_sender_stopped(&self.config.destination, self.config.stream);
         }
-        self.stop_cancellation.cancel();
         self.notify();
     }
 
     fn observe_failure_stop(self: &Arc<Self>) {
         let retired = {
             let mut state = self.state.lock().expect("exchange stream sender lock");
-            state.stop_obligation = ExchangeSenderStopState::RouteRetired;
+            state.peer_stopped = true;
             if matches!(
                 state.status,
                 ExchangeStreamSenderStatus::Open | ExchangeStreamSenderStatus::CustodyComplete
@@ -1003,37 +968,8 @@ impl ExchangeStreamSender {
             }
         };
         drop(retired);
-        self.stop_cancellation.cancel();
         self.notify();
         self.refresh();
-    }
-
-    fn drive_stop(self: &Arc<Self>) {
-        {
-            let mut state = self.state.lock().expect("exchange stream sender lock");
-            if state.stop_obligation != ExchangeSenderStopState::Pending
-                || state.stop_active
-                || state.stop_retry_waiting
-            {
-                return;
-            }
-            state.stop_active = true;
-            state.active_control_calls = state
-                .active_control_calls
-                .checked_add(1)
-                .expect("exchange control activity count exhausted");
-        }
-        let sender = Arc::clone(self);
-        self.transmitter.register_unit_demands(
-            self.config.destination.clone(),
-            vec![ExchangeDemandEntry {
-                stream: self.config.stream,
-                operation: ExchangeDemandOperation::StopSender,
-            }],
-            self.stop_cancellation.clone(),
-            self.control_activity(),
-            Box::new(move |outcome| sender.stop_outcome(outcome)),
-        );
     }
 
     // Sending reserves this lifetime fact under the same state lock as the
@@ -1072,98 +1008,12 @@ impl ExchangeStreamSender {
         .with_task_memory(self.task_memory.as_ref())
     }
 
-    fn stop_outcome(self: &Arc<Self>, outcome: ExchangeDemandCallOutcome) {
-        let mut retired = Vec::new();
-        let result = {
-            let mut state = self.state.lock().expect("exchange stream sender lock");
-            state.stop_active = false;
-            if state.stop_obligation != ExchangeSenderStopState::Pending {
-                return;
-            }
-            match outcome {
-                ExchangeDemandCallOutcome::RouteRetired(stream) => {
-                    if stream != self.config.stream {
-                        Err(contract_failure())
-                    } else {
-                        drop(state);
-                        self.retire_after_route_retirement();
-                        return;
-                    }
-                }
-                ExchangeDemandCallOutcome::Observed(_, results) => {
-                    let result = if results.len() == 1 && results[0].0 == self.config.stream {
-                        results[0].1
-                    } else {
-                        Err(contract_failure())
-                    };
-                    match result {
-                        Ok(facts) if facts.sender_stopped || facts.receiver_closed.is_some() => {
-                            self.merge_locked(&mut state, facts, &mut retired)
-                        }
-                        Ok(_) => Err(contract_failure()),
-                        Err(failure) if failure == EXCHANGE_ROUTE_FAILURE_STOP => {
-                            drop(state);
-                            self.observe_failure_stop();
-                            return;
-                        }
-                        Err(failure) => Err(failure),
-                    }
-                }
-                ExchangeDemandCallOutcome::Refused(failure) => Err(failure),
-                ExchangeDemandCallOutcome::NotProcessed(_)
-                | ExchangeDemandCallOutcome::Unknown(_) => {
-                    state.stop_retry_waiting = true;
-                    state.active_control_calls = state
-                        .active_control_calls
-                        .checked_add(1)
-                        .expect("exchange control activity count exhausted");
-                    drop(state);
-                    let weak = Arc::downgrade(self);
-                    if let Err(failure) = self.transmitter.schedule_unit_retry(
-                        self.config.retry_delay,
-                        self.retry_activity(),
-                        Box::new(move || {
-                            if let Some(sender) = weak.upgrade() {
-                                sender
-                                    .state
-                                    .lock()
-                                    .expect("exchange stream sender lock")
-                                    .stop_retry_waiting = false;
-                                sender.drive_stop();
-                            }
-                        }),
-                    ) {
-                        self.refuse_stop(failure);
-                    }
-                    self.notify();
-                    return;
-                }
-            }
-        };
-        match result {
-            Ok(Some(notice)) => self.transmitter.normal_close_accepted(notice),
-            Ok(None) => {}
-            Err(failure) => self.refuse_stop(failure),
-        }
-        self.notify();
-    }
-
-    fn refuse_stop(&self, failure: FailureFact) {
-        let mut state = self.state.lock().expect("exchange stream sender lock");
-        if state.stop_obligation == ExchangeSenderStopState::Pending {
-            state.stop_obligation = ExchangeSenderStopState::Refused(failure);
-            if !matches!(state.status, ExchangeStreamSenderStatus::Failed(_)) {
-                state.status = ExchangeStreamSenderStatus::Failed(failure);
-            }
-        }
-    }
-
     fn fail(self: &Arc<Self>, failure: FailureFact) {
         self.terminate(ExchangeStreamSenderStatus::Failed(failure));
     }
 
-    // The offered prefix survives cleanup. A late observation can settle the
-    // original stop, without restoring the retired payload or publication.
+    // The offered prefix survives cleanup, so a late observation is still
+    // validated, without restoring the retired payload or publication.
     fn validate_facts_locked(
         &self,
         state: &SenderState,
@@ -1226,7 +1076,7 @@ impl ExchangeStreamSender {
             return Ok(None);
         }
         let custody_through = self.validate_facts_locked(state, facts)?;
-        let confirms_stop = facts.sender_stopped || facts.receiver_closed.is_some();
+        state.peer_stopped |= facts.sender_stopped || facts.receiver_closed.is_some();
         if matches!(
             state.status,
             ExchangeStreamSenderStatus::Open | ExchangeStreamSenderStatus::CustodyComplete
@@ -1254,14 +1104,6 @@ impl ExchangeStreamSender {
             {
                 state.status = ExchangeStreamSenderStatus::CustodyComplete;
             }
-        }
-        if confirms_stop
-            && matches!(
-                state.stop_obligation,
-                ExchangeSenderStopState::NotRequired | ExchangeSenderStopState::Pending
-            )
-        {
-            state.stop_obligation = ExchangeSenderStopState::Confirmed;
         }
         Ok(facts.receiver_closed.map(|_| ExchangeNormalCloseAccepted {
             stream: self.config.stream,
@@ -1640,7 +1482,6 @@ impl ExchangeStreamSender {
             state.demand_active = false;
         }
         match outcome {
-            ExchangeDemandCallOutcome::RouteRetired(_) => self.fail(contract_failure()),
             ExchangeDemandCallOutcome::Observed(_, results) => {
                 if results.len() != 1 || results[0].0 != self.config.stream {
                     self.fail(contract_failure());
@@ -2031,10 +1872,9 @@ mod tests;
 impl Drop for ExchangeStreamSender {
     fn drop(&mut self) {
         // Actual RPC callbacks retain the sender through their bounded work.
-        // At the final owner exit only local capabilities are revoked: no new
-        // stop request, receiver-close fact or reclamation proof is authored.
+        // At the final owner exit only local capabilities are revoked: no stop
+        // notice, receiver-close fact or reclamation proof is authored.
         self.cancellation.cancel();
-        self.stop_cancellation.cancel();
         self.transmitter.forget_unit_facts(self.config.stream);
     }
 }

@@ -18,15 +18,14 @@
 //! Input and pull observations shared by the Driver demand tests and the
 //! SQL filter tests. Both use the same source, sink and shared Limit budget.
 
-use super::{
-    Driver, DriverStep, ExecutionFailure, ExecutionResult, FinishWatch, Observable, RuntimeState,
-};
+use super::{Driver, DriverStep, ExecutionFailure, ExecutionResult, Observable, RuntimeState};
 use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
 use crate::exec::operators::LimitOperatorFactory;
 use crate::exec::pipeline::input::{PreparedInput, RawInput};
 use crate::exec::pipeline::operator::{
-    ConstructionFailure, ExitFailure, ExitObservation, InputEncodingPolicy, OperatorLifecycle,
+    ConstructionFailure, ExitReason, InputEncodingPolicy, OperatorLifecycle,
 };
+use crate::exec::pipeline::operator_exit::ExitWait;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::shape::{SinkKernel, SinkStep, Source, SourceKernel, Transform};
 use crate::exec::pipeline::step::{AdmissionNext, NextStep, StepResult, WaitFact, WaitReason};
@@ -40,6 +39,7 @@ use novarocks_scalar_types::{
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::task::{Context, Poll, ready};
 
 pub(super) fn integer(value: i32) -> (Chunk, Weak<dyn Array>) {
     let array = Arc::new(Int32Array::from(vec![value]));
@@ -72,14 +72,15 @@ pub(super) fn integer(value: i32) -> (Chunk, Weak<dyn Array>) {
 #[derive(Default)]
 pub(super) struct SourceOwner {
     pub(super) polls: AtomicUsize,
-    pub(super) exits_started: AtomicUsize,
-    pub(super) cancels: AtomicUsize,
+    /// Every `begin_exit` with its reason.
+    pub(super) exits: Mutex<Vec<ExitReason>>,
     pub(super) exited: AtomicBool,
     pub(super) event: Arc<Observable>,
 }
 pub(super) struct Pages {
     chunks: VecDeque<Chunk>,
     owner: Arc<SourceOwner>,
+    exit: ExitWait,
     pub(super) exit_failure: Option<ExecutionFailure>,
     pub(super) wait_when_empty: bool,
     pub(super) before_pull: Option<Box<dyn FnOnce() -> ExecutionResult<()> + Send>>,
@@ -89,6 +90,7 @@ impl Pages {
         Self {
             chunks: chunks.into_iter().collect(),
             owner,
+            exit: ExitWait::default(),
             exit_failure: None,
             wait_when_empty: false,
             before_pull: None,
@@ -99,23 +101,17 @@ impl OperatorLifecycle for Pages {
     fn name(&self) -> &str {
         "DEMAND_SOURCE"
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.owner.exits_started.fetch_add(1, Ordering::AcqRel);
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+        self.owner.exits.lock().unwrap().push(reason);
         self.chunks.clear();
         Ok(())
     }
-    fn cancel(&mut self) {
-        self.owner.cancels.fetch_add(1, Ordering::AcqRel);
-        self.chunks.clear();
-    }
-    fn observe_exit(&mut self) -> ExitObservation {
-        if !self.owner.exited.load(Ordering::Acquire) {
-            ExitObservation::pending(FinishWatch::Notify(self.owner.event.clone()))
-        } else if let Some(failure) = self.exit_failure.take() {
-            ExitObservation::exited().with_failure(ExitFailure::Required(failure))
-        } else {
-            ExitObservation::exited()
-        }
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        let owner = &self.owner;
+        ready!(self.exit.poll(&owner.event, cx, || {
+            Ok(owner.exited.load(Ordering::Acquire))
+        }))?;
+        Poll::Ready(self.exit_failure.take().map_or(Ok(()), Err))
     }
 }
 impl SourceKernel for Pages {
@@ -154,6 +150,13 @@ pub(super) struct Collector {
 impl OperatorLifecycle for Collector {
     fn name(&self) -> &str {
         "DEMAND_COLLECTOR"
+    }
+    /// A wrong reason panics, which the driver counts as a cleanup error.
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+        if self.finishes.load(Ordering::Acquire) > 0 {
+            assert_eq!(reason, ExitReason::Finished, "its own work completed");
+        }
+        Ok(())
     }
 }
 impl InputEncodingPolicy for Collector {}

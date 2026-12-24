@@ -257,7 +257,7 @@ impl OperatorFactory for GroupedTopNOperatorFactory {
 #[cfg(test)]
 use super::{aggregate_fixture, family_fixture};
 #[cfg(test)]
-pub(super) mod tests;
+pub(in crate::exec::operators) mod tests;
 
 struct Candidate {
     key: AggregateVec<u8>,
@@ -674,20 +674,6 @@ impl OperatorLifecycle for GroupedTopNOperator {
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.control.bind_runtime_memory(state);
         Ok(())
-    }
-
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.release_owned();
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
-    }
-    fn cancel(&mut self) {
-        self.release_owned();
-    }
-    fn on_driver_failure(&mut self) {
-        self.release_owned();
     }
 }
 impl InputEncodingPolicy for GroupedTopNOperator {}

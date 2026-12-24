@@ -26,7 +26,7 @@ use crate::exec::pipeline::executor::prepare_compiled_program_pipeline_execution
 use crate::runtime::task::CompiledWriterBindings;
 
 struct BothPorts {
-    producer: Arc<super::super::super::Session>,
+    producer: Arc<super::super::Session>,
     consumer: Arc<ScanSession>,
 }
 impl rf::RuntimeFilterSession for BothPorts {
@@ -64,7 +64,7 @@ fn compiled_ordered_pipeline_direct_checked_scan_runs_the_actual_two_partition_c
     let consumer = Consumer::new(Bind::Live);
     consumer.tracker.reject_above(64 << 20);
     let tracker = consumer.tracker.clone();
-    let producer = super::super::super::session(&consumer.fixture);
+    let producer = super::super::session(&consumer.fixture);
     let session = Arc::new(BothPorts {
         producer: producer.clone(),
         consumer: consumer.session.clone(),
@@ -119,7 +119,6 @@ fn compiled_ordered_pipeline_direct_checked_scan_runs_the_actual_two_partition_c
     });
     let drivers = prepared.driver_count();
     assert!(drivers > 0);
-    assert_eq!(prepared.submitted_driver_count(), 0);
     let running = prepared.start();
     assert_eq!(running.submitted_driver_count(), drivers);
     running.join().unwrap();
@@ -144,12 +143,21 @@ fn compiled_ordered_pipeline_direct_checked_scan_runs_the_actual_two_partition_c
     drop(opened);
     let events = producer.recorder.events.lock().unwrap();
     for partition in 0..u32::try_from(frozen_dop).unwrap() {
-        assert_eq!(events.iter().filter(|event| matches!(event, super::super::super::Event::Close(p, _) if *p == partition)).count(), 1, "each actual local partition closes once, including an empty scheduled partition");
+        assert_eq!(
+            events
+                .iter()
+                .filter(
+                    |event| matches!(event, super::super::Event::Close(p, _) if *p == partition)
+                )
+                .count(),
+            1,
+            "each actual local partition closes once, including an empty scheduled partition"
+        );
     }
     assert!(
         !events
             .iter()
-            .any(|event| matches!(event, super::super::super::Event::Fail(_)))
+            .any(|event| matches!(event, super::super::Event::Fail(_)))
     );
     drop(events);
     let effects = consumer.effects.0.lock().unwrap();

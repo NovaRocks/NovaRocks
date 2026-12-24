@@ -19,45 +19,21 @@
 //! Task endpoints carry only the identity needed to address the installed receiver.
 
 use super::*;
+use crate::worker_task_execution::prepared_owner::ResourceRollback;
 use novarocks_execution::runtime::{
-    task::handle::JobTaskExecution, task_control::TaskExecutionControl,
+    task::handle::{JobTaskExecution, StartOutcome},
+    task_control::TaskExecutionControl,
 };
 use novarocks_execution_types::{
     TaskConclusion, TaskDomainApplication, TaskOperationId, TerminationDetail,
 };
 use novarocks_worker::{
-    ExecutionOutcome, PreparationFailure, PreparationWork, PreparedTask, PreparedTaskInstallation,
-    StoppedExecution, TaskEndpoints, TaskIngressRetirement, TaskTerminalIntent,
+    ExecutionOutcome, PreparationFailure, PreparationRollback, PreparationWork, PreparedTask,
+    PreparedTaskInstallation, StoppedExecution, TaskEndpoints, TaskIngressRetirement,
+    TaskTerminalIntent,
 };
-use std::sync::Condvar;
-use std::task::{Wake, Waker};
+use std::task::{Context, Poll};
 use tokio::sync::oneshot;
-
-/// A Root producer or a development gate may wake the rollback owner before
-/// the preparation thread hands it back to the blocking cleanup step.
-#[derive(Default)]
-pub(crate) struct PreparationReady {
-    signaled: Mutex<bool>,
-    changed: Condvar,
-}
-
-impl Wake for PreparationReady {
-    fn wake(self: Arc<Self>) {
-        self.wake_by_ref();
-    }
-
-    fn wake_by_ref(self: &Arc<Self>) {
-        *self.signaled.lock().unwrap() = true;
-        self.changed.notify_one();
-    }
-}
-
-impl PreparationReady {
-    pub(crate) fn wait(&self) {
-        let ready = self.signaled.lock().unwrap();
-        *self.changed.wait_while(ready, |ready| !*ready).unwrap() = false;
-    }
-}
 
 struct Endpoints {
     host: Arc<WorkerTaskExecutionHost>,
@@ -125,31 +101,10 @@ impl TaskEndpoints for Endpoints {
 /// the execution job receives the same child and any installed receiver.
 struct Preparation {
     endpoints: Arc<Endpoints>,
-    ready: Arc<PreparationReady>,
     child: Option<Arc<PreparedResources>>,
 }
 
 impl Preparation {
-    fn rollback(self) {
-        let Some(child) = self.child else {
-            return;
-        };
-        let Endpoints { host, descriptor } = self.endpoints.as_ref();
-        child.observe(|| {
-            if let Some(runtime) = host.task_runtime(descriptor.identity()) {
-                runtime.stop.request_stop();
-                if let Some(channel) = &runtime.root_channel {
-                    channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionAborted);
-                }
-                // Revoke peer admission before disposing any receiver.
-                if let Err(error) = host.retire_task_receiver(descriptor, TaskIngressRetirement::Remove) {
-                    tracing::warn!(task=%descriptor.identity(), %error, "Task rollback failed to retire its receiver");
-                }
-            }
-            child.rollback_job(|| self.ready.wait());
-        });
-    }
-
     fn prepare(
         &mut self,
         work: PreparationWork,
@@ -165,6 +120,7 @@ impl Preparation {
             statistics,
             dynamic_filters,
             final_statistics,
+            exit_wake,
             ..
         } = work;
         let host = &self.endpoints.host;
@@ -175,7 +131,7 @@ impl Preparation {
                 view,
                 control: control.clone(),
                 scan_sources,
-                readiness: Waker::from(self.ready.clone()),
+                readiness: exit_wake,
 
                 statistics,
                 dynamic_filters,
@@ -212,6 +168,53 @@ impl Preparation {
     }
 }
 
+/// What a failed preparation leaves behind. The execution job polls it.
+struct Rollback {
+    preparation: Preparation,
+    resources: Option<ResourceRollback>,
+    // An arbitrary payload is destroyed after the resources have left.
+    _panic: Option<Box<dyn std::any::Any + Send>>,
+}
+
+impl Rollback {
+    /// Stop the runtime and withdraw the receiver before anything is destroyed.
+    fn begin(preparation: &Preparation, child: &PreparedResources) -> ResourceRollback {
+        let Endpoints { host, descriptor } = preparation.endpoints.as_ref();
+        if let Some(runtime) = host.task_runtime(descriptor.identity()) {
+            runtime.stop.request_stop();
+            if let Some(channel) = &runtime.root_channel {
+                channel.close(
+                    novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionAborted,
+                );
+            }
+            // Revoke peer admission before disposing any receiver.
+            if let Err(error) = host.retire_task_receiver(descriptor, TaskIngressRetirement::Remove)
+            {
+                tracing::warn!(task=%descriptor.identity(), %error, "Task rollback failed to retire its receiver");
+            }
+        }
+        child.begin_rollback()
+    }
+}
+
+impl PreparationRollback for Rollback {
+    fn poll_rollback(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        let Self {
+            preparation,
+            resources,
+            ..
+        } = self;
+        let Some(child) = &preparation.child else {
+            return Poll::Ready(());
+        };
+        child.observe(|| {
+            resources
+                .get_or_insert_with(|| Self::begin(preparation, child))
+                .poll(cx)
+        })
+    }
+}
+
 #[cfg(any(test, novarocks_dev_controls))]
 type InstallObserver = Box<
     dyn FnOnce(&Result<PreparedTaskInstallation, HostRejection>) -> Result<(), HostRejection>
@@ -229,7 +232,6 @@ impl WorkerTaskExecutionHost {
                 host: self,
                 descriptor: work.descriptor.clone(),
             }),
-            ready: Arc::default(),
             child: None,
         };
         let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -253,9 +255,10 @@ impl WorkerTaskExecutionHost {
         };
         Err(PreparationFailure {
             failure,
-            cleanup: Some(Box::new(move || {
-                preparation.rollback();
-                drop(panic);
+            rollback: Some(Box::new(Rollback {
+                preparation,
+                resources: None,
+                _panic: panic,
             })),
         })
     }
@@ -301,12 +304,12 @@ struct Prepared {
 }
 
 impl Prepared {
-    fn with_kernel(&self, step: impl FnOnce(&mut JobTaskExecution)) {
+    fn with_kernel<T>(&self, step: impl FnOnce(&mut JobTaskExecution) -> T) -> T {
         let runtime = self.endpoints.runtime();
         runtime.preparation.observe(|| {
             let mut kernel = self.kernel.lock().unwrap_or_else(|e| e.into_inner());
-            step(kernel.as_mut().expect("execution job retains the kernel"));
-        });
+            step(kernel.as_mut().expect("execution job retains the kernel"))
+        })
     }
 
     fn production(
@@ -365,7 +368,7 @@ impl PreparedTask for Prepared {
         self.endpoints.clone()
     }
 
-    fn start(&self) {
+    fn start(&self) -> StartOutcome {
         #[cfg(test)]
         {
             let pause = self
@@ -381,7 +384,7 @@ impl PreparedTask for Prepared {
         }
         if self.control.is_stopped() {
             self.finish_without_start();
-            return;
+            return StartOutcome::Unstarted;
         }
         #[cfg(novarocks_dev_controls)]
         let failure = self
@@ -396,15 +399,15 @@ impl PreparedTask for Prepared {
             });
         #[cfg(not(novarocks_dev_controls))]
         let failure = None;
-        self.with_kernel(|kernel| kernel.start(failure));
-    }
-
-    fn recover_activation(&self) {
-        self.with_kernel(JobTaskExecution::recover_activation);
+        self.with_kernel(|kernel| kernel.start(failure))
     }
 
     fn finish_without_start(&self) {
         self.with_kernel(JobTaskExecution::finish_without_start);
+    }
+
+    fn poll_unstarted(&self, cx: &mut Context<'_>) -> Poll<()> {
+        self.with_kernel(|kernel| kernel.poll_unstarted(cx))
     }
 
     fn notify_stop(&self, cause: TerminationDetail) {

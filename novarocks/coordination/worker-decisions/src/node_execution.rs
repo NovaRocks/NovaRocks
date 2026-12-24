@@ -278,6 +278,8 @@ pub enum Effect {
         generation: u64,
         conclusion: TaskConclusion,
         source: Option<SourceId>,
+        /// The conclusion was decided by a cleanup error.
+        cleanup: bool,
     },
     PublishDiagnostics {
         task: TaskIdentity,

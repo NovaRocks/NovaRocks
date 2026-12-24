@@ -19,11 +19,12 @@
 
 use super::*;
 use bytes::Bytes;
+use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution::runtime::task::io::exchange_unit::{
     ExchangeCallActivity, ExchangeCallOutcome, ExchangeUnitFrame, ExchangeUnitReceiverFrame,
 };
 use novarocks_execution_types::ordered_retained_stream::exchange::{
-    ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeStreamFacts, ExchangeUnitCloseDisposition,
+    ExchangeAdmissionVerdict, ExchangeStreamFacts, ExchangeUnitCloseDisposition,
     ExchangeUnitSequence,
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -166,7 +167,7 @@ fn malformed_success_cannot_confirm_or_retry_delivery_or_control() {
     demand.target_bytes = 0;
     assert!(matches!(demand_outcome(&demand, &[stream]),
         ExchangeDemandCallOutcome::Refused(fact) if fact.class()==FailureClass::Invariant));
-    // Register and Stop share this response and must both be correlated.
+    // A reply must name every requested stream.
     assert!(
         matches!(demand_outcome(&proto::RegisterExchangeDemandResponse::default(), &[stream]),
         ExchangeDemandCallOutcome::Refused(fact) if fact.class()==FailureClass::Invariant)
@@ -197,7 +198,9 @@ fn completed_exchange_call_drops_captures_before_its_activity() {
     let activity_events = events.clone();
     let job = spawn_exchange_call(
         &runtime,
-        ExchangeCallActivity::for_test(move || activity_events.lock().unwrap().push("activity")),
+        Some(ExchangeCallActivity::for_test(move || {
+            activity_events.lock().unwrap().push("activity")
+        })),
         ReadyCall(ExitCapture(events.clone())),
     );
     runtime.block_on(job).unwrap();
@@ -265,6 +268,7 @@ fn exchange_poll_and_capture_drop_use_the_original_task_scope() {
             future: Some(Box::pin(PendingCall(facts.clone()))),
             activity: Some(ExchangeCallActivity::for_test_with_task_memory(
                 owner.clone(),
+                Arc::default(),
                 move || {
                     let mut facts = activity_facts.lock().unwrap();
                     assert_eq!(facts.capture, Some(expected_owner));
@@ -291,32 +295,117 @@ fn exchange_poll_and_capture_drop_use_the_original_task_scope() {
     }
 }
 
+/// A Task owner that records cleanup errors next to the call's own exits.
+struct CleanupPort {
+    task: TaskIdentity,
+    events: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    stop: Arc<novarocks_execution::runtime::observable::Observable>,
+}
+impl novarocks_execution_types::TaskConclusionPort<ExecutionFailure> for CleanupPort {
+    fn identity(&self) -> TaskIdentity {
+        self.task
+    }
+    fn submit(&self, _: novarocks_execution_types::TaskConclusionProposal<ExecutionFailure>) {
+        self.events.lock().unwrap().push("conclusion");
+    }
+    fn accepted(
+        &self,
+    ) -> Option<Arc<novarocks_execution_types::AcceptedTaskConclusion<ExecutionFailure>>> {
+        None
+    }
+}
+impl novarocks_execution::runtime::task_control::TaskExecutionPort for CleanupPort {
+    fn report_cleanup(&self, _: &ExecutionFailure, _: novarocks_execution_types::TaskFailurePhase) {
+        self.events.lock().unwrap().push("cleanup");
+    }
+    fn is_stopped(&self) -> bool {
+        false
+    }
+    fn stop_observable(&self) -> Arc<novarocks_execution::runtime::observable::Observable> {
+        self.stop.clone()
+    }
+    fn wait_until_stopped(&self, _: Duration) -> bool {
+        false
+    }
+}
+
 #[test]
-fn a_panicking_capture_destructor_does_not_report_activity_exit() {
-    struct PanickingCapture;
+fn a_panicking_capture_destructor_reports_once_and_returns_the_activity() {
+    use novarocks_execution::runtime::runtime_state::RuntimeErrorState;
+    use novarocks_execution::runtime::task_control::TaskExecutionControl;
+    use novarocks_execution_types::TaskFailurePhase;
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+
+    struct PanickingPayload;
+    impl Drop for PanickingPayload {
+        fn drop(&mut self) {
+            panic!("panic payload destruction failed");
+        }
+    }
+    struct PanickingCapture {
+        ready: bool,
+        events: Arc<std::sync::Mutex<Vec<&'static str>>>,
+    }
     impl Future for PanickingCapture {
         type Output = ();
         fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
-            Poll::Pending
+            if self.ready {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
         }
     }
     impl Drop for PanickingCapture {
         fn drop(&mut self) {
-            panic!("capture destruction failed");
+            self.events.lock().unwrap().push("capture");
+            std::panic::panic_any(PanickingPayload);
         }
     }
-    let exited = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let exit = exited.clone();
-    let call = ExchangeCallFuture {
-        future: Some(Box::pin(PanickingCapture)),
-        activity: Some(ExchangeCallActivity::for_test(move || {
-            exit.store(true, std::sync::atomic::Ordering::Release);
-        })),
-    };
-    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| drop(call)));
-    assert!(outcome.is_err());
-    assert!(!exited.load(std::sync::atomic::Ordering::Acquire));
+
+    let manager = LocalMemoryManager::for_worker(1 << 20, 0, 1 << 19).unwrap();
+    let query = manager.open_query(ExternalRef::new(83, 95), None).unwrap();
+    let scope = query
+        .open_memory_context(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    // Completion and cancellation both end the call through its captures.
+    for ready in [true, false] {
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let task = task();
+        let port = Arc::new(CleanupPort {
+            task,
+            events: events.clone(),
+            stop: Arc::new(novarocks_execution::runtime::observable::Observable::new()),
+        });
+        let control = RuntimeErrorState::for_task(Arc::new(
+            TaskExecutionControl::from_owner(task, port, TaskFailurePhase::Execution).unwrap(),
+        ));
+        let activity_events = events.clone();
+        let mut call = ExchangeCallFuture {
+            future: Some(Box::pin(PanickingCapture {
+                ready,
+                events: events.clone(),
+            })),
+            activity: Some(ExchangeCallActivity::for_test_with_task_memory(
+                scope.clone(),
+                Arc::new(control),
+                move || activity_events.lock().unwrap().push("activity"),
+            )),
+        };
+        let mut context = Context::from_waker(std::task::Waker::noop());
+        assert_eq!(Pin::new(&mut call).poll(&mut context).is_ready(), ready);
+        drop(call);
+        assert_eq!(
+            *events.lock().unwrap(),
+            ["capture", "cleanup", "activity"],
+            "ready={ready}"
+        );
+    }
 }
+
 #[test]
 fn runtime_shutdown_drops_a_sleeping_retry_capture_before_its_activity() {
     let carrier = tokio::runtime::Builder::new_current_thread()
@@ -332,7 +421,6 @@ fn runtime_shutdown_drops_a_sleeping_retry_capture_before_its_activity() {
     let transmitter = grpc_exchange_transmitter(
         runtime,
         Duration::from_secs(1),
-        novarocks_worker::TaskInboundCapabilities::new(),
         #[cfg(novarocks_dev_controls)]
         None,
     );
@@ -369,7 +457,6 @@ fn missing_frozen_sender_process_is_refused_before_tcp_dial() {
     let transmitter = grpc_exchange_transmitter(
         crate::worker_test_support::test_worker_data_runtime(),
         Duration::from_secs(1),
-        novarocks_worker::TaskInboundCapabilities::new(),
         #[cfg(novarocks_dev_controls)]
         None,
     );
@@ -397,7 +484,7 @@ fn missing_frozen_sender_process_is_refused_before_tcp_dial() {
 #[test]
 fn stalled_control_cancellation_keeps_activity_until_callback_and_capture_exit() {
     use novarocks_execution::runtime::task::io::exchange_unit::{
-        ExchangeDemandCallOutcome, ExchangeDemandEntry, ExchangeDemandOperation,
+        ExchangeDemandCallOutcome, ExchangeDemandEntry,
     };
     use std::io::{Read, Write};
     use std::sync::mpsc;
@@ -416,7 +503,6 @@ fn stalled_control_cancellation_keeps_activity_until_callback_and_capture_exit()
     let transmitter = grpc_exchange_transmitter(
         runtime,
         Duration::from_secs(3),
-        novarocks_worker::TaskInboundCapabilities::new(),
         #[cfg(novarocks_dev_controls)]
         None,
     );
@@ -428,10 +514,7 @@ fn stalled_control_cancellation_keeps_activity_until_callback_and_capture_exit()
         novarocks_execution::runtime::endpoint::RuntimeEndpoint::from_socket_addr(
             listener.local_addr().unwrap(),
         ),
-        vec![ExchangeDemandEntry {
-            stream,
-            operation: ExchangeDemandOperation::StopSender,
-        }],
+        vec![ExchangeDemandEntry::test_end(stream, 1, 0)],
         stop.clone(),
         ExchangeCallActivity::for_test(move || {
             exit_tx.send(()).unwrap();
@@ -488,117 +571,153 @@ fn stalled_control_cancellation_keeps_activity_until_callback_and_capture_exit()
     drop(accepted);
 }
 
-#[test]
-fn only_the_exact_local_destination_abort_fence_retires_stop_without_dialing() {
-    use novarocks_execution::runtime::task::io::exchange_unit::{
-        ExchangeDemandCallOutcome, ExchangeDemandEntry, ExchangeDemandOperation,
-    };
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.set_nonblocking(true).unwrap();
-    let mut frame = unit_frame();
-    frame.destination = novarocks_execution::runtime::endpoint::RuntimeEndpoint::from_socket_addr(
-        listener.local_addr().unwrap(),
-    );
-    let stream = frame.receiver.stream;
-    let runtime = crate::worker_test_support::test_worker_data_runtime();
-    runtime
-        .rpc_trust()
-        .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Worker(
-            stream.source().task().worker_process_id(),
-        ))
-        .unwrap();
-    let capabilities = novarocks_worker::TaskInboundCapabilities::new();
-    let transmitter = grpc_exchange_transmitter(
-        runtime,
-        Duration::from_secs(1),
-        capabilities.clone(),
-        #[cfg(novarocks_dev_controls)]
-        None,
-    );
-    let call = |stream, operation| {
-        let stop = CancellationToken::new();
-        stop.cancel();
-        let (tx, rx) = std::sync::mpsc::channel();
-        transmitter.register_unit_demands(
-            frame.destination.clone(),
-            vec![ExchangeDemandEntry { stream, operation }],
-            stop,
-            ExchangeCallActivity::for_test(|| {}),
-            Box::new(move |outcome| tx.send(outcome).unwrap()),
-        );
-        rx.recv_timeout(Duration::from_secs(2)).unwrap()
-    };
-    let node_execution = novarocks_execution_types::NodeExecutionRef::new(
-        stream.destination().query_execution_id(),
-        novarocks_cluster_types::testkit::coordinator_process_id(),
-        stream.destination().worker_process_id(),
-    );
-    // Missing metadata and normal release provide no retirement proof.
-    assert!(matches!(
-        call(stream, ExchangeDemandOperation::StopSender),
-        ExchangeDemandCallOutcome::NotProcessed(_)
-    ));
-    let descriptor = unit_frame_descriptor(stream);
-    capabilities.install(Arc::new(descriptor.clone())).unwrap();
-    capabilities.close_node_execution(node_execution);
-    assert!(matches!(
-        call(stream, ExchangeDemandOperation::StopSender),
-        ExchangeDemandCallOutcome::NotProcessed(_)
-    ));
-    let other_execution = QueryExecutionId::new(
-        node_execution.query_execution_id().query_id(),
-        AttemptId::new(2).unwrap(),
-    )
-    .unwrap();
-    capabilities.abort_node_execution(novarocks_execution_types::NodeExecutionRef::new(
-        other_execution,
-        node_execution.coordinator_process_id(),
-        node_execution.worker_process_id(),
-    ));
-    assert!(matches!(
-        call(stream, ExchangeDemandOperation::StopSender),
-        ExchangeDemandCallOutcome::NotProcessed(_)
-    ));
-    // The original positive abort fences all routes and late installation
-    // even after their receiver descriptors have actually been removed.
-    capabilities.abort_node_execution(node_execution);
-    capabilities.remove(&descriptor);
-    assert!(
-        matches!(call(stream, ExchangeDemandOperation::StopSender), ExchangeDemandCallOutcome::RouteRetired(actual) if actual == stream)
-    );
-    let remote = TaskIdentity::new(
-        stream.destination().query_execution_id(),
-        stream.destination().stage_id(),
-        stream.destination().task_id(),
-        novarocks_cluster_types::testkit::worker_process_id(),
-    );
-    let remote_stream =
-        ExchangeStreamIdentity::try_new(stream.source(), remote, stream.destination_node())
+#[tokio::test]
+async fn a_stop_notice_is_sent_once_without_waiting_for_the_peer() {
+    use hyper::http::{HeaderMap, HeaderValue, Response};
+    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
+    use prost::Message;
+
+    const WATCHDOG: Duration = Duration::from_secs(10);
+    const SEND_TIMEOUT: Duration = Duration::from_secs(1);
+
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    enum Peer {
+        NeverAnswers,
+        Refuses,
+        AnswersLate,
+    }
+    for peer in [Peer::NeverAnswers, Peer::Refuses, Peer::AnswersLate] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        // Source and destination share one process here: that is still an RPC.
+        let stream = unit_frame().receiver.stream;
+        let runtime = crate::worker_test_support::test_worker_data_runtime();
+        runtime
+            .rpc_trust()
+            .bind_process_identity(novarocks_rpc_trust::RpcProcessIdentity::Worker(
+                stream.source().task().worker_process_id(),
+            ))
             .unwrap();
-    assert!(matches!(
-        call(remote_stream, ExchangeDemandOperation::StopSender),
-        ExchangeDemandCallOutcome::NotProcessed(_)
-    ));
-    let demand = ExchangeBacklog {
-        next_sequence: ExchangeUnitSequence::FIRST,
-        start_offset: 0,
-        pending_wire_bytes: 1,
-        head_wire_bytes: 1,
-        following_wire_lengths: Vec::new(),
-    };
-    assert!(matches!(
-        call(stream, ExchangeDemandOperation::Register(demand)),
-        ExchangeDemandCallOutcome::NotProcessed(_)
-    ));
-    capabilities.forget_node_execution(node_execution);
-    assert!(matches!(
-        call(stream, ExchangeDemandOperation::StopSender),
-        ExchangeDemandCallOutcome::NotProcessed(_)
-    ));
-    assert_eq!(
-        listener.accept().unwrap_err().kind(),
-        std::io::ErrorKind::WouldBlock
-    );
+        let transmitter = grpc_exchange_transmitter(
+            runtime,
+            SEND_TIMEOUT,
+            #[cfg(novarocks_dev_controls)]
+            None,
+        );
+        let manager = LocalMemoryManager::for_worker(1 << 20, 0, 1 << 19).unwrap();
+        let query = manager.open_query(ExternalRef::new(82, 94), None).unwrap();
+        let scope = query
+            .open_memory_context(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap();
+        // This peer accepts nothing until the call below has returned.
+        scope
+            .run(|| {
+                transmitter.notify_sender_stopped(
+                    &novarocks_execution::runtime::endpoint::RuntimeEndpoint::from_socket_addr(
+                        listener.local_addr().unwrap(),
+                    ),
+                    stream,
+                )
+            })
+            .unwrap();
+
+        let (socket, _) = tokio::time::timeout(WATCHDOG, listener.accept())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut connection = h2::server::handshake(socket).await.unwrap();
+        let (request, mut respond) = tokio::time::timeout(WATCHDOG, connection.accept())
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            request.uri().path(),
+            RpcMethod::RegisterExchangeDemand.contract().path
+        );
+        let mut body = request.into_body();
+        let mut bytes = Vec::new();
+        loop {
+            tokio::select! {
+                biased;
+                chunk = body.data() => match chunk {
+                    Some(chunk) => bytes.extend_from_slice(&chunk.unwrap()),
+                    None => break,
+                },
+                _ = connection.accept() => panic!("the notice left before its request completed"),
+            }
+        }
+        // Skip the five-byte gRPC message prefix.
+        assert_eq!(
+            proto::RegisterExchangeDemandRequest::decode(&bytes[5..]).unwrap(),
+            codec::encode_demand_request(
+                &[codec::DecodedExchangeDemandEntry {
+                    stream,
+                    operation: codec::ExchangeDemandOperation::StopSender,
+                }],
+                FieldPath::root("test"),
+            )
+            .unwrap()
+        );
+        drop((scope, query));
+        assert_eq!(
+            manager.live_queries(),
+            0,
+            "the unanswered notice retains no Task memory context"
+        );
+
+        let head = Response::builder().header("content-type", "application/grpc");
+        match peer {
+            Peer::NeverAnswers => {}
+            Peer::Refuses => {
+                respond
+                    .send_response(head.header("grpc-status", "3").body(()).unwrap(), true)
+                    .unwrap();
+            }
+            Peer::AnswersLate => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                let reply = codec::encode_demand_response(
+                    crate::TransportMessageLimits::DEFAULT
+                        .exchange
+                        .target_bytes(),
+                    &[codec::DecodedExchangeDemandResult {
+                        stream,
+                        outcome: Ok(ExchangeStreamFacts {
+                            sender_stopped: true,
+                            ..Default::default()
+                        }),
+                    }],
+                )
+                .encode_to_vec();
+                let mut message = vec![0];
+                message.extend_from_slice(&u32::try_from(reply.len()).unwrap().to_be_bytes());
+                message.extend_from_slice(&reply);
+                let mut reply = respond
+                    .send_response(head.body(()).unwrap(), false)
+                    .unwrap();
+                reply.send_data(Bytes::from(message), false).unwrap();
+                let mut trailers = HeaderMap::new();
+                trailers.insert("grpc-status", HeaderValue::from_static("0"));
+                reply.send_trailers(trailers).unwrap();
+            }
+        }
+        // Outlast the send timeout, after which a retry could start.
+        let quiet = if peer == Peer::NeverAnswers {
+            SEND_TIMEOUT + Duration::from_millis(200)
+        } else {
+            Duration::from_millis(200)
+        };
+        let again = tokio::time::timeout(quiet, connection.accept()).await;
+        assert!(!matches!(again, Ok(Some(Ok(_)))), "{peer:?} was told twice");
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), listener.accept())
+                .await
+                .is_err(),
+            "{peer:?} was dialled twice"
+        );
+    }
 }
 
 #[test]

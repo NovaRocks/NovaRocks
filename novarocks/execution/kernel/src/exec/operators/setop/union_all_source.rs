@@ -27,7 +27,7 @@
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
-use crate::exec::pipeline::operator::OperatorLifecycle;
+use crate::exec::pipeline::operator::{ExitReason, OperatorLifecycle};
 use crate::runtime::task::ExecutionResult;
 
 use crate::exec::pipeline::operator::Operator;
@@ -83,19 +83,11 @@ struct UnionAllSourceOperator {
 }
 
 impl OperatorLifecycle for UnionAllSourceOperator {
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
         if self.active {
             self.state.close_consumer();
         }
         Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
-    }
-    fn cancel(&mut self) {
-        if self.active {
-            self.state.close_consumer();
-        }
     }
 
     fn name(&self) -> &str {

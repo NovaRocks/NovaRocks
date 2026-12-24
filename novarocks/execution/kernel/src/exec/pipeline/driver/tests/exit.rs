@@ -14,58 +14,103 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Exit ordering, error collection and one-shot hook oracles.
+//! Order, reason and reporting of one driver's operator exits.
+use super::super::demand_test_support::integer;
 use super::super::*;
-use crate::exec::pipeline::operator::OperatorLifecycle;
-use crate::exec::pipeline::operator::{ExitFailure, ExitObservation};
-use std::sync::atomic::AtomicUsize;
+use crate::exec::pipeline::operator::{ExitReason, OperatorLifecycle};
+use crate::exec::pipeline::operator_exit::{ExitWait, test_support::poll_driver_exit};
+use std::task::ready;
 
-struct OwnerResource {
-    values: Vec<u64>,
-    drops: Arc<AtomicUsize>,
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Event {
+    Begin(usize, ExitReason),
+    Exit(usize),
+    Drop(usize),
 }
-impl Drop for OwnerResource {
-    fn drop(&mut self) {
-        self.drops.fetch_add(1, Ordering::SeqCst);
+type Log = Arc<Mutex<Vec<Event>>>;
+
+/// Local work that an exiting operator waits for.
+struct Gate {
+    open: AtomicBool,
+    changed: Observable,
+}
+impl Gate {
+    fn new(open: bool) -> Arc<Self> {
+        Arc::new(Self {
+            open: AtomicBool::new(open),
+            changed: Observable::new(),
+        })
     }
+    fn open(&self) {
+        self.open.store(true, Ordering::SeqCst);
+        self.changed.notify_observers();
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Fault {
+    None,
+    BeginError,
+    BeginPanic,
+    PollError,
+    PollPanic,
+    DropPanic,
 }
 struct Owner {
     index: usize,
-    begins: Arc<Vec<AtomicUsize>>,
-    closes: Arc<Vec<AtomicUsize>>,
-    pending: Arc<AtomicBool>,
-    event: Arc<Observable>,
-    exit_failure: Option<ExecutionFailure>,
-    resource: Option<Arc<OwnerResource>>,
-    close_error: bool,
-    close_panic: bool,
+    log: Log,
+    gate: Arc<Gate>,
+    wait: ExitWait,
+    fault: Fault,
+    /// Ends the wait for the gate, like a sink that no longer needs its peer.
+    stopped_by: Option<Arc<crate::runtime::runtime_state::RuntimeErrorState>>,
+    edge: Option<std::sync::Weak<dyn arrow::array::Array>>,
+}
+impl Drop for Owner {
+    fn drop(&mut self) {
+        self.log.lock().unwrap().push(Event::Drop(self.index));
+        assert!(self.fault != Fault::DropPanic, "scripted drop panic");
+    }
+}
+fn failure() -> ExecutionFailure {
+    novarocks_functions::KernelFailure::ResourceExhausted.into()
 }
 impl OperatorLifecycle for Owner {
     fn name(&self) -> &str {
         "EXIT_OWNER"
     }
-
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.begins[self.index].fetch_add(1, Ordering::SeqCst);
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+        if let Some(edge) = &self.edge
+            && edge.upgrade().is_some()
+        {
+            return Err(failure());
+        }
+        self.log
+            .lock()
+            .unwrap()
+            .push(Event::Begin(self.index, reason));
+        assert!(self.fault != Fault::BeginPanic, "scripted begin panic");
+        if self.fault == Fault::BeginError {
+            return Err(failure());
+        }
         Ok(())
     }
-    fn observe_exit(&mut self) -> ExitObservation {
-        if self.pending.load(Ordering::SeqCst) {
-            ExitObservation::pending(FinishWatch::Notify(Arc::clone(&self.event)))
-        } else if let Some(failure) = self.exit_failure.take() {
-            ExitObservation::exited().with_failure(ExitFailure::Required(failure))
-        } else {
-            ExitObservation::exited()
-        }
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.closes[self.index].fetch_add(1, Ordering::SeqCst);
-        assert!(!self.close_panic, "owned close panic");
-        if self.close_error {
-            Err(novarocks_functions::KernelFailure::ResourceExhausted.into())
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        let stopped = self
+            .stopped_by
+            .as_ref()
+            .is_some_and(|control| control.is_stopped());
+        let gate = &self.gate;
+        let _ = ready!(self.wait.poll(&gate.changed, cx, || {
+            Ok(stopped || gate.open.load(Ordering::SeqCst))
+        }));
+        self.log.lock().unwrap().push(Event::Exit(self.index));
+        assert!(self.fault != Fault::PollPanic, "scripted poll panic");
+        Poll::Ready(if self.fault == Fault::PollError {
+            Err(failure())
         } else {
             Ok(())
-        }
+        })
     }
 }
 impl crate::exec::pipeline::shape::SourceKernel for Owner {
@@ -79,25 +124,22 @@ impl crate::exec::pipeline::shape::SourceKernel for Owner {
         panic!("exit-only owner has no data work")
     }
 }
-fn owners(count: usize) -> (Vec<Owner>, Arc<Vec<AtomicUsize>>, Arc<Vec<AtomicUsize>>) {
-    let begins = Arc::new((0..count).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>());
-    let closes = Arc::new((0..count).map(|_| AtomicUsize::new(0)).collect::<Vec<_>>());
+fn owners(count: usize) -> (Vec<Owner>, Log) {
+    let log = Log::default();
     let owners = (0..count)
         .map(|index| Owner {
             index,
-            begins: begins.clone(),
-            closes: closes.clone(),
-            pending: Arc::new(AtomicBool::new(false)),
-            event: Arc::new(Observable::new()),
-            exit_failure: None,
-            resource: None,
-            close_error: false,
-            close_panic: false,
+            log: log.clone(),
+            gate: Gate::new(true),
+            wait: ExitWait::default(),
+            fault: Fault::None,
+            stopped_by: None,
+            edge: None,
         })
         .collect();
-    (owners, begins, closes)
+    (owners, log)
 }
-fn driver(owners: Vec<Owner>) -> Driver {
+fn driver_on(owners: Vec<Owner>, state: Arc<RuntimeState>) -> Driver {
     Driver::new(
         1,
         owners
@@ -108,118 +150,145 @@ fn driver(owners: Vec<Owner>) -> Driver {
             .collect(),
         None,
         vec![],
-        Arc::new(RuntimeState::default()),
+        state,
         None,
     )
 }
-fn assert_once(counters: &Arc<Vec<AtomicUsize>>) {
-    for counter in counters.iter() {
-        assert_eq!(counter.load(Ordering::SeqCst), 1);
+fn driver(owners: Vec<Owner>) -> Driver {
+    driver_on(owners, Arc::new(RuntimeState::default()))
+}
+fn events(log: &Log) -> Vec<Event> {
+    log.lock().unwrap().clone()
+}
+
+#[test]
+fn every_exit_starts_once_and_each_operator_drops_as_it_leaves() {
+    for (verdict, reason) in [
+        (DriverState::Finished, ExitReason::Finished),
+        (DriverState::Canceled, ExitReason::Canceled),
+        (DriverState::Failed(failure()), ExitReason::Failed),
+    ] {
+        let (mut owners, log) = owners(3);
+        let gate = Gate::new(false);
+        owners[1].gate = gate.clone();
+        let mut driver = driver(owners);
+        assert_eq!(driver.finish_with_state(verdict.clone()), verdict);
+        assert!(events(&log).is_empty(), "the runner starts the exit");
+        assert!(poll_driver_exit(&mut driver).is_pending());
+        let mut expected = vec![
+            Event::Begin(0, reason),
+            Event::Begin(1, reason),
+            Event::Begin(2, reason),
+            Event::Exit(0),
+            Event::Drop(0),
+            Event::Exit(2),
+            Event::Drop(2),
+        ];
+        assert_eq!(events(&log), expected, "a waiting sibling delays nobody");
+        assert_eq!(driver.pending_exits().count(), 1);
+        let (wake, observed) = driver.exit_wait();
+        assert!(poll_driver_exit(&mut driver).is_pending());
+        assert_eq!(wake.generation(), observed, "a poll does not wake itself");
+        gate.open();
+        assert_ne!(wake.generation(), observed, "the local work wakes it");
+        assert!(poll_driver_exit(&mut driver).is_ready());
+        expected.extend([Event::Exit(1), Event::Drop(1)]);
+        assert_eq!(events(&log), expected);
+        drop(driver);
+        assert_eq!(events(&log), expected);
     }
 }
+
 #[test]
-fn success_starts_all_exits_and_closes_each_actual_exited_owner_once() {
-    let (owners, begins, closes) = owners(3);
-    let pending = owners[1].pending.clone();
-    pending.store(true, Ordering::SeqCst);
+fn an_exit_starts_after_the_edges_returned_their_data() {
+    let (mut owners, log) = owners(2);
+    let (chunk, array) = integer(7);
+    for owner in &mut owners {
+        owner.edge = Some(array.clone());
+    }
     let mut driver = driver(owners);
+    driver.edge_chunks[0] = Some(RawInput::for_test(chunk));
+    assert!(array.upgrade().is_some());
+    driver.finish_with_state(DriverState::Canceled);
+    assert!(poll_driver_exit(&mut driver).is_ready());
     assert_eq!(
-        driver.finish_with_state(DriverState::Finished),
-        DriverState::PendingFinish
+        &events(&log)[..2],
+        [
+            Event::Begin(0, ExitReason::Canceled),
+            Event::Begin(1, ExitReason::Canceled)
+        ]
     );
-    assert_once(&begins);
-    assert_eq!(closes[0].load(Ordering::SeqCst), 1);
-    assert_eq!(
-        closes[1].load(Ordering::SeqCst),
-        0,
-        "the actual pending owner cannot close"
-    );
-    assert_eq!(closes[2].load(Ordering::SeqCst), 1);
-    pending.store(false, Ordering::SeqCst);
-    assert_eq!(driver.process(Duration::ZERO), DriverState::Finished);
-    drop(driver);
-    assert_once(&begins);
-    assert_once(&closes);
 }
+
 #[test]
-fn exit_error_discovered_by_the_last_poll_prevents_success() {
-    let (mut owners, begins, closes) = owners(2);
-    let original: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
-    owners[1].exit_failure = Some(original.clone());
-    let pending = owners[1].pending.clone();
-    pending.store(true, Ordering::SeqCst);
-    let mut driver = driver(owners);
+fn a_stop_during_a_normal_exit_wakes_it_without_another_begin() {
+    let state = Arc::new(RuntimeState::default());
+    let (mut owners, log) = owners(1);
+    owners[0].gate = Gate::new(false);
+    owners[0].stopped_by = Some(state.error_state());
+    let mut driver = driver_on(owners, state.clone());
+    driver.finish_with_state(DriverState::Finished);
+    assert!(poll_driver_exit(&mut driver).is_pending());
+    assert!(!driver.exit_saw_stop());
+    let (wake, observed) = driver.exit_wait();
+    state.error_state().set_error(failure());
+    assert_ne!(wake.generation(), observed);
+    assert!(poll_driver_exit(&mut driver).is_ready());
+    assert!(driver.exit_saw_stop());
     assert_eq!(
-        driver.finish_with_state(DriverState::Finished),
-        DriverState::PendingFinish
+        events(&log),
+        [
+            Event::Begin(0, ExitReason::Finished),
+            Event::Exit(0),
+            Event::Drop(0)
+        ]
     );
-    pending.store(false, Ordering::SeqCst);
-    let DriverState::Failed(actual) = driver.process(Duration::ZERO) else {
-        panic!("actual Required origin must prevent success");
-    };
-    assert!(actual.same_occurrence(&original));
-    assert!(
-        driver
-            .runtime_state
-            .error()
-            .unwrap()
-            .same_occurrence(&original)
-    );
-    drop(driver);
-    assert_once(&begins);
-    assert_once(&closes);
 }
+
+#[test]
+fn an_exit_error_is_reported_once_and_keeps_the_verdict() {
+    for verdict in [DriverState::Finished, DriverState::Canceled] {
+        for fault in [Fault::BeginError, Fault::PollError] {
+            let (mut owners, log) = owners(7);
+            for owner in &mut owners {
+                owner.fault = fault;
+            }
+            let mut driver = driver(owners);
+            driver.finish_with_state(verdict.clone());
+            assert!(poll_driver_exit(&mut driver).is_ready());
+            assert_eq!(driver.terminal(), Some(&verdict));
+            let control = driver.runtime_state.error_state();
+            assert!(control.error().is_none(), "cleanup is no original failure");
+            assert_eq!(control.local_cleanup_count(), 7);
+            assert_eq!(events(&log).len(), 3 * 7, "every operator still left");
+        }
+    }
+}
+
 #[test]
 fn one_failed_exit_is_reported_while_a_sibling_still_owns_work() {
-    let (mut owners, _, closes) = owners(2);
-    let original: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
-    owners[0].exit_failure = Some(original.clone());
-    let pending = owners[1].pending.clone();
-    pending.store(true, Ordering::SeqCst);
+    let (mut owners, log) = owners(2);
+    owners[0].fault = Fault::PollError;
+    let gate = Gate::new(false);
+    owners[1].gate = gate.clone();
     let mut driver = driver(owners);
-    assert_eq!(
-        driver.finish_with_state(DriverState::Finished),
-        DriverState::PendingFinish
-    );
-    assert!(
-        driver
-            .runtime_state
-            .error()
-            .unwrap()
-            .same_occurrence(&original)
-    );
-    assert_eq!(
-        closes[0].load(Ordering::SeqCst),
-        1,
-        "this author's actual exit permits its independent close"
-    );
-    assert_eq!(
-        closes[1].load(Ordering::SeqCst),
-        0,
-        "the actual pending sibling cannot close"
-    );
-    pending.store(false, Ordering::SeqCst);
-    let DriverState::Failed(actual) = driver.process(Duration::ZERO) else {
-        panic!("actual Required origin must prevent success");
-    };
-    assert!(actual.same_occurrence(&original));
-    assert!(
-        driver
-            .runtime_state
-            .error()
-            .unwrap()
-            .same_occurrence(&original)
-    );
-    drop(driver);
-    assert_once(&closes);
+    driver.finish_with_state(DriverState::Finished);
+    assert!(poll_driver_exit(&mut driver).is_pending());
+    let control = driver.runtime_state.error_state();
+    assert_eq!(control.local_cleanup_count(), 1);
+    assert!(events(&log).contains(&Event::Drop(0)));
+    assert!(!events(&log).contains(&Event::Drop(1)));
+    gate.open();
+    assert!(poll_driver_exit(&mut driver).is_ready());
+    assert_eq!(control.local_cleanup_count(), 1);
 }
+
 #[test]
 fn originating_step_failure_is_visible_before_pending_owner_exit() {
-    let (mut owners, begins, closes) = owners(2);
-    let original: ExecutionFailure = novarocks_functions::KernelFailure::ResourceExhausted.into();
-    owners[0].exit_failure = Some(original.clone());
-    let pending = owners[1].pending.clone();
-    pending.store(true, Ordering::SeqCst);
+    let (mut owners, _) = owners(2);
+    owners[0].fault = Fault::PollError;
+    let gate = Gate::new(false);
+    owners[1].gate = gate.clone();
     let mut driver = driver(owners);
     let primary: ExecutionFailure = novarocks_functions::KernelFailure::InvalidProgram(
         novarocks_functions::KernelDiagnostic::new("originating synchronous step failure"),
@@ -227,119 +296,35 @@ fn originating_step_failure_is_visible_before_pending_owner_exit() {
     .into();
     assert_eq!(
         driver.finish_with_state(DriverState::Failed(primary.clone())),
-        DriverState::PendingFinish
-    );
-    assert_eq!(driver.runtime_state.error(), Some(primary.clone()));
-    assert_once(&begins);
-    assert_eq!(
-        closes[0].load(Ordering::SeqCst),
-        1,
-        "this author's actual exit permits its independent close"
-    );
-    assert_eq!(
-        closes[1].load(Ordering::SeqCst),
-        0,
-        "the actual pending sibling cannot close"
-    );
-    pending.store(false, Ordering::SeqCst);
-    assert_eq!(
-        driver.process(Duration::ZERO),
         DriverState::Failed(primary.clone())
     );
+    assert_eq!(driver.runtime_state.error(), Some(primary.clone()));
+    assert!(poll_driver_exit(&mut driver).is_pending());
+    gate.open();
+    assert!(poll_driver_exit(&mut driver).is_ready());
     assert_eq!(driver.runtime_state.error(), Some(primary));
-    drop(driver);
-    assert_once(&closes);
-}
-#[test]
-fn final_close_error_is_bounded_cleanup_and_preserves_success_or_cancellation() {
-    for cancel in [false, true] {
-        let (mut owners, begins, closes) = owners(7);
-        for owner in &mut owners {
-            owner.close_error = true;
-        }
-        let mut driver = driver(owners);
-        let proposed = if cancel {
-            DriverState::Canceled
-        } else {
-            DriverState::Finished
-        };
-        let actual = driver.finish_with_state(proposed.clone());
-        assert_eq!(actual, proposed);
-        assert!(
-            driver.runtime_state.error().is_none(),
-            "returned close error never invents an originating failure"
-        );
-        assert_eq!(driver.cleanup_diagnostics.len(), 4);
-        assert_eq!(driver.cleanup_diagnostics_dropped, 3);
-        drop(driver);
-        assert_once(&begins);
-        assert_once(&closes);
-    }
-}
-#[test]
-fn a_catchable_close_panic_keeps_original_owner_and_does_not_skip_siblings_or_repeat_hooks() {
-    let (mut owners, begins, closes) = owners(3);
-    owners[1].close_panic = true;
-    let drops = Arc::new(AtomicUsize::new(0));
-    let resource = Arc::new(OwnerResource {
-        values: vec![7, 11, 19],
-        drops: drops.clone(),
-    });
-    let weak = Arc::downgrade(&resource);
-    owners[1].resource = Some(resource);
-    let mut driver = driver(owners);
-    let control = driver.runtime_state.error_state();
-    assert_eq!(
-        driver.finish_with_state(DriverState::Finished),
-        DriverState::PendingFinish
-    );
-    assert!(
-        control.error().is_none(),
-        "cleanup panic cannot become Required"
-    );
-    let health = control.local_exit_fault();
-    assert!(health.is_some());
-    assert_once(&begins);
-    assert_once(&closes);
-    assert_eq!(weak.upgrade().unwrap().values, [7, 11, 19]);
-    assert_eq!(drops.load(Ordering::SeqCst), 0);
-    for _ in 0..3 {
-        assert_eq!(driver.process(Duration::ZERO), DriverState::PendingFinish);
-    }
-    assert_once(&begins);
-    assert_once(&closes);
-    assert_eq!(control.local_exit_fault(), health);
-    assert!(control.error().is_none());
-    // Required production dependency: the original Driver's unknown-owner
-    // custody must survive facade Drop. A test leak cannot supply that proof.
-    drop(driver);
-    assert_eq!(
-        weak.upgrade()
-            .expect("original unknown operator stays in original Driver custody")
-            .values,
-        [7, 11, 19]
-    );
-    assert_eq!(drops.load(Ordering::SeqCst), 0);
 }
 
 #[test]
-fn healthy_driver_releases_the_same_actual_owner_resource_after_true_exit() {
-    let (mut owners, begins, closes) = owners(1);
-    let drops = Arc::new(AtomicUsize::new(0));
-    let resource = Arc::new(OwnerResource {
-        values: vec![23, 29],
-        drops: drops.clone(),
-    });
-    let weak = Arc::downgrade(&resource);
-    owners[0].resource = Some(resource);
-    let mut driver = driver(owners);
-    assert_eq!(
-        driver.finish_with_state(DriverState::Finished),
-        DriverState::Finished
-    );
-    assert_once(&begins);
-    assert_once(&closes);
-    drop(driver);
-    assert!(weak.upgrade().is_none());
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
+fn a_panicking_exit_hook_is_reported_and_neither_keeps_its_owner_nor_stops_siblings() {
+    for fault in [Fault::BeginPanic, Fault::PollPanic, Fault::DropPanic] {
+        let (mut owners, log) = owners(3);
+        owners[1].fault = fault;
+        let mut driver = driver(owners);
+        driver.finish_with_state(DriverState::Finished);
+        assert!(poll_driver_exit(&mut driver).is_ready(), "{fault:?}");
+        let control = driver.runtime_state.error_state();
+        assert!(control.error().is_none());
+        assert_eq!(control.local_cleanup_count(), 1, "{fault:?}");
+        let events = events(&log);
+        for index in 0..3 {
+            for event in [
+                Event::Begin(index, ExitReason::Finished),
+                Event::Drop(index),
+            ] {
+                assert_eq!(events.iter().filter(|seen| **seen == event).count(), 1);
+            }
+        }
+        assert!(events.contains(&Event::Exit(0)) && events.contains(&Event::Exit(2)));
+    }
 }
