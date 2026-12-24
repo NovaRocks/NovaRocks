@@ -6,6 +6,9 @@ status: active
 supersedes: [ADR-0022, ADR-0082]
 superseded-by: null
 partially-superseded-by:
+  - id: ADR-0388
+    scope: "Merging collect-on-write sketches only with those of the exact parent snapshot."
+    link: "ADR-0388-reuse-each-columns-nearest-ndv-sketch.md"
   - id: ADR-0372
     scope: "Only the expansion of aggregate results into self-describing artifact rows and the Root transport of artifact identities."
 date: 2026-09-04

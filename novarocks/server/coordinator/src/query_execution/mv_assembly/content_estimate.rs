@@ -309,9 +309,7 @@ fn average_size(
     let StatisticsMetricState::Available(value) = evidence.metrics().get(&metric)? else {
         return None;
     };
-    if !value.describes_queried_rows()
-        || value.numeric_nature() == StatisticsNumericNature::LowerBound
-    {
+    if value.numeric_nature() == StatisticsNumericNature::LowerBound {
         return None;
     }
     let bytes = match value.value() {
@@ -345,7 +343,7 @@ mod tests {
         ConnectorChangeWindowNotIncrementalReason, ConnectorChangeWindowPartitionImpact,
         ConnectorChangeWindowVolume,
     };
-    use novarocks_connector_types::{StatisticsBasisRelation, StatisticsMetricObservation};
+    use novarocks_connector_types::StatisticsMetricObservation;
 
     fn difference(rows: u128) -> ConnectorChangeWindowFacts {
         ConnectorChangeWindowFacts::Difference {
@@ -366,12 +364,7 @@ mod tests {
         }
     }
 
-    fn stats(
-        column: &str,
-        value: f64,
-        coverage: StatisticsRowCoverage,
-        relation: StatisticsBasisRelation,
-    ) -> StatisticsEvidence {
+    fn stats(column: &str, value: f64, coverage: StatisticsRowCoverage) -> StatisticsEvidence {
         let queried = StatisticsDataVersion::new(bytes::Bytes::from_static(b"queried"));
         let basis = StatisticsDataVersion::new(bytes::Bytes::from_static(b"basis"));
         StatisticsEvidence::try_new(
@@ -387,7 +380,6 @@ mod tests {
                     basis,
                     StatisticsMetricSource::CurrentManifest,
                     StatisticsNumericNature::TwoSidedApproximate,
-                    relation,
                 )),
             )]
             .into_iter()
@@ -443,24 +435,9 @@ mod tests {
     #[test]
     fn prefers_the_storage_basis_and_falls_back_only_through_a_direct_source() {
         let text = FunctionValueType::new(DataType::Utf8, false);
-        let pinned_source = stats(
-            "original",
-            9.1,
-            StatisticsRowCoverage::AllVisibleRows,
-            StatisticsBasisRelation::Identical,
-        );
-        let pinned_storage = stats(
-            "stored",
-            31.4,
-            StatisticsRowCoverage::AllVisibleRows,
-            StatisticsBasisRelation::Identical,
-        );
-        let stale_storage = stats(
-            "stored",
-            31.4,
-            StatisticsRowCoverage::AllVisibleRows,
-            StatisticsBasisRelation::BasisIsSubset,
-        );
+        let pinned_source = stats("original", 9.1, StatisticsRowCoverage::AllVisibleRows);
+        let pinned_storage = stats("stored", 31.4, StatisticsRowCoverage::AllVisibleRows);
+        let partial_storage = stats("stored", 31.4, StatisticsRowCoverage::PartialRows);
         let columns = [ContentEstimateColumn {
             source: Some(ContentSourceStatistics {
                 occurrence_id: 19,
@@ -485,7 +462,7 @@ mod tests {
         let fallback = estimate_content_apply(
             [&window],
             &columns,
-            Some(&stale_storage),
+            Some(&partial_storage),
             ContentJoinAmplification::NotJoined,
         )
         .unwrap();
@@ -499,12 +476,7 @@ mod tests {
     #[test]
     fn missing_width_or_original_join_evidence_refuses_the_estimate() {
         let text = FunctionValueType::new(DataType::Utf8, false);
-        let partial = stats(
-            "result",
-            2.3,
-            StatisticsRowCoverage::PartialRows,
-            StatisticsBasisRelation::Identical,
-        );
+        let partial = stats("result", 2.3, StatisticsRowCoverage::PartialRows);
         let window = difference(9);
         assert_eq!(
             estimate_content_apply(

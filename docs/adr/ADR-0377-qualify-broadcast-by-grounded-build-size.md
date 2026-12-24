@@ -5,6 +5,10 @@ domain: [sql-compiler]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0388
+    scope: "Ruling 1, for NDV only: grounded rows may rest on an NDV measured on an earlier snapshot."
+    link: "ADR-0388-reuse-each-columns-nearest-ndv-sketch.md"
 date: 2026-12-23
 provenance:
   - "discussion: 2026-12-23 Join distribution, column widths and replica costs"

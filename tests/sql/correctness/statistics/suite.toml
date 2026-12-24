@@ -33,7 +33,28 @@ spark = true
 explicit_only = false
 catalogs = ["ice_rest"]
 
+[case_conditions.insert_updates_only_columns_with_ndv]
+explicit_only = false
+catalogs = ["ice_rest"]
+
+[case_conditions.ndv_merges_from_separate_snapshots]
+spark = true
+explicit_only = false
+catalogs = ["ice_rest"]
+
+[case_conditions.ndv_restarts_after_truncate]
+explicit_only = false
+catalogs = ["ice_rest"]
+
+[case_conditions.ndv_survives_row_level_dml]
+explicit_only = false
+catalogs = ["ice_rest"]
+
 [case_conditions.optimize_retains_statistics]
+explicit_only = false
+catalogs = ["ice_rest"]
+
+[case_conditions.partial_analyze_keeps_other_columns]
 explicit_only = false
 catalogs = ["ice_rest"]
 
@@ -45,6 +66,10 @@ heavy = { reason = "cost", detail = "Acceptance of runtime-state cut across an F
 sequential_reason = { kind = "derived" }
 
 [case_conditions.show_stats_for_contract]
+explicit_only = false
+catalogs = ["ice_rest"]
+
+[case_conditions.show_stats_with_older_ndv]
 explicit_only = false
 catalogs = ["ice_rest"]
 

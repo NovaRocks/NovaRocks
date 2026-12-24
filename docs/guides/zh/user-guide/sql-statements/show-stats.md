@@ -31,6 +31,8 @@ SHOW STATS FOR table_name
 
 只接受表目标，`FOR (SELECT …)` 返回 NOT_SUPPORTED。`column_name` 为空的行给出 `row_count`。列行给出 `data_size`、`distinct_values_count`、`nulls_fraction`、`low_value`、`high_value`。上下界以字符串显示，未知项为 NULL，统计量可能来自估计。
 
+`distinct_values_count` 取每列最近一次登记的值，可能早于最近的写入。行数、空值数和上下界的原始数据来自当前快照，但显示的 `nulls_fraction` 和上下界会按不同值数调整。旧值与当前数据不符时，这几项也会不准，执行 [ANALYZE](analyze.md) 更新。
+
 ## 示例
 
 使用独占的 Iceberg REST Schema `lake.demo_shop`，将名称替换为本次专用值。先在当前连接执行 `USE lake.demo_shop`，用 `CREATE TABLE sales (id INTEGER, total DOUBLE)` 建表并执行 `INSERT INTO sales VALUES (1, 5.0), (2, NULL)`。

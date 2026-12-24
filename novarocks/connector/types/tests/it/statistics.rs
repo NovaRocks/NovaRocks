@@ -36,15 +36,13 @@ fn opaque_statistics_values_preserve_all_bytes_and_redact_tokens() {
     assert!(!debug.contains("puffin-42"));
 
     use novarocks_connector_types::{
-        StatisticsBasisRelation, StatisticsMetricObservation, StatisticsMetricSource,
-        StatisticsNumericNature,
+        StatisticsMetricObservation, StatisticsMetricSource, StatisticsNumericNature,
     };
     let metric = StatisticsMetricObservation::new(
         StatisticsMetricValue::Bytes(evidence.clone()),
         version,
         StatisticsMetricSource::ConnectorArtifact,
         StatisticsNumericNature::Exact,
-        StatisticsBasisRelation::Identical,
     );
     assert_eq!(metric.value(), &StatisticsMetricValue::Bytes(evidence));
 }

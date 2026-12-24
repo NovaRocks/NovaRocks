@@ -37,8 +37,8 @@ use novarocks_connector_types::{
     ConnectorTablePlanningFacts, ConnectorViewColumn, ConnectorViewIdentity,
     ConnectorViewMetadataValue, Constraint, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     MvCurrentStorageMapping, MvObservedStorageMapping, MvStorageColumnDeclaration,
-    MvStorageColumnRequest, MvStoragePushdownClass, StatisticsBasisRelation, StatisticsDataVersion,
-    StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
+    MvStorageColumnRequest, MvStoragePushdownClass, StatisticsDataVersion, StatisticsEvidence,
+    StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
     StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,
     StatisticsRowCoverage,
 };
@@ -1438,7 +1438,6 @@ impl StatisticsReader for SourceFixture {
                         data_version.clone(),
                         StatisticsMetricSource::CurrentManifest,
                         StatisticsNumericNature::Exact,
-                        StatisticsBasisRelation::Identical,
                     )),
                 )
             })
