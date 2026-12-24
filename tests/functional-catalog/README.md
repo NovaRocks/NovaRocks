@@ -2207,6 +2207,7 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:task-creation/normal-close-retention` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/rejected-after-apply` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 - `system-scenario:task-lifecycle/distributed-baseline` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
+- `system-scenario:task-status/data-outage-recovers` · [definition](../system-test-runner/src/scenarios/query_lifecycle/data_outage.rs)
 - `system-scenario:task-status/foreign-process` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 - `system-scenario:work-termination/root-stage-pending` · [definition](../system-test-runner/src/scenarios/root_stage_pending.rs)
 
@@ -2371,6 +2372,9 @@ Backend registration, placement eligibility, and process replacement
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/live-worker-partition` · [definition](../system-test-runner/src/scenarios/query_lifecycle/worker_partition.rs)
+- `system-scenario:membership/remote-shutdown` · [definition](../system-test-runner/src/scenarios/worker_membership/remote_shutdown.rs)
+- `system-scenario:membership/remote-shutdown-identity` · [definition](../system-test-runner/src/scenarios/worker_membership/remote_shutdown.rs)
+- `system-scenario:membership/remote-shutdown-signal` · [definition](../system-test-runner/src/scenarios/worker_membership/remote_shutdown.rs)
 - `system-scenario:membership/self-registration` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
 - `system-scenario:membership/worker-drain-shutdown` · [definition](../system-test-runner/src/scenarios/worker_membership/worker_drain.rs)
 - `system-scenario:work-termination/worker-shutdown-pending-cleanup` · [definition](../system-test-runner/src/scenarios/work_termination.rs)

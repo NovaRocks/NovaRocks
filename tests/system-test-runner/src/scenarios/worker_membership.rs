@@ -57,6 +57,7 @@ use std::{
 
 mod drain_and_replacement;
 mod node_names;
+mod remote_shutdown;
 mod worker_drain;
 
 const REQUIRED_BACKENDS: usize = 3;
@@ -162,7 +163,7 @@ impl Drop for RestartAfterHeaderRendezvous {
 }
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
-    vec![
+    let mut scenarios: Vec<Box<dyn Scenario>> = vec![
         Box::new(BackendSelfRegistration),
         Box::new(BackendDiscoveryIceberg::default()),
         Box::new(drain_and_replacement::DrainAndReplacement),
@@ -175,7 +176,9 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(PreReadyReadWorkerReplaced::default()),
         Box::new(PreReadyDmlNoRecovery::default()),
         Box::new(worker_drain::WorkerDrainShutdown::default()),
-    ]
+    ];
+    scenarios.extend(remote_shutdown::scenarios());
+    scenarios
 }
 
 struct BackendSelfRegistration;
@@ -569,7 +572,7 @@ impl ObservedBackend {
         if self.eligible {
             "active"
         } else if self.reported_state.as_deref() == Some("Draining") && self.identity_verified {
-            "draining"
+            "shutting_down"
         } else {
             "inactive"
         }
