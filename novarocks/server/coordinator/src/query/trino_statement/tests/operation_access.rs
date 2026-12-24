@@ -473,12 +473,13 @@ mod materialized_view_transfer {
         ConnectorCatalogMutation, ConnectorCatalogMutationOperation,
         ConnectorCatalogMutationReceipt, ConnectorCatalogMutationReceiving,
         ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
-        ConnectorControlBinding, ConnectorListTablesRequest, ConnectorListViewsRequest,
-        ConnectorMaterializedViewMutation, ConnectorMetadata, ConnectorNamespaceRequest,
-        ConnectorTableMetadata, ConnectorTableMetadataHeader, ConnectorTablePreparation,
-        ConnectorTablePreparationFuture, ConnectorTableRequest, ConnectorViewMetadata,
-        ConnectorViewRequest, ExternalMutationEffect, ExternalMutationFinalization,
-        ExternalMutationOutcome, read_stack::ConnectorReadSchemaCreation,
+        ConnectorControlBinding, ConnectorControlRoleBinding, ConnectorListTablesRequest,
+        ConnectorListViewsRequest, ConnectorMaterializedViewMutation, ConnectorMetadata,
+        ConnectorNamespaceRequest, ConnectorTableMetadata, ConnectorTableMetadataHeader,
+        ConnectorTablePreparation, ConnectorTablePreparationFuture, ConnectorTableRequest,
+        ConnectorViewMetadata, ConnectorViewRequest, ExternalMutationEffect,
+        ExternalMutationFinalization, ExternalMutationOutcome, NormalizedCatalogProperties,
+        read_stack::ConnectorReadSchemaCreation,
     };
     use novarocks_connector_types::{
         CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogProperties, CatalogVersion,
@@ -542,7 +543,20 @@ mod materialized_view_transfer {
             .and_then(|binding| binding.with_catalog_properties(properties))
             .and_then(|binding| binding.try_with_view_metadata(Some(lake.clone())))
             .unwrap();
-            host.register(binding).unwrap();
+            host.register_role_binding(
+                ConnectorControlRoleBinding::try_new(
+                    Arc::new(novarocks_access_control_rules::AllowAll),
+                    NormalizedCatalogProperties::try_new(
+                        binding.catalog_properties().unwrap().clone(),
+                    )
+                    .unwrap(),
+                    Arc::new(binding),
+                    None,
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
             lake
         }
 

@@ -546,8 +546,8 @@ fn one_planning_pin_table_success_does_not_probe_a_view() {
         resolver.binding.control_runtime_id()
     );
     assert_eq!(resolver.counts.acquired.load(Ordering::Relaxed), 1);
-    assert_eq!(resolver.counts.table_load.load(Ordering::Relaxed), 1);
-    assert_eq!(resolver.counts.view_load.load(Ordering::Relaxed), 0);
+    assert_eq!(resolver.counts.table_prepare.load(Ordering::Relaxed), 1);
+    assert_eq!(resolver.counts.view_prepare.load(Ordering::Relaxed), 0);
 }
 #[test]
 fn only_actual_table_absence_enters_the_same_generation_view_capability() {
@@ -574,8 +574,8 @@ fn only_actual_table_absence_enters_the_same_generation_view_capability() {
         resolver.binding.control_runtime_id()
     );
     assert_eq!(resolver.counts.acquired.load(Ordering::Relaxed), 1);
-    assert_eq!(resolver.counts.table_load.load(Ordering::Relaxed), 1);
-    assert_eq!(resolver.counts.view_load.load(Ordering::Relaxed), 1);
+    assert_eq!(resolver.counts.table_prepare.load(Ordering::Relaxed), 1);
+    assert_eq!(resolver.counts.view_prepare.load(Ordering::Relaxed), 1);
     for kind in [
         ConnectorErrorKind::Unavailable,
         ConnectorErrorKind::Unsupported,
@@ -594,7 +594,7 @@ fn only_actual_table_absence_enters_the_same_generation_view_capability() {
             panic!("hard failure")
         };
         assert_eq!(source_kind(error), kind);
-        assert_eq!(resolver.counts.view_load.load(Ordering::Relaxed), 0);
+        assert_eq!(resolver.counts.view_prepare.load(Ordering::Relaxed), 0);
     }
     let resolver = fixture(Some(absent()), None);
     let Err(error) = load_relation(&resolver, context(), &need("SELECT x FROM ice.db.orders"))

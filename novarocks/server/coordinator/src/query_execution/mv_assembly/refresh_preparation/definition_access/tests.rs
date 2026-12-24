@@ -29,7 +29,7 @@ use novarocks_access_control::*;
 use novarocks_access_control_testkit::{Call, TestPolicy, TestUserGroups};
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ViewExecutionMode};
-use novarocks_failure_types::{SharedFailureCause, connector_reason::CatalogDdlFailure};
+use novarocks_failure_types::{FailureProjection, connector_reason::DDL_NOT_SUPPORTED};
 use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_workload_control::*;
@@ -360,16 +360,9 @@ fn connector_kind(error: &MvApplicationError) -> Option<ConnectorErrorKind> {
 }
 
 fn is_not_supported(error: &MvApplicationError) -> bool {
-    use std::error::Error;
-    matches!(
-        error
-            .original_failure()
-            .and_then(|cause| cause.downcast_ref::<ConnectorError>())
-            .and_then(ConnectorError::source)
-            .and_then(|source| source.downcast_ref::<SharedFailureCause>())
-            .and_then(|source| source.downcast_ref::<CatalogDdlFailure>()),
-        Some(CatalogDdlFailure::NotSupported(_))
-    )
+    error
+        .original_failure()
+        .is_some_and(|cause| cause.failure_fact().reason() == DDL_NOT_SUPPORTED)
 }
 
 struct Access {
@@ -427,8 +420,10 @@ async fn refresh_and_explain_check_the_reads_as_the_owner_with_current_groups() 
             release.send(Ok(())).unwrap();
         });
         match (explain, result) {
-            (true, Ok(MvRefreshPreparationOutput::Explain(_)))
-            | (false, Ok(MvRefreshPreparationOutput::Refresh(_))) => {}
+            (true, Ok(MvRefreshPreparationOutput::Explain(_))) => {}
+            // This source cannot write, so a refresh stops when it first asks
+            // for its target. That happens only after the owner's reads pass.
+            (false, Err(error)) if error.message().contains("no distributed write capability") => {}
             (_, Err(error)) => panic!("allowed reads must prepare (explain={explain}): {error:?}"),
             _ => panic!("the reader returned another statement's output"),
         }
