@@ -23,23 +23,17 @@ use crate::creation::ProgramCreation;
 use novarocks_expression_types::{ExprId, ExprKind, ExprNode, ValueId};
 use novarocks_functions::{LambdaBodyContract, LambdaBodyPreparation, ScopedExpressionEffects};
 use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, ControlShape, ExpressionControlFlow,
-    ExpressionInvocation, ExpressionUseId, FunctionValueType,
+    CompileCheckpoints, ControlShape, ExpressionControlFlow, ExpressionInvocation, ExpressionUseId,
 };
-use std::{alloc::Layout, collections::BTreeMap, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum LambdaCaptureSource {
+enum LambdaCaptureSource {
     Input(ValueId),
     Parameter { lambda: ExprId, ordinal: u32 },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct CompiledLambdaCapture {
-    pub source: LambdaCaptureSource,
-    /// Witness in the actual body tree. An input witness has an InputBinding
-    /// in the enclosing statement root, even when nested in a shadowed scope.
-    pub use_id: ExpressionUseId,
 }
 
 #[derive(Debug)]
@@ -47,7 +41,6 @@ pub struct CompiledLambdaBody {
     pub body_use: ExpressionUseId,
     pub lambda_definition: ExprId,
     pub contract: Arc<LambdaBodyContract>,
-    pub captures: Box<[CompiledLambdaCapture]>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -111,9 +104,9 @@ pub(crate) fn body_edge<'a>(
 
 #[derive(Default)]
 struct FreeReferences {
-    // One actual witness for each caller-owned origin suffices. The key
-    // names its identity, never an approximate carrier or a parameter name.
-    sources: BTreeMap<LambdaCaptureSource, ExpressionUseId>,
+    // Each entry names a caller-owned origin by identity, never by an
+    // approximate carrier or a parameter name.
+    sources: BTreeSet<LambdaCaptureSource>,
     insertions: usize,
     contains_local: bool,
 }
@@ -121,17 +114,16 @@ impl FreeReferences {
     fn insert<H>(
         &mut self,
         source: LambdaCaptureSource,
-        use_id: ExpressionUseId,
         owner: &mut ProgramCreation<'_, H>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(), ExprCompileFailure<H>> {
         work.step()?;
-        if !self.sources.contains_key(&source) {
-            owner.before_tree_insert::<ExprCompileError, LambdaCaptureSource, ExpressionUseId>(
+        if !self.sources.contains(&source) {
+            owner.before_tree_insert::<ExprCompileError, LambdaCaptureSource, ()>(
                 self.insertions,
                 work,
             )?;
-            self.sources.insert(source, use_id);
+            self.sources.insert(source);
             self.insertions += 1;
         }
         Ok(())
@@ -147,8 +139,8 @@ impl FreeReferences {
             std::mem::swap(self, &mut child);
         }
         self.contains_local |= child.contains_local;
-        for (source, use_id) in child.sources {
-            self.insert(source, use_id, owner, work)?;
+        for source in child.sources {
+            self.insert(source, owner, work)?;
         }
         Ok(())
     }
@@ -163,12 +155,7 @@ impl FreeReferences {
             lambda,
             ordinal: u32::MAX,
         };
-        while let Some(source) = self
-            .sources
-            .range(start..=end)
-            .next()
-            .map(|(source, _)| *source)
-        {
+        while let Some(source) = self.sources.range(start..=end).next().copied() {
             work.step()?;
             self.sources.remove(&source);
         }
@@ -222,7 +209,7 @@ impl LexicalReferences {
         match &source.kind {
             ExprKind::Lambda { .. } => references.remove_binder(source.id, work)?,
             ExprKind::Value(novarocks_expression_types::ValueAddress::Input(value)) => {
-                references.insert(LambdaCaptureSource::Input(*value), use_id, owner, work)?
+                references.insert(LambdaCaptureSource::Input(*value), owner, work)?
             }
             ExprKind::Value(novarocks_expression_types::ValueAddress::Local(_)) => {
                 references.contains_local = true;
@@ -232,7 +219,6 @@ impl LexicalReferences {
                     lambda: *lambda,
                     ordinal: *ordinal,
                 },
-                use_id,
                 owner,
                 work,
             )?,
@@ -294,60 +280,20 @@ impl LexicalReferences {
         }
         Ok(Some(LambdaReuseScope::TopLevel))
     }
+}
 
-    pub(crate) fn captures(
-        &self,
-        edge: &BodyEdge<'_>,
-    ) -> (usize, impl Iterator<Item = CompiledLambdaCapture> + '_) {
-        let captures = self.pending.get(&edge.wrapper_use);
-        (
-            captures.map_or(0, |refs| refs.sources.len()),
-            captures
-                .into_iter()
-                .flat_map(|refs| refs.sources.iter())
-                .map(|(&source, &use_id)| CompiledLambdaCapture { source, use_id }),
-        )
-    }
-
-    pub(crate) fn preparation<'a, H>(
-        &self,
-        edge: &BodyEdge<'a>,
-        flow: &ExpressionControlFlow<ExprId>,
-        definition: impl Fn(ExprId) -> Option<&'a ExprNode>,
-        effects: &BTreeMap<ExpressionUseId, ScopedExpressionEffects>,
-        ordinal: usize,
-        owner: &mut ProgramCreation<'_, H>,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<LambdaBodyPreparation, ExprCompileFailure<H>> {
-        let body_context = edge.root.context;
-        let body_effects = *effects
-            .get(&body_context.use_id)
-            .ok_or(ExprCompileError::Invalid(
-                "actual lambda body effects are absent",
-            ))?;
-        let (capture_count, captures) = self.captures(edge);
-        let mut types =
-            owner.reserve::<ExprCompileError, FunctionValueType>(capture_count, work)?;
-        for capture in captures {
-            let source = flow
-                .uses()
-                .get(&capture.use_id)
-                .and_then(|invocation| definition(invocation.definition))
-                .ok_or(ExprCompileError::Invalid("actual lambda capture is absent"))?;
-            types.push(source.ty.clone_observed(|| work.step())?);
-        }
-        if !types.is_empty() && types.len() != types.capacity() {
-            owner.request::<ExprCompileError>(
-                Layout::array::<FunctionValueType>(types.len())
-                    .map_err(|_| CompileControlError::ResourceExhausted)?,
-                work,
-            )?;
-        }
-        Ok(LambdaBodyPreparation {
-            ordinal,
-            body_context,
-            body_effects,
-            capture_types: types.into_boxed_slice(),
-        })
-    }
+pub(crate) fn body_preparation(
+    edge: &BodyEdge<'_>,
+    effects: &BTreeMap<ExpressionUseId, ScopedExpressionEffects>,
+    ordinal: usize,
+) -> Result<LambdaBodyPreparation, &'static str> {
+    let body_context = edge.root.context;
+    let body_effects = *effects
+        .get(&body_context.use_id)
+        .ok_or("actual lambda body effects are absent")?;
+    Ok(LambdaBodyPreparation {
+        ordinal,
+        body_context,
+        body_effects,
+    })
 }

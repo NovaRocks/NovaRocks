@@ -16,20 +16,18 @@
 // under the License.
 
 //! Exact higher-order call facts and one-shot element-domain body invocations.
-//! Collection expansion and capture gathering remain in their exact owners.
+//! Collection expansion and outer values remain in their exact owners.
 
 use std::sync::Arc;
 
 use arrow_array::new_empty_array;
 use novarocks_scalar_types::{
-    ArgumentControl, CompileCheckpoints, CompilePhase, ExpressionEffectContext, ExpressionUseId,
-    FunctionKind, FunctionValueType, PureCompileControl,
+    ArgumentControl, CompilePhase, ExpressionEffectContext, ExpressionUseId, FunctionKind,
+    FunctionValueType, PureCompileControl,
 };
 
 use crate::kernel_control::{compile_failure, internal, invalid};
-use crate::kernel_input::{
-    EvaluationCheckpoints, logical_is_null, validate_argument_observed, validate_type_observed,
-};
+use crate::kernel_input::{EvaluationCheckpoints, logical_is_null, validate_argument_observed};
 use crate::{
     CallEffectInput, EvaluatedArgument, FunctionArgumentType, FunctionBindingSelection,
     FunctionCallContract, FunctionResultType, KernelEvaluationControl, KernelFailure,
@@ -105,21 +103,19 @@ impl HigherOrderCallContract {
 }
 
 /// Immutable body-use facts owned by the expression compiler. The complete
-/// body effects include captures and nested calls in this element domain.
+/// body effects include outer values and nested calls in this element domain.
 /// Its frozen environment belongs to its compiled child implementation; the
 /// parent's own parameter projection is not the body's environment closure.
 ///
 /// The compiler must prove the body edge/root relationship in its checked
-/// control graph and bind ordered captures to their actual sources, including
-/// enclosing lambda parameters. Equal types do not prove capture provenance.
-/// This contract does not repeat the program's source IDs or lookup service.
+/// control graph. A body reads outer values from the host's lexical frames;
+/// this contract does not list them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LambdaBodyContract {
     ordinal: usize,
     call: Arc<HigherOrderCallContract>,
     context: ExpressionEffectContext,
     effects: ScopedExpressionEffects,
-    capture_types: Box<[FunctionValueType]>,
 }
 impl LambdaBodyContract {
     pub fn try_new(
@@ -127,10 +123,10 @@ impl LambdaBodyContract {
         ordinal: usize,
         context: ExpressionEffectContext,
         effects: ScopedExpressionEffects,
-        capture_types: Box<[FunctionValueType]>,
         control: &dyn PureCompileControl,
     ) -> Result<Self, KernelFailure> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
+        control
+            .checkpoint(CompilePhase::FunctionSpecialization, 0)
             .map_err(compile_failure)?;
         let call_context = call
             .call()
@@ -147,17 +143,11 @@ impl LambdaBodyContract {
                 "lambda body effects differ from its element context",
             ));
         }
-        for capture in &capture_types {
-            validate_type_observed(capture, &mut work)?;
-            work.step().map_err(compile_failure)?;
-        }
-        work.finish().map_err(compile_failure)?;
         Ok(Self {
             call,
             ordinal,
             context,
             effects,
-            capture_types,
         })
     }
     pub fn call(&self) -> &Arc<HigherOrderCallContract> {
@@ -189,23 +179,19 @@ impl LambdaBodyContract {
         };
         result_type
     }
-    pub fn capture_types(&self) -> &[FunctionValueType] {
-        &self.capture_types
-    }
 }
 
-/// Borrowed invocation-local parameter and capture carriers. The host owns
+/// Borrowed invocation-local parameter carriers. The host owns
 /// their storage and authorizes expansion bytes/work before gathering them;
 /// outer-row count does not bound array length or comparator pair expansion.
-/// Structural checking is neither a MEM grant nor proof of offsets, capture
-/// sources, collection NULL rules or same-sized frame identity.
+/// Structural checking is neither a MEM grant nor proof of offsets,
+/// collection NULL rules or same-sized frame identity.
 #[derive(Clone, Copy, Debug)]
 pub struct LambdaBodyInput<'contract, 'input> {
     contract: &'contract LambdaBodyContract,
     row_map: LambdaElementRowMap<'input>,
     selection: Selection<'input>,
     parameters: &'input [EvaluatedArgument<'input>],
-    captures: &'input [EvaluatedArgument<'input>],
 }
 impl<'contract, 'input> LambdaBodyInput<'contract, 'input> {
     pub fn try_new(
@@ -213,23 +199,16 @@ impl<'contract, 'input> LambdaBodyInput<'contract, 'input> {
         row_map: LambdaElementRowMap<'input>,
         selection: Selection<'input>,
         parameters: &'input [EvaluatedArgument<'input>],
-        captures: &'input [EvaluatedArgument<'input>],
         control: &dyn KernelEvaluationControl,
     ) -> Result<Self, KernelFailure> {
         control.checkpoint(0)?;
         row_map.validate_selection(selection)?;
-        if parameters.len() != contract.parameter_types().len()
-            || captures.len() != contract.capture_types().len()
-        {
+        if parameters.len() != contract.parameter_types().len() {
             return Err(invalid(
                 "lambda arguments differ from their exact body shape",
             ));
         }
-        for (value, ty) in parameters
-            .iter()
-            .zip(contract.parameter_types())
-            .chain(captures.iter().zip(contract.capture_types()))
-        {
+        for (value, ty) in parameters.iter().zip(contract.parameter_types()) {
             validate_argument_observed(*value, selection, ty, control)?;
         }
         control.checkpoint(0)?;
@@ -238,7 +217,6 @@ impl<'contract, 'input> LambdaBodyInput<'contract, 'input> {
             row_map,
             selection,
             parameters,
-            captures,
         })
     }
     pub const fn contract(self) -> &'contract LambdaBodyContract {
@@ -253,14 +231,11 @@ impl<'contract, 'input> LambdaBodyInput<'contract, 'input> {
     pub const fn parameters(self) -> &'input [EvaluatedArgument<'input>] {
         self.parameters
     }
-    pub const fn captures(self) -> &'input [EvaluatedArgument<'input>] {
-        self.captures
-    }
 }
 
 /// One runtime-owned, exactly compiled body use. Mutable body state is private
 /// to its evaluation instance. The interface has no source-row trial, fallback,
-/// SQL-name dispatch or expression lookup operation. Input/capture errors must
+/// SQL-name dispatch or expression lookup operation. Input errors must
 /// be resolved by the host controller before this ordinary body invocation.
 pub trait BoundLambdaBodyEvaluator: Send {
     fn contract(&self) -> &Arc<LambdaBodyContract>;

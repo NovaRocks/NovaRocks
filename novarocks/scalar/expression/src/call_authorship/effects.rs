@@ -21,11 +21,7 @@
 use super::controls::installed_scalar_control_shape;
 use super::error::{CallAuthorError, InvariantRefusal, cast_author_error, comparison_author_error};
 use super::{CallAuthorInputs, UnitCallAuthorship, scalar_binding_selection};
-use crate::{
-    ExprCompileError, ExprCompileFailure,
-    compiler::lambda::{self, LexicalReferences},
-    creation::ProgramCreation,
-};
+use crate::compiler::lambda;
 use novarocks_constant_types::{ConstantError, ConstantTableError};
 use novarocks_expression_types::{
     CallRequestMaterializationError, ExprId, ExprKind, ExprNode, ExpressionCallClaim, SealedUnit,
@@ -43,17 +39,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
-
-fn lexical_error(error: ExprCompileFailure<std::convert::Infallible>) -> CallAuthorError {
-    match error.into_pure() {
-        ExprCompileError::Control(cause) => CallAuthorError::Control(cause),
-        ExprCompileError::Publication(crate::ProgramCreationFailure::Capacity(_)) => {
-            CallAuthorError::Control(CompileControlError::ResourceExhausted)
-        }
-        ExprCompileError::Invalid(detail) => CallAuthorError::effects_invalid(detail),
-        error => CallAuthorError::effects(error.to_string()),
-    }
-}
 
 pub fn author_unit_calls(
     unit: &SealedUnit,
@@ -82,8 +67,6 @@ fn compose(
         .max(novarocks_scalar_types::MAX_CONTROL_DEPTH);
     let mut summaries = BTreeMap::new();
     let mut claims = BTreeMap::new();
-    let mut lexical_references = LexicalReferences::default();
-    let mut pure = ProgramCreation { creator: None };
     let mut active = BTreeSet::new();
     let mut stack = Vec::new();
     work.flush()?;
@@ -134,16 +117,12 @@ fn compose(
                     id,
                     &requests,
                     &summaries,
-                    &lexical_references,
                     work,
                     &mut claims,
                 )?
             } else {
                 author_primitive(unit, inputs, source, invocation, &summaries, work)?
             };
-            lexical_references
-                .record(source, invocation, &mut pure, work)
-                .map_err(lexical_error)?;
             summaries.insert(id, summary);
             active.remove(&id);
             stack.pop();
@@ -244,7 +223,6 @@ fn author_call(
     use_id: ExpressionUseId,
     requests: &BTreeMap<ExprId, novarocks_expression_types::MaterializedCallRequest<'_>>,
     summaries: &BTreeMap<ExpressionUseId, ScopedExpressionEffects>,
-    lexical_references: &LexicalReferences,
     work: &mut CompileCheckpoints<'_>,
     claims: &mut BTreeMap<ExpressionUseId, ExpressionCallClaim>,
 ) -> Result<ScopedExpressionEffects, CallAuthorError> {
@@ -396,17 +374,8 @@ fn author_call(
             let edge = lambda::body_edge(|id| unit.definition(id), flow, invocation, ordinal)
                 .map_err(CallAuthorError::scalar_invalid)?;
             bodies.push(
-                lexical_references
-                    .preparation(
-                        &edge,
-                        flow,
-                        |id| unit.definition(id),
-                        summaries,
-                        ordinal,
-                        &mut ProgramCreation { creator: None },
-                        work,
-                    )
-                    .map_err(lexical_error)?,
+                lambda::body_preparation(&edge, summaries, ordinal)
+                    .map_err(CallAuthorError::effects_invalid)?,
             );
         }
         PureCallPreparation::HigherOrder(novarocks_functions::HigherOrderPreparationOptions {

@@ -88,9 +88,7 @@ pub struct CompiledExprSet {
 }
 #[path = "evaluator_view.rs"]
 pub mod evaluator_view;
-pub use crate::compiler::lambda::{
-    CompiledLambdaBody, CompiledLambdaCapture, LambdaCaptureSource, LambdaReuseScope,
-};
+pub use crate::compiler::lambda::{CompiledLambdaBody, LambdaReuseScope};
 
 fn publication<H>(e: ProgramCreationFailure<ProgramPrimitiveError, H>) -> ExprCompileFailure<H> {
     match e {

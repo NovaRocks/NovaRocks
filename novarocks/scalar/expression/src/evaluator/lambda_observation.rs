@@ -1108,8 +1108,7 @@ fn reduce_evaluates_nullable_seeds_only_on_demand_and_tracks_each_body() {
 }
 
 #[test]
-fn reduce_keeps_distinct_compiled_roots_and_captures_for_equal_return_types() {
-    use crate::compiler::lambda::LambdaCaptureSource;
+fn reduce_keeps_distinct_compiled_roots_and_results_for_equal_return_types() {
     use arrow::array::Int32Array;
     let columns: [(&str, ArrayRef, bool); 3] = [
         ("a", lists([Some(vec![Some(1), Some(2)])]), false),
@@ -1131,13 +1130,6 @@ fn reduce_keeps_distinct_compiled_roots_and_captures_for_equal_return_types() {
         update.contract.call().body_edge_use(2),
         finish.contract.call().body_edge_use(3)
     );
-    for (body, source) in [(update, 1), (finish, 2)] {
-        assert_eq!(body.captures.len(), 1);
-        assert_eq!(
-            body.captures[0].source,
-            LambdaCaptureSource::Input(ValueId::new(source))
-        );
-    }
     let allocator = Arc::new(CountingAllocator::new(usize::MAX));
     let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
         compiled,

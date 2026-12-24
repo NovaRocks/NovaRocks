@@ -1643,15 +1643,10 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                                 ordinal,
                             )
                             .map_err(ExprCompileError::Invalid)?;
-                            bodies.push(lexical_references.preparation(
-                                &edge,
-                                flow,
-                                |id| unit.definition(id),
-                                &effects,
-                                ordinal,
-                                &mut retained,
-                                work,
-                            )?);
+                            bodies.push(
+                                lambda::body_preparation(&edge, &effects, ordinal)
+                                    .map_err(ExprCompileError::Invalid)?,
+                            );
                             edges.push((ordinal, edge));
                         }
                         PureCallPreparation::HigherOrder(
@@ -1698,16 +1693,6 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                             )
                             .into());
                         }
-                        let (capture_count, captures) = lexical_references.captures(&edge);
-                        let mut capture_sources = retained
-                            .reserve::<ExprCompileError, lambda::CompiledLambdaCapture>(
-                                capture_count,
-                                work,
-                            )?;
-                        for capture in captures {
-                            capture_sources.push(capture);
-                            work.step()?;
-                        }
                         retained.before_tree_insert::<ExprCompileError, (ExpressionUseId,usize), lambda::CompiledLambdaBody>(
                             lambdas.bodies.len(), work,
                         )?;
@@ -1717,7 +1702,6 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                                 body_use: edge.root.context.use_id,
                                 lambda_definition: edge.lambda_definition,
                                 contract: Arc::clone(contract),
-                                captures: capture_sources.into_boxed_slice(),
                             },
                         );
                     }

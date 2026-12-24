@@ -394,7 +394,7 @@ fn scope_full_type_width_and_missing_combined_layout_are_rejected() {
     work.finish().unwrap();
 }
 #[test]
-fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
+fn higher_order_compilation_keeps_exact_bodies_and_ancestor_reuse() {
     let (binding, request, catalog) = resolved::lambda_compilation_fixture();
     let c = Control::good();
     let pools = ConstantPools::empty();
@@ -625,26 +625,12 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
         StaticExprKind::LambdaParameter { lambda, ordinal: 0 } if *lambda == outer
     ));
 
-    let expected_sources = [
-        LambdaCaptureSource::Input(column),
-        LambdaCaptureSource::Parameter {
-            lambda: outer,
-            ordinal: 0,
-        },
-        LambdaCaptureSource::Parameter {
-            lambda: middle,
-            ordinal: 0,
-        },
-    ];
     let mut last = None;
-    for (index, (call, wrapper, body)) in [
+    for (call, wrapper, body) in [
         (outer_call, outer, middle_call),
         (middle_call, middle, middle_body),
         (inner_call, inner, conjunction),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ] {
         let call = only_use(call);
         let body_use = only_use(body);
         let actual = program.higher_order_body(call, 1).unwrap();
@@ -662,29 +648,25 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
             actual.contract.context().region,
             u.control_flow().uses()[&call].context.region
         );
-        assert_eq!(
-            actual
-                .captures
-                .iter()
-                .map(|capture| capture.source)
-                .collect::<Vec<_>>(),
-            expected_sources[..=index]
-        );
-        assert_eq!(actual.contract.capture_types(), vec![int(false); index + 1]);
-        for capture in actual.captures.iter().take(1) {
+        if let Some(previous) = last {
+            assert!(!Arc::ptr_eq(previous, &actual.contract));
+        }
+        last = Some(&actual.contract);
+    }
+    let mut column_uses = 0;
+    for use_ in u.control_flow().uses().values() {
+        if use_.definition == capture {
+            column_uses += 1;
             assert_eq!(
-                program.input(capture.use_id),
+                program.input(use_.context.use_id),
                 Some(InputBinding {
                     scope: RootScope::Port(0),
                     ordinal: 0,
                 })
             );
         }
-        if let Some(previous) = last {
-            assert!(!Arc::ptr_eq(previous, &actual.contract));
-        }
-        last = Some(&actual.contract);
     }
+    assert!(column_uses > 0);
     assert_eq!(
         program.reuse_scope(only_use(top_only)),
         Some(LambdaReuseScope::TopLevel)
@@ -708,6 +690,190 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
     assert!(stateful_effects.has_instance_state);
     assert_eq!(program.reuse_scope(stateful_use), None);
     assert_eq!(program.reuse_scope(only_use(rand_predicate)), None);
+}
+
+#[test]
+fn nested_lambda_bodies_read_each_outer_value_from_its_own_source() {
+    use crate::catalogue::{Collection, Numeric, Value, installed};
+    use arrow::{
+        array::{ArrayRef, Int32Array, ListArray, types::Int32Type},
+        record_batch::RecordBatch,
+    };
+    use novarocks_expression::testkit::{
+        CallbackControl, CountingAllocator, PassThroughCallHost,
+        expression_text::{TextColumn, TextContext, type_expression_text},
+    };
+    use novarocks_functions::{
+        KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, Selection,
+    };
+
+    let lists = |rows: [&[i32]; 4]| -> ArrayRef {
+        Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>(rows.map(
+            |row| Some(row.iter().copied().map(Some).collect::<Vec<_>>()),
+        )))
+    };
+    let arrays: [(&str, ArrayRef); 4] = [
+        ("a", lists([&[1], &[4], &[1, 2], &[]])),
+        ("b", lists([&[2], &[3], &[3], &[1]])),
+        ("c", lists([&[3], &[2], &[4, 5], &[1]])),
+        ("d", Arc::new(Int32Array::from(vec![4, 1, 6, 1]))),
+    ];
+    let columns = arrays
+        .iter()
+        .zip(0..)
+        .map(|((name, array), id)| TextColumn {
+            name: (*name).into(),
+            value: ValueId::new(id),
+            value_type: FunctionValueType::new(array.data_type().clone(), true),
+        })
+        .collect::<Vec<_>>();
+    let functions = installed(&[&Collection, &Numeric, &Value]);
+    let parameters = SemanticParameters::default();
+    let compile = Control::good();
+    let typed = type_expression_text(
+        "reduce(a, 0, (s, x) -> s + \
+           reduce(b, 0, (t, y) -> t + \
+             reduce(c, 0, (u, z) -> u + 1000 * x + 100 * y + 10 * z + d, u -> u), \
+             t -> t), \
+           s -> s)",
+        &columns,
+        &TextContext {
+            functions: &functions,
+            constant_policy: policy(),
+            decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+            parameters: &parameters,
+        },
+        &compile,
+    )
+    .unwrap();
+    let mut work = CompileCheckpoints::try_new(&compile, CompilePhase::LowerProgram).unwrap();
+    let program = compile_expr_set_pure(
+        typed.unit(),
+        typed.environment(),
+        ScopeLayouts {
+            ports: std::slice::from_ref(typed.layout().unwrap()),
+            all_ports: None,
+        },
+        policy(),
+        &functions,
+        &mut work,
+    )
+    .unwrap();
+    work.finish().unwrap();
+    let schema = program.scope(RootScope::Port(0)).unwrap().schema().clone();
+    let values = schema
+        .fields()
+        .iter()
+        .map(|field| {
+            let (_, array) = arrays
+                .iter()
+                .find(|(name, _)| name == field.name())
+                .unwrap();
+            array.clone()
+        })
+        .collect();
+    let batch = RecordBatch::try_new(schema, values).unwrap();
+    let control = CallbackControl::bounded(
+        KernelFailure::Cancelled,
+        usize::MAX,
+        "evaluation never waits",
+    );
+    let mut instance = CompiledExpressionInstance::try_new_with_allocator(
+        program,
+        RootOrdinal::new(0),
+        &control,
+        Some(Arc::new(CountingAllocator::new(usize::MAX))),
+    )
+    .unwrap();
+    let selection = Selection::all(4);
+    let output = instance
+        .evaluate(
+            EvaluationInput::Batch {
+                batch: &batch,
+                source: None,
+            },
+            ScalarInvocationScope::new(selection, selection),
+            ScalarInvocationActivation::Activated,
+            &control,
+            &mut PassThroughCallHost,
+        )
+        .unwrap();
+    assert!(output.errors().is_empty());
+    assert_eq!(
+        output.values().as_ref(),
+        &Int32Array::from(vec![1234, 4321, 7404, 0])
+    );
+}
+
+#[test]
+fn nested_lambda_compilation_requests_grow_with_the_layer_count() {
+    use crate::catalogue::{Collection, Numeric, Value, installed};
+    use novarocks_expression::testkit::expression_text::{
+        TextColumn, TextContext, type_expression_text,
+    };
+
+    let columns = [TextColumn {
+        name: "items".into(),
+        value: ValueId::new(1),
+        value_type: FunctionValueType::new(
+            DataType::List(Arc::new(Field::new("item", DataType::Int32, true))),
+            true,
+        ),
+    }];
+    let functions = installed(&[&Collection, &Numeric, &Value]);
+    let parameters = SemanticParameters::default();
+    let context = TextContext {
+        functions: &functions,
+        constant_policy: policy(),
+        decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+        parameters: &parameters,
+    };
+    // The innermost body reads the parameter of every layer once.
+    let requested = |layers: usize| {
+        let mut text = (1..=layers)
+            .map(|layer| format!("x{layer}"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        text.push_str(" > 0");
+        for layer in (1..=layers).rev() {
+            text = format!("any_match(items, x{layer} -> {text})");
+        }
+        let control = Arc::new(Control::good());
+        let typed = type_expression_text(&text, &columns, &context, control.as_ref()).unwrap();
+        let factory = Factory {
+            events: Arc::default(),
+            holds: Mutex::default(),
+            refuse: None,
+            control: control.clone(),
+            stopped: Arc::default(),
+        };
+        let [mut temporary, mut retained] = [factory.scope(), factory.scope()];
+        let mut work =
+            CompileCheckpoints::try_new(control.as_ref(), CompilePhase::LowerProgram).unwrap();
+        compile_expr_set(
+            typed.unit(),
+            typed.environment(),
+            ScopeLayouts {
+                ports: std::slice::from_ref(typed.layout().unwrap()),
+                all_ports: None,
+            },
+            policy(),
+            &functions,
+            ExprCreation {
+                temporary: &mut temporary,
+                retained: &mut retained,
+                factory: &factory,
+            },
+            &mut work,
+        )
+        .unwrap();
+        work.finish().unwrap();
+        factory.events.lock().unwrap().iter().sum::<usize>()
+    };
+    let bytes = [6, 12, 24].map(requested);
+    for pair in bytes.windows(2) {
+        assert!(2 * pair[1] <= 5 * pair[0], "requested bytes: {bytes:?}");
+    }
 }
 
 #[test]
