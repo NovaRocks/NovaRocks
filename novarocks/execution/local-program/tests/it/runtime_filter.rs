@@ -19,7 +19,7 @@ use arrow_schema::{DataType, TimeUnit};
 use novarocks_local_program::*;
 use novarocks_scalar_types::LARGEINT_BYTE_WIDTH;
 use sha2::{Digest, Sha256};
-use std::{num::NonZeroU32, sync::Arc};
+use std::sync::Arc;
 
 mod order_keys;
 mod sites;
@@ -183,21 +183,20 @@ fn complete_domain_and_original_canonical_are_paired_without_semantic_inference(
 
 #[test]
 fn rejects_role_mismatch_before_binding_a_session() {
-    let contract = StaticFilterContract::membership(
-        &novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-        FilterNullSemantics::NeverMatches,
-    )
-    .unwrap();
+    let ordered = StaticFilterContract::Ordered {
+        keys: FilterOrderKeys::from_legacy(std::sync::Arc::from([FilterOrderKey {
+            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
+            direction: FilterSortDirection::Ascending,
+            null_order: FilterNullOrder::Last,
+        }])),
+        comparator_digest: [1; 32],
+        contract_digest: [2; 32],
+    };
+    let producer = StaticFilterProducer::try_new(1, 2, ordered).unwrap();
+    assert_eq!(producer.kind(), FilterProducerKind::OrderedBound);
+    // Build presence is a membership signal; an ordered producer cannot carry it.
     assert!(matches!(
-        StaticFilterProducer::try_new(
-            1,
-            2,
-            FilterProducerKind::TopKSummary,
-            contract,
-            FilterReduction::MergeTopKSummary {
-                k: NonZeroU32::new(5).unwrap(),
-            },
-        ),
+        producer.with_exact_true_build_input(),
         Err(StaticFilterError::KindContractMismatch)
     ));
 }

@@ -35,8 +35,8 @@ use novarocks_functions::{
     KernelDiagnostic, KernelEvaluationControl, KernelFailure, SourceBackingOwner,
 };
 use novarocks_local_program::{
-    FilterConsumerActivation, FilterLateApplyGranularity, FilterReduction, LocalProgram,
-    ProgramNodeId, ProgramNodeKind, ProgramRootRef, StaticFilterContract,
+    FilterConsumerActivation, FilterLateApplyGranularity, LocalProgram, ProgramNodeId,
+    ProgramNodeKind, ProgramRootRef, StaticFilterContract,
 };
 use std::sync::Arc;
 
@@ -73,11 +73,6 @@ impl CompiledOrderedScanFactory {
         if !matches!(binding.contract(), StaticFilterContract::Ordered { .. }) {
             return Err(invalid(
                 "compiled ordered Scan requires its frozen ordered contract",
-            ));
-        }
-        if binding.reduction() != FilterReduction::TightenOrderedBound {
-            return Err(invalid(
-                "compiled ordered Scan does not support this frozen reduction; TightenOrderedBound is required",
             ));
         }
         if binding.activation()

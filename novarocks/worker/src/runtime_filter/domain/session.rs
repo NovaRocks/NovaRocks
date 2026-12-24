@@ -25,7 +25,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 
 use crate::runtime_filter::participant::RuntimeFilterMemoryDelivery;
 use crate::{
@@ -35,13 +35,13 @@ use crate::{
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime_filter::{
-    LiveTerminal, LogicalVersion, PartitionId, ProducerSequence, RuntimeFilterBindOutcome,
-    RuntimeFilterBindingId, RuntimeFilterConsumerContract, RuntimeFilterContractViolation,
+    LiveTerminal, PartitionId, ProducerSequence, RuntimeFilterBindOutcome, RuntimeFilterBindingId,
+    RuntimeFilterConsumerContract, RuntimeFilterContractViolation,
     RuntimeFilterContractViolationKind, RuntimeFilterContribution, RuntimeFilterExecutionContract,
-    RuntimeFilterProducer, RuntimeFilterProducerFailure, RuntimeFilterProducerKind,
-    RuntimeFilterProducerOpenRequest, RuntimeFilterSnapshot, RuntimeFilterSubmitOutcome,
-    RuntimeFilterSubscriptionPin, RuntimeFilterSubscriptionRequest, SharedRuntimeFilterProducer,
-    SnapshotAcquireOutcome, UnavailableReason,
+    RuntimeFilterProducer, RuntimeFilterProducerFailure, RuntimeFilterProducerOpenRequest,
+    RuntimeFilterSnapshot, RuntimeFilterSubmitOutcome, RuntimeFilterSubscriptionPin,
+    RuntimeFilterSubscriptionRequest, SharedRuntimeFilterProducer, SnapshotAcquireOutcome,
+    UnavailableReason,
     feedback_domain::{RuntimeFilterFeedbackDomain, RuntimeFilterFeedbackDomainError},
 };
 
@@ -280,28 +280,22 @@ impl WorkerRuntimeFilterSession {
                 first.max_contribution_bytes(),
             )
             .map_err(WorkerRuntimeFilterSessionError::InstallPolicy)?;
-            let mut reduction = BackendReductionState::new(policy.clone())
+            let accepts = |kind| {
+                channel
+                    .outbound_materialization_groups()
+                    .values()
+                    .any(|group| group.profile().accepts(kind))
+            };
+            let limits = BoundedMembershipLimits {
+                artifact_budget: accepts(ArtifactKind::ValueSet)
+                    .then_some(channel.max_artifact_bytes()),
+                accepts_empty_artifact: accepts(ArtifactKind::EmptyDomain),
+                coordinator_budget: channel
+                    .coordinator_feedback_publication()
+                    .map(WorkerCoordinatorFeedbackPublication::max_encoded_domain_bytes),
+            };
+            let reduction = BackendReductionState::new(policy.clone(), limits)
                 .map_err(WorkerRuntimeFilterSessionError::Reduction)?;
-            if channel.lifecycle() == super::BackendChannelLifecycle::CompleteOnce
-                && first.contract().kind() == RuntimeFilterProducerKind::Membership
-            {
-                let accepts = |kind| {
-                    channel
-                        .outbound_materialization_groups()
-                        .values()
-                        .any(|group| group.profile().accepts(kind))
-                };
-                reduction
-                    .enable_bounded_membership(BoundedMembershipLimits {
-                        artifact_budget: accepts(ArtifactKind::ValueSet)
-                            .then_some(channel.max_artifact_bytes()),
-                        accepts_empty_artifact: accepts(ArtifactKind::EmptyDomain),
-                        coordinator_budget: channel
-                            .coordinator_feedback_publication()
-                            .map(WorkerCoordinatorFeedbackPublication::max_encoded_domain_bytes),
-                    })
-                    .map_err(WorkerRuntimeFilterSessionError::Reduction)?;
-            }
             let availability = BackendCoverageState::new(channel.availability_coverage())
                 .expect("BackendChannelInstall has validated coverage");
             let terminal = BackendCoverageState::new(channel.terminal_coverage())
@@ -318,11 +312,7 @@ impl WorkerRuntimeFilterSession {
 
         let mut consumers = BTreeMap::new();
         for (binding_id, consumer) in channel.consumers() {
-            if let Some(first) = first {
-                validate_consumer_shape(&channel, first, consumer)?;
-            } else {
-                validate_consumer_only_shape(&channel, consumer)?;
-            }
+            validate_consumer_shape(&channel, consumer)?;
             let session_channel =
                 BackendChannelIdentity::new(participant, *binding_id, channel.channel_id());
             consumers.insert(
@@ -524,16 +514,10 @@ impl WorkerRuntimeFilterSession {
         contribution: RuntimeFilterContribution,
     ) -> Result<WorkerRuntimeFilterSessionSubmission, RuntimeFilterContractViolation> {
         let stream = self.open_stream(binding_id, task_key, partition)?;
-        let reduction = self.reduction.as_ref().ok_or_else(|| {
-            contract_violation(
-                RuntimeFilterContractViolationKind::UnauthorizedBinding,
-                "consumer-only Backend channel cannot accept a producer contribution",
-            )
-        })?;
         // Keep reduction and publication in one ordered critical section.
         // Otherwise two producer threads can reduce v1 then v2 under this
         // mutex but publish them as v2 then v1 after releasing it.
-        let mut reduction = reduction.lock().unwrap_or_else(|error| error.into_inner());
+        let mut reduction = self.reduction()?;
         let candidate = self.prepare_delivery(|| {
             reduction
                 .prepare(
@@ -545,10 +529,8 @@ impl WorkerRuntimeFilterSession {
                 .map_err(reduction_violation)
         })?;
         let (apply, publication) = reduction.publish(candidate);
-        if let Some(snapshot) = publication.as_ref()
-            && self.channel.lifecycle() == super::BackendChannelLifecycle::MonotonicUpdates
-        {
-            self.publish_reduced_snapshot(snapshot, None)?;
+        if let Some(snapshot) = publication.as_ref() {
+            self.publish_snapshot_to_consumers(snapshot, None)?;
         }
         drop(reduction);
         Ok(WorkerRuntimeFilterSessionSubmission {
@@ -661,37 +643,10 @@ impl WorkerRuntimeFilterSession {
         }
         self.mark_satisfied(install.coverage_witness());
         Ok(match self.availability_progress() {
-            BackendCoverageProgress::Satisfied => {
-                let exact_empty_membership = self
-                    .channel
-                    .coordinator_feedback_publication()
-                    .is_some_and(|publication| publication.publishes_exact_empty_membership());
-                if let Some(outcome) = self.complete_bounded_membership(exact_empty_membership)? {
-                    return Ok(outcome);
-                }
-                let publication = self.prepare_delivery(|| {
-                    Ok(self.reduction.as_ref().and_then(|reduction| {
-                        reduction
-                            .lock()
-                            .unwrap_or_else(|error| error.into_inner())
-                            .completed_membership_snapshot(exact_empty_membership)
-                    }))
-                })?;
-                match publication {
-                    Some(snapshot) => {
-                        let terminal = Some(LiveTerminal::Completed);
-                        self.publish_reduced_snapshot(&snapshot, terminal)?;
-                        RuntimeFilterSubmitOutcome::PendingFinalSnapshot
-                    }
-                    None => {
-                        self.publish_coordinator_feedback(
-                            WorkerCoordinatorFeedbackOutcome::ReductionUnavailable,
-                        );
-                        self.publish_terminal(LiveTerminal::CompletedWithoutArtifact)?;
-                        RuntimeFilterSubmitOutcome::CompletedWithoutArtifact
-                    }
-                }
-            }
+            BackendCoverageProgress::Satisfied => match self.channel.execution_contract() {
+                RuntimeFilterExecutionContract::Membership(_) => self.complete_membership()?,
+                RuntimeFilterExecutionContract::Ordered(_) => self.complete_ordered_bound()?,
+            },
             BackendCoverageProgress::Pending => RuntimeFilterSubmitOutcome::CoverageStillPossible,
             BackendCoverageProgress::Impossible => {
                 RuntimeFilterSubmitOutcome::CompletedWithoutArtifact
@@ -719,20 +674,17 @@ impl WorkerRuntimeFilterSession {
             })
     }
 
-    fn complete_bounded_membership(
+    fn complete_membership(
         &self,
-        exact_empty_membership: bool,
-    ) -> Result<Option<RuntimeFilterSubmitOutcome>, RuntimeFilterContractViolation> {
-        let Some(reduction) = &self.reduction else {
-            return Ok(None);
-        };
+    ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
+        let exact_empty_membership = self
+            .channel
+            .coordinator_feedback_publication()
+            .is_some_and(WorkerCoordinatorFeedbackPublication::publishes_exact_empty_membership);
         let completed = {
-            let mut reduction = reduction.lock().unwrap_or_else(|error| error.into_inner());
-            if !reduction.is_bounded_membership() {
-                return Ok(None);
-            }
+            let mut reduction = self.reduction()?;
             if reduction.bounded_membership_sealed() {
-                return Ok(Some(RuntimeFilterSubmitOutcome::TerminalNoop));
+                return Ok(RuntimeFilterSubmitOutcome::TerminalNoop);
             }
             let completed = self.prepare_delivery(|| {
                 reduction
@@ -742,17 +694,38 @@ impl WorkerRuntimeFilterSession {
             reduction.publish_bounded_completion();
             completed
         };
-        let outcome = match completed {
-            Some(completed) => self.publish_completed_membership(completed)?,
-            None => {
-                self.publish_coordinator_feedback(
-                    WorkerCoordinatorFeedbackOutcome::ReductionUnavailable,
-                );
-                self.publish_terminal(LiveTerminal::CompletedWithoutArtifact)?;
-                RuntimeFilterSubmitOutcome::CompletedWithoutArtifact
-            }
-        };
-        Ok(Some(outcome))
+        if let Some(completed) = completed {
+            return self.publish_completed_membership(completed);
+        }
+        self.publish_coordinator_feedback(WorkerCoordinatorFeedbackOutcome::ReductionUnavailable);
+        self.publish_terminal(LiveTerminal::CompletedWithoutArtifact)?;
+        Ok(RuntimeFilterSubmitOutcome::CompletedWithoutArtifact)
+    }
+
+    fn complete_ordered_bound(
+        &self,
+    ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
+        let last = self.prepare_delivery(|| Ok(self.reduction()?.latest_snapshot()))?;
+        if let Some(snapshot) = last {
+            self.publish_snapshot_to_consumers(&snapshot, Some(LiveTerminal::Completed))?;
+            return Ok(RuntimeFilterSubmitOutcome::PendingFinalSnapshot);
+        }
+        self.publish_terminal(LiveTerminal::CompletedWithoutArtifact)?;
+        Ok(RuntimeFilterSubmitOutcome::CompletedWithoutArtifact)
+    }
+
+    fn reduction(
+        &self,
+    ) -> Result<MutexGuard<'_, BackendReductionState>, RuntimeFilterContractViolation> {
+        self.reduction
+            .as_ref()
+            .map(|reduction| reduction.lock().unwrap_or_else(|error| error.into_inner()))
+            .ok_or_else(|| {
+                contract_violation(
+                    RuntimeFilterContractViolationKind::UnauthorizedBinding,
+                    "consumer-only Backend channel cannot accept a producer contribution",
+                )
+            })
     }
 
     fn publish_completed_membership(
@@ -949,23 +922,12 @@ impl WorkerRuntimeFilterSession {
     /// Materialize a reduced semantic snapshot into each accepted Backend
     /// profile and publish only an immutable Execution snapshot or a typed
     /// fail-open outcome. No Arrow batch or scan fact crosses this boundary.
-    fn publish_reduced_snapshot(
-        &self,
-        snapshot: &BackendReducedLogicalSnapshot,
-        terminal: Option<LiveTerminal>,
-    ) -> Result<(), RuntimeFilterContractViolation> {
-        if terminal == Some(LiveTerminal::Completed) {
-            self.publish_coordinator_feedback_for_snapshot(snapshot)?;
-        }
-        self.publish_snapshot_to_consumers(snapshot, terminal)
-    }
-
     fn publish_snapshot_to_consumers(
         &self,
         snapshot: &BackendReducedLogicalSnapshot,
         terminal: Option<LiveTerminal>,
     ) -> Result<(), RuntimeFilterContractViolation> {
-        let logical_version = self.materialized_logical_version(snapshot);
+        let logical_version = snapshot.logical_version();
         self.record_channel_event(
             |channel| WorkerRuntimeFilterEvent::LogicalVersionPublished {
                 channel,
@@ -1148,16 +1110,6 @@ impl WorkerRuntimeFilterSession {
             .any(|group| group.route_edge_ids().contains(&route))
     }
 
-    fn materialized_logical_version(
-        &self,
-        snapshot: &BackendReducedLogicalSnapshot,
-    ) -> LogicalVersion {
-        match self.channel.lifecycle() {
-            super::BackendChannelLifecycle::CompleteOnce => LogicalVersion::FIRST,
-            super::BackendChannelLifecycle::MonotonicUpdates => snapshot.logical_version(),
-        }
-    }
-
     fn requires_scope_presence(&self) -> bool {
         self.channel
             .coordinator_feedback_publication()
@@ -1194,31 +1146,6 @@ impl WorkerRuntimeFilterSession {
         }
     }
 
-    fn publish_coordinator_feedback_for_snapshot(
-        &self,
-        snapshot: &BackendReducedLogicalSnapshot,
-    ) -> Result<(), RuntimeFilterContractViolation> {
-        let Some(publication) = self.channel.coordinator_feedback_publication() else {
-            return Ok(());
-        };
-        let outcome = self.prepare_delivery(|| {
-            Ok(match snapshot.domain() {
-                BackendReducedLogicalDomain::Membership(domain) => {
-                    let budget = publication.max_encoded_domain_bytes();
-                    coordinator_feedback_outcome(
-                        RuntimeFilterFeedbackDomain::project(domain, budget),
-                        budget,
-                    )
-                }
-                BackendReducedLogicalDomain::OrderedBound(_) => {
-                    WorkerCoordinatorFeedbackOutcome::TypeUnsupported
-                }
-            })
-        })?;
-        self.publish_coordinator_feedback(outcome);
-        Ok(())
-    }
-
     fn send_outbound_snapshot(
         &self,
         snapshot: &BackendReducedLogicalSnapshot,
@@ -1232,7 +1159,7 @@ impl WorkerRuntimeFilterSession {
         else {
             return Ok(());
         };
-        let logical_version = self.materialized_logical_version(snapshot);
+        let logical_version = snapshot.logical_version();
         for group in self.channel.outbound_materialization_groups().values() {
             let delivery = self.prepare_delivery(|| {
             let frame = match (snapshot.domain(), self.channel.execution_contract()) {
@@ -1654,9 +1581,6 @@ fn validate_producer_shape(
 ) -> Result<(), WorkerRuntimeFilterSessionError> {
     if producer.contract().channel_id() != channel.channel_id()
         || producer.contract().contract() != channel.execution_contract()
-        || producer.contract().kind() != expected.contract().kind()
-        || producer.contract().reduction() != expected.contract().reduction()
-        || producer.contract().completion() != expected.contract().completion()
         || producer.max_contribution_bytes() != expected.max_contribution_bytes()
     {
         return Err(WorkerRuntimeFilterSessionError::ProducerShapeMismatch);
@@ -1665,20 +1589,6 @@ fn validate_producer_shape(
 }
 
 fn validate_consumer_shape(
-    channel: &BackendChannelInstall,
-    producer: &BackendProducerInstall,
-    consumer: &BackendConsumerInstall,
-) -> Result<(), WorkerRuntimeFilterSessionError> {
-    if consumer.contract().channel_id() != channel.channel_id()
-        || consumer.contract().contract() != channel.execution_contract()
-        || consumer.contract().reduction() != producer.contract().reduction()
-    {
-        return Err(WorkerRuntimeFilterSessionError::ConsumerContractMismatch);
-    }
-    Ok(())
-}
-
-fn validate_consumer_only_shape(
     channel: &BackendChannelInstall,
     consumer: &BackendConsumerInstall,
 ) -> Result<(), WorkerRuntimeFilterSessionError> {

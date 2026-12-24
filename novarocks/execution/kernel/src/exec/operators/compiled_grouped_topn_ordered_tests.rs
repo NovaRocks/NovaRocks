@@ -251,15 +251,6 @@ impl rf::RuntimeFilterSession for Session {
     > {
         Err(refused())
     }
-    fn open_final_domain_completion(
-        &self,
-        _: rf::RuntimeFilterFinalDomainOpenRequest,
-    ) -> Result<
-        rf::RuntimeFilterBindOutcome<rf::SharedRuntimeFilterFinalDomainCompletion>,
-        rf::RuntimeFilterContractViolation,
-    > {
-        Err(refused())
-    }
 }
 fn session(f: &Fixture) -> Arc<Session> {
     session_for(&f.program, f.partial)

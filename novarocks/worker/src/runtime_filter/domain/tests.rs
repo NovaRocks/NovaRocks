@@ -1,17 +1,13 @@
 use novarocks_execution::runtime_filter::{
     LogicalVersion, PartitionId, ProducerSequence, RuntimeFilterChannelId,
-    RuntimeFilterContribution, RuntimeFilterContributionKind,
-    contribution::{
-        ContributionCodecExpectation, MembershipValues,
-        RuntimeFilterContribution as TypedContribution, ValueDomainDelta, encode_contribution,
-    },
+    contribution::{MembershipValues, ValueDomainDelta},
 };
 
 use super::{
     BackendCoverage, BackendCoverageProgress, BackendCoverageState, BackendCoverageWitnessId,
-    BackendInstallPolicy, BackendLogicalSnapshot, BackendProducerStreamIdentity,
-    BackendReducedLogicalDomain, BackendReducedLogicalSnapshot, BackendReductionApply,
-    BackendReductionState,
+    BackendInstallPolicy, BackendInstallPolicyError, BackendLogicalSnapshot,
+    BackendProducerStreamIdentity, BackendReducedLogicalDomain, BackendReducedLogicalSnapshot,
+    BackendReductionApply, BackendReductionState, reduction_state::BoundedMembershipLimits,
 };
 use crate::runtime_filter::fixture::WorkerRuntimeFilterFixture;
 
@@ -43,106 +39,54 @@ fn membership_install_accepts_only_its_exact_execution_contribution() {
     );
 }
 
-#[test]
-fn reduction_state_accepts_execution_nrfc_and_publishes_backend_snapshot() {
-    let fixture = WorkerRuntimeFilterFixture::membership();
-    let policy = BackendInstallPolicy::new(
-        fixture.identity(),
-        fixture.producer_contract(),
-        fixture.coverage(),
-        1024,
+fn reduction_state(policy: BackendInstallPolicy) -> BackendReductionState {
+    BackendReductionState::new(
+        policy,
+        BoundedMembershipLimits {
+            artifact_budget: Some(4096),
+            accepts_empty_artifact: true,
+            coordinator_budget: None,
+        },
     )
-    .unwrap();
-    let stream = BackendProducerStreamIdentity::new(
-        policy.channel(),
-        novarocks_cluster_types::UniqueId::new(31, 37),
-        PartitionId::new(0),
-    );
-    let mut state = BackendReductionState::new(policy).unwrap();
-    let (outcome, snapshot) = state
-        .submit(
-            stream,
-            ProducerSequence::new(0),
-            fixture.membership_contribution(),
-        )
-        .unwrap();
-    assert_eq!(
-        outcome,
-        BackendReductionApply::Applied {
-            version: LogicalVersion::FIRST
-        }
-    );
-    assert!(matches!(
-        snapshot.expect("accepted membership publishes a snapshot").domain(),
-        BackendReducedLogicalDomain::Membership(domain)
-            if domain.values() == &MembershipValues::int64([3, 9])
-    ));
+    .unwrap()
+}
+
+fn completed_values(state: &BackendReductionState) -> MembershipValues {
+    let snapshot = state
+        .prepare_bounded_completion(false)
+        .unwrap()
+        .and_then(|completed| completed.artifact)
+        .expect("the whole set fits the artifact budget");
+    let BackendReducedLogicalDomain::Membership(domain) = snapshot.domain() else {
+        panic!("a membership filter completes with a key set")
+    };
+    domain.values().clone()
 }
 
 #[test]
-fn reduction_state_retains_latest_aggregate_snapshot_for_terminal_publication() {
+fn a_contribution_above_the_installed_budget_is_refused() {
     let fixture = WorkerRuntimeFilterFixture::membership();
-    let policy = BackendInstallPolicy::new(
-        fixture.identity(),
-        fixture.producer_contract(),
-        fixture.coverage(),
-        1024,
-    )
-    .unwrap();
-    let first_stream = BackendProducerStreamIdentity::new(
-        policy.channel(),
-        novarocks_cluster_types::UniqueId::new(31, 37),
-        PartitionId::new(0),
-    );
-    let second_stream = BackendProducerStreamIdentity::new(
-        policy.channel(),
-        novarocks_cluster_types::UniqueId::new(41, 43),
-        PartitionId::new(0),
-    );
-    let schema = fixture.producer_contract().contract().clone();
-    let novarocks_execution::runtime_filter::RuntimeFilterExecutionContract::Membership(schema) =
-        schema
-    else {
-        panic!("membership fixture must use a membership contract")
+    let contribution = fixture.membership_contribution();
+    let bytes = contribution.canonical_bytes().as_ref().len();
+    let decode = |max_contribution_bytes| {
+        BackendInstallPolicy::new(
+            fixture.identity(),
+            fixture.producer_contract(),
+            fixture.coverage(),
+            max_contribution_bytes,
+        )
+        .unwrap()
+        .decode_contribution(&contribution)
     };
-    let contribution = |values| {
-        let encoded = encode_contribution(
-            &TypedContribution::membership(ValueDomainDelta::new(
-                MembershipValues::int64(values),
-                false,
-            )),
-            ContributionCodecExpectation::membership(schema.data_type(), schema.digest()),
-            1024,
-        )
-        .unwrap();
-        RuntimeFilterContribution::new(
-            RuntimeFilterContributionKind::Membership,
-            *encoded.schema_digest(),
-            encoded.into_parts().1,
-        )
-    };
-    let mut state = BackendReductionState::new(policy).unwrap();
-
-    state
-        .submit(first_stream, ProducerSequence::new(0), contribution([3, 9]))
-        .unwrap();
-    state
-        .submit(
-            second_stream,
-            ProducerSequence::new(0),
-            contribution([12, 18]),
-        )
-        .unwrap();
-
-    assert!(matches!(
-        state.latest_snapshot().expect("aggregate snapshot exists").domain(),
-        BackendReducedLogicalDomain::Membership(domain)
-            if domain.values() == &MembershipValues::int64([3, 9, 12, 18])
-    ));
+    assert!(decode(bytes).is_ok());
+    assert_eq!(
+        decode(bytes - 1),
+        Err(BackendInstallPolicyError::ContributionTooLarge)
+    );
 }
 
 #[test]
-fn reduction_state_applies_newer_sequence_payload_on_the_same_stream() {
+fn membership_reduction_completes_with_the_batches_of_every_stream() {
     let fixture = WorkerRuntimeFilterFixture::membership();
     let policy = BackendInstallPolicy::new(
         fixture.identity(),
@@ -151,39 +95,36 @@ fn reduction_state_applies_newer_sequence_payload_on_the_same_stream() {
         1024,
     )
     .unwrap();
-    let stream = BackendProducerStreamIdentity::new(
-        policy.channel(),
-        novarocks_cluster_types::UniqueId::new(31, 37),
-        PartitionId::new(0),
-    );
-    let mut state = BackendReductionState::new(policy).unwrap();
-
-    state
-        .submit(
-            stream,
-            ProducerSequence::new(0),
-            fixture.membership_contribution_with_values([3, 9]),
-        )
-        .unwrap();
-    let (outcome, snapshot) = state
-        .submit(
-            stream,
-            ProducerSequence::new(1),
-            fixture.membership_contribution_with_values([12, 18]),
-        )
-        .unwrap();
-
+    let channel = policy.channel();
+    let mut state = reduction_state(policy);
+    for (version, (task, sequence, values)) in
+        (1..).zip([(31, 0, [3, 9]), (31, 1, [12, 18]), (41, 0, [21, 27])])
+    {
+        let (outcome, snapshot) = state
+            .submit(
+                BackendProducerStreamIdentity::new(
+                    channel,
+                    novarocks_cluster_types::UniqueId::new(task, 37),
+                    PartitionId::new(0),
+                ),
+                ProducerSequence::new(sequence),
+                fixture.membership_contribution_with_values(values),
+            )
+            .unwrap();
+        assert_eq!(
+            outcome,
+            BackendReductionApply::Applied {
+                version: LogicalVersion::new(version)
+            }
+        );
+        // A set that may still grow is never published.
+        assert_eq!(snapshot, None);
+        assert_eq!(state.latest_snapshot(), None);
+    }
     assert_eq!(
-        outcome,
-        BackendReductionApply::Applied {
-            version: LogicalVersion::new(2)
-        }
+        completed_values(&state),
+        MembershipValues::int64([3, 9, 12, 18, 21, 27])
     );
-    assert!(matches!(
-        snapshot.expect("new payload advances the aggregate").domain(),
-        BackendReducedLogicalDomain::Membership(domain)
-            if domain.values() == &MembershipValues::int64([3, 9, 12, 18])
-    ));
 }
 
 #[test]

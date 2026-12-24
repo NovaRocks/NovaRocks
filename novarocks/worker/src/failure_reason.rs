@@ -58,7 +58,7 @@ pub(crate) enum WorkerFailureReason {
     CatalogNotReadyAfterInstall = 82,
     // 83–85 retired with the process-global QueryContext manager.
     // 86..=88 reserved.
-    FilterTransportZeroRouteIdentity = 100,
+    // 100 is retired with the unused runtime-filter retry table.
     FilterTransportIdentityKindMismatch = 101,
     FilterTransportPayloadRequired = 102,
     FilterTransportPayloadForbidden = 103,
@@ -68,9 +68,7 @@ pub(crate) enum WorkerFailureReason {
     FilterTransportAcceptStatusForbidden = 107,
     FilterTransportZeroLocalPartitionCount = 108,
     FilterTransportEmptyRejectionReason = 109,
-    FilterTransportZeroRpcDeadline = 110,
-    FilterTransportIdentityConflict = 111,
-    FilterTransportRetiredIdentity = 112,
+    // 110..=112 are retired with the unused runtime-filter retry table.
     // 120-124 are retired.
     CatalogExecutionLeaseUnavailable = 140,
     CatalogExecutionReadUnavailable = 141,

@@ -353,10 +353,6 @@ fn ordered_topn_compiler_installs_exact_existing_roots_bindings_and_complete_typ
                 assert_eq!(filter.group_key_expr, aggregate.0[0]);
                 assert_eq!(filter.limit.get(), 2);
                 assert_eq!(filter.producer.kind(), FilterProducerKind::OrderedBound);
-                assert_eq!(
-                    filter.producer.reduction(),
-                    FilterReduction::TightenOrderedBound
-                );
                 let (scan_id, scan) = program
                     .graph()
                     .nodes()

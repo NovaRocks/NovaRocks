@@ -505,7 +505,8 @@ message QueryOptions {
   int32 datacache_priority = 19;
   int64 datacache_ttl_seconds = 20;
   int64 datacache_sharing_work_period = 21;
-  int32 query_delivery_timeout = 22;
+  reserved 22;
+  reserved "query_delivery_timeout";
   int64 runtime_profile_report_interval = 23;
   optional bool enable_join_runtime_bitset_filter = 24;
   int64 global_runtime_filter_build_max_size = 25;

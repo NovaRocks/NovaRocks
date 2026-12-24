@@ -24,6 +24,7 @@ use novarocks_proto::filter::{
     runtime_filter_route_identity::Value,
 };
 use novarocks_worker::runtime_filter::domain::BackendAcceptStatus;
+use novarocks_worker_execution::runtime_filter_sender::WorkerRuntimeFilterRetryPolicy;
 use std::future::Future;
 use std::sync::atomic::AtomicUsize;
 use std::task::{Context, Poll, Waker};
@@ -162,8 +163,6 @@ fn request() -> SinkRequest {
                 Duration::from_millis(1),
                 3,
                 Duration::from_secs(10),
-                1,
-                4096,
             )
             .unwrap(),
         )
@@ -238,6 +237,87 @@ async fn runtime_filter_exhausts_only_transient_retries_on_the_original_route() 
         }
         assert!(receive.try_recv().is_err());
     }
+}
+
+#[tokio::test]
+async fn a_retry_stops_at_the_original_deadline() {
+    let SinkRequest { route, envelope } = request();
+    let (envelope, _) = envelope.into_parts();
+    let identity = *envelope.route_identity();
+    let envelope = BackendRpcRuntimeFilterTransportEnvelope::new(
+        envelope,
+        WorkerRuntimeFilterRetryPolicy::new(
+            Duration::from_millis(100),
+            3,
+            Duration::from_millis(50),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let client = Arc::new(ScriptedClient {
+        failure: Some(WorkerRuntimeFilterUnaryError::transport("scripted")),
+        calls: AtomicUsize::new(0),
+    });
+    let (send, mut receive) = mpsc::channel(4);
+    let item = SinkRequest { route, envelope };
+    let completion = process_request(item, client.clone(), &send, &Notify::new())
+        .await
+        .unwrap();
+    assert!(matches!(
+        completion,
+        WorkerRuntimeFilterSinkCompletion::TransportFailure(
+            failed,
+            _,
+            WorkerRuntimeFilterTransportFailureReason::Deadline,
+        ) if failed == identity
+    ));
+    assert_eq!(client.calls.load(Ordering::SeqCst), 1);
+    assert!(receive.try_recv().is_err());
+}
+
+#[tokio::test]
+async fn an_ack_for_another_message_is_rejected() {
+    struct WrongAck(WorkerRpcRouteIdentity, AtomicUsize);
+    #[async_trait::async_trait]
+    impl WorkerRuntimeFilterEnvelopeUnaryClient for WrongAck {
+        async fn transmit(
+            &self,
+            _: BackendRemoteRoute,
+            _: Arc<WorkerRuntimeFilterEnvelope>,
+            _: Duration,
+        ) -> Result<WorkerRuntimeFilterUnaryAck, WorkerRuntimeFilterUnaryError> {
+            self.1.fetch_add(1, Ordering::SeqCst);
+            Ok(WorkerRuntimeFilterUnaryAck::new(
+                self.0,
+                BackendAcceptStatus::Accepted,
+            ))
+        }
+    }
+    let item = request();
+    let identity = *item.envelope.envelope().route_identity();
+    let other = decode_runtime_filter_unary_ack(RuntimeFilterEnvelopeResponse {
+        acked_route_identity: Some(contribution_route()),
+        accept_status: RuntimeFilterAcceptStatus::Accepted as i32,
+        rejection_reason: String::new(),
+    })
+    .unwrap()
+    .identity();
+    assert_ne!(identity, other);
+    let client = Arc::new(WrongAck(other, AtomicUsize::new(0)));
+    let (send, mut receive) = mpsc::channel(4);
+    let completion = process_request(item, client.clone(), &send, &Notify::new())
+        .await
+        .unwrap();
+    assert!(matches!(
+        completion,
+        WorkerRuntimeFilterSinkCompletion::TransportFailure(
+            failed,
+            WorkerRuntimeFilterUnaryError::Contract(_),
+            WorkerRuntimeFilterTransportFailureReason::ContractRejected,
+        ) if failed == identity
+    ));
+    assert_eq!(client.1.load(Ordering::SeqCst), 1);
+    assert!(receive.try_recv().is_err());
 }
 
 #[test]

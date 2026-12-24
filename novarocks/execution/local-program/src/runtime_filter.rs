@@ -23,7 +23,6 @@
 //! carries, and Execution derives its runtime schema from the same encoding.
 
 use std::fmt;
-use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use arrow_schema::{DECIMAL128_MAX_PRECISION, DECIMAL128_MAX_SCALE, DataType, TimeUnit};
@@ -187,19 +186,11 @@ pub enum StaticFilterContract {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum FilterReduction {
-    SetUnion,
-    TightenOrderedBound,
-    MergeTopKSummary { k: NonZeroU32 },
-}
-
+/// What a producer publishes, fixed by its contract.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FilterProducerKind {
     Membership,
     OrderedBound,
-    TopKSummary,
-    FinalDomain,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -211,9 +202,8 @@ pub enum FilterLateApplyGranularity {
     File,
 }
 
-/// CompleteOnce membership live delivery applies its sole complete snapshot
-/// from the next batch boundary; MonotonicUpdates applies successive updates.
-/// Activation does not change the channel's declared lifecycle or reduction.
+/// A live membership consumer applies its sole complete snapshot from the next
+/// batch boundary. A live ordered consumer applies successive tighter bounds.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FilterConsumerActivation {
     BlockingSnapshot,
@@ -226,9 +216,7 @@ pub enum FilterConsumerActivation {
 pub struct StaticFilterProducer {
     binding_id: u32,
     channel_id: u32,
-    kind: FilterProducerKind,
     contract: StaticFilterContract,
-    reduction: FilterReduction,
     exact_true_build_input: bool,
 }
 
@@ -238,14 +226,12 @@ pub struct StaticFilterConsumer {
     channel_id: u32,
     activation: FilterConsumerActivation,
     contract: StaticFilterContract,
-    reduction: FilterReduction,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StaticFilterError {
     EmptyOrderedKeys,
     KindContractMismatch,
-    ReductionContractMismatch,
     BlockingOrderedConsumer,
 }
 
@@ -829,51 +815,26 @@ impl StaticFilterProducer {
     pub fn try_new(
         binding_id: u32,
         channel_id: u32,
-        kind: FilterProducerKind,
         contract: StaticFilterContract,
-        reduction: FilterReduction,
     ) -> Result<Self, StaticFilterError> {
         contract.validate()?;
-        let valid = matches!(
-            (kind, &contract, reduction),
-            (
-                FilterProducerKind::Membership | FilterProducerKind::FinalDomain,
-                StaticFilterContract::Membership { .. },
-                FilterReduction::SetUnion,
-            ) | (
-                FilterProducerKind::OrderedBound,
-                StaticFilterContract::Ordered { .. },
-                FilterReduction::TightenOrderedBound,
-            ) | (
-                FilterProducerKind::TopKSummary,
-                StaticFilterContract::Ordered { .. },
-                FilterReduction::MergeTopKSummary { .. },
-            )
-        );
-        if !valid {
-            return Err(StaticFilterError::KindContractMismatch);
-        }
         Ok(Self {
             binding_id,
             channel_id,
-            kind,
             contract,
-            reduction,
             exact_true_build_input: false,
         })
     }
 
     /// The checked, keyless presence signal of an actual hash-join build input.
     pub fn with_exact_true_build_input(mut self) -> Result<Self, StaticFilterError> {
-        if self.kind != FilterProducerKind::Membership
-            || !matches!(
-                &self.contract,
-                StaticFilterContract::Membership { canonical, value_type }
-                    if value_type.data_type() == &DataType::Boolean
-                        && !value_type.nullable()
-                        && canonical.null_semantics() == FilterNullSemantics::NullSafeEqual
-            )
-        {
+        if !matches!(
+            &self.contract,
+            StaticFilterContract::Membership { canonical, value_type }
+                if value_type.data_type() == &DataType::Boolean
+                    && !value_type.nullable()
+                    && canonical.null_semantics() == FilterNullSemantics::NullSafeEqual
+        ) {
             return Err(StaticFilterError::KindContractMismatch);
         }
         self.exact_true_build_input = true;
@@ -893,15 +854,14 @@ impl StaticFilterProducer {
     }
 
     pub const fn kind(&self) -> FilterProducerKind {
-        self.kind
+        match &self.contract {
+            StaticFilterContract::Membership { .. } => FilterProducerKind::Membership,
+            StaticFilterContract::Ordered { .. } => FilterProducerKind::OrderedBound,
+        }
     }
 
     pub const fn contract(&self) -> &StaticFilterContract {
         &self.contract
-    }
-
-    pub const fn reduction(&self) -> FilterReduction {
-        self.reduction
     }
 }
 
@@ -911,7 +871,6 @@ impl StaticFilterConsumer {
         channel_id: u32,
         activation: FilterConsumerActivation,
         contract: StaticFilterContract,
-        reduction: FilterReduction,
     ) -> Result<Self, StaticFilterError> {
         contract.validate()?;
         if matches!(activation, FilterConsumerActivation::BlockingSnapshot)
@@ -919,25 +878,11 @@ impl StaticFilterConsumer {
         {
             return Err(StaticFilterError::BlockingOrderedConsumer);
         }
-        let valid = matches!(
-            (&contract, reduction),
-            (
-                StaticFilterContract::Membership { .. },
-                FilterReduction::SetUnion,
-            ) | (
-                StaticFilterContract::Ordered { .. },
-                FilterReduction::TightenOrderedBound | FilterReduction::MergeTopKSummary { .. },
-            )
-        );
-        if !valid {
-            return Err(StaticFilterError::ReductionContractMismatch);
-        }
         Ok(Self {
             binding_id,
             channel_id,
             activation,
             contract,
-            reduction,
         })
     }
 
@@ -955,9 +900,5 @@ impl StaticFilterConsumer {
 
     pub const fn contract(&self) -> &StaticFilterContract {
         &self.contract
-    }
-
-    pub const fn reduction(&self) -> FilterReduction {
-        self.reduction
     }
 }

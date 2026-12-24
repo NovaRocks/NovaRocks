@@ -140,6 +140,13 @@ pub enum RuntimeFilterExecutionContract {
 }
 
 impl RuntimeFilterExecutionContract {
+    const fn producer_kind(&self) -> RuntimeFilterProducerKind {
+        match self {
+            Self::Membership(_) => RuntimeFilterProducerKind::Membership,
+            Self::Ordered(_) => RuntimeFilterProducerKind::OrderedBound,
+        }
+    }
+
     pub fn value_type(&self) -> Option<&novarocks_functions::FunctionValueType> {
         match self {
             Self::Membership(schema) => schema.value_type(),
@@ -333,20 +340,17 @@ impl RuntimeFilterNullSemantics {
     }
 }
 
+/// What a producer publishes, fixed by its execution contract.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeFilterProducerKind {
     Membership,
     OrderedBound,
-    TopKSummary,
-    FinalDomain,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeFilterContributionKind {
     Membership,
     OrderedBound,
-    TopKSummary,
-    FinalDomain,
 }
 
 /// Immutable canonical contribution bytes. The execution surface owns the
@@ -357,72 +361,6 @@ pub struct RuntimeFilterContribution {
     kind: RuntimeFilterContributionKind,
     contract_digest: [u8; 32],
     canonical_bytes: CanonicalContributionBytes,
-}
-
-/// A frozen, fragment-local membership domain submitted through a final-domain
-/// completion fence.
-///
-/// The payload is canonical and typed at the Execution boundary.  Completion
-/// adapters must strictly decode it using the exact schema and digest instead
-/// of receiving an untyped side-channel value.
-#[derive(Clone, Eq, PartialEq)]
-pub struct RuntimeFilterFinalDomain {
-    canonical_bytes: Arc<[u8]>,
-    data_type: DataType,
-    contract_digest: [u8; 32],
-}
-
-impl RuntimeFilterFinalDomain {
-    pub fn from_value_domain(
-        domain: &contribution::ValueDomainDelta,
-        contract_digest: [u8; 32],
-        max_canonical_bytes: usize,
-    ) -> Result<Self, contribution::ContributionCodecError> {
-        let data_type = domain.data_type();
-        let canonical_bytes =
-            contribution::encode_value_domain(domain, max_canonical_bytes)?.into();
-        Ok(Self {
-            canonical_bytes,
-            data_type,
-            contract_digest,
-        })
-    }
-
-    pub fn from_canonical(
-        canonical_bytes: impl Into<Arc<[u8]>>,
-        data_type: DataType,
-        contract_digest: [u8; 32],
-        max_canonical_bytes: usize,
-    ) -> Result<Self, contribution::ContributionCodecError> {
-        let canonical_bytes = canonical_bytes.into();
-        contribution::decode_value_domain(&canonical_bytes, &data_type, max_canonical_bytes)?;
-        Ok(Self {
-            canonical_bytes,
-            data_type,
-            contract_digest,
-        })
-    }
-
-    pub const fn canonical_bytes(&self) -> &Arc<[u8]> {
-        &self.canonical_bytes
-    }
-
-    pub const fn data_type(&self) -> &DataType {
-        &self.data_type
-    }
-
-    pub const fn contract_digest(&self) -> [u8; 32] {
-        self.contract_digest
-    }
-}
-
-impl fmt::Debug for RuntimeFilterFinalDomain {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("RuntimeFilterFinalDomain")
-            .field("canonical_bytes_len", &self.canonical_bytes.len())
-            .finish_non_exhaustive()
-    }
 }
 
 impl RuntimeFilterContribution {
@@ -476,19 +414,6 @@ pub enum ConsumerActivation {
     NonBlockingLive {
         late_apply: RuntimeFilterLateApplyGranularity,
     },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterReduction {
-    SetUnion,
-    TightenOrderedBound,
-    MergeTopKSummary { k: u32, contract_digest: [u8; 32] },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterCompletion {
-    ProducerClosed,
-    FencedFinalDomain,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -603,10 +528,7 @@ impl novarocks_failure_types::FailureProjection for RuntimeFilterContractViolati
 pub struct RuntimeFilterProducerContract {
     binding_id: RuntimeFilterBindingId,
     channel_id: RuntimeFilterChannelId,
-    kind: RuntimeFilterProducerKind,
     contract: RuntimeFilterExecutionContract,
-    reduction: RuntimeFilterReduction,
-    completion: RuntimeFilterCompletion,
 }
 impl RuntimeFilterProducerContract {
     pub fn membership(
@@ -635,70 +557,13 @@ impl RuntimeFilterProducerContract {
         )
     }
 
-    pub fn top_k_summary(
-        binding_id: RuntimeFilterBindingId,
-        channel_id: RuntimeFilterChannelId,
-        k: u32,
-        contract: RuntimeFilterExecutionContract,
-    ) -> Result<Self, RuntimeFilterContractViolation> {
-        if k == 0 {
-            return Err(RuntimeFilterContractViolation::new(
-                RuntimeFilterContractViolationKind::ContractMismatch,
-                "top-k runtime-filter producer requires a non-zero K",
-            ));
-        }
-        let mut producer = Self::for_kind(
-            binding_id,
-            channel_id,
-            RuntimeFilterProducerKind::TopKSummary,
-            contract,
-        )?;
-        let RuntimeFilterExecutionContract::Ordered(order_contract) = producer.contract() else {
-            unreachable!("kind and contract were validated above")
-        };
-        producer.reduction = RuntimeFilterReduction::MergeTopKSummary {
-            k,
-            contract_digest: order_contract.digest(),
-        };
-        Ok(producer)
-    }
-
-    pub fn final_domain(
-        binding_id: RuntimeFilterBindingId,
-        channel_id: RuntimeFilterChannelId,
-        contract: RuntimeFilterExecutionContract,
-    ) -> Result<Self, RuntimeFilterContractViolation> {
-        Self::for_kind(
-            binding_id,
-            channel_id,
-            RuntimeFilterProducerKind::FinalDomain,
-            contract,
-        )
-    }
-
     fn for_kind(
         binding_id: RuntimeFilterBindingId,
         channel_id: RuntimeFilterChannelId,
         kind: RuntimeFilterProducerKind,
         contract: RuntimeFilterExecutionContract,
     ) -> Result<Self, RuntimeFilterContractViolation> {
-        let valid = matches!(
-            (kind, &contract),
-            (
-                RuntimeFilterProducerKind::Membership,
-                RuntimeFilterExecutionContract::Membership(_)
-            ) | (
-                RuntimeFilterProducerKind::OrderedBound,
-                RuntimeFilterExecutionContract::Ordered(_)
-            ) | (
-                RuntimeFilterProducerKind::TopKSummary,
-                RuntimeFilterExecutionContract::Ordered(_)
-            ) | (
-                RuntimeFilterProducerKind::FinalDomain,
-                RuntimeFilterExecutionContract::Membership(_)
-            )
-        );
-        if !valid {
+        if contract.producer_kind() != kind {
             return Err(RuntimeFilterContractViolation::new(
                 RuntimeFilterContractViolationKind::RoleMismatch,
                 "runtime-filter producer kind does not match its execution contract",
@@ -707,74 +572,10 @@ impl RuntimeFilterProducerContract {
         Ok(Self {
             binding_id,
             channel_id,
-            kind,
-            reduction: match kind {
-                RuntimeFilterProducerKind::Membership | RuntimeFilterProducerKind::FinalDomain => {
-                    RuntimeFilterReduction::SetUnion
-                }
-                RuntimeFilterProducerKind::OrderedBound => {
-                    RuntimeFilterReduction::TightenOrderedBound
-                }
-                RuntimeFilterProducerKind::TopKSummary => {
-                    let RuntimeFilterExecutionContract::Ordered(order_contract) = &contract else {
-                        unreachable!("kind and contract were validated above")
-                    };
-                    RuntimeFilterReduction::MergeTopKSummary {
-                        k: 0,
-                        contract_digest: order_contract.digest(),
-                    }
-                }
-            },
-            completion: match kind {
-                RuntimeFilterProducerKind::FinalDomain => {
-                    RuntimeFilterCompletion::FencedFinalDomain
-                }
-                RuntimeFilterProducerKind::Membership
-                | RuntimeFilterProducerKind::OrderedBound
-                | RuntimeFilterProducerKind::TopKSummary => RuntimeFilterCompletion::ProducerClosed,
-            },
             contract,
         })
     }
 
-    /// Transitional constructor retained while Core plan carriers are cut to
-    /// the named Execution constructors. New fragment callers must use the
-    /// role-specific constructors above.
-    pub const fn new(
-        binding_id: RuntimeFilterBindingId,
-        channel_id: RuntimeFilterChannelId,
-        kind: RuntimeFilterProducerKind,
-        contract: RuntimeFilterExecutionContract,
-    ) -> Self {
-        Self {
-            binding_id,
-            channel_id,
-            kind,
-            reduction: match kind {
-                RuntimeFilterProducerKind::Membership | RuntimeFilterProducerKind::FinalDomain => {
-                    RuntimeFilterReduction::SetUnion
-                }
-                RuntimeFilterProducerKind::OrderedBound => {
-                    RuntimeFilterReduction::TightenOrderedBound
-                }
-                RuntimeFilterProducerKind::TopKSummary => {
-                    RuntimeFilterReduction::MergeTopKSummary {
-                        k: 0,
-                        contract_digest: [0; 32],
-                    }
-                }
-            },
-            completion: match kind {
-                RuntimeFilterProducerKind::FinalDomain => {
-                    RuntimeFilterCompletion::FencedFinalDomain
-                }
-                RuntimeFilterProducerKind::Membership
-                | RuntimeFilterProducerKind::OrderedBound
-                | RuntimeFilterProducerKind::TopKSummary => RuntimeFilterCompletion::ProducerClosed,
-            },
-            contract,
-        }
-    }
     pub const fn binding_id(&self) -> RuntimeFilterBindingId {
         self.binding_id
     }
@@ -782,16 +583,10 @@ impl RuntimeFilterProducerContract {
         self.channel_id
     }
     pub const fn kind(&self) -> RuntimeFilterProducerKind {
-        self.kind
+        self.contract.producer_kind()
     }
     pub const fn contract(&self) -> &RuntimeFilterExecutionContract {
         &self.contract
-    }
-    pub const fn reduction(&self) -> RuntimeFilterReduction {
-        self.reduction
-    }
-    pub const fn completion(&self) -> RuntimeFilterCompletion {
-        self.completion
     }
 }
 
@@ -801,7 +596,6 @@ pub struct RuntimeFilterConsumerContract {
     channel_id: RuntimeFilterChannelId,
     activation: ConsumerActivation,
     contract: RuntimeFilterExecutionContract,
-    reduction: RuntimeFilterReduction,
 }
 impl RuntimeFilterConsumerContract {
     pub fn membership_blocking(
@@ -814,7 +608,7 @@ impl RuntimeFilterConsumerContract {
             channel_id,
             ConsumerActivation::BlockingSnapshot,
             contract,
-            RuntimeFilterReduction::SetUnion,
+            RuntimeFilterProducerKind::Membership,
         )
     }
 
@@ -829,7 +623,7 @@ impl RuntimeFilterConsumerContract {
             channel_id,
             ConsumerActivation::NonBlockingLive { late_apply },
             contract,
-            RuntimeFilterReduction::SetUnion,
+            RuntimeFilterProducerKind::Membership,
         )
     }
 
@@ -844,36 +638,7 @@ impl RuntimeFilterConsumerContract {
             channel_id,
             ConsumerActivation::NonBlockingLive { late_apply },
             contract,
-            RuntimeFilterReduction::TightenOrderedBound,
-        )
-    }
-
-    pub fn top_k_live(
-        binding_id: RuntimeFilterBindingId,
-        channel_id: RuntimeFilterChannelId,
-        late_apply: RuntimeFilterLateApplyGranularity,
-        k: u32,
-        contract: RuntimeFilterExecutionContract,
-    ) -> Result<Self, RuntimeFilterContractViolation> {
-        let RuntimeFilterExecutionContract::Ordered(order_contract) = &contract else {
-            return Err(RuntimeFilterContractViolation::new(
-                RuntimeFilterContractViolationKind::RoleMismatch,
-                "top-k runtime-filter consumer requires an ordered contract",
-            ));
-        };
-        if k == 0 {
-            return Err(RuntimeFilterContractViolation::new(
-                RuntimeFilterContractViolationKind::ContractMismatch,
-                "top-k runtime-filter consumer requires a non-zero K",
-            ));
-        }
-        let contract_digest = order_contract.digest();
-        Self::for_activation(
-            binding_id,
-            channel_id,
-            ConsumerActivation::NonBlockingLive { late_apply },
-            contract,
-            RuntimeFilterReduction::MergeTopKSummary { k, contract_digest },
+            RuntimeFilterProducerKind::OrderedBound,
         )
     }
 
@@ -882,33 +647,12 @@ impl RuntimeFilterConsumerContract {
         channel_id: RuntimeFilterChannelId,
         activation: ConsumerActivation,
         contract: RuntimeFilterExecutionContract,
-        reduction: RuntimeFilterReduction,
+        producer: RuntimeFilterProducerKind,
     ) -> Result<Self, RuntimeFilterContractViolation> {
-        let valid = matches!(
-            (&contract, reduction),
-            (
-                RuntimeFilterExecutionContract::Membership(_),
-                RuntimeFilterReduction::SetUnion
-            ) | (
-                RuntimeFilterExecutionContract::Ordered(_),
-                RuntimeFilterReduction::TightenOrderedBound
-            ) | (
-                RuntimeFilterExecutionContract::Ordered(_),
-                RuntimeFilterReduction::MergeTopKSummary { .. }
-            )
-        );
-        if !valid {
+        if contract.producer_kind() != producer {
             return Err(RuntimeFilterContractViolation::new(
                 RuntimeFilterContractViolationKind::RoleMismatch,
-                "runtime-filter consumer reduction does not match its execution contract",
-            ));
-        }
-        if matches!(activation, ConsumerActivation::BlockingSnapshot)
-            && !matches!(contract, RuntimeFilterExecutionContract::Membership(_))
-        {
-            return Err(RuntimeFilterContractViolation::new(
-                RuntimeFilterContractViolationKind::RoleMismatch,
-                "ordered runtime-filter consumers cannot use blocking snapshots",
+                "runtime-filter consumer role does not match its execution contract",
             ));
         }
         Ok(Self {
@@ -916,33 +660,9 @@ impl RuntimeFilterConsumerContract {
             channel_id,
             activation,
             contract,
-            reduction,
         })
     }
 
-    /// Transitional constructor retained while Core plan carriers are cut to
-    /// the named Execution constructors. New fragment callers must use the
-    /// role-specific constructors above.
-    pub const fn new(
-        binding_id: RuntimeFilterBindingId,
-        channel_id: RuntimeFilterChannelId,
-        activation: ConsumerActivation,
-        contract: RuntimeFilterExecutionContract,
-    ) -> Self {
-        let reduction = match &contract {
-            RuntimeFilterExecutionContract::Membership(_) => RuntimeFilterReduction::SetUnion,
-            RuntimeFilterExecutionContract::Ordered(_) => {
-                RuntimeFilterReduction::TightenOrderedBound
-            }
-        };
-        Self {
-            binding_id,
-            channel_id,
-            activation,
-            contract,
-            reduction,
-        }
-    }
     pub const fn binding_id(&self) -> RuntimeFilterBindingId {
         self.binding_id
     }
@@ -955,9 +675,6 @@ impl RuntimeFilterConsumerContract {
     pub const fn contract(&self) -> &RuntimeFilterExecutionContract {
         &self.contract
     }
-    pub const fn reduction(&self) -> RuntimeFilterReduction {
-        self.reduction
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -966,32 +683,6 @@ pub struct RuntimeFilterProducerOpenRequest {
     local_partition_count: u32,
 }
 
-/// Opens the aggregate-only completion fence associated with a FinalDomain
-/// producer binding. It is deliberately separate from the regular producer
-/// handle: the adapter retains issuance authority until every claimed local
-/// partition has frozen and closed exactly once.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeFilterFinalDomainOpenRequest {
-    contract: RuntimeFilterProducerContract,
-    local_partition_count: u32,
-}
-
-impl RuntimeFilterFinalDomainOpenRequest {
-    pub const fn new(contract: RuntimeFilterProducerContract, local_partition_count: u32) -> Self {
-        Self {
-            contract,
-            local_partition_count,
-        }
-    }
-
-    pub const fn contract(&self) -> &RuntimeFilterProducerContract {
-        &self.contract
-    }
-
-    pub const fn local_partition_count(&self) -> u32 {
-        self.local_partition_count
-    }
-}
 impl RuntimeFilterProducerOpenRequest {
     pub const fn new(contract: RuntimeFilterProducerContract, local_partition_count: u32) -> Self {
         Self {
@@ -1155,39 +846,6 @@ pub trait RuntimeFilterProducer: Send + Sync {
 /// Clones share the original producer and its retained session state.
 pub type SharedRuntimeFilterProducer = Arc<dyn RuntimeFilterProducer>;
 
-/// One-shot ownership of a FinalDomain partition.
-///
-/// This is an unchecked obligation: every claimed partition must be sealed
-/// and closed explicitly. The current partition implementations have no Drop
-/// hook; dropping an unclosed partition neither closes it nor publishes failure.
-pub trait RuntimeFilterFinalDomainPartition: Send {
-    fn seal(
-        &mut self,
-        domain: RuntimeFilterFinalDomain,
-    ) -> Result<(), RuntimeFilterContractViolation>;
-    fn close(&mut self) -> Result<(), RuntimeFilterContractViolation>;
-}
-pub type RuntimeFilterFinalDomainPartitionObligation = Box<dyn RuntimeFilterFinalDomainPartition>;
-
-/// Fragment-local FinalDomain fence capability. It exposes only local
-/// partition ownership, the frozen-domain budget, and typed terminal failure;
-/// registry membership and service issuance proofs stay adapter-private.
-pub trait RuntimeFilterFinalDomainCompletion: Send + Sync {
-    fn membership_key_type(&self) -> DataType;
-    fn max_domain_canonical_bytes(&self) -> usize;
-    fn contract_digest(&self) -> [u8; 32];
-    fn claim_partition(
-        &self,
-        partition: PartitionId,
-    ) -> Result<RuntimeFilterFinalDomainPartitionObligation, RuntimeFilterContractViolation>;
-    fn fail(
-        &self,
-        reason: RuntimeFilterProducerFailure,
-    ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation>;
-}
-/// Clones share completion state and the same original producer ownership.
-pub type SharedRuntimeFilterFinalDomainCompletion = Arc<dyn RuntimeFilterFinalDomainCompletion>;
-
 /// A producer operation is admitted exactly once by the installed route. The
 /// result preserves terminal and replay semantics without exposing the
 /// role-local reducer's implementation types.
@@ -1226,13 +884,6 @@ pub trait RuntimeFilterSession: Send + Sync {
         RuntimeFilterBindOutcome<RuntimeFilterSubscriptionPin>,
         RuntimeFilterContractViolation,
     >;
-    fn open_final_domain_completion(
-        &self,
-        request: RuntimeFilterFinalDomainOpenRequest,
-    ) -> Result<
-        RuntimeFilterBindOutcome<SharedRuntimeFilterFinalDomainCompletion>,
-        RuntimeFilterContractViolation,
-    >;
 }
 pub type RuntimeFilterSessionRef = Arc<dyn RuntimeFilterSession>;
 
@@ -1264,9 +915,6 @@ impl RuntimeFilterLiveCursor {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-    use std::sync::Mutex;
-
     use super::*;
     use arrow::array::{ArrayRef, Int64Array};
     use novarocks_connector_types::ConnectorScalarValue;
@@ -1329,111 +977,6 @@ mod tests {
         }
     }
 
-    struct FinalDomainFenceState {
-        partition_count: u32,
-        claimed: Mutex<BTreeSet<u32>>,
-        closed: Mutex<BTreeSet<u32>>,
-    }
-
-    struct FinalDomainFence(Arc<FinalDomainFenceState>);
-
-    impl FinalDomainFence {
-        fn new(partition_count: u32) -> Self {
-            Self(Arc::new(FinalDomainFenceState {
-                partition_count,
-                claimed: Mutex::new(BTreeSet::new()),
-                closed: Mutex::new(BTreeSet::new()),
-            }))
-        }
-
-        fn completed(&self) -> bool {
-            self.0.closed.lock().expect("closed partitions").len()
-                == self.0.partition_count as usize
-        }
-    }
-
-    struct FinalDomainPartition {
-        fence: Arc<FinalDomainFenceState>,
-        partition: u32,
-        sealed: bool,
-    }
-
-    impl RuntimeFilterFinalDomainPartition for FinalDomainPartition {
-        fn seal(
-            &mut self,
-            _domain: RuntimeFilterFinalDomain,
-        ) -> Result<(), RuntimeFilterContractViolation> {
-            if self.sealed {
-                return Err(RuntimeFilterContractViolation::new(
-                    RuntimeFilterContractViolationKind::ContractMismatch,
-                    "fake final-domain partition was sealed twice",
-                ));
-            }
-            self.sealed = true;
-            Ok(())
-        }
-
-        fn close(&mut self) -> Result<(), RuntimeFilterContractViolation> {
-            if !self.sealed {
-                return Err(RuntimeFilterContractViolation::new(
-                    RuntimeFilterContractViolationKind::ContractMismatch,
-                    "fake final-domain partition closed before seal",
-                ));
-            }
-            self.fence
-                .closed
-                .lock()
-                .expect("closed partitions")
-                .insert(self.partition);
-            Ok(())
-        }
-    }
-
-    impl RuntimeFilterFinalDomainCompletion for FinalDomainFence {
-        fn membership_key_type(&self) -> DataType {
-            DataType::Int64
-        }
-
-        fn max_domain_canonical_bytes(&self) -> usize {
-            1024
-        }
-
-        fn contract_digest(&self) -> [u8; 32] {
-            [0; 32]
-        }
-
-        fn claim_partition(
-            &self,
-            partition: PartitionId,
-        ) -> Result<RuntimeFilterFinalDomainPartitionObligation, RuntimeFilterContractViolation>
-        {
-            if partition.get() >= self.0.partition_count {
-                return Err(RuntimeFilterContractViolation::new(
-                    RuntimeFilterContractViolationKind::ContractMismatch,
-                    "fake final-domain partition is outside declared DOP",
-                ));
-            }
-            let mut claimed = self.0.claimed.lock().expect("claimed partitions");
-            if !claimed.insert(partition.get()) {
-                return Err(RuntimeFilterContractViolation::new(
-                    RuntimeFilterContractViolationKind::ContractMismatch,
-                    "fake final-domain partition was claimed twice",
-                ));
-            }
-            Ok(Box::new(FinalDomainPartition {
-                fence: Arc::clone(&self.0),
-                partition: partition.get(),
-                sealed: false,
-            }))
-        }
-
-        fn fail(
-            &self,
-            _reason: RuntimeFilterProducerFailure,
-        ) -> Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation> {
-            Ok(RuntimeFilterSubmitOutcome::TerminalNoop)
-        }
-    }
     struct FakeSession;
     impl RuntimeFilterSession for FakeSession {
         fn open_producer(
@@ -1468,25 +1011,6 @@ mod tests {
                     "fake session has no subscription",
                 ))
             }
-        }
-
-        fn open_final_domain_completion(
-            &self,
-            request: RuntimeFilterFinalDomainOpenRequest,
-        ) -> Result<
-            RuntimeFilterBindOutcome<SharedRuntimeFilterFinalDomainCompletion>,
-            RuntimeFilterContractViolation,
-        > {
-            if request.contract().kind() != RuntimeFilterProducerKind::FinalDomain {
-                return Err(RuntimeFilterContractViolation::new(
-                    RuntimeFilterContractViolationKind::RoleMismatch,
-                    "fake session only exposes a final-domain completion fence",
-                ));
-            }
-            Err(RuntimeFilterContractViolation::new(
-                RuntimeFilterContractViolationKind::UnauthorizedBinding,
-                "fake session has no final-domain completion fence",
-            ))
         }
     }
     fn membership() -> RuntimeFilterExecutionContract {
@@ -1563,12 +1087,12 @@ mod tests {
     #[test]
     fn fake_session_distinguishes_exact_admission_from_unavailability() {
         let session: RuntimeFilterSessionRef = Arc::new(FakeSession);
-        let producer = RuntimeFilterProducerContract::new(
+        let producer = RuntimeFilterProducerContract::membership(
             RuntimeFilterBindingId::new(1),
             RuntimeFilterChannelId::new(2),
-            RuntimeFilterProducerKind::Membership,
             membership(),
-        );
+        )
+        .unwrap();
         assert!(matches!(
             session.open_producer(RuntimeFilterProducerOpenRequest::new(producer, 1)),
             Ok(RuntimeFilterBindOutcome::Bound(handle))
@@ -1582,12 +1106,12 @@ mod tests {
                     ),
                 ).is_ok()
         ));
-        let consumer = RuntimeFilterConsumerContract::new(
+        let consumer = RuntimeFilterConsumerContract::membership_blocking(
             RuntimeFilterBindingId::new(99),
             RuntimeFilterChannelId::new(2),
-            ConsumerActivation::BlockingSnapshot,
             membership(),
-        );
+        )
+        .unwrap();
         assert!(matches!(
             session.subscribe(RuntimeFilterSubscriptionRequest::new(consumer)),
             Ok(RuntimeFilterBindOutcome::Unavailable(
@@ -1622,39 +1146,6 @@ mod tests {
     fn logical_version_rejects_zero_at_the_domain_boundary() {
         assert_eq!(LogicalVersion::try_new(0), Err(LogicalVersionError::Zero));
         assert_eq!(LogicalVersion::FIRST.get(), 1);
-    }
-
-    #[test]
-    fn final_domain_fence_requires_every_partition_to_seal_and_close() {
-        let completion = Arc::new(FinalDomainFence::new(2));
-        let mut first = completion
-            .claim_partition(PartitionId::new(0))
-            .expect("first partition is claimable");
-        assert!(first.close().is_err());
-        first
-            .seal(final_domain_payload(7))
-            .expect("first partition seals");
-        first.close().expect("first partition closes");
-        assert!(!completion.completed());
-
-        let mut second = completion
-            .claim_partition(PartitionId::new(1))
-            .expect("second partition is claimable");
-        second
-            .seal(final_domain_payload(8))
-            .expect("second partition seals");
-        second.close().expect("second partition closes");
-        assert!(completion.completed());
-        assert!(completion.claim_partition(PartitionId::new(1)).is_err());
-    }
-
-    fn final_domain_payload(value: i64) -> RuntimeFilterFinalDomain {
-        let domain = contribution::ValueDomainDelta::new(
-            contribution::MembershipValues::int64([value]),
-            false,
-        );
-        RuntimeFilterFinalDomain::from_value_domain(&domain, [7; 32], 1024)
-            .expect("small final domain is canonical")
     }
 }
 

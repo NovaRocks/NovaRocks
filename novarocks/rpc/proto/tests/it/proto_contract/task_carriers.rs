@@ -125,7 +125,6 @@ fn query_options() -> novarocks::QueryOptions {
         datacache_priority: 2,
         datacache_ttl_seconds: 3600,
         datacache_sharing_work_period: 10,
-        query_delivery_timeout: 30,
         runtime_profile_report_interval: 7,
         enable_join_runtime_bitset_filter: Some(true),
         global_runtime_filter_build_max_size: 1 << 20,

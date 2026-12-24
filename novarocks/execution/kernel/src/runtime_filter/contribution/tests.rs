@@ -475,31 +475,6 @@ fn arrow_membership_encoder_fails_open_without_emitting_a_partial_domain() {
 }
 
 #[test]
-fn final_domain_array_encoder_uses_the_exact_canonical_domain_budget() {
-    let input: ArrayRef = Arc::new(Int32Array::from(vec![Some(2), None, Some(1), Some(2)]));
-
-    let FinalDomainArrayEncodingOutcome::FinalDomain(final_domain) =
-        encode_final_domain_from_array(&DataType::Int32, [4; 32], &input, usize::MAX).unwrap()
-    else {
-        panic!("the full final-domain payload fits");
-    };
-    let expected = encode_value_domain(
-        &ValueDomainDelta::new(MembershipValues::int32([1, 2]), true),
-        usize::MAX,
-    )
-    .unwrap();
-    assert_eq!(final_domain.canonical_bytes().as_ref(), expected.as_slice());
-    assert_eq!(final_domain.contract_digest(), [4; 32]);
-
-    assert_eq!(
-        encode_final_domain_from_array(&DataType::Int32, [4; 32], &input, 1).unwrap(),
-        FinalDomainArrayEncodingOutcome::Unavailable(
-            MembershipContributionEncodingUnavailable::ResourceOrSize
-        ),
-    );
-}
-
-#[test]
 fn membership_frame_uses_the_v1_nrfc_fixture_bytes() {
     let contribution = RuntimeFilterContribution::membership(ValueDomainDelta::new(
         MembershipValues::int32([2, 1, 2]),
@@ -547,27 +522,6 @@ fn contribution_round_trips_each_canonical_payload_kind() {
         ContributionCodecExpectation::OrderedBound(&order),
         [2; 32],
     );
-
-    let topk_contract = RuntimeTopKSummaryContract::new(order.clone(), 2, [3; 32]);
-    let topk = RuntimeFilterContribution::top_k_summary(TopKSummary::new(
-        [3; 32],
-        [OrderedTuple::new([Some(OrderedScalar::Int32(7))])],
-    ));
-    assert_round_trip(
-        topk,
-        ContributionCodecExpectation::TopKSummary(&topk_contract),
-        [3; 32],
-    );
-
-    let final_domain = RuntimeFilterContribution::final_domain(FinalDomainShard::new(
-        [4; 32],
-        ValueDomainDelta::new(MembershipValues::int64([5]), true),
-    ));
-    assert_round_trip(
-        final_domain,
-        ContributionCodecExpectation::final_domain(&membership_type, [4; 32]),
-        [4; 32],
-    );
 }
 
 #[test]
@@ -600,7 +554,7 @@ fn decoder_rejects_a_trailing_or_noncanonical_membership_frame() {
 }
 
 #[test]
-fn ordered_topk_and_final_domain_use_the_v1_body_fixtures() {
+fn ordered_bound_uses_the_v1_body_fixture() {
     let order = RuntimeOrderContract::new(
         [RuntimeOrderKey::with_order(
             DataType::Int32,
@@ -612,7 +566,7 @@ fn ordered_topk_and_final_domain_use_the_v1_body_fixtures() {
     let tuple = OrderedTuple::new([Some(OrderedScalar::Int32(7))]);
     let ordered = encode_contribution(
         &RuntimeFilterContribution::ordered_bound(
-            OrderedBoundUpdate::try_new(&order, tuple.clone()).unwrap(),
+            OrderedBoundUpdate::try_new(&order, tuple).unwrap(),
         ),
         ContributionCodecExpectation::OrderedBound(&order),
         usize::MAX,
@@ -625,49 +579,6 @@ fn ordered_topk_and_final_domain_use_the_v1_body_fixtures() {
     assert_eq!(
         &ordered.payload()[48..],
         &[0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 7]
-    );
-
-    let topk_contract = RuntimeTopKSummaryContract::new(order.clone(), 2, [3; 32]);
-    let topk = encode_contribution(
-        &RuntimeFilterContribution::top_k_summary(
-            TopKSummary::try_new(&topk_contract, [tuple]).unwrap(),
-        ),
-        ContributionCodecExpectation::TopKSummary(&topk_contract),
-        usize::MAX,
-    )
-    .unwrap();
-    assert_eq!(&topk.payload()[..8], &[b'N', b'R', b'F', b'C', 0, 1, 3, 0]);
-    assert_eq!(
-        &topk.payload()[48..],
-        &[
-            0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 7
-        ]
-    );
-
-    let membership_type = DataType::Int64;
-    let final_domain = encode_contribution(
-        &RuntimeFilterContribution::final_domain(FinalDomainShard::new(
-            [9; 32],
-            ValueDomainDelta::new(MembershipValues::int64([11, 13]), false),
-        )),
-        ContributionCodecExpectation::final_domain(&membership_type, [4; 32]),
-        usize::MAX,
-    )
-    .unwrap();
-    assert_eq!(
-        &final_domain.payload()[..8],
-        &[b'N', b'R', b'F', b'C', 0, 1, 4, 0]
-    );
-    assert_eq!(&final_domain.payload()[48..80], &[9; 32]);
-    assert_eq!(
-        &final_domain.payload()[80..],
-        &[
-            0, 0, 0, 0, 0, 0, 0, 46, b'n', b'o', b'v', b'a', b'r', b'o', b'c', b'k', b's', b'.',
-            b'r', b'u', b'n', b't', b'i', b'm', b'e', b'-', b'f', b'i', b'l', b't', b'e', b'r',
-            b'.', b'v', b'a', b'l', b'u', b'e', b'-', b'd', b'o', b'm', b'a', b'i', b'n', b'-',
-            b'd', b'e', b'l', b't', b'a', b'.', b'v', b'1', 5, 0, 0, 0, 0, 0, 0, 0, 2, 0, 0, 0, 0,
-            0, 0, 0, 11, 0, 0, 0, 0, 0, 0, 0, 13, 0,
-        ][..]
     );
 }
 
@@ -1065,7 +976,7 @@ fn membership_oversized_key_stops_copying_before_insertion() {
         let mut reads = 0;
         let outcome = collect_members::<Key, _>(
             keys.len(),
-            Some(1024),
+            1024,
             |row| {
                 reads += 1;
                 Ok(Some(keys[row]))

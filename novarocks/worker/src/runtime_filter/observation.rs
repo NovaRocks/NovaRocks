@@ -1609,9 +1609,8 @@ mod tests {
     use super::*;
     use crate::runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile};
     use crate::runtime_filter::domain::{
-        BackendAcceptStatus, BackendChannelInstall, BackendChannelLifecycle,
-        BackendConsumerInstall, BackendCoverageWitnessId, BackendMaterializationPolicy,
-        BackendProducerInstall, BackendRouteEdgeId, BackendRoutingShard,
+        BackendAcceptStatus, BackendChannelInstall, BackendConsumerInstall,
+        BackendCoverageWitnessId, BackendProducerInstall, BackendRouteEdgeId, BackendRoutingShard,
     };
     use crate::runtime_filter::fixture::WorkerRuntimeFilterFixture;
 
@@ -1644,12 +1643,8 @@ mod tests {
         let channel = BackendChannelInstall::new(
             producer.channel_id(),
             producer.contract().clone(),
-            BackendChannelLifecycle::CompleteOnce,
             fixture.coverage(),
             fixture.coverage(),
-            BackendMaterializationPolicy::new(8, 3, 5, 1, 4096, 4096, 1)
-                .expect("materialization policy"),
-            4096,
             4096,
             [BackendProducerInstall::new(
                 producer.clone(),

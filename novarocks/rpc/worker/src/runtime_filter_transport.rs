@@ -36,15 +36,10 @@ use crate::rpc_client::PeerRpcFailure;
 use crate::{RpcClient, WorkerDataRuntime};
 use novarocks_rpc_codec::rpc::RpcMethod;
 use novarocks_worker::runtime_filter::domain::{BackendAcceptStatus, BackendRemoteRoute};
-use novarocks_worker::{
-    ReliableTransportFailOpenReason, ReliableTransportFailureOutcome, ReliableTransportPolicy,
-    ReliableTransportSendOutcome, ReliableTransportState,
-};
 use novarocks_worker_execution::runtime_filter_envelope::{
     WorkerRpcRouteIdentity, WorkerRuntimeFilterEnvelope, decode_runtime_filter_envelope_response,
     encode_runtime_filter_envelope, runtime_filter_envelope_encoded_len,
 };
-use novarocks_worker_execution::runtime_filter_sender::WorkerRuntimeFilterRetryPolicy;
 use novarocks_worker_execution::runtime_filter_sender::{
     BackendRpcRuntimeFilterTransportEnvelope, PreparedRuntimeFilterSender, RuntimeFilterLaunch,
     RuntimeFilterSenderFactory, WorkerRuntimeFilterEnvelopeSink, WorkerRuntimeFilterSinkCompletion,
@@ -436,146 +431,79 @@ async fn process_request(
     let (envelope, policy) = request.envelope.into_parts();
     let identity = *envelope.route_identity();
     let started = Instant::now();
-    let retained_bytes = match runtime_filter_envelope_encoded_len(envelope.as_ref()) {
-        Ok(bytes) => bytes,
-        Err(error) => {
-            return Some(WorkerRuntimeFilterSinkCompletion::TransportFailure(
-                identity,
-                WorkerRuntimeFilterUnaryError::contract(error.to_string()),
-                WorkerRuntimeFilterTransportFailureReason::ContractRejected,
-            ));
-        }
-    };
-    let mut state = ReliableTransportState::new(policy);
-    match state.send(identity, Arc::clone(&envelope), retained_bytes, started) {
-        Ok(ReliableTransportSendOutcome::Buffered) => {}
-        Ok(outcome) => {
-            return Some(WorkerRuntimeFilterSinkCompletion::TransportFailure(
-                identity,
-                WorkerRuntimeFilterUnaryError::contract(format!(
-                    "runtime filter transport admission failed: {outcome:?}"
-                )),
-                WorkerRuntimeFilterTransportFailureReason::ContractRejected,
-            ));
-        }
-        Err(error) => {
-            return Some(WorkerRuntimeFilterSinkCompletion::TransportFailure(
-                identity,
-                WorkerRuntimeFilterUnaryError::contract(format!(
-                    "runtime filter transport identity conflict: {error:?}"
-                )),
-                WorkerRuntimeFilterTransportFailureReason::ContractRejected,
-            ));
-        }
-    }
-    let mut frame = envelope;
+    let mut attempts = 1;
     loop {
-        let now = Instant::now();
-        let elapsed = now.saturating_duration_since(started);
         let Some(remaining) = policy
             .deadline()
-            .checked_sub(elapsed)
-            .filter(|d| !d.is_zero())
+            .checked_sub(started.elapsed())
+            .filter(|remaining| !remaining.is_zero())
         else {
-            return Some(fail_open_completion(
-                &mut state,
-                identity,
-                ReliableTransportFailOpenReason::Deadline,
-            ));
+            return Some(deadline_completion(identity));
         };
         let result = tokio::select! {
             biased;
             _ = shutdown_notify.notified() => return None,
-            result = client.transmit(request.route.clone(), Arc::clone(&frame), remaining) => result,
+            result = client.transmit(request.route.clone(), Arc::clone(&envelope), remaining) => result,
         };
-        match result {
+        let (error, reason) = match result {
             Ok(ack) if ack.identity() == identity => {
-                let _ = state.acknowledge(identity);
                 return Some(WorkerRuntimeFilterSinkCompletion::Ack(
                     ack.identity(),
                     ack.status(),
                 ));
             }
-            Ok(ack) => {
-                let _ = state.acknowledge(identity);
-                return Some(WorkerRuntimeFilterSinkCompletion::TransportFailure(
-                    identity,
-                    WorkerRuntimeFilterUnaryError::contract(format!(
-                        "runtime filter ACK identity mismatch: requested={identity:?} acked={:?}",
-                        ack.identity(),
-                    )),
-                    WorkerRuntimeFilterTransportFailureReason::ContractRejected,
-                ));
-            }
-            Err(WorkerRuntimeFilterUnaryError::Contract(error)) => {
-                let _ = state.acknowledge(identity);
-                return Some(WorkerRuntimeFilterSinkCompletion::TransportFailure(
-                    identity,
-                    WorkerRuntimeFilterUnaryError::Contract(error),
-                    WorkerRuntimeFilterTransportFailureReason::ContractRejected,
-                ));
-            }
+            Ok(ack) => (
+                WorkerRuntimeFilterUnaryError::contract(format!(
+                    "runtime filter ACK identity mismatch: requested={identity:?} acked={:?}",
+                    ack.identity(),
+                )),
+                WorkerRuntimeFilterTransportFailureReason::ContractRejected,
+            ),
+            Err(error @ WorkerRuntimeFilterUnaryError::Contract(_)) => (
+                error,
+                WorkerRuntimeFilterTransportFailureReason::ContractRejected,
+            ),
             Err(error @ WorkerRuntimeFilterUnaryError::Transport(_)) => {
-                match state.transport_failed(identity, Instant::now()) {
-                    ReliableTransportFailureOutcome::RetryScheduled => {
-                        tokio::select! {
-                            biased;
-                            _ = shutdown_notify.notified() => return None,
-                            _ = tokio::time::sleep(policy.retry_interval()) => {}
-                        }
-                        let tick = state.drive(Instant::now());
-                        if let Some((_, retried)) = tick.retried().first() {
-                            tokio::select! {
-                                biased;
-                                _ = shutdown_notify.notified() => return None,
-                                sent = completions.send(
-                                    WorkerRuntimeFilterSinkCompletion::Retried(identity)
-                                ) => {
-                                    if sent.is_err() {
-                                        return None;
-                                    }
-                                }
+                if started.elapsed() >= policy.deadline() {
+                    (error, WorkerRuntimeFilterTransportFailureReason::Deadline)
+                } else if attempts >= policy.max_attempts() {
+                    (
+                        error,
+                        WorkerRuntimeFilterTransportFailureReason::AttemptsExhausted,
+                    )
+                } else {
+                    tokio::select! {
+                        biased;
+                        _ = shutdown_notify.notified() => return None,
+                        _ = tokio::time::sleep(policy.retry_interval()) => {}
+                    }
+                    if started.elapsed() >= policy.deadline() {
+                        return Some(deadline_completion(identity));
+                    }
+                    attempts += 1;
+                    tokio::select! {
+                        biased;
+                        _ = shutdown_notify.notified() => return None,
+                        sent = completions.send(
+                            WorkerRuntimeFilterSinkCompletion::Retried(identity)
+                        ) => {
+                            if sent.is_err() {
+                                return None;
                             }
-                            frame = Arc::clone(retried);
-                            continue;
                         }
-                        let reason = tick
-                            .failed_open()
-                            .first()
-                            .map(|(_, reason)| *reason)
-                            .unwrap_or(ReliableTransportFailOpenReason::Deadline);
-                        return Some(fail_open_completion(&mut state, identity, reason));
                     }
-                    ReliableTransportFailureOutcome::FailedOpen(_, reason) => {
-                        return Some(WorkerRuntimeFilterSinkCompletion::TransportFailure(
-                            identity,
-                            error,
-                            failure_reason(reason),
-                        ));
-                    }
-                    ReliableTransportFailureOutcome::Unknown => {
-                        return Some(WorkerRuntimeFilterSinkCompletion::TransportFailure(
-                            identity,
-                            error,
-                            WorkerRuntimeFilterTransportFailureReason::ContractRejected,
-                        ));
-                    }
+                    continue;
                 }
             }
-        }
+        };
+        return Some(WorkerRuntimeFilterSinkCompletion::TransportFailure(
+            identity, error, reason,
+        ));
     }
 }
 
-fn fail_open_completion(
-    state: &mut ReliableTransportState<
-        WorkerRpcRouteIdentity,
-        Arc<WorkerRuntimeFilterEnvelope>,
-        WorkerRuntimeFilterRetryPolicy,
-    >,
-    identity: WorkerRpcRouteIdentity,
-    reason: ReliableTransportFailOpenReason,
-) -> WorkerRuntimeFilterSinkCompletion {
-    let _ = state.transport_failed(identity, Instant::now());
+fn deadline_completion(identity: WorkerRpcRouteIdentity) -> WorkerRuntimeFilterSinkCompletion {
+    let reason = WorkerRuntimeFilterTransportFailureReason::Deadline;
     // Failing open is correct -- the join is the authority and the result stays
     // correct -- which is exactly why it must be said out loud: the query
     // succeeds either way, and the only other trace is a consumer that waited
@@ -589,21 +517,8 @@ fn fail_open_completion(
     WorkerRuntimeFilterSinkCompletion::TransportFailure(
         identity,
         WorkerRuntimeFilterUnaryError::transport("runtime filter retry budget exhausted"),
-        failure_reason(reason),
+        reason,
     )
-}
-
-const fn failure_reason(
-    reason: ReliableTransportFailOpenReason,
-) -> WorkerRuntimeFilterTransportFailureReason {
-    match reason {
-        ReliableTransportFailOpenReason::Deadline => {
-            WorkerRuntimeFilterTransportFailureReason::Deadline
-        }
-        ReliableTransportFailOpenReason::AttemptsExhausted => {
-            WorkerRuntimeFilterTransportFailureReason::AttemptsExhausted
-        }
-    }
 }
 
 #[cfg(test)]

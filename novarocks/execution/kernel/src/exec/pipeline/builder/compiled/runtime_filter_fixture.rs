@@ -43,9 +43,9 @@ use novarocks_expression::CompiledExprSet;
 use novarocks_expression_types::RootOrdinal;
 use novarocks_local_program::{
     BindingRequirement, BindingRequirements, CompiledProgramFacts, FilterConsumerActivation,
-    FilterConsumerAtExpr, FilterNullSemantics, FilterReduction, LocalOperatorProvenance,
-    LocalProgram, LocalProgramGraph, ProgramChannelSite, ProgramNode, ProgramNodeId,
-    ProgramNodeKind, ProgramRootRef, ProgramUnitId, StaticFilterConsumer, StaticFilterContract,
+    FilterConsumerAtExpr, FilterNullSemantics, LocalOperatorProvenance, LocalProgram,
+    LocalProgramGraph, ProgramChannelSite, ProgramNode, ProgramNodeId, ProgramNodeKind,
+    ProgramRootRef, ProgramUnitId, StaticFilterConsumer, StaticFilterContract,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
@@ -210,7 +210,6 @@ pub(super) fn blocking_consumer(binding_id: u32) -> StaticFilterConsumer {
         binding_id,
         FilterConsumerActivation::BlockingSnapshot,
         membership(&DataType::Int64, FilterNullSemantics::NeverMatches),
-        FilterReduction::SetUnion,
     )
     .expect("blocking membership consumer")
 }
@@ -413,19 +412,6 @@ impl execution::RuntimeFilterSession for FakeSession {
             .push(request.contract().clone());
         Ok(execution::RuntimeFilterBindOutcome::Bound(
             execution::RuntimeFilterSubscriptionPin::Blocking(subscription),
-        ))
-    }
-
-    fn open_final_domain_completion(
-        &self,
-        _: execution::RuntimeFilterFinalDomainOpenRequest,
-    ) -> Result<
-        execution::RuntimeFilterBindOutcome<execution::SharedRuntimeFilterFinalDomainCompletion>,
-        execution::RuntimeFilterContractViolation,
-    > {
-        Err(execution::RuntimeFilterContractViolation::new(
-            execution::RuntimeFilterContractViolationKind::UnauthorizedBinding,
-            "fake session has no final-domain completion",
         ))
     }
 }

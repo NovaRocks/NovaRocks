@@ -27,12 +27,11 @@ use arrow::datatypes::DataType;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
 use novarocks_execution::runtime_filter::{
     LogicalVersion, RuntimeFilterBindOutcome, RuntimeFilterChannelId,
-    RuntimeFilterConsumerContract, RuntimeFilterExecutionContract, RuntimeFilterFinalDomain,
-    RuntimeFilterFinalDomainOpenRequest, RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics,
-    RuntimeFilterProducerContract, RuntimeFilterProducerFailure, RuntimeFilterProducerOpenRequest,
-    RuntimeFilterSubscriptionPin, RuntimeFilterSubscriptionRequest,
-    SharedRuntimeFilterFinalDomainCompletion, SnapshotAcquireOutcome, UnavailableReason,
-    contribution,
+    RuntimeFilterConsumerContract, RuntimeFilterExecutionContract, RuntimeFilterMembershipSchema,
+    RuntimeFilterNullSemantics, RuntimeFilterProducerContract, RuntimeFilterProducerFailure,
+    RuntimeFilterProducerOpenRequest, RuntimeFilterSubscriptionPin,
+    RuntimeFilterSubscriptionRequest, SharedRuntimeFilterProducer, SnapshotAcquireOutcome,
+    UnavailableReason,
 };
 use novarocks_execution_types::QueryId;
 use novarocks_rpc_codec::lifecycle::AttemptId;
@@ -44,12 +43,11 @@ use crate::runtime_filter_sender::{
 use novarocks_worker::runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile};
 use novarocks_worker::runtime_filter::codec::artifact as artifact_codec;
 use novarocks_worker::runtime_filter::domain::{
-    BackendChannelInstall, BackendChannelLifecycle, BackendConsumerInstall, BackendCoverage,
-    BackendIngressDedupe, BackendMaterializationOwner, BackendMaterializationPolicy,
-    BackendOutboundMaterializationGroup, BackendParticipantIdentity, BackendProducerOpenMetadata,
-    BackendRemoteRoute, BackendRouteEdgeId, BackendRouteEndpoint, BackendRoutePeer,
-    BackendRouteRole, BackendRoutingChannel, BackendRoutingEdge, BackendRoutingShard,
-    WorkerRuntimeFilterSession,
+    BackendChannelInstall, BackendConsumerInstall, BackendCoverage, BackendIngressDedupe,
+    BackendMaterializationOwner, BackendOutboundMaterializationGroup, BackendParticipantIdentity,
+    BackendProducerOpenMetadata, BackendRemoteRoute, BackendRouteEdgeId, BackendRouteEndpoint,
+    BackendRoutePeer, BackendRouteRole, BackendRoutingChannel, BackendRoutingEdge,
+    BackendRoutingShard, WorkerRuntimeFilterSession,
 };
 use novarocks_worker::runtime_filter::fixture::WorkerRuntimeFilterFixture;
 
@@ -155,25 +153,18 @@ fn execution_id() -> QueryExecutionId {
 }
 
 fn transport_policy() -> WorkerRuntimeFilterRetryPolicy {
-    WorkerRuntimeFilterRetryPolicy::new(
-        Duration::from_millis(1),
-        3,
-        Duration::from_secs(1),
-        64,
-        64 * 1024,
-    )
-    .expect("test transport policy")
+    WorkerRuntimeFilterRetryPolicy::new(Duration::from_millis(1), 3, Duration::from_secs(1))
+        .expect("test transport policy")
 }
 
 fn endpoint(port: i32) -> RuntimeEndpoint {
     RuntimeEndpoint::new("127.0.0.1", port).expect("valid endpoint")
 }
 
-fn final_domain_channel(
+fn membership_channel(
     binding_id: u32,
     channel_id: u32,
     tasks: impl IntoIterator<Item = UniqueId>,
-    max_contribution_bytes: usize,
 ) -> (RuntimeFilterProducerContract, BackendChannelInstall) {
     let schema = RuntimeFilterMembershipSchema::new(
         &DataType::Int64,
@@ -181,51 +172,45 @@ fn final_domain_channel(
     )
     .expect("Int64 membership schema is supported");
     let contract = RuntimeFilterExecutionContract::Membership(schema);
-    let producer = RuntimeFilterProducerContract::final_domain(
+    let producer = RuntimeFilterProducerContract::membership(
         novarocks_execution::runtime_filter::RuntimeFilterBindingId::new(binding_id),
         RuntimeFilterChannelId::new(channel_id),
         contract.clone(),
     )
-    .expect("FinalDomain producer contract is valid");
+    .expect("membership producer contract is valid");
     let coverage_witness =
         novarocks_worker::runtime_filter::domain::BackendCoverageWitnessId::new(79);
     let coverage = BackendCoverage::witness(coverage_witness);
     let channel = BackendChannelInstall::new(
         producer.channel_id(),
         contract,
-        BackendChannelLifecycle::CompleteOnce,
         coverage.clone(),
         coverage,
-        BackendMaterializationPolicy::new(8, 3, 5, 1, 4096, 4096, 1)
-            .expect("materialization policy"),
-        max_contribution_bytes,
         4096,
         [
             novarocks_worker::runtime_filter::domain::BackendProducerInstall::new(
                 producer.clone(),
                 coverage_witness,
                 tasks,
-                max_contribution_bytes,
+                1024,
             )
-            .expect("FinalDomain producer install"),
+            .expect("membership producer install"),
         ],
         [],
         [],
     )
-    .expect("FinalDomain channel install");
+    .expect("membership channel install");
     (producer, channel)
 }
 
-fn final_domain_participant(
-    max_contribution_bytes: usize,
-) -> (
+fn membership_participant() -> (
     Arc<RuntimeFilterParticipant>,
     RuntimeFilterProducerContract,
     UniqueId,
 ) {
     let participant_identity = BackendParticipantIdentity::new(UniqueId::new(701, 703), 23);
     let task_key = UniqueId::new(709, 711);
-    let (producer, channel) = final_domain_channel(71, 73, [task_key], max_contribution_bytes);
+    let (producer, channel) = membership_channel(71, 73, [task_key]);
     let routing = BackendRoutingShard::new(
         participant_identity,
         1,
@@ -236,11 +221,11 @@ fn final_domain_participant(
             [],
             [((producer.binding_id(), task_key), 1)],
         )
-        .expect("FinalDomain routing channel")],
+        .expect("membership routing channel")],
     )
-    .expect("FinalDomain routing install");
+    .expect("membership routing install");
     let install = BackendParticipantInstall::new(participant_identity, 1, [channel], routing)
-        .expect("FinalDomain participant install");
+        .expect("membership participant install");
     let observation = RuntimeFilterObservationEmitter::from_install(&install, None);
     let session = Arc::new(
         WorkerRuntimeFilterSession::from_channel_install(
@@ -248,7 +233,7 @@ fn final_domain_participant(
             install.channels()[&producer.channel_id()].clone(),
             observation.clone(),
         )
-        .expect("FinalDomain Backend session"),
+        .expect("membership Backend session"),
     );
     let participant = RuntimeFilterParticipant::from_test_parts(
         execution_id(),
@@ -259,43 +244,21 @@ fn final_domain_participant(
         BTreeMap::new(),
         Arc::new(DiscardSink),
     )
-    .expect("FinalDomain participant");
+    .expect("membership participant");
     (participant, producer, task_key)
 }
 
-fn open_final_domain_completion(
+fn open_producer(
     participant: &Arc<RuntimeFilterParticipant>,
     producer: RuntimeFilterProducerContract,
     task_key: UniqueId,
-    local_partition_count: u32,
-) -> SharedRuntimeFilterFinalDomainCompletion {
-    let session = participant
+) -> RuntimeFilterBindOutcome<SharedRuntimeFilterProducer> {
+    participant
         .session_for_task(execution_id(), task_key, true)
         .expect("participant session")
-        .expect("required participant session");
-    let RuntimeFilterBindOutcome::Bound(completion) = session
-        .open_final_domain_completion(RuntimeFilterFinalDomainOpenRequest::new(
-            producer,
-            local_partition_count,
-        ))
-        .expect("FinalDomain completion binding")
-    else {
-        panic!("installed FinalDomain completion must bind");
-    };
-    completion
-}
-
-fn final_domain(
-    values: impl IntoIterator<Item = i64>,
-    digest: [u8; 32],
-    max_canonical_bytes: usize,
-) -> RuntimeFilterFinalDomain {
-    RuntimeFilterFinalDomain::from_value_domain(
-        &contribution::ValueDomainDelta::new(contribution::MembershipValues::int64(values), false),
-        digest,
-        max_canonical_bytes,
-    )
-    .expect("FinalDomain payload is canonical")
+        .expect("required participant session")
+        .open_producer(RuntimeFilterProducerOpenRequest::new(producer, 1))
+        .expect("the installed producer is authorized")
 }
 
 // A compiled fragment binds the session only for exactly the bindings
@@ -303,7 +266,7 @@ fn final_domain(
 // instance (709, 711) and nothing for any other instance.
 #[test]
 fn a_fragment_session_requires_exactly_the_bindings_installed_for_its_instance() {
-    let (participant, producer, task_key) = final_domain_participant(1024);
+    let (participant, producer, task_key) = membership_participant();
     let binding = producer.binding_id().get();
     assert_eq!(
         participant.task_bindings(task_key),
@@ -370,8 +333,8 @@ fn sparse_task_sessions_share_only_the_current_install_and_keep_task_authority()
     let first = UniqueId::new(709, 711);
     let second = UniqueId::new(709, 712);
     let shared = UniqueId::new(709, 713);
-    let (left, left_channel) = final_domain_channel(71, 73, [first, shared], 1024);
-    let (right, right_channel) = final_domain_channel(u32::MAX, 97, [second, shared], 1024);
+    let (left, left_channel) = membership_channel(71, 73, [first, shared]);
+    let (right, right_channel) = membership_channel(u32::MAX, 97, [second, shared]);
     let routing = BackendRoutingShard::new(
         identity,
         1,
@@ -440,7 +403,7 @@ fn sparse_task_sessions_share_only_the_current_install_and_keep_task_authority()
     );
     assert!(
         sessions[0]
-            .open_final_domain_completion(RuntimeFilterFinalDomainOpenRequest::new(right, 1))
+            .open_producer(RuntimeFilterProducerOpenRequest::new(right, 1))
             .is_err()
     );
 
@@ -450,7 +413,7 @@ fn sparse_task_sessions_share_only_the_current_install_and_keep_task_authority()
         .unwrap();
     drop(participant);
     assert!(old_index.upgrade().is_none());
-    let (replacement, producer, task) = final_domain_participant(1024);
+    let (replacement, producer, task) = membership_participant();
     assert!(
         replacement
             .session_for_task_bindings(execution_id(), second, &BTreeSet::new())
@@ -459,106 +422,19 @@ fn sparse_task_sessions_share_only_the_current_install_and_keep_task_authority()
     );
     assert!(matches!(
         sessions[0]
-            .open_final_domain_completion(RuntimeFilterFinalDomainOpenRequest::new(left, 1))
+            .open_producer(RuntimeFilterProducerOpenRequest::new(left, 1))
             .unwrap(),
         RuntimeFilterBindOutcome::Unavailable(UnavailableReason::RouteUnavailable)
     ));
-    let _completion = open_final_domain_completion(&replacement, producer, task, 1);
-}
-
-#[test]
-fn final_domain_completion_requires_every_partition_to_seal_and_close() {
-    let (participant, producer, task_key) = final_domain_participant(1024);
-    let completion = open_final_domain_completion(&participant, producer, task_key, 2);
-
-    let mut first = completion
-        .claim_partition(novarocks_execution::runtime_filter::PartitionId::new(0))
-        .expect("first partition claim");
-    let error = first.close().expect_err("close before seal is rejected");
-    assert_eq!(
-        error.kind(),
-        RuntimeFilterContractViolationKind::ContractMismatch
-    );
-    first
-        .seal(final_domain(
-            [3, 9],
-            completion.contract_digest(),
-            completion.max_domain_canonical_bytes(),
-        ))
-        .expect("first partition seal");
-    first.close().expect("first partition close");
-    assert!(
-        participant
-            .capture_runtime_filter_observation()
-            .channels()
-            .iter()
-            .all(|channel| channel.completed() == 0)
-    );
-
-    let mut second = completion
-        .claim_partition(novarocks_execution::runtime_filter::PartitionId::new(1))
-        .expect("second partition claim");
-    second
-        .seal(final_domain(
-            [11],
-            completion.contract_digest(),
-            completion.max_domain_canonical_bytes(),
-        ))
-        .expect("second partition seal");
-    second.close().expect("second partition close");
-
-    let snapshot = participant.capture_runtime_filter_observation();
-    assert!(
-        snapshot
-            .channels()
-            .iter()
-            .any(|channel| channel.completed() == 1)
-    );
-    assert!(
-        snapshot.producer_streams().iter().all(|stream| {
-            stream.latest_accepted_sequence() == Some(0) && stream.accepted() == 1
-        })
-    );
-}
-
-#[test]
-fn final_domain_completion_rejects_duplicate_and_out_of_range_claims() {
-    let (participant, producer, task_key) = final_domain_participant(1024);
-    let completion = open_final_domain_completion(&participant, producer, task_key, 2);
-
-    completion
-        .claim_partition(novarocks_execution::runtime_filter::PartitionId::new(0))
-        .expect("first claim");
-    let Err(duplicate) =
-        completion.claim_partition(novarocks_execution::runtime_filter::PartitionId::new(0))
-    else {
-        panic!("duplicate partition claim must be rejected");
-    };
-    assert_eq!(
-        duplicate.kind(),
-        RuntimeFilterContractViolationKind::ContractMismatch
-    );
-    let Err(out_of_range) =
-        completion.claim_partition(novarocks_execution::runtime_filter::PartitionId::new(2))
-    else {
-        panic!("partition outside the declared count must be rejected");
-    };
-    assert_eq!(
-        out_of_range.kind(),
-        RuntimeFilterContractViolationKind::ContractMismatch
-    );
-    assert!(
-        participant
-            .capture_runtime_filter_observation()
-            .channels()
-            .iter()
-            .all(|channel| channel.completed() == 0)
-    );
+    assert!(matches!(
+        open_producer(&replacement, producer, task),
+        RuntimeFilterBindOutcome::Bound(_)
+    ));
 }
 
 #[test]
 fn terminal_prepare_seals_one_idempotent_observation_proof() {
-    let (participant, producer, _) = final_domain_participant(1024);
+    let (participant, producer, _) = membership_participant();
     let first =
         participant.prepare_terminal_capture(QueryTerminationReason::QueryTerminationLocalFailure);
     assert!(
@@ -593,7 +469,7 @@ fn terminal_prepare_seals_one_idempotent_observation_proof() {
 
 #[test]
 fn terminal_prepare_preserves_completed_channel_during_cancellation() {
-    let (participant, producer, _) = final_domain_participant(1024);
+    let (participant, producer, _) = membership_participant();
     let channel = BackendChannelIdentity::new(
         participant.outbound.install.participant(),
         producer.binding_id(),
@@ -634,109 +510,15 @@ fn terminal_prepare_preserves_completed_channel_during_cancellation() {
 }
 
 #[test]
-fn final_domain_completion_rejects_double_seal_and_schema_or_digest_drift() {
-    let (participant, producer, task_key) = final_domain_participant(1024);
-    let completion = open_final_domain_completion(&participant, producer, task_key, 3);
-
-    let mut schema_drift = completion
-        .claim_partition(novarocks_execution::runtime_filter::PartitionId::new(0))
-        .expect("schema-drift partition claim");
-    let wrong_schema = RuntimeFilterFinalDomain::from_value_domain(
-        &contribution::ValueDomainDelta::new(contribution::MembershipValues::int32([3]), false),
-        completion.contract_digest(),
-        completion.max_domain_canonical_bytes(),
-    )
-    .expect("Int32 FinalDomain payload is canonical");
-    let error = schema_drift
-        .seal(wrong_schema)
-        .expect_err("schema drift is rejected");
+fn a_cancelled_participant_opens_no_producer() {
+    let (participant, producer, task_key) = membership_participant();
+    let RuntimeFilterBindOutcome::Bound(opened) =
+        open_producer(&participant, producer.clone(), task_key)
+    else {
+        panic!("the installed producer binds")
+    };
     assert_eq!(
-        error.kind(),
-        RuntimeFilterContractViolationKind::ContractMismatch
-    );
-    schema_drift
-        .seal(final_domain(
-            [3],
-            completion.contract_digest(),
-            completion.max_domain_canonical_bytes(),
-        ))
-        .expect("valid seal after schema rejection");
-    let double_seal = schema_drift
-        .seal(final_domain(
-            [5],
-            completion.contract_digest(),
-            completion.max_domain_canonical_bytes(),
-        ))
-        .expect_err("second seal is rejected");
-    assert_eq!(
-        double_seal.kind(),
-        RuntimeFilterContractViolationKind::ContractMismatch
-    );
-    schema_drift.close().expect("schema-drift partition close");
-
-    let mut digest_drift = completion
-        .claim_partition(novarocks_execution::runtime_filter::PartitionId::new(1))
-        .expect("digest-drift partition claim");
-    let error = digest_drift
-        .seal(final_domain(
-            [7],
-            [99; 32],
-            completion.max_domain_canonical_bytes(),
-        ))
-        .expect_err("digest drift is rejected");
-    assert_eq!(
-        error.kind(),
-        RuntimeFilterContractViolationKind::ContractMismatch
-    );
-    digest_drift
-        .seal(final_domain(
-            [7],
-            completion.contract_digest(),
-            completion.max_domain_canonical_bytes(),
-        ))
-        .expect("valid seal after digest rejection");
-    digest_drift.close().expect("digest-drift partition close");
-
-    assert!(
-        participant
-            .capture_runtime_filter_observation()
-            .channels()
-            .iter()
-            .all(|channel| channel.completed() == 0)
-    );
-}
-
-#[test]
-fn final_domain_completion_rejects_payload_above_installed_canonical_budget() {
-    let (participant, producer, task_key) = final_domain_participant(64);
-    let completion = open_final_domain_completion(&participant, producer, task_key, 1);
-    let mut partition = completion
-        .claim_partition(novarocks_execution::runtime_filter::PartitionId::new(0))
-        .expect("partition claim");
-    let oversized = final_domain(0_i64..128, completion.contract_digest(), 16 * 1024);
-    assert!(oversized.canonical_bytes().len() > completion.max_domain_canonical_bytes());
-    let error = partition
-        .seal(oversized)
-        .expect_err("payload above installed canonical budget is rejected");
-    assert_eq!(
-        error.kind(),
-        RuntimeFilterContractViolationKind::ContractMismatch
-    );
-    assert!(
-        participant
-            .capture_runtime_filter_observation()
-            .channels()
-            .iter()
-            .all(|channel| channel.completed() == 0)
-    );
-}
-
-#[test]
-fn final_domain_completion_fail_opens_after_failure_or_participant_cancellation() {
-    let (participant, producer, task_key) = final_domain_participant(1024);
-    let completion = open_final_domain_completion(&participant, producer.clone(), task_key, 1);
-    assert_eq!(
-        completion
+        opened
             .fail(RuntimeFilterProducerFailure::Cancelled)
             .expect("producer failure is admitted"),
         novarocks_execution::runtime_filter::RuntimeFilterSubmitOutcome::CompletedWithoutArtifact
@@ -745,14 +527,8 @@ fn final_domain_completion_fail_opens_after_failure_or_participant_cancellation(
     participant
         .close(QueryTerminationReason::QueryTerminationLocalFailure)
         .expect("participant cancellation");
-    let session = participant
-        .session_for_task(execution_id(), task_key, true)
-        .expect("participant session")
-        .expect("required participant session");
     assert!(matches!(
-        session
-            .open_final_domain_completion(RuntimeFilterFinalDomainOpenRequest::new(producer, 1))
-            .expect("cancelled participant fails open"),
+        open_producer(&participant, producer, task_key),
         RuntimeFilterBindOutcome::Unavailable(UnavailableReason::RouteUnavailable)
     ));
 }
@@ -787,8 +563,6 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
         None,
     )
     .expect("membership profile");
-    let policy = BackendMaterializationPolicy::new(8, 3, 5, 1, 4096, 4096, 1)
-        .expect("materialization policy");
     let edge_id = BackendRouteEdgeId::new(501);
     let source_endpoint =
         BackendRouteEndpoint::new(1, BackendRouteRole::Producer(producer.binding_id()))
@@ -831,11 +605,8 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
     let source_channel = BackendChannelInstall::new(
         producer.channel_id(),
         execution_contract.clone(),
-        BackendChannelLifecycle::CompleteOnce,
         fixture.coverage(),
         fixture.coverage(),
-        policy.clone(),
-        4096,
         4096,
         [
             novarocks_worker::runtime_filter::domain::BackendProducerInstall::new(
@@ -860,15 +631,12 @@ fn direct_source_materialization_reaches_remote_blocking_consumer() {
     let target_channel = BackendChannelInstall::new(
         producer.channel_id(),
         execution_contract,
-        BackendChannelLifecycle::CompleteOnce,
         BackendCoverage::witness(
             novarocks_worker::runtime_filter::domain::BackendCoverageWitnessId::new(29),
         ),
         BackendCoverage::witness(
             novarocks_worker::runtime_filter::domain::BackendCoverageWitnessId::new(29),
         ),
-        policy,
-        4096,
         4096,
         [],
         [BackendConsumerInstall::new(
@@ -1065,12 +833,8 @@ pub(crate) fn inbound_contribution_install(
     let channel = BackendChannelInstall::new(
         producer.channel_id(),
         producer.contract().clone(),
-        BackendChannelLifecycle::CompleteOnce,
         BackendCoverage::witness(witness),
         BackendCoverage::witness(witness),
-        BackendMaterializationPolicy::new(8, 3, 5, 1, 4096, 4096, 1)
-            .expect("materialization policy"),
-        4096,
         4096,
         [
             novarocks_worker::runtime_filter::domain::BackendProducerInstall::new(
@@ -1301,8 +1065,6 @@ fn unavailable_artifact_frame_reaches_remote_blocking_consumer() {
         None,
     )
     .expect("membership profile");
-    let policy = BackendMaterializationPolicy::new(8, 3, 5, 1, 4096, 4096, 1)
-        .expect("materialization policy");
     let edge_id = BackendRouteEdgeId::new(501);
     let source_endpoint =
         BackendRouteEndpoint::new(1, BackendRouteRole::Producer(producer.binding_id()))
@@ -1345,15 +1107,12 @@ fn unavailable_artifact_frame_reaches_remote_blocking_consumer() {
     let target_channel = BackendChannelInstall::new(
         producer.channel_id(),
         producer.contract().clone(),
-        BackendChannelLifecycle::CompleteOnce,
         BackendCoverage::witness(
             novarocks_worker::runtime_filter::domain::BackendCoverageWitnessId::new(29),
         ),
         BackendCoverage::witness(
             novarocks_worker::runtime_filter::domain::BackendCoverageWitnessId::new(29),
         ),
-        policy,
-        4096,
         4096,
         [],
         [BackendConsumerInstall::new(

@@ -30,7 +30,7 @@ use novarocks_execution::runtime_filter::{
     ConsumerActivation, RuntimeFilterBindingId, RuntimeFilterChannelId,
     RuntimeFilterConsumerContract, RuntimeFilterExecutionContract,
     RuntimeFilterLateApplyGranularity, RuntimeFilterNullSemantics, RuntimeFilterProducerContract,
-    RuntimeFilterProducerKind, RuntimeFilterReduction, contribution,
+    contribution,
 };
 use novarocks_proto::{common, filter, plan};
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
@@ -39,12 +39,12 @@ use novarocks_rpc_codec::lifecycle::RuntimeFilterContribution;
 use novarocks_rpc_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
 
 use novarocks_worker::runtime_filter::domain::{
-    BackendChannelInstall, BackendChannelLifecycle, BackendConsumerInstall, BackendCoverage,
-    BackendCoverageWitnessId, BackendEnvelopeKind, BackendMaterializationOwner,
-    BackendMaterializationPolicy, BackendOutboundMaterializationGroup, BackendParticipantIdentity,
-    BackendParticipantInstall, BackendProducerInstall, BackendRouteEdgeId, BackendRouteEndpoint,
-    BackendRoutePeer, BackendRouteRole, BackendRoutingChannel, BackendRoutingEdge,
-    BackendRoutingShard, WorkerCoordinatorFeedbackPublication,
+    BackendChannelInstall, BackendConsumerInstall, BackendCoverage, BackendCoverageWitnessId,
+    BackendEnvelopeKind, BackendMaterializationOwner, BackendOutboundMaterializationGroup,
+    BackendParticipantIdentity, BackendParticipantInstall, BackendProducerInstall,
+    BackendRouteEdgeId, BackendRouteEndpoint, BackendRoutePeer, BackendRouteRole,
+    BackendRoutingChannel, BackendRoutingEdge, BackendRoutingShard,
+    WorkerCoordinatorFeedbackPublication,
 };
 use novarocks_worker::{
     RuntimeFilterContractError,
@@ -53,13 +53,9 @@ use novarocks_worker::{
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RuntimeFilterQueryLifecycleOptions {
-    pub delivery_expire: Duration,
-    pub query_expire: Duration,
     pub transport_retry_interval: Duration,
     pub transport_max_attempts: u32,
     pub transport_deadline: Duration,
-    pub transport_max_pending_entries: usize,
-    pub transport_max_pending_bytes: usize,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -209,12 +205,6 @@ fn contract_digest32(binding_id: u32, field: &str, bytes: &[u8]) -> Result<[u8; 
     })
 }
 
-#[derive(Clone)]
-struct DecodedChannelContract {
-    execution: RuntimeFilterExecutionContract,
-    reduction: RuntimeFilterReduction,
-}
-
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum DecodedArtifactCapability {
     Membership,
@@ -222,13 +212,12 @@ enum DecodedArtifactCapability {
     EmptyDomain,
 }
 
-fn decode_runtime_filter_logical_domain_and_reduction(
+fn decode_runtime_filter_logical_domain(
     wire_type: Option<&common::TypeDesc>,
     wire_contract: Option<&plan::RuntimeFilterContract>,
-    wire_reduction: Option<&plan::RuntimeFilterReductionContract>,
     path: FieldPath,
     mode: &mut InstallTypeMode<'_, '_>,
-) -> RpcResult<DecodedChannelContract> {
+) -> RpcResult<RuntimeFilterExecutionContract> {
     let InstallTypeMode::Strong(resources) = mode;
     resources
         .work
@@ -246,13 +235,7 @@ fn decode_runtime_filter_logical_domain_and_reduction(
             "runtime filter value reference is required",
         )
     })?;
-    let contract =
-        decode_typed_contract_domain(0, wire_contract, Some(outer), path.clone(), resources)?;
-    let reduction = decode_reduction(0, &contract, wire_reduction, path.field("reduction"))?;
-    Ok(DecodedChannelContract {
-        execution: contract,
-        reduction,
-    })
+    decode_typed_contract_domain(0, wire_contract, Some(outer), path, resources)
 }
 
 /// Decode the RF namespace under its actual creator. Fragment endpoint refs
@@ -644,97 +627,6 @@ fn decode_contract_with_types(
     }
 }
 
-fn decode_reduction(
-    binding_id: u32,
-    contract: &RuntimeFilterExecutionContract,
-    wire: Option<&plan::RuntimeFilterReductionContract>,
-    path: FieldPath,
-) -> CodecResult<RuntimeFilterReduction> {
-    let wire = wire.ok_or_else(|| {
-        contract_missing(
-            path.clone(),
-            format!("runtime filter binding_id={binding_id} contract_missing reduction contract"),
-        )
-    })?;
-    let kind = wire.kind.as_ref().ok_or_else(|| {
-        contract_missing(
-            path.clone().field("kind"),
-            format!("runtime filter binding_id={binding_id} contract_missing reduction kind"),
-        )
-    })?;
-    match kind {
-        plan::runtime_filter_reduction_contract::Kind::SetUnion(true) => {
-            if !matches!(contract, RuntimeFilterExecutionContract::Membership(_)) {
-                return Err(contract_inconsistent(
-                    path.field("kind"),
-                    "SetUnion reduction requires a membership contract",
-                ));
-            }
-            Ok(RuntimeFilterReduction::SetUnion)
-        }
-        plan::runtime_filter_reduction_contract::Kind::TightenOrderedBound(true) => {
-            if !matches!(contract, RuntimeFilterExecutionContract::Ordered(_)) {
-                return Err(contract_inconsistent(
-                    path.field("kind"),
-                    "TightenOrderedBound reduction requires an ordered contract",
-                ));
-            }
-            Ok(RuntimeFilterReduction::TightenOrderedBound)
-        }
-        plan::runtime_filter_reduction_contract::Kind::SetUnion(false)
-        | plan::runtime_filter_reduction_contract::Kind::TightenOrderedBound(false) => {
-            Err(contract_invalid(
-                path.field("kind"),
-                format!("runtime filter binding_id={binding_id} reduction marker must be true"),
-            ))
-        }
-        plan::runtime_filter_reduction_contract::Kind::MergeTopkSummary(topk) => {
-            let topk_path = path.field("kind").field("merge_topk_summary");
-            if topk.k == 0 {
-                return Err(contract_invalid(
-                    topk_path.clone().field("k"),
-                    format!("runtime filter binding_id={binding_id} TopK K must be nonzero"),
-                ));
-            }
-            let digest =
-                contract_digest32(binding_id, "TopK contract_digest", &topk.contract_digest)
-                    .map_err(|detail| {
-                        contract_invalid(topk_path.clone().field("contract_digest"), detail)
-                    })?;
-            let RuntimeFilterExecutionContract::Ordered(order) = contract else {
-                return Err(contract_inconsistent(
-                    topk_path.clone(),
-                    format!(
-                        "runtime filter binding_id={binding_id} TopK reduction requires ordered contract"
-                    ),
-                ));
-            };
-            if order.digest() != digest {
-                return Err(contract_inconsistent(
-                    topk_path.field("contract_digest"),
-                    format!("runtime filter binding_id={binding_id} TopK contract digest mismatch"),
-                ));
-            }
-            Ok(RuntimeFilterReduction::MergeTopKSummary {
-                k: topk.k,
-                contract_digest: digest,
-            })
-        }
-    }
-}
-
-fn decode_runtime_filter_completion(raw: i32, path: FieldPath) -> CodecResult<bool> {
-    match plan::RuntimeFilterCompletionRequirement::try_from(raw) {
-        Ok(plan::RuntimeFilterCompletionRequirement::ProducerClosed) => Ok(false),
-        Ok(plan::RuntimeFilterCompletionRequirement::FencedCommittedDomainFrozen) => Ok(true),
-        Ok(plan::RuntimeFilterCompletionRequirement::Unspecified) | Err(_) => Err(error(
-            path,
-            ProtocolErrorKind::InvalidEnum,
-            format!("contract_invalid runtime filter completion requirement={raw}"),
-        )),
-    }
-}
-
 fn decode_runtime_filter_capability(
     raw: i32,
     path: FieldPath,
@@ -823,12 +715,6 @@ fn decode_lifecycle_options(
     let options = options.ok_or_else(|| missing(root.clone(), "lifecycle options are required"))?;
     for (raw, field, label) in [
         (
-            options.delivery_expire_ms,
-            "delivery_expire_ms",
-            "delivery expiry",
-        ),
-        (options.query_expire_ms, "query_expire_ms", "query expiry"),
-        (
             options.transport_retry_interval_ms,
             "transport_retry_interval_ms",
             "transport retry interval",
@@ -843,22 +729,10 @@ fn decode_lifecycle_options(
             "transport_deadline_ms",
             "transport deadline",
         ),
-        (
-            options.transport_max_pending_entries,
-            "transport_max_pending_entries",
-            "transport max pending entries",
-        ),
-        (
-            options.transport_max_pending_bytes,
-            "transport_max_pending_bytes",
-            "transport max pending bytes",
-        ),
     ] {
         reject_zero(raw, root.clone().field(field), label)?;
     }
     Ok(RuntimeFilterQueryLifecycleOptions {
-        delivery_expire: Duration::from_millis(options.delivery_expire_ms),
-        query_expire: Duration::from_millis(options.query_expire_ms),
         transport_retry_interval: Duration::from_millis(options.transport_retry_interval_ms),
         transport_max_attempts: u32::try_from(options.transport_max_attempts).map_err(|_| {
             codec_error(
@@ -868,16 +742,6 @@ fn decode_lifecycle_options(
             )
         })?,
         transport_deadline: Duration::from_millis(options.transport_deadline_ms),
-        transport_max_pending_entries: allocatable_usize(
-            options.transport_max_pending_entries,
-            root.clone().field("transport_max_pending_entries"),
-            "transport max pending entries",
-        )?,
-        transport_max_pending_bytes: allocatable_usize(
-            options.transport_max_pending_bytes,
-            root.field("transport_max_pending_bytes"),
-            "transport max pending bytes",
-        )?,
     })
 }
 
@@ -1033,27 +897,12 @@ fn decode_core_channel(
             "logical domain is required",
         )
     })?;
-    let decoded_contract = decode_runtime_filter_logical_domain_and_reduction(
+    let contract = decode_runtime_filter_logical_domain(
         logical.value_type.as_ref(),
         logical.contract.as_ref(),
-        wire.reduction.as_ref(),
         path.clone(),
         mode,
     )?;
-    let lifecycle = match filter::RuntimeFilterLifecycle::try_from(wire.lifecycle) {
-        Ok(filter::RuntimeFilterLifecycle::CompleteOnce) => BackendChannelLifecycle::CompleteOnce,
-        Ok(filter::RuntimeFilterLifecycle::MonotonicUpdates) => {
-            BackendChannelLifecycle::MonotonicUpdates
-        }
-        Ok(filter::RuntimeFilterLifecycle::Unspecified) | Err(_) => {
-            return Err(codec_error(
-                path.clone().field("lifecycle"),
-                ProtocolErrorKind::InvalidEnum,
-                format!("invalid runtime filter lifecycle={}", wire.lifecycle),
-            )
-            .into());
-        }
-    };
     let availability = decode_coverage(
         wire.availability_coverage.as_ref(),
         path.clone().field("availability_coverage"),
@@ -1062,78 +911,19 @@ fn decode_core_channel(
         wire.terminal_coverage.as_ref(),
         path.clone().field("terminal_coverage"),
     )?;
-    let mut contributions = BTreeSet::new();
-    for (index, raw) in wire.allowed_contribution_kinds.iter().copied().enumerate() {
-        let item_path = path
-            .clone()
-            .field("allowed_contribution_kinds")
-            .index(index);
-        let contribution = plan::RuntimeFilterContributionKind::try_from(raw).map_err(|_| {
-            error(
-                item_path.clone(),
-                ProtocolErrorKind::InvalidEnum,
-                format!("contract_invalid runtime filter contribution kind={raw}"),
-            )
-        })?;
-        if contribution == plan::RuntimeFilterContributionKind::Unspecified {
-            return Err(error(
-                item_path,
-                ProtocolErrorKind::InvalidEnum,
-                "contract_invalid runtime filter contribution kind=unspecified",
-            )
-            .into());
-        }
-        if !contributions.insert(contribution) {
-            return Err(duplicate(item_path, "duplicate contribution kind").into());
-        }
-    }
-    if contributions.is_empty() {
-        return Err(invalid(
-            path.clone().field("allowed_contribution_kinds"),
-            "allowed contribution kinds must be nonempty",
-        )
-        .into());
-    }
-    let fenced_final = decode_runtime_filter_completion(
-        wire.completion_requirement,
-        path.clone().field("completion_requirement"),
-    )?;
     let policy_wire = wire
         .policy
         .as_ref()
         .ok_or_else(|| missing(path.clone().field("policy"), "policy is required"))?;
     validate_runtime_filter_policy(policy_wire)?;
-    let budget = wire
-        .core_budget
-        .as_ref()
-        .ok_or_else(|| missing(path.clone().field("core_budget"), "core budget is required"))?;
-    reject_zero(
-        budget.max_reducer_bytes,
-        path.clone().field("core_budget").field("max_reducer_bytes"),
-        "core reducer budget",
-    )?;
-    let materialization = decode_materialization_policy(
-        wire.materialization_policy.as_ref(),
-        path.clone().field("materialization_policy"),
-    )?;
     let channel_id = RuntimeFilterChannelId::new(wire.channel_id);
-    let producer_kind = producer_kind_for_matrix(
-        &decoded_contract.execution,
-        decoded_contract.reduction,
-        lifecycle,
-        fenced_final,
-        &contributions,
-        path.clone(),
-    )?;
     let mut producers = Vec::new();
     for (index, producer) in wire.producers.iter().enumerate() {
         let item_path = path.clone().field("producers").index(index);
         producers.push(decode_producer(
             producer,
             channel_id,
-            decoded_contract.execution.clone(),
-            decoded_contract.reduction,
-            producer_kind,
+            contract.clone(),
             usize::try_from(policy_wire.max_contribution_bytes).map_err(|_| {
                 invalid(
                     item_path.clone().field("policy"),
@@ -1149,8 +939,7 @@ fn decode_core_channel(
         consumers.push(decode_consumer(
             consumer,
             channel_id,
-            decoded_contract.execution.clone(),
-            decoded_contract.reduction,
+            contract.clone(),
             item_path,
         )?);
     }
@@ -1164,16 +953,9 @@ fn decode_core_channel(
     }
     let mut install = BackendChannelInstall::new(
         channel_id,
-        decoded_contract.execution,
-        lifecycle,
+        contract,
         availability,
         terminal,
-        materialization,
-        allocatable_usize(
-            budget.max_reducer_bytes,
-            path.clone().field("core_budget").field("max_reducer_bytes"),
-            "core reducer budget",
-        )?,
         allocatable_usize(
             policy_wire.max_artifact_bytes,
             path.clone().field("policy").field("max_artifact_bytes"),
@@ -1337,59 +1119,10 @@ fn decode_coverage(
     Ok(coverage)
 }
 
-fn decode_materialization_policy(
-    wire: Option<&filter::RuntimeFilterMaterializationPolicy>,
-    path: FieldPath,
-) -> CodecResult<BackendMaterializationPolicy> {
-    let wire = wire.ok_or_else(|| missing(path.clone(), "materialization policy is required"))?;
-    let version = u16::try_from(wire.bloom_algorithm_version).map_err(|_| {
-        codec_error(
-            path.clone().field("bloom_algorithm_version"),
-            ProtocolErrorKind::OutOfRange,
-            "bloom algorithm version does not fit u16",
-        )
-    })?;
-    let jobs = allocatable_usize(
-        wire.max_concurrent_jobs,
-        path.clone().field("max_concurrent_jobs"),
-        "max concurrent jobs",
-    )?;
-    let retained = allocatable_usize(
-        wire.max_total_retained_bytes,
-        path.clone().field("max_total_retained_bytes"),
-        "materialization retained budget",
-    )?;
-    let scratch = allocatable_usize(
-        wire.max_scratch_bytes_per_job,
-        path.clone().field("max_scratch_bytes_per_job"),
-        "materialization scratch budget",
-    )?;
-    let bloom_bits_per_key = u32::try_from(wire.bloom_bits_per_key).map_err(|_| {
-        codec_error(
-            path.clone().field("bloom_bits_per_key"),
-            ProtocolErrorKind::OutOfRange,
-            "bloom bits per key does not fit u32",
-        )
-    })?;
-    let bloom_hash_count = wire.bloom_hash_count;
-    BackendMaterializationPolicy::new(
-        bloom_bits_per_key,
-        bloom_hash_count,
-        wire.bloom_seed,
-        version,
-        retained,
-        scratch,
-        jobs,
-    )
-    .map_err(|error| invalid(path, format!("invalid materialization policy: {error:?}")))
-}
-
 fn decode_producer(
     wire: &filter::RuntimeFilterProducerDeployment,
     channel_id: RuntimeFilterChannelId,
     contract: RuntimeFilterExecutionContract,
-    reduction: RuntimeFilterReduction,
-    kind: RuntimeFilterProducerKind,
     max_contribution_bytes: usize,
     path: FieldPath,
 ) -> CodecResult<BackendProducerInstall> {
@@ -1406,21 +1139,12 @@ fn decode_producer(
     let instances =
         decode_unique_id_set(&wire.expected_tasks, path.clone().field("expected_tasks"))?;
     let binding_id = RuntimeFilterBindingId::new(wire.binding_id);
-    let producer = match kind {
-        RuntimeFilterProducerKind::Membership => {
+    let producer = match contract {
+        RuntimeFilterExecutionContract::Membership(_) => {
             RuntimeFilterProducerContract::membership(binding_id, channel_id, contract)
         }
-        RuntimeFilterProducerKind::OrderedBound => {
+        RuntimeFilterExecutionContract::Ordered(_) => {
             RuntimeFilterProducerContract::ordered_bound(binding_id, channel_id, contract)
-        }
-        RuntimeFilterProducerKind::TopKSummary => {
-            let RuntimeFilterReduction::MergeTopKSummary { k, .. } = reduction else {
-                unreachable!("validated producer kind carries TopK reduction")
-            };
-            RuntimeFilterProducerContract::top_k_summary(binding_id, channel_id, k, contract)
-        }
-        RuntimeFilterProducerKind::FinalDomain => {
-            RuntimeFilterProducerContract::final_domain(binding_id, channel_id, contract)
         }
     }
     .map_err(|error| contract_inconsistent(path.clone(), error.to_string()))?;
@@ -1437,7 +1161,6 @@ fn decode_consumer(
     wire: &filter::RuntimeFilterConsumerDeployment,
     channel_id: RuntimeFilterChannelId,
     contract: RuntimeFilterExecutionContract,
-    reduction: RuntimeFilterReduction,
     path: FieldPath,
 ) -> CodecResult<BackendConsumerInstall> {
     reject_zero(
@@ -1485,37 +1208,27 @@ fn decode_consumer(
         decode_unique_id_set(&wire.expected_tasks, path.clone().field("expected_tasks"))?;
     validate_consumer_capabilities(&contract, &capabilities, &profile, path.clone())?;
     let binding_id = RuntimeFilterBindingId::new(wire.binding_id);
-    let consumer = match (contract, reduction, activation) {
+    let consumer = match (contract, activation) {
         (
             membership @ RuntimeFilterExecutionContract::Membership(_),
-            RuntimeFilterReduction::SetUnion,
             ConsumerActivation::BlockingSnapshot,
         ) => RuntimeFilterConsumerContract::membership_blocking(binding_id, channel_id, membership),
         (
             membership @ RuntimeFilterExecutionContract::Membership(_),
-            RuntimeFilterReduction::SetUnion,
             ConsumerActivation::NonBlockingLive { late_apply },
         ) => RuntimeFilterConsumerContract::membership_live(
             binding_id, channel_id, late_apply, membership,
         ),
         (
             ordered @ RuntimeFilterExecutionContract::Ordered(_),
-            RuntimeFilterReduction::TightenOrderedBound,
             ConsumerActivation::NonBlockingLive { late_apply },
         ) => {
             RuntimeFilterConsumerContract::ordered_live(binding_id, channel_id, late_apply, ordered)
         }
-        (
-            ordered @ RuntimeFilterExecutionContract::Ordered(_),
-            RuntimeFilterReduction::MergeTopKSummary { k, .. },
-            ConsumerActivation::NonBlockingLive { late_apply },
-        ) => RuntimeFilterConsumerContract::top_k_live(
-            binding_id, channel_id, late_apply, k, ordered,
-        ),
         _ => {
             return Err(contract_inconsistent(
                 path.clone(),
-                "consumer activation/reduction does not match execution contract",
+                "consumer activation does not match execution contract",
             ));
         }
     }
@@ -1611,77 +1324,6 @@ fn decode_artifact_kind(raw: i32, path: FieldPath) -> CodecResult<ArtifactKind> 
             format!("invalid runtime filter artifact kind={raw}"),
         )),
     }
-}
-
-fn producer_kind_for_matrix(
-    contract: &RuntimeFilterExecutionContract,
-    reduction: RuntimeFilterReduction,
-    lifecycle: BackendChannelLifecycle,
-    fenced_final: bool,
-    contributions: &BTreeSet<plan::RuntimeFilterContributionKind>,
-    path: FieldPath,
-) -> CodecResult<RuntimeFilterProducerKind> {
-    use plan::RuntimeFilterContributionKind as Kind;
-    let expected = if fenced_final {
-        if !matches!(contract, RuntimeFilterExecutionContract::Membership(_))
-            || reduction != RuntimeFilterReduction::SetUnion
-            || lifecycle != BackendChannelLifecycle::CompleteOnce
-        {
-            return Err(contract_inconsistent(
-                path,
-                "fenced final-domain channel requires CompleteOnce membership SetUnion",
-            ));
-        }
-        (
-            RuntimeFilterProducerKind::FinalDomain,
-            BTreeSet::from([Kind::FinalDomainShard, Kind::ProducerClosed]),
-        )
-    } else {
-        match (contract, reduction, lifecycle) {
-            (
-                RuntimeFilterExecutionContract::Membership(_),
-                RuntimeFilterReduction::SetUnion,
-                BackendChannelLifecycle::CompleteOnce,
-            )
-            | (
-                RuntimeFilterExecutionContract::Membership(_),
-                RuntimeFilterReduction::SetUnion,
-                BackendChannelLifecycle::MonotonicUpdates,
-            ) => (
-                RuntimeFilterProducerKind::Membership,
-                BTreeSet::from([Kind::ValueDomainDelta, Kind::ProducerClosed]),
-            ),
-            (
-                RuntimeFilterExecutionContract::Ordered(_),
-                RuntimeFilterReduction::TightenOrderedBound,
-                BackendChannelLifecycle::MonotonicUpdates,
-            ) => (
-                RuntimeFilterProducerKind::OrderedBound,
-                BTreeSet::from([Kind::OrderedBoundUpdate, Kind::ProducerClosed]),
-            ),
-            (
-                RuntimeFilterExecutionContract::Ordered(_),
-                RuntimeFilterReduction::MergeTopKSummary { .. },
-                BackendChannelLifecycle::MonotonicUpdates,
-            ) => (
-                RuntimeFilterProducerKind::TopKSummary,
-                BTreeSet::from([Kind::TopkSummary, Kind::ProducerClosed]),
-            ),
-            _ => {
-                return Err(contract_inconsistent(
-                    path,
-                    "channel lifecycle, contract, and reduction do not form a legal producer matrix",
-                ));
-            }
-        }
-    };
-    if contributions != &expected.1 {
-        return Err(contract_inconsistent(
-            path.field("allowed_contribution_kinds"),
-            "allowed contribution kinds do not exactly match the sealed producer contract",
-        ));
-    }
-    Ok(expected.0)
 }
 
 fn validate_consumer_capabilities(
@@ -2012,31 +1654,19 @@ fn decode_envelope_kind(raw: i32, path: FieldPath) -> CodecResult<BackendEnvelop
     }
 }
 
-const MAX_ARTIFACT_BYTES: u64 = 1 << 30;
-const MAX_DEADLINE_MS: u64 = 86_400_000;
-const MAX_RETRIES: u32 = 100;
-
 fn validate_runtime_filter_policy(
     policy: &filter::RuntimeFilterPolicyRequirement,
 ) -> CodecResult<()> {
-    if policy.max_contribution_bytes == 0
-        || policy.max_artifact_bytes == 0
-        || policy.deadline_ms == 0
-        || policy.max_retries == 0
-    {
+    if policy.max_contribution_bytes == 0 || policy.max_artifact_bytes == 0 {
         return Err(invalid(
             FieldPath::root("install_runtime_filter_deployment_request").field("policy"),
-            "runtime filter policy fields must be non-zero",
+            "runtime filter byte budgets must be non-zero",
         ));
     }
-    if policy.max_contribution_bytes > policy.max_artifact_bytes
-        || policy.max_artifact_bytes > MAX_ARTIFACT_BYTES
-        || policy.deadline_ms > MAX_DEADLINE_MS
-        || policy.max_retries > MAX_RETRIES
-    {
+    if policy.max_contribution_bytes > policy.max_artifact_bytes {
         return Err(invalid(
             FieldPath::root("install_runtime_filter_deployment_request").field("policy"),
-            "runtime filter policy exceeds its frozen bounds",
+            "runtime filter contribution budget exceeds its artifact budget",
         ));
     }
     Ok(())
@@ -2076,10 +1706,6 @@ pub fn validate_participant_install(install: &BackendParticipantInstall) -> Resu
                 }
             }
         }
-        channel
-            .materialization_policy()
-            .aggregate_scratch_bytes()
-            .map_err(|error| error.to_string())?;
     }
     Ok(())
 }
@@ -2100,10 +1726,7 @@ mod tests {
     use novarocks_worker::{
         RuntimeFilterContractError, RuntimeFilterContractErrorCode,
         runtime_filter::{
-            domain::{
-                BackendChannelInstall, BackendChannelLifecycle, BackendMaterializationPolicy,
-                BackendParticipantInstall, BackendRoutingShard,
-            },
+            domain::{BackendChannelInstall, BackendParticipantInstall, BackendRoutingShard},
             fixture::WorkerRuntimeFilterFixture,
         },
     };
@@ -2118,13 +1741,9 @@ mod tests {
 
     fn lifecycle_options() -> filter::RuntimeFilterQueryLifecycleOptions {
         filter::RuntimeFilterQueryLifecycleOptions {
-            delivery_expire_ms: 1,
-            query_expire_ms: 1,
             transport_retry_interval_ms: 1,
             transport_max_attempts: 1,
             transport_deadline_ms: 1,
-            transport_max_pending_entries: 1,
-            transport_max_pending_bytes: 1,
         }
     }
 
@@ -2224,7 +1843,7 @@ mod tests {
         wire.lifecycle
             .as_mut()
             .expect("lifecycle fixture")
-            .query_expire_ms = 0;
+            .transport_deadline_ms = 0;
         let malformed =
             RuntimeFilterContribution::parse(wire).expect("carrier shape stays structurally valid");
 
@@ -2232,8 +1851,8 @@ mod tests {
             .expect_err("a zero lifecycle bound cannot be installed");
         assert_invalid_contract(
             &error,
-            "install_runtime_filter_deployment_request.lifecycle.query_expire_ms",
-            "query expiry must be nonzero",
+            "install_runtime_filter_deployment_request.lifecycle.transport_deadline_ms",
+            "transport deadline must be nonzero",
         );
     }
 
@@ -2404,12 +2023,8 @@ mod tests {
         let channel = BackendChannelInstall::new(
             producer.channel_id(),
             producer.contract().clone(),
-            BackendChannelLifecycle::CompleteOnce,
             fixture.coverage(),
             fixture.coverage(),
-            BackendMaterializationPolicy::new(8, 3, 17, 1, 4096, 1024, 1)
-                .expect("valid materialization policy"),
-            4096,
             4096,
             [],
             [],

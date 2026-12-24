@@ -19,7 +19,7 @@ use std::fmt;
 
 use novarocks_execution::runtime_filter::{
     RuntimeFilterContribution, RuntimeFilterContributionKind, RuntimeFilterExecutionContract,
-    RuntimeFilterProducerContract, RuntimeFilterProducerKind, contribution,
+    RuntimeFilterProducerContract, contribution,
 };
 
 use super::{BackendChannelIdentity, BackendCoverage, BackendParticipantIdentity};
@@ -31,7 +31,6 @@ pub enum BackendInstallPolicyError {
     ContributionKindMismatch,
     ContributionDigestMismatch,
     ContributionDecodeFailed(contribution::ContributionCodecError),
-    InvalidTopKContract,
 }
 
 impl fmt::Display for BackendInstallPolicyError {
@@ -113,84 +112,32 @@ impl BackendInstallPolicy {
         if contribution.canonical_bytes().len() > self.max_contribution_bytes {
             return Err(BackendInstallPolicyError::ContributionTooLarge);
         }
-        if contribution.kind() != expected_contribution_kind(self.producer.kind()) {
-            return Err(BackendInstallPolicyError::ContributionKindMismatch);
-        }
-        if contribution.contract_digest() != self.contract_digest() {
-            return Err(BackendInstallPolicyError::ContributionDigestMismatch);
-        }
-        let decoded = match (
-            self.producer.kind(),
-            self.producer.contract(),
-            self.producer.reduction(),
-        ) {
-            (
-                RuntimeFilterProducerKind::Membership,
-                RuntimeFilterExecutionContract::Membership(schema),
-                _,
-            ) => contribution::decode_contribution(
-                contribution.canonical_bytes(),
-                &self.contract_digest(),
+        let (kind, expectation) = match self.producer.contract() {
+            RuntimeFilterExecutionContract::Membership(schema) => (
+                RuntimeFilterContributionKind::Membership,
                 contribution::ContributionCodecExpectation::membership(
                     schema.data_type(),
                     schema.digest(),
                 ),
-                self.max_contribution_bytes,
             ),
-            (
-                RuntimeFilterProducerKind::FinalDomain,
-                RuntimeFilterExecutionContract::Membership(schema),
-                _,
-            ) => contribution::decode_contribution(
-                contribution.canonical_bytes(),
-                &self.contract_digest(),
-                contribution::ContributionCodecExpectation::final_domain(
-                    schema.data_type(),
-                    schema.digest(),
-                ),
-                self.max_contribution_bytes,
-            ),
-            (
-                RuntimeFilterProducerKind::OrderedBound,
-                RuntimeFilterExecutionContract::Ordered(contract),
-                _,
-            ) => contribution::decode_contribution(
-                contribution.canonical_bytes(),
-                &self.contract_digest(),
+            RuntimeFilterExecutionContract::Ordered(contract) => (
+                RuntimeFilterContributionKind::OrderedBound,
                 contribution::ContributionCodecExpectation::OrderedBound(contract),
-                self.max_contribution_bytes,
             ),
-            (
-                RuntimeFilterProducerKind::TopKSummary,
-                RuntimeFilterExecutionContract::Ordered(contract),
-                novarocks_execution::runtime_filter::RuntimeFilterReduction::MergeTopKSummary {
-                    k,
-                    contract_digest,
-                },
-            ) => {
-                let topk = contribution::RuntimeTopKSummaryContract::new(
-                    contract.as_ref().clone(),
-                    k,
-                    contract_digest,
-                );
-                contribution::decode_contribution(
-                    contribution.canonical_bytes(),
-                    &self.contract_digest(),
-                    contribution::ContributionCodecExpectation::TopKSummary(&topk),
-                    self.max_contribution_bytes,
-                )
-            }
-            _ => return Err(BackendInstallPolicyError::InvalidTopKContract),
         };
-        decoded.map_err(BackendInstallPolicyError::ContributionDecodeFailed)
-    }
-}
-
-fn expected_contribution_kind(kind: RuntimeFilterProducerKind) -> RuntimeFilterContributionKind {
-    match kind {
-        RuntimeFilterProducerKind::Membership => RuntimeFilterContributionKind::Membership,
-        RuntimeFilterProducerKind::OrderedBound => RuntimeFilterContributionKind::OrderedBound,
-        RuntimeFilterProducerKind::TopKSummary => RuntimeFilterContributionKind::TopKSummary,
-        RuntimeFilterProducerKind::FinalDomain => RuntimeFilterContributionKind::FinalDomain,
+        if contribution.kind() != kind {
+            return Err(BackendInstallPolicyError::ContributionKindMismatch);
+        }
+        let digest = self.contract_digest();
+        if contribution.contract_digest() != digest {
+            return Err(BackendInstallPolicyError::ContributionDigestMismatch);
+        }
+        contribution::decode_contribution(
+            contribution.canonical_bytes(),
+            &digest,
+            expectation,
+            self.max_contribution_bytes,
+        )
+        .map_err(BackendInstallPolicyError::ContributionDecodeFailed)
     }
 }

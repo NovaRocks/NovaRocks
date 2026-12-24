@@ -7,14 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::query_execution::artifact::RuntimeFilterScheduledView;
-use crate::query_execution::contract::{
-    DistributedQueryError, DistributedQueryErrorKind, RuntimeFilterLifecycleView,
-};
+use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::query_execution::preparation::runtime_filter_view::{
-    RuntimeFilterArtifactCapability, RuntimeFilterCompletionRequirement,
-    RuntimeFilterConsumerActivation, RuntimeFilterContributionKind, RuntimeFilterCoverageFacts,
+    RuntimeFilterArtifactCapability, RuntimeFilterConsumerActivation, RuntimeFilterCoverageFacts,
     RuntimeFilterDeploymentBindingRoleFacts, RuntimeFilterDeploymentFactsView,
-    RuntimeFilterDeploymentLifecycleFacts, RuntimeFilterLateApplyGranularity,
+    RuntimeFilterLateApplyGranularity,
 };
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_proto::{common, filter, plan};
@@ -26,52 +23,10 @@ use super::install_encoder::{
     CoordinatorRuntimeFilterFeedbackScanBinding, CoordinatorRuntimeFilterFeedbackWaitEligibility,
     EncodedRuntimeFilterDeployment, encode_install_contributions,
 };
-use super::model::{
-    CoordinatorRuntimeFilterDeployment, CoordinatorRuntimeFilterDeploymentPolicy,
-    CoordinatorRuntimeFilterLifecycle, CoordinatorRuntimeFilterParticipant,
-    RuntimeFilterChannelPolicy,
-};
+use super::model::{CoordinatorRuntimeFilterDeployment, CoordinatorRuntimeFilterParticipant};
 use super::semantic_encoder;
 use crate::query_execution::attempt_runtime_filter_facts::feedback_value_type_supported;
 use crate::query_execution::split_assignment::ScanNodeKey;
-
-/// Owner-local query configuration captured before the schedule is sealed.
-/// The lifecycle is still validated for RF-off queries so enabling channels
-/// later cannot introduce an unchecked transport policy.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct CoordinatorRuntimeFilterDeploymentCompilerConfig {
-    lifecycle: CoordinatorRuntimeFilterLifecycle,
-    runtime_worker_count: usize,
-}
-
-impl CoordinatorRuntimeFilterDeploymentCompilerConfig {
-    pub(crate) const fn new(
-        lifecycle: CoordinatorRuntimeFilterLifecycle,
-        runtime_worker_count: usize,
-    ) -> Self {
-        Self {
-            lifecycle,
-            runtime_worker_count,
-        }
-    }
-
-    pub(crate) fn from_query_lifecycle(
-        lifecycle: RuntimeFilterLifecycleView,
-        runtime_worker_count: usize,
-    ) -> Result<Self, DistributedQueryError> {
-        let delivery_expire_ms =
-            u64::try_from(lifecycle.delivery_expire().as_millis()).map_err(|_| {
-                compilation_error("runtime filter delivery expiry exceeds wire milliseconds")
-            })?;
-        let query_expire_ms =
-            u64::try_from(lifecycle.query_expire().as_millis()).map_err(|_| {
-                compilation_error("runtime filter query expiry exceeds wire milliseconds")
-            })?;
-        CoordinatorRuntimeFilterLifecycle::for_query(delivery_expire_ms, query_expire_ms)
-            .map(|lifecycle| Self::new(lifecycle, runtime_worker_count))
-            .map_err(|error| compilation_error(error.to_string()))
-    }
-}
 
 fn compilation_error(message: impl Into<String>) -> DistributedQueryError {
     DistributedQueryError::new(DistributedQueryErrorKind::ContractViolation, message)
@@ -84,17 +39,15 @@ fn compilation_error(message: impl Into<String>) -> DistributedQueryError {
 /// explicitly empty install when that backend carries no filter role.
 pub(crate) fn compile_scheduled_runtime_filter_deployment(
     view: RuntimeFilterScheduledView<'_>,
-    config: CoordinatorRuntimeFilterDeploymentCompilerConfig,
 ) -> Result<EncodedRuntimeFilterDeployment, DistributedQueryError> {
     if view.clone().has_runtime_filter_channels() {
-        return compile_nonempty_deployment(view, config);
+        return compile_nonempty_deployment(view);
     }
 
     let deployment = CoordinatorRuntimeFilterDeployment::new(
         view.clone().artifact_id(),
         view.clone().query_id_wire(),
         view.clone().deployment_epoch(),
-        config.lifecycle,
         view.scheduled_backend_ids(),
         std::iter::empty(),
     )
@@ -111,11 +64,8 @@ struct ChannelSpec {
     channel_id: u32,
     logical_domain: filter::RuntimeFilterLogicalDomain,
     membership_schema_digest: Option<[u8; 32]>,
-    lifecycle: i32,
     availability_coverage: filter::RuntimeFilterCoverage,
     terminal_coverage: filter::RuntimeFilterCoverage,
-    reduction: plan::RuntimeFilterReductionContract,
-    contribution_kinds: Vec<i32>,
     required_capabilities: BTreeSet<Capability>,
     policy: filter::RuntimeFilterPolicyRequirement,
 }
@@ -135,9 +85,7 @@ struct BindingSpec {
 
 #[derive(Clone)]
 enum BindingRole {
-    Producer {
-        completion: i32,
-    },
+    Producer,
     Consumer {
         capabilities: BTreeSet<Capability>,
         activation: plan::RuntimeFilterConsumerActivation,
@@ -192,7 +140,6 @@ struct RoleChannel {
     producers: BTreeMap<u32, BTreeSet<u32>>,
     consumers: BTreeMap<u32, BTreeSet<u32>>,
     aggregator: Option<u32>,
-    completions: BTreeSet<i32>,
     producer_instances: BTreeMap<(u32, UniqueId), u32>,
     required_scope_producer: Option<(u32, UniqueId)>,
     routes: Vec<Route>,
@@ -247,7 +194,6 @@ type Instances = BTreeMap<(u32, u32, u32), BTreeSet<UniqueId>>;
 struct DeploymentInput {
     topology: BTreeMap<usize, ParticipantTopology>,
     channels: BTreeMap<u32, ChannelSpec>,
-    policies: Vec<RuntimeFilterChannelPolicy>,
     bindings: BTreeMap<u32, BindingSpec>,
     instances: Instances,
 }
@@ -256,12 +202,11 @@ impl DeploymentInput {
     fn from_sealed(view: RuntimeFilterScheduledView<'_>) -> Result<Self, DistributedQueryError> {
         let topology = sealed_topology(view.clone())?;
         let facts = view.deployment_facts();
-        let (channels, policies) = materialize_channels(facts)?;
+        let channels = materialize_channels(facts)?;
         let (bindings, instances) = materialize_bindings(facts, &channels, &topology)?;
         Ok(Self {
             topology,
             channels,
-            policies,
             bindings,
             instances,
         })
@@ -270,7 +215,6 @@ impl DeploymentInput {
 
 fn compile_nonempty_deployment(
     view: RuntimeFilterScheduledView<'_>,
-    config: CoordinatorRuntimeFilterDeploymentCompilerConfig,
 ) -> Result<EncodedRuntimeFilterDeployment, DistributedQueryError> {
     let input = DeploymentInput::from_sealed(view.clone())?;
     if input.channels.is_empty() {
@@ -288,16 +232,6 @@ fn compile_nonempty_deployment(
     )?;
     let feedback =
         compile_feedback_declaration(&input.channels, &grouped, &roles, &input.topology)?;
-
-    let lifecycle_input = config.lifecycle.to_wire();
-    let deployment_policy = CoordinatorRuntimeFilterDeploymentPolicy::derive(
-        input.policies,
-        input.topology.len(),
-        config.runtime_worker_count,
-        lifecycle_input.delivery_expire_ms,
-        lifecycle_input.query_expire_ms,
-    )
-    .map_err(|error| compilation_error(error.to_string()))?;
 
     let mut local_roles: BTreeMap<u32, Vec<(u32, &RoleChannel)>> = BTreeMap::new();
     for (&channel, role) in &roles {
@@ -326,7 +260,6 @@ fn compile_nonempty_deployment(
                 .map(Vec::as_slice)
                 .unwrap_or_default(),
             &input.topology,
-            deployment_policy,
             &feedback.publications,
         )?;
         // A backend can host a task whose fragment has no filter binding. That
@@ -346,16 +279,12 @@ fn compile_nonempty_deployment(
         view.clone().artifact_id(),
         view.clone().query_id_wire(),
         view.clone().deployment_epoch(),
-        deployment_policy.lifecycle,
         input.topology.keys().copied(),
         participants,
     )
     .map_err(|error| compilation_error(error.to_string()))?;
     let mut encoded = encode_install_contributions(&deployment, feedback.declaration)?;
-    encoded.pad_to_frozen_live_backends(
-        view.frozen_live_backend_ids(),
-        deployment_policy.lifecycle.to_wire(),
-    )?;
+    encoded.pad_to_frozen_live_backends(view.frozen_live_backend_ids())?;
     Ok(encoded)
 }
 
@@ -424,9 +353,8 @@ fn sealed_topology(
 
 fn materialize_channels(
     facts: RuntimeFilterDeploymentFactsView<'_>,
-) -> Result<(BTreeMap<u32, ChannelSpec>, Vec<RuntimeFilterChannelPolicy>), DistributedQueryError> {
+) -> Result<BTreeMap<u32, ChannelSpec>, DistributedQueryError> {
     let mut channels = BTreeMap::new();
-    let mut policies = Vec::new();
     for fact in facts.channels() {
         let channel_id = require_nonzero(fact.channel_id(), "channel id")?;
         let encoded_domain = semantic_encoder::encode_logical_domain(fact.logical_domain())?;
@@ -436,43 +364,25 @@ fn materialize_channels(
 
             execution_types: Some(encoded_domain.execution_types()),
         };
-        let lifecycle = match fact.lifecycle() {
-            RuntimeFilterDeploymentLifecycleFacts::CompleteOnce => {
-                filter::RuntimeFilterLifecycle::CompleteOnce as i32
-            }
-            RuntimeFilterDeploymentLifecycleFacts::MonotonicUpdates => {
-                filter::RuntimeFilterLifecycle::MonotonicUpdates as i32
-            }
-        };
         let availability_coverage = coverage(fact.availability_coverage())?;
         let terminal_coverage = coverage(fact.terminal_coverage())?;
-        let reduction = encoded_domain.encode_reduction(fact.reduction())?;
-        let contribution_kinds = unique_contribution_kinds(fact.allowed_contribution_kinds())?;
         let required_capabilities = unique_capabilities(fact.required_consumer_capabilities())?;
         let policy = fact.policy();
-        if policy.max_contribution_bytes == 0
-            || policy.max_artifact_bytes == 0
-            || policy.deadline_ms == 0
-        {
+        if policy.max_contribution_bytes == 0 || policy.max_artifact_bytes == 0 {
             return Err(compilation_error(format!(
-                "runtime filter channel {channel_id} has a zero resource or deadline limit"
+                "runtime filter channel {channel_id} has a zero resource limit"
             )));
         }
         let spec = ChannelSpec {
             channel_id,
             logical_domain,
             membership_schema_digest: encoded_domain.membership_schema_digest(),
-            lifecycle,
             availability_coverage,
             terminal_coverage,
-            reduction,
-            contribution_kinds,
             required_capabilities,
             policy: filter::RuntimeFilterPolicyRequirement {
                 max_contribution_bytes: policy.max_contribution_bytes,
                 max_artifact_bytes: policy.max_artifact_bytes,
-                deadline_ms: policy.deadline_ms,
-                max_retries: policy.max_retries,
             },
         };
         if channels.insert(channel_id, spec).is_some() {
@@ -480,14 +390,8 @@ fn materialize_channels(
                 "runtime filter repeats channel {channel_id}"
             )));
         }
-        policies.push(RuntimeFilterChannelPolicy {
-            max_contribution_bytes: policy.max_contribution_bytes,
-            max_artifact_bytes: policy.max_artifact_bytes,
-            deadline_ms: policy.deadline_ms,
-            max_retries: policy.max_retries,
-        });
     }
-    Ok((channels, policies))
+    Ok(channels)
 }
 
 fn materialize_bindings(
@@ -537,10 +441,7 @@ fn materialize_bindings(
             )));
         }
         let role = match fact.role() {
-            RuntimeFilterDeploymentBindingRoleFacts::Producer {
-                completion_requirement,
-                ..
-            } => {
+            RuntimeFilterDeploymentBindingRoleFacts::Producer => {
                 require_nonzero(
                     fact.coverage_witness_id().ok_or_else(|| {
                         compilation_error(format!(
@@ -549,8 +450,7 @@ fn materialize_bindings(
                     })?,
                     "coverage witness id",
                 )?;
-                let completion = completion(completion_requirement);
-                BindingRole::Producer { completion }
+                BindingRole::Producer
             }
             RuntimeFilterDeploymentBindingRoleFacts::Consumer {
                 capabilities,
@@ -605,7 +505,7 @@ fn validate_channel_bindings(
         let mut consumers = BTreeSet::new();
         for binding in bindings.get(&channel_id).into_iter().flatten() {
             match &binding.role {
-                BindingRole::Producer { .. } => {
+                BindingRole::Producer => {
                     producers.insert(binding.witness.expect("producer witness validated"));
                 }
                 BindingRole::Consumer { capabilities, .. } => {
@@ -664,8 +564,7 @@ fn build_roles(
                 instances.range((channel_id, id, 0)..=(channel_id, id, u32::MAX))
             {
                 match binding.role {
-                    BindingRole::Producer { completion } => {
-                        role.completions.insert(completion);
+                    BindingRole::Producer => {
                         role.producers.entry(participant).or_default().insert(id);
                         producers.push((id, participant));
                         for &task in tasks {
@@ -773,12 +672,6 @@ fn compile_feedback_declaration(
             }
             continue;
         };
-        if channel.lifecycle != filter::RuntimeFilterLifecycle::CompleteOnce as i32 {
-            if required_scope {
-                return Err(required_error());
-            }
-            continue;
-        }
         let content_demand = bindings.iter().any(|binding| binding.content_demand);
         let required_scope_producer = roles[&channel_id].required_scope_producer;
         let (owner, participants) = if let Some((participant, _)) = required_scope_producer {
@@ -1066,7 +959,6 @@ fn participant_install(
     instances: &Instances,
     roles: &[(u32, &RoleChannel)],
     topology: &BTreeMap<usize, ParticipantTopology>,
-    deployment_policy: CoordinatorRuntimeFilterDeploymentPolicy,
     publications: &BTreeMap<(u32, u32), filter::RuntimeFilterCoordinatorFeedbackPublication>,
 ) -> Result<filter::RuntimeFilterParticipantInstall, DistributedQueryError> {
     let mut core_channels = Vec::new();
@@ -1079,7 +971,6 @@ fn participant_install(
             bindings,
             instances,
             role,
-            deployment_policy,
             publications.get(&(participant, channel_id)),
         )?);
         routing_channels.push(routing_channel(participant, channel_id, role, topology)?);
@@ -1096,7 +987,6 @@ fn core_channel(
     bindings: &BTreeMap<u32, BindingSpec>,
     instances: &Instances,
     role: &RoleChannel,
-    policy: CoordinatorRuntimeFilterDeploymentPolicy,
     coordinator_feedback_publication: Option<&filter::RuntimeFilterCoordinatorFeedbackPublication>,
 ) -> Result<filter::RuntimeFilterChannelDeployment, DistributedQueryError> {
     let mut producer_ids = role
@@ -1219,38 +1109,12 @@ fn core_channel(
         }
         entry.2.insert(route.edge_id);
     }
-    let max_concurrent_jobs = if groups.is_empty() {
-        policy.max_concurrent_jobs
-    } else {
-        policy
-            .max_concurrent_jobs
-            .min(u64::try_from(groups.len()).map_err(|_| {
-                compilation_error("runtime filter materialization group count exceeds wire width")
-            })?)
-    };
-
     Ok(filter::RuntimeFilterChannelDeployment {
         channel_id: channel.channel_id,
         logical_domain: Some(channel.logical_domain.clone()),
-        lifecycle: channel.lifecycle,
         availability_coverage: Some(channel.availability_coverage.clone()),
         terminal_coverage: Some(channel.terminal_coverage.clone()),
-        reduction: Some(channel.reduction.clone()),
-        allowed_contribution_kinds: channel.contribution_kinds.clone(),
-        completion_requirement: channel_completion(&role.completions, channel.channel_id)?,
         policy: Some(channel.policy),
-        core_budget: Some(filter::RuntimeFilterCoreBudget {
-            max_reducer_bytes: policy.core_budget_bytes,
-        }),
-        materialization_policy: Some(filter::RuntimeFilterMaterializationPolicy {
-            bloom_bits_per_key: policy.bloom_bits_per_key,
-            bloom_hash_count: policy.bloom_hash_count,
-            bloom_seed: policy.bloom_seed,
-            bloom_algorithm_version: policy.bloom_algorithm_version,
-            max_total_retained_bytes: policy.max_total_retained_bytes,
-            max_scratch_bytes_per_job: policy.max_scratch_bytes_per_job,
-            max_concurrent_jobs,
-        }),
         producers,
         consumers,
         outbound_materialization_groups: groups
@@ -1468,37 +1332,6 @@ fn coverage_is_any_of(coverage: &filter::RuntimeFilterCoverage) -> bool {
     )
 }
 
-fn unique_contribution_kinds(
-    values: Vec<RuntimeFilterContributionKind>,
-) -> Result<Vec<i32>, DistributedQueryError> {
-    let values = values
-        .into_iter()
-        .map(|value| match value {
-            RuntimeFilterContributionKind::ValueDomainDelta => {
-                plan::RuntimeFilterContributionKind::ValueDomainDelta as i32
-            }
-            RuntimeFilterContributionKind::FinalDomainShard => {
-                plan::RuntimeFilterContributionKind::FinalDomainShard as i32
-            }
-            RuntimeFilterContributionKind::OrderedBoundUpdate => {
-                plan::RuntimeFilterContributionKind::OrderedBoundUpdate as i32
-            }
-            RuntimeFilterContributionKind::TopKSummary => {
-                plan::RuntimeFilterContributionKind::TopkSummary as i32
-            }
-            RuntimeFilterContributionKind::ProducerClosed => {
-                plan::RuntimeFilterContributionKind::ProducerClosed as i32
-            }
-        })
-        .collect::<BTreeSet<_>>();
-    if values.is_empty() {
-        return Err(compilation_error(
-            "runtime filter allowed contribution kinds must be nonempty",
-        ));
-    }
-    Ok(values.into_iter().collect())
-}
-
 fn unique_capabilities(
     values: Vec<RuntimeFilterArtifactCapability>,
 ) -> Result<BTreeSet<Capability>, DistributedQueryError> {
@@ -1516,17 +1349,6 @@ fn unique_capabilities(
         ));
     }
     Ok(values)
-}
-
-fn completion(value: RuntimeFilterCompletionRequirement) -> i32 {
-    match value {
-        RuntimeFilterCompletionRequirement::ProducerClosed => {
-            plan::RuntimeFilterCompletionRequirement::ProducerClosed as i32
-        }
-        RuntimeFilterCompletionRequirement::FencedCommittedDomainFrozen => {
-            plan::RuntimeFilterCompletionRequirement::FencedCommittedDomainFrozen as i32
-        }
-    }
 }
 
 fn activation_wire(
@@ -1556,22 +1378,6 @@ fn activation_wire(
         }
     };
     plan::RuntimeFilterConsumerActivation { kind: Some(kind) }
-}
-
-fn channel_completion(
-    completions: &BTreeSet<i32>,
-    channel_id: u32,
-) -> Result<i32, DistributedQueryError> {
-    if completions.len() > 1 {
-        return Err(compilation_error(format!(
-            "runtime filter channel {channel_id} has incompatible producer completion requirements"
-        )));
-    }
-    completions.first().copied().ok_or_else(|| {
-        compilation_error(format!(
-            "runtime filter channel {channel_id} has no producer completion requirement"
-        ))
-    })
 }
 
 fn artifact_profile(
@@ -1732,11 +1538,8 @@ mod tests {
                 execution_types: None,
             },
             membership_schema_digest,
-            lifecycle: filter::RuntimeFilterLifecycle::CompleteOnce as i32,
             availability_coverage: filter::RuntimeFilterCoverage::default(),
             terminal_coverage: filter::RuntimeFilterCoverage::default(),
-            reduction: plan::RuntimeFilterReductionContract::default(),
-            contribution_kinds: Vec::new(),
             required_capabilities: BTreeSet::new(),
             policy: filter::RuntimeFilterPolicyRequirement::default(),
         }
@@ -1768,7 +1571,7 @@ mod tests {
             node_id: 1,
             witness: producer.then_some(7),
             role: if producer {
-                BindingRole::Producer { completion: 1 }
+                BindingRole::Producer
             } else {
                 BindingRole::Consumer {
                     capabilities: BTreeSet::from([Capability::Membership]),
@@ -1974,19 +1777,6 @@ mod tests {
         validate_channel_bindings(&channels, &grouped).unwrap();
         let roles = build_roles(&channels, &grouped, &instances, 3).unwrap();
         let topology = topology(3);
-        let policy = CoordinatorRuntimeFilterDeploymentPolicy::derive(
-            [RuntimeFilterChannelPolicy {
-                max_contribution_bytes: 4096,
-                max_artifact_bytes: 4096,
-                deadline_ms: 900,
-                max_retries: 4,
-            }],
-            3,
-            8,
-            100,
-            1000,
-        )
-        .unwrap();
         let install = |participant| {
             participant_install(
                 participant,
@@ -1995,7 +1785,6 @@ mod tests {
                 &instances,
                 &[(7, &roles[&7]), (13, &roles[&13])],
                 &topology,
-                policy,
                 &BTreeMap::new(),
             )
             .unwrap()
@@ -2144,7 +1933,6 @@ mod tests {
                     plan::runtime_filter_contract::Kind::Ordered(Default::default()),
                 );
                 channel.membership_schema_digest = None;
-                channel.lifecycle = filter::RuntimeFilterLifecycle::MonotonicUpdates as i32;
             }
             Source::ContentDemand => consumer.content_demand = true,
             Source::RequiredScope => consumer.required_scope = true,
@@ -2346,19 +2134,6 @@ mod tests {
             },
         ];
         let topology = topology(3);
-        let policy = CoordinatorRuntimeFilterDeploymentPolicy::derive(
-            [RuntimeFilterChannelPolicy {
-                max_contribution_bytes: 4096,
-                max_artifact_bytes: 4096,
-                deadline_ms: 900,
-                max_retries: 4,
-            }],
-            3,
-            8,
-            100,
-            1000,
-        )
-        .unwrap();
         for (index, row) in rows.into_iter().enumerate() {
             let RouteCase {
                 source,
@@ -2410,7 +2185,6 @@ mod tests {
                         &instances,
                         &[(7, role)],
                         &topology,
-                        policy,
                         &feedback.publications,
                     )
                     .unwrap();
@@ -2525,7 +2299,7 @@ mod tests {
         };
         let view = RuntimeFilterDeploymentFactsView::new(&facts, &schedule);
         let topology = topology(3);
-        let (channels, _) = materialize_channels(view).unwrap();
+        let channels = materialize_channels(view).unwrap();
         let (bindings, instances) = materialize_bindings(view, &channels, &topology).unwrap();
         let grouped = bindings_by_channel(&bindings);
         validate_channel_bindings(&channels, &grouped).unwrap();

@@ -517,7 +517,7 @@ impl ScanMembershipKey {
 
     pub(crate) fn consumer(&self, binding_id: u32) -> FilterConsumerAtExpr {
         use novarocks_local_program::{
-            FilterConsumerActivation, FilterNullSemantics, FilterReduction, StaticFilterConsumer,
+            FilterConsumerActivation, FilterNullSemantics, StaticFilterConsumer,
             StaticFilterContract,
         };
         let compiled = self.unit.root(self.root.root).unwrap();
@@ -534,7 +534,6 @@ impl ScanMembershipKey {
                 FilterConsumerActivation::BlockingSnapshot,
                 StaticFilterContract::membership(ty, FilterNullSemantics::NeverMatches)
                     .expect("membership contract"),
-                FilterReduction::SetUnion,
             )
             .expect("blocking membership consumer"),
         }

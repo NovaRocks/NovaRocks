@@ -112,8 +112,6 @@ impl WorkerRuntimeFilterParticipantFactory {
             lifecycle.transport_retry_interval,
             lifecycle.transport_max_attempts,
             lifecycle.transport_deadline,
-            lifecycle.transport_max_pending_entries,
-            lifecycle.transport_max_pending_bytes,
         )
         .map_err(|error| {
             RuntimeFilterContractError::invalid_contract(format!(

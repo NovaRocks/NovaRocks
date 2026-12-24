@@ -480,7 +480,6 @@ async fn run_original(scenario: Scenario) {
         topology.clone(),
         original.data.clone(),
         original.bootstrap.process.clone(),
-        NonZeroUsize::MIN,
         novarocks_attempt::config::TaskUpdateRetryPolicy::default(),
         Duration::from_millis(1),
         Arc::new(CoordinatorLifecycleDiagnostics::default()),

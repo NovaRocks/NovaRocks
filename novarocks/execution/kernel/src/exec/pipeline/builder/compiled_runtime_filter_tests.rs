@@ -25,7 +25,6 @@
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use std::collections::{BTreeMap, BTreeSet};
-use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -33,11 +32,10 @@ use arrow::datatypes::DataType;
 use novarocks_connector_types::ConnectorScalarValue;
 use novarocks_local_program::{
     FilterConsumerActivation, FilterConsumerAtExpr, FilterLateApplyGranularity, FilterNullOrder,
-    FilterNullSemantics, FilterOrderKey, FilterProducerAtExpr, FilterProducerKind, FilterReduction,
-    FilterSortDirection, LocalOperatorId, LocalOperatorOrigin, LocalOperatorProvenance,
-    LocalProgram, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNode, ProgramNodeId,
-    ProgramNodeKind, ProgramRootRef, StaticFilterConsumer, StaticFilterContract,
-    StaticFilterProducer,
+    FilterNullSemantics, FilterOrderKey, FilterProducerAtExpr, FilterSortDirection,
+    LocalOperatorId, LocalOperatorOrigin, LocalOperatorProvenance, LocalProgram,
+    ProgramChannelLayoutRole, ProgramChannelSite, ProgramNode, ProgramNodeId, ProgramNodeKind,
+    ProgramRootRef, StaticFilterConsumer, StaticFilterContract, StaticFilterProducer,
 };
 use novarocks_physical_plan::{JoinKind, JoinSide};
 use novarocks_scalar_types::{CompilePhase, EvaluationDemand, FunctionValueType};
@@ -378,7 +376,6 @@ fn checked_filter_contracts_keep_complete_installed_types_and_owned_canonical_st
             FilterConsumerActivation::BlockingSnapshot,
             StaticFilterContract::membership_from_canonical(canonical.clone(), declared.clone())
                 .unwrap(),
-            FilterReduction::SetUnion,
         )
         .unwrap();
         let installed = execution::RuntimeFilterConsumerContract::membership_blocking(
@@ -490,7 +487,6 @@ fn checked_filter_contracts_keep_complete_installed_types_and_owned_canonical_st
                 comparator_digest: COMPARATOR,
                 contract_digest: ORDER,
             },
-            FilterReduction::TightenOrderedBound,
         )
         .unwrap();
         let installed = execution::RuntimeFilterConsumerContract::ordered_live(
@@ -522,9 +518,7 @@ fn membership_producer(
     StaticFilterProducer::try_new(
         binding_id,
         binding_id,
-        FilterProducerKind::Membership,
         membership(&DataType::Int64, null_semantics),
-        FilterReduction::SetUnion,
     )
     .expect("membership producer")
 }
@@ -1023,7 +1017,6 @@ fn compiled_scan_runtime_filter_shapes_outside_m1_are_refused_by_name() {
             late_apply: FilterLateApplyGranularity::Batch,
         },
         ordered_int64_contract(),
-        FilterReduction::TightenOrderedBound,
     )
     .unwrap();
     let program = scan_with_consumers(1, vec![(ordered, V0_OUTPUT)]).unwrap();
@@ -1058,7 +1051,6 @@ fn compiled_scan_runtime_filter_shapes_outside_m1_are_refused_by_name() {
             late_apply: FilterLateApplyGranularity::Row,
         },
         membership(&DataType::Int64, FilterNullSemantics::NeverMatches),
-        FilterReduction::SetUnion,
     )
     .unwrap();
     let program = scan_with_consumers(1, vec![(non_batch, V0_OUTPUT)]).unwrap();
@@ -1076,7 +1068,6 @@ fn compiled_scan_runtime_filter_shapes_outside_m1_are_refused_by_name() {
         7,
         FilterConsumerActivation::BlockingSnapshot,
         membership(&DataType::Int32, FilterNullSemantics::NeverMatches),
-        FilterReduction::SetUnion,
     )
     .unwrap();
     let program = scan_with_consumers(1, vec![(mistyped, V0_OUTPUT)]).unwrap();
@@ -1382,15 +1373,9 @@ fn compiled_semijoin_installs_the_required_scope_build_presence_site() {
         FilterNullSemantics::NullSafeEqual,
     )
     .unwrap();
-    let producer = StaticFilterProducer::try_new(
-        11,
-        17,
-        FilterProducerKind::Membership,
-        contract,
-        FilterReduction::SetUnion,
-    )
-    .and_then(StaticFilterProducer::with_exact_true_build_input)
-    .unwrap();
+    let producer = StaticFilterProducer::try_new(11, 17, contract)
+        .and_then(StaticFilterProducer::with_exact_true_build_input)
+        .unwrap();
     for right in [&RIGHT_ROWS[..0], &RIGHT_ROWS[..]] {
         let mut packages = packages(&single_plan(spec, &LEFT_ROWS, right));
         let base = compile(packages.remove(&SINGLE).unwrap(), 1, true);
@@ -1522,50 +1507,16 @@ fn compiled_hash_join_producer_shapes_outside_m1_are_refused_by_name() {
         &base,
         vec![(
             0,
-            StaticFilterProducer::try_new(
-                11,
-                11,
-                FilterProducerKind::FinalDomain,
-                membership(&DataType::Int64, FilterNullSemantics::NeverMatches),
-                FilterReduction::SetUnion,
-            )
-            .unwrap(),
+            StaticFilterProducer::try_new(11, 11, ordered_int64_contract()).unwrap(),
         )],
     )
     .unwrap();
     let message = run_join(&program, FakeSession::producers(&[(11, &recording)]))
-        .expect_err("a final-domain producer is refused")
+        .expect_err("an ordered-bound producer is refused")
         .to_string();
     assert!(
         message.contains(
-            "runtime-filter binding_id=11 with a FinalDomain producer is not executable yet"
-        ),
-        "{message}"
-    );
-
-    let program = join_with_producers(
-        &base,
-        vec![(
-            0,
-            StaticFilterProducer::try_new(
-                11,
-                11,
-                FilterProducerKind::TopKSummary,
-                ordered_int64_contract(),
-                FilterReduction::MergeTopKSummary {
-                    k: NonZeroU32::new(3).unwrap(),
-                },
-            )
-            .unwrap(),
-        )],
-    )
-    .unwrap();
-    let message = run_join(&program, FakeSession::producers(&[(11, &recording)]))
-        .expect_err("a top-k producer is refused")
-        .to_string();
-    assert!(
-        message.contains(
-            "runtime-filter binding_id=11 with a TopKSummary producer is not executable yet"
+            "runtime-filter binding_id=11 with a OrderedBound producer is not executable yet"
         ),
         "{message}"
     );
@@ -1940,7 +1891,6 @@ fn join_probe_owned_null_safe_key_retains_null_matches_with_original_evaluator()
         7,
         FilterConsumerActivation::BlockingSnapshot,
         membership(&DataType::Int64, FilterNullSemantics::NullSafeEqual),
-        FilterReduction::SetUnion,
     )
     .unwrap();
     let program = join_with_probe_consumers(&single_join(true), vec![consumer]).unwrap();
@@ -2109,7 +2059,6 @@ pub(crate) fn ordered_scan_with_numeric_membership_fixture(
             FilterNullSemantics::NeverMatches,
         )
         .map_err(|error| error.to_string())?,
-        FilterReduction::SetUnion,
     )
     .map_err(|error| error.to_string())?;
     assert_ne!(
@@ -2521,7 +2470,6 @@ fn live_consumer(binding_id: u32) -> StaticFilterConsumer {
             late_apply: FilterLateApplyGranularity::Batch,
         },
         membership(&DataType::Int64, FilterNullSemantics::NeverMatches),
-        FilterReduction::SetUnion,
     )
     .unwrap()
 }

@@ -586,8 +586,6 @@ fn contribution_kind(kind: RuntimeFilterProducerKind) -> RuntimeFilterContributi
     match kind {
         RuntimeFilterProducerKind::Membership => RuntimeFilterContributionKind::Membership,
         RuntimeFilterProducerKind::OrderedBound => RuntimeFilterContributionKind::OrderedBound,
-        RuntimeFilterProducerKind::TopKSummary => RuntimeFilterContributionKind::TopKSummary,
-        RuntimeFilterProducerKind::FinalDomain => RuntimeFilterContributionKind::FinalDomain,
     }
 }
 

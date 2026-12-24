@@ -177,13 +177,9 @@ impl ConnectorExecutionRoleBindingFactory for ScriptedFactory {
 
 fn lifecycle_options() -> filter::RuntimeFilterQueryLifecycleOptions {
     filter::RuntimeFilterQueryLifecycleOptions {
-        delivery_expire_ms: 1,
-        query_expire_ms: 1,
         transport_retry_interval_ms: 1,
         transport_max_attempts: 1,
         transport_deadline_ms: 1,
-        transport_max_pending_entries: 1,
-        transport_max_pending_bytes: 1,
     }
 }
 

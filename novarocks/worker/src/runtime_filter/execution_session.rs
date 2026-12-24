@@ -29,18 +29,16 @@ use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime_filter::{
     PartitionId, ProducerSequence, RuntimeFilterBindOutcome, RuntimeFilterBindingId,
     RuntimeFilterChannelId, RuntimeFilterContractViolation, RuntimeFilterContractViolationKind,
-    RuntimeFilterContribution, RuntimeFilterExecutionContract, RuntimeFilterFinalDomainOpenRequest,
-    RuntimeFilterProducer, RuntimeFilterProducerFailure, RuntimeFilterProducerOpenRequest,
-    RuntimeFilterSession, RuntimeFilterSubmitOutcome, RuntimeFilterSubscriptionPin,
-    RuntimeFilterSubscriptionRequest, SharedRuntimeFilterFinalDomainCompletion,
-    SharedRuntimeFilterProducer, UnavailableReason,
+    RuntimeFilterContribution, RuntimeFilterProducer, RuntimeFilterProducerFailure,
+    RuntimeFilterProducerOpenRequest, RuntimeFilterSession, RuntimeFilterSubmitOutcome,
+    RuntimeFilterSubscriptionPin, RuntimeFilterSubscriptionRequest, SharedRuntimeFilterProducer,
+    UnavailableReason,
 };
 
 use super::domain::{
     BackendChannelIdentity, BackendParticipantIdentity, BackendProducerStreamIdentity,
     WorkerRuntimeFilterEvent, WorkerRuntimeFilterEventObserver, WorkerRuntimeFilterSession,
 };
-use super::final_domain::WorkerRuntimeFilterFinalDomainCompletion;
 use super::observation::RuntimeFilterObservationEmitter;
 
 /// Outer delivery port for locally produced runtime-filter facts.
@@ -181,59 +179,6 @@ impl RuntimeFilterSession for WorkerRuntimeFilterExecutionSession {
             )
         })?;
         session.subscribe(self.task_key, request)
-    }
-
-    fn open_final_domain_completion(
-        &self,
-        request: RuntimeFilterFinalDomainOpenRequest,
-    ) -> Result<
-        RuntimeFilterBindOutcome<SharedRuntimeFilterFinalDomainCompletion>,
-        RuntimeFilterContractViolation,
-    > {
-        if self.cancelled.load(Ordering::Acquire) {
-            return Ok(RuntimeFilterBindOutcome::Unavailable(
-                UnavailableReason::RouteUnavailable,
-            ));
-        }
-        let contract = request.contract().clone();
-        if contract.kind()
-            != novarocks_execution::runtime_filter::RuntimeFilterProducerKind::FinalDomain
-        {
-            return Err(violation(
-                RuntimeFilterContractViolationKind::RoleMismatch,
-                "final-domain completion request does not carry a FinalDomain producer contract",
-            ));
-        }
-        let RuntimeFilterExecutionContract::Membership(schema) = contract.contract() else {
-            return Err(violation(
-                RuntimeFilterContractViolationKind::ContractMismatch,
-                "FinalDomain completion requires a membership execution contract",
-            ));
-        };
-        let session = self.producers.get(&contract.binding_id()).ok_or_else(|| {
-            violation(
-                RuntimeFilterContractViolationKind::UnauthorizedBinding,
-                "FinalDomain producer binding is not installed for this Backend fragment",
-            )
-        })?;
-        let producer = match self.open_producer(RuntimeFilterProducerOpenRequest::new(
-            contract.clone(),
-            request.local_partition_count(),
-        ))? {
-            RuntimeFilterBindOutcome::Bound(producer) => producer,
-            RuntimeFilterBindOutcome::Unavailable(reason) => {
-                return Ok(RuntimeFilterBindOutcome::Unavailable(reason));
-            }
-        };
-        Ok(RuntimeFilterBindOutcome::Bound(Arc::new(
-            WorkerRuntimeFilterFinalDomainCompletion::new(
-                producer,
-                schema.data_type().clone(),
-                schema.digest(),
-                session.policy().max_contribution_bytes(),
-                request.local_partition_count(),
-            ),
-        )))
     }
 }
 

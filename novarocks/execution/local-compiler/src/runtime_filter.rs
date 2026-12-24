@@ -34,8 +34,8 @@ use crate::{
 };
 use novarocks_local_program::{
     BindingRequirement, FilterConsumerActivation, FilterConsumerAtExpr, FilterLateApplyGranularity,
-    FilterMembershipSchema, FilterMembershipSchemaError, FilterNullSemantics, FilterProducerKind,
-    FilterReduction, ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId, ProgramRootRef,
+    FilterMembershipSchema, FilterMembershipSchemaError, FilterNullSemantics,
+    ProgramChannelLayoutRole, ProgramChannelSite, ProgramNodeId, ProgramRootRef,
     StaticFilterConsumer, StaticFilterContract, StaticFilterProducer,
 };
 use novarocks_physical_plan::{
@@ -381,15 +381,9 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
             .into());
         }
         let (contract, _) = membership_contract(filter, node, factory, work)?;
-        let producer = StaticFilterProducer::try_new(
-            binding_id.get(),
-            filter.id.get(),
-            FilterProducerKind::Membership,
-            contract,
-            FilterReduction::SetUnion,
-        )
-        .and_then(StaticFilterProducer::with_exact_true_build_input)
-        .map_err(static_filter)?;
+        let producer = StaticFilterProducer::try_new(binding_id.get(), filter.id.get(), contract)
+            .and_then(StaticFilterProducer::with_exact_true_build_input)
+            .map_err(static_filter)?;
         let requirement = binding_id;
         if planned.join_build_presence.contains_key(&node) {
             return Err(FragmentCompileError::Invalid(
@@ -423,14 +417,8 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
             );
         }
         let requirement = binding_id;
-        let producer = StaticFilterProducer::try_new(
-            binding_id.get(),
-            filter.id.get(),
-            FilterProducerKind::Membership,
-            contract,
-            FilterReduction::SetUnion,
-        )
-        .map_err(static_filter)?;
+        let producer = StaticFilterProducer::try_new(binding_id.get(), filter.id.get(), contract)
+            .map_err(static_filter)?;
         planned
             .content_producers
             .entry(node)
@@ -558,14 +546,8 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
         .into());
     }
     let requirement = binding_id;
-    let producer = StaticFilterProducer::try_new(
-        binding_id.get(),
-        filter.id.get(),
-        FilterProducerKind::Membership,
-        contract,
-        FilterReduction::SetUnion,
-    )
-    .map_err(static_filter)?;
+    let producer = StaticFilterProducer::try_new(binding_id.get(), filter.id.get(), contract)
+        .map_err(static_filter)?;
     planned
         .producers
         .entry(node)
@@ -678,14 +660,9 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
         .into());
     }
     let requirement = binding_id;
-    let consumer = StaticFilterConsumer::try_new(
-        binding_id.get(),
-        filter.id.get(),
-        activation,
-        contract,
-        FilterReduction::SetUnion,
-    )
-    .map_err(static_filter)?;
+    let consumer =
+        StaticFilterConsumer::try_new(binding_id.get(), filter.id.get(), activation, contract)
+            .map_err(static_filter)?;
     planned
         .consumers
         .entry(node)
@@ -823,14 +800,9 @@ fn plan_join_consumer<H, F: ValueSchemaCreationFactory<H>>(
         .into());
     }
     let requirement = binding_id;
-    let consumer = StaticFilterConsumer::try_new(
-        binding_id.get(),
-        filter.id.get(),
-        activation,
-        contract,
-        FilterReduction::SetUnion,
-    )
-    .map_err(static_filter)?;
+    let consumer =
+        StaticFilterConsumer::try_new(binding_id.get(), filter.id.get(), activation, contract)
+            .map_err(static_filter)?;
     planned
         .join_consumers
         .entry(node)

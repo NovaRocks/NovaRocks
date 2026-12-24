@@ -26,28 +26,25 @@ use std::thread;
 use std::time::Duration;
 
 use novarocks_execution::runtime_filter::{
-    RuntimeFilterChannelId, RuntimeFilterConsumerContract, RuntimeFilterLateApplyGranularity,
-    RuntimeFilterSubscriptionRequest,
+    LogicalVersion, RuntimeFilterChannelId, RuntimeFilterConsumerContract,
+    RuntimeFilterLateApplyGranularity, RuntimeFilterSubscriptionRequest,
 };
 
 use super::*;
 use crate::runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile};
 use crate::runtime_filter::{
     domain::{
-        BackendChannelLifecycle, BackendCoverage, BackendCoverageWitnessId,
-        BackendMaterializationPolicy, BackendProducerInstall,
+        BackendCoverage, BackendCoverageWitnessId, BackendProducerInstall,
         CollectingWorkerRuntimeFilterEventObserver,
     },
-    fixture::WorkerRuntimeFilterFixture,
+    fixture::{OrderedRuntimeFilterFixture, WorkerRuntimeFilterFixture},
 };
 
 fn instance(raw: i64) -> UniqueId {
     UniqueId::new(raw, raw + 1)
 }
 
-fn channel_with_lifecycle(
-    lifecycle: BackendChannelLifecycle,
-) -> (BackendChannelInstall, WorkerRuntimeFilterFixture) {
+fn channel() -> (BackendChannelInstall, WorkerRuntimeFilterFixture) {
     let fixture = WorkerRuntimeFilterFixture::membership();
     let schema = fixture.producer_contract().contract().clone();
     let first = BackendProducerInstall::new(
@@ -109,11 +106,8 @@ fn channel_with_lifecycle(
     let channel = BackendChannelInstall::new(
         RuntimeFilterChannelId::new(11),
         schema,
-        lifecycle,
         coverage.clone(),
         coverage,
-        BackendMaterializationPolicy::new(8, 3, 5, 1, 1024, 1024, 1).unwrap(),
-        1024,
         1024,
         [first, second],
         [blocking, live],
@@ -121,10 +115,6 @@ fn channel_with_lifecycle(
     )
     .unwrap();
     (channel, fixture)
-}
-
-fn channel() -> (BackendChannelInstall, WorkerRuntimeFilterFixture) {
-    channel_with_lifecycle(BackendChannelLifecycle::CompleteOnce)
 }
 
 fn session() -> (Arc<WorkerRuntimeFilterSession>, WorkerRuntimeFilterFixture) {
@@ -161,11 +151,8 @@ fn consumer_only_channel_installs_and_accepts_remote_publication() {
     let channel = BackendChannelInstall::new(
         RuntimeFilterChannelId::new(11),
         schema.clone(),
-        BackendChannelLifecycle::CompleteOnce,
         BackendCoverage::witness(BackendCoverageWitnessId::new(29)),
         BackendCoverage::witness(BackendCoverageWitnessId::new(29)),
-        BackendMaterializationPolicy::new(8, 3, 5, 1, 1024, 1024, 1).unwrap(),
-        1024,
         1024,
         [],
         [consumer],
@@ -241,11 +228,8 @@ fn consumer_subscription_rejects_an_uninstalled_binding_at_bind_time() {
     let channel = BackendChannelInstall::new(
         RuntimeFilterChannelId::new(11),
         schema.clone(),
-        BackendChannelLifecycle::CompleteOnce,
         BackendCoverage::witness(BackendCoverageWitnessId::new(29)),
         BackendCoverage::witness(BackendCoverageWitnessId::new(29)),
-        BackendMaterializationPolicy::new(8, 3, 5, 1, 1024, 1024, 1).unwrap(),
-        1024,
         1024,
         [],
         [consumer],
@@ -418,11 +402,8 @@ fn only_authorized_content_demand_emits_empty_after_every_producer_closes() {
         let channel = BackendChannelInstall::new(
             id,
             schema,
-            BackendChannelLifecycle::CompleteOnce,
             coverage.clone(),
             coverage,
-            BackendMaterializationPolicy::new(8, 3, 5, 1, 1024, 1024, 1).unwrap(),
-            1024,
             1024,
             [BackendProducerInstall::new(
                 producer.clone(),
@@ -578,11 +559,8 @@ fn required_scope_presence_accepts_exact_terminal_boolean_after_all_driver_close
         let channel = BackendChannelInstall::new(
             id,
             schema,
-            BackendChannelLifecycle::CompleteOnce,
             coverage.clone(),
             coverage,
-            BackendMaterializationPolicy::new(8, 3, 5, 1, 1024, 1024, 1).unwrap(),
-            1024,
             1024,
             [BackendProducerInstall::new(producer.clone(), witness, [task], 1024).unwrap()],
             [],
@@ -834,11 +812,8 @@ fn owned_complete_once_session(
     let channel = BackendChannelInstall::new(
         RuntimeFilterChannelId::new(11),
         schema,
-        BackendChannelLifecycle::CompleteOnce,
         BackendCoverage::witness(witness),
         BackendCoverage::witness(witness),
-        BackendMaterializationPolicy::new(8, 3, 5, 1, 4096, 4096, 1).unwrap(),
-        4096,
         max_artifact_bytes,
         [producer],
         [consumer],
@@ -1183,7 +1158,22 @@ impl WorkerRuntimeFilterEventObserver for BlockingFirstPublicationObserver {
 
 #[test]
 fn monotonic_reduction_and_publication_share_one_ordered_critical_section() {
-    let (channel, fixture) = channel_with_lifecycle(BackendChannelLifecycle::MonotonicUpdates);
+    let fixture = OrderedRuntimeFilterFixture::ascending_int64();
+    let witness = BackendCoverageWitnessId::new(29);
+    let channel = BackendChannelInstall::new(
+        RuntimeFilterChannelId::new(11),
+        fixture.contract(),
+        BackendCoverage::witness(witness),
+        BackendCoverage::witness(witness),
+        4096,
+        [
+            BackendProducerInstall::new(fixture.producer_contract(), witness, [instance(37)], 1024)
+                .unwrap(),
+        ],
+        [],
+        [],
+    )
+    .unwrap();
     let (entered_tx, entered_rx) = mpsc::sync_channel(1);
     let (release_tx, release_rx) = mpsc::sync_channel(1);
     let observer = Arc::new(BlockingFirstPublicationObserver {
@@ -1192,8 +1182,12 @@ fn monotonic_reduction_and_publication_share_one_ordered_critical_section() {
         release: Mutex::new(release_rx),
     });
     let session = Arc::new(
-        WorkerRuntimeFilterSession::from_channel_install(fixture.identity(), channel, observer)
-            .unwrap(),
+        WorkerRuntimeFilterSession::from_channel_install(
+            WorkerRuntimeFilterFixture::membership().identity(),
+            channel,
+            observer,
+        )
+        .unwrap(),
     );
     let RuntimeFilterBindOutcome::Bound(producer) = session
         .open_producer(
@@ -1206,7 +1200,7 @@ fn monotonic_reduction_and_publication_share_one_ordered_critical_section() {
     };
 
     let first_producer = Arc::clone(&producer);
-    let first_contribution = fixture.membership_contribution_with_values([3]);
+    let first_contribution = fixture.update(9);
     let first = thread::spawn(move || {
         first_producer.submit(
             PartitionId::new(0),
@@ -1219,7 +1213,7 @@ fn monotonic_reduction_and_publication_share_one_ordered_critical_section() {
         .expect("first publication must reach the controlled observer");
 
     let second_producer = Arc::clone(&producer);
-    let second_contribution = fixture.membership_contribution_with_values([9]);
+    let second_contribution = fixture.update(3);
     let (second_done_tx, second_done_rx) = mpsc::sync_channel(1);
     let second = thread::spawn(move || {
         let result = second_producer.submit(
@@ -1250,6 +1244,46 @@ fn monotonic_reduction_and_publication_share_one_ordered_critical_section() {
     assert!(
         !published_out_of_order,
         "v2 publication must not overtake a blocked v1 publication"
+    );
+}
+
+#[test]
+fn a_partition_outside_its_task_or_already_closed_is_refused() {
+    let (session, fixture) = session();
+    let RuntimeFilterBindOutcome::Bound(producer) = session
+        .open_producer(
+            instance(37),
+            RuntimeFilterProducerOpenRequest::new(fixture.producer_contract(), 2),
+        )
+        .unwrap()
+    else {
+        panic!("installed producer must bind")
+    };
+    let (first, outside) = (PartitionId::new(0), PartitionId::new(2));
+    let zero = ProducerSequence::new(0);
+    let refused = |result: Result<RuntimeFilterSubmitOutcome, RuntimeFilterContractViolation>| {
+        result.unwrap_err().kind()
+    };
+    assert_eq!(
+        refused(producer.submit(outside, zero, fixture.membership_contribution())),
+        RuntimeFilterContractViolationKind::InvalidPartitionCount
+    );
+    assert_eq!(
+        refused(producer.close_partition(outside, zero)),
+        RuntimeFilterContractViolationKind::InvalidPartitionCount
+    );
+
+    assert_eq!(
+        producer.close_partition(first, zero).unwrap(),
+        RuntimeFilterSubmitOutcome::CoverageStillPossible
+    );
+    assert_eq!(
+        refused(producer.submit(first, zero, fixture.membership_contribution())),
+        RuntimeFilterContractViolationKind::SessionClosed
+    );
+    assert_eq!(
+        refused(producer.close_partition(first, ProducerSequence::new(1))),
+        RuntimeFilterContractViolationKind::SessionClosed
     );
 }
 

@@ -31,8 +31,7 @@ use sha2::{Digest, Sha256};
 use super::{
     RuntimeFilterContractViolation, RuntimeFilterContractViolationKind,
     RuntimeFilterContribution as ExecutionContribution, RuntimeFilterContributionKind,
-    RuntimeFilterExecutionContract, RuntimeFilterFinalDomain, RuntimeFilterProducerContract,
-    RuntimeFilterProducerKind,
+    RuntimeFilterExecutionContract, RuntimeFilterProducerContract, RuntimeFilterProducerKind,
 };
 
 pub const FINGERPRINT_VERSION_TAG: &[u8] = b"novarocks.runtime-filter.value-domain-delta.v1";
@@ -706,95 +705,9 @@ impl OrderedBoundUpdate {
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TopKSummary {
-    contract_digest: [u8; 32],
-    candidates: Vec<OrderedTuple>,
-    replay_digest: [u8; 32],
-}
-impl TopKSummary {
-    pub fn new(
-        contract_digest: [u8; 32],
-        candidates: impl IntoIterator<Item = OrderedTuple>,
-    ) -> Self {
-        let candidates = candidates.into_iter().collect::<Vec<_>>();
-        Self {
-            contract_digest,
-            replay_digest: topk_replay_digest(contract_digest, &candidates),
-            candidates,
-        }
-    }
-    pub fn try_new(
-        contract: &RuntimeTopKSummaryContract,
-        candidates: impl IntoIterator<Item = OrderedTuple>,
-    ) -> Result<Self, TopKSummaryError> {
-        let candidates = candidates.into_iter().collect::<Vec<_>>();
-        if candidates.len() > contract.k() as usize {
-            return Err(TopKSummaryError::TooManyCandidates);
-        }
-        for candidate in &candidates {
-            contract
-                .order()
-                .validate_tuple(candidate)
-                .map_err(TopKSummaryError::CandidateContractMismatch)?;
-        }
-        for pair in candidates.windows(2) {
-            if contract
-                .order()
-                .compare(&pair[0], &pair[1])
-                .map_err(TopKSummaryError::CandidateContractMismatch)?
-                == Ordering::Greater
-            {
-                return Err(TopKSummaryError::NonCanonicalCandidates);
-            }
-        }
-        let digest = topk_replay_digest(contract.digest(), &candidates);
-        Ok(Self {
-            contract_digest: contract.digest(),
-            candidates,
-            replay_digest: digest,
-        })
-    }
-    pub const fn contract_digest(&self) -> [u8; 32] {
-        self.contract_digest
-    }
-    pub fn candidates(&self) -> &[OrderedTuple] {
-        &self.candidates
-    }
-    pub const fn replay_digest(&self) -> [u8; 32] {
-        self.replay_digest
-    }
-}
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct FinalDomainShard {
-    fence_digest: [u8; 32],
-    domain: ValueDomainDelta,
-    replay_digest: [u8; 32],
-}
-impl FinalDomainShard {
-    pub fn new(fence_digest: [u8; 32], domain: ValueDomainDelta) -> Self {
-        Self {
-            fence_digest,
-            replay_digest: final_domain_replay_digest(fence_digest, &domain),
-            domain,
-        }
-    }
-    pub const fn fence_digest(&self) -> [u8; 32] {
-        self.fence_digest
-    }
-    pub const fn domain(&self) -> &ValueDomainDelta {
-        &self.domain
-    }
-    pub const fn replay_digest(&self) -> [u8; 32] {
-        self.replay_digest
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RuntimeFilterContribution {
     Membership(ValueDomainDelta),
     OrderedBound(OrderedBoundUpdate),
-    TopKSummary(TopKSummary),
-    FinalDomain(FinalDomainShard),
 }
 impl RuntimeFilterContribution {
     pub const fn membership(delta: ValueDomainDelta) -> Self {
@@ -802,12 +715,6 @@ impl RuntimeFilterContribution {
     }
     pub const fn ordered_bound(update: OrderedBoundUpdate) -> Self {
         Self::OrderedBound(update)
-    }
-    pub const fn top_k_summary(summary: TopKSummary) -> Self {
-        Self::TopKSummary(summary)
-    }
-    pub const fn final_domain(shard: FinalDomainShard) -> Self {
-        Self::FinalDomain(shard)
     }
 }
 
@@ -854,12 +761,6 @@ impl novarocks_failure_types::FailureProjection for OrderedTupleError {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TopKSummaryError {
-    TooManyCandidates,
-    CandidateContractMismatch(OrderedTupleError),
-    NonCanonicalCandidates,
-}
 impl RuntimeOrderKey {
     pub const fn new(data_type: DataType) -> Self {
         Self::with_order(
@@ -1241,46 +1142,6 @@ fn fragment_contract_error(detail: &'static str) -> RuntimeFilterContractViolati
         detail,
     )
 }
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeTopKSummaryContract {
-    order: RuntimeOrderContract,
-    k: u32,
-    digest: [u8; 32],
-}
-impl RuntimeTopKSummaryContract {
-    pub const fn new(order: RuntimeOrderContract, k: u32, digest: [u8; 32]) -> Self {
-        Self { order, k, digest }
-    }
-    pub const fn order(&self) -> &RuntimeOrderContract {
-        &self.order
-    }
-    pub const fn k(&self) -> u32 {
-        self.k
-    }
-    pub const fn digest(&self) -> [u8; 32] {
-        self.digest
-    }
-
-    pub fn validate_fragment_contract(
-        order: &RuntimeOrderContract,
-        k: u32,
-        digest: [u8; 32],
-    ) -> Result<(), RuntimeFilterContractViolation> {
-        if k == 0 {
-            return Err(fragment_contract_error("TopK contract has zero limit"));
-        }
-        let mut canonical = Sha256::new();
-        canonical.update(b"novarocks.runtime-filter.top-k-summary-contract");
-        canonical.update(1u16.to_be_bytes());
-        canonical.update(order.digest());
-        canonical.update(k.to_be_bytes());
-        if <[u8; 32]>::from(canonical.finalize()) != digest {
-            return Err(fragment_contract_error("TopK contract digest mismatch"));
-        }
-        Ok(())
-    }
-}
-
 #[derive(Clone, Copy, Debug)]
 pub enum ContributionCodecExpectation<'a> {
     Membership {
@@ -1288,18 +1149,10 @@ pub enum ContributionCodecExpectation<'a> {
         digest: [u8; 32],
     },
     OrderedBound(&'a RuntimeOrderContract),
-    TopKSummary(&'a RuntimeTopKSummaryContract),
-    FinalDomain {
-        data_type: &'a DataType,
-        digest: [u8; 32],
-    },
 }
 impl<'a> ContributionCodecExpectation<'a> {
     pub const fn membership(data_type: &'a DataType, digest: [u8; 32]) -> Self {
         Self::Membership { data_type, digest }
-    }
-    pub const fn final_domain(data_type: &'a DataType, digest: [u8; 32]) -> Self {
-        Self::FinalDomain { data_type, digest }
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -1415,16 +1268,6 @@ pub fn semantic_contribution_bytes(
         RuntimeFilterContribution::OrderedBound(update) => {
             visit_tuple(update.bound(), |part| body.extend_from_slice(part));
         }
-        RuntimeFilterContribution::TopKSummary(summary) => {
-            push_count(&mut body, summary.candidates().len())?;
-            for candidate in summary.candidates() {
-                visit_tuple(candidate, |part| body.extend_from_slice(part));
-            }
-        }
-        RuntimeFilterContribution::FinalDomain(shard) => {
-            body.extend_from_slice(&shard.fence_digest());
-            shard.domain().encode_canonical_into(&mut body)?;
-        }
     }
     Ok(body.len())
 }
@@ -1461,7 +1304,8 @@ pub fn decode_contribution(
         return Err(ContributionCodecError::UnknownVersion);
     }
     let kind = r.u8()?;
-    if !(1..=4).contains(&kind) {
+    // Kinds 3 and 4 are retired and stay unassigned.
+    if !(1..=2).contains(&kind) {
         return Err(ContributionCodecError::UnknownKind);
     }
     if r.u8()? != 0 {
@@ -1490,33 +1334,6 @@ pub fn decode_contribution(
             RuntimeFilterContribution::OrderedBound(OrderedBoundUpdate::new(
                 contract.digest(),
                 decode_tuple(body, contract)?,
-            ))
-        }
-        ContributionCodecExpectation::TopKSummary(contract) => {
-            let mut body = Reader::new(body);
-            let count =
-                usize::try_from(body.u64()?).map_err(|_| ContributionCodecError::LengthOverflow)?;
-            if count > contract.k() as usize {
-                return Err(ContributionCodecError::NonCanonicalPayload);
-            }
-            let mut candidates = Vec::new();
-            candidates
-                .try_reserve_exact(count)
-                .map_err(|_| ContributionCodecError::ResourceLimit)?;
-            for _ in 0..count {
-                candidates.push(decode_tuple_reader(&mut body, contract.order())?);
-            }
-            if !body.empty() {
-                return Err(ContributionCodecError::NonCanonicalPayload);
-            }
-            RuntimeFilterContribution::TopKSummary(TopKSummary::new(contract.digest(), candidates))
-        }
-        ContributionCodecExpectation::FinalDomain { data_type, .. } => {
-            let mut body = Reader::new(body);
-            let fence = body.array::<32>()?;
-            RuntimeFilterContribution::FinalDomain(FinalDomainShard::new(
-                fence,
-                decode_membership(body.take(body.len())?, data_type)?,
             ))
         }
     };
@@ -1553,32 +1370,6 @@ fn encode_body(
             encode_tuple(&update.bound, contract, &mut body)?;
             (2, contract.digest())
         }
-        (
-            RuntimeFilterContribution::TopKSummary(summary),
-            ContributionCodecExpectation::TopKSummary(contract),
-        ) => {
-            if summary.contract_digest() != contract.digest()
-                || summary.candidates().len() > contract.k() as usize
-            {
-                return Err(ContributionCodecError::SchemaMismatch);
-            }
-            push_count(&mut body, summary.candidates().len())?;
-            for candidate in summary.candidates() {
-                encode_tuple(candidate, contract.order(), &mut body)?;
-            }
-            (3, contract.digest())
-        }
-        (
-            RuntimeFilterContribution::FinalDomain(shard),
-            ContributionCodecExpectation::FinalDomain { data_type, digest },
-        ) => {
-            if !shard.domain().matches_data_type(data_type) {
-                return Err(ContributionCodecError::SchemaMismatch);
-            }
-            body.extend_from_slice(&shard.fence_digest());
-            shard.domain().encode_canonical_into(&mut body)?;
-            (4, digest)
-        }
         _ => return Err(ContributionCodecError::KindMismatch),
     };
     Ok((kind, digest, body))
@@ -1587,16 +1378,12 @@ fn expectation_kind(expectation: ContributionCodecExpectation<'_>) -> u8 {
     match expectation {
         ContributionCodecExpectation::Membership { .. } => 1,
         ContributionCodecExpectation::OrderedBound(_) => 2,
-        ContributionCodecExpectation::TopKSummary(_) => 3,
-        ContributionCodecExpectation::FinalDomain { .. } => 4,
     }
 }
 fn expectation_digest(expectation: ContributionCodecExpectation<'_>) -> [u8; 32] {
     match expectation {
-        ContributionCodecExpectation::Membership { digest, .. }
-        | ContributionCodecExpectation::FinalDomain { digest, .. } => digest,
+        ContributionCodecExpectation::Membership { digest, .. } => digest,
         ContributionCodecExpectation::OrderedBound(contract) => contract.digest(),
-        ContributionCodecExpectation::TopKSummary(contract) => contract.digest(),
     }
 }
 
@@ -1824,93 +1611,12 @@ impl novarocks_failure_types::FailureProjection for MembershipContributionEncodi
     }
 }
 
-/// The result of deriving a canonical final-domain payload from a finalized
-/// aggregate key column. The budget applies to exactly the canonical domain
-/// bytes retained by `RuntimeFilterFinalDomain`; a fence is not serialized
-/// into this payload.
+/// The distinct keys of one Arrow column, or the refusal of a set whose
+/// contribution would exceed its frame.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ValueDomainArrayEncodingOutcome {
+enum ValueDomainArrayEncodingOutcome {
     ValueDomain(ValueDomainDelta),
     Unavailable(MembershipContributionEncodingUnavailable),
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum FinalDomainArrayEncodingOutcome {
-    FinalDomain(RuntimeFilterFinalDomain),
-    Unavailable(MembershipContributionEncodingUnavailable),
-}
-
-/// Derive one typed membership domain from an Arrow column under the frozen
-/// data type. This has no producer/session authority and is therefore usable
-/// by FinalDomain after its aggregate has been sealed.
-pub fn derive_value_domain_from_array(
-    data_type: &DataType,
-    array: &ArrayRef,
-    max_canonical_bytes: usize,
-) -> Result<ValueDomainArrayEncodingOutcome, MembershipContributionEncodingError> {
-    if !super::evaluator::row_carrier_matches(data_type, array.data_type()) {
-        return Err(MembershipContributionEncodingError::TypeMismatch {
-            expected: type_description(data_type),
-            actual: type_description(array.data_type()),
-        });
-    }
-    let collected = if data_type == &DataType::Utf8View
-        || matches!(array.data_type(), DataType::Dictionary(..))
-    {
-        text_domain_from_array(array, data_type, None)?
-    } else {
-        value_domain_from_array(array.as_ref(), data_type, None)?
-    };
-    let ValueDomainArrayEncodingOutcome::ValueDomain(domain) = collected else {
-        return Ok(collected);
-    };
-    match encode_value_domain(&domain, max_canonical_bytes) {
-        Ok(_) => Ok(ValueDomainArrayEncodingOutcome::ValueDomain(domain)),
-        Err(
-            ContributionCodecError::EncodedSizeExceeded
-            | ContributionCodecError::ResourceLimit
-            | ContributionCodecError::LengthOverflow
-            | ContributionCodecError::ArithmeticOverflow,
-        ) => Ok(ValueDomainArrayEncodingOutcome::Unavailable(
-            MembershipContributionEncodingUnavailable::ResourceOrSize,
-        )),
-        Err(error) => Err(contract_error(
-            RuntimeFilterContractViolationKind::ContractMismatch,
-            error.to_string(),
-        )),
-    }
-}
-
-/// Encode a sealed FinalDomain value directly from Arrow data. The returned
-/// payload is canonical typed-domain bytes; `fence_digest` is intentionally
-/// carried only by the execution final-domain wrapper and is validated by the
-/// participant-owned completion authority.
-pub fn encode_final_domain_from_array(
-    data_type: &DataType,
-    fence_digest: [u8; 32],
-    array: &ArrayRef,
-    max_canonical_bytes: usize,
-) -> Result<FinalDomainArrayEncodingOutcome, MembershipContributionEncodingError> {
-    let outcome = derive_value_domain_from_array(data_type, array, max_canonical_bytes)?;
-    match outcome {
-        ValueDomainArrayEncodingOutcome::Unavailable(reason) => {
-            Ok(FinalDomainArrayEncodingOutcome::Unavailable(reason))
-        }
-        ValueDomainArrayEncodingOutcome::ValueDomain(domain) => {
-            let typed = RuntimeFilterFinalDomain::from_value_domain(
-                &domain,
-                fence_digest,
-                max_canonical_bytes,
-            )
-            .map_err(|error| {
-                contract_error(
-                    RuntimeFilterContractViolationKind::ContractMismatch,
-                    error.to_string(),
-                )
-            })?;
-            Ok(FinalDomainArrayEncodingOutcome::FinalDomain(typed))
-        }
-    }
 }
 
 /// Encode one complete Arrow membership build input against a frozen producer
@@ -1944,7 +1650,7 @@ pub fn encode_membership_contributions(
     let domain = if matches!(key_type, DataType::Utf8View)
         || matches!(array.data_type(), DataType::Dictionary(..))
     {
-        text_domain_from_array(array, key_type, Some(max_encoded_bytes))?
+        text_domain_from_array(array, key_type, max_encoded_bytes)?
     } else if let DataType::FixedSizeBinary(width @ (10 | 12 | 14)) = expected {
         let ty = schema
             .value_type()
@@ -1962,7 +1668,7 @@ pub fn encode_membership_contributions(
         .map_err(|_| invalid_array(&expected, "invalid temporal filter key array"))?;
         collect_members::<[u8; 12], _>(
             array.len(),
-            Some(max_encoded_bytes),
+            max_encoded_bytes,
             |row| {
                 view.relation_key(row)
                     .map(|key| key.map(|key| key.order_bytes()))
@@ -1975,7 +1681,7 @@ pub fn encode_membership_contributions(
             },
         )?
     } else {
-        value_domain_from_array(array.as_ref(), &expected, Some(max_encoded_bytes))?
+        value_domain_from_array(array.as_ref(), &expected, max_encoded_bytes)?
     };
     let domain = match domain {
         ValueDomainArrayEncodingOutcome::ValueDomain(domain) => domain,
@@ -2024,11 +1730,10 @@ pub fn encode_membership_contributions(
 
 /// A framed contribution is all-or-nothing. Once a distinct member would
 /// exceed the frame, release the candidate but keep decoding the remaining
-/// rows. A later carrier error still belongs to the query. FinalDomain uses
-/// its own canonical budget and does not include an NRFC header.
+/// rows. A later carrier error still belongs to the query.
 fn collect_members<K, V>(
     rows: usize,
-    frame_limit: Option<usize>,
+    frame_limit: usize,
     mut read: impl FnMut(usize) -> Result<Option<V>, MembershipContributionEncodingError>,
     text_len: impl Fn(&K) -> usize,
     wrap: impl Fn(BTreeSet<K::Owned>) -> MembershipValues,
@@ -2038,7 +1743,7 @@ where
     K::Owned: Ord,
     V: std::borrow::Borrow<K>,
 {
-    let frame = frame_limit.map(|limit| (wrap(BTreeSet::new()), limit));
+    let declaration = wrap(BTreeSet::new());
     let mut members = Some(BTreeSet::<K::Owned>::new());
     let mut contains_null = false;
     let mut utf8_bytes = 0usize;
@@ -2054,23 +1759,21 @@ where
         if values.contains(key) {
             continue;
         }
-        if let Some((declaration, limit)) = &frame {
-            let Some(bytes) = utf8_bytes.checked_add(text_len(key)) else {
-                members = None;
-                continue;
-            };
-            // At most one new key per row, so the count cannot exceed rows.
-            let encoded = declaration
-                .encoded_len_for_count(values.len() + 1, bytes)
-                .and_then(value_domain_encoded_len)
-                .ok()
-                .and_then(|body| HEADER_LEN.checked_add(body));
-            if encoded.is_none_or(|total| total > *limit) {
-                members = None;
-                continue;
-            }
-            utf8_bytes = bytes;
+        let Some(bytes) = utf8_bytes.checked_add(text_len(key)) else {
+            members = None;
+            continue;
+        };
+        // At most one new key per row, so the count cannot exceed rows.
+        let encoded = declaration
+            .encoded_len_for_count(values.len() + 1, bytes)
+            .and_then(value_domain_encoded_len)
+            .ok()
+            .and_then(|body| HEADER_LEN.checked_add(body));
+        if encoded.is_none_or(|total| total > frame_limit) {
+            members = None;
+            continue;
         }
+        utf8_bytes = bytes;
         values.insert(key.to_owned());
     }
     Ok(match members {
@@ -2087,7 +1790,7 @@ where
 fn text_domain_from_array(
     array: &ArrayRef,
     key_type: &DataType,
-    frame_limit: Option<usize>,
+    frame_limit: usize,
 ) -> Result<ValueDomainArrayEncodingOutcome, MembershipContributionEncodingError> {
     use novarocks_value_arrays::{ByteLayout, access::ByteSource};
     let layout = ByteLayout::from_data_type(key_type)
@@ -2119,7 +1822,7 @@ fn contract_error(
 fn value_domain_from_array(
     array: &dyn Array,
     expected: &DataType,
-    frame_limit: Option<usize>,
+    frame_limit: usize,
 ) -> Result<ValueDomainArrayEncodingOutcome, MembershipContributionEncodingError> {
     let data = array.to_data();
     if data.data_type() != expected || data.len() != array.len() {
@@ -2452,27 +2155,6 @@ fn ordered_replay_digest(contract_digest: [u8; 32], tuple: &OrderedTuple) -> [u8
     visit_tuple(tuple, |part| digest.update(part));
     digest.finalize().into()
 }
-fn topk_replay_digest(contract_digest: [u8; 32], candidates: &[OrderedTuple]) -> [u8; 32] {
-    let mut digest = Sha256::new();
-    digest.update(b"novarocks.runtime-filter.top-k-summary-replay");
-    digest.update(1_u16.to_be_bytes());
-    digest.update(contract_digest);
-    digest.update((candidates.len() as u64).to_be_bytes());
-    for candidate in candidates {
-        visit_tuple(candidate, |part| digest.update(part));
-    }
-    digest.finalize().into()
-}
-fn final_domain_replay_digest(fence_digest: [u8; 32], domain: &ValueDomainDelta) -> [u8; 32] {
-    let mut digest = Sha256::new();
-    digest.update(b"novarocks.runtime-filter.final-domain-shard");
-    digest.update(1_u16.to_be_bytes());
-    digest.update(32_u64.to_be_bytes());
-    digest.update(fence_digest);
-    digest.update(32_u64.to_be_bytes());
-    digest.update(domain.fingerprint());
-    digest.finalize().into()
-}
 fn visit_tuple(tuple: &OrderedTuple, mut visit: impl FnMut(&[u8])) {
     match visit_ordered_tuple(
         OrderedTupleRef::Owned(tuple),
@@ -2727,16 +2409,31 @@ impl novarocks_failure_types::FailureProjection for ContributionCodecError {
 #[cfg(test)]
 mod failure_source_tests {
     use super::*;
+    use crate::runtime_filter::{
+        RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterMembershipSchema,
+        RuntimeFilterNullSemantics,
+    };
     use novarocks_failure_types::{FailureClass, FailureProjection};
     use std::sync::Arc;
     #[test]
     fn actual_membership_type_refusal_does_not_pin_original_arrow_fields() {
         let field = Arc::new(arrow::datatypes::Field::new("value", DataType::Utf8, true));
         let weak = Arc::downgrade(&field);
-        let expected = DataType::Struct(vec![field.clone()].into());
-        let actual = Arc::new(arrow::array::Int32Array::from(vec![7])) as ArrayRef;
-        let error = derive_value_domain_from_array(&expected, &actual, 4096).unwrap_err();
-        drop(expected);
+        let actual = arrow::array::new_empty_array(&DataType::Struct(vec![field.clone()].into()));
+        let producer = RuntimeFilterProducerContract::membership(
+            RuntimeFilterBindingId::new(7),
+            RuntimeFilterChannelId::new(9),
+            RuntimeFilterExecutionContract::Membership(
+                RuntimeFilterMembershipSchema::new(
+                    &DataType::Int32,
+                    RuntimeFilterNullSemantics::NullSafeEqual,
+                )
+                .unwrap(),
+            ),
+        )
+        .unwrap();
+        let error = encode_membership_contributions(&producer, &actual, 4096).unwrap_err();
+        drop(actual);
         drop(field);
         assert!(
             weak.upgrade().is_none(),
@@ -2747,6 +2444,6 @@ mod failure_source_tests {
             error.failure_fact().reason(),
             crate::runtime::task::ExecutionReason::FilterMembershipType.reason()
         );
-        assert!(error.to_string().contains("expected Struct"));
+        assert!(error.to_string().contains("got Struct"));
     }
 }

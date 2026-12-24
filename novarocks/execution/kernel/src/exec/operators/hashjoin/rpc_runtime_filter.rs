@@ -835,21 +835,6 @@ mod tests {
                 "producer test session has no subscriptions",
             ))
         }
-
-        fn open_final_domain_completion(
-            &self,
-            _request: execution::RuntimeFilterFinalDomainOpenRequest,
-        ) -> Result<
-            execution::RuntimeFilterBindOutcome<
-                execution::SharedRuntimeFilterFinalDomainCompletion,
-            >,
-            execution::RuntimeFilterContractViolation,
-        > {
-            Err(execution::RuntimeFilterContractViolation::new(
-                execution::RuntimeFilterContractViolationKind::UnauthorizedBinding,
-                "producer test session has no final-domain completion",
-            ))
-        }
     }
 
     fn producer_binding(
@@ -1036,17 +1021,18 @@ mod tests {
             producer_open_count: AtomicUsize::new(0),
         });
         let session_ref: execution::RuntimeFilterSessionRef = session.clone();
-        let schema = execution::RuntimeFilterMembershipSchema::new(
-            &DataType::Int32,
-            execution::RuntimeFilterNullSemantics::NeverMatches,
-        )
-        .expect("membership schema");
-        let contract = execution::RuntimeFilterProducerContract::final_domain(
+        let order = execution::contribution::RuntimeOrderContract::new(
+            [execution::contribution::RuntimeOrderKey::new(
+                DataType::Int32,
+            )],
+            [2; 32],
+        );
+        let contract = execution::RuntimeFilterProducerContract::ordered_bound(
             execution::RuntimeFilterBindingId::new(17),
             execution::RuntimeFilterChannelId::new(23),
-            RuntimeFilterExecutionContract::Membership(schema),
+            RuntimeFilterExecutionContract::Ordered(Arc::new(order).into()),
         )
-        .expect("final-domain producer contract");
+        .expect("ordered-bound producer contract");
         let spec = (0, contract);
 
         let error = match WorkerRuntimeFilterProducerFactory::from_compiled(

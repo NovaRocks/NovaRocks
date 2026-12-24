@@ -42,7 +42,6 @@ fn test_rpc_trust() -> Arc<RpcTrust> {
 
 fn execution_config() -> CoordinatorExecutionConfig {
     CoordinatorExecutionConfig::new_for_test(
-        std::num::NonZeroUsize::new(1).unwrap(),
         std::sync::Arc::new(
             crate::fixtures::functions::identity_only()
                 .metadata()

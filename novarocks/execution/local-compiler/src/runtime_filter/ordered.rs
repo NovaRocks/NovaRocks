@@ -281,14 +281,8 @@ pub(super) fn plan_producer<H, F: ValueSchemaCreationFactory<H>>(
         )
         .into());
     }
-    let producer = StaticFilterProducer::try_new(
-        binding_id.get(),
-        filter.id.get(),
-        FilterProducerKind::OrderedBound,
-        contract,
-        FilterReduction::TightenOrderedBound,
-    )
-    .map_err(static_filter)?;
+    let producer = StaticFilterProducer::try_new(binding_id.get(), filter.id.get(), contract)
+        .map_err(static_filter)?;
     if !planned.aggregate_producers.contains_key(&node) {
         crate::creation::before_tree_insert::<NodeId, Vec<PlannedAggregateProducer>, H>(
             planned.aggregate_producers.len(),
@@ -413,7 +407,6 @@ pub(super) fn plan_consumer<H, F: ValueSchemaCreationFactory<H>>(
             late_apply: FilterLateApplyGranularity::Batch,
         },
         contract,
-        FilterReduction::TightenOrderedBound,
     )
     .map_err(static_filter)?;
     if !planned.consumers.contains_key(&node) {

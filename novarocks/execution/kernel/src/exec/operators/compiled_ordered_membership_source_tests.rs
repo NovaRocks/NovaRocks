@@ -135,15 +135,6 @@ impl rf::RuntimeFilterSession for MixedSession {
     > {
         panic!("source-only component has no producer calls")
     }
-    fn open_final_domain_completion(
-        &self,
-        _: rf::RuntimeFilterFinalDomainOpenRequest,
-    ) -> Result<
-        rf::RuntimeFilterBindOutcome<rf::SharedRuntimeFilterFinalDomainCompletion>,
-        rf::RuntimeFilterContractViolation,
-    > {
-        panic!("source-only component has no FinalDomain calls")
-    }
     fn subscribe(
         &self,
         request: rf::RuntimeFilterSubscriptionRequest,

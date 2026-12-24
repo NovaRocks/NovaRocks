@@ -28,9 +28,8 @@ use std::fmt;
 
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution::runtime_filter::{
-    RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterCompletion,
-    RuntimeFilterConsumerContract, RuntimeFilterExecutionContract, RuntimeFilterNullSemantics,
-    RuntimeFilterProducerContract, RuntimeFilterProducerKind, RuntimeFilterReduction,
+    RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterConsumerContract,
+    RuntimeFilterExecutionContract, RuntimeFilterNullSemantics, RuntimeFilterProducerContract,
 };
 
 use crate::runtime_filter::artifact::{ConsumerArtifactProfile, ConsumerProfileId};
@@ -39,12 +38,6 @@ use super::{
     BackendCoverage, BackendCoverageWitnessId, BackendParticipantIdentity, BackendRouteEdgeId,
     BackendRoutingShard,
 };
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum BackendChannelLifecycle {
-    CompleteOnce,
-    MonotonicUpdates,
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackendMaterializationOwner {
@@ -132,22 +125,9 @@ impl WorkerCoordinatorFeedbackPublication {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct BackendMaterializationPolicy {
-    bloom_bits_per_key: u32,
-    bloom_hash_count: u32,
-    bloom_seed: u64,
-    bloom_algorithm_version: u16,
-    max_total_retained_bytes: usize,
-    max_scratch_bytes_per_job: usize,
-    max_concurrent_jobs: usize,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BackendParticipantInstallError {
     ZeroBudget,
-    ZeroConcurrentJobs,
-    AggregateScratchOverflow,
     DuplicateChannel,
     DuplicateBinding,
     DuplicateConsumerRoute,
@@ -166,92 +146,6 @@ impl fmt::Display for BackendParticipantInstallError {
 }
 
 impl std::error::Error for BackendParticipantInstallError {}
-
-impl BackendMaterializationPolicy {
-    pub fn new(
-        bloom_bits_per_key: u32,
-        bloom_hash_count: u32,
-        bloom_seed: u64,
-        bloom_algorithm_version: u16,
-        max_total_retained_bytes: usize,
-        max_scratch_bytes_per_job: usize,
-        max_concurrent_jobs: usize,
-    ) -> Result<Self, BackendParticipantInstallError> {
-        if max_total_retained_bytes == 0 || max_scratch_bytes_per_job == 0 {
-            return Err(BackendParticipantInstallError::ZeroBudget);
-        }
-        if max_concurrent_jobs == 0 {
-            return Err(BackendParticipantInstallError::ZeroConcurrentJobs);
-        }
-        max_scratch_bytes_per_job
-            .checked_mul(max_concurrent_jobs)
-            .ok_or(BackendParticipantInstallError::AggregateScratchOverflow)?;
-        Ok(Self {
-            bloom_bits_per_key,
-            bloom_hash_count,
-            bloom_seed,
-            bloom_algorithm_version,
-            max_total_retained_bytes,
-            max_scratch_bytes_per_job,
-            max_concurrent_jobs,
-        })
-    }
-
-    #[allow(
-        dead_code,
-        reason = "Retained for staged backend runtime-filter domain and materialization integration."
-    )]
-    pub const fn bloom_bits_per_key(&self) -> u32 {
-        self.bloom_bits_per_key
-    }
-    #[allow(
-        dead_code,
-        reason = "Retained for staged backend runtime-filter domain and materialization integration."
-    )]
-    pub const fn bloom_hash_count(&self) -> u32 {
-        self.bloom_hash_count
-    }
-    #[allow(
-        dead_code,
-        reason = "Retained for staged backend runtime-filter domain and materialization integration."
-    )]
-    pub const fn bloom_seed(&self) -> u64 {
-        self.bloom_seed
-    }
-    #[allow(
-        dead_code,
-        reason = "Retained for staged backend runtime-filter domain and materialization integration."
-    )]
-    pub const fn bloom_algorithm_version(&self) -> u16 {
-        self.bloom_algorithm_version
-    }
-    #[allow(
-        dead_code,
-        reason = "Retained for staged backend runtime-filter domain and materialization integration."
-    )]
-    pub const fn max_total_retained_bytes(&self) -> usize {
-        self.max_total_retained_bytes
-    }
-    #[allow(
-        dead_code,
-        reason = "Retained for staged backend runtime-filter domain and materialization integration."
-    )]
-    pub const fn max_scratch_bytes_per_job(&self) -> usize {
-        self.max_scratch_bytes_per_job
-    }
-    #[allow(
-        dead_code,
-        reason = "Retained for staged backend runtime-filter domain and materialization integration."
-    )]
-    pub const fn max_concurrent_jobs(&self) -> usize {
-        self.max_concurrent_jobs
-    }
-    pub fn aggregate_scratch_bytes(&self) -> Result<usize, BackendParticipantInstallError> {
-        self.max_scratch_bytes_per_job
-            .checked_mul(self.max_concurrent_jobs)
-            .ok_or(BackendParticipantInstallError::AggregateScratchOverflow)
-    }
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BackendOutboundMaterializationGroup {
@@ -385,11 +279,8 @@ impl BackendConsumerInstall {
 pub struct BackendChannelInstall {
     channel_id: RuntimeFilterChannelId,
     execution_contract: RuntimeFilterExecutionContract,
-    lifecycle: BackendChannelLifecycle,
     availability_coverage: BackendCoverage,
     terminal_coverage: BackendCoverage,
-    materialization_policy: BackendMaterializationPolicy,
-    max_reducer_bytes: usize,
     max_artifact_bytes: usize,
     producers: BTreeMap<RuntimeFilterBindingId, BackendProducerInstall>,
     consumers: BTreeMap<RuntimeFilterBindingId, BackendConsumerInstall>,
@@ -399,24 +290,17 @@ pub struct BackendChannelInstall {
 }
 
 impl BackendChannelInstall {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Construction validates each frozen runtime-filter install fact and its cross-field relationships; a second public input schema adds no distinct invariant."
-    )]
     pub fn new(
         channel_id: RuntimeFilterChannelId,
         execution_contract: RuntimeFilterExecutionContract,
-        lifecycle: BackendChannelLifecycle,
         availability_coverage: BackendCoverage,
         terminal_coverage: BackendCoverage,
-        materialization_policy: BackendMaterializationPolicy,
-        max_reducer_bytes: usize,
         max_artifact_bytes: usize,
         producers: impl IntoIterator<Item = BackendProducerInstall>,
         consumers: impl IntoIterator<Item = BackendConsumerInstall>,
         outbound_materialization_groups: impl IntoIterator<Item = BackendOutboundMaterializationGroup>,
     ) -> Result<Self, BackendParticipantInstallError> {
-        if max_reducer_bytes == 0 || max_artifact_bytes == 0 {
+        if max_artifact_bytes == 0 {
             return Err(BackendParticipantInstallError::ZeroBudget);
         }
         let mut producer_map = BTreeMap::new();
@@ -454,11 +338,8 @@ impl BackendChannelInstall {
         Ok(Self {
             channel_id,
             execution_contract,
-            lifecycle,
             availability_coverage,
             terminal_coverage,
-            materialization_policy,
-            max_reducer_bytes,
             max_artifact_bytes,
             producers: producer_map,
             consumers: consumer_map,
@@ -475,10 +356,7 @@ impl BackendChannelInstall {
             return Err(BackendParticipantInstallError::InvalidFeedbackPublication);
         };
         let invalid = BackendParticipantInstallError::InvalidFeedbackPublication;
-        if self.lifecycle != BackendChannelLifecycle::CompleteOnce
-            || self.producers.is_empty()
-            || schema.digest() != publication.contract_digest()
-        {
+        if self.producers.is_empty() || schema.digest() != publication.contract_digest() {
             return Err(invalid);
         }
         if publication.publishes_exact_empty_membership()
@@ -496,9 +374,6 @@ impl BackendChannelInstall {
             if schema.key_data_type() != &arrow::datatypes::DataType::Boolean
                 || schema.value_type().is_none_or(|ty| ty.nullable())
                 || producer.expected_tasks().len() != 1
-                || producer.contract().kind() != RuntimeFilterProducerKind::Membership
-                || producer.contract().completion() != RuntimeFilterCompletion::ProducerClosed
-                || producer.contract().reduction() != RuntimeFilterReduction::SetUnion
                 || !self.consumers.is_empty()
                 || !self.outbound_materialization_groups.is_empty()
             {
@@ -521,24 +396,11 @@ impl BackendChannelInstall {
     pub const fn execution_contract(&self) -> &RuntimeFilterExecutionContract {
         &self.execution_contract
     }
-    pub const fn lifecycle(&self) -> BackendChannelLifecycle {
-        self.lifecycle
-    }
     pub const fn availability_coverage(&self) -> &BackendCoverage {
         &self.availability_coverage
     }
     pub const fn terminal_coverage(&self) -> &BackendCoverage {
         &self.terminal_coverage
-    }
-    pub const fn materialization_policy(&self) -> &BackendMaterializationPolicy {
-        &self.materialization_policy
-    }
-    #[allow(
-        dead_code,
-        reason = "Retained for staged backend runtime-filter domain and materialization integration."
-    )]
-    pub const fn max_reducer_bytes(&self) -> usize {
-        self.max_reducer_bytes
     }
     pub const fn max_artifact_bytes(&self) -> usize {
         self.max_artifact_bytes

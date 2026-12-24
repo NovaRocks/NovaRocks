@@ -20,15 +20,8 @@
 //! session's local slot, outbound deliveries, and feedback sink, because a
 //! lost batch is only visible as a gap inside the session.
 
-use novarocks_execution::runtime_filter::contribution::{
-    ContributionCodecExpectation, MembershipValues, OrderedBoundUpdate, OrderedScalar,
-    OrderedTuple, RuntimeFilterContribution as TypedContribution, RuntimeOrderContract,
-    RuntimeOrderKey, encode_contribution,
-};
-use novarocks_execution::runtime_filter::{
-    BlockingSnapshotSubscription, LivePollOutcome, RuntimeFilterContributionKind,
-    RuntimeFilterProducerContract,
-};
+use novarocks_execution::runtime_filter::contribution::MembershipValues;
+use novarocks_execution::runtime_filter::{BlockingSnapshotSubscription, LivePollOutcome};
 use novarocks_execution_types::failure::FailureProjection;
 use novarocks_memory::{
     AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer, lane::CoverageError,
@@ -115,11 +108,8 @@ impl Filter {
         let channel = BackendChannelInstall::new(
             RuntimeFilterChannelId::new(11),
             schema,
-            BackendChannelLifecycle::CompleteOnce,
             BackendCoverage::witness(witness),
             BackendCoverage::witness(witness),
-            BackendMaterializationPolicy::new(8, 3, 5, 1, 4096, 4096, 1).unwrap(),
-            4096,
             4096,
             [BackendProducerInstall::new(
                 fixture.producer_contract(),
@@ -607,35 +597,16 @@ fn a_recorded_memory_failure_outranks_a_missing_batch() {
 
 #[test]
 fn an_ordered_bound_completes_after_a_lost_update() {
-    let order = Arc::new(RuntimeOrderContract::new(
-        [RuntimeOrderKey::new(DataType::Int64)],
-        [0xA1; 32],
-    ));
-    let channel_id = RuntimeFilterChannelId::new(11);
-    let contract = RuntimeFilterExecutionContract::Ordered(Arc::clone(&order).into());
-    let producer_contract = RuntimeFilterProducerContract::ordered_bound(
-        RuntimeFilterBindingId::new(7),
-        channel_id,
-        contract.clone(),
-    )
-    .unwrap();
-    let consumer_contract = RuntimeFilterConsumerContract::ordered_live(
-        RuntimeFilterBindingId::new(71),
-        channel_id,
-        RuntimeFilterLateApplyGranularity::Batch,
-        contract.clone(),
-    )
-    .unwrap();
-    let profile = ConsumerArtifactProfile::new_ordered_range(order.digest()).unwrap();
+    let fixture = OrderedRuntimeFilterFixture::ascending_int64();
+    let producer_contract = fixture.producer_contract();
+    let consumer_contract = fixture.consumer_contract();
+    let profile = ConsumerArtifactProfile::new_ordered_range(fixture.order().digest()).unwrap();
     let witness = BackendCoverageWitnessId::new(29);
     let channel = BackendChannelInstall::new(
-        channel_id,
-        contract,
-        BackendChannelLifecycle::MonotonicUpdates,
+        producer_contract.channel_id(),
+        fixture.contract(),
         BackendCoverage::witness(witness),
         BackendCoverage::witness(witness),
-        BackendMaterializationPolicy::new(8, 3, 5, 1, 4096, 4096, 1).unwrap(),
-        4096,
         4096,
         [
             BackendProducerInstall::new(producer_contract.clone(), witness, [instance(37)], 1024)
@@ -684,26 +655,11 @@ fn an_ordered_bound_completes_after_a_lost_update() {
     };
     // The update with sequence 1 never arrives.
     for (sequence, bound) in [(0, 9), (2, 5)] {
-        let update = OrderedBoundUpdate::try_new(
-            &order,
-            OrderedTuple::new([Some(OrderedScalar::Int64(bound))]),
-        )
-        .unwrap();
-        let encoded = encode_contribution(
-            &TypedContribution::ordered_bound(update),
-            ContributionCodecExpectation::OrderedBound(&order),
-            1024,
-        )
-        .unwrap();
         producer
             .submit(
                 PartitionId::new(0),
                 ProducerSequence::new(sequence),
-                RuntimeFilterContribution::new(
-                    RuntimeFilterContributionKind::OrderedBound,
-                    *encoded.schema_digest(),
-                    encoded.into_parts().1,
-                ),
+                fixture.update(bound),
             )
             .unwrap();
     }

@@ -149,14 +149,7 @@ fn topn_site(exits: Arc<Mutex<Vec<&'static str>>>) -> AggregateTopNFilter {
         group_key_expr: crate::fixtures::root(0, 4),
         group_key_ordinal: 0,
         limit: NonZeroU32::new(7).unwrap(),
-        producer: StaticFilterProducer::try_new(
-            11,
-            12,
-            FilterProducerKind::OrderedBound,
-            contract(exits),
-            FilterReduction::TightenOrderedBound,
-        )
-        .unwrap(),
+        producer: StaticFilterProducer::try_new(11, 12, contract(exits)).unwrap(),
     }
 }
 
@@ -170,7 +163,6 @@ fn scan_site(exits: Arc<Mutex<Vec<&'static str>>>) -> FilterConsumerAtExpr {
                 late_apply: FilterLateApplyGranularity::Batch,
             },
             contract(exits),
-            FilterReduction::TightenOrderedBound,
         )
         .unwrap(),
     }

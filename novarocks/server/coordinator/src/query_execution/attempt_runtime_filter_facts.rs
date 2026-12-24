@@ -65,16 +65,9 @@ pub(crate) enum AttemptRuntimeFilterNullOrder {
     First,
     Last,
 }
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum AttemptRuntimeFilterReductionFacts {
-    SetUnion,
-    TightenOrderedBound,
-    MergeTopKSummary { k: u32 },
-}
 #[derive(Clone, Debug)]
 pub(crate) enum AttemptRuntimeFilterBindingRoleFacts {
     Producer {
-        completion_requirement: AttemptRuntimeFilterCompletionRequirement,
         #[cfg(test)]
         target: Option<AttemptRuntimeFilterProducerTarget>,
     },
@@ -85,19 +78,6 @@ pub(crate) enum AttemptRuntimeFilterBindingRoleFacts {
         target: AttemptRuntimeFilterConsumerTarget,
         feedback_scan_type: Option<novarocks_physical_plan::ValueType>,
     },
-}
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum AttemptRuntimeFilterContributionKind {
-    ValueDomainDelta,
-    FinalDomainShard,
-    OrderedBoundUpdate,
-    TopKSummary,
-    ProducerClosed,
-}
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum AttemptRuntimeFilterCompletionRequirement {
-    ProducerClosed,
-    FencedCommittedDomainFrozen,
 }
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum AttemptRuntimeFilterArtifactCapability {
@@ -134,18 +114,10 @@ pub(crate) enum AttemptRuntimeFilterConsumerTarget {
 pub(crate) struct AttemptRuntimeFilterChannelFacts {
     pub channel_id: u32,
     pub logical_domain: AttemptRuntimeFilterLogicalDomainFacts,
-    pub lifecycle: AttemptRuntimeFilterLifecycleFacts,
     pub availability_coverage: AttemptRuntimeFilterCoverageFacts,
     pub terminal_coverage: AttemptRuntimeFilterCoverageFacts,
-    pub reduction: AttemptRuntimeFilterReductionFacts,
-    pub allowed_contribution_kinds: Vec<AttemptRuntimeFilterContributionKind>,
     pub required_consumer_capabilities: Vec<AttemptRuntimeFilterArtifactCapability>,
     pub policy: AttemptRuntimeFilterPolicyFacts,
-}
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum AttemptRuntimeFilterLifecycleFacts {
-    CompleteOnce,
-    MonotonicUpdates,
 }
 #[derive(Clone, Debug)]
 pub(crate) enum AttemptRuntimeFilterCoverageFacts {
@@ -157,8 +129,6 @@ pub(crate) enum AttemptRuntimeFilterCoverageFacts {
 pub(crate) struct AttemptRuntimeFilterPolicyFacts {
     pub max_contribution_bytes: u64,
     pub max_artifact_bytes: u64,
-    pub deadline_ms: u64,
-    pub max_retries: u32,
 }
 #[derive(Clone, Debug)]
 pub(crate) struct AttemptRuntimeFilterDeploymentBindingFacts {
@@ -280,9 +250,7 @@ fn wire_node_id(node: u32) -> Result<i32, String> {
 }
 
 fn completed_channel(filter: &RuntimeFilter) -> Result<AttemptRuntimeFilterChannelFacts, String> {
-    use novarocks_physical_plan::{
-        RuntimeFilterDomain, RuntimeFilterLifecycle, RuntimeFilterNullSemantics,
-    };
+    use novarocks_physical_plan::{RuntimeFilterDomain, RuntimeFilterNullSemantics};
 
     let logical_domain = match &filter.domain {
         RuntimeFilterDomain::Membership { ty, null_semantics } => {
@@ -333,65 +301,14 @@ fn completed_channel(filter: &RuntimeFilter) -> Result<AttemptRuntimeFilterChann
     Ok(AttemptRuntimeFilterChannelFacts {
         channel_id: filter.id.get(),
         logical_domain,
-        lifecycle: match filter.lifecycle {
-            RuntimeFilterLifecycle::CompleteOnce => {
-                AttemptRuntimeFilterLifecycleFacts::CompleteOnce
-            }
-            RuntimeFilterLifecycle::MonotonicUpdates => {
-                AttemptRuntimeFilterLifecycleFacts::MonotonicUpdates
-            }
-        },
         availability_coverage: coverage_tree(&filter.availability_coverage)?,
         terminal_coverage: coverage_tree(&filter.terminal_coverage)?,
-        reduction: completed_reduction(filter)?,
-        allowed_contribution_kinds: completed_contribution_kinds(filter),
         required_consumer_capabilities: completed_consumer_capabilities(filter),
         policy: AttemptRuntimeFilterPolicyFacts {
             max_contribution_bytes: filter.policy.max_contribution_bytes,
             max_artifact_bytes: filter.policy.max_artifact_bytes,
-            deadline_ms: filter.policy.deadline_ms,
-            max_retries: filter.policy.max_retries,
         },
     })
-}
-
-/// Every contribution kind some producer of this filter may send, once each.
-///
-/// The channel states what it accepts; each producer states what it sends.
-/// A completed plan says the second, so the first is their union -- listed in
-/// one fixed order so two plans with the same producers describe the same
-/// channel.
-fn completed_contribution_kinds(
-    filter: &RuntimeFilter,
-) -> Vec<AttemptRuntimeFilterContributionKind> {
-    use novarocks_physical_plan::RuntimeFilterContributionKind as Physical;
-
-    let mut seen = [false; 5];
-    for producer in &filter.producers {
-        for kind in &producer.contribution_kinds {
-            seen[match kind {
-                Physical::ValueDomainDelta => 0,
-                Physical::FinalDomainShard => 1,
-                Physical::OrderedBoundUpdate => 2,
-                // The plan names the shape of what a TopN producer sends; the
-                // runtime that receives it has always called that a top-k
-                // summary.
-                Physical::FinalOrderedHullShard => 3,
-                Physical::ProducerClosed => 4,
-            }] = true;
-        }
-    }
-    [
-        AttemptRuntimeFilterContributionKind::ValueDomainDelta,
-        AttemptRuntimeFilterContributionKind::FinalDomainShard,
-        AttemptRuntimeFilterContributionKind::OrderedBoundUpdate,
-        AttemptRuntimeFilterContributionKind::TopKSummary,
-        AttemptRuntimeFilterContributionKind::ProducerClosed,
-    ]
-    .into_iter()
-    .enumerate()
-    .filter_map(|(index, kind)| seen[index].then_some(kind))
-    .collect()
 }
 
 /// Every artifact capability some consumer of this filter needs, once each.
@@ -419,48 +336,6 @@ fn completed_consumer_capabilities(
     .enumerate()
     .filter_map(|(index, capability)| seen[index].then_some(capability))
     .collect()
-}
-
-/// How contributions to this filter are combined.
-///
-/// An ordered hull is the shape a TopN producer contributes, and the runtime
-/// merges it as a top-k summary whose k is that producer's own limit. The
-/// plan states the shape and the limit separately rather than repeating the
-/// limit in the reduction, so it is read back from the producer here -- the
-/// same derivation the wire encoder makes.
-fn completed_reduction(
-    filter: &RuntimeFilter,
-) -> Result<AttemptRuntimeFilterReductionFacts, String> {
-    use novarocks_physical_plan::RuntimeFilterReduction as Physical;
-
-    Ok(match filter.reduction {
-        Physical::SetUnion => AttemptRuntimeFilterReductionFacts::SetUnion,
-        Physical::TightenOrderedBound => AttemptRuntimeFilterReductionFacts::TightenOrderedBound,
-        Physical::UnionOrderedHull => {
-            let limit = filter
-                .producers
-                .iter()
-                .find_map(|producer| match producer.target {
-                    PhysicalProducerTarget::AggregateTopNKey { limit, .. } => Some(limit),
-                    PhysicalProducerTarget::JoinBuildKey { .. }
-                    | PhysicalProducerTarget::ContentDemand { .. }
-                    | PhysicalProducerTarget::JoinBuildPresence => None,
-                })
-                .ok_or_else(|| {
-                    format!(
-                        "ordered-hull runtime filter {} has no Aggregate TopN producer",
-                        filter.id.get()
-                    )
-                })?;
-            let k = u32::try_from(limit).map_err(|_| {
-                format!(
-                    "runtime filter {} top-k limit exceeds the deployed identity",
-                    filter.id.get()
-                )
-            })?;
-            AttemptRuntimeFilterReductionFacts::MergeTopKSummary { k }
-        }
-    })
 }
 
 /// Expand one coverage arena into the tree its consumer reads.
@@ -518,20 +393,10 @@ fn completed_producer_role(
     filter: &RuntimeFilter,
     producer: &RuntimeFilterProducer,
 ) -> Result<AttemptRuntimeFilterBindingRoleFacts, String> {
-    use novarocks_physical_plan::RuntimeFilterCompletion;
-
     validate_producer_target(filter, producer)?;
     #[cfg(test)]
     let target = producer_target_facts(filter, producer);
     Ok(AttemptRuntimeFilterBindingRoleFacts::Producer {
-        completion_requirement: match producer.completion {
-            RuntimeFilterCompletion::ProducerClosed => {
-                AttemptRuntimeFilterCompletionRequirement::ProducerClosed
-            }
-            RuntimeFilterCompletion::FencedCommittedDomain => {
-                AttemptRuntimeFilterCompletionRequirement::FencedCommittedDomainFrozen
-            }
-        },
         #[cfg(test)]
         target,
     })
@@ -542,7 +407,8 @@ fn validate_producer_target(
     producer: &RuntimeFilterProducer,
 ) -> Result<(), String> {
     match producer.target {
-        PhysicalProducerTarget::ContentDemand { .. }
+        PhysicalProducerTarget::AggregateTopNKey { .. }
+        | PhysicalProducerTarget::ContentDemand { .. }
         | PhysicalProducerTarget::JoinBuildPresence => {}
         PhysicalProducerTarget::JoinBuildKey { equality } => {
             filter
@@ -556,14 +422,6 @@ fn validate_producer_target(
                         equality.get()
                     )
                 })?;
-        }
-        PhysicalProducerTarget::AggregateTopNKey { limit, .. } => {
-            u32::try_from(limit).map_err(|_| {
-                format!(
-                    "runtime filter {} top-k limit exceeds the deployed identity",
-                    filter.id.get()
-                )
-            })?;
         }
     }
     Ok(())
@@ -724,7 +582,7 @@ fn seal_split_feedback_waits_observed(
     bindings: &mut [AttemptRuntimeFilterDeploymentBindingFacts],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), PhysicalEncodeError> {
-    use novarocks_physical_plan::{RuntimeFilterDomain, RuntimeFilterLifecycle};
+    use novarocks_physical_plan::RuntimeFilterDomain;
 
     let mut by_filter = BTreeMap::<RuntimeFilterId, Vec<_>>::new();
     for binding in bindings {
@@ -749,7 +607,6 @@ fn seal_split_feedback_waits_observed(
         work.step()?;
         let filter = &plan.runtime_filters()[&id];
         if !matches!(filter.domain, RuntimeFilterDomain::Membership { .. })
-            || filter.lifecycle != RuntimeFilterLifecycle::CompleteOnce
             || !matches!(
                 filter
                     .terminal_coverage
@@ -852,7 +709,7 @@ mod tests {
         RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterEqualityWitness,
         RuntimeFilterEqualityWitnessId, RuntimeFilterKind, RuntimeFilterLifecycle,
         RuntimeFilterNullSemantics, RuntimeFilterPolicy, RuntimeFilterProducerProgress,
-        RuntimeFilterReduction, RuntimeFilterWitnessId, TopNPhase, ValueId, ValueType,
+        RuntimeFilterReduction, RuntimeFilterWitnessId, ValueId, ValueType,
     };
 
     use super::*;
@@ -918,72 +775,6 @@ mod tests {
                 max_retries: 2,
             },
         }
-    }
-
-    /// The plan states the shape of an ordered-hull reduction and the TopN
-    /// producer's limit separately. Deployment needs both as one value, and
-    /// reads the limit from the producer rather than from a second copy.
-    #[test]
-    fn an_ordered_hull_reduction_takes_its_k_from_its_top_n_producer() {
-        let mut producer = join_build_producer();
-        producer.target = PhysicalProducerTarget::AggregateTopNKey {
-            group_key_ordinal: 0,
-            topn: NodeId::new(9),
-            phase: TopNPhase::Single,
-            order_key_ordinal: 0,
-            limit: 25,
-            offset: 0,
-            direction: novarocks_physical_plan::SortDirection::Ascending,
-            null_ordering: novarocks_physical_plan::NullOrdering::First,
-        };
-        let mut filter = membership_filter(vec![producer]);
-        filter.reduction = RuntimeFilterReduction::UnionOrderedHull;
-
-        let reduction = completed_reduction(&filter).expect("a top-n producer states the limit");
-        assert!(matches!(
-            reduction,
-            AttemptRuntimeFilterReductionFacts::MergeTopKSummary { k: 25 }
-        ));
-    }
-
-    /// Without a TopN producer there is no k, and inventing one would deploy
-    /// a summary the runtime would merge against the wrong bound.
-    #[test]
-    fn an_ordered_hull_reduction_without_a_top_n_producer_is_refused() {
-        let mut filter = membership_filter(vec![join_build_producer()]);
-        filter.reduction = RuntimeFilterReduction::UnionOrderedHull;
-
-        let error = completed_reduction(&filter).expect_err("no producer states a limit");
-        assert!(error.contains("no Aggregate TopN producer"), "{error}");
-    }
-
-    /// The channel accepts the union of what its producers send, once each
-    /// and in one fixed order, so two plans with the same producers describe
-    /// the same channel.
-    #[test]
-    fn a_channel_accepts_each_contribution_kind_its_producers_send_once() {
-        let mut second = join_build_producer();
-        second.contribution_kinds = Box::from([
-            PhysicalContributionKind::ProducerClosed,
-            PhysicalContributionKind::ValueDomainDelta,
-            PhysicalContributionKind::FinalOrderedHullShard,
-        ]);
-        let filter = membership_filter(vec![join_build_producer(), second]);
-
-        let kinds = completed_contribution_kinds(&filter)
-            .into_iter()
-            .map(|kind| format!("{kind:?}"))
-            .collect::<Vec<_>>();
-        assert_eq!(
-            kinds,
-            vec![
-                "ValueDomainDelta".to_string(),
-                "FinalDomainShard".to_string(),
-                "TopKSummary".to_string(),
-                "ProducerClosed".to_string(),
-            ],
-            "an ordered-hull shard is what the runtime calls a top-k summary"
-        );
     }
 
     /// A join build key names an equality witness; deployment names the key

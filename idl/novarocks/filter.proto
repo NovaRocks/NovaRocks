@@ -87,22 +87,15 @@ message RuntimeFilterEnvelopeResponse {
   string rejection_reason = 3;
 }
 
-// Query-scoped lifetimes and reliable-transport limits installed before any
-// fragment is submitted. Every duration and limit is required to be nonzero.
+// How one participant retries an envelope, installed before any fragment is
+// submitted. Every value is required to be nonzero.
 message RuntimeFilterQueryLifecycleOptions {
-  uint64 delivery_expire_ms = 1;
-  uint64 query_expire_ms = 2;
+  reserved 1, 2, 6, 7;
+  reserved "delivery_expire_ms", "query_expire_ms", "transport_max_pending_entries",
+      "transport_max_pending_bytes";
   uint64 transport_retry_interval_ms = 3;
   uint64 transport_max_attempts = 4;
   uint64 transport_deadline_ms = 5;
-  uint64 transport_max_pending_entries = 6;
-  uint64 transport_max_pending_bytes = 7;
-}
-
-enum RuntimeFilterLifecycle {
-  RUNTIME_FILTER_LIFECYCLE_UNSPECIFIED = 0;
-  RUNTIME_FILTER_LIFECYCLE_COMPLETE_ONCE = 1;
-  RUNTIME_FILTER_LIFECYCLE_MONOTONIC_UPDATES = 2;
 }
 
 message RuntimeFilterCoverage {
@@ -124,22 +117,8 @@ message RuntimeFilterCoverageAnyOf {
 message RuntimeFilterPolicyRequirement {
   uint64 max_contribution_bytes = 1;
   uint64 max_artifact_bytes = 2;
-  uint64 deadline_ms = 3;
-  uint32 max_retries = 4;
-}
-
-message RuntimeFilterCoreBudget {
-  uint64 max_reducer_bytes = 1;
-}
-
-message RuntimeFilterMaterializationPolicy {
-  uint64 bloom_bits_per_key = 1;
-  uint32 bloom_hash_count = 2;
-  uint64 bloom_seed = 3;
-  uint32 bloom_algorithm_version = 4;
-  uint64 max_total_retained_bytes = 5;
-  uint64 max_scratch_bytes_per_job = 6;
-  uint64 max_concurrent_jobs = 7;
+  reserved 3, 4;
+  reserved "deadline_ms", "max_retries";
 }
 
 enum RuntimeFilterArtifactKind {
@@ -211,15 +190,12 @@ message RuntimeFilterLogicalDomain {
 message RuntimeFilterChannelDeployment {
   uint32 channel_id = 1;
   RuntimeFilterLogicalDomain logical_domain = 2;
-  RuntimeFilterLifecycle lifecycle = 3;
+  reserved 3, 6, 7, 8, 10, 11;
+  reserved "lifecycle", "reduction", "allowed_contribution_kinds", "completion_requirement",
+      "core_budget", "materialization_policy";
   RuntimeFilterCoverage availability_coverage = 4;
   RuntimeFilterCoverage terminal_coverage = 5;
-  novarocks.plan.RuntimeFilterReductionContract reduction = 6;
-  repeated novarocks.plan.RuntimeFilterContributionKind allowed_contribution_kinds = 7;
-  novarocks.plan.RuntimeFilterCompletionRequirement completion_requirement = 8;
   RuntimeFilterPolicyRequirement policy = 9;
-  RuntimeFilterCoreBudget core_budget = 10;
-  RuntimeFilterMaterializationPolicy materialization_policy = 11;
   repeated RuntimeFilterProducerDeployment producers = 12;
   repeated RuntimeFilterConsumerDeployment consumers = 13;
   repeated RuntimeFilterOutboundMaterializationGroup outbound_materialization_groups = 14;

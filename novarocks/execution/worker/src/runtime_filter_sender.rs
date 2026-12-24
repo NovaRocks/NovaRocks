@@ -19,7 +19,7 @@
 
 use crate::runtime_filter_envelope::{WorkerRpcRouteIdentity, WorkerRuntimeFilterEnvelope};
 use novarocks_worker::{
-    FilterSenders, ReliableTransportPolicy,
+    FilterSenders,
     runtime_filter::{
         domain::{BackendAcceptStatus, BackendRemoteRoute},
         participant::RuntimeFilterMemoryDelivery,
@@ -79,8 +79,6 @@ pub struct WorkerRuntimeFilterRetryPolicy {
     retry_interval: Duration,
     max_attempts: u32,
     deadline: Duration,
-    max_pending_entries: usize,
-    max_pending_bytes: usize,
 }
 
 impl WorkerRuntimeFilterRetryPolicy {
@@ -88,15 +86,8 @@ impl WorkerRuntimeFilterRetryPolicy {
         retry_interval: Duration,
         max_attempts: u32,
         deadline: Duration,
-        max_pending_entries: usize,
-        max_pending_bytes: usize,
     ) -> Result<Self, WorkerRuntimeFilterUnaryError> {
-        if retry_interval.is_zero()
-            || max_attempts == 0
-            || deadline.is_zero()
-            || max_pending_entries == 0
-            || max_pending_bytes == 0
-        {
+        if retry_interval.is_zero() || max_attempts == 0 || deadline.is_zero() {
             return Err(WorkerRuntimeFilterUnaryError::contract(
                 "runtime filter retry policy values must be non-zero",
             ));
@@ -105,31 +96,20 @@ impl WorkerRuntimeFilterRetryPolicy {
             retry_interval,
             max_attempts,
             deadline,
-            max_pending_entries,
-            max_pending_bytes,
         })
     }
-}
 
-impl ReliableTransportPolicy for WorkerRuntimeFilterRetryPolicy {
-    fn retry_interval(self) -> Duration {
+    pub const fn retry_interval(self) -> Duration {
         self.retry_interval
     }
 
-    fn max_attempts(self) -> u32 {
+    /// Includes the first send.
+    pub const fn max_attempts(self) -> u32 {
         self.max_attempts
     }
 
-    fn deadline(self) -> Duration {
+    pub const fn deadline(self) -> Duration {
         self.deadline
-    }
-
-    fn max_pending_entries(self) -> usize {
-        self.max_pending_entries
-    }
-
-    fn max_pending_bytes(self) -> usize {
-        self.max_pending_bytes
     }
 }
 

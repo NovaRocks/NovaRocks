@@ -55,22 +55,6 @@ impl ResolvedQueryOptions {
         }
     }
 
-    pub fn runtime_filter_lifecycle(
-        &self,
-        query_expire: std::time::Duration,
-    ) -> RuntimeFilterLifecycleView {
-        let delivery_expire = self
-            .runtime
-            .query_delivery_timeout
-            .map_or(query_expire, |seconds| {
-                std::time::Duration::from_secs(seconds.max(1) as u64).min(query_expire)
-            });
-        RuntimeFilterLifecycleView {
-            delivery_expire,
-            query_expire,
-        }
-    }
-
     /// Frozen execution options exposed to the Coordinator only for its
     /// role-owned RPC wire projection.  This does not provide lifecycle
     /// construction or a mutable execution handle.
@@ -115,8 +99,6 @@ fn reconstruct_runtime_query_options(options: &QueryOptions) -> RuntimeQueryOpti
     RuntimeQueryOptions {
         query_max_run_time_ms: src.query_max_run_time_ms,
         query_deadline: None,
-        query_delivery_timeout: (src.query_delivery_timeout > 0)
-            .then_some(src.query_delivery_timeout),
         enable_profile: src.enable_profile,
         runtime_profile_report_interval: (src.runtime_profile_report_interval > 0)
             .then_some(src.runtime_profile_report_interval),
@@ -155,22 +137,6 @@ pub struct SubmissionOptionsView {
 impl SubmissionOptionsView {
     pub const fn pipeline_dop(self) -> i32 {
         self.pipeline_dop
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RuntimeFilterLifecycleView {
-    delivery_expire: std::time::Duration,
-    query_expire: std::time::Duration,
-}
-
-impl RuntimeFilterLifecycleView {
-    pub const fn delivery_expire(self) -> std::time::Duration {
-        self.delivery_expire
-    }
-
-    pub const fn query_expire(self) -> std::time::Duration {
-        self.query_expire
     }
 }
 

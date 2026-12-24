@@ -163,15 +163,6 @@ impl rf::RuntimeFilterSession for ScanSession {
     > {
         panic!("consumer-only session")
     }
-    fn open_final_domain_completion(
-        &self,
-        _: rf::RuntimeFilterFinalDomainOpenRequest,
-    ) -> Result<
-        rf::RuntimeFilterBindOutcome<rf::SharedRuntimeFilterFinalDomainCompletion>,
-        rf::RuntimeFilterContractViolation,
-    > {
-        panic!("consumer-only session")
-    }
     fn subscribe(
         &self,
         request: rf::RuntimeFilterSubscriptionRequest,
@@ -620,53 +611,6 @@ fn compiled_ordered_scan_query_failure_publishes_no_effect_and_real_bind_refusal
         error.cause()
     );
     c.finish();
-}
-
-#[test]
-fn compiled_ordered_scan_guard_refuses_a_legal_topk_reduction_without_rewriting_it() {
-    use novarocks_local_program::{FilterReduction, StaticFilterConsumer};
-    use std::num::NonZeroU32;
-
-    let fixture = ordered_fixture();
-    let scans = fixture
-        .program
-        .graph()
-        .nodes()
-        .iter()
-        .filter_map(|node| match node.kind() {
-            ProgramNodeKind::Scan {
-                runtime_filters, ..
-            } => Some(runtime_filters),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(scans.len(), 1);
-    assert_eq!(scans[0].len(), 1);
-    let original = &scans[0][0].consumer;
-    CompiledOrderedScanFactory::validate_binding(original).unwrap();
-    let reduction = FilterReduction::MergeTopKSummary {
-        k: NonZeroU32::new(2).unwrap(),
-    };
-    // This is a legal frozen consumer declaration, not a forged LocalProgram.
-    // The constructor uses this same guard; this leaf test does not qualify a
-    // TopK producer, subscription or runtime implementation.
-    let topk = StaticFilterConsumer::try_new(
-        original.binding_id(),
-        original.channel_id(),
-        original.activation(),
-        original.contract().clone(),
-        reduction,
-    )
-    .unwrap();
-    assert_eq!(topk.reduction(), reduction);
-    let error = CompiledOrderedScanFactory::validate_binding(&topk).unwrap_err();
-    assert!(matches!(
-        error.cause(),
-        ExecutionFailureCause::Kernel(KernelFailure::InvalidProgram(detail))
-        if detail.message() == "compiled ordered Scan does not support this frozen reduction; TightenOrderedBound is required"
-    ));
-    assert_eq!(topk.reduction(), reduction);
-    assert_eq!(topk.contract(), original.contract());
 }
 
 #[path = "compiled_ordered_source_tests.rs"]

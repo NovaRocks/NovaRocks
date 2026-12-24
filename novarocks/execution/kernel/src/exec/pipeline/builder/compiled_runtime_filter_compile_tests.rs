@@ -741,18 +741,6 @@ impl execution::RuntimeFilterSession for LoopbackSession {
             ),
         ))
     }
-
-    fn open_final_domain_completion(
-        &self,
-        _: execution::RuntimeFilterFinalDomainOpenRequest,
-    ) -> Result<
-        execution::RuntimeFilterBindOutcome<execution::SharedRuntimeFilterFinalDomainCompletion>,
-        execution::RuntimeFilterContractViolation,
-    > {
-        Err(unauthorized(
-            "the loopback session has no final-domain completion",
-        ))
-    }
 }
 
 /// Every runtime-filter row effect the fragment reported.

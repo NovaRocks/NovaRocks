@@ -252,7 +252,6 @@ struct CoordinatorExecutionRuntimeOwner {
 /// the immutable role-product graph, never by the lifecycle Host.
 #[derive(Clone, Copy)]
 struct CoordinatorQueryRuntimeConfig {
-    runtime_filter_worker_count: NonZeroUsize,
     task_update_retry_policy: TaskUpdateRetryPolicy,
     split_initial_wait_cap: Duration,
 }
@@ -860,7 +859,6 @@ pub struct CoordinatorExecutionConfig {
     capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
     #[cfg(novarocks_dev_controls)]
     test_session: Option<crate::test_session::CoordinatorTestSessionConfig>,
-    runtime_filter_worker_count: NonZeroUsize,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
     /// The one static carrier every completed plan of this process is frozen
@@ -913,7 +911,6 @@ impl CoordinatorExecutionConfig {
     }
 
     pub fn new(
-        runtime_filter_worker_count: NonZeroUsize,
         function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
         logical_runtime: CoordinatorLogicalExecutionRuntimeConfig,
         constant_policy: novarocks_functions::ConstantValidation,
@@ -924,7 +921,6 @@ impl CoordinatorExecutionConfig {
         Self {
             #[cfg(novarocks_dev_controls)]
             test_session: None,
-            runtime_filter_worker_count,
             function_catalog,
             constant_policy,
             static_plan_carrier,
@@ -970,12 +966,10 @@ impl CoordinatorExecutionConfig {
     #[doc(hidden)]
     #[cfg(test)]
     pub fn new_for_test(
-        runtime_filter_worker_count: NonZeroUsize,
         function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
         constant_policy: novarocks_functions::ConstantValidation,
     ) -> Self {
         Self::new(
-            runtime_filter_worker_count,
             function_catalog,
             CoordinatorLogicalExecutionRuntimeConfig::for_test(),
             constant_policy,
@@ -1301,7 +1295,6 @@ impl CoordinatorApplicationHost {
                 catalog_prune: execution.catalog_prune.clone(),
             }),
             query_runtime: CoordinatorQueryRuntimeConfig {
-                runtime_filter_worker_count: execution.runtime_filter_worker_count,
                 task_update_retry_policy: execution.task_update_retry_policy,
                 split_initial_wait_cap: execution.connector_split_initial_dynamic_filter_wait_cap,
             },
@@ -1871,7 +1864,6 @@ impl CoordinatorApplicationHost {
             topology as novarocks_query::api::WorkerProcessObservationService,
             self.data_runtime.clone(),
             self.execution_process(),
-            config.runtime_filter_worker_count,
             config.task_update_retry_policy,
             config.split_initial_wait_cap,
             self.execution_runtime_owner.lifecycle_diagnostics(),
@@ -2375,7 +2367,6 @@ mod tests {
         let mut host = CoordinatorApplicationHost::open_with_role_factories(
             &mut host_receiving_11,
             CoordinatorExecutionConfig::new_for_test(
-                NonZeroUsize::new(1).unwrap(),
                 std::sync::Arc::new(
                     crate::fixtures::functions::identity_only()
                         .metadata()
@@ -2486,7 +2477,6 @@ mod tests {
         let mut host = CoordinatorApplicationHost::open_with_role_factories(
             &mut host_receiving_10,
             CoordinatorExecutionConfig::new_for_test(
-                NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
                 std::sync::Arc::new(
                     crate::fixtures::functions::identity_only()
                         .metadata()

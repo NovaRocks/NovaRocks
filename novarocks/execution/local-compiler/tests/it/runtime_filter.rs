@@ -41,7 +41,7 @@ use novarocks_local_compiler::{
 };
 use novarocks_local_program::{
     BindingRequirement, FilterConsumerActivation, FilterNullSemantics, FilterProducerKind,
-    FilterReduction, LocalProgram, ProgramNodeId, ProgramNodeKind, StaticFilterContract,
+    LocalProgram, ProgramNodeId, ProgramNodeKind, StaticFilterContract,
 };
 use novarocks_physical_plan::{FragmentPackage, NodeId, *};
 use novarocks_scalar_types::{
@@ -155,7 +155,6 @@ fn assert_producer(program: &LocalProgram, binding: u32, null_semantics: FilterN
     assert_eq!(producer.producer.binding_id(), binding);
     assert_eq!(producer.producer.channel_id(), FILTER.get());
     assert_eq!(producer.producer.kind(), FilterProducerKind::Membership);
-    assert_eq!(producer.producer.reduction(), FilterReduction::SetUnion);
     assert_eq!(producer.producer.contract(), &membership(null_semantics));
     // The producer borrows the actual build-key root, with no extra scalar occurrence.
     let (unit, root) = crate::units::compiled_root(program, producer.expr_id);
@@ -199,7 +198,10 @@ fn assert_consumer_activation(
     assert_eq!(consumer.consumer.binding_id(), binding);
     assert_eq!(consumer.consumer.channel_id(), FILTER.get());
     assert_eq!(consumer.consumer.activation(), activation);
-    assert_eq!(consumer.consumer.reduction(), FilterReduction::SetUnion);
+    assert!(matches!(
+        consumer.consumer.contract(),
+        StaticFilterContract::Membership { .. }
+    ));
     assert_eq!(consumer.consumer.contract(), &membership(null_semantics));
     // The frozen dynamic filter stays with the compiled seal: it names the
     // consumer's channel over the column its key reads.
@@ -379,7 +381,10 @@ fn runtime_filter_shapes_outside_m1_are_refused_by_name() {
         consumer.consumer.activation(),
         FilterConsumerActivation::BlockingSnapshot
     );
-    assert_eq!(consumer.consumer.reduction(), FilterReduction::SetUnion);
+    assert!(matches!(
+        consumer.consumer.contract(),
+        StaticFilterContract::Membership { .. }
+    ));
     assert_eq!(
         consumer.consumer.contract(),
         &membership(FilterNullSemantics::NeverMatches)
@@ -1023,7 +1028,10 @@ fn complete_once_downgraded_scan_and_probe_keep_their_original_sites() {
             assert_eq!(site.consumer.activation(), expected);
             assert_eq!(site.consumer.binding_id(), 2);
             assert_eq!(site.consumer.channel_id(), FILTER.get());
-            assert_eq!(site.consumer.reduction(), FilterReduction::SetUnion);
+            assert!(matches!(
+                site.consumer.contract(),
+                StaticFilterContract::Membership { .. }
+            ));
             assert_eq!(
                 site.consumer.contract(),
                 &membership(FilterNullSemantics::NeverMatches)
