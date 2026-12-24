@@ -159,6 +159,8 @@ impl Writer {
                 execution,
                 active.statement.clone(),
             )));
+            // Activation may read the clock after this turn began.
+            self.now = self.now.max(active.core.now());
             let membership = active.initial_membership.clone();
             self.attempt_input(AttemptInput::Bootstrap)?;
             self.attempt_input(AttemptInput::Membership(membership))?;

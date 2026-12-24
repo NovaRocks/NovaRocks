@@ -18,6 +18,10 @@
 //! Cancellation closes business authority even if the activation result arrives later.
 
 use super::{fixtures::Logical, *};
+use crate::{
+    coordination::supervision::tests::Rig,
+    rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback},
+};
 use novarocks_logical_execution::{
     effect::{BackendEffect, LogicalEffectBody},
     input::{ActionResult, BackendFact},
@@ -52,4 +56,28 @@ fn cancellation_during_activation_does_not_start_the_attempt_or_replace_the_caus
         )));
         assert!(!script.core.facts().retirable());
     }
+}
+
+/// Activation reads the shared clock on another thread. Its reading can be
+/// later than the one the writer took before receiving the activated attempt.
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_attempt_activated_after_the_writer_read_its_clock_still_runs() {
+    let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
+    let mut rig = Rig::from_parts(data, Loopback::start().await);
+    let mut case = rig.start(None).await;
+    rig.worker(&case);
+    case.slot().slot.with_prepared(|material| {
+        let later = material
+            .core
+            .now()
+            .saturating_add(std::time::Duration::from_millis(1));
+        material.core.drive(later).unwrap();
+    });
+    case.launch();
+    let response = tokio::time::timeout(std::time::Duration::from_secs(8), case.response())
+        .await
+        .expect("original response");
+    assert!(response.is_ok(), "{response:?}");
+    rig.finish(case, false).await;
+    rig.drain(false).await;
 }

@@ -317,6 +317,10 @@ impl Core {
             }),
         });
     }
+    /// The latest time this attempt has observed, starting at its activation.
+    pub const fn now(&self) -> Time {
+        self.now
+    }
     /// A failed local reader cannot be recovered by reopening a remote subscription.
     pub fn reader_failed(&mut self, failure: crate::failure::HostProjectedFailure) {
         self.fail(AttemptFailure::Host(failure));
