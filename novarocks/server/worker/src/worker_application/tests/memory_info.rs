@@ -781,7 +781,8 @@ async fn an_announced_shutdown_keeps_process_memory_protection() {
         assert_eq!(protection.outcome, ProcessMemoryOutcome::Submitted);
         assert_eq!(protection.selected.expect("selected Task").task, task);
         await_root_status(&mut data, &create, task, Idempotent, |status| {
-            if is_live(status) {
+            // The Task reports Failing until its own work has exited.
+            if is_live(status) || status.state() == protocol::TaskState::Failing {
                 return false;
             }
             assert_eq!(status.state(), protocol::TaskState::Failed, "{status:?}");
