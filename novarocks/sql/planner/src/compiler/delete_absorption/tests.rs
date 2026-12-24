@@ -30,7 +30,17 @@ use arrow::datatypes::DataType;
 use novarocks_catalog_types::schema::ColumnDef;
 
 fn probe(predicate: &str) -> DeleteAbsorption {
+    probe_with_calendar_rule(predicate, true)
+}
+
+fn probe_with_calendar_rule(predicate: &str, enabled: bool) -> DeleteAbsorption {
     let installation = installation![Numeric, Value, Conversion, Text, Temporal, Conservative];
+    let mut optimizer_settings = crate::optimizer::options::SessionOptimizerSettings::default();
+    if !enabled {
+        optimizer_settings
+            .disabled_rules
+            .push("RewriteCalendarPreimage".into());
+    }
 
     let control = SqlCompileControl::unbounded();
     let request = SqlDmlCatalogPreparation::try_new(
@@ -40,7 +50,7 @@ fn probe(predicate: &str) -> DeleteAbsorption {
         SqlSessionContext {
             current_catalog: Some("ice".into()),
             current_database: "db".into(),
-            optimizer_settings: Default::default(),
+            optimizer_settings,
             sql_semantics: Default::default(),
         },
         control.clone(),
@@ -183,6 +193,24 @@ fn delete_probes_accept_actual_values_from_nullable_constants() {
             Some(&Domain::single_value(value).unwrap()),
             "{predicate}"
         );
+    }
+}
+
+#[test]
+fn calendar_probe_uses_its_own_rule_settings_and_lexical_factory() {
+    for enabled in [true, false] {
+        let DeleteAbsorption::Filter(need) = probe_with_calendar_rule("year(dt) = 1995", enabled)
+        else {
+            panic!("expected an exact year domain")
+        };
+        assert_eq!(need.predicates().len(), if enabled { 2 } else { 1 });
+        assert!(matches!(
+            probe_with_calendar_rule(
+                "year(CASE WHEN id = 1 THEN dt ELSE DATE '1994-12-31' END) = 1995",
+                enabled,
+            ),
+            DeleteAbsorption::RowLevel
+        ));
     }
 }
 

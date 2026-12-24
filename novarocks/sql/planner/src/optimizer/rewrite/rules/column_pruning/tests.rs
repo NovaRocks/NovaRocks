@@ -106,7 +106,8 @@ fn make_scan(cols: &[(ColumnId, &str)]) -> LogicalPlanNode {
 
 fn run_pipeline(plan: LogicalPlanNode) -> LogicalPlanNode {
     let pipeline = query_rewrite_pipeline();
-    let mut ctx = RewriteContext::for_query(["FoldConstant".into()]);
+    let mut ctx =
+        RewriteContext::for_query(["FoldConstant".into(), "RewriteCalendarPreimage".into()]);
     ctx.set_query_stats_input(
         crate::optimizer::stats_input::OptimizerStatsInput::from_test_table_statistics(
             &HashMap::new(),

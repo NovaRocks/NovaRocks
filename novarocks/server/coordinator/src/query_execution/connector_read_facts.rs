@@ -2385,6 +2385,7 @@ fn connector_constraint(
     )
 }
 
+// Design: ADR-0379 (docs/adr/ADR-0379-bind-function-preimages-and-decide-scan-residuals-in-fe.md)
 /// Whether the connector consumed the entire offer and SQL can prove each
 /// offered occurrence in its original expression. Callers that require the
 /// original WHERE must separately prove that every original atom was offered.

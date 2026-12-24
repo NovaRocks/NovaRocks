@@ -19,6 +19,7 @@
 //! expression or constructing a connector constraint. A direct column
 //! remains the responsibility of the ordinary domain translator.
 
+// Design: ADR-0379 (docs/adr/ADR-0379-bind-function-preimages-and-decide-scan-residuals-in-fe.md)
 #[cfg(test)]
 mod tests;
 mod view;
