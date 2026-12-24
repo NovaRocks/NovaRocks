@@ -365,6 +365,11 @@ fn add_filter_group_propagates_column_statistics() {
         .logical_props
         .as_ref()
         .expect("filter group must have logical_props");
+    assert_eq!(filter_props.row_count, 2.);
+    assert_eq!(
+        filter_props.column_statistics[&ColumnId::new_for_test(1)].trusted_ndv_value(),
+        Some(1.)
+    );
     assert!(
         !filter_props.column_statistics.is_empty(),
         "column_statistics must not be empty after add_filter_group"

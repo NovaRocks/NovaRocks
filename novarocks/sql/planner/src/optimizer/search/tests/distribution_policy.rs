@@ -311,3 +311,83 @@ fn only_the_missing_partition_incurs_an_additional_exchange() {
         assert_eq!(extra, if reuse { 0. } else { 90. });
     }
 }
+
+#[test]
+fn automatic_broadcast_uses_filtered_evidence_even_when_costs_are_lower() {
+    use crate::common::{BinOp, LiteralValue};
+    use crate::optimizer::memo::LogicalProperties;
+    use crate::optimizer::scalar::HashableLiteral;
+    use crate::optimizer::statistics::{ColumnStatistic, GroundedColumn};
+    use arrow::datatypes::DataType;
+    use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
+
+    for (op, rows, d, estimate, grounded, eligible) in [
+        (
+            BinOp::Eq,
+            120_000_000.,
+            Some(10.),
+            97_200_000.,
+            108_000_000.,
+            false,
+        ),
+        (
+            BinOp::Lt,
+            2_000_000_000.,
+            Some(2.),
+            18_000_000_000.,
+            18_000_000_000.,
+            false,
+        ),
+        (BinOp::Lt, 2_000_000_000., None, 180_000., 180_000., true),
+    ] {
+        let (mut memo, root, _, right) = fixture(JoinKind::Inner);
+        let props = memo.groups[right].logical_props.as_ref().unwrap();
+        let outputs = props.output_columns.clone();
+        let mut stats = props.statistics();
+        stats.output_row_count = rows;
+        stats.grounded_rows = GroundedRows::Known(rows);
+        let id = ColumnId(10_000);
+        let mut stat = ColumnStatistic::for_type(&DataType::Int64);
+        if let Some(n) = d {
+            stat = stat.with_known_ndv(
+                n,
+                Confidence::Exact,
+                crate::optimizer::stats_input::StatsSource::TestFixture,
+            );
+        }
+        stat.nulls_estimated = true;
+        stat.nulls_fraction = if op == BinOp::Eq { 0.1 } else { 0. };
+        stat.min_value = 0.;
+        stat.max_value = 1_000_000.;
+        stat.grounded = GroundedColumn {
+            ndv: d,
+            nulls: (op == BinOp::Lt).then_some(0.),
+            bounds: Some((0., 1_000_000.)),
+        };
+        stats.column_statistics.insert(id, stat);
+        let k = memo.scalars.intern(
+            crate::optimizer::scalar::ScalarNode::ColumnRef(id),
+            FunctionValueType::new(DataType::Int64, true),
+        );
+        let v = memo.scalars.intern(
+            crate::optimizer::scalar::ScalarNode::Literal(HashableLiteral(LiteralValue::Int(10))),
+            FunctionValueType::new(DataType::Int64, false),
+        );
+        let pred = memo
+            .scalars
+            .test_intern_operator(op, k, v, DecimalOverflowPolicy::OutputNull);
+        let ctx =
+            SearchContext::new_with_options_for_test(empty_stats_input(), CostOptions::default());
+        let mut work = CompileCheckpoints::try_new(ctx.control, CompilePhase::Validate).unwrap();
+        let stats =
+            crate::optimizer::stats::filter_statistics(&memo.scalars, stats, &[pred], &mut work)
+                .unwrap();
+        assert!((stats.output_row_count * stats.avg_row_size() - estimate).abs() < 0.001);
+        assert!((crate::optimizer::cost::grounded_bytes(&stats).unwrap() - grounded).abs() < 0.001);
+        memo.groups[right].logical_props = Some(LogicalProperties::from_statistics(outputs, stats));
+        let choices =
+            distribution::candidates(&ctx, &memo, root, &PhysicalPropertySet::any(), &mut work)
+                .unwrap();
+        assert_eq!(choices[0].iter().any(|c| c.decision.is_some()), eligible);
+    }
+}

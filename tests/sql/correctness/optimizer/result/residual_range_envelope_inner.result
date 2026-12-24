@@ -1,51 +1,35 @@
 -- query 5
 -- types	varchar
 Explain String
-RUNTIME FILTER GRAPH
-  dynamic filter channel 1
-    producer binding 1, fragment = 1, node = 2, expr = (l.k)
-    consumer binding 1, fragment = 1, node = 3, expr = (r.k), activation = BlockingSnapshot
-  dynamic filter channel 2
-    producer binding 2, fragment = 1, node = 2, expr = (l.score)
-    consumer binding 2, fragment = 1, node = 3, expr = (r.score), activation = BlockingSnapshot
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:GATHER stats={rows=11212646}
+0:GATHER stats={rows=23874316}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
-  STAGE PLACEMENT: scan-work
+  STAGE PLACEMENT: follow-sources([2,3])
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:PROJECT [l.payload, r.payload] stats={rows=11212646}
-  2:HASH JOIN (BROADCAST, INNER, eq: [r.k = l.k, r.score = l.score]) bcast_verdict=feasible stats={rows=11212646}
-    3:SCAN ${case_db}.residual_rng_r (alias=r) stats={rows=20250}
-         TABLE: ${case_db}.residual_rng_r
-         connector-filter scan=cr0 disposition=pruning-only
-           connector-constraint occurrence=0 column=score ordinal=1 values=[10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-           connector-constraint occurrence=1 column=score ordinal=1 values=(-inf,40] null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-           connector-constraint occurrence=2 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-           connector-constraint occurrence=3 column=score ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-         columns: k, score, payload
-         min-max stats
-         predicates: 10 <= r.score AND r.score <= 40 AND r.k IS NOT NULL AND r.score IS NOT NULL
-    4:BROADCAST EXCHANGE stats={rows=8859}
+1:PROJECT [l.payload, r.payload] stats={rows=23874316}
+  2:HASH JOIN (PARTITIONED, INNER, eq: [l.k = r.k, l.score = r.score]) stats={rows=23874316}
+    3:HASH EXCHANGE stats={rows=16106}
+    4:HASH EXCHANGE stats={rows=23717}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 4
-    PARTITION: BROADCAST
-5:SCAN ${case_db}.residual_rng_l (alias=l) stats={rows=8859}
+    EXCHANGE ID: 3
+    PARTITION: HASH_PARTITIONED (l.k, l.score)
+5:SCAN ${case_db}.residual_rng_l (alias=l) stats={rows=16106}
      TABLE: ${case_db}.residual_rng_l
-     connector-filter scan=cr1 disposition=pruning-only
+     connector-filter scan=cr0 disposition=pruning-only
        connector-constraint occurrence=0 column=score ordinal=1 values=[10,20] U [30,40] null_allowed=false exact_eligible=false sql_guarantee=pruning-only
        connector-constraint occurrence=1 column=score ordinal=1 values=[10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
        connector-constraint occurrence=2 column=score ordinal=1 values=(-inf,40] null_allowed=false exact_eligible=true sql_guarantee=pruning-only
@@ -54,3 +38,21 @@ PLAN FRAGMENT 2
      columns: k, score, payload
      min-max stats
      predicates: 10 <= l.score AND l.score <= 20 OR 30 <= l.score AND l.score <= 40 AND 10 <= l.score AND l.score <= 40 AND l.k IS NOT NULL AND l.score IS NOT NULL
+PLAN FRAGMENT 3
+  OUTPUT EXPRS: *
+  STAGE PLACEMENT: scan-work
+  DRIVER DOMAIN: min=1, max=5, power-of-two=false
+  PARTITION: UNPARTITIONED
+  STREAM DATA SINK
+    EXCHANGE ID: 4
+    PARTITION: HASH_PARTITIONED (r.k, r.score)
+6:SCAN ${case_db}.residual_rng_r (alias=r) stats={rows=23717}
+     TABLE: ${case_db}.residual_rng_r
+     connector-filter scan=cr1 disposition=pruning-only
+       connector-constraint occurrence=0 column=score ordinal=1 values=[10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=1 column=score ordinal=1 values=(-inf,40] null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=2 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-constraint occurrence=3 column=score ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     columns: k, score, payload
+     min-max stats
+     predicates: 10 <= r.score AND r.score <= 40 AND r.k IS NOT NULL AND r.score IS NOT NULL

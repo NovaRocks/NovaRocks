@@ -126,6 +126,11 @@ fn range_stat(ndv: Option<f64>) -> ColumnStatistic {
         min_value: 0.0,
         max_value: 10.0,
         nulls_fraction: 0.2,
+        grounded: GroundedColumn {
+            ndv,
+            bounds: Some((0., 10.)),
+            nulls: Some(0.2),
+        },
         confidence: Confidence::Exact,
         ..ColumnStatistic::unknown()
     };
@@ -185,15 +190,15 @@ fn filter(memo: &mut Memo, predicate: ScalarId, child: GroupId, physical: bool) 
 fn selected_cv_filter_keeps_discrete_range_ndv_and_null_fallback_formulas() {
     for physical in [false, true] {
         for (op, ordinal, ndv, expected) in [
-            (BinOp::Eq, 1, None, 1000.0 / 11.0),
+            (BinOp::Eq, 1, None, 800.0 / 11.0),
             (BinOp::Eq, 0, None, 1.0),
-            (BinOp::Eq, 1, Some(5.0), 200.0),
-            (BinOp::Lt, 1, None, 700.0),
-            (BinOp::Le, 1, None, 800.0),
-            (BinOp::Gt, 1, None, 300.0),
-            (BinOp::Ge, 1, None, 400.0),
-            (BinOp::Eq, 2, Some(5.0), 250.0),
-            (BinOp::Lt, 2, None, 500.0),
+            (BinOp::Eq, 1, Some(5.0), 160.0),
+            (BinOp::Lt, 1, None, 560.0),
+            (BinOp::Le, 1, None, 560.0),
+            (BinOp::Gt, 1, None, 240.0),
+            (BinOp::Ge, 1, None, 240.0),
+            (BinOp::Eq, 2, Some(5.0), 1.0),
+            (BinOp::Lt, 2, None, 1.0),
         ] {
             let mut memo = Memo::new();
             let output = column(1, FunctionValueType::new(DataType::Int64, true));
@@ -278,11 +283,13 @@ fn selected_cv_scan_and_join_consume_bound_source_statistics() {
             op,
             children: vec![],
         };
-        assert_eq!(
-            derive(&expr, &memo, &stats_input, &Control::default())
+        assert!(
+            (derive(&expr, &memo, &stats_input, &Control::default())
                 .unwrap()
-                .output_row_count,
-            700.0
+                .output_row_count
+                - 560.0)
+                .abs()
+                < 1e-10
         );
     }
     let left = child(&mut memo, output, 1000.0, None);
@@ -301,11 +308,13 @@ fn selected_cv_scan_and_join_consume_bound_source_statistics() {
         }),
         children: vec![left, right],
     };
-    assert_eq!(
-        derive(&expr, &memo, &input(), &Control::default())
+    assert!(
+        (derive(&expr, &memo, &input(), &Control::default())
             .unwrap()
-            .output_row_count,
-        7000.0
+            .output_row_count
+            - 5600.0)
+            .abs()
+            < 1e-10
     );
 }
 
@@ -379,11 +388,13 @@ fn selected_cv_numeric_width_scale_and_nominal_domain_share_values_reader() {
             let predicate = binary(&mut memo, BinOp::Eq, lhs, id);
             let source = child(&mut memo, output, 1000.0, Some(5.0));
             let expr = filter(&mut memo, predicate, source, false);
-            assert_eq!(
-                derive(&expr, &memo, &input(), &Control::default())
+            assert!(
+                (derive(&expr, &memo, &input(), &Control::default())
                     .unwrap()
-                    .output_row_count,
-                250.0
+                    .output_row_count
+                    - 160.0)
+                    .abs()
+                    < 1e-10
             );
         }
     }
@@ -588,6 +599,180 @@ fn selected_cv_ordinary_source_refusal_observes_tail_and_preserves_typed_primary
             };
             assert_eq!(run(&control).unwrap_err(), expected);
             assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
+        }
+    }
+}
+
+#[test]
+fn timestamp_bounds_do_not_cross_a_date_cast_or_a_project_boundary() {
+    use crate::optimizer::operator::{LimitOp, ProjectOp, ScalarProjectItem};
+    use novarocks_scalar_types::{
+        DecimalOverflowPolicy, TemporalPrecision, TemporalType, TrinoCastMode, ValueKind,
+        ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
+    };
+    let timestamp = TemporalType::Timestamp(TemporalPrecision::MICROSECONDS);
+    let ty = FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(
+            ValueKind::Temporal(timestamp),
+            true,
+            ValueTypeStorageLifetime::pure(),
+        )
+        .unwrap(),
+        ValueLayout::try_new(&timestamp.carrier(), ValueTypeStorageLifetime::pure()).unwrap(),
+    )
+    .unwrap();
+    let jan1 = 19_723;
+    let micros = |day: i32| f64::from(day) * 86_400_000_000.;
+    let dates = pool(
+        Arc::new(arrow::array::Date32Array::from(vec![jan1 + 2, jan1 + 7])),
+        ValueLogicalType::Physical,
+    );
+    let mut memo = Memo::new();
+    let ts = column(701, ty);
+    let date = column(702, FunctionValueType::new(DataType::Date32, true));
+    let source = child(&mut memo, ts.clone(), 10., None);
+    let stats = &mut memo.groups[source]
+        .logical_props
+        .as_mut()
+        .unwrap()
+        .column_statistics;
+    let stat = stats.get_mut(&ts.column_id).unwrap();
+    stat.min_value = micros(jan1);
+    stat.max_value = micros(jan1 + 10);
+    stat.grounded.bounds = Some((stat.min_value, stat.max_value));
+    stat.grounded.nulls = Some(0.);
+    stat.nulls_fraction = 0.;
+    let ts_id = column_scalar(&mut memo, &ts);
+    let lo = constant(&mut memo, dates.value(0).unwrap());
+    let hi = constant(&mut memo, dates.value(1).unwrap());
+    for cast_mode in [None, Some(TrinoCastMode::Try)] {
+        let cast = memo.scalars.intern(
+            ScalarNode::Cast {
+                child: ts_id,
+                target: DataType::Date32,
+                cast_mode,
+                decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+            },
+            date.value_type.clone(),
+        );
+        let mut group = source;
+        for op in [
+            Operator::LogicalProject(ProjectOp {
+                items: vec![ScalarProjectItem {
+                    expr: cast,
+                    output_column_id: date.column_id,
+                    output_name: "d".into(),
+                    expr_display: None,
+                }],
+                output_qualifier: None,
+            }),
+            Operator::LogicalLimit(LimitOp {
+                limit: Some(10),
+                offset: None,
+            }),
+        ] {
+            let expr = MExpr {
+                id: memo.next_expr_id(),
+                op,
+                children: vec![group],
+            };
+            let stats = derive(&expr, &memo, &input(), &Control::default()).unwrap();
+            let d = &stats.column_statistics[&date.column_id];
+            assert!(!d.min_value.is_finite() && !d.max_value.is_finite());
+            assert!(d.grounded.bounds.is_none() && d.grounded.nulls.is_none());
+            assert_eq!(d.nulls_estimated, cast_mode.is_none());
+            group = memo.new_group(expr);
+            memo.groups[group].logical_props = Some(LogicalProperties::from_statistics(
+                vec![date.clone()],
+                stats,
+            ));
+        }
+        let projected = column_scalar(&mut memo, &date);
+        for (expr, input_group) in [(cast, source), (projected, group)] {
+            let left = binary(&mut memo, BinOp::Ge, expr, lo);
+            let right = binary(&mut memo, BinOp::Lt, expr, hi);
+            let predicate = memo.scalars.intern(
+                ScalarNode::BooleanConnective {
+                    op: crate::common::BooleanOp::And,
+                    left,
+                    right,
+                },
+                FunctionValueType::new(DataType::Boolean, true),
+            );
+            let f = filter(&mut memo, predicate, input_group, false);
+            let stats = derive(&f, &memo, &input(), &Control::default()).unwrap();
+            assert_eq!(stats.output_row_count, 2.5);
+            assert_eq!(stats.grounded_rows.value(), Some(10.));
+        }
+    }
+}
+
+#[test]
+fn date_ranges_use_day_lengths_for_selected_constants_and_literal_endpoints() {
+    use chrono::NaiveDate;
+    let day = |year, month, day| {
+        let date = NaiveDate::from_ymd_opt(year, month, day).unwrap();
+        (date - NaiveDate::from_ymd_opt(1970, 1, 1).unwrap()).num_days() as i32
+    };
+    let first = day(1992, 1, 2);
+    let last = day(1998, 12, 1);
+    let mut memo = Memo::new();
+    let date = column(701, FunctionValueType::new(DataType::Date32, true));
+    let id = column_scalar(&mut memo, &date);
+    for (low, high, days) in [
+        (day(1995, 1, 1), day(1996, 1, 1), 365.),
+        (day(1997, 2, 1), day(1997, 3, 1), 28.),
+    ] {
+        let dates = pool(
+            Arc::new(arrow::array::Date32Array::from(vec![first, high, low])),
+            ValueLogicalType::Physical,
+        );
+        for folded in [false, true] {
+            let [lo, hi] = [(low, 2), (high, 1)].map(|(value, ordinal)| {
+                if folded {
+                    constant(&mut memo, dates.value(ordinal).unwrap())
+                } else {
+                    memo.scalars.intern(
+                        ScalarNode::Literal(crate::optimizer::scalar::HashableLiteral(
+                            LiteralValue::Int(i64::from(value)),
+                        )),
+                        date.value_type.clone(),
+                    )
+                }
+            });
+            let ge = binary(&mut memo, BinOp::Ge, id, lo);
+            let lt = binary(&mut memo, BinOp::Lt, id, hi);
+            for (bounded, ndv) in [(true, Some(2526.)), (true, None), (false, Some(2526.))] {
+                let mut stat = range_stat(ndv);
+                stat.grounded.nulls = Some(0.);
+                stat.nulls_fraction = 0.;
+                stat.min_value = if bounded {
+                    f64::from(first)
+                } else {
+                    f64::NEG_INFINITY
+                };
+                stat.max_value = if bounded {
+                    f64::from(last)
+                } else {
+                    f64::INFINITY
+                };
+                stat.grounded.bounds = bounded.then_some((stat.min_value, stat.max_value));
+                let mut stats = Statistics {
+                    output_row_count: 2525.,
+                    grounded_rows: GroundedRows::known(2525.),
+                    column_statistics: HashMap::from([(date.column_id, stat)]),
+                    ..Default::default()
+                };
+                let control = Control::default();
+                let mut work =
+                    CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+                stats = filter_statistics(&memo.scalars, stats, &[ge, lt], &mut work).unwrap();
+                work.finish().unwrap();
+                let expected = if bounded { days } else { 2525. * 0.25 };
+                assert!((stats.output_row_count - expected).abs() < 1e-8);
+                let grounded = if bounded { days } else { 2525. };
+                assert!((stats.grounded_rows.value().unwrap() - grounded).abs() < 1e-8);
+            }
         }
     }
 }

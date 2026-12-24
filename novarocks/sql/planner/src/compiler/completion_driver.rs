@@ -27,8 +27,9 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+use crate::planning::statistics_bounds::statistics_metrics;
+#[cfg(test)]
 use arrow::datatypes::DataType;
-use novarocks_connector_types::StatisticsMetric;
 use novarocks_physical_plan::{ConnectorReadOccurrenceId, PipelineDopDomain, PlanVersionId};
 
 use super::completion::{
@@ -908,48 +909,6 @@ fn same_statistics_table(left: &TableDef, right: &TableDef) -> bool {
     left_source.binding == right_source.binding
         && left_source.table == right_source.table
         && left.columns == right.columns
-}
-
-fn statistics_metrics(
-    columns: &[novarocks_catalog_types::schema::ColumnDef],
-) -> Box<[StatisticsMetric]> {
-    let mut metrics = Vec::with_capacity(1 + columns.len().saturating_mul(5));
-    metrics.push(StatisticsMetric::RowCount);
-    for column in columns {
-        let name = Arc::<str>::from(column.name.as_str());
-        metrics.push(StatisticsMetric::NullCount {
-            column: Arc::clone(&name),
-        });
-        if statistics_scalar_bounds_supported(&column.data_type) {
-            metrics.push(StatisticsMetric::Minimum {
-                column: Arc::clone(&name),
-            });
-            metrics.push(StatisticsMetric::Maximum {
-                column: Arc::clone(&name),
-            });
-        }
-        metrics.push(StatisticsMetric::AverageSize {
-            column: Arc::clone(&name),
-        });
-        metrics.push(StatisticsMetric::ThetaNdv { column: name });
-    }
-    metrics.into_boxed_slice()
-}
-
-fn statistics_scalar_bounds_supported(data_type: &DataType) -> bool {
-    matches!(
-        data_type,
-        DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::UInt8
-            | DataType::UInt16
-            | DataType::UInt32
-            | DataType::UInt64
-            | DataType::Float32
-            | DataType::Float64
-    ) || novarocks_scalar_types::is_largeint_data_type(data_type)
 }
 
 fn optimize_and_prepare_connector(

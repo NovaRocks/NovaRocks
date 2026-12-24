@@ -24,7 +24,6 @@ use crate::connector::unified_statistics::{
     ResolvedStatisticsTable, StatisticsResolutionFailure, UnifiedStatisticsResolver,
 };
 use crate::query_execution::kernels::{DmlExecutionKernel, QueryPreparationKernel};
-use arrow::datatypes::DataType;
 use novarocks_connector_types::{StatisticsMetric, StatisticsMetricRequest};
 use novarocks_sql::compiler::{StatisticsFact, StatisticsNeed};
 use novarocks_sql::planning::catalog::materialization_statistics_facts;
@@ -384,72 +383,11 @@ fn map_resolution_failure(error: StatisticsResolutionFailure) -> DmlStatisticsFa
     }
 }
 
-/// The metric set a visible-row collection may ask of these columns.
-///
-/// Every requester of a *collection* builds its request here, because a
-/// collection fails closed as a whole: `finish_visible_row` rejects the
-/// result when any requested metric produced nothing, so two requesters that
-/// disagree about what is askable do not degrade one column, they discard the
-/// table. Read paths such as `SHOW STATS FOR` are free to ask about a metric
-/// that cannot exist, since an unavailable answer is a fine answer to a
-/// question about what is known.
-pub(crate) fn visible_row_metric_request<'a>(
-    columns: impl IntoIterator<Item = (&'a str, &'a DataType)>,
-) -> Result<StatisticsMetricRequest, novarocks_connector_types::ConnectorError> {
-    let columns = columns.into_iter();
-    let mut metrics = Vec::with_capacity(1 + columns.size_hint().0 * 5);
-    metrics.push(StatisticsMetric::RowCount);
-    for (column_name, data_type) in columns {
-        let name = Arc::<str>::from(column_name);
-        metrics.push(StatisticsMetric::NullCount {
-            column: Arc::clone(&name),
-        });
-        // A collection fails closed when any requested metric produces
-        // nothing, and the collector answers a type it cannot bound with
-        // silence rather than an error. Asking a `STRING` column for a
-        // minimum would therefore throw away the row count, null counts, and
-        // NDV sketches of every column in the table. Ask only for the bounds
-        // that can exist; a column with no bound vocabulary still contributes
-        // everything else it can measure.
-        if statistics_scalar_bounds_supported(data_type) {
-            metrics.push(StatisticsMetric::Minimum {
-                column: Arc::clone(&name),
-            });
-            metrics.push(StatisticsMetric::Maximum {
-                column: Arc::clone(&name),
-            });
-        }
-        metrics.push(StatisticsMetric::AverageSize {
-            column: Arc::clone(&name),
-        });
-        metrics.push(StatisticsMetric::ThetaNdv { column: name });
-    }
-    StatisticsMetricRequest::try_new(metrics)
-}
-
-fn statistics_scalar_bounds_supported(data_type: &DataType) -> bool {
-    matches!(
-        data_type,
-        DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::UInt8
-            | DataType::UInt16
-            | DataType::UInt32
-            | DataType::UInt64
-            | DataType::Float32
-            | DataType::Float64
-    ) || novarocks_scalar_types::is_largeint_data_type(data_type)
-}
-
 fn metric_request(
     columns: &[novarocks_catalog_types::schema::ColumnDef],
 ) -> Result<StatisticsMetricRequest, novarocks_connector_types::ConnectorError> {
-    visible_row_metric_request(
-        columns
-            .iter()
-            .map(|column| (column.name.as_str(), &column.data_type)),
+    StatisticsMetricRequest::try_new(
+        novarocks_sql::planning::statistics_bounds::statistics_metrics(columns).into_vec(),
     )
 }
 
@@ -490,6 +428,65 @@ mod unified_tests {
         .expect("declared statistics fixture column")
     }
 
+    fn temporal_columns() -> Vec<novarocks_catalog_types::schema::ColumnDef> {
+        use novarocks_catalog_types::schema::{ColumnDef, SqlType};
+        use novarocks_scalar_types::{TemporalPrecision, TemporalType};
+        let temporal = |name: &str, t: TemporalType| ColumnDef {
+            name: name.into(),
+            data_type: t.carrier(),
+            logical_type: Some(SqlType::Temporal(t)),
+            nullable: true,
+            write_default: None,
+        };
+        vec![
+            ColumnDef {
+                name: "k".into(),
+                data_type: DataType::Int64,
+                logical_type: None,
+                nullable: true,
+                write_default: None,
+            },
+            ColumnDef {
+                name: "d".into(),
+                data_type: DataType::Date32,
+                logical_type: Some(SqlType::Date),
+                nullable: true,
+                write_default: None,
+            },
+            temporal(
+                "ts",
+                TemporalType::Timestamp(TemporalPrecision::NANOSECONDS),
+            ),
+            temporal(
+                "tz",
+                TemporalType::TimestampWithTimeZone(TemporalPrecision::MICROSECONDS),
+            ),
+        ]
+    }
+    fn expected_read_metrics() -> Vec<StatisticsMetric> {
+        use StatisticsMetric::*;
+        let mut metrics = vec![RowCount];
+        for name in ["k", "d", "ts", "tz"] {
+            metrics.extend([
+                NullCount {
+                    column: name.into(),
+                },
+                Minimum {
+                    column: name.into(),
+                },
+                Maximum {
+                    column: name.into(),
+                },
+                AverageSize {
+                    column: name.into(),
+                },
+                ThetaNdv {
+                    column: name.into(),
+                },
+            ]);
+        }
+        metrics
+    }
     fn local_binding(catalog: &str, namespace: &str, table: &str, seed: u64) -> QueryTableBinding {
         let mut allocator = novarocks_sql::binding::SqlTableBindingAllocator::try_new_for_test(
             NonZeroU64::new(seed).expect("non-zero fixture scope"),
@@ -501,11 +498,14 @@ mod unified_tests {
                 catalog: catalog.to_string(),
                 namespace: namespace.to_string(),
                 table: table.to_string(),
-                columns: vec![column("k")],
+                columns: temporal_columns(),
                 iceberg_row_lineage_metadata_columns: Vec::new(),
-                schema: Arc::new(arrow::datatypes::Schema::new(vec![
-                    arrow::datatypes::Field::new("k", DataType::Int64, true),
-                ])),
+                schema: Arc::new(arrow::datatypes::Schema::new(
+                    temporal_columns()
+                        .into_iter()
+                        .map(|c| arrow::datatypes::Field::new(c.name, c.data_type, c.nullable))
+                        .collect::<Vec<_>>(),
+                )),
                 binding,
                 selector: novarocks_connector_types::ConnectorReadSelector::Current,
                 planning_facts: novarocks_connector_types::ConnectorTablePlanningFacts::empty(),
@@ -818,7 +818,7 @@ mod unified_tests {
             local_binding("ice.main", "db", "unavailable", 74),
         );
         let captured = bindings.captured_bindings();
-        let expected = metric_request(&[column("k")]).unwrap();
+        let expected = StatisticsMetricRequest::try_new(expected_read_metrics()).unwrap();
         let context = request_context(Instant::now() + Duration::from_secs(60), false);
         let evidence = project_statistics_evidence_async(
             &UnifiedStatisticsResolver::default(),
@@ -975,7 +975,7 @@ mod unified_tests {
             &UnifiedStatisticsResolver::default(),
             binding_id,
             "ice.main.db.orders",
-            &[column("k")],
+            &temporal_columns(),
             &binding,
             &requested,
             &context,

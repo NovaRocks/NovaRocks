@@ -277,3 +277,135 @@ fn values_constants_every_original_control_refusal_keeps_published_group_propert
         }
     }
 }
+
+#[test]
+fn timestamp_values_count_distinct_ticks_even_when_coordinates_collide() {
+    use novarocks_scalar_types::{
+        TemporalMicros, TemporalPrecision, TemporalType, TemporalValue, ValueKind, ValueLayout,
+        ValueTypeRef, ValueTypeStorageLifetime,
+    };
+    for declared in [
+        TemporalType::Timestamp(TemporalPrecision::NANOSECONDS),
+        TemporalType::TimestampWithTimeZone(TemporalPrecision::NANOSECONDS),
+    ] {
+        let ty = FunctionValueType::try_from_value(
+            ValueTypeRef::try_new(
+                ValueKind::Temporal(declared),
+                false,
+                ValueTypeStorageLifetime::pure(),
+            )
+            .unwrap(),
+            ValueLayout::try_new(&declared.carrier(), ValueTypeStorageLifetime::pure()).unwrap(),
+        )
+        .unwrap();
+        let timestamp = |(n, zone): (i128, _)| {
+            let instant = TemporalMicros::from_picos(n * 1000).unwrap();
+            let value = if matches!(declared, TemporalType::Timestamp(_)) {
+                TemporalValue::Timestamp(instant)
+            } else {
+                TemporalValue::TimestampWithTimeZone {
+                    instant,
+                    zone: novarocks_scalar_types::TimeZoneKey::from_offset_minutes(zone).unwrap(),
+                }
+            };
+            ConstantValue::from_temporal(
+                Arc::new(arrow::datatypes::Field::new(
+                    "value",
+                    ty.data_type().clone(),
+                    false,
+                )),
+                ty.clone(),
+                value,
+                crate::constant::test_constant_policy(),
+                CompilePhase::Validate,
+                &Control::default(),
+            )
+            .unwrap()
+        };
+        let constants = [(100, 0), (101, 0), (100, 480)].map(timestamp);
+        let mut arena = ScalarArena::new();
+        let id = ColumnId::new_for_test(701);
+        let probe = arena.intern(ScalarNode::ColumnRef(id), ty.clone());
+        let [lo, other, duplicate, hi] = [(100, 0), (101, 0), (100, 480), (900, 0)].map(|v| {
+            arena
+                .intern_observed(
+                    ScalarNode::Constant(timestamp(v)),
+                    ty.clone(),
+                    &Control::default(),
+                )
+                .unwrap()
+        });
+        let list = crate::common::binary_operator::intern_test_predicate(
+            &mut arena,
+            novarocks_scalar_types::OperatorFunction::InList,
+            vec![probe, lo, other, duplicate],
+        );
+        let policy = novarocks_scalar_types::DecimalOverflowPolicy::OutputNull;
+        let start = arena.test_intern_operator(BinOp::Ge, probe, lo, policy);
+        let end = arena.test_intern_operator(BinOp::Lt, probe, hi, policy);
+        let mut stat = ColumnStatistic::for_test_with_ndv(4., Confidence::Exact);
+        stat.min_value = 0.;
+        stat.max_value = 1.;
+        stat.grounded = GroundedColumn {
+            ndv: Some(4.),
+            nulls: Some(0.),
+            bounds: Some((0., 1.)),
+        };
+        let columns = HashMap::from([(id, stat)]);
+        let control = Control::default();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        for (ids, expected) in [(vec![list], 0.5), (vec![start, end], 0.25)] {
+            let (cost, grounded) = filter::evaluate(&arena, &columns, &ids, &mut work).unwrap();
+            assert_eq!(cost.ratio, expected);
+            assert_eq!(grounded.ratio, expected);
+        }
+        // A ten-day interval with no NDV retains the middle five days in both lanes.
+        let day = 86_400_000_000_000_i128;
+        let [low, high] = [2, 7].map(|offset| {
+            let value = timestamp(((19_723 + offset) * day, 0));
+            arena
+                .intern_observed(ScalarNode::Constant(value), ty.clone(), &control)
+                .unwrap()
+        });
+        let start = arena.test_intern_operator(BinOp::Ge, probe, low, policy);
+        let end = arena.test_intern_operator(BinOp::Lt, probe, high, policy);
+        let unit = if matches!(declared, TemporalType::Timestamp(_)) {
+            86_400_000_000.
+        } else {
+            86_400_000.
+        };
+        let bounds = (19_723. * unit, 19_733. * unit);
+        let stat = ColumnStatistic {
+            min_value: bounds.0,
+            max_value: bounds.1,
+            grounded: GroundedColumn {
+                ndv: None,
+                nulls: Some(0.),
+                bounds: Some(bounds),
+            },
+            ..ColumnStatistic::unknown()
+        };
+        let input = Statistics {
+            output_row_count: 10.,
+            grounded_rows: GroundedRows::known(10.),
+            column_statistics: HashMap::from([(id, stat)]),
+            ..Default::default()
+        };
+        let stats = filter_statistics(&arena, input, &[start, end], &mut work).unwrap();
+        assert_eq!(stats.output_row_count, 5.);
+        assert_eq!(stats.grounded_rows.value(), Some(5.));
+        assert_eq!(stats.column_statistics[&id].grounded.ndv, None);
+        work.finish().unwrap();
+        for physical in [false, true] {
+            let mut memo = Memo::new();
+            let expr = values(&mut memo, &constants, physical);
+            let stats = derive(&expr, &memo, &Control::default()).unwrap();
+            assert_eq!(stats.output_row_count, 3.);
+            let c = &stats.column_statistics[&ColumnId::new_for_test(701)];
+            assert_eq!(c.trusted_ndv_value(), Some(2.));
+            assert_eq!(c.grounded.ndv, Some(2.));
+            assert_eq!(c.grounded.bounds, Some((0., 0.)));
+            assert_eq!(c.grounded.nulls, Some(0.));
+        }
+    }
+}

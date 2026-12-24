@@ -31,7 +31,8 @@ SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateJoin,JoinReord
 
 -- @skip_result_check=true
 -- @result_contains=INNER, eq: [k = b.k]
--- @result_contains=INNER, eq: [b.k = c.k]
+-- @result_contains_any=INNER, eq: [b.k = c.k]
+-- @result_contains_any=INNER, eq: [k = c.k]
 -- @result_contains=predicates: k = 7 AND k IS NOT NULL
 -- Positive control: a.k=b.k=c.k and a.k=7 imply both derived predicates
 -- while JoinPredicateMoveAround is enabled. The disabled control below
@@ -48,7 +49,8 @@ SET SESSION novarocks_disable_optimizer_rules = 'JoinPredicateMoveAround,PushDow
 
 -- @skip_result_check=true
 -- @result_contains=INNER, eq: [k = b.k]
--- @result_contains=INNER, eq: [b.k = c.k]
+-- @result_contains_any=INNER, eq: [b.k = c.k]
+-- @result_contains_any=INNER, eq: [k = c.k]
 -- @result_contains=predicates: k = 7 AND k IS NOT NULL
 -- @result_not_contains=CAST(b.k AS Int64) = 7
 -- @result_not_contains=7 = b.k

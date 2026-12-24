@@ -172,6 +172,7 @@ pub(super) fn evidence_to_base_statistics(
     evidence: &novarocks_connector_types::StatisticsEvidence,
     columns: &[novarocks_catalog_types::schema::ColumnDef],
 ) -> crate::optimizer::stats_input::BaseTableStatistics {
+    use super::statistics_bounds::MetricScale;
     use crate::optimizer::statistics::Confidence;
     use crate::optimizer::stats_input::{
         BaseColumnStatistics, BaseTableStatistics, StatValue, StatsMissingReason, StatsSource,
@@ -227,29 +228,6 @@ pub(super) fn evidence_to_base_statistics(
         }
         _ => None,
     };
-    let metric_f64 = |observation: Option<&StatisticsMetricObservation>,
-                      data_type: Option<&arrow::datatypes::DataType>| {
-        const MAX_CONSERVATIVE_EXACT_INTEGER: u128 = 1_u128 << 53;
-        let value = match observation.map(StatisticsMetricObservation::value) {
-            Some(StatisticsMetricValue::U64(value)) => {
-                (u128::from(*value) <= MAX_CONSERVATIVE_EXACT_INTEGER).then_some(*value as f64)?
-            }
-            Some(StatisticsMetricValue::I64(value)) => (value.unsigned_abs() as u128
-                <= MAX_CONSERVATIVE_EXACT_INTEGER)
-                .then_some(*value as f64)?,
-            Some(StatisticsMetricValue::F64(value)) => *value,
-            Some(StatisticsMetricValue::Bytes(value))
-                if matches!(data_type, Some(arrow::datatypes::DataType::FixedSizeBinary(width)) if *width == novarocks_scalar_types::LARGEINT_BYTE_WIDTH)
-                    && value.len()
-                        == usize::try_from(novarocks_scalar_types::LARGEINT_BYTE_WIDTH).ok()? =>
-            {
-                let value = novarocks_functions::largeint::i128_from_be_bytes(value).ok()?;
-                (value.unsigned_abs() <= MAX_CONSERVATIVE_EXACT_INTEGER).then_some(value as f64)?
-            }
-            _ => return None,
-        };
-        value.is_finite().then_some(value)
-    };
     // The table-level source label reports where the row count came from; each
     // column value still carries its own confidence below.
     let row_count_observation = admitted(StatisticsMetric::RowCount);
@@ -291,51 +269,45 @@ pub(super) fn evidence_to_base_statistics(
             ),
             _ => StatValue::missing(missing()),
         };
-        let column_stat =
-            |metric: StatisticsMetric, data_type: Option<&arrow::datatypes::DataType>| {
-                let observation = admitted(metric);
-                match (metric_f64(observation, data_type), observation) {
-                    (Some(value), Some(observation)) => StatValue::known(
-                        value,
-                        metric_confidence(observation),
-                        metric_source(observation.source()),
-                    ),
-                    _ => StatValue::missing(missing()),
-                }
+        let bounds = MetricScale::bounds(column);
+        let column_stat = |metric: StatisticsMetric| {
+            let scale = match &metric {
+                StatisticsMetric::Minimum { .. } | StatisticsMetric::Maximum { .. } => bounds,
+                _ => Some(MetricScale::Numeric),
             };
+            let Some(observation) = admitted(metric) else {
+                return StatValue::missing(missing());
+            };
+            match scale.and_then(|scale| scale.coordinate(observation.value())) {
+                Some(value) => StatValue::known(
+                    value,
+                    metric_confidence(observation),
+                    metric_source(observation.source()),
+                ),
+                None => StatValue::missing(missing()),
+            }
+        };
         base_columns.insert(
             name.clone(),
             BaseColumnStatistics {
                 nulls_fraction,
-                average_row_size: column_stat(
-                    StatisticsMetric::AverageSize {
-                        column: std::sync::Arc::clone(&key),
-                    },
-                    None,
-                ),
-                min_value: column_stat(
-                    StatisticsMetric::Minimum {
-                        column: std::sync::Arc::clone(&key),
-                    },
-                    Some(&column.data_type),
-                ),
-                max_value: column_stat(
-                    StatisticsMetric::Maximum {
-                        column: std::sync::Arc::clone(&key),
-                    },
-                    Some(&column.data_type),
-                ),
+                average_row_size: column_stat(StatisticsMetric::AverageSize {
+                    column: std::sync::Arc::clone(&key),
+                }),
+                min_value: column_stat(StatisticsMetric::Minimum {
+                    column: std::sync::Arc::clone(&key),
+                }),
+                max_value: column_stat(StatisticsMetric::Maximum {
+                    column: std::sync::Arc::clone(&key),
+                }),
                 // A Theta NDV is approximate by construction, which is what
                 // `Estimated` is for — it is not a reason to withhold the only
                 // distinct-count evidence the table has. Admission still runs
                 // first, so a value whose basis rows differ from the queried
                 // ones never arrives here.
-                ndv: column_stat(
-                    StatisticsMetric::ThetaNdv {
-                        column: std::sync::Arc::clone(&key),
-                    },
-                    None,
-                ),
+                ndv: column_stat(StatisticsMetric::ThetaNdv {
+                    column: std::sync::Arc::clone(&key),
+                }),
             },
         );
     }

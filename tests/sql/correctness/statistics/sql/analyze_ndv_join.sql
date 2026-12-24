@@ -46,9 +46,9 @@ ANALYZE ice_rest.ndv_db_${uuid0}.l_${uuid0};
 ANALYZE ice_rest.ndv_db_${uuid0}.r_${uuid0};
 
 -- ANALYZE publishes the measured approximate NDV as an Estimated statistic,
--- so the join uses |l|*|r|/max(ndv_l, ndv_r) = 6480.
+-- so the join uses |l|*|r|/max(ndv_l, ndv_r) = 1,000 * 800 / 100 = 8,000.
 -- @explain_contains=HASH JOIN
--- @explain_contains=stats={rows=6480}
+-- @explain_contains=stats={rows=8000}
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT l.k
 FROM ice_rest.ndv_db_${uuid0}.l_${uuid0} l
 JOIN ice_rest.ndv_db_${uuid0}.r_${uuid0} r ON l.k = r.k;

@@ -65,7 +65,7 @@ PLAN FRAGMENT 1
          connector-filter scan=cr0 disposition=not-offered
          columns: k
          min-max stats
-    4:BROADCAST EXCHANGE stats={rows=720}
+    4:BROADCAST EXCHANGE stats={rows=800}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -74,8 +74,8 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 4
     PARTITION: BROADCAST
-5:PROJECT [r.k] stats={rows=720}
-  6:SCAN ${case_db}.oq12_stats_join_r (alias=r) stats={rows=720}
+5:PROJECT [r.k] stats={rows=800}
+  6:SCAN ${case_db}.oq12_stats_join_r (alias=r) stats={rows=800}
        TABLE: ${case_db}.oq12_stats_join_r
        connector-filter scan=cr1 disposition=pruning-only
          connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only

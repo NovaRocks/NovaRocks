@@ -29,15 +29,15 @@ PLAN FRAGMENT 1
     PARTITION: UNPARTITIONED
 3:HASH AGGREGATE (LOCAL) stats={rows=1}
   aggregations: count(p.pad1), count(p.pad2)
-  4:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible stats={rows=450000}
-    5:SCAN ${case_db}.probe_flip (alias=p) stats={rows=4500000}
+  4:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible stats={rows=507971}
+    5:SCAN ${case_db}.probe_flip (alias=p) stats={rows=5000000}
          TABLE: ${case_db}.probe_flip
          connector-filter scan=cr0 disposition=pruning-only
            connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
          columns: k, pad1, pad2
          min-max stats
          predicates: p.k IS NOT NULL
-    6:BROADCAST EXCHANGE stats={rows=450000}
+    6:BROADCAST EXCHANGE stats={rows=500000}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -46,7 +46,7 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: BROADCAST
-7:SCAN ${case_db}.build_flip (alias=b) stats={rows=450000}
+7:SCAN ${case_db}.build_flip (alias=b) stats={rows=500000}
      TABLE: ${case_db}.build_flip
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
@@ -85,9 +85,9 @@ PLAN FRAGMENT 1
     PARTITION: UNPARTITIONED
 3:HASH AGGREGATE (LOCAL) stats={rows=1}
   aggregations: count(p.pad1), count(p.pad2)
-  4:HASH JOIN (PARTITIONED, INNER, eq: [p.k = b.k]) stats={rows=450000}
-    5:HASH EXCHANGE stats={rows=4500000}
-    6:HASH EXCHANGE stats={rows=450000}
+  4:HASH JOIN (PARTITIONED, INNER, eq: [p.k = b.k]) stats={rows=507971}
+    5:HASH EXCHANGE stats={rows=5000000}
+    6:HASH EXCHANGE stats={rows=500000}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -96,7 +96,7 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 5
     PARTITION: HASH_PARTITIONED (p.k)
-7:SCAN ${case_db}.probe_flip (alias=p) stats={rows=4500000}
+7:SCAN ${case_db}.probe_flip (alias=p) stats={rows=5000000}
      TABLE: ${case_db}.probe_flip
      connector-filter scan=cr0 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
@@ -111,7 +111,7 @@ PLAN FRAGMENT 3
   STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: HASH_PARTITIONED (b.k)
-8:SCAN ${case_db}.build_flip (alias=b) stats={rows=450000}
+8:SCAN ${case_db}.build_flip (alias=b) stats={rows=500000}
      TABLE: ${case_db}.build_flip
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
