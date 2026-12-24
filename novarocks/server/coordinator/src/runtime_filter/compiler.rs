@@ -2098,6 +2098,469 @@ mod tests {
         assert_eq!(first.core_channels[1].producers[0].expected_tasks.len(), 2);
     }
 
+    #[derive(Clone, Copy, Debug)]
+    enum Source {
+        PartitionedJoin,
+        ColocatedJoin,
+        BroadcastJoin,
+        SingletonJoin,
+        ContentDemand,
+        RequiredScope,
+        AggregateTopN,
+    }
+
+    const PRODUCER: u32 = 11;
+    const CONSUMER: u32 = 19;
+
+    /// One filter as `materialize_channels` and `materialize_bindings` state it.
+    fn sourced_channel(source: Source) -> (ChannelSpec, BindingSpec, BindingSpec) {
+        use filter::{
+            RuntimeFilterCoverage, RuntimeFilterCoverageAllOf, runtime_filter_coverage::Kind,
+        };
+        let mut channel = broadcast_channel(7);
+        let leaf = RuntimeFilterCoverage {
+            kind: Some(Kind::LeafWitnessId(7)),
+        };
+        match source {
+            Source::BroadcastJoin => {}
+            Source::ColocatedJoin | Source::SingletonJoin => channel.terminal_coverage = leaf,
+            Source::PartitionedJoin
+            | Source::ContentDemand
+            | Source::RequiredScope
+            | Source::AggregateTopN => {
+                channel.terminal_coverage = RuntimeFilterCoverage {
+                    kind: Some(Kind::AllOf(RuntimeFilterCoverageAllOf {
+                        children: vec![leaf],
+                    })),
+                };
+            }
+        }
+        channel.availability_coverage = channel.terminal_coverage.clone();
+        let producer = binding(7, PRODUCER, true);
+        let mut consumer = binding(7, CONSUMER, false);
+        match source {
+            Source::AggregateTopN => {
+                channel.logical_domain.contract.as_mut().unwrap().kind = Some(
+                    plan::runtime_filter_contract::Kind::Ordered(Default::default()),
+                );
+                channel.membership_schema_digest = None;
+                channel.lifecycle = filter::RuntimeFilterLifecycle::MonotonicUpdates as i32;
+            }
+            Source::ContentDemand => consumer.content_demand = true,
+            Source::RequiredScope => consumer.required_scope = true,
+            _ => {}
+        }
+        if matches!(source, Source::SingletonJoin | Source::RequiredScope) {
+            let BindingRole::Consumer {
+                feedback_scan_type, ..
+            } = &mut consumer.role
+            else {
+                unreachable!()
+            };
+            *feedback_scan_type = None;
+        }
+        if matches!(source, Source::SingletonJoin) {
+            consumer.feedback_wait = None;
+        }
+        (channel, producer, consumer)
+    }
+
+    fn expected_tasks(channel: &filter::RuntimeFilterChannelDeployment) -> Vec<common::UniqueId> {
+        channel
+            .producers
+            .iter()
+            .flat_map(|producer| producer.expected_tasks.iter().cloned())
+            .collect()
+    }
+
+    fn cycle_wait() -> CoordinatorRuntimeFilterFeedbackWaitEligibility {
+        use novarocks_physical_plan::wait_graph::{CycleWitness, WaitEdgeKind, WaitNode};
+        let filter = WaitNode::Filter(novarocks_physical_plan::RuntimeFilterId::new(7));
+        CoordinatorRuntimeFilterFeedbackWaitEligibility::IneligibleCycle {
+            witness: std::sync::Arc::new(CycleWitness {
+                nodes: Box::from([filter, filter]),
+                edges: Box::from([BTreeSet::from([WaitEdgeKind::SplitFeedbackWait])]),
+            }),
+        }
+    }
+
+    /// Edge id, sending participant, receiving participant.
+    type Edges = Vec<(u32, u32, u32)>;
+
+    fn edges(role: &RoleChannel) -> Edges {
+        role.routes
+            .iter()
+            .map(|route| (route.edge_id, route.from_participant, route.to_participant))
+            .collect()
+    }
+
+    type Publisher = (CoordinatorRuntimeFilterFeedbackPublisherOwner, Vec<u32>);
+
+    fn publisher(channel: &CoordinatorRuntimeFilterFeedbackChannel) -> Publisher {
+        (
+            channel.publishers[0].owner,
+            channel
+                .publishers
+                .iter()
+                .inspect(|slot| assert_eq!(slot.owner, channel.publishers[0].owner))
+                .map(|slot| slot.participant_id)
+                .collect(),
+        )
+    }
+
+    struct RouteCase {
+        source: Source,
+        /// Producer tasks with the participant that hosts each.
+        producers: Vec<(u32, UniqueId)>,
+        consumers: Vec<u32>,
+        aggregator: Option<u32>,
+        routes: Edges,
+        /// Tasks each producing participant waits for.
+        tasks: Vec<(u32, Vec<UniqueId>)>,
+        publisher: Option<Publisher>,
+        wait: CoordinatorRuntimeFilterFeedbackWaitEligibility,
+    }
+
+    #[test]
+    fn every_producer_kind_keeps_its_routes_expected_tasks_and_publishers() {
+        use CoordinatorRuntimeFilterFeedbackPublisherOwner::{Aggregator, DirectSource};
+        use CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible;
+        let t1 = UniqueId::new(5, 1);
+        let t2 = UniqueId::new(5, 2);
+        let two = vec![(1, t1), (2, t2)];
+        let gathered = vec![(1, 1, 1), (2, 2, 1), (3, 1, 2), (4, 1, 3)];
+        let gathered_tasks = vec![(1, vec![t1, t2]), (2, vec![t2])];
+        let one = vec![(1, t1)];
+        let one_task = vec![(1, vec![t1])];
+
+        let rows = vec![
+            RouteCase {
+                source: Source::PartitionedJoin,
+                producers: two.clone(),
+                consumers: vec![2, 3],
+                aggregator: Some(1),
+                routes: gathered.clone(),
+                tasks: gathered_tasks.clone(),
+                publisher: Some((Aggregator, vec![1])),
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::ColocatedJoin,
+                producers: two.clone(),
+                consumers: vec![2, 3],
+                aggregator: Some(1),
+                routes: gathered.clone(),
+                tasks: gathered_tasks.clone(),
+                publisher: None,
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::BroadcastJoin,
+                producers: two.clone(),
+                consumers: vec![2, 3],
+                aggregator: None,
+                routes: vec![(1, 1, 2), (2, 1, 3), (3, 2, 2), (4, 2, 3)],
+                tasks: vec![(1, vec![t1]), (2, vec![t2])],
+                publisher: Some((DirectSource, vec![1, 2])),
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::PartitionedJoin,
+                producers: vec![(1, t1), (1, t2)],
+                consumers: vec![1],
+                aggregator: None,
+                routes: vec![(1, 1, 1)],
+                tasks: vec![(1, vec![t1, t2])],
+                publisher: None,
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::SingletonJoin,
+                producers: one.clone(),
+                consumers: vec![1],
+                aggregator: None,
+                routes: vec![(1, 1, 1)],
+                tasks: one_task.clone(),
+                publisher: None,
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::BroadcastJoin,
+                producers: one.clone(),
+                consumers: vec![1],
+                aggregator: None,
+                routes: vec![(1, 1, 1)],
+                tasks: one_task.clone(),
+                publisher: Some((DirectSource, vec![1])),
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::ContentDemand,
+                producers: two.clone(),
+                consumers: vec![2, 3],
+                aggregator: Some(1),
+                routes: gathered.clone(),
+                tasks: gathered_tasks.clone(),
+                publisher: Some((Aggregator, vec![1])),
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::ContentDemand,
+                producers: one.clone(),
+                consumers: vec![1],
+                aggregator: None,
+                routes: vec![(1, 1, 1)],
+                tasks: one_task.clone(),
+                publisher: Some((DirectSource, vec![1])),
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::RequiredScope,
+                producers: one,
+                consumers: vec![1],
+                aggregator: None,
+                routes: vec![],
+                tasks: one_task,
+                publisher: Some((DirectSource, vec![1])),
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::AggregateTopN,
+                producers: two.clone(),
+                consumers: vec![2, 3],
+                aggregator: Some(1),
+                routes: gathered.clone(),
+                tasks: gathered_tasks.clone(),
+                publisher: None,
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::PartitionedJoin,
+                producers: two,
+                consumers: vec![2, 3],
+                aggregator: Some(1),
+                routes: gathered,
+                tasks: gathered_tasks,
+                publisher: Some((Aggregator, vec![1])),
+                wait: cycle_wait(),
+            },
+        ];
+        let topology = topology(3);
+        let policy = CoordinatorRuntimeFilterDeploymentPolicy::derive(
+            [RuntimeFilterChannelPolicy {
+                max_contribution_bytes: 4096,
+                max_artifact_bytes: 4096,
+                deadline_ms: 900,
+                max_retries: 4,
+            }],
+            3,
+            8,
+            100,
+            1000,
+        )
+        .unwrap();
+        for (index, row) in rows.into_iter().enumerate() {
+            let RouteCase {
+                source,
+                producers,
+                consumers,
+                aggregator,
+                routes,
+                tasks,
+                publisher: published,
+                wait,
+            } = row;
+            let label = format!("row {index}: {source:?}");
+            let (channel, producer, mut consumer) = sourced_channel(source);
+            if consumer.feedback_wait.is_some() {
+                consumer.feedback_wait = Some(wait.clone());
+            }
+            let channels = BTreeMap::from([(7, channel)]);
+            let bindings = BTreeMap::from([(PRODUCER, producer), (CONSUMER, consumer)]);
+            let mut instances = Instances::new();
+            for &(participant, task) in &producers {
+                instances
+                    .entry((7, PRODUCER, participant))
+                    .or_default()
+                    .insert(task);
+            }
+            for &participant in &consumers {
+                instances
+                    .entry((7, CONSUMER, participant))
+                    .or_default()
+                    .insert(UniqueId::new(9, participant.into()));
+            }
+            let grouped = bindings_by_channel(&bindings);
+            validate_channel_bindings(&channels, &grouped).unwrap();
+            let roles = build_roles(&channels, &grouped, &instances, 3).unwrap();
+            let role = &roles[&7];
+            assert_eq!(role.aggregator, aggregator, "{label}");
+            assert_eq!(edges(role), routes, "{label}");
+
+            let feedback =
+                compile_feedback_declaration(&channels, &grouped, &roles, &topology).unwrap();
+            let installed = role
+                .producers
+                .keys()
+                .map(|&participant| {
+                    let install = participant_install(
+                        participant,
+                        &channels,
+                        &bindings,
+                        &instances,
+                        &[(7, role)],
+                        &topology,
+                        policy,
+                        &feedback.publications,
+                    )
+                    .unwrap();
+                    (participant, expected_tasks(&install.core_channels[0]))
+                })
+                .collect::<Vec<_>>();
+            let tasks = tasks
+                .into_iter()
+                .map(|(participant, tasks)| {
+                    (
+                        participant,
+                        tasks.into_iter().map(unique_id_wire).collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(installed, tasks, "{label}");
+
+            let declared = feedback.declaration.channels().collect::<Vec<_>>();
+            assert_eq!(
+                declared
+                    .iter()
+                    .map(|channel| publisher(channel))
+                    .collect::<Vec<_>>(),
+                published.into_iter().collect::<Vec<_>>(),
+                "{label}"
+            );
+            if let [declared] = declared.as_slice() {
+                assert_eq!(declared.wait_eligibility, wait, "{label}");
+                assert_eq!(
+                    declared.required_scope_task_key,
+                    matches!(source, Source::RequiredScope).then_some(t1),
+                    "{label}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_required_scope_with_two_producer_tasks_is_refused() {
+        let (channel, producer, consumer) = sourced_channel(Source::RequiredScope);
+        let bindings = BTreeMap::from([(PRODUCER, producer), (CONSUMER, consumer)]);
+        let instances = Instances::from([
+            (
+                (7, PRODUCER, 1),
+                BTreeSet::from([UniqueId::new(5, 1), UniqueId::new(5, 2)]),
+            ),
+            ((7, CONSUMER, 1), BTreeSet::from([UniqueId::new(9, 1)])),
+        ]);
+        assert!(
+            build_roles(
+                &BTreeMap::from([(7, channel)]),
+                &bindings_by_channel(&bindings),
+                &instances,
+                3,
+            )
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("has no unique local producer task")
+        );
+    }
+
+    #[test]
+    fn a_completed_plan_deploys_its_partitioned_and_broadcast_filters() {
+        use crate::query_execution::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts;
+        use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
+        use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
+        use novarocks_physical_plan::{
+            FragmentCutDerivation,
+            testkit::runtime_filter_binding::{
+                BROADCAST_FILTER, BROADCAST_FRAGMENT, PARTITIONED_CONSUMER_FRAGMENT,
+                PARTITIONED_FILTER, PARTITIONED_PRODUCER_FRAGMENT, numbered_plan,
+            },
+        };
+        use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
+        use novarocks_sql::compiler::SqlCompileControl;
+
+        let plan = numbered_plan();
+        let control = SqlCompileControl::unbounded();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        let index = FragmentCutDerivation::try_new_observed(&plan, &mut work).unwrap();
+        let facts =
+            AttemptRuntimeFilterFacts::from_completed(&plan, index.bindings(), &control).unwrap();
+        work.finish().unwrap();
+
+        let placement = |fragment: u32, worker_index: usize| TaskPlacement {
+            fragment_id: fragment,
+            instance_index: worker_index,
+            task_key: UniqueId::new(fragment.into(), worker_index as i64 + 1),
+            worker_index,
+            endpoint: RuntimeEndpoint::new("127.0.0.1", 9000 + worker_index as i32).unwrap(),
+            scan_nodes: Vec::new(),
+        };
+        let by_fragment = [
+            (PARTITIONED_PRODUCER_FRAGMENT, [0, 1]),
+            (PARTITIONED_CONSUMER_FRAGMENT, [1, 2]),
+            (BROADCAST_FRAGMENT, [0, 1]),
+        ]
+        .into_iter()
+        .map(|(fragment, workers)| {
+            (
+                fragment,
+                workers.map(|worker| placement(fragment, worker)).to_vec(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+        let schedule = SchedulingPlan {
+            root_fragment_id: BROADCAST_FRAGMENT,
+            root_task_key: by_fragment[&BROADCAST_FRAGMENT][0].task_key,
+            root_worker_index: 0,
+            by_fragment,
+        };
+        let view = RuntimeFilterDeploymentFactsView::new(&facts, &schedule);
+        let topology = topology(3);
+        let (channels, _) = materialize_channels(view).unwrap();
+        let (bindings, instances) = materialize_bindings(view, &channels, &topology).unwrap();
+        let grouped = bindings_by_channel(&bindings);
+        validate_channel_bindings(&channels, &grouped).unwrap();
+        let roles = build_roles(&channels, &grouped, &instances, 3).unwrap();
+
+        assert_eq!(roles[&PARTITIONED_FILTER].aggregator, Some(1));
+        assert_eq!(
+            edges(&roles[&PARTITIONED_FILTER]),
+            [(1, 1, 1), (2, 2, 1), (3, 1, 2), (4, 1, 3)]
+        );
+        assert_eq!(roles[&BROADCAST_FILTER].aggregator, None);
+        assert_eq!(
+            edges(&roles[&BROADCAST_FILTER]),
+            [(5, 1, 1), (6, 1, 2), (7, 2, 1), (8, 2, 2)]
+        );
+        // The broadcast filter only reaches a join probe key, so only the
+        // partitioned filter's scan learns its domain through the FE.
+        let feedback =
+            compile_feedback_declaration(&channels, &grouped, &roles, &topology).unwrap();
+        assert_eq!(
+            feedback
+                .declaration
+                .channels()
+                .map(|channel| (channel.channel_id, publisher(channel)))
+                .collect::<Vec<_>>(),
+            [(
+                PARTITIONED_FILTER,
+                (
+                    CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
+                    vec![1]
+                )
+            )]
+        );
+    }
+
     #[test]
     fn content_demand_authorizes_direct_feedback_only_for_its_full_local_coverage() {
         use filter::{

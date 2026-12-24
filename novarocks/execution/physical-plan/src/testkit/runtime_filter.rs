@@ -18,8 +18,8 @@
 //! Share scan endpoints and equality witnesses across filter, binding and package checks.
 
 use crate::testkit::plan::{
-    connector_binding, dop, encoded, fragment_runtime_filters, metadata_relation, singleton, ty,
-    unconstrained, version,
+    connector_binding, dop, encoded, fragment_runtime_filters, hash_properties, metadata_relation,
+    singleton, ty, unconstrained, version,
 };
 use crate::testkit::unit_fixture::DefinitionFixture;
 use crate::*;
@@ -532,34 +532,59 @@ pub fn scan_filter(
     (fragment, filter, scan_values.get(1).copied())
 }
 
+/// The scan filter of a partitioned join. Each join input runs in a fragment
+/// of its own and arrives over a hash exchange.
 pub fn cross_fragment_scan_filter_plan(
     fixture_constants: &mut crate::testkit::constant_fixture::ConstantFixture,
 ) -> (PhysicalPlan, FragmentId, FragmentId) {
     let (original, mut filter, _) = scan_filter(true, true, false, false, fixture_constants);
     let destination_id = original.id();
-    let source_id = FragmentId::new(900);
-    let edge_id = EdgeId::new(900);
-    let join = &original.nodes()[&original.root()];
-    let probe_root = join.inputs[0];
-    let mut source_nodes = std::collections::BTreeSet::new();
-    let mut pending = vec![probe_root];
-    while let Some(id) = pending.pop() {
-        if source_nodes.insert(id) {
-            pending.extend(original.nodes()[&id].inputs.iter().copied());
-        }
-    }
-    let source_owns_value = |value: &ValueDef| match value.origin {
-        ValueOrigin::ConnectorField { scan_node, .. } => source_nodes.contains(&scan_node),
-        ValueOrigin::Expr { node, .. } | ValueOrigin::NodeOutput { node, .. } => {
-            source_nodes.contains(&node)
-        }
-        _ => false,
+    let probe_id = FragmentId::new(900);
+    let mut join = original.nodes()[&original.root()].clone();
+    let NodeKind::HashJoin {
+        condition,
+        distribution,
+        ..
+    } = &mut join.kind
+    else {
+        unreachable!("the scan filter's root is its hash join")
     };
-    let output = original.nodes()[&probe_root].output.columns.clone();
-    let mut source = FragmentBuilder::new(source_id);
+    *distribution = JoinDistribution::Partitioned;
+    let key = &condition.keys()[0];
+    let keys = [key.left, key.right]
+        .map(|root| crate::join_key_source_value(&original, original.root(), root).unwrap());
+    join.required_inputs = keys.map(hash_properties).into();
+    join.output_properties = hash_properties(keys[0]);
+
+    let mut plan = PlanBuilder::new(version());
     let mut destination = FragmentBuilder::new(destination_id);
-    for value in original.values().values() {
-        if source_owns_value(value) {
+    let mut moved = std::collections::BTreeSet::new();
+    for ((&input, fragment_id), key) in join
+        .inputs
+        .iter()
+        .zip([probe_id, FragmentId::new(901)])
+        .zip(keys)
+    {
+        let edge_id = EdgeId::new(fragment_id.get());
+        let mut nodes = std::collections::BTreeSet::new();
+        let mut pending = vec![input];
+        while let Some(id) = pending.pop() {
+            if nodes.insert(id) {
+                pending.extend(original.nodes()[&id].inputs.iter().copied());
+            }
+        }
+        let output = original.nodes()[&input].output.columns.clone();
+        let mut source = FragmentBuilder::new(fragment_id);
+        for value in original.values().values() {
+            let owner = match value.origin {
+                ValueOrigin::ConnectorField { scan_node, .. } => scan_node,
+                ValueOrigin::Expr { node, .. } | ValueOrigin::NodeOutput { node, .. } => node,
+                _ => continue,
+            };
+            if !nodes.contains(&owner) {
+                continue;
+            }
+            moved.insert(value.id);
             source.insert_value(value.clone()).unwrap();
             if output.contains(&value.id) {
                 let mut imported = value.clone();
@@ -569,47 +594,77 @@ pub fn cross_fragment_scan_filter_plan(
                 };
                 destination.insert_value(imported).unwrap();
             }
-        } else {
-            destination.insert_value(value.clone()).unwrap();
         }
-    }
-    for node in original.nodes().values() {
-        if source_nodes.contains(&node.id) {
-            source.insert_node_unchecked(node.clone()).unwrap();
-        } else {
-            destination.insert_node_unchecked(node.clone()).unwrap();
+        for id in &nodes {
+            let mut node = original.nodes()[id].clone();
+            if matches!(node.kind, NodeKind::Values { .. }) {
+                // One copy of the rows, instead of one on every worker.
+                node.output_properties = singleton();
+            }
+            source.insert_node_unchecked(node).unwrap();
         }
-    }
-    let properties = original.nodes()[&probe_root].output_properties.clone();
-    destination
-        .insert_node_unchecked(PhysicalNode {
-            expressions: None,
-            id: probe_root,
-            inputs: Box::default(),
-            required_inputs: Box::default(),
-            output_properties: properties.clone(),
-            output: OutputPort {
-                node: probe_root,
-                columns: output.clone(),
+        if fragment_id == probe_id {
+            source.attach_runtime_filter(filter.id).unwrap();
+        }
+        let source = source
+            .finish_fixture_definition(
+                input,
+                FragmentSink::Stream { edge: edge_id },
+                dop(),
+                crate::StagePlacementPolicy::Singleton,
+            )
+            .unwrap();
+        plan.add_fragment(source).unwrap();
+        let partitioned = hash_properties(key);
+        destination
+            .insert_node_unchecked(PhysicalNode {
+                expressions: None,
+                id: input,
+                inputs: Box::default(),
+                required_inputs: Box::default(),
+                output_properties: partitioned.clone(),
+                output: OutputPort {
+                    node: input,
+                    columns: output.clone(),
+                },
+                kind: NodeKind::ExchangeSource {
+                    edge: edge_id,
+                    imports: output.iter().map(|value| (*value, *value)).collect(),
+                },
+            })
+            .unwrap();
+        plan.add_edge(Edge {
+            role: crate::OutputRole::Relational,
+            delivery: crate::DeliveryRequirement::DemandDriven,
+            id: edge_id,
+            kind: EdgeKind::Stream,
+            source: EdgeSource {
+                port: crate::FragmentOutputPort::Root,
+                fragment: fragment_id,
+                projection: output.clone(),
             },
-            kind: NodeKind::ExchangeSource {
-                edge: edge_id,
-                imports: output.iter().map(|value| (*value, *value)).collect(),
+            destination: EdgeDestination {
+                fragment: destination_id,
+                node: input,
+                receive_mapping: output.iter().map(|value| (*value, *value)).collect(),
+            },
+            partitioning: EdgePartitioning {
+                source: partitioned.distribution.clone(),
+                source_multiplicity: partitioned.row_multiplicity,
+                destination: partitioned.distribution,
+                destination_multiplicity: partitioned.row_multiplicity,
+                routing_only: Box::default(),
             },
         })
         .unwrap();
-    source.attach_runtime_filter(filter.id).unwrap();
+    }
+    for value in original.values().values() {
+        if !moved.contains(&value.id) {
+            destination.insert_value(value.clone()).unwrap();
+        }
+    }
+    destination.insert_node_unchecked(join).unwrap();
     destination.attach_runtime_filter(filter.id).unwrap();
-    filter.consumers[0].endpoint.fragment = source_id;
-    filter.producers[0].progress.non_build_edges = Box::from([edge_id]);
-    let source = source
-        .finish_fixture_definition(
-            probe_root,
-            FragmentSink::Stream { edge: edge_id },
-            dop(),
-            crate::StagePlacementPolicy::Singleton,
-        )
-        .unwrap();
     let destination = destination
         .finish_fixture_definition(
             original.root(),
@@ -618,37 +673,17 @@ pub fn cross_fragment_scan_filter_plan(
             crate::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let mut plan = PlanBuilder::new(version());
-    plan.add_fragment(source).unwrap();
     plan.add_fragment(destination).unwrap();
-    plan.add_edge(Edge {
-        role: crate::OutputRole::Relational,
-        delivery: crate::DeliveryRequirement::DemandDriven,
-        id: edge_id,
-        kind: EdgeKind::Stream,
-        source: EdgeSource {
-            port: crate::FragmentOutputPort::Root,
-            fragment: source_id,
-            projection: output.clone(),
-        },
-        destination: EdgeDestination {
-            fragment: destination_id,
-            node: probe_root,
-            receive_mapping: output.iter().map(|value| (*value, *value)).collect(),
-        },
-        partitioning: EdgePartitioning {
-            source: properties.distribution.clone(),
-            source_multiplicity: properties.row_multiplicity,
-            destination: properties.distribution,
-            destination_multiplicity: properties.row_multiplicity,
-            routing_only: Box::default(),
-        },
-    })
-    .unwrap();
+
+    filter.consumers[0].endpoint.fragment = probe_id;
+    filter.producers[0].progress.build_edges = Box::from([EdgeId::new(901)]);
+    filter.producers[0].progress.non_build_edges = Box::from([EdgeId::new(900)]);
+    filter.availability_coverage = coverage([filter.producers[0].witness], true);
+    filter.terminal_coverage = filter.availability_coverage.clone();
     plan.add_runtime_filter(filter).unwrap();
     (
         crate::testkit::constant_fixture::publish_plan(plan, fixture_constants).unwrap(),
-        source_id,
+        probe_id,
         destination_id,
     )
 }
