@@ -36,7 +36,7 @@ fn adjacent(neighbors: &[u64], set: u64) -> u64 {
 }
 
 fn is_connected(neighbors: &[u64], set: u64) -> bool {
-    let mut reached = set & set.wrapping_neg();
+    let mut reached = set.isolate_lowest_one();
     loop {
         let next = reached | adjacent(neighbors, reached) & set;
         if next == reached {
@@ -78,7 +78,7 @@ pub(super) fn splits(
     let mut found = Vec::new();
     // Each entry is a connected set and the inputs that must stay out of it,
     // because an earlier entry already covers the sets that contain them.
-    let mut stack = vec![(subset & subset.wrapping_neg(), 0)];
+    let mut stack = vec![(subset.isolate_lowest_one(), 0)];
     while let Some((left, mut excluded)) = stack.pop() {
         work.step()?;
         let right = subset & !left;

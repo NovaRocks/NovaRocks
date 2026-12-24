@@ -18,10 +18,8 @@
 //! Memo/Cascades rule registration.
 
 pub(crate) mod implement;
-pub(crate) mod join_associativity;
 pub(crate) mod join_commutativity;
 pub(super) mod json_grouping;
-pub(crate) mod multi_join_reorder;
 pub(crate) mod mv_rewrite;
 pub(crate) mod push_topn_through_join;
 pub(crate) mod push_topn_to_preagg;
@@ -69,7 +67,6 @@ pub(crate) fn all_implementation_rules() -> Vec<Box<dyn Rule>> {
 pub(crate) fn all_transformation_rules() -> Vec<Box<dyn Rule>> {
     vec![
         Box::new(join_commutativity::JoinCommutativity),
-        Box::new(join_associativity::JoinAssociativity),
         Box::new(sort_limit_to_top_n::SortLimitToTopN),
         Box::new(split_aggregate::SplitAggregateRule),
         Box::new(split_top_n::SplitTopN),

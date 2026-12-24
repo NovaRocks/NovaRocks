@@ -35,13 +35,13 @@ use std::collections::HashMap;
 
 use super::estimate::ndv::{agg_group_rows, cap_ndv_at_rows};
 use super::estimate::selectivity::apply_filter;
-use super::memo::{GroupId, JoinTree, MExpr, Memo};
+use super::memo::{MExpr, Memo};
 use super::operator::Operator;
 use crate::column_id::ColumnId;
 use crate::common::{BinOp, JoinKind, LiteralValue, OutputColumn};
 use crate::optimizer::estimate::arith::{damped_conjunction, sat_add};
 use crate::optimizer::estimate::cardinality::{
-    JoinCardInput, estimate_join_cardinality, except_rows, intersect_rows, union_all_rows,
+    MatchCardInput, estimate_match_cardinality, except_rows, intersect_rows, union_all_rows,
     union_distinct_rows,
 };
 use crate::optimizer::opt_expr::OptExpr;
@@ -593,7 +593,7 @@ impl ScalarJoinConditionEstimate {
             _ => return a,
         }
         a.combine(b, |l, r| {
-            let (rows, confidence) = estimate_join_cardinality(&JoinCardInput {
+            let (rows, confidence) = estimate_match_cardinality(&MatchCardInput {
                 left: (l, Confidence::Exact),
                 right: (r, Confidence::Exact),
                 kind,
@@ -954,9 +954,9 @@ pub(crate) fn derive_group_statistics(
         // while every member appended to an already-derived group has a
         // source_confidence no greater than the current representative's. That
         // holds for every producer today:
-        //   - reorder / join commutativity / associativity append logically-
-        //     equivalent join members with an EQUAL key (same source
-        //     confidence).
+        //   - join commutativity appends logically-equivalent join members with
+        //     an EQUAL key (same source confidence). Join reordering publishes
+        //     the final statistics of its groups itself.
         //   - MvRewrite appends an MV-backed member whose TOP operator is the
         //     same SPJG shape (Project/Aggregate) as the incumbent; that top op
         //     derives `Estimated` (the buried MV-scan `Exact` is capped away by
@@ -987,11 +987,10 @@ pub(crate) fn derive_group_statistics(
 
 /// Derive and store [`super::memo::LogicalProperties`] for a single group. The
 /// group's child groups must already have their `logical_props` set (the
-/// bottom-up allocation invariant the bulk pass relies on). Used both by
-/// [`derive_group_statistics`] and by [`copy_in_join_tree`] to stamp each
-/// newly-created join group immediately, before `implement()` runs — otherwise
-/// a bushy join's children have no column ids and `JoinToHashJoin` degrades the
-/// join to a NestLoop.
+/// bottom-up allocation invariant the bulk pass relies on). Used by
+/// [`derive_group_statistics`] and by passes that add groups before
+/// `implement()` runs. Without properties the children of a new join have no
+/// column ids, and `JoinToHashJoin` degrades it to a NestLoop.
 ///
 /// Calling this function is also the **eager re-derive** mechanism: a producer
 /// that appends a strictly-higher-key member to an already-derived group MUST
@@ -1173,68 +1172,6 @@ fn inner_join_conjunct_count(
         }
     }
     Ok(Some(count))
-}
-
-/// Materialize a [`JoinTree`] candidate order bottom-up into the memo, returning
-/// the group id of its root. Leaves reuse their existing group; each internal
-/// join is deduplicated against `memo.join_group_index` and, when newly
-/// created, has its statistics stamped immediately via
-/// [`derive_group_statistics_for`].
-pub(crate) fn copy_in_join_tree(
-    memo: &mut Memo,
-    tree: &JoinTree,
-    stats_input: &OptimizerStatsInput,
-    control: &dyn PureCompileControl,
-) -> Result<GroupId, SqlCompileError> {
-    let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
-    let group = copy_in_join_tree_observed(memo, tree, stats_input, control, &mut work)?;
-    work.finish()?;
-    Ok(group)
-}
-
-fn copy_in_join_tree_observed(
-    memo: &mut Memo,
-    tree: &JoinTree,
-    stats_input: &OptimizerStatsInput,
-    control: &dyn PureCompileControl,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<GroupId, SqlCompileError> {
-    work.step()?;
-    match tree {
-        JoinTree::Leaf(group_id) => Ok(*group_id),
-        JoinTree::Join { left, right, op } => {
-            // Recurse children first so child group ids are always allocated
-            // before the parent (the bottom-up invariant M2 relies on).
-            let left_id = copy_in_join_tree_observed(memo, left, stats_input, control, work)?;
-            let right_id = copy_in_join_tree_observed(memo, right, stats_input, control, work)?;
-            let operator = Operator::LogicalJoin(op.clone());
-            // Dedup: reuse an existing group for the same operator + child
-            // groups, so candidates sharing intermediate sub-joins do not mint
-            // duplicate groups.
-            control.checkpoint(CompilePhase::Validate, 0)?;
-            let key = (format!("{operator:?}"), vec![left_id, right_id]);
-            control.checkpoint(CompilePhase::Validate, 0)?;
-            if let Some(&existing) = memo.join_group_index.get(&key) {
-                return Ok(existing);
-            }
-            let id = memo.next_expr_id();
-            let group_id = memo.new_group(MExpr {
-                id,
-                op: operator,
-                children: vec![left_id, right_id],
-            });
-            debug_assert!(
-                left_id < group_id && right_id < group_id,
-                "copy_in_join_tree must allocate bottom-up (child < parent)"
-            );
-            // Stamp statistics immediately: implement() runs before the bulk
-            // re-derive (mod.rs), and JoinToHashJoin reads child column ids from
-            // logical_props — without this a bushy join degrades to NestLoop (M1).
-            derive_group_statistics_for(memo, group_id, stats_input, control)?;
-            memo.join_group_index.insert(key, group_id);
-            Ok(group_id)
-        }
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2296,7 +2233,7 @@ fn match_statistics(
     grounded_rows: GroundedRows,
 ) -> Statistics {
     use JoinKind::*;
-    let (output_rows, row_count_confidence) = estimate_join_cardinality(&JoinCardInput {
+    let (output_rows, row_count_confidence) = estimate_match_cardinality(&MatchCardInput {
         left: (left_stats.output_row_count, left_stats.row_count_confidence),
         right: (
             right_stats.output_row_count,

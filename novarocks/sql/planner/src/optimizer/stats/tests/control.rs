@@ -101,10 +101,6 @@ fn statistics_control_entry_preserves_errors_even_for_empty_or_cached_groups() {
         memo.groups[root].logical_exprs.clear();
         assert_class(
             pick_group_representative(&memo, root, &input(), &control).unwrap_err(),
-            error.clone(),
-        );
-        assert_class(
-            copy_in_join_tree(&mut memo, &JoinTree::Leaf(root), &input(), &control).unwrap_err(),
             error,
         );
         assert_eq!(

@@ -20,6 +20,7 @@
 
 use super::*;
 use crate::common::JoinKind;
+use crate::optimizer::operator::LogicalJoinOp;
 use crate::optimizer::operator::{AggregateOutputLayout, ScalarAggregateSpec};
 use crate::optimizer::operator::{LimitOp, LogicalAggregateOp, ValuesOp};
 use crate::optimizer::scalar::{ScalarId, ScalarNode, SortKey};
@@ -29,6 +30,7 @@ use arrow::datatypes::DataType;
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
 };
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 fn work() -> CompileCheckpoints<'static> {

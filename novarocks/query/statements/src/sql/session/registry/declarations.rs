@@ -28,7 +28,6 @@ enum Constraint {
     Any,
     NonNegative,
     Positive,
-    PlatformCount,
     ExplainDetail,
     JoinDistribution,
     JoinReordering,
@@ -66,7 +65,6 @@ fn check(constraint: Constraint, value: &SessionPropertyValue) -> Result<(), Str
             V::Bigint(v) => *v > 0,
             _ => false,
         },
-        Constraint::PlatformCount => matches!(value, V::Bigint(v) if usize::try_from(*v).is_ok()),
         Constraint::JoinDistribution => {
             matches!(value, V::Varchar(v) if v.parse::<JoinDistributionType>().is_ok())
         }
@@ -93,26 +91,12 @@ fn check(constraint: Constraint, value: &SessionPropertyValue) -> Result<(), Str
             Constraint::ReorderedJoins => "Expected an integer from 2 to 62",
             Constraint::OptimizerRules => "Expected a comma-separated list of optimizer rules",
             Constraint::ExplainDetail => "Expected NORMAL, VERBOSE, COSTS, CONTRACT, LOGICAL, LOGICAL_VERBOSE, or LOGICAL_COSTS",
-            Constraint::PlatformCount => "Value must be a non-negative platform count",
             _ => "Value must be non-negative",
         }
         .into())
     }
 }
 fn bigint_u64(value: Option<u64>) -> Result<Option<SessionPropertyValue>, SessionPropertyError> {
-    value
-        .map(|v| {
-            i64::try_from(v)
-                .map(SessionPropertyValue::Bigint)
-                .map_err(|_| SessionPropertyError::InvalidDeclaration {
-                    detail: "Default exceeds SQL bigint",
-                })
-        })
-        .transpose()
-}
-fn bigint_usize(
-    value: Option<usize>,
-) -> Result<Option<SessionPropertyValue>, SessionPropertyError> {
     value
         .map(|v| {
             i64::try_from(v)
@@ -340,54 +324,6 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
-        "novarocks_cbo_max_reorder_node_use_exhaustive",
-        Bigint,
-        bigint_usize(optimizer.max_reorder_node_use_exhaustive)?,
-        "Maximum join count for exhaustive reordering",
-        PlatformCount,
-        |state, value| {
-            state.optimizer_settings.max_reorder_node_use_exhaustive = Some(
-                usize::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?,
-            );
-        }
-    );
-    declaration!(
-        "novarocks_cbo_max_reorder_node_use_dp",
-        Bigint,
-        bigint_usize(optimizer.max_reorder_node_use_dp)?,
-        "Maximum join count for dynamic programming reordering",
-        PlatformCount,
-        |state, value| {
-            state.optimizer_settings.max_reorder_node_use_dp = Some(
-                usize::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?,
-            );
-        }
-    );
-    declaration!(
-        "novarocks_cbo_max_reorder_node_use_greedy",
-        Bigint,
-        bigint_usize(optimizer.max_reorder_node_use_greedy)?,
-        "Maximum join count for greedy reordering",
-        PlatformCount,
-        |state, value| {
-            state.optimizer_settings.max_reorder_node_use_greedy = Some(
-                usize::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?,
-            );
-        }
-    );
-    declaration!(
-        "novarocks_cbo_max_reorder_node",
-        Bigint,
-        bigint_usize(optimizer.max_reorder_node)?,
-        "Maximum join count to reorder",
-        PlatformCount,
-        |state, value| {
-            state.optimizer_settings.max_reorder_node = Some(
-                usize::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?,
-            );
-        }
-    );
-    declaration!(
         "novarocks_enable_query_rewrite_table_prune",
         Boolean,
         Some(V::Boolean(optimizer.enable_query_rewrite_table_prune)),
@@ -514,26 +450,6 @@ pub(super) fn system_declarations(
             state
                 .optimizer_settings
                 .enable_connector_static_predicate_pushdown = Some(*value);
-        }
-    );
-    declaration!(
-        "novarocks_cbo_enable_dp_join_reorder",
-        Boolean,
-        optimizer.enable_dp_join_reorder.map(V::Boolean),
-        "Enable dynamic programming join reordering",
-        Any,
-        |state, value| {
-            state.optimizer_settings.enable_dp_join_reorder = Some(*value);
-        }
-    );
-    declaration!(
-        "novarocks_cbo_enable_greedy_join_reorder",
-        Boolean,
-        optimizer.enable_greedy_join_reorder.map(V::Boolean),
-        "Enable greedy join reordering",
-        Any,
-        |state, value| {
-            state.optimizer_settings.enable_greedy_join_reorder = Some(*value);
         }
     );
     declaration!(

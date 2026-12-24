@@ -968,12 +968,6 @@ fn declaration_defaults_use_original_consumers_and_projection_keeps_other_settin
             .map(SessionPropertyValue::Double)
     );
     assert_eq!(
-        default("novarocks_cbo_max_reorder_node_use_dp"),
-        original
-            .max_reorder_node_use_dp
-            .map(|v| SessionPropertyValue::Bigint(i64::try_from(v).unwrap()))
-    );
-    assert_eq!(
         default("max_recursion_depth"),
         Some(SessionPropertyValue::Integer(
             novarocks_sql::sql_mode::DEFAULT_RECURSIVE_CTE_MAX_DEPTH

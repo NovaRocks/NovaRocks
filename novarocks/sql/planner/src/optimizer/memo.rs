@@ -21,9 +21,9 @@
 //! Each MExpr holds an Operator and references its children as GroupIds.
 
 use std::cell::Cell;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-use super::operator::{LogicalJoinOp, Operator};
+use super::operator::Operator;
 use super::property::{ColumnIdSet, EquivalenceClasses};
 use super::rule::NewExpr;
 use super::statistics::{ColumnStatistic, Confidence, GroundedRows, Statistics};
@@ -43,22 +43,6 @@ pub(crate) type GroupId = usize;
 pub(crate) type MExprId = usize;
 pub(crate) type TotalCost = f64;
 
-/// A candidate join order produced by the reorder enumerator, expressed over
-/// existing memo groups (leaves) and new join operators (internal nodes).
-/// [`crate::optimizer::stats::copy_in_join_tree`] materializes it
-/// bottom-up into the memo.
-#[derive(Clone, Debug)]
-pub(crate) enum JoinTree {
-    /// An existing memo group — an "atom" of the flattened join chain.
-    Leaf(GroupId),
-    /// A join of two subtrees under the given logical join operator.
-    Join {
-        left: Box<JoinTree>,
-        right: Box<JoinTree>,
-        op: LogicalJoinOp,
-    },
-}
-
 // ---------------------------------------------------------------------------
 // Memo
 // ---------------------------------------------------------------------------
@@ -75,18 +59,6 @@ pub(crate) struct Memo {
     /// and qualifiers from [`ColumnId`]s in distribution specs,
     /// sort keys, and equivalence classes.
     pub(crate) factory: ColumnRefFactory,
-    /// Deduplication index for join groups materialized by
-    /// [`crate::optimizer::stats::copy_in_join_tree`]. Maps a structural
-    /// key `(op debug string, child group ids)` to the existing group, so that
-    /// multiple reorder candidates sharing intermediate sub-joins reuse one
-    /// group instead of minting duplicates (StarRocks `Memo.groupExpressions`).
-    pub(crate) join_group_index: HashMap<(String, Vec<GroupId>), GroupId>,
-    /// Join groups that the in-memo reorder pass took ownership of (chains
-    /// larger than the exhaustive threshold, for which it injected
-    /// multi-candidate orders). `explore` skips `JoinAssociativity` on these so
-    /// it does not redundantly re-enumerate orders the reorder pass already
-    /// produced (D2: reorder/associativity mutual exclusion).
-    pub(crate) reorder_owned_groups: HashSet<GroupId>,
     /// Owns interned scalar expressions for this optimize() call. After M1,
     /// memo operators store only `ScalarId` handles into this arena instead of
     /// owning deep `TypedExpr` trees.
@@ -109,8 +81,6 @@ impl Memo {
             groups: Vec::new(),
             cte_produce_groups: HashMap::new(),
             factory: ColumnRefFactory::new(),
-            join_group_index: HashMap::new(),
-            reorder_owned_groups: HashSet::new(),
             scalars,
             hash_join_enabled: true,
             function_catalog: None,

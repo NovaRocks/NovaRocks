@@ -34,8 +34,7 @@ use std::num::{NonZeroU32, NonZeroU64};
 use super::*;
 use crate::analysis::{ExprKind, JoinKind, LiteralValue, OutputColumn, ProjectItem, TypedExpr};
 use crate::binding::{SqlTableBindingId, SqlTableBindingScopeId};
-use crate::optimizer::estimate::selectivity::estimate_selectivity;
-use crate::optimizer::memo::Memo;
+use crate::optimizer::memo::{GroupId, Memo};
 use crate::optimizer::operator::AggregateOutputLayout;
 use crate::optimizer::stats_input::{
     BaseColumnStatistics, BaseTableStatistics, QueryStatsSnapshot, StatValue, StatsMissingReason,
@@ -94,7 +93,14 @@ fn estimate_selectivity_for_test(
 ) -> f64 {
     let mut arena = ScalarArena::new();
     let id = intern_typed(&mut arena, expr, crate::optimizer::test_optimizer_control()).unwrap();
-    estimate_selectivity(&arena, id, column_stats)
+    let mut work = CompileCheckpoints::try_new(
+        crate::optimizer::test_optimizer_control(),
+        CompilePhase::Validate,
+    )
+    .unwrap();
+    estimate_selectivity_scalar(&arena, id, column_stats, column_stats, &mut work)
+        .unwrap()
+        .cost
 }
 
 fn sql_test_scan_source(table: &str) -> ScanSource {
@@ -3478,115 +3484,6 @@ fn table_function_passes_through_child_column_statistics() {
     );
 }
 
-/// Build a leaf memo group exposing one column with the given NDV/row count.
-fn join_leaf_group(memo: &mut Memo, col_id: u32, ndv: f64, rows: f64) -> usize {
-    use crate::optimizer::memo::{LogicalProperties, MExpr};
-    use crate::optimizer::operator::{Operator, ValuesOp};
-    let g = memo.new_group(MExpr {
-        id: memo.next_expr_id(),
-        op: Operator::LogicalValues(ValuesOp {
-            rows: vec![],
-            columns: vec![],
-        }),
-        children: vec![],
-    });
-    let mut props = LogicalProperties::new(vec![stats_output_column(col_id, "c")], rows);
-    props.row_count_confidence = Confidence::Estimated;
-    props.column_statistics.insert(
-        ColumnId::new_for_test(col_id),
-        set_op_column_stat(0.0, ndv, 0.0, 8.0, ndv, Confidence::Estimated),
-    );
-    memo.groups[g].logical_props = Some(props);
-    g
-}
-
-/// `(A join B) join C` over the three leaf groups, inner joins (no explicit
-/// condition — irrelevant for materialization/dedup tests).
-fn abc_join_tree(a: usize, b: usize, c: usize) -> crate::optimizer::memo::JoinTree {
-    use crate::optimizer::memo::JoinTree;
-    use crate::optimizer::operator::LogicalJoinOp;
-    let inner = || LogicalJoinOp {
-        naa_author: None,
-        join_type: JoinKind::Inner,
-        condition: None,
-    };
-    JoinTree::Join {
-        left: Box::new(JoinTree::Join {
-            left: Box::new(JoinTree::Leaf(a)),
-            right: Box::new(JoinTree::Leaf(b)),
-            op: inner(),
-        }),
-        right: Box::new(JoinTree::Leaf(c)),
-        op: inner(),
-    }
-}
-
-#[test]
-fn copy_in_join_tree_stamps_stats_on_new_groups() {
-    let mut memo = Memo::new();
-    let a = join_leaf_group(&mut memo, 1, 100.0, 1000.0);
-    let b = join_leaf_group(&mut memo, 2, 100.0, 1000.0);
-    let c = join_leaf_group(&mut memo, 3, 50.0, 500.0);
-    let tree = abc_join_tree(a, b, c);
-
-    let groups_before = memo.groups.len();
-    let root = copy_in_join_tree(
-        &mut memo,
-        &tree,
-        &empty_stats_input(),
-        crate::optimizer::test_optimizer_control(),
-    )
-    .unwrap();
-
-    // Two new groups materialized: (A join B) and the root.
-    assert_eq!(memo.groups.len(), groups_before + 2);
-    // Each new join group must have stamped logical_props at creation time;
-    // otherwise implement() runs before the re-derive and bushy joins
-    // degrade to NestLoop (M1).
-    for (gid, group) in memo.groups.iter().enumerate().skip(groups_before) {
-        let props = group.logical_props.as_ref();
-        assert!(
-            props.is_some(),
-            "new join group {gid} must have stamped logical_props"
-        );
-        assert!(props.unwrap().row_count > 0.0);
-    }
-    assert!(memo.groups[root].logical_props.is_some());
-}
-
-#[test]
-fn copy_in_join_tree_dedups_repeated_subtrees() {
-    let mut memo = Memo::new();
-    let a = join_leaf_group(&mut memo, 1, 100.0, 1000.0);
-    let b = join_leaf_group(&mut memo, 2, 100.0, 1000.0);
-    let c = join_leaf_group(&mut memo, 3, 50.0, 500.0);
-    let tree = abc_join_tree(a, b, c);
-
-    let r1 = copy_in_join_tree(
-        &mut memo,
-        &tree,
-        &empty_stats_input(),
-        crate::optimizer::test_optimizer_control(),
-    )
-    .unwrap();
-    let after_first = memo.groups.len();
-    // Re-materializing the identical tree reuses every group: same root,
-    // zero new groups (dedup via join_group_index).
-    let r2 = copy_in_join_tree(
-        &mut memo,
-        &tree,
-        &empty_stats_input(),
-        crate::optimizer::test_optimizer_control(),
-    )
-    .unwrap();
-    assert_eq!(r1, r2, "identical tree must dedup to the same root group");
-    assert_eq!(
-        memo.groups.len(),
-        after_first,
-        "re-copying an identical tree must not mint new groups"
-    );
-}
-
 #[test]
 fn project_group_stats_preserve_project_item_output_column_id() {
     let out_id = ColumnId::new_for_test(42);
@@ -4115,6 +4012,7 @@ fn eager_rederive_picks_late_higher_confidence_member() {
 }
 
 mod control;
+mod expression_estimate;
 mod join_estimate;
 mod join_widening;
 mod rewritten_join;

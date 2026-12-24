@@ -146,24 +146,20 @@ fn keyed(arena: &mut ScalarArena, tables: u32, keys: &[(u32, u32)]) -> OptExpr {
 }
 
 fn known_rows(memo: &mut Memo, rows: f64) {
-    let facts: Vec<(f64, Vec<(u32, Option<f64>)>)> = memo
+    let columns: Vec<Vec<_>> = memo
         .groups
         .iter()
         .filter_map(|group| match &group.logical_exprs[0].op {
-            Operator::LogicalScan(scan) => Some((
-                rows,
+            Operator::LogicalScan(scan) => Some(
                 scan.columns
                     .iter()
                     .map(|column| (column.column_id.0, Some(rows)))
                     .collect(),
-            )),
+            ),
             _ => None,
         })
         .collect();
-    let facts: Vec<_> = facts
-        .iter()
-        .map(|(rows, c)| (*rows, c.as_slice()))
-        .collect();
+    let facts: Vec<_> = columns.iter().map(|c| (rows, c.as_slice())).collect();
     with_facts(memo, &facts);
 }
 
@@ -227,7 +223,7 @@ fn reachable_splits(memo: &Memo, root: GroupId) -> BTreeSet<(u64, u64)> {
 /// Connected splits by trying every pair of bit sets.
 fn brute_force_splits(tables: u32, edges: &BTreeSet<(u32, u32)>) -> BTreeSet<(u64, u64)> {
     let connected = |set: u64| {
-        let mut reached = set & set.wrapping_neg();
+        let mut reached = set.isolate_lowest_one();
         for _ in 0..tables {
             for &(a, b) in edges {
                 let (a, b) = (1 << (a - 1), 1 << (b - 1));
@@ -729,4 +725,37 @@ fn an_outer_region_uses_the_estimate_of_the_region_inside() {
     assert_eq!(reports[0].root, inside);
     let rows = |group: GroupId| memo.groups[group].logical_props.as_ref().unwrap().row_count;
     assert_eq!(rows(limited), rows(inside));
+}
+
+/// No limit on groups or rounds may cut the exploration of a large region short.
+#[test]
+fn exploration_adds_the_mirror_of_every_split_of_a_wide_star() {
+    let (mut memo, root, outcome) = enumerated(&star(14), 14, 13);
+    let RegionOutcome::Enumerated { splits, .. } = outcome else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(splits, 53_248);
+    crate::optimizer::explore(
+        &mut memo,
+        &crate::optimizer::cascades_rules::all_transformation_rules(),
+        &crate::optimizer::options::OptimizerOptions::default_settings(),
+        test_optimizer_control(),
+    )
+    .unwrap();
+    let mut pending = vec![root];
+    let mut seen = HashSet::from([root]);
+    let mut directed = 0;
+    while let Some(group) = pending.pop() {
+        let sides: HashSet<_> = joins_of(&memo, group)
+            .iter()
+            .map(|join| (join.children[0], join.children[1]))
+            .collect();
+        for &(left, right) in &sides {
+            assert!(sides.contains(&(right, left)));
+            pending.extend([left, right].into_iter().filter(|&side| seen.insert(side)));
+        }
+        directed += sides.len();
+    }
+    // The written tree adds its own intermediate groups.
+    assert!(directed >= 2 * splits, "{directed}");
 }

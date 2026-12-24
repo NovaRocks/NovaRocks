@@ -385,18 +385,14 @@ fn optimize_with_root_property(
     stats::derive_group_statistics(&mut memo, &stats_input, control)?;
     cascades_rules::json_grouping::prepare_json_grouping(&mut memo, &stats_input, control)?;
 
-    // 6b. In-memo multi-candidate join reorder (StarRocks-aligned, one-shot):
-    //     inject alternative join orders into each reorderable inner/cross
-    //     chain so the cost search chooses among them with distribution
-    //     awareness. Gated by the "MultiJoinReorder" name so
-    //     `SET disable_optimizer_rules='MultiJoinReorder'` turns the pass off
-    //     entirely; the legacy RBO reorder was retired, so this is now the only
-    //     join-reorder mechanism.
+    // 6b. Add the connected join orders of each region. The search below picks
+    //     one of them together with its distribution.
     control.checkpoint(CompilePhase::Validate, 0)?;
-    if options.is_enabled("MultiJoinReorder") {
-        cascades_rules::multi_join_reorder::run_multi_join_reorder(
+    if options.join_reordering_strategy == options::JoinReorderingStrategy::Automatic {
+        join_reorder::reorder_joins(
             &mut memo,
-            &options.reorder,
+            root_group,
+            options.max_reordered_joins,
             &stats_input,
             control,
         )?;
@@ -590,7 +586,6 @@ pub(crate) fn test_optimizer_control() -> &'static dyn PureCompileControl {
 /// Terminates when:
 /// - No new expressions are added (fixed-point)
 /// - Iteration limit reached
-/// - Memo group count exceeds budget (join associativity explosion guard)
 /// - Wall-clock deadline exceeded
 const EXPLORE_MAX_ITERATIONS: usize = 16;
 
@@ -617,18 +612,6 @@ fn explore(
                 for rule in rules {
                     work.step()?;
                     if !options.is_enabled(rule.name()) {
-                        continue;
-                    }
-                    // D2 (reorder/associativity mutual exclusion): skip
-                    // JoinAssociativity on chains the in-memo reorder pass owns —
-                    // it already injected multi-candidate orders for them, so
-                    // re-associating here is redundant double-enumeration. The
-                    // group-count throttle stays as a backstop for chains the
-                    // pass did not own (bailed, or beyond its size cap).
-                    if rule.name() == "JoinAssociativity"
-                        && (memo.reorder_owned_groups.contains(&group_id)
-                            || memo.groups.len() > 200)
-                    {
                         continue;
                     }
                     if rule.matches(&expr.op) {
@@ -659,14 +642,6 @@ fn explore(
                         }
                     }
                 }
-            }
-            // Stop if memo grew too large (exponential join enumeration). This
-            // is a hard cap, not an error: explore returns early and the best
-            // plan is extracted from whatever groups exist. Application
-            // diagnostics, not the compiler, own observability of the cap.
-            if memo.groups.len() > options.cbo_max_groups {
-                work.finish()?;
-                return Ok(());
             }
         }
         if !changed {

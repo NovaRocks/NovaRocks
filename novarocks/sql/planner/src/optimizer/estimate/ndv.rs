@@ -15,63 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::collections::HashMap;
-
-use crate::column_id::ColumnId;
-use crate::optimizer::scalar::{ScalarArena, ScalarId};
-use crate::optimizer::statistics::{ColumnStatistic, Confidence};
-
 use super::arith::sat_mul;
-use super::selectivity::extract_column_id;
-
-#[allow(
-    dead_code,
-    reason = "Retained for staged SQL planner migration consumers and test helpers."
-)]
-const DEFAULT_EXPR_NDV: f64 = 10.0;
-const DEFAULT_JOIN_KEY_NDV: f64 = 40.0;
-
-/// Get the NDV for an expression from column statistics.
-#[allow(
-    dead_code,
-    reason = "Retained for staged SQL planner migration consumers and test helpers."
-)]
-pub(crate) fn get_expr_ndv(
-    arena: &ScalarArena,
-    expr: ScalarId,
-    column_stats: &HashMap<ColumnId, ColumnStatistic>,
-) -> f64 {
-    real_expr_ndv(arena, expr, column_stats)
-        .map(|(ndv, _)| ndv)
-        .unwrap_or(DEFAULT_EXPR_NDV)
-}
-
-pub(crate) fn get_join_key_ndv_with_confidence(
-    arena: &ScalarArena,
-    expr: ScalarId,
-    column_stats: &HashMap<ColumnId, ColumnStatistic>,
-) -> (f64, Confidence) {
-    real_expr_ndv(arena, expr, column_stats).unwrap_or((DEFAULT_JOIN_KEY_NDV, Confidence::Fallback))
-}
-
-fn real_expr_ndv(
-    arena: &ScalarArena,
-    expr: ScalarId,
-    column_stats: &HashMap<ColumnId, ColumnStatistic>,
-) -> Option<(f64, Confidence)> {
-    // A column is only useful for cardinality if it carries a real NDV.
-    // ColumnStatistic::unknown() (propagated for tables without usable stats)
-    // reports no NDV; treating an unknown NDV as true would make
-    // join-key estimation divide left*right by ~1 and explode joins to near
-    // cross-products, so fall back to the default NDV for unknown columns.
-    if let Some(column_id) = extract_column_id(arena, expr)
-        && let Some(cs) = column_stats.get(&column_id)
-        && let Some((ndv, confidence)) = cs.trusted_ndv()
-    {
-        return Some((ndv, confidence));
-    }
-    None
-}
 
 /// A column's NDV can never exceed the number of surviving rows.
 ///

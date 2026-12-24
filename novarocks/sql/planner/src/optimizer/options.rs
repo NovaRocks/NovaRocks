@@ -20,7 +20,6 @@
 use std::collections::HashSet;
 use std::time::Duration;
 
-use crate::optimizer::cascades_rules::multi_join_reorder::ReorderOptions;
 use crate::optimizer::cost::CostOptions;
 
 /// User preference for the distribution of eligible joins.
@@ -120,18 +119,6 @@ pub struct SessionOptimizerSettings {
     /// offers static predicates to a connector; it never changes residual
     /// predicate evaluation.
     pub enable_connector_static_predicate_pushdown: Option<bool>,
-    /// Session override for `cbo_enable_dp_join_reorder` (None = default true).
-    pub enable_dp_join_reorder: Option<bool>,
-    /// Session override for `cbo_enable_greedy_join_reorder` (None = default true).
-    pub enable_greedy_join_reorder: Option<bool>,
-    /// Session override for `cbo_max_reorder_node_use_exhaustive` (None = default 4).
-    pub max_reorder_node_use_exhaustive: Option<usize>,
-    /// Session override for `cbo_max_reorder_node_use_dp` (None = default 10).
-    pub max_reorder_node_use_dp: Option<usize>,
-    /// Session override for `cbo_max_reorder_node_use_greedy` (None = default 16).
-    pub max_reorder_node_use_greedy: Option<usize>,
-    /// Session override for `cbo_max_reorder_node` (None = default 50).
-    pub max_reorder_node: Option<usize>,
     pub join_distribution_type: Option<JoinDistributionType>,
     /// `None` means the default (`AUTOMATIC`).
     pub join_reordering_strategy: Option<JoinReorderingStrategy>,
@@ -175,12 +162,6 @@ impl SessionOptimizerSettings {
             rf_probe_min_bytes: Some(original.rf_probe_min_bytes),
             rf_probe_min_selectivity: Some(original.rf_probe_min_selectivity),
             allow_cross_exchange_rf: Some(original.allow_cross_exchange_rf),
-            enable_dp_join_reorder: Some(original.reorder.enable_dp),
-            enable_greedy_join_reorder: Some(original.reorder.enable_greedy),
-            max_reorder_node_use_exhaustive: Some(original.reorder.max_reorder_node_use_exhaustive),
-            max_reorder_node_use_dp: Some(original.reorder.max_reorder_node_use_dp),
-            max_reorder_node_use_greedy: Some(original.reorder.max_reorder_node_use_greedy),
-            max_reorder_node: Some(original.reorder.max_reorder_node),
             join_distribution_type: Some(original.cost_options.join_distribution_type),
             join_reordering_strategy: Some(original.join_reordering_strategy),
             max_reordered_joins: Some(original.max_reordered_joins),
@@ -201,7 +182,7 @@ impl SessionOptimizerSettings {
         disabled_rules.sort();
         disabled_rules.dedup();
         format!(
-            "ukfk={};rewrite_prune={};cbo_prune={};update_prune={};elim_agg={};rules={:?};cse={:?};rf_max={:?};rf_min={:?};probe_min={:?};probe_sel={:?};global_rf={:?};mv={:?};static_pd={:?};dp={:?};greedy={:?};exhaustive={:?};dp_n={:?};greedy_n={:?};max_n={:?};join_distribution={:?};join_reordering={:?};reordered_joins={:?};broadcast_bytes={:?};cost_workers={:?};effective_n={:?};query_mem={:?};cross_rf={:?}",
+            "ukfk={};rewrite_prune={};cbo_prune={};update_prune={};elim_agg={};rules={:?};cse={:?};rf_max={:?};rf_min={:?};probe_min={:?};probe_sel={:?};global_rf={:?};mv={:?};static_pd={:?};join_distribution={:?};join_reordering={:?};reordered_joins={:?};broadcast_bytes={:?};cost_workers={:?};effective_n={:?};query_mem={:?};cross_rf={:?}",
             self.enable_ukfk_opt,
             self.enable_query_rewrite_table_prune,
             self.enable_cbo_table_prune,
@@ -216,12 +197,6 @@ impl SessionOptimizerSettings {
             self.enable_global_runtime_filter,
             self.enable_materialized_view_rewrite,
             self.enable_connector_static_predicate_pushdown,
-            self.enable_dp_join_reorder,
-            self.enable_greedy_join_reorder,
-            self.max_reorder_node_use_exhaustive,
-            self.max_reorder_node_use_dp,
-            self.max_reorder_node_use_greedy,
-            self.max_reorder_node,
             self.join_distribution_type.map(JoinDistributionType::as_str),
             self.join_reordering_strategy.map(JoinReorderingStrategy::as_str),
             self.max_reordered_joins,
@@ -275,10 +250,6 @@ pub(crate) struct OptimizerOptions {
     disabled_rules: HashSet<String>,
     /// Hard cap on each logical rewrite stage's tree-level fixed-point loop.
     pub rewrite_max_iterations: usize,
-    /// Hard cap on the CBO Memo group count. Exploration stops early (and logs a
-    /// truncation warning) once the memo exceeds this, bounding join-enumeration
-    /// blowup. Defaults to 5000.
-    pub cbo_max_groups: usize,
     /// Wall-clock budget for the entire `optimize()` call (existing constant; documented here).
     #[allow(
         dead_code,
@@ -316,10 +287,6 @@ pub(crate) struct OptimizerOptions {
     /// always stops at outer/anti/null-preserving semantic boundaries
     /// regardless of this flag.
     pub allow_cross_exchange_rf: bool,
-    /// In-memo join-reorder knobs (algorithm toggles + size cutoffs). Defaults
-    /// match StarRocks; overridable via the `cbo_enable_dp/greedy_join_reorder`
-    /// and `cbo_max_reorder_node*` session variables.
-    pub reorder: ReorderOptions,
     /// How far the optimizer may change the written join order.
     pub join_reordering_strategy: JoinReorderingStrategy,
     /// Maximum number of joins reordered as one group.
@@ -333,7 +300,6 @@ impl OptimizerOptions {
         Self {
             disabled_rules: HashSet::new(),
             rewrite_max_iterations: 32,
-            cbo_max_groups: 5000,
             optimize_timeout: Duration::from_secs(10),
             rf_build_max_bytes: 64 * 1024 * 1024,
             rf_build_min_bytes: 128 * 1024,
@@ -341,7 +307,6 @@ impl OptimizerOptions {
             rf_probe_min_selectivity: 0.5,
             rf_max_count: 1024,
             allow_cross_exchange_rf: true,
-            reorder: ReorderOptions::default(),
             join_reordering_strategy: JoinReorderingStrategy::default(),
             max_reordered_joins: SessionOptimizerSettings::DEFAULT_MAX_REORDERED_JOINS,
             cost_options: CostOptions::default(),
@@ -378,24 +343,6 @@ impl OptimizerOptions {
         }
         if let Some(v) = settings.allow_cross_exchange_rf {
             opts.allow_cross_exchange_rf = v;
-        }
-        if let Some(v) = settings.enable_dp_join_reorder {
-            opts.reorder.enable_dp = v;
-        }
-        if let Some(v) = settings.enable_greedy_join_reorder {
-            opts.reorder.enable_greedy = v;
-        }
-        if let Some(v) = settings.max_reorder_node_use_exhaustive {
-            opts.reorder.max_reorder_node_use_exhaustive = v;
-        }
-        if let Some(v) = settings.max_reorder_node_use_dp {
-            opts.reorder.max_reorder_node_use_dp = v;
-        }
-        if let Some(v) = settings.max_reorder_node_use_greedy {
-            opts.reorder.max_reorder_node_use_greedy = v;
-        }
-        if let Some(v) = settings.max_reorder_node {
-            opts.reorder.max_reorder_node = v;
         }
         if let Some(strategy) = settings.join_reordering_strategy {
             opts.join_reordering_strategy = strategy;
