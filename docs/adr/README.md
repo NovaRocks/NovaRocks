@@ -111,13 +111,14 @@ code-anchors:
 领域哲学：runtime filter 是保守预过滤，activation、等待和降级只影响性能，join 本体负责结果语义。SQL 和完成计划复核共用结构等待图。FE 封存可选 split feedback 等待前沿同一图检验候选，部署层独立核对绑定、发布者和载荷资格。运行时沿原期限等候或继续。
 
 - [ADR-0269](ADR-0269-cte-multicast-freezes-exact-branches.md) — 静态 activation 与可选 split feedback 等待为何共用准确的算子等待图，部署为何按原绑定、发布者和期限行事（active）
+- [ADR-0385](ADR-0385-derive-runtime-filter-completion-from-join-distribution.md) — 消费者怎样知道过滤器已经完整，等待方式、反馈和合并方式由什么决定（active，部分替代 ADR-0371／0044／0043／0027）
 - ADR-0001 — runtime filter 等待环为何静态 strict-fail，而不是靠运行时 timeout 兜底（active）
 - ADR-0002 — 无结构冲突的 multicast 分支为何保持耦合反压（active，结构冲突分支由 ADR-0286 部分替代）
 - ADR-0003 — RF consumer 为何默认 BlockingSnapshot、NonBlockingLive 只做定点降级（active）
 - [ADR-0209](ADR-0209-receiver-authorized-exchange-units-and-shared-wait-graph.md) — 接收授予与有序重放为何独立于严格消费和实际退出，结构等待为何共用纯算法而策略仍归 SQL（active；部分替代 ADR-0027/0208，其余规划与写入规则保留）（集合运算的探测门由 ADR-0243 细化，共享等待图与耦合背压保留）
-- ADR-0027 — Runtime Filter 规划为何由 SQL 私有拥有、角色之间只交换封存 wire facts（active；等待图纯算法的物理归属由 ADR-0209 部分替代，SQL 策略与封存边界保留）
-- ADR-0043 — Runtime Filter row/scan evaluator 为何统一由 Execution 拥有、Backend 只提供 artifact query（active）
-- ADR-0044 — Runtime Filter participant 物理生命周期为何由 Backend 拥有、Execution 保留语义值与 evaluator（active）
+- ADR-0027 — Runtime Filter 规划为何由 SQL 私有拥有、角色之间只交换封存 wire facts（active；等待图纯算法的物理归属由 ADR-0209 部分替代，SQL 策略与封存边界保留，覆盖条件由 ADR-0385 替代）
+- ADR-0043 — Runtime Filter row/scan evaluator 为何统一由 Execution 拥有、Backend 只提供 artifact query（active，最终域载荷由 ADR-0385 退役）
+- ADR-0044 — Runtime Filter participant 物理生命周期为何由 Backend 拥有、Execution 保留语义值与 evaluator（active，覆盖见证由 ADR-0385 替代）
 - ADR-0128 — Lifecycle canonical engine is private behind typed digest APIs（active）
 - [ADR-0159](ADR-0159-driver-polled-connector-scan-streams.md) — connector scan 为何由 driver 直接 poll page stream、在 scan 分支内扇出，并观察 Driver 管理的退出（active，后台文件读见 ADR-0320，协作判据见 ADR-0313）（缓冲容量规则见 ADR-0365）
 - [ADR-0320](ADR-0320-cancel-scan-reads-without-waiting-for-file-io.md) — split 关闭时取消文件读，后台读的槽位和缓冲沿实际 future 释放（active，部分替代 ADR-0159／0218）。
@@ -495,7 +496,7 @@ code-anchors:
 - [ADR-0254](ADR-0254-exact-temporal-values-and-frozen-statement-time.md) — 精确时态值如何保留逐值时区，语句环境与规则如何在折叠、执行、存储和结果呈现之间传递（active）
 
 - [ADR-0353](ADR-0353-check-rewrite-semantics-at-plan-construction.md) — 生成时如何保证分布式改写语义，独立片段怎样按端口、列和过滤器端点执行（active，RF 片段内容部分由 ADR-0371 替代）
-- [ADR-0371](ADR-0371-bind-runtime-filters-on-fragment-endpoints.md) — FE 如何统一分配过滤器绑定编号，BE 如何只凭本地端点、见证和部署执行（active）
+- [ADR-0371](ADR-0371-bind-runtime-filters-on-fragment-endpoints.md) — FE 如何统一分配过滤器绑定编号，BE 如何只凭本地端点和部署执行（active，覆盖、归约与见证部分由 ADR-0385 替代）
 - [ADR-0253](ADR-0253-aggregate-filters-select-original-rows-per-call.md) — 普通聚合怎样按原行逐调用选行，并保留分组集求值和分阶段状态来源（active，保留逐调用 FILTER 与状态语义，中间列见 ADR-0353）
 
 - [ADR-0252](ADR-0252-trino-casts-and-row-error-scopes.md) — Trino 转换语境、完整类型与选中行错误作用域如何在编译、折叠和执行中保持一致（active，转换和错误作用域仍有效，存量退役数值身份的读取由 ADR-0346 替代）
