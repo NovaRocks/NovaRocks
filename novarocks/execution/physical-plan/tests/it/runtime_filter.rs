@@ -629,6 +629,31 @@ fn runtime_filter_consumer_requires_a_producer_for_its_exact_equality_witness() 
     );
 }
 
+#[test]
+fn runtime_filter_requires_a_consumer() {
+    let mut fixture_constants =
+        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
+    let (fragment, mut filter) = aggregate_topn_filter();
+    filter.consumers = Box::default();
+    assert_runtime_filter_rejected_by_plan(
+        fragment,
+        filter,
+        "runtime filter has no consumers",
+        &mut fixture_constants,
+    );
+}
+
+#[test]
+fn plan_builder_rejects_a_repeated_runtime_filter_id() {
+    let (_, filter) = aggregate_topn_filter();
+    let mut builder = PlanBuilder::new(version());
+    builder.add_runtime_filter(filter.clone()).unwrap();
+    assert!(matches!(
+        builder.add_runtime_filter(filter.clone()),
+        Err(BuildError::DuplicateRuntimeFilter(id)) if id == filter.id
+    ));
+}
+
 fn assert_local_runtime_filter_rejected_at_both_boundaries(
     fragment: Fragment,
     filter: RuntimeFilter,
