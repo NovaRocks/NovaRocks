@@ -114,7 +114,6 @@ pub struct TaskGraph {
     stages: BTreeMap<StageId, StageNode>,
     edges: BTreeMap<ExchangeEdgeId, EdgeNode>,
     outbound: BTreeMap<TaskIdentity, Vec<ExchangeEdgeId>>,
-    producer_stages: BTreeMap<StageId, BTreeSet<StageId>>,
     node_executions: BTreeSet<NodeExecutionRef>,
     seeds: BTreeMap<TaskId, FrozenCreation>,
 }
@@ -200,7 +199,6 @@ impl TaskGraph {
         }
         let mut edges = BTreeMap::new();
         let mut outbound = BTreeMap::<TaskIdentity, Vec<ExchangeEdgeId>>::new();
-        let mut producer_stages = BTreeMap::<StageId, BTreeSet<StageId>>::new();
         for (key, edge) in input.edges {
             if edge.producers.is_empty() || edge.destinations.is_empty() {
                 return Err(TaskExecutionError::Schedule(
@@ -235,10 +233,6 @@ impl TaskGraph {
             for &producer in &edge.producers {
                 outbound.entry(producer).or_default().push(key);
             }
-            producer_stages
-                .entry(edge.consumer_stage)
-                .or_default()
-                .insert(edge.producer_stage);
             edges.insert(
                 key,
                 EdgeNode {
@@ -259,7 +253,6 @@ impl TaskGraph {
             stages,
             edges,
             outbound,
-            producer_stages,
             node_executions,
             seeds,
         })
@@ -288,15 +281,11 @@ impl TaskGraph {
     pub fn stages(&self) -> impl ExactSizeIterator<Item = &StageNode> {
         self.stages.values()
     }
+    pub(crate) fn edge(&self, edge: ExchangeEdgeId) -> Option<&EdgeNode> {
+        self.edges.get(&edge)
+    }
     pub fn edges(&self) -> impl ExactSizeIterator<Item = &EdgeNode> {
         self.edges.values()
-    }
-    pub fn producer_stages(&self, stage: StageId) -> impl Iterator<Item = StageId> + '_ {
-        self.producer_stages
-            .get(&stage)
-            .into_iter()
-            .flatten()
-            .copied()
     }
     /// Resolve only an existing frozen row. Validation fixed one coordinator
     /// for this graph, so this key lookup needs no backend-wide scan and

@@ -19,11 +19,14 @@ use super::fixtures::*;
 use novarocks_attempt::{
     AttemptCore, AttemptStep, effect::*, input::*, observation::SubscriptionRequest,
 };
-use novarocks_coordination_types::{AttemptActionId as Action, MonotonicInstant as Time};
+use novarocks_coordination_types::{
+    AttemptActionId as Action, MonotonicInstant as Time, QueryFailureReason,
+};
 use novarocks_execution_types::{
-    ExchangeDeliveryRequirement, ExchangeEdgeId, OperationKind, OperationOutcome, StageId,
-    TaskDomainReceipt, TaskId, TaskIdentity, TaskOutputFacts, TaskState, TaskStatus,
-    TaskStatusVersion, UpdateTaskReceipt,
+    ExchangeDeliveryRequirement, ExchangeEdgeId, OperationKind, OperationOutcome, SafeDetail,
+    StageId, TaskDomainReceipt, TaskFailure, TaskId, TaskIdentity, TaskOutputFacts, TaskState,
+    TaskStatus, TaskStatusVersion, TerminationDetail, UpdateTaskReceipt,
+    failure::FailureProjection,
 };
 use std::time::Duration;
 
@@ -37,7 +40,12 @@ pub(super) fn observe(
         run.task(index),
         TaskStatusVersion::new(if state == TaskState::Finished { 5 } else { 4 }).unwrap(),
         state,
-        None,
+        (state == TaskState::Failed).then(|| {
+            TerminationDetail::Failed(TaskFailure::new(
+                QueryFailureReason::PreparationFailed.failure_fact(),
+                SafeDetail::truncating("original task failure"),
+            ))
+        }),
         TaskOutputFacts::new(state == TaskState::Finished),
         true,
     )
@@ -129,7 +137,7 @@ pub(super) fn branching() -> (Run, [SubscriptionRequest; 3], Action, OperationIn
     install_graph(input)
 }
 
-fn install_graph(
+pub(super) fn install_graph(
     input: novarocks_attempt::start::AttemptStart,
 ) -> (Run, [SubscriptionRequest; 3], Action, OperationIntent) {
     let mut run = Run::from_start(input);
@@ -166,7 +174,7 @@ pub(super) fn success(run: &mut Run, step: AttemptStep) -> Vec<AttemptEffect> {
     run.apply(step)
 }
 
-fn past_deadline(run: &mut Run, deadline: Time, op: &OperationIntent) {
+pub(super) fn past_deadline(run: &mut Run, deadline: Time, op: &OperationIntent) {
     run.now = deadline.saturating_add(Duration::from_millis(1));
     let step = run.turn(AttemptInput::Timer);
     let effects = success(run, step);
@@ -210,7 +218,7 @@ fn a_withdrawn_task_settles_its_waiting_update_without_a_terminal() {
         let retry = run.core.next_deadline().unwrap();
         assert!(retry > run.now && retry < end);
         run.now = [run.now.saturating_add(Duration::from_millis(1)), retry, end][timing];
-        let step = run.turn(observe(&run, &streams[1], 1, TaskState::Flushing));
+        let step = run.turn(observe(&run, &streams[1], 1, TaskState::Finished));
         let effects = success(&mut run, step);
         let mut cancelled = false;
         for (send, item) in sends(&effects) {
@@ -224,7 +232,7 @@ fn a_withdrawn_task_settles_its_waiting_update_without_a_terminal() {
         let (mut control, streams, send, done) = installed(true);
         control.send(send, accepted(&done));
         control.now = run.now;
-        let step = control.turn(observe(&control, &streams[1], 1, TaskState::Flushing));
+        let step = control.turn(observe(&control, &streams[1], 1, TaskState::Finished));
         for (send, item) in sends(&success(&mut control, step)) {
             control.send(send, accepted(item));
         }
@@ -920,7 +928,7 @@ pub(super) fn source_with_peer(
 }
 
 pub(super) fn stand_down(run: &mut Run, stream: &SubscriptionRequest) -> Vec<AttemptEffect> {
-    let step = run.turn(observe(run, stream, 1, TaskState::Flushing));
+    let step = run.turn(observe(run, stream, 1, TaskState::Finished));
     success(run, step)
 }
 

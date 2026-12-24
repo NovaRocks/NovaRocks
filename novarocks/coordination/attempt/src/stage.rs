@@ -15,176 +15,31 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One stage's owner, and the edge-open decision that spans stages.
+//! Tasks grouped by plan fragment, and the edge records that span Stages.
 //!
-//! A stage's aggregate state is derived, never invented: it comes from the
-//! neutral `derive_stage_state` over this stage's complete, frozen task set.
-//! That is what stops one early finisher in a multi-task stage from reading
-//! as `FLUSHING` and cancelling children that the stage's other tasks still
-//! need.
+//! These records say which destinations can receive data and which have
+//! finished reading. Whether a producer is still needed follows from them,
+//! never from an aggregate state of its consumer Stage.
 
-use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::{Deref, DerefMut};
 
-use crate::completion_facts::{StageState, derive_stage_state, parent_released_children};
-use novarocks_execution_types::StageId;
 use novarocks_execution_types::TaskId;
-use novarocks_execution_types::{CancelReason, ExchangeEdgeId, StageRef, TaskIdentity, TaskState};
+use novarocks_execution_types::{ExchangeEdgeId, StageRef, TaskIdentity};
 
 use super::error::TaskExecutionError;
 use super::graph::TaskGraph;
-use super::remote_task::{RemoteTask, RemoteTaskState};
-use crate::effect::OperationIntent;
-use crate::ids::OperationIds;
-
-const TASK_STATES: [TaskState; 10] = [
-    TaskState::Planned,
-    TaskState::Running,
-    TaskState::Flushing,
-    TaskState::Finished,
-    TaskState::Canceling,
-    TaskState::Canceled,
-    TaskState::Aborting,
-    TaskState::Aborted,
-    TaskState::Failing,
-    TaskState::Failed,
-];
-fn state_index(state: TaskState) -> usize {
-    match state {
-        TaskState::Planned => 0,
-        TaskState::Running => 1,
-        TaskState::Flushing => 2,
-        TaskState::Finished => 3,
-        TaskState::Canceling => 4,
-        TaskState::Canceled => 5,
-        TaskState::Aborting => 6,
-        TaskState::Aborted => 7,
-        TaskState::Failing => 8,
-        TaskState::Failed => 9,
-    }
-}
-#[derive(Clone, Copy, Debug, Default)]
-struct StageCounts {
-    states: [usize; TASK_STATES.len()],
-    creating: usize,
-}
-#[derive(Clone, Copy, Eq, PartialEq)]
-struct TaskSnapshot {
-    state: TaskState,
-    creating: bool,
-}
-impl TaskSnapshot {
-    fn of(task: &RemoteTask) -> Self {
-        Self {
-            state: task.task_state(),
-            creating: task.state() == RemoteTaskState::Creating,
-        }
-    }
-}
-impl StageCounts {
-    fn state(self) -> StageState {
-        let mut present = [TaskState::Planned; TASK_STATES.len()];
-        let mut used = 0;
-        for (index, state) in TASK_STATES.iter().enumerate() {
-            if self.states[index] != 0 {
-                present[used] = *state;
-                used += 1;
-            }
-        }
-        derive_stage_state(self.creating == 0, &present[..used])
-            .expect("a validated stage has at least one task")
-    }
-    fn add(&mut self, snapshot: TaskSnapshot) {
-        self.states[state_index(snapshot.state)] += 1;
-        self.creating += usize::from(snapshot.creating);
-    }
-    fn remove(&mut self, snapshot: TaskSnapshot) {
-        self.states[state_index(snapshot.state)] = self.states[state_index(snapshot.state)]
-            .checked_sub(1)
-            .expect("original Task is counted once");
-        self.creating = self
-            .creating
-            .checked_sub(usize::from(snapshot.creating))
-            .expect("original creating Task count");
-    }
-}
-/// A pure local mutation boundary. It updates only aggregate facts and owns no
-/// resource, callback, runtime capability or foreign destructor.
-pub struct TaskMutation<'a> {
-    task: &'a mut RemoteTask,
-    counts: &'a Cell<StageCounts>,
-    before: TaskSnapshot,
-    observations: Option<(StageId, &'a demand::StageDemandObservations)>,
-}
-impl<'a> TaskMutation<'a> {
-    fn new(task: &'a mut RemoteTask, counts: &'a Cell<StageCounts>) -> Self {
-        let before = TaskSnapshot::of(task);
-        Self {
-            task,
-            counts,
-            before,
-            observations: None,
-        }
-    }
-    fn observed(
-        task: &'a mut RemoteTask,
-        counts: &'a Cell<StageCounts>,
-        stage: StageId,
-        observations: &'a demand::StageDemandObservations,
-    ) -> Self {
-        let mut guard = Self::new(task, counts);
-        guard.observations = Some((stage, observations));
-        guard
-    }
-}
-impl Deref for TaskMutation<'_> {
-    type Target = RemoteTask;
-    fn deref(&self) -> &Self::Target {
-        self.task
-    }
-}
-impl DerefMut for TaskMutation<'_> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        self.task
-    }
-}
-impl Drop for TaskMutation<'_> {
-    fn drop(&mut self) {
-        let after = TaskSnapshot::of(self.task);
-        if after != self.before {
-            let mut counts = self.counts.get();
-            // Another Task guard may already have updated these counts. The
-            // before predicate belongs to current counts at this Drop, never
-            // to the stage snapshot when this particular guard was created.
-            let released_before = parent_released_children(counts.state());
-            counts.remove(self.before);
-            counts.add(after);
-            let released_after = parent_released_children(counts.state());
-            self.counts.set(counts);
-            if released_before != released_after
-                && let Some((stage, observations)) = self.observations
-            {
-                observations.stage_changed(stage, released_after);
-            }
-        }
-    }
-}
+use super::remote_task::RemoteTask;
 
 /// The coordinator's owner of one stage.
 #[derive(Debug)]
 pub struct StageExecution {
-    stage: StageRef,
-    root_task: Option<TaskId>,
     tasks: BTreeMap<TaskId, RemoteTask>,
-    counts: Cell<StageCounts>,
 }
 
 impl StageExecution {
     /// Freezes one stage over its complete task set.
     pub fn new(
         stage: StageRef,
-        root_task: Option<TaskId>,
         tasks: BTreeMap<TaskId, RemoteTask>,
     ) -> Result<Self, TaskExecutionError> {
         if tasks.is_empty() {
@@ -193,140 +48,19 @@ impl StageExecution {
                 stage.stage_id()
             )));
         }
-        if let Some(root) = root_task
-            && !tasks.contains_key(&root)
-        {
-            return Err(TaskExecutionError::Schedule(format!(
-                "stage {} does not contain its declared root task {root}",
-                stage.stage_id()
-            )));
-        }
-        let mut counts = StageCounts::default();
-        for task in tasks.values() {
-            counts.add(TaskSnapshot::of(task));
-        }
-        Ok(Self {
-            stage,
-            root_task,
-            tasks,
-            counts: Cell::new(counts),
-        })
-    }
-
-    pub const fn root_task(&self) -> Option<TaskId> {
-        self.root_task
+        Ok(Self { tasks })
     }
 
     pub fn task(&self, task_id: TaskId) -> Option<&RemoteTask> {
         self.tasks.get(&task_id)
     }
 
-    pub fn task_mut(&mut self, task_id: TaskId) -> Option<TaskMutation<'_>> {
-        let task = self.tasks.get_mut(&task_id)?;
-        Some(TaskMutation::new(task, &self.counts))
-    }
-
-    pub(crate) fn task_mut_observed<'a>(
-        &'a mut self,
-        task_id: TaskId,
-        observations: &'a demand::StageDemandObservations,
-    ) -> Option<TaskMutation<'a>> {
-        if !observations.binds_stage(self.stage) {
-            return None;
-        }
-        let task = self.tasks.get_mut(&task_id)?;
-        Some(TaskMutation::observed(
-            task,
-            &self.counts,
-            self.stage.stage_id(),
-            observations,
-        ))
-    }
-    #[cfg(test)]
-    pub(crate) fn tasks_mut_observed<'a>(
-        &'a mut self,
-        observations: &'a demand::StageDemandObservations,
-    ) -> impl ExactSizeIterator<Item = (&'a TaskId, TaskMutation<'a>)> + 'a {
-        let counts = &self.counts;
-        assert!(
-            observations.binds_stage(self.stage),
-            "original stage observation binding"
-        );
-        let stage = self.stage.stage_id();
-        self.tasks.iter_mut().map(move |(id, task)| {
-            (
-                id,
-                TaskMutation::observed(task, counts, stage, observations),
-            )
-        })
+    pub fn task_mut(&mut self, task_id: TaskId) -> Option<&mut RemoteTask> {
+        self.tasks.get_mut(&task_id)
     }
 
     pub fn tasks(&self) -> impl ExactSizeIterator<Item = (&TaskId, &RemoteTask)> + '_ {
         self.tasks.iter()
-    }
-
-    /// Whether every task of this frozen set has been created.
-    ///
-    /// This is the input the neutral derivation needs to refuse a terminal or
-    /// flushing aggregate over a task that does not exist on its backend yet.
-    pub fn scheduling_complete(&self) -> bool {
-        self.counts.get().creating == 0
-    }
-
-    pub fn task_states(&self) -> Vec<TaskState> {
-        self.tasks.values().map(RemoteTask::task_state).collect()
-    }
-
-    /// This stage's derived aggregate state.
-    pub fn state(&self) -> StageState {
-        // Contains/all predicates depend on presence, never multiplicity.
-        // This fixed vocabulary projection reuses the original reducer without
-        // walking the stage's frozen Task set on every incoming observation.
-        self.counts.get().state()
-    }
-
-    /// Whether this stage has stopped needing what its producers send.
-    pub fn released_children(&self) -> bool {
-        parent_released_children(self.state())
-    }
-
-    #[cfg(test)]
-    pub fn all_terminal(&self) -> bool {
-        self.tasks.values().all(RemoteTask::is_terminal)
-    }
-
-    #[cfg(test)]
-    pub fn all_output_released(&self) -> bool {
-        // Only a task that FINISHED owes an output responsibility. That state
-        // is constructible on the backend precisely when the responsibility is
-        // complete, so requiring the fact there is a real check.
-        //
-        // A task that terminated any other way -- canceled because it was no
-        // longer needed, aborted, or failed -- has no such responsibility to
-        // complete and will never publish it. Requiring it of every task made
-        // the attempt drain wait out its whole budget on every query with an
-        // early-terminating branch: a cross or semi join that stops reading, a
-        // non-root task stood down normally. The tasks were terminal, their
-        // resources released by that terminal, and the coordinator sat waiting
-        // fifteen seconds for a fact that could not arrive.
-        self.tasks
-            .values()
-            .all(|task| task.task_state() != TaskState::Finished || task.output_released())
-    }
-
-    /// Emit normal cancellation only for Tasks whose original demand owner
-    /// already authorized stand-down. Required input/output obligations can
-    /// refuse that authorization even after a parent stage releases demand.
-    pub fn cancel_normally_stood_down_tasks(
-        &mut self,
-        ids: &mut OperationIds,
-    ) -> Vec<OperationIntent> {
-        let root = self.root_task;
-        self.tasks
-            .iter_mut()
-            .filter(|(task_id, task)| Some(**task_id) != root && task.normally_stood_down())
-            .filter_map(|(_, task)| task.cancel_intent(CancelReason::UpstreamNoLongerNeeded, ids))
-            .collect()
     }
 }
 
@@ -605,6 +339,11 @@ impl EdgeOpenTracker {
         resolution
     }
 
+    /// Destinations that finished reading this edge. A strict edge records none.
+    pub(crate) fn closed_destinations(&self, edge: ExchangeEdgeId) -> usize {
+        self.normally_closed.get(&edge).map_or(0, BTreeSet::len)
+    }
+
     pub(crate) fn requires_drain(&self, task: TaskIdentity) -> bool {
         self.drain_tasks.contains(&task)
     }
@@ -619,7 +358,7 @@ impl EdgeOpenTracker {
 #[cfg(test)]
 mod destination_close_tests {
     use super::*;
-    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
+    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId};
 
     fn identity(task: u32) -> TaskIdentity {
         TaskIdentity::new(
@@ -908,102 +647,7 @@ mod destination_close_tests {
     }
 }
 
-#[cfg(test)]
-mod aggregate_tests {
-    use super::*;
-
-    #[test]
-    fn actual_task_mutation_returns_the_original_stage_counts_on_scope_exit() {
-        use novarocks_execution_types::{TaskOutputFacts, TaskStatus, TaskStatusVersion};
-        let task = crate::test_support::remote(1);
-        let identity = task.identity();
-        let mut stage = StageExecution::new(
-            StageRef::new(identity.query_execution_id(), identity.stage_id()),
-            Some(identity.task_id()),
-            BTreeMap::from([(identity.task_id(), task)]),
-        )
-        .unwrap();
-        assert!(!stage.scheduling_complete());
-        let running = TaskStatus::try_new(
-            identity,
-            TaskStatusVersion::new(2).unwrap(),
-            TaskState::Running,
-            None,
-            TaskOutputFacts::default(),
-        )
-        .unwrap();
-        stage
-            .task_mut(identity.task_id())
-            .unwrap()
-            .observe_status(&running)
-            .unwrap();
-        assert!(stage.scheduling_complete());
-        assert_eq!(stage.state(), StageState::Running);
-        let flushing = TaskStatus::try_new(
-            identity,
-            TaskStatusVersion::new(3).unwrap(),
-            TaskState::Flushing,
-            None,
-            TaskOutputFacts::default(),
-        )
-        .unwrap();
-        stage
-            .task_mut(identity.task_id())
-            .unwrap()
-            .observe_status(&flushing)
-            .unwrap();
-        assert_eq!(stage.state(), StageState::Flushing);
-        let finished = TaskStatus::try_new(
-            identity,
-            TaskStatusVersion::new(4).unwrap(),
-            TaskState::Finished,
-            None,
-            TaskOutputFacts::new(true),
-        )
-        .unwrap();
-        stage
-            .task_mut(identity.task_id())
-            .unwrap()
-            .observe_status(&finished)
-            .unwrap();
-        assert_eq!(stage.state(), StageState::Finished);
-        assert_eq!(
-            Some(stage.state()),
-            derive_stage_state(stage.scheduling_complete(), &stage.task_states())
-        );
-    }
-
-    #[test]
-    fn bounded_stage_histogram_preserves_the_original_reducer_for_every_short_multiset() {
-        for length in 1..=5 {
-            for mut word in 0..TASK_STATES.len().pow(length) {
-                let mut states = Vec::new();
-                let mut counts = StageCounts::default();
-                for _ in 0..length {
-                    let state = TASK_STATES[word % TASK_STATES.len()];
-                    word /= TASK_STATES.len();
-                    states.push(state);
-                    counts.add(TaskSnapshot {
-                        state,
-                        creating: false,
-                    });
-                }
-                for scheduling_complete in [false, true] {
-                    counts.creating = usize::from(!scheduling_complete);
-                    assert_eq!(
-                        Some(counts.state()),
-                        derive_stage_state(scheduling_complete, &states),
-                        "states={states:?}, complete={scheduling_complete}"
-                    );
-                }
-            }
-        }
-    }
-}
-
 pub(crate) mod derivation;
-
-pub(crate) mod demand;
 
 #[cfg(test)]
 mod original_properties;

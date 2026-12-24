@@ -25,7 +25,7 @@ use novarocks_execution_types::{
 };
 
 fn send_original_create(execution: &mut QueryTaskExecution, task: TaskIdentity) -> TaskOperationId {
-    let mut row = execution.task_by_identity(task).unwrap();
+    let row = execution.task_by_identity(task).unwrap();
     let create = row.release_create().unwrap();
     row.mark_sent(&create);
     create.operation_id()
