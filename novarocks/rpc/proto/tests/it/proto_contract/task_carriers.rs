@@ -153,7 +153,7 @@ fn query_options_runtime_consumed_fields_use_tags() {
     assert_eq!(
         fields,
         (1..=31)
-            .filter(|tag| ![1, 2, 5, 6, 9, 10, 11, 12, 29].contains(tag))
+            .filter(|tag| ![1, 2, 5, 6, 9, 10, 11, 12, 22, 29].contains(tag))
             .collect::<Vec<_>>(),
         "QueryOptions must preserve the RPC tags and skip retired fields"
     );
