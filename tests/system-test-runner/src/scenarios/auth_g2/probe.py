@@ -48,6 +48,7 @@ def write(path, data):
 class Probe:
     def __init__(self, stage, files, root):
         self.stage, self.files, self.root = stage, Path(files), Path(root)
+        self.schema = "default"
         self.observations = []
         self.failures = []
         self.receipt_lock = threading.Lock()

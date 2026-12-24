@@ -613,7 +613,7 @@ fn alter_command_for_target(
     Ok(if let Some(fields) = fields {
         MvCommandRequest::Repartition {
             statement: MvRefreshRequest {
-                name_parts: statement.name_parts,
+                name_parts: vec![target.database.clone(), target.name.clone()],
                 mode: crate::mv::domain::application::MvRefreshRequestMode::IncrementalAllowed,
             },
             target,

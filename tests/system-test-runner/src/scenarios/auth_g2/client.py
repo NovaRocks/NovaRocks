@@ -46,6 +46,10 @@ class Client:
         target = urlsplit(url)
         path = target.path + (("?" + target.query) if target.query else "")
         fields = {} if anonymous else {"X-Trino-User": self.user}
+        if not anonymous and self.probe.stage.startswith("view-mv"):
+            # NovaRocks stores the session catalog in a materialized view and requires one.
+            fields["X-Trino-Catalog"] = "lake" if self.nova else "mv"
+            fields["X-Trino-Schema"] = self.probe.schema
         if self.auth == "http":
             conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
         else:

@@ -167,7 +167,8 @@ impl HeldRefresh {
         let refresh = thread::spawn(move || scheduler.execute(sql).map(drop));
         let interrupted = self
             .wait_until_held(cx, &refresh)
-            .and_then(|()| other.execute(self.interruption).map_err(Into::into))
+            .and_then(|()| other.execute("USE lake.g3_held").map_err(Into::into))
+            .and_then(|_| other.execute(self.interruption).map_err(Into::into))
             .and_then(|_| {
                 ensure!(
                     !refresh.is_finished(),
@@ -183,14 +184,15 @@ impl HeldRefresh {
         released.with_context(|| format!("release the held refresh of {}", self.view))?;
         let error = match outcome {
             Ok(Ok(())) => None,
-            Ok(Err(StatementFailure::Trino(error))) if !self.must_succeed => Some(error.error_name),
+            Ok(Err(StatementFailure::Trino(error))) if !self.must_succeed => Some(error),
             Ok(Err(error)) => {
                 return Err(error).with_context(|| format!("held refresh of {}", self.view));
             }
             Err(_) => anyhow::bail!("the refresh thread of {} panicked", self.view),
         };
         Ok(json!({
-            "view":self.view,"phase":self.phase,"refresh":error,
+            "view":self.view,"phase":self.phase,"refresh":error.as_ref().map(|error| &error.error_name),
+            "message":error.as_ref().map(|error| &error.message),
             "trigger_removed":!trigger.exists(),"refresh_joined":true,
         }))
     }

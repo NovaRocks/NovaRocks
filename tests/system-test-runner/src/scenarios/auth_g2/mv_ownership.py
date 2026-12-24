@@ -133,12 +133,19 @@ def transfers(p, c):
             scheduler.reject(refresh(c, name), owner_denied("dana"), "give_orders")
     allow(["SELECT"])
     for name in names:
+        # The first owner gets the same plan for the same inputs.
+        explain = "EXPLAIN " + refresh(c, name)
+        etl.sql(transfer(c, name, "etl"))
+        planned = scheduler.sql(explain)
+        etl.sql(transfer(c, name, "dana"))
+        check(scheduler.sql(explain) == planned, "a transfer changed the refresh plan")
         served = storage(p, name)
         before = head(p, served)
-        check("FullReplace" not in str(scheduler.sql("EXPLAIN " + refresh(c, name))),
-              "a transfer forced a full refresh")
         scheduler.sql(refresh(c, name))
-        check(len(steps(p, served, before)) == 1, "a transfer forced a full refresh")
+        if name == "give_totals":
+            # The plan names the chosen strategy first, then the cost of each one.
+            check("FullReplace" not in planned[0][0], "the aggregate must refresh incrementally")
+            check(len(steps(p, served, before)) == 1, "a transfer forced a full refresh")
         same(c, name, "give_orders")
 
 
@@ -261,7 +268,8 @@ def inventory(p, c):
         states = ("SELECT base_tables FROM system.runtime.materialized_view_states WHERE "
                   f"catalog_name='lake' AND schema_name='{p.schema}' AND name='list_rows'")
         bob.expect(states, [[[f"lake.{p.schema}.list_orders"]]])
-    rules(p, system, grant("list_orders", "bob"))
+    # Without schema rules every user owns every schema and sees its tables.
+    rules(p, system, grant("list_orders", "bob"), schemas=[dict(user="admin", owner=True)])
     bob.expect(columns, [])
 
 
