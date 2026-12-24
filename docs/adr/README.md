@@ -225,6 +225,7 @@ code-anchors:
 
 ### provider-spi
 
+- [ADR-0387](ADR-0387-project-iceberg-partitions-once-per-spec-from-writer-semantics.md) — Iceberg 清单、文件与元数据 DELETE 如何共用一份按写入语义换算的分区投影，整文件命中为何由反面证明（active，补充 ADR-0260、ADR-0298 与 ADR-0348）
 - [ADR-0380](ADR-0380-keep-mutation-plans-in-the-statement-and-share-writer-preparation.md) — 语句持有变更计划和提交证据，Task 共享写入准备，按实际消息和内存处理载荷（active，部分替代 ADR-0024、ADR-0156、ADR-0271）
 - [ADR-0375](ADR-0375-share-scan-payloads-and-freeze-predicates-by-use.md) — 同一扫描共享表和视图载荷，按使用方需要保留公开域，Iceberg 单点只编码一个值（active）
 
@@ -790,6 +791,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 
 领域哲学：Frontend host 拥有表维护生命周期与执行入口，Connector 保留 catalog、snapshot、file 与 commit 等外部事实。维护与统计由原语句执行。显式孤儿扫描由原 Provider 按准确对象、保留期、完整有效引用授权。必要 finalize、可延后维护、已确认的部分删除与原 Source 的实际退出分别取证。
 
+- [ADR-0387](ADR-0387-project-iceberg-partitions-once-per-spec-from-writer-semantics.md) — Iceberg 清单、文件与元数据 DELETE 如何共用一份按写入语义换算的分区投影，整文件命中为何由反面证明（active，补充 ADR-0260、ADR-0298 与 ADR-0348）
 - [ADR-0321](ADR-0321-use-catalog-commit-conditions-for-iceberg-refs.md) — Iceberg ref 单次发布、expire 逐轮提交条件与丢失 ref 的回收审计（active，取代 ADR-0179 第 6 条的本地表级协调与 ADR-0317 第 2 条的 Iceberg 待迁出项）
 - [ADR-0282](ADR-0282-materialized-view-mutations-use-lake-evidence.md) — 物化视图按名取得湖上对象、固定读取版本，保留原请求证据与条件发布（active，部分由 ADR-0333 替代）
 - [ADR-0262](ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md) — CTAS 无表锚扫描为何退役，原操作的准确清理、显式维护和 Unknown 保护如何分工（active）

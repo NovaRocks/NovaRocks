@@ -23,6 +23,8 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorReadDynamicFilterSnapshot, ConnectorSplitManager,
 };
 
+mod partitions;
+
 #[test]
 fn ordinary_table_selects_files_in_one_manifest_before_range_expansion() {
     let (executor, _warehouse, template, _) = prepared_source_relation_tests::inventory_fixture();

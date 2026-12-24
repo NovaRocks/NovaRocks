@@ -17,6 +17,26 @@
 
 use super::tests::{file, table, write_descriptor_references};
 use super::*;
+use crate::typed_read::IcebergColumnHandle;
+use novarocks_connector_types::TupleDomain;
+
+/// Observe one selection that keeps no projection for a later file loop.
+async fn scan_candidates(
+    table: &Table,
+    domain: Arc<ReadDomain>,
+    context: Option<&ConnectorRequestContext>,
+    prepared: Option<&PreparedReadManifestList>,
+    predicate: &TupleDomain<IcebergColumnHandle>,
+) -> Result<Vec<IcebergReadFile>, ConnectorError> {
+    let schema = domain.endpoint().schema().unwrap();
+    let mut projections = PartitionProjections::new(
+        &schema,
+        table.metadata().format_version(),
+        predicate,
+        owned_backing::ScanBacking::new(context.filter(|context| context.io_admission().is_some())),
+    );
+    super::scan_candidates(table, domain, context, prepared, &mut projections).await
+}
 
 fn pruning_partition(value: &str) -> Struct {
     Struct::from_iter([Some(Literal::string(value.to_owned()))])
@@ -483,4 +503,83 @@ async fn scan_candidates_yield_and_then_observe_the_original_stop() {
         panic!("A resumed scan must stop before reading or reporting candidates");
     };
     assert_eq!(error.kind(), ConnectorErrorKind::Cancelled);
+}
+
+#[tokio::test]
+async fn every_kept_projection_adds_to_the_admitted_total() {
+    use crate::iceberg::spec::{FormatVersion, PartitionSpec, Transform};
+    use novarocks_connector_types::{ConnectorValue, Domain, Range, ValueSet};
+    use novarocks_resource_api::stop::StopSource;
+    use std::time::{Duration, Instant};
+
+    let table = scan_pruning_table(1).await;
+    let metadata = table.metadata();
+    let schema = metadata.current_schema();
+    let snapshot = metadata.snapshot_by_id(77).unwrap();
+    let list = crate::manifest::load_manifest_list(snapshot, table.file_io(), metadata)
+        .await
+        .unwrap();
+    let spec = PartitionSpec::builder(schema.clone())
+        .with_spec_id(0)
+        .add_partition_field("region", "region_copy", Transform::Identity)
+        .unwrap()
+        .add_partition_field("region", "region_prefix", Transform::Truncate(1))
+        .unwrap()
+        .build()
+        .unwrap();
+    let region = IcebergColumnHandle::base_column_of(schema, 2).unwrap();
+    // Two regions share a prefix, so the second field keeps less.
+    let regions = ["wanted", "wasted"].map(|name| ConnectorValue::Varchar(Arc::from(name)));
+    let values = ValueSet::of_values(regions[0].value_type(), regions.to_vec()).unwrap();
+    let predicate =
+        TupleDomain::with_column_domains(BTreeMap::from([(region, Domain::new(values, false))]))
+            .unwrap();
+    let range = size_of::<Range>() as u64;
+    let (first, second) = (2 * range + 12, range + 1);
+
+    let probe = Arc::new(std::sync::Mutex::new(MetadataBackingProbe::default()));
+    let owner = StopSource::new();
+    // The context does not keep its admission port alive.
+    let port = Arc::new(MetadataProbePort(Arc::clone(&probe)));
+    let context = ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(30),
+        owner.view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap()
+    .with_io_admission(port.clone());
+    for refuse in [None, Some(1), Some(2)] {
+        *probe.lock().unwrap() = MetadataBackingProbe {
+            refuse,
+            ..MetadataBackingProbe::default()
+        };
+        let mut projections = PartitionProjections::new(
+            schema,
+            FormatVersion::V3,
+            &predicate,
+            owned_backing::ScanBacking::new(Some(&context)),
+        );
+        let result = projections
+            .manifest_may_match(
+                metadata,
+                &list.entries()[0],
+                || Ok((spec.clone(), spec.partition_type(schema).unwrap())),
+                || Ok(()),
+                |error| error,
+            )
+            .await;
+        match refuse {
+            None => {
+                result.unwrap();
+                assert_eq!(probe.lock().unwrap().requests, [first, second]);
+                assert_eq!(probe.lock().unwrap().live, first + second);
+            }
+            Some(_) => assert_eq!(
+                result.unwrap_err().kind(),
+                ConnectorErrorKind::ResourceExhausted
+            ),
+        }
+        drop(projections);
+        assert_eq!(probe.lock().unwrap().live, 0);
+    }
 }

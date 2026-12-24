@@ -20,7 +20,7 @@
 
 use super::*;
 use crate::iceberg::spec::DataFileFormat;
-use crate::iceberg::spec::NestedField;
+use crate::iceberg::spec::{NestedField, PrimitiveLiteral};
 use crate::typed_read::IcebergTableHandleParams;
 use novarocks_connector_api::connector::read_stack::SchemaTableName;
 use novarocks_connector_types::{ConnectorErrorKind, ConnectorValue};

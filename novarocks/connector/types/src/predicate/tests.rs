@@ -55,3 +55,27 @@ fn sorted_set_operations_advance_without_rescanning() {
         assert!(STEPS.get() <= n.ilog2() as usize + 2);
     }
 }
+
+#[test]
+fn merged_ranges_release_the_capacity_of_their_inputs() {
+    let n = MAX_VALUE_SET_RANGES as i64;
+    let closed = |low, high| {
+        Range::try_new(
+            ConnectorValueType::BigInt,
+            Bound::Inclusive(ConnectorValue::BigInt(low)),
+            Bound::Inclusive(ConnectorValue::BigInt(high)),
+        )
+        .unwrap()
+    };
+    let touching = (0..n).map(|i| closed(i, i + 1)).collect();
+    let merged = ValueSet::of_ranges(ConnectorValueType::BigInt, touching).unwrap();
+    assert_eq!(merged.ranges(), [closed(0, n)]);
+    assert_eq!(merged.ranges.capacity(), 1);
+    let split = ValueSet::of_values(
+        ConnectorValueType::BigInt,
+        (0..n).map(ConnectorValue::BigInt).collect(),
+    )
+    .unwrap();
+    let union = split.union(&merged).unwrap();
+    assert_eq!((union.ranges.len(), union.ranges.capacity()), (1, 1));
+}
