@@ -27,49 +27,15 @@ use novarocks_connector_types::{
 
 use super::DataFileManifestFacts;
 use crate::iceberg::spec::{
-    Datum, Literal, PartitionSpec, PrimitiveLiteral, PrimitiveType, Schema, Struct, Transform, Type,
+    Datum, Literal, PartitionSpec, PrimitiveType, Schema, Struct, Transform, Type,
 };
+use crate::manifest::domain_projection::{connector_value_ref, connector_value_type};
 use crate::read_model::IcebergReadFile;
 use crate::typed_read::column_handle::{corrupt, invalid, parse_type};
 use crate::typed_read::{ColumnIdentityCategory, IcebergColumnHandle, IcebergTableHandle};
 
 #[cfg(test)]
 pub(super) mod tests;
-
-fn connector_value_type(primitive: &PrimitiveType) -> Option<ConnectorValueType> {
-    Some(match primitive {
-        PrimitiveType::Boolean => ConnectorValueType::Boolean,
-        PrimitiveType::Int => ConnectorValueType::Integer,
-        PrimitiveType::Long => ConnectorValueType::BigInt,
-        PrimitiveType::Float => ConnectorValueType::Real,
-        PrimitiveType::Double => ConnectorValueType::Double,
-        PrimitiveType::Decimal { precision, scale }
-            if *precision <= 38 && *scale <= *precision && *scale <= u32::from(i8::MAX as u8) =>
-        {
-            ConnectorValueType::Decimal {
-                precision: u8::try_from(*precision).ok()?,
-                scale: i8::try_from(*scale).ok()?,
-            }
-        }
-        PrimitiveType::Date => ConnectorValueType::Date,
-        PrimitiveType::Time => ConnectorValueType::TimeMicros,
-        PrimitiveType::Timestamp => ConnectorValueType::TimestampMicros,
-        PrimitiveType::Timestamptz => ConnectorValueType::TimestampTzMicros,
-        PrimitiveType::TimestampNs => ConnectorValueType::TimestampNanos,
-        PrimitiveType::TimestamptzNs => ConnectorValueType::TimestampTzNanos,
-        PrimitiveType::String => ConnectorValueType::Varchar,
-        PrimitiveType::Uuid => ConnectorValueType::Uuid,
-        PrimitiveType::Fixed(length) if *length <= u64::from(u32::MAX) => {
-            ConnectorValueType::Fixed {
-                length: u32::try_from(*length).ok()?,
-            }
-        }
-        PrimitiveType::Binary => ConnectorValueType::Varbinary,
-        PrimitiveType::Decimal { .. } | PrimitiveType::Fixed(_) => {
-            return None;
-        }
-    })
-}
 
 /// Bind by source ID once per scan. The handle name can differ after a rename.
 pub(super) struct ColumnBinding<'scan> {
@@ -365,7 +331,7 @@ fn identity_value<'a>(
     match partition.fields().get(index) {
         Some(None) => Identity::Null,
         Some(Some(Literal::Primitive(value))) => {
-            literal(value, primitive).map_or(Identity::Unknown, Identity::Point)
+            connector_value_ref(value, primitive).map_or(Identity::Unknown, Identity::Point)
         }
         _ => Identity::Unknown,
     }
@@ -390,37 +356,7 @@ fn bound<'a>(datum: &'a Datum, target: &PrimitiveType) -> Option<Value<'a>> {
         ) if s == t && p < q => (),
         _ => return None,
     }
-    literal(datum.literal(), target)
-}
-
-fn literal<'a>(value: &'a PrimitiveLiteral, target: &PrimitiveType) -> Option<Value<'a>> {
-    use PrimitiveLiteral as L;
-    use PrimitiveType as P;
-    Some(match (target, value) {
-        (P::Boolean, L::Boolean(v)) => Value::Boolean(*v),
-        (P::Int, L::Int(v)) => Value::Integer(*v),
-        (P::Long, L::Long(v)) => Value::BigInt(*v),
-        (P::Long, L::Int(v)) => Value::BigInt(i64::from(*v)),
-        (P::Float, L::Float(v)) if !v.is_nan() => Value::Real(v.0),
-        (P::Double, L::Double(v)) if !v.is_nan() => Value::Double(v.0),
-        (P::Double, L::Float(v)) if !v.is_nan() => Value::Double(f64::from(v.0)),
-        (P::Decimal { precision, scale }, L::Int128(v)) => Value::Decimal {
-            unscaled: *v,
-            precision: u8::try_from(*precision).ok()?,
-            scale: i8::try_from(*scale).ok()?,
-        },
-        (P::Date, L::Int(v)) => Value::Date(*v),
-        (P::Time, L::Long(v)) => Value::TimeMicros(*v),
-        (P::Timestamp, L::Long(v)) => Value::TimestampMicros(*v),
-        (P::Timestamptz, L::Long(v)) => Value::TimestampTzMicros(*v),
-        (P::TimestampNs, L::Long(v)) => Value::TimestampNanos(*v),
-        (P::TimestamptzNs, L::Long(v)) => Value::TimestampTzNanos(*v),
-        (P::String, L::String(v)) => Value::Varchar(v),
-        (P::Uuid, L::UInt128(v)) => Value::Uuid(v.to_be_bytes()),
-        (P::Fixed(n), L::Binary(v)) if usize::try_from(*n).ok() == Some(v.len()) => Value::Fixed(v),
-        (P::Binary, L::Binary(v)) => Value::Varbinary(v),
-        _ => return None,
-    })
+    connector_value_ref(datum.literal(), target)
 }
 
 pub(super) struct StaticColumn<'scan> {

@@ -138,19 +138,54 @@ fn ranges(
     Domain::new(ValueSet::of_ranges(ty, ranges).unwrap(), nulls)
 }
 
+struct Selector<'a> {
+    metadata: &'a TableMetadata,
+    schema: &'a Schema,
+    projections: PartitionProjections<'a>,
+    /// Each load stands for one parse of the spec and of its partition type.
+    loads: usize,
+}
+
+impl<'a> Selector<'a> {
+    fn new(
+        metadata: &'a TableMetadata,
+        schema: &'a Schema,
+        predicate: &'a TupleDomain<IcebergColumnHandle>,
+    ) -> Self {
+        Self {
+            metadata,
+            schema,
+            projections: PartitionProjections::new(
+                schema,
+                metadata.format_version(),
+                predicate,
+                ScanBacking::new(None),
+            ),
+            loads: 0,
+        }
+    }
+}
+
 async fn selected(
-    selector: &mut ScanManifestSelector<'_>,
+    selector: &mut Selector<'_>,
     spec: &PartitionSpec,
     manifest: &ManifestFile,
 ) -> bool {
-    let partition_type = spec.partition_type(selector.schema).unwrap();
-    selector
-        .may_match(
+    let Selector {
+        metadata,
+        schema,
+        projections,
+        loads,
+    } = selector;
+    projections
+        .manifest_may_match(
+            metadata,
             manifest,
-            spec,
-            &partition_type,
-            || Ok::<_, ()>(()),
-            None,
+            || {
+                *loads += 1;
+                Ok::<_, ()>((spec.clone(), spec.partition_type(schema).unwrap()))
+            },
+            || Ok(()),
             |_| (),
         )
         .await
@@ -186,8 +221,7 @@ async fn same_spec_wide_truncate_admits_old_int_and_new_long_writers() {
         ]),
     ] {
         let predicate = predicate(metadata.current_schema(), [(1, query)]);
-        let mut selector =
-            ScanManifestSelector::new(&metadata, metadata.current_schema(), &predicate);
+        let mut selector = Selector::new(&metadata, metadata.current_schema(), &predicate);
         assert!(selected(&mut selector, spec, &old).await);
         assert!(selected(&mut selector, spec, &new).await);
         assert!(!selected(&mut selector, spec, &other).await);
@@ -196,7 +230,7 @@ async fn same_spec_wide_truncate_admits_old_int_and_new_long_writers() {
         original.current_schema(),
         [(1, points(vec![ConnectorValue::Integer(1_000_000_000)]))],
     );
-    let mut selector = ScanManifestSelector::new(&original, original.current_schema(), &predicate);
+    let mut selector = Selector::new(&original, original.current_schema(), &predicate);
     assert!(selected(&mut selector, original.default_partition_spec(), &old).await);
 }
 
@@ -239,8 +273,9 @@ async fn truncate_range_keeps_a_matching_wrapped_int_and_projects_safe_open_rang
         ]),
     ] {
         let frozen = predicate(schema, [(1, domain)]);
-        let mut selector = ScanManifestSelector::new(&metadata, schema, &frozen);
+        let mut selector = Selector::new(&metadata, schema, &frozen);
         assert!(selected(&mut selector, spec, &wrapped).await);
+        assert!(!selected(&mut selector, spec, &later).await);
     }
     let safe = ranges(
         ConnectorValueType::Integer,
@@ -251,7 +286,7 @@ async fn truncate_range_keeps_a_matching_wrapped_int_and_projects_safe_open_rang
         false,
     );
     let frozen = predicate(schema, [(1, safe)]);
-    let mut selector = ScanManifestSelector::new(&metadata, schema, &frozen);
+    let mut selector = Selector::new(&metadata, schema, &frozen);
     assert!(
         selected(
             &mut selector,
@@ -284,7 +319,7 @@ async fn an_hour_range_proves_the_entire_microsecond_or_nanosecond_span() {
         let spec = metadata.default_partition_spec();
         let domain = ranges(ty, [(Bound::Inclusive(epoch), Bound::Unbounded)], false);
         let frozen = predicate(schema, [(1, domain)]);
-        let mut selector = ScanManifestSelector::new(&metadata, schema, &frozen);
+        let mut selector = Selector::new(&metadata, schema, &frozen);
         // 7730941132800000000 microseconds has logical hour 2^31.
         let wrapped = manifest(spec.spec_id(), vec![singleton(Datum::int(i32::MIN))]);
         let ordinary = manifest(spec.spec_id(), vec![singleton(Datum::int(24))]);
@@ -293,6 +328,8 @@ async fn an_hour_range_proves_the_entire_microsecond_or_nanosecond_span() {
             include_wrapped
         );
         assert!(selected(&mut selector, spec, &ordinary).await);
+        let earlier = manifest(spec.spec_id(), vec![singleton(Datum::int(-2))]);
+        assert!(!selected(&mut selector, spec, &earlier).await);
     }
 }
 
@@ -331,7 +368,7 @@ async fn historical_field_ordinals_preserve_the_standard_and_legacy_negative_day
             (2, points(vec![ConnectorValue::Integer(7)])),
         ],
     );
-    let mut selector = ScanManifestSelector::new(&metadata, schema, &frozen);
+    let mut selector = Selector::new(&metadata, schema, &frozen);
     assert!(
         selected(
             &mut selector,
@@ -399,7 +436,7 @@ async fn null_and_disjoint_alternatives_use_all_transforms_of_the_same_source() 
     );
     let uuid = points(vec![ConnectorValue::Uuid([0; 16])]);
     let frozen = predicates(schema, [(1, union), (2, uuid)]);
-    let mut selector = ScanManifestSelector::new(&metadata, schema, &frozen);
+    let mut selector = Selector::new(&metadata, schema, &frozen);
     let summary = |covers_null| {
         let mut identity = singleton(Datum::int(9));
         identity.contains_null = covers_null;
@@ -450,7 +487,7 @@ async fn optional_decimal_bounds_and_unproved_uuid_order_never_exclude() {
             (2, points(vec![ConnectorValue::Uuid(id)])),
         ],
     );
-    let mut selector = ScanManifestSelector::new(&metadata, schema, &frozen);
+    let mut selector = Selector::new(&metadata, schema, &frozen);
     let uuid_summary = singleton(Datum::uuid(uuid::Uuid::from_bytes([0x40; 16])));
     for invalid in [vec![], vec![0x03, 0xe8]] {
         let decimal = FieldSummary {
@@ -502,7 +539,7 @@ async fn floating_bounds_compare_signed_zero_without_claiming_order_for_possible
     let schema = metadata.current_schema();
     let spec = metadata.default_partition_spec();
     let frozen = predicate(schema, [(1, points(vec![ConnectorValue::Double(0.0)]))]);
-    let mut selector = ScanManifestSelector::new(&metadata, schema, &frozen);
+    let mut selector = Selector::new(&metadata, schema, &frozen);
     let summary = singleton(Datum::double(-0.0));
     assert!(
         selected(
@@ -526,7 +563,7 @@ async fn floating_bounds_compare_signed_zero_without_claiming_order_for_possible
             ),
         )],
     );
-    let mut selector = ScanManifestSelector::new(&metadata, schema, &frozen);
+    let mut selector = Selector::new(&metadata, schema, &frozen);
     let mut summary = singleton(Datum::double(0.0));
     assert!(
         !selected(
@@ -560,7 +597,7 @@ async fn bucket_only_uses_proven_points_and_delete_descriptors_are_always_kept()
     // Iceberg's published hash test vector: bucket[16](34) is 3.
     let alternate = manifest(spec.spec_id(), vec![singleton(Datum::int(7))]);
     let frozen = predicate(schema, [(1, points(vec![ConnectorValue::Integer(34)]))]);
-    let mut selector = ScanManifestSelector::new(&metadata, schema, &frozen);
+    let mut selector = Selector::new(&metadata, schema, &frozen);
     assert!(
         selected(
             &mut selector,
@@ -587,48 +624,122 @@ async fn bucket_only_uses_proven_points_and_delete_descriptors_are_always_kept()
             ),
         )],
     );
-    let mut selector = ScanManifestSelector::new(&metadata, schema, &frozen);
+    let mut selector = Selector::new(&metadata, schema, &frozen);
     assert!(selected(&mut selector, spec, &alternate).await);
 }
 
 #[tokio::test]
-async fn selector_yields_before_completing_a_disjoint_point_set() {
-    use std::future::Future;
-    use std::sync::atomic::{AtomicBool, Ordering};
-    use std::task::{Context, Poll, Waker};
+async fn each_spec_is_projected_once_and_keeps_its_own_values() {
+    let by_day = metadata(
+        &[("ts", PrimitiveType::Timestamp)],
+        &[("ts", "by_month", Transform::Month)],
+    );
+    let spec = PartitionSpec::builder(by_day.current_schema().clone())
+        .with_spec_id(1)
+        .add_partition_field("ts", "by_day", Transform::Day)
+        .unwrap()
+        .build()
+        .unwrap();
+    let metadata = by_day
+        .into_builder(None)
+        .add_partition_spec(spec.into_unbound())
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+    let schema = metadata.current_schema();
+    // 2026-05-03 is day 20576 and lies in month 676.
+    let frozen = predicate(
+        schema,
+        [(
+            1,
+            points(vec![ConnectorValue::TimestampMicros(
+                20_576 * 86_400_000_000,
+            )]),
+        )],
+    );
+    let mut selector = Selector::new(&metadata, schema, &frozen);
+    for _ in 0..3 {
+        for (id, value, expected) in [
+            (0, Datum::int(676), true),
+            (1, Datum::date(20_576), true),
+            (0, Datum::int(675), false),
+            (1, Datum::date(20_575), false),
+        ] {
+            let spec = metadata.partition_spec_by_id(id).unwrap();
+            let manifest = manifest(id, vec![singleton(value)]);
+            assert_eq!(selected(&mut selector, spec, &manifest).await, expected);
+        }
+    }
+    assert_eq!(selector.loads, 2);
+}
 
+#[tokio::test]
+async fn a_cancelled_selection_does_not_test_the_next_manifest() {
     let metadata = metadata(
         &[("x", PrimitiveType::Int)],
         &[("x", "x_copy", Transform::Identity)],
     );
     let schema = metadata.current_schema();
     let spec = metadata.default_partition_spec();
-    let frozen = predicate(
-        schema,
-        [(1, points((0..256).map(ConnectorValue::Integer).collect()))],
+    let frozen = predicate(schema, [(1, points(vec![ConnectorValue::Integer(7)]))]);
+    let mut selector = Selector::new(&metadata, schema, &frozen);
+    let candidate = manifest(spec.spec_id(), vec![singleton(Datum::int(7))]);
+    assert!(selected(&mut selector, spec, &candidate).await);
+    let result = selector
+        .projections
+        .manifest_may_match(
+            &metadata,
+            &candidate,
+            || panic!("the spec was already projected"),
+            || Err("original cancellation"),
+            |_| "unexpected projection failure",
+        )
+        .await;
+    assert_eq!(result, Err("original cancellation"));
+}
+
+#[tokio::test]
+async fn selection_yields_across_manifests() {
+    let metadata = metadata(
+        &[("x", PrimitiveType::Int)],
+        &[("x", "x_copy", Transform::Identity)],
     );
-    let mut selector = ScanManifestSelector::new(&metadata, schema, &frozen);
-    let partition_type = spec.partition_type(schema).unwrap();
-    let candidate = manifest(spec.spec_id(), vec![singleton(Datum::int(1000))]);
-    let cancelled = AtomicBool::new(false);
-    let mut evaluation = std::pin::pin!(selector.may_match(
-        &candidate,
-        spec,
-        &partition_type,
-        || if cancelled.load(Ordering::Acquire) {
-            Err("original cancellation")
-        } else {
-            Ok(())
-        },
-        None,
-        |_| "unexpected reserve failure",
-    ));
-    let cx = &mut Context::from_waker(Waker::noop());
-    assert_eq!(evaluation.as_mut().poll(cx), Poll::Pending);
-    cancelled.store(true, Ordering::Release);
-    // tokio's yield defers only the first poll. Resume on the same request.
-    assert_eq!(
-        evaluation.as_mut().poll(cx),
-        Poll::Ready(Err("original cancellation"))
+    let schema = metadata.current_schema();
+    let spec = metadata.default_partition_spec();
+    let frozen = predicate(schema, [(1, points(vec![ConnectorValue::Integer(7)]))]);
+    let mut selector = Selector::new(&metadata, schema, &frozen);
+    let candidate = manifest(spec.spec_id(), vec![singleton(Datum::int(8))]);
+    let mut selection = std::pin::pin!(async {
+        for _ in 0..PartitionProjections::STEPS_PER_POLL {
+            assert!(!selected(&mut selector, spec, &candidate).await);
+        }
+    });
+    assert!(futures::poll!(selection.as_mut()).is_pending());
+    selection.await;
+}
+
+#[tokio::test]
+async fn files_reuse_the_projection_of_their_manifest() {
+    let metadata = metadata(
+        &[("x", PrimitiveType::Int)],
+        &[("x", "decade", Transform::Truncate(10))],
     );
+    let schema = metadata.current_schema();
+    let spec = metadata.default_partition_spec();
+    let predicate = predicate(schema, [(1, points(vec![ConnectorValue::Integer(12)]))]);
+    let mut selector = Selector::new(&metadata, schema, &predicate);
+    let manifest = manifest(spec.spec_id(), vec![span(Datum::int(0), Datum::int(20))]);
+    assert!(selected(&mut selector, spec, &manifest).await);
+    for (value, kept) in [(0, false), (10, true), (20, false)] {
+        let projection = selector
+            .projections
+            .for_files(spec.spec_id(), || panic!("the spec was already resolved"))
+            .unwrap();
+        let partition = Struct::from_iter([Some(Datum::int(value).into())]);
+        assert_eq!(projection.file_may_match(Some(&partition)).unwrap(), kept);
+        assert!(projection.file_may_match(None).unwrap());
+        assert!(projection.file_may_match(Some(&Struct::empty())).unwrap());
+    }
+    assert_eq!(selector.loads, 1);
 }

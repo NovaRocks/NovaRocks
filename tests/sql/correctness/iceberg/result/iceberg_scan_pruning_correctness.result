@@ -122,3 +122,47 @@ files
 -- types	bigint
 cnt
 1
+
+-- query 44
+-- types	bigint
+files
+2
+
+-- query 45
+-- types	integer	integer
+id	x
+42	1
+
+-- query 46
+-- types	integer	integer
+id	x
+42	1
+
+-- query 47
+-- types	integer	integer
+id	x
+34	0
+42	1
+
+-- query 48
+-- types	integer	integer
+id	x
+34	0
+42	1
+
+-- query 50
+-- types	integer	integer
+id	x
+42	1
+
+-- query 51
+-- types	integer	integer
+id	x
+34	0
+42	1
+
+-- query 52
+-- types	integer	integer
+id	x
+34	0
+42	1

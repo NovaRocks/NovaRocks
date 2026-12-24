@@ -11,7 +11,7 @@ provenance:
 code-anchors:
   - "novarocks/server/frontend/src/query_execution/provider_read_facts.rs (prepare_read_opening)"
   - "novarocks/connector/iceberg/src/read_snapshot.rs (scan_candidates)"
-  - "novarocks/connector/iceberg/src/manifest/scan_pruning.rs (ScanManifestSelector)"
+  - "novarocks/connector/iceberg/src/manifest/scan_pruning.rs (PartitionProjections)"
 ---
 
 ## 问题
