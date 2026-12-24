@@ -1,5 +1,5 @@
 -- query 1
--- legacy
+-- types	varchar	varchar	varchar
 customer_id	customer_first_name	customer_last_name
 AAAAAAAAAMGDAAAA	Kenneth	Harlan
 AAAAAAAAANFAAAAA	Philip	Banks
