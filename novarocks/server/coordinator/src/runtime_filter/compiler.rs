@@ -25,7 +25,9 @@ use super::install_encoder::{
 };
 use super::model::{CoordinatorRuntimeFilterDeployment, CoordinatorRuntimeFilterParticipant};
 use super::semantic_encoder;
-use crate::query_execution::attempt_runtime_filter_facts::feedback_value_type_supported;
+use crate::query_execution::attempt_runtime_filter_facts::{
+    RuntimeFilterProducerWait, feedback_value_type_supported,
+};
 use crate::query_execution::split_assignment::ScanNodeKey;
 
 fn compilation_error(message: impl Into<String>) -> DistributedQueryError {
@@ -66,6 +68,7 @@ struct ChannelSpec {
     membership_schema_digest: Option<[u8; 32]>,
     availability_coverage: filter::RuntimeFilterCoverage,
     terminal_coverage: filter::RuntimeFilterCoverage,
+    producer_wait: RuntimeFilterProducerWait,
     required_capabilities: BTreeSet<Capability>,
     policy: filter::RuntimeFilterPolicyRequirement,
 }
@@ -224,12 +227,7 @@ fn compile_nonempty_deployment(
     }
     let grouped = bindings_by_channel(&input.bindings);
     validate_channel_bindings(&input.channels, &grouped)?;
-    let roles = build_roles(
-        &input.channels,
-        &grouped,
-        &input.instances,
-        input.topology.len(),
-    )?;
+    let roles = build_roles(&input.channels, &grouped, &input.instances)?;
     let feedback =
         compile_feedback_declaration(&input.channels, &grouped, &roles, &input.topology)?;
 
@@ -379,6 +377,7 @@ fn materialize_channels(
             membership_schema_digest: encoded_domain.membership_schema_digest(),
             availability_coverage,
             terminal_coverage,
+            producer_wait: fact.producer_wait(),
             required_capabilities,
             policy: filter::RuntimeFilterPolicyRequirement {
                 max_contribution_bytes: policy.max_contribution_bytes,
@@ -546,7 +545,6 @@ fn build_roles(
     channels: &BTreeMap<u32, ChannelSpec>,
     bindings: &ChannelBindings<'_>,
     instances: &Instances,
-    replica_redundancy: usize,
 ) -> Result<BTreeMap<u32, RoleChannel>, DistributedQueryError> {
     let mut all = BTreeMap::new();
     let mut next_edge = 1u32;
@@ -586,17 +584,8 @@ fn build_roles(
             continue;
         }
         let local = role.producers.len() == 1 && role.producers.keys().eq(role.consumers.keys());
-        if local || coverage_is_any_of(&channel.availability_coverage) {
-            let senders = role
-                .producers
-                .keys()
-                .copied()
-                .take(replica_redundancy.max(1))
-                .collect::<BTreeSet<_>>();
+        if local || channel.producer_wait == RuntimeFilterProducerWait::AnyReplica {
             for (producer, sender) in producers {
-                if !senders.contains(&sender) {
-                    continue;
-                }
                 for &(consumer, participant) in &consumers {
                     role.add_route(Route {
                         edge_id: allocate_edge(&mut next_edge)?,
@@ -675,20 +664,12 @@ fn compile_feedback_declaration(
         let content_demand = bindings.iter().any(|binding| binding.content_demand);
         let required_scope_producer = roles[&channel_id].required_scope_producer;
         let (owner, participants) = if let Some((participant, _)) = required_scope_producer {
-            if !matches!(
-                channel.terminal_coverage.kind,
-                Some(filter::runtime_filter_coverage::Kind::AllOf(_))
-            ) {
-                return Err(required_error());
-            }
             (
                 CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
                 vec![participant],
             )
         } else {
-            let Some(publishers) =
-                feedback_publishers(channel, roles.get(&channel_id), content_demand)?
-            else {
+            let Some(publishers) = feedback_publishers(&roles[&channel_id]) else {
                 continue;
             };
             publishers
@@ -888,68 +869,26 @@ fn membership_feedback_contract_digest(
     .map(Some)
 }
 
+/// Whoever sends consumers a complete result also reports it to the FE. A
+/// participant that only contributes to the aggregator never does.
 fn feedback_publishers(
-    channel: &ChannelSpec,
-    role: Option<&RoleChannel>,
-    content_demand: bool,
-) -> Result<Option<(CoordinatorRuntimeFilterFeedbackPublisherOwner, Vec<u32>)>, DistributedQueryError>
-{
-    let Some(role) = role else {
-        return Ok(None);
-    };
-    match channel.terminal_coverage.kind.as_ref() {
-        Some(filter::runtime_filter_coverage::Kind::AllOf(_)) => {
-            if content_demand && role.aggregator.is_none() {
-                let mut producers = role.producers.keys().copied();
-                if let (Some(source), None) = (producers.next(), producers.next())
-                    && role.routes.iter().any(|route| {
-                        matches!(route.kind, RouteKind::Direct)
-                            && route.from_participant == source
-                            && route.to_participant == source
-                    })
-                {
-                    return Ok(Some((
-                        CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
-                        vec![source],
-                    )));
-                }
-            }
-            let Some(aggregator) = role.aggregator else {
-                return Ok(None);
-            };
-            if !role.routes.iter().any(|route| {
-                route.from_participant == aggregator
-                    && matches!(route.kind, RouteKind::FromAggregator)
-            }) {
-                return Ok(None);
-            }
-            Ok(Some((
-                CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-                vec![aggregator],
-            )))
-        }
-        Some(filter::runtime_filter_coverage::Kind::AnyOf(_)) => {
-            if role.aggregator.is_some() {
-                return Ok(None);
-            }
-            let publishers = role
-                .routes
-                .iter()
-                .filter(|route| matches!(route.kind, RouteKind::Direct))
-                .map(|route| route.from_participant)
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>();
-            if publishers.is_empty() {
-                return Ok(None);
-            }
-            Ok(Some((
-                CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
-                publishers,
-            )))
-        }
-        Some(filter::runtime_filter_coverage::Kind::LeafWitnessId(_)) | None => Ok(None),
+    role: &RoleChannel,
+) -> Option<(CoordinatorRuntimeFilterFeedbackPublisherOwner, Vec<u32>)> {
+    let senders = role
+        .routes
+        .iter()
+        .filter(|route| !matches!(route.kind, RouteKind::ToAggregator))
+        .map(|route| route.from_participant)
+        .collect::<BTreeSet<_>>();
+    if senders.is_empty() {
+        return None;
     }
+    let owner = if role.aggregator.is_some() {
+        CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator
+    } else {
+        CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource
+    };
+    Some((owner, senders.into_iter().collect()))
 }
 
 fn participant_install(
@@ -1325,13 +1264,6 @@ fn coverage_leaves(
     Ok(())
 }
 
-fn coverage_is_any_of(coverage: &filter::RuntimeFilterCoverage) -> bool {
-    matches!(
-        coverage.kind,
-        Some(filter::runtime_filter_coverage::Kind::AnyOf(_))
-    )
-}
-
 fn unique_capabilities(
     values: Vec<RuntimeFilterArtifactCapability>,
 ) -> Result<BTreeSet<Capability>, DistributedQueryError> {
@@ -1540,6 +1472,7 @@ mod tests {
             membership_schema_digest,
             availability_coverage: filter::RuntimeFilterCoverage::default(),
             terminal_coverage: filter::RuntimeFilterCoverage::default(),
+            producer_wait: RuntimeFilterProducerWait::AllTasks,
             required_capabilities: BTreeSet::new(),
             policy: filter::RuntimeFilterPolicyRequirement::default(),
         }
@@ -1552,6 +1485,7 @@ mod tests {
         let mut channel = membership_channel(Some([9; 32]));
         channel.channel_id = id;
         channel.policy.max_contribution_bytes = 4096;
+        channel.producer_wait = RuntimeFilterProducerWait::AnyReplica;
         channel.terminal_coverage = RuntimeFilterCoverage {
             kind: Some(Kind::AnyOf(RuntimeFilterCoverageAnyOf {
                 children: vec![RuntimeFilterCoverage {
@@ -1615,7 +1549,7 @@ mod tests {
         let compile = |bindings: &BTreeMap<u32, BindingSpec>| {
             let grouped = bindings_by_channel(bindings);
             validate_channel_bindings(&channels, &grouped)?;
-            let roles = build_roles(&channels, &grouped, &instances, 1)?;
+            let roles = build_roles(&channels, &grouped, &instances)?;
             compile_feedback_declaration(&channels, &grouped, &roles, &topology(1))
         };
         let feedback = compile(&bindings).unwrap();
@@ -1702,7 +1636,7 @@ mod tests {
             let channels = BTreeMap::from([(7, channel)]);
             let bindings = BTreeMap::from([(7, binding(7, 7, true)), (10, scan)]);
             let grouped = bindings_by_channel(&bindings);
-            let roles = build_roles(&channels, &grouped, &instances, 1)?;
+            let roles = build_roles(&channels, &grouped, &instances)?;
             compile_feedback_declaration(&channels, &grouped, &roles, &topology(1))
         };
         assert_eq!(
@@ -1724,6 +1658,7 @@ mod tests {
             })),
         };
         channel.availability_coverage = channel.terminal_coverage.clone();
+        channel.producer_wait = RuntimeFilterProducerWait::AllTasks;
         assert!(
             compile(channel.clone(), scan.clone())
                 .err()
@@ -1756,6 +1691,7 @@ mod tests {
             })),
         };
         aggregate.terminal_coverage = aggregate.availability_coverage.clone();
+        aggregate.producer_wait = RuntimeFilterProducerWait::AllTasks;
         let channels = BTreeMap::from([(7, broadcast_channel(7)), (13, aggregate)]);
         let mut bindings = BTreeMap::new();
         let mut instances = Instances::new();
@@ -1775,7 +1711,7 @@ mod tests {
         }
         let grouped = bindings_by_channel(&bindings);
         validate_channel_bindings(&channels, &grouped).unwrap();
-        let roles = build_roles(&channels, &grouped, &instances, 3).unwrap();
+        let roles = build_roles(&channels, &grouped, &instances).unwrap();
         let topology = topology(3);
         let install = |participant| {
             participant_install(
@@ -1925,6 +1861,9 @@ mod tests {
             }
         }
         channel.availability_coverage = channel.terminal_coverage.clone();
+        if !matches!(source, Source::BroadcastJoin) {
+            channel.producer_wait = RuntimeFilterProducerWait::AllTasks;
+        }
         let producer = binding(7, PRODUCER, true);
         let mut consumer = binding(7, CONSUMER, false);
         match source {
@@ -2039,7 +1978,7 @@ mod tests {
                 aggregator: Some(1),
                 routes: gathered.clone(),
                 tasks: gathered_tasks.clone(),
-                publisher: None,
+                publisher: Some((Aggregator, vec![1])),
                 wait: Eligible,
             },
             RouteCase {
@@ -2059,7 +1998,7 @@ mod tests {
                 aggregator: None,
                 routes: vec![(1, 1, 1)],
                 tasks: vec![(1, vec![t1, t2])],
-                publisher: None,
+                publisher: Some((DirectSource, vec![1])),
                 wait: Eligible,
             },
             RouteCase {
@@ -2167,7 +2106,7 @@ mod tests {
             }
             let grouped = bindings_by_channel(&bindings);
             validate_channel_bindings(&channels, &grouped).unwrap();
-            let roles = build_roles(&channels, &grouped, &instances, 3).unwrap();
+            let roles = build_roles(&channels, &grouped, &instances).unwrap();
             let role = &roles[&7];
             assert_eq!(role.aggregator, aggregator, "{label}");
             assert_eq!(edges(role), routes, "{label}");
@@ -2238,7 +2177,6 @@ mod tests {
                 &BTreeMap::from([(7, channel)]),
                 &bindings_by_channel(&bindings),
                 &instances,
-                3,
             )
             .err()
             .unwrap()
@@ -2303,7 +2241,7 @@ mod tests {
         let (bindings, instances) = materialize_bindings(view, &channels, &topology).unwrap();
         let grouped = bindings_by_channel(&bindings);
         validate_channel_bindings(&channels, &grouped).unwrap();
-        let roles = build_roles(&channels, &grouped, &instances, 3).unwrap();
+        let roles = build_roles(&channels, &grouped, &instances).unwrap();
 
         assert_eq!(roles[&PARTITIONED_FILTER].aggregator, Some(1));
         assert_eq!(
@@ -2336,46 +2274,42 @@ mod tests {
     }
 
     #[test]
-    fn content_demand_authorizes_direct_feedback_only_for_its_full_local_coverage() {
-        use filter::{
-            RuntimeFilterCoverage, RuntimeFilterCoverageAllOf, runtime_filter_coverage::Kind,
-        };
-
-        let mut channel = membership_channel(Some([9; 32]));
-        channel.terminal_coverage = RuntimeFilterCoverage {
-            kind: Some(Kind::AllOf(RuntimeFilterCoverageAllOf {
-                children: vec![RuntimeFilterCoverage {
-                    kind: Some(Kind::LeafWitnessId(7)),
-                }],
-            })),
-        };
-        let mut role = RoleChannel::default();
-        role.producers.insert(1, BTreeSet::from([7]));
-        role.add_route(Route {
-            edge_id: 1,
-            kind: RouteKind::Direct,
-            from_participant: 1,
+    fn only_the_participants_that_send_complete_results_report_feedback() {
+        let route = |edge_id, kind, from_participant, to_participant| Route {
+            edge_id,
+            kind,
+            from_participant,
             from_binding: 7,
-            to_participant: 1,
+            to_participant,
             to_binding: 8,
-        });
-        assert!(
-            feedback_publishers(&channel, Some(&role), false)
-                .unwrap()
-                .is_none()
-        );
+        };
+        let mut direct = RoleChannel::default();
+        assert_eq!(feedback_publishers(&direct), None);
+        direct.add_route(route(1, RouteKind::Direct, 2, 1));
+        direct.add_route(route(2, RouteKind::Direct, 1, 1));
+        direct.add_route(route(3, RouteKind::Direct, 1, 2));
         assert_eq!(
-            feedback_publishers(&channel, Some(&role), true).unwrap(),
+            feedback_publishers(&direct),
             Some((
                 CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
-                vec![1]
+                vec![1, 2]
             ))
         );
-        role.producers.insert(2, BTreeSet::from([7]));
-        assert!(
-            feedback_publishers(&channel, Some(&role), true)
-                .unwrap()
-                .is_none()
+
+        let mut gathered = RoleChannel {
+            aggregator: Some(1),
+            ..Default::default()
+        };
+        gathered.add_route(route(1, RouteKind::ToAggregator, 1, 1));
+        gathered.add_route(route(2, RouteKind::ToAggregator, 2, 1));
+        assert_eq!(feedback_publishers(&gathered), None);
+        gathered.add_route(route(3, RouteKind::FromAggregator, 1, 3));
+        assert_eq!(
+            feedback_publishers(&gathered),
+            Some((
+                CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
+                vec![1]
+            ))
         );
     }
 

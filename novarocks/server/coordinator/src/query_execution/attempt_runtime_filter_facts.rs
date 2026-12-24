@@ -25,9 +25,9 @@ use std::sync::Arc;
 
 use novarocks_physical_plan::wait_graph::{CycleWitness, OperatorRef, WaitGraph, WaitGraphError};
 use novarocks_physical_plan::{
-    FragmentId as PhysicalFragmentId, NodeId, PhysicalPlan, RuntimeFilter, RuntimeFilterCoverage,
-    RuntimeFilterCoverageNode, RuntimeFilterId, RuntimeFilterProducer,
-    RuntimeFilterProducerTarget as PhysicalProducerTarget,
+    FragmentId as PhysicalFragmentId, JoinDistribution, NodeId, NodeKind, PhysicalPlan,
+    RuntimeFilter, RuntimeFilterCoverage, RuntimeFilterCoverageNode, RuntimeFilterId,
+    RuntimeFilterProducer, RuntimeFilterProducerTarget as PhysicalProducerTarget,
 };
 use novarocks_plan_codec::{PhysicalEncodeError, runtime_filter_comparator_digest};
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
@@ -116,8 +116,18 @@ pub(crate) struct AttemptRuntimeFilterChannelFacts {
     pub logical_domain: AttemptRuntimeFilterLogicalDomainFacts,
     pub availability_coverage: AttemptRuntimeFilterCoverageFacts,
     pub terminal_coverage: AttemptRuntimeFilterCoverageFacts,
+    pub producer_wait: RuntimeFilterProducerWait,
     pub required_consumer_capabilities: Vec<AttemptRuntimeFilterArtifactCapability>,
     pub policy: AttemptRuntimeFilterPolicyFacts,
+}
+/// How many of the filter's producer tasks one complete result needs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RuntimeFilterProducerWait {
+    /// Every participant that hosts a producer task sees the whole build, so
+    /// each one completes the filter on its own.
+    AnyReplica,
+    /// Each producer task sees its own part, so all of them must finish.
+    AllTasks,
 }
 #[derive(Clone, Debug)]
 pub(crate) enum AttemptRuntimeFilterCoverageFacts {
@@ -167,7 +177,7 @@ impl AttemptRuntimeFilterFacts {
     ) -> Result<Self, PhysicalEncodeError> {
         let mut channels = Vec::with_capacity(plan.runtime_filters().len());
         for filter in plan.runtime_filters().values() {
-            channels.push(completed_channel(filter)?);
+            channels.push(completed_channel(plan, filter)?);
         }
         let mut deployment_bindings = Vec::new();
         for binding in bindings {
@@ -249,7 +259,57 @@ fn wire_node_id(node: u32) -> Result<i32, String> {
     i32::try_from(node).map_err(|_| format!("runtime filter node {node} exceeds the wire identity"))
 }
 
-fn completed_channel(filter: &RuntimeFilter) -> Result<AttemptRuntimeFilterChannelFacts, String> {
+const fn join_build_wait(distribution: JoinDistribution) -> RuntimeFilterProducerWait {
+    match distribution {
+        JoinDistribution::BroadcastBuild => RuntimeFilterProducerWait::AnyReplica,
+        JoinDistribution::Partitioned
+        | JoinDistribution::Colocated
+        | JoinDistribution::Singleton => RuntimeFilterProducerWait::AllTasks,
+    }
+}
+
+/// The one place that turns a producer into how its filter completes.
+fn producer_wait(
+    plan: &PhysicalPlan,
+    filter: &RuntimeFilter,
+) -> Result<RuntimeFilterProducerWait, String> {
+    let [producer] = filter.producers.as_ref() else {
+        return Err(format!(
+            "runtime filter {} has {} producers instead of one",
+            filter.id.get(),
+            filter.producers.len()
+        ));
+    };
+    match producer.target {
+        PhysicalProducerTarget::JoinBuildKey { .. } => {
+            let distribution = plan
+                .fragments()
+                .get(&producer.endpoint.fragment)
+                .and_then(|fragment| fragment.nodes().get(&producer.endpoint.node))
+                .and_then(|node| match &node.kind {
+                    NodeKind::HashJoin { distribution, .. } => Some(*distribution),
+                    _ => None,
+                })
+                .ok_or_else(|| {
+                    format!(
+                        "runtime filter {} build key producer is not on a hash join",
+                        filter.id.get()
+                    )
+                })?;
+            Ok(join_build_wait(distribution))
+        }
+        PhysicalProducerTarget::JoinBuildPresence
+        | PhysicalProducerTarget::ContentDemand { .. }
+        | PhysicalProducerTarget::AggregateTopNKey { .. } => {
+            Ok(RuntimeFilterProducerWait::AllTasks)
+        }
+    }
+}
+
+fn completed_channel(
+    plan: &PhysicalPlan,
+    filter: &RuntimeFilter,
+) -> Result<AttemptRuntimeFilterChannelFacts, String> {
     use novarocks_physical_plan::{RuntimeFilterDomain, RuntimeFilterNullSemantics};
 
     let logical_domain = match &filter.domain {
@@ -303,6 +363,7 @@ fn completed_channel(filter: &RuntimeFilter) -> Result<AttemptRuntimeFilterChann
         logical_domain,
         availability_coverage: coverage_tree(&filter.availability_coverage)?,
         terminal_coverage: coverage_tree(&filter.terminal_coverage)?,
+        producer_wait: producer_wait(plan, filter)?,
         required_consumer_capabilities: completed_consumer_capabilities(filter),
         policy: AttemptRuntimeFilterPolicyFacts {
             max_contribution_bytes: filter.policy.max_contribution_bytes,
@@ -606,18 +667,7 @@ fn seal_split_feedback_waits_observed(
     for (id, scans) in by_filter {
         work.step()?;
         let filter = &plan.runtime_filters()[&id];
-        if !matches!(filter.domain, RuntimeFilterDomain::Membership { .. })
-            || !matches!(
-                filter
-                    .terminal_coverage
-                    .nodes
-                    .get(filter.terminal_coverage.root as usize),
-                Some(
-                    RuntimeFilterCoverageNode::AllOf { .. }
-                        | RuntimeFilterCoverageNode::AnyOf { .. }
-                ),
-            )
-        {
+        if !matches!(filter.domain, RuntimeFilterDomain::Membership { .. }) {
             continue;
         }
         let mut supported = true;
@@ -857,6 +907,62 @@ mod tests {
             AttemptRuntimeFilterConsumerTarget::SourceBoundary
         ));
         assert_eq!(feedback_scan_type, Some(ty));
+    }
+
+    /// The numbered plan holds a partitioned and a broadcast join. Every other
+    /// row rewrites one of those joins or producers in place.
+    #[test]
+    fn producer_wait_follows_the_build_join_distribution() {
+        use RuntimeFilterProducerWait::{AllTasks, AnyReplica};
+        use novarocks_physical_plan::testkit::runtime_filter_binding::{
+            BROADCAST_FILTER, PARTITIONED_FILTER, numbered_plan,
+        };
+
+        let plan = numbered_plan();
+        let filter = |id| plan.runtime_filters()[&RuntimeFilterId::new(id)].clone();
+        assert_eq!(
+            producer_wait(&plan, &filter(PARTITIONED_FILTER)),
+            Ok(AllTasks)
+        );
+        assert_eq!(
+            producer_wait(&plan, &filter(BROADCAST_FILTER)),
+            Ok(AnyReplica)
+        );
+        for (distribution, expected) in [
+            (JoinDistribution::Partitioned, AllTasks),
+            (JoinDistribution::Colocated, AllTasks),
+            (JoinDistribution::Singleton, AllTasks),
+            (JoinDistribution::BroadcastBuild, AnyReplica),
+        ] {
+            assert_eq!(join_build_wait(distribution), expected, "{distribution:?}");
+        }
+
+        for target in [
+            PhysicalProducerTarget::JoinBuildPresence,
+            PhysicalProducerTarget::ContentDemand { content_ordinal: 0 },
+            PhysicalProducerTarget::AggregateTopNKey {
+                group_key_ordinal: 0,
+                topn: NodeId::new(9),
+                phase: novarocks_physical_plan::TopNPhase::Partial,
+                order_key_ordinal: 0,
+                limit: 2,
+                offset: 0,
+                direction: novarocks_physical_plan::SortDirection::Ascending,
+                null_ordering: novarocks_physical_plan::NullOrdering::Last,
+            },
+        ] {
+            let mut other = filter(BROADCAST_FILTER);
+            other.producers[0].target = target;
+            assert_eq!(producer_wait(&plan, &other), Ok(AllTasks), "{target:?}");
+        }
+
+        let mut elsewhere = filter(BROADCAST_FILTER);
+        elsewhere.producers[0].endpoint.node = NodeId::new(u32::MAX);
+        assert!(
+            producer_wait(&plan, &elsewhere)
+                .unwrap_err()
+                .contains("is not on a hash join")
+        );
     }
 
     /// Coverage is carried as an arena and read as a tree.

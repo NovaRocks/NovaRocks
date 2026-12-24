@@ -227,6 +227,10 @@ impl RuntimeFilterChannelDeploymentFacts<'_> {
         RuntimeFilterCoverageFacts::from_attempt(&self.channel.terminal_coverage)
     }
 
+    pub(crate) fn producer_wait(self) -> attempt_facts::RuntimeFilterProducerWait {
+        self.channel.producer_wait
+    }
+
     pub fn required_consumer_capabilities(self) -> Vec<RuntimeFilterArtifactCapability> {
         self.channel
             .required_consumer_capabilities
