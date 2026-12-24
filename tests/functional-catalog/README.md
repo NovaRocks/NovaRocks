@@ -694,6 +694,7 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/rwm16_append_manifests_read_by_spark`
 - `sql-case:iceberg-compatibility/rwm16_row_delta_manifests_read_by_spark`
 - `sql-case:iceberg-compatibility/rwm18_metadata_delete_read_by_spark`
+- `sql-case:iceberg-compatibility/spark_append_keeps_ndv`
 - `sql-case:iceberg-compatibility/spark_fixed_width_writes`
 - `sql-case:iceberg-compatibility/spark_multi_dv_puffin_novarocks_dml`
 - `sql-case:iceberg-compatibility/spark_rest_delete_applicability`
@@ -2110,8 +2111,14 @@ Statistics collection, publication, visibility, and cardinality estimation
 - `sql-case:statistics/ancestor_ndv_survives_table_advance`
 - `sql-case:statistics/collect_on_write_snapshot_truth`
 - `sql-case:statistics/iceberg_statistics_puffin_read_by_spark`
+- `sql-case:statistics/insert_updates_only_columns_with_ndv`
+- `sql-case:statistics/ndv_merges_from_separate_snapshots`
+- `sql-case:statistics/ndv_restarts_after_truncate`
+- `sql-case:statistics/ndv_survives_row_level_dml`
 - `sql-case:statistics/optimize_retains_statistics`
+- `sql-case:statistics/partial_analyze_keeps_other_columns`
 - `sql-case:statistics/show_stats_for_contract`
+- `sql-case:statistics/show_stats_with_older_ndv`
 - `sql-case:statistics/stats_aggregate_group_ndv`
 - `sql-case:statistics/stats_catalog_row_count_not_table_name`
 - `sql-case:statistics/stats_multikey_join_ndv`
