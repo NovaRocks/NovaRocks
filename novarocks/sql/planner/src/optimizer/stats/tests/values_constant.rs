@@ -355,7 +355,8 @@ fn timestamp_values_count_distinct_ticks_even_when_coordinates_collide() {
         let control = Control::default();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
         for (ids, expected) in [(vec![list], 0.5), (vec![start, end], 0.25)] {
-            let (cost, grounded) = filter::evaluate(&arena, &columns, &ids, &mut work).unwrap();
+            let (cost, grounded) =
+                filter::evaluate(&arena, &columns, None, &ids, &mut work).unwrap();
             assert_eq!(cost.ratio, expected);
             assert_eq!(grounded.ratio, expected);
         }

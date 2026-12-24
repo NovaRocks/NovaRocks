@@ -1719,10 +1719,11 @@ fn filter_group_stats() {
 }
 
 #[test]
-fn physical_hash_join_stats_use_shared_cardinality_estimator() {
+fn every_inner_join_operator_gets_the_same_estimate() {
     use crate::optimizer::memo::{LogicalProperties, MExpr};
     use crate::optimizer::operator::{
-        JoinDistribution, Operator, PhysicalHashJoinEqCondition, PhysicalHashJoinOp, ValuesOp,
+        JoinDistribution, LogicalJoinOp, Operator, PhysicalHashJoinEqCondition, PhysicalHashJoinOp,
+        PhysicalNestLoopJoinOp, ValuesOp,
     };
 
     fn column_stat(ndv: f64) -> ColumnStatistic {
@@ -1808,16 +1809,55 @@ fn physical_hash_join_stats_use_shared_cardinality_estimator() {
         children: vec![left, right],
     };
 
-    let stats = derive_statistics(&join, &memo, &empty_stats_input());
-
-    assert!(
-        (stats.output_row_count - 1_000.0).abs() < 1.0,
-        "expected shared estimator output, got {}",
-        stats.output_row_count
+    let condition = and_expr(
+        eq_expr(col_ref("l_k1"), col_ref("r_k1")),
+        eq_expr(col_ref("l_k2"), col_ref("r_k2")),
     );
-    assert_eq!(stats.row_count_confidence, Confidence::Estimated);
-    assert!(has_stat(&stats.column_statistics, "l_k1"));
-    assert!(has_stat(&stats.column_statistics, "r_k1"));
+    let condition = Some(
+        intern_typed(
+            &mut memo.scalars,
+            &condition,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap(),
+    );
+    let logical = MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::LogicalJoin(LogicalJoinOp {
+            naa_author: None,
+            join_type: JoinKind::Inner,
+            condition,
+        }),
+        children: vec![left, right],
+    };
+    let nested_loop = MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+            join_type: JoinKind::Inner,
+            condition,
+        }),
+        children: vec![left, right],
+    };
+
+    // The second key counts with the fourth root of its selectivity.
+    for join in [&join, &logical, &nested_loop] {
+        let stats = derive_statistics(join, &memo, &empty_stats_input());
+        assert!(
+            (stats.output_row_count - 10_000.0 * 0.01_f64.powf(0.25)).abs() < 1.0,
+            "{:?}: {}",
+            join.op,
+            stats.output_row_count
+        );
+        assert_eq!(stats.row_count_confidence, Confidence::Estimated);
+        for name in ["l_k1", "l_k2", "r_k1", "r_k2"] {
+            assert_eq!(
+                stat_by_name(&stats.column_statistics, name).ndv_value(),
+                Some(100.0),
+                "{:?}: {name}",
+                join.op
+            );
+        }
+    }
 }
 
 #[test]
@@ -2164,7 +2204,7 @@ fn selected_comparison_keeps_scan_selectivity_and_unknown_join_residual() {
         ColumnStatistic::for_test_with_ndv(20.0, Confidence::Exact),
     )]);
     assert_eq!(
-        estimate_selectivity_scalar(&arena, predicate, &known, &mut work)
+        estimate_selectivity_scalar(&arena, predicate, &known, &HashMap::new(), &mut work)
             .unwrap()
             .cost,
         0.05
@@ -2175,9 +2215,15 @@ fn selected_comparison_keeps_scan_selectivity_and_unknown_join_residual() {
         ColumnStatistic::for_test_with_ndv(4.0, Confidence::Exact),
     )]);
     assert_eq!(
-        estimate_join_residual_selectivity_scalar(&arena, predicate, &quarter, &mut work)
-            .unwrap()
-            .cost,
+        estimate_join_residual_selectivity_scalar(
+            &arena,
+            predicate,
+            &quarter,
+            &HashMap::new(),
+            &mut work
+        )
+        .unwrap()
+        .cost,
         0.25
     );
     let unknown = HashMap::from([(test_col_id("l_filter"), ColumnStatistic::unknown())]);
@@ -2320,13 +2366,6 @@ fn logical_join_nested_and_condition_merges_multiple_key_pairs() {
         crate::optimizer::test_optimizer_control(),
     )
     .unwrap();
-    assert_eq!(
-        collect_equi_join_column_pairs_scalar(&memo.scalars, Some(condition)),
-        vec![
-            (test_col_id("l_k1"), test_col_id("r_k1")),
-            (test_col_id("r_k2"), test_col_id("l_k2")),
-        ]
-    );
     let join = MExpr {
         id: memo.next_expr_id(),
         op: Operator::LogicalJoin(LogicalJoinOp {
@@ -2339,7 +2378,13 @@ fn logical_join_nested_and_condition_merges_multiple_key_pairs() {
 
     let stats = derive_statistics(&join, &memo, &empty_stats_input());
 
-    assert_eq!(stats.output_row_count, 8_000.0);
+    // The strongest key counts in full and the other one with its fourth root.
+    let expected = 10_000.0 * 4_000.0 / 500.0 * 0.01_f64.powf(0.25);
+    assert!(
+        (stats.output_row_count - expected).abs() < 1.0,
+        "{}",
+        stats.output_row_count
+    );
     assert_eq!(
         stat_by_name(&stats.column_statistics, "l_k1").ndv_or_legacy_unknown_sentinel_for_test(),
         20.0
@@ -2417,22 +2462,10 @@ fn logical_join_unknown_key_ndv_does_not_collapse_real_side_to_one() {
         stat_by_name(&stats.column_statistics, "l_key").ndv_or_legacy_unknown_sentinel_for_test(),
         100.0
     );
-    assert!(
-        stat_by_name(&stats.column_statistics, "r_key")
-            .ndv_value()
-            .is_none()
-    );
+    // Matched rows hold only values of the counted side.
     assert_eq!(
-        stat_by_name(&stats.column_statistics, "r_key").ndv_or_legacy_unknown_sentinel_for_test(),
-        1.0
-    );
-    assert_eq!(
-        stat_by_name(&stats.column_statistics, "l_key").confidence,
-        Confidence::Exact
-    );
-    assert_eq!(
-        stat_by_name(&stats.column_statistics, "r_key").confidence,
-        Confidence::Fallback
+        stat_by_name(&stats.column_statistics, "r_key").ndv_value(),
+        Some(100.0)
     );
 }
 
@@ -4082,6 +4115,7 @@ fn eager_rederive_picks_late_higher_confidence_member() {
 }
 
 mod control;
+mod join_estimate;
 mod join_widening;
 mod selectivity_constant;
 mod sort_partition_limit;

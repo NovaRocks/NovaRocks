@@ -21,8 +21,11 @@
 //! Memo operators (`MExpr`) and reads child statistics from group logical
 //! properties instead of recursing the `LogicalPlanNode` tree.
 
-// Design: ADR-0378 (docs/adr/ADR-0378-estimate-filters-from-their-original-input.md)
+// Design: ADR-0381 (docs/adr/ADR-0381-estimate-filters-from-their-original-input.md)
 mod filter;
+mod join;
+
+pub(crate) use join::{JoinInput, estimate_join};
 
 use crate::compiler::SqlCompileError;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
@@ -253,51 +256,19 @@ pub(crate) fn derive_statistics(
                 }
                 .with_outputs(&apply.output_columns)
             }
-            Operator::LogicalJoin(join) => derive_join(
-                join,
-                &memo.scalars,
-                &child_statistics(memo, &expr.children, 0),
-                &child_statistics(memo, &expr.children, 1),
-                work,
-            )?,
-            Operator::PhysicalHashJoin(join) => physical_hash_statistics(
-                join,
-                &memo.scalars,
-                &child_statistics(memo, &expr.children, 0),
-                &child_statistics(memo, &expr.children, 1),
-                work,
-            )?,
-            Operator::PhysicalNestLoopJoin(join) => {
-                let left = child_statistics(memo, &expr.children, 0);
-                let right = child_statistics(memo, &expr.children, 1);
-                let mut estimate = estimate_join_condition_scalar(
-                    &memo.scalars,
-                    join.condition,
-                    &left.column_statistics,
-                    &right.column_statistics,
-                    work,
-                )?;
-                let grounded = estimate.grounded_rows(join.join_type, &left, &right);
-                estimate.eq_key_ndvs.clear();
-                estimate.eq_key_pairs =
-                    collect_equi_join_column_pairs_scalar(&memo.scalars, join.condition);
-                estimate.residual_selectivity = join
-                    .condition
-                    .map(|id| {
-                        estimate_selectivity_scalar(
-                            &memo.scalars,
-                            id,
-                            &combined_column_statistics(
-                                &left.column_statistics,
-                                &right.column_statistics,
-                            ),
-                            work,
-                        )
-                        .map(|sel| (sel.cost, Confidence::Estimated))
-                    })
-                    .transpose()?;
-                join_statistics(join.join_type, &left, &right, estimate, grounded)
+            Operator::LogicalJoin(join) => {
+                derive_join(join.join_type, join.condition, expr, memo, work)?
             }
+            Operator::PhysicalNestLoopJoin(join) => {
+                derive_join(join.join_type, join.condition, expr, memo, work)?
+            }
+            Operator::PhysicalHashJoin(join) => with_join_inputs(memo, expr, |left, right| {
+                if keeps_match_formula(join.join_type) {
+                    physical_hash_statistics(join, &memo.scalars, left.stats, right.stats, work)
+                } else {
+                    join::estimate_hash_join(&memo.scalars, join, left, right, work)
+                }
+            })?,
             Operator::LogicalUnion(op) | Operator::PhysicalUnion(op) => derive_set_op_statistics(
                 memo,
                 &expr.children,
@@ -361,8 +332,45 @@ pub(crate) fn derive_statistics(
     ) {
         stats.filter = None;
     }
+    let rows = stats.output_row_count.max(1.);
+    let same_rows = keeps_row_origin(&expr.op);
+    for stat in stats.column_statistics.values_mut() {
+        if !same_rows {
+            stat.base_rows = None;
+        }
+        // A new operator that does not pass the size on gets its own output.
+        stat.base_rows.get_or_insert(rows);
+    }
     stats.cap_grounded_ndvs();
     Ok(stats)
+}
+
+/// Whether the output columns still describe the relations they came from.
+/// Filters and joins remove rows, but a key's domain is unaffected by that.
+fn keeps_row_origin(op: &Operator) -> bool {
+    match op {
+        Operator::PhysicalSort(sort) => sort.partition_limit.is_none(),
+        Operator::LogicalScan(_)
+        | Operator::PhysicalScan(_)
+        | Operator::LogicalFilter(_)
+        | Operator::PhysicalFilter(_)
+        | Operator::LogicalProject(_)
+        | Operator::PhysicalProject(_)
+        | Operator::LogicalJoin(_)
+        | Operator::PhysicalHashJoin(_)
+        | Operator::PhysicalNestLoopJoin(_)
+        | Operator::LogicalCTEAnchor(_)
+        | Operator::PhysicalCTEAnchor(_)
+        | Operator::LogicalCTEProduce(_)
+        | Operator::PhysicalCTEProduce(_)
+        | Operator::LogicalCTEConsume(_)
+        | Operator::PhysicalCTEConsume(_)
+        | Operator::LogicalSort(_)
+        | Operator::LogicalWindow(_)
+        | Operator::PhysicalWindow(_)
+        | Operator::PhysicalDistribution(_) => true,
+        _ => false,
+    }
 }
 
 impl Statistics {
@@ -432,6 +440,7 @@ fn projected_column(arena: &ScalarArena, expr: ScalarId, child: &Statistics) -> 
         .unwrap_or_else(|| ColumnStatistic::width_only(ty));
     if grounded_column_id(arena, expr).is_none() {
         filter::projected(arena, expr, &mut stat);
+        stat.base_rows = join::expression_base_rows(arena, expr, child);
         stat.width = ColumnWidth::for_type(ty);
         stat.reported_width_source = None;
     } else if let Some(n) = fixed_payload_width(ty) {
@@ -570,29 +579,16 @@ impl ScalarJoinConditionEstimate {
         }
     }
 
+    /// Grounded rows of a semi or anti join.
     fn grounded_rows(&self, kind: JoinKind, left: &Statistics, right: &Statistics) -> GroundedRows {
-        use JoinKind::*;
         let (a, b) = (left.grounded_rows, right.grounded_rows);
         let usable = !self.grounded_keys.is_empty();
         match kind {
-            LeftMark { .. } | LeftAnti | NullAwareLeftAnti => return a,
-            RightAnti => return b,
-            LeftSemi if !usable || b.value().is_none() => return a,
-            RightSemi if !usable || a.value().is_none() => return b,
-            _ => {}
-        }
-        let residual = self.grounded_residual.unwrap_or(1.);
-        if kind == Cross
-            || (kind == Inner && self.eq_key_ndvs.is_empty() && self.eq_key_pairs.is_empty())
-        {
-            return a.combine(b, |l, r| l * r).map(|n| (n * residual).max(1.));
-        }
-        if !usable {
-            return if [a, b].contains(&GroundedRows::MissingBase) {
-                GroundedRows::MissingBase
-            } else {
-                GroundedRows::Unbounded
-            };
+            JoinKind::RightAnti => return b,
+            JoinKind::RightSemi if !usable || a.value().is_none() => return b,
+            JoinKind::LeftSemi if !usable || b.value().is_none() => return a,
+            JoinKind::LeftSemi | JoinKind::RightSemi => {}
+            _ => return a,
         }
         a.combine(b, |l, r| {
             let (rows, confidence) = estimate_join_cardinality(&JoinCardInput {
@@ -646,12 +642,18 @@ fn physical_hash_statistics(
     }
     if let Some(expr) = *join.condition.residual() {
         let columns = combined_column_statistics(&left.column_statistics, &right.column_statistics);
-        let residual = estimate_join_residual_selectivity_scalar(arena, expr, &columns, work)?;
+        let residual = estimate_join_residual_selectivity_scalar(
+            arena,
+            expr,
+            &columns,
+            &left.column_statistics,
+            work,
+        )?;
         estimate.grounded_residual = residual.grounded;
         estimate.residual_selectivity = Some((residual.cost, Confidence::Estimated));
     }
     let grounded = estimate.grounded_rows(join.join_type, left, right);
-    Ok(join_statistics(
+    Ok(match_statistics(
         join.join_type,
         left,
         right,
@@ -800,7 +802,8 @@ pub(crate) fn filter_statistics(
     let mut seen = std::collections::HashSet::new();
     evidence.conjuncts.retain(|id| seen.insert(*id));
     let input = &evidence.input;
-    let (cost, grounded) = filter::evaluate(arena, &input.columns, &evidence.conjuncts, work)?;
+    let (cost, grounded) =
+        filter::evaluate(arena, &input.columns, None, &evidence.conjuncts, work)?;
     stats.output_row_count = input.cost_rows;
     stats.row_count_confidence = input.confidence;
     stats.grounded_rows = input.grounded_rows;
@@ -821,11 +824,12 @@ fn estimate_selectivity_scalar(
     arena: &ScalarArena,
     expr: ScalarId,
     columns: &HashMap<ColumnId, ColumnStatistic>,
+    left_columns: &HashMap<ColumnId, ColumnStatistic>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Selectivity, SqlCompileError> {
     let mut ids = Vec::new();
     flatten_and_scalar(arena, expr, &mut ids, work)?;
-    let (cost, evidence) = filter::evaluate(arena, columns, &ids, work)?;
+    let (cost, evidence) = filter::evaluate(arena, columns, Some(left_columns), &ids, work)?;
     Ok(Selectivity {
         cost: cost.ratio,
         grounded: (evidence.complete || evidence.ratio < 1.).then_some(evidence.ratio),
@@ -1865,16 +1869,8 @@ fn merge_join_column_statistics(
         return statistics;
     }
     let mut column_statistics = match join_type {
-        JoinKind::LeftMark { .. }
-        | JoinKind::LeftSemi
-        | JoinKind::LeftAnti
-        | JoinKind::NullAwareLeftAnti => left_stats.column_statistics.clone(),
         JoinKind::RightSemi | JoinKind::RightAnti => right_stats.column_statistics.clone(),
-        _ => {
-            let mut stats = left_stats.column_statistics.clone();
-            stats.extend(right_stats.column_statistics.clone());
-            stats
-        }
+        _ => left_stats.column_statistics.clone(),
     };
 
     for (left_key, right_key) in eq_key_pairs {
@@ -1886,17 +1882,13 @@ fn merge_join_column_statistics(
         let left = &left_stats.column_statistics[&left_key];
         let right = &right_stats.column_statistics[&right_key];
         if let Some((a, b)) = left.grounded.ndv.zip(right.grounded.ndv) {
-            if matches!(
-                join_type,
-                JoinKind::Inner | JoinKind::LeftSemi | JoinKind::RightOuter
-            ) && let Some(stat) = column_statistics.get_mut(&left_key)
+            if join_type == JoinKind::LeftSemi
+                && let Some(stat) = column_statistics.get_mut(&left_key)
             {
                 stat.grounded.ndv = Some(a.min(b));
             }
-            if matches!(
-                join_type,
-                JoinKind::Inner | JoinKind::RightSemi | JoinKind::LeftOuter
-            ) && let Some(stat) = column_statistics.get_mut(&right_key)
+            if join_type == JoinKind::RightSemi
+                && let Some(stat) = column_statistics.get_mut(&right_key)
             {
                 stat.grounded.ndv = Some(a.min(b));
             }
@@ -1968,50 +1960,6 @@ fn real_column_ndv(stat: &ColumnStatistic) -> Option<f64> {
     stat.trusted_ndv_value()
 }
 
-fn collect_equi_join_column_pairs_scalar(
-    arena: &ScalarArena,
-    condition: Option<ScalarId>,
-) -> Vec<(ColumnId, ColumnId)> {
-    let mut pairs = Vec::new();
-    if let Some(condition) = condition {
-        collect_equi_join_column_pairs_inner_scalar(arena, condition, &mut pairs);
-    }
-    pairs
-}
-
-fn collect_equi_join_column_pairs_inner_scalar(
-    arena: &ScalarArena,
-    expr: ScalarId,
-    pairs: &mut Vec<(ColumnId, ColumnId)>,
-) {
-    if let Some((BinOp::Eq | BinOp::EqForNull, [left, right])) =
-        crate::common::binary_operator::scalar_comparison(arena, expr)
-    {
-        if let (Some(left_id), Some(right_id)) = (
-            extract_column_id_scalar(arena, left),
-            extract_column_id_scalar(arena, right),
-        ) {
-            pairs.push((left_id, right_id));
-        }
-        return;
-    }
-    match arena.node(expr) {
-        ScalarNode::BooleanConnective {
-            left,
-            op: crate::common::BooleanOp::And,
-            right,
-            ..
-        } => {
-            collect_equi_join_column_pairs_inner_scalar(arena, *left, pairs);
-            collect_equi_join_column_pairs_inner_scalar(arena, *right, pairs);
-        }
-        ScalarNode::Nested(inner) => {
-            collect_equi_join_column_pairs_inner_scalar(arena, *inner, pairs)
-        }
-        _ => {}
-    }
-}
-
 fn derive_window_statistics_scalar(
     mut child_stats: Statistics,
     window_expr_count: usize,
@@ -2063,6 +2011,10 @@ fn derive_scan(
         }
     }
     .with_outputs(&scan.columns);
+    let rows = stats.output_row_count;
+    for stat in stats.column_statistics.values_mut() {
+        stat.base_rows = Some(rows);
+    }
     for col in &scan.columns {
         if !col.value_type.nullable()
             && let Some(stat) = stats.column_statistics.get_mut(&col.column_id)
@@ -2107,8 +2059,13 @@ fn estimate_join_condition_scalar(
         let mut selectivities = Vec::new();
         let mut grounded = Vec::new();
         for expr in residuals {
-            let sel =
-                estimate_join_residual_selectivity_scalar(arena, expr, &combined_stats, work)?;
+            let sel = estimate_join_residual_selectivity_scalar(
+                arena,
+                expr,
+                &combined_stats,
+                left_stats,
+                work,
+            )?;
             selectivities.push(sel.cost);
             grounded.extend(sel.grounded);
             work.step()?;
@@ -2235,9 +2192,10 @@ fn estimate_join_residual_selectivity_scalar(
     arena: &ScalarArena,
     expr: ScalarId,
     column_stats: &HashMap<ColumnId, ColumnStatistic>,
+    left_stats: &HashMap<ColumnId, ColumnStatistic>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Selectivity, SqlCompileError> {
-    let mut selectivity = estimate_selectivity_scalar(arena, expr, column_stats, work)?;
+    let mut selectivity = estimate_selectivity_scalar(arena, expr, column_stats, left_stats, work)?;
     if selectivity.default_eq
         && matches!(
             crate::common::binary_operator::scalar_comparison(arena, expr),
@@ -2258,31 +2216,77 @@ fn combined_column_statistics(
     combined
 }
 
-fn derive_join(
-    join: &super::operator::LogicalJoinOp,
-    scalars: &ScalarArena,
-    left_stats: &Statistics,
-    right_stats: &Statistics,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Statistics, SqlCompileError> {
-    let join_condition = estimate_join_condition_scalar(
-        scalars,
-        join.condition,
-        &left_stats.column_statistics,
-        &right_stats.column_statistics,
-        work,
-    )?;
-    let grounded = join_condition.grounded_rows(join.join_type, left_stats, right_stats);
-    Ok(join_statistics(
-        join.join_type,
-        left_stats,
-        right_stats,
-        join_condition,
-        grounded,
-    ))
+/// Semi, anti and mark joins estimate matches per output row.
+fn keeps_match_formula(kind: JoinKind) -> bool {
+    !matches!(
+        kind,
+        JoinKind::Inner
+            | JoinKind::Cross
+            | JoinKind::LeftOuter
+            | JoinKind::RightOuter
+            | JoinKind::FullOuter
+    )
 }
 
-fn join_statistics(
+fn with_join_inputs(
+    memo: &Memo,
+    expr: &MExpr,
+    estimate: impl FnOnce(JoinInput<'_>, JoinInput<'_>) -> Result<Statistics, SqlCompileError>,
+) -> Result<Statistics, SqlCompileError> {
+    let none = Default::default();
+    let classes = |slot: usize| {
+        expr.children
+            .get(slot)
+            .and_then(|group| memo.groups[*group].logical_props.as_ref())
+            .map_or(&none, |props| &props.equivalence_classes)
+    };
+    estimate(
+        JoinInput {
+            stats: &child_statistics(memo, &expr.children, 0),
+            classes: classes(0),
+        },
+        JoinInput {
+            stats: &child_statistics(memo, &expr.children, 1),
+            classes: classes(1),
+        },
+    )
+}
+
+fn derive_join(
+    kind: JoinKind,
+    condition: Option<ScalarId>,
+    expr: &MExpr,
+    memo: &Memo,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Statistics, SqlCompileError> {
+    let arena = &memo.scalars;
+    with_join_inputs(memo, expr, |left, right| {
+        if keeps_match_formula(kind) {
+            let condition = estimate_join_condition_scalar(
+                arena,
+                condition,
+                &left.stats.column_statistics,
+                &right.stats.column_statistics,
+                work,
+            )?;
+            let grounded = condition.grounded_rows(kind, left.stats, right.stats);
+            return Ok(match_statistics(
+                kind,
+                left.stats,
+                right.stats,
+                condition,
+                grounded,
+            ));
+        }
+        let mut conjuncts = Vec::new();
+        if let Some(condition) = condition {
+            flatten_and_scalar(arena, condition, &mut conjuncts, work)?;
+        }
+        estimate_join(arena, kind, left, right, &conjuncts, work)
+    })
+}
+
+fn match_statistics(
     kind: JoinKind,
     left_stats: &Statistics,
     right_stats: &Statistics,
@@ -2301,7 +2305,7 @@ fn join_statistics(
         non_equi_selectivity: join_condition.residual_selectivity,
     });
 
-    let mut column_statistics = merge_join_column_statistics(
+    let column_statistics = merge_join_column_statistics(
         left_stats,
         right_stats,
         output_rows,
@@ -2309,16 +2313,6 @@ fn join_statistics(
         kind,
         &join_condition.eq_key_pairs,
     );
-
-    for (id, stat) in &mut column_statistics {
-        if (matches!(kind, RightOuter | FullOuter) && left_stats.column_statistics.contains_key(id))
-            || (matches!(kind, LeftOuter | FullOuter)
-                && right_stats.column_statistics.contains_key(id))
-        {
-            stat.clear_nullable_distribution();
-            stat.grounded.nulls = None;
-        }
-    }
     let row_layout = match kind {
         LeftMark { mark } => left_stats
             .row_layout
@@ -2326,14 +2320,8 @@ fn join_statistics(
             .copied()
             .chain([mark])
             .collect(),
-        LeftSemi | LeftAnti | NullAwareLeftAnti => left_stats.row_layout.clone(),
         RightSemi | RightAnti => right_stats.row_layout.clone(),
-        _ => left_stats
-            .row_layout
-            .iter()
-            .chain(&right_stats.row_layout)
-            .copied()
-            .collect(),
+        _ => left_stats.row_layout.clone(),
     };
     Statistics {
         row_layout,

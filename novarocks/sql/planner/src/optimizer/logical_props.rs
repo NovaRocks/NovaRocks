@@ -61,23 +61,40 @@ pub(crate) fn derive_for_expr(
                 props.equivalence_classes.merge_pair(left, right);
             }
         }
+        Operator::LogicalScan(scan) | Operator::PhysicalScan(scan) => {
+            // Scan predicates are executed for every row, unlike the necessary
+            // conditions a connector may use only to skip files.
+            for predicate in &scan.predicates {
+                for (left, right) in collect_strict_column_equalities(&memo.scalars, *predicate) {
+                    props.equivalence_classes.merge_pair(left, right);
+                }
+            }
+        }
         Operator::LogicalJoin(join) => {
-            if join.join_type == JoinKind::Inner {
-                inherit_from_child(memo, expr, 0, &output_ids, &mut props);
-                inherit_from_child(memo, expr, 1, &output_ids, &mut props);
-                if let Some(condition) = &join.condition {
-                    for (left, right) in collect_strict_column_equalities(&memo.scalars, *condition)
-                    {
-                        props.equivalence_classes.merge_pair(left, right);
-                    }
+            inherit_join_children(memo, expr, join.join_type, &output_ids, &mut props);
+            if join.join_type == JoinKind::Inner
+                && let Some(condition) = &join.condition
+            {
+                for (left, right) in collect_strict_column_equalities(&memo.scalars, *condition) {
+                    props.equivalence_classes.merge_pair(left, right);
+                }
+            }
+            props.equivalence_classes.retain_subset_of(&output_ids);
+        }
+        Operator::PhysicalNestLoopJoin(join) => {
+            inherit_join_children(memo, expr, join.join_type, &output_ids, &mut props);
+            if join.join_type == JoinKind::Inner
+                && let Some(condition) = &join.condition
+            {
+                for (left, right) in collect_strict_column_equalities(&memo.scalars, *condition) {
+                    props.equivalence_classes.merge_pair(left, right);
                 }
             }
             props.equivalence_classes.retain_subset_of(&output_ids);
         }
         Operator::PhysicalHashJoin(join) => {
+            inherit_join_children(memo, expr, join.join_type, &output_ids, &mut props);
             if join.join_type == JoinKind::Inner {
-                inherit_from_child(memo, expr, 0, &output_ids, &mut props);
-                inherit_from_child(memo, expr, 1, &output_ids, &mut props);
                 for eq in join.condition.keys() {
                     if !eq.null_safe
                         && !eq.facts.has_private_columns()
@@ -96,6 +113,27 @@ pub(crate) fn derive_for_expr(
                 }
             }
             props.equivalence_classes.retain_subset_of(&output_ids);
+        }
+        Operator::LogicalCTEConsume(cte) | Operator::PhysicalCTEConsume(cte) => {
+            if let Some(producer) = memo
+                .cte_produce_groups
+                .get(&cte.cte_id)
+                .and_then(|group| memo.groups[*group].logical_props.as_ref())
+            {
+                for class in producer.equivalence_classes.classes() {
+                    let mut columns = cte
+                        .producer_column_ids
+                        .iter()
+                        .zip(&cte.output_columns)
+                        .filter(|(from, _)| class.contains(**from))
+                        .map(|(_, to)| to.column_id);
+                    if let Some(first) = columns.next() {
+                        for column in columns {
+                            props.equivalence_classes.merge_pair(first, column);
+                        }
+                    }
+                }
+            }
         }
         Operator::LogicalAggregate(agg) => {
             let key = ColumnIdSet::from_columns(
@@ -148,6 +186,43 @@ pub(crate) fn derive_for_expr(
     props
 }
 
+/// Only an input whose rows survive unchanged keeps its equalities. A side
+/// padded with NULL rows does not.
+fn inherit_join_children(
+    memo: &Memo,
+    expr: &MExpr,
+    kind: JoinKind,
+    output_ids: &ColumnIdSet,
+    props: &mut LogicalProperties,
+) {
+    if kind == JoinKind::Inner {
+        inherit_from_child(memo, expr, 0, output_ids, props);
+        inherit_from_child(memo, expr, 1, output_ids, props);
+        return;
+    }
+    let kept: &[usize] = match kind {
+        JoinKind::Inner | JoinKind::Cross => &[0, 1],
+        JoinKind::LeftOuter
+        | JoinKind::LeftSemi
+        | JoinKind::LeftAnti
+        | JoinKind::NullAwareLeftAnti
+        | JoinKind::LeftMark { .. } => &[0],
+        JoinKind::RightOuter | JoinKind::RightSemi | JoinKind::RightAnti => &[1],
+        JoinKind::FullOuter => &[],
+    };
+    for &slot in kept {
+        if let Some(child) = expr
+            .children
+            .get(slot)
+            .and_then(|group| memo.groups[*group].logical_props.as_ref())
+        {
+            props
+                .equivalence_classes
+                .extend_from(&child.equivalence_classes);
+        }
+    }
+}
+
 fn inherit_from_child(
     memo: &Memo,
     expr: &MExpr,
@@ -193,7 +268,7 @@ pub(crate) fn collect_strict_column_equalities(
     out
 }
 
-fn substitutable_columns(
+pub(crate) fn substitutable_columns(
     scalars: &ScalarArena,
     left: ScalarId,
     right: ScalarId,

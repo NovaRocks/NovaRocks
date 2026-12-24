@@ -431,3 +431,115 @@ fn coerced_and_floating_point_keys_do_not_grant_partition_substitution() {
         );
     }
 }
+
+#[test]
+fn a_scan_guarantees_the_equalities_it_filters_on() {
+    let mut memo = Memo::new();
+    let scan = scan_group(&mut memo, 1, "a");
+    let equality = eq_cols(&mut memo.scalars, 1, 2);
+    let null_safe = null_safe_eq_cols(&mut memo.scalars, 2, 3);
+    let Operator::LogicalScan(op) = &mut memo.groups[scan].logical_exprs[0].op else {
+        unreachable!()
+    };
+    op.predicates = vec![equality, null_safe];
+    let props = derive_for_group(
+        &memo,
+        scan,
+        vec![output(1, "a"), output(2, "b"), output(3, "c")],
+        Statistics::default(),
+    );
+    assert_eq!(classes(&props), vec![vec![1, 2]]);
+}
+
+fn classes(props: &LogicalProperties) -> Vec<Vec<u32>> {
+    let mut classes: Vec<Vec<u32>> = props
+        .equivalence_classes
+        .classes()
+        .iter()
+        .map(|class| class.iter().map(|id| id.0).collect())
+        .collect();
+    classes.sort();
+    classes
+}
+
+#[test]
+fn joins_pass_on_equalities_of_the_rows_they_keep() {
+    let mut memo = Memo::new();
+    let mut side = |a, b| {
+        let group = scan_group(&mut memo, a, "x");
+        let mut props = LogicalProperties::new(vec![output(a, "x"), output(b, "y")], 10.);
+        props
+            .equivalence_classes
+            .merge_pair(ColumnId(a), ColumnId(b));
+        memo.groups[group].logical_props = Some(props);
+        group
+    };
+    let (left, right) = (side(1, 2), side(3, 4));
+    let condition = eq_cols(&mut memo.scalars, 1, 3);
+    let (l, r) = (vec![1, 2], vec![3, 4]);
+    for (kind, expected) in [
+        (JoinKind::Inner, vec![vec![1, 2, 3, 4]]),
+        (JoinKind::Cross, vec![l.clone(), r.clone()]),
+        (JoinKind::LeftOuter, vec![l.clone()]),
+        (JoinKind::RightOuter, vec![r.clone()]),
+        (JoinKind::FullOuter, vec![]),
+        (JoinKind::LeftSemi, vec![l.clone()]),
+        (JoinKind::LeftAnti, vec![l]),
+        (JoinKind::RightSemi, vec![r.clone()]),
+        (JoinKind::RightAnti, vec![r]),
+    ] {
+        let condition = (kind != JoinKind::Cross).then_some(condition);
+        let columns: Vec<_> = match kind {
+            JoinKind::LeftSemi | JoinKind::LeftAnti => vec![1, 2],
+            JoinKind::RightSemi | JoinKind::RightAnti => vec![3, 4],
+            _ => vec![1, 2, 3, 4],
+        }
+        .into_iter()
+        .map(|id| output(id, "c"))
+        .collect();
+        for op in [
+            Operator::LogicalJoin(LogicalJoinOp {
+                naa_author: None,
+                join_type: kind,
+                condition,
+            }),
+            Operator::PhysicalNestLoopJoin(crate::optimizer::operator::PhysicalNestLoopJoinOp {
+                join_type: kind,
+                condition,
+            }),
+        ] {
+            let join = memo.new_group(MExpr {
+                id: memo.next_expr_id(),
+                op,
+                children: vec![left, right],
+            });
+            let props = derive_for_group(&memo, join, columns.clone(), Statistics::default());
+            assert_eq!(classes(&props), expected, "{kind:?}");
+        }
+    }
+}
+
+#[test]
+fn a_cte_consumer_maps_its_producers_equalities_by_position() {
+    let mut memo = Memo::new();
+    let producer = scan_group(&mut memo, 1, "a");
+    let mut props = LogicalProperties::new(vec![output(1, "a"), output(2, "b")], 10.);
+    props
+        .equivalence_classes
+        .merge_pair(ColumnId(1), ColumnId(2));
+    memo.groups[producer].logical_props = Some(props);
+    memo.cte_produce_groups.insert(5, producer);
+    let columns = vec![output(11, "b"), output(12, "c"), output(13, "a")];
+    let consumer = memo.new_group(MExpr {
+        id: memo.next_expr_id(),
+        op: Operator::LogicalCTEConsume(crate::optimizer::operator::CTEConsumeOp {
+            cte_id: 5,
+            alias: "x".into(),
+            output_columns: columns.clone(),
+            producer_column_ids: vec![ColumnId(2), ColumnId(3), ColumnId(1)],
+        }),
+        children: vec![],
+    });
+    let props = derive_for_group(&memo, consumer, columns, Statistics::default());
+    assert_eq!(classes(&props), vec![vec![11, 13]]);
+}
