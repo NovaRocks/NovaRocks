@@ -43,7 +43,8 @@ use crate::exec::{
     pipeline::{
         driver_step::StepWork,
         operator::{
-            InputConstructionOwner, OperatorLifecycle, input_construction::ConstructionScratch,
+            ExitReason, InputConstructionOwner, OperatorLifecycle,
+            input_construction::ConstructionScratch,
         },
         shape::ControlStep,
     },
@@ -592,19 +593,8 @@ impl OperatorLifecycle for JoinProbeOperator {
         self.active = true;
         Ok(())
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
         self.settle_exit()
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.settle_exit()
-    }
-    fn cancel(&mut self) {
-        if let Err(cause) = self.settle_exit() {
-            self.error.report_cleanup(&cause);
-        }
-    }
-    fn on_driver_failure(&mut self) {
-        self.cancel();
     }
 }
 impl InputEncodingPolicy for JoinProbeOperator {}

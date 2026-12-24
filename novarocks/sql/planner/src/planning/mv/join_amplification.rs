@@ -21,9 +21,11 @@ use arrow::datatypes::Schema;
 use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_connector_types::{StatisticsEvidence, StatisticsRowCoverage};
 
-use crate::common::JoinKind;
 use crate::optimizer::{
-    estimate::cardinality::{JoinCardInput, estimate_join_cardinality},
+    estimate::{
+        arith::sat_mul,
+        join_keys::{KeyInput, KeySide, join_key_selectivity, keys_selectivity},
+    },
     statistics::Confidence,
     stats_input::{BaseTableStatistics, StatValue},
 };
@@ -76,28 +78,34 @@ pub fn estimate_content_join_amplification(
         } else {
             (left_rows, delta)
         };
-        let eq_key_ndvs = keys
+        let selectivities = keys
             .iter()
             .map(|key| {
-                let left_ndv = ndv(&left, key.left_to)?;
-                let right_ndv = ndv(&right, key.right_from)?;
-                Some((
-                    left_ndv.0.min(left_input.0),
-                    right_ndv.0.min(right_input.0),
-                    left_ndv.1.combine(right_ndv.1),
-                ))
+                let (left_ndv, left_confidence) = ndv(&left, key.left_to)?;
+                let (right_ndv, right_confidence) = ndv(&right, key.right_from)?;
+                if left_confidence.combine(right_confidence) == Confidence::Fallback {
+                    return None;
+                }
+                let side = |ndv: f64, rows: f64| KeySide {
+                    ndv: Some(ndv.min(rows)),
+                    nulls: None,
+                };
+                let key = KeyInput {
+                    left: side(left_ndv, left_input.0),
+                    right: side(right_ndv, right_input.0),
+                    null_safe: false,
+                };
+                Some(vec![join_key_selectivity(&key, untouched.0)])
             })
             .collect::<Option<Vec<_>>>()?;
-        let (rows, confidence) = estimate_join_cardinality(&JoinCardInput {
-            left: left_input,
-            right: right_input,
-            kind: JoinKind::Inner,
-            eq_key_ndvs,
-            non_equi_selectivity: None,
-        });
-        if confidence == Confidence::Fallback || !rows.is_finite() {
+        if left_input.1.combine(right_input.1) == Confidence::Fallback {
             return None;
         }
+        let (product, saturated) = sat_mul(left_input.0, right_input.0);
+        if saturated {
+            return None;
+        }
+        let rows = (product * keys_selectivity(selectivities).value).max(1.);
         maximum = maximum.max(rows / events);
     }
     Some(maximum)

@@ -132,7 +132,7 @@ impl AggStage {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScalarProjectItem {
     pub expr: ScalarId,
     pub output_name: String,
@@ -140,7 +140,7 @@ pub(crate) struct ScalarProjectItem {
     pub expr_display: Option<ColumnDisplay>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScalarAggregateSpec {
     pub output_column_id: ColumnId,
     pub name: String,
@@ -148,7 +148,7 @@ pub(crate) struct ScalarAggregateSpec {
     pub source: crate::binding::AggregateArgumentSource<ScalarId, SortKey>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AggregateOutputLayout {
     pub group_key_columns: Vec<OutputColumn>,
     pub aggregate_columns: Vec<OutputColumn>,
@@ -254,7 +254,7 @@ impl AggregateOutputLayout {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScalarWindowSpec {
     pub output_column_id: ColumnId,
     pub name: String,
@@ -269,7 +269,7 @@ pub(crate) struct ScalarWindowSpec {
     pub ignore_nulls: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScanOp {
     pub database: String,
     pub table: TableDef,
@@ -313,18 +313,18 @@ impl ScanOp {
         Ok(output)
     }
 }
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FilterOp {
     pub predicate: ScalarId,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ProjectOp {
     pub items: Vec<ScalarProjectItem>,
     pub output_qualifier: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LogicalAggregateOp {
     pub stage: AggStage,
     pub group_by: Vec<ScalarId>,
@@ -408,14 +408,14 @@ impl LogicalAggregateOp {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LogicalJoinOp {
     pub naa_author: Option<crate::common::naa::NaaAuthorFacts<ScalarId>>,
     pub join_type: JoinKind,
     pub condition: Option<ScalarId>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SortOp {
     pub items: Vec<SortKey>,
     /// Set by `build_window_and_project` when this Sort was inserted as a
@@ -432,13 +432,13 @@ pub(crate) struct SortOp {
     pub topn_type: Option<SqlTopNType>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LimitOp {
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TopNOp {
     pub items: Vec<SortKey>,
     pub limit: Option<i64>,
@@ -447,38 +447,38 @@ pub(crate) struct TopNOp {
     pub is_split: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WindowOp {
     pub window_exprs: Vec<ScalarWindowSpec>,
     pub output_columns: Vec<OutputColumn>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UnionOp {
     pub all: bool,
     pub output_columns: Vec<OutputColumn>,
     pub child_output_columns: Vec<Vec<OutputColumn>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct IntersectOp {
     pub output_columns: Vec<OutputColumn>,
     pub child_output_columns: Vec<Vec<OutputColumn>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ExceptOp {
     pub output_columns: Vec<OutputColumn>,
     pub child_output_columns: Vec<Vec<OutputColumn>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ValuesOp {
     pub rows: Vec<Vec<ScalarId>>,
     pub columns: Vec<OutputColumn>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GenerateSeriesOp {
     pub start: i64,
     pub end: i64,
@@ -488,7 +488,7 @@ pub(crate) struct GenerateSeriesOp {
     pub output_column_id: crate::column_id::ColumnId,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TableFunctionOp {
     pub function_name: String,
     pub args: Vec<ScalarId>,
@@ -498,7 +498,7 @@ pub(crate) struct TableFunctionOp {
     pub is_left_join: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RepeatOp {
     pub repeat_column_ref_list: Vec<Vec<String>>,
     pub repeat_column_ref_ids: Vec<Vec<ColumnId>>,
@@ -511,14 +511,14 @@ pub(crate) struct RepeatOp {
     pub grouping_fn_ids: Vec<(String, ColumnId)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PersistentGroupingHashOp {
     pub(crate) key_columns: Box<[crate::column_id::ColumnId]>,
     pub(crate) output_columns: Vec<OutputColumn>,
     pub(crate) algorithm: novarocks_scalar_types::PartitionHashAlgorithm,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ContentApplyOp {
     pub(crate) verify_only: bool,
     pub(crate) route_keys: Box<[u32]>,
@@ -526,39 +526,39 @@ pub(crate) struct ContentApplyOp {
     pub(crate) output_columns: Vec<OutputColumn>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ChangeEventExpandOp {
     pub(crate) events: Vec<ChangeEventSpec>,
     pub(crate) output_columns: Vec<OutputColumn>,
     pub(crate) effect_column_id: ColumnId,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ChangeEventSpec {
     pub(crate) predicate: Option<ScalarId>,
     pub(crate) effect: crate::common::change_stream::ConnectorRowMutationEffect,
     pub(crate) assignments: Vec<ChangeEventOutputExpr>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ChangeEventOutputExpr {
     pub(crate) write_input: Option<novarocks_scalar_types::WriteInputDeclaration>,
     pub(crate) output_column_id: ColumnId,
     pub(crate) expr: Option<ScalarId>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CTEAnchorOp {
     pub cte_id: CteId,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CTEProduceOp {
     pub cte_id: CteId,
     pub output_columns: Vec<OutputColumn>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CTEConsumeOp {
     pub cte_id: CteId,
     pub alias: String,
@@ -605,7 +605,7 @@ impl CTEConsumeOp {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AssertOneRowOp(pub PlanAssertOneRowNode);
 
 /// Apply (correlated subquery) operator. Eliminated by the SubqueryRewrite
@@ -613,7 +613,7 @@ pub(crate) struct AssertOneRowOp(pub PlanAssertOneRowNode);
 ///
 /// `TypedExpr` fields from `LogicalApplyNode` are interned as `ScalarId`.
 /// `HashSet<ColumnId>` (non-scalar, pure metadata) is kept as-is.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ApplyOp {
     pub kind: ApplyKind,
     /// Interned scalar for the subquery expression.
@@ -632,7 +632,7 @@ pub(crate) struct ApplyOp {
 
 /// IMV delta marker operator. Eliminated during the IMV rewrite stage;
 /// must not reach derive/cost/codegen.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ImvDeltaOp {
     pub is_root: bool,
     pub action_column: Option<ColumnId>,
@@ -641,7 +641,7 @@ pub(crate) struct ImvDeltaOp {
 
 /// IMV version marker operator. Eliminated during the IMV rewrite stage;
 /// must not reach derive/cost/codegen.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ImvVersionOp {
     pub version_ref: ImvVersionRef,
 }
@@ -650,7 +650,7 @@ pub(crate) struct ImvVersionOp {
 // Physical operator structs
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PhysicalHashJoinOp {
     pub join_type: JoinKind,
     pub condition:
@@ -661,7 +661,7 @@ pub(crate) struct PhysicalHashJoinOp {
 
 /// The original comparison authorizes derivation before any private input
 /// projections replace its operands. These facts stay in the planner.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HashJoinKeyFacts {
     pub private_left: Option<ColumnId>,
     pub private_right: Option<ColumnId>,
@@ -688,7 +688,7 @@ impl HashJoinKeyFacts {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PhysicalHashJoinEqCondition {
     pub facts: HashJoinKeyFacts,
     pub left: ScalarId,
@@ -697,13 +697,13 @@ pub(crate) struct PhysicalHashJoinEqCondition {
     pub match_relation: novarocks_scalar_types::JoinKeyMatch,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PhysicalNestLoopJoinOp {
     pub join_type: JoinKind,
     pub condition: Option<ScalarId>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PhysicalHashAggregateOp {
     pub mode: AggMode,
     pub group_by: Vec<ScalarId>,
@@ -719,7 +719,7 @@ pub(crate) struct PhysicalHashAggregateOp {
 }
 
 /// Distribution enforcer node.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PhysicalDistributionOp {
     pub spec: super::property::DistributionSpec,
 }
@@ -728,7 +728,12 @@ pub(crate) struct PhysicalDistributionOp {
 // Operator enum
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug)]
+/// Equality is structural and decides whether a memo group already holds an
+/// expression. It compares every field except the per-construction receipts
+/// described on [`AggregateArgumentSource`]; scalars compare by interned id.
+///
+/// [`AggregateArgumentSource`]: crate::binding::AggregateArgumentSource
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Operator {
     // Logical operators
     LogicalScan(ScanOp),

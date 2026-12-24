@@ -24,22 +24,16 @@ use std::{any::Any, error::Error, fmt};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ExitHook {
-    Cancel,
-    FailureStop,
     BeginExit,
-    Close,
-    Observe,
+    PollExit,
     ReleaseInput,
     Dispose,
 }
 impl fmt::Display for ExitHook {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Cancel => "cancel",
-            Self::FailureStop => "failure stop",
             Self::BeginExit => "begin exit",
-            Self::Close => "close",
-            Self::Observe => "observe exit",
+            Self::PollExit => "poll exit",
             Self::ReleaseInput => "release input",
             Self::Dispose => "dispose owner",
         })
@@ -50,12 +44,9 @@ impl fmt::Display for ExitHook {
 pub(crate) enum DriverFailure {
     Panicked(BoundedDetail),
     ExitHookPanicked(ExitHook),
-    DuplicateRootGrant,
     MissingOperator { ordinal: usize },
     TerminalOutput,
-    DroppedWithPendingExit,
     ExecutorShutdown,
-    UnrequestedCancellation,
     DeadlineExceeded(BoundedDetail),
     MissingObservable { driver_id: i32 },
     NoProgressObligation { driver_id: i32 },
@@ -79,20 +70,11 @@ impl fmt::Display for DriverFailure {
         match self {
             Self::Panicked(detail) => write!(f, "panic in driver execution: {detail}"),
             Self::ExitHookPanicked(hook) => write!(f, "operator {hook} hook panicked"),
-            Self::DuplicateRootGrant => {
-                f.write_str("pipeline acquired more than one terminal root edge")
-            }
             Self::MissingOperator { ordinal } => {
                 write!(f, "pipeline operator index {ordinal} out of bounds")
             }
             Self::TerminalOutput => f.write_str("terminal sink produced an output"),
-            Self::DroppedWithPendingExit => {
-                f.write_str("driver owner was dropped before physical exit")
-            }
             Self::ExecutorShutdown => f.write_str("driver executor is shutting down"),
-            Self::UnrequestedCancellation => {
-                f.write_str("driver canceled without an accepted stop")
-            }
             Self::DeadlineExceeded(detail) => detail.fmt(f),
             Self::MissingObservable { driver_id } => {
                 write!(f, "missing observable for blocked driver {driver_id}")
@@ -124,10 +106,6 @@ impl FailureProjection for DriverFailure {
                 FailureClass::Control,
                 ExecutionReason::DriverExecutorShutdown,
             ),
-            Self::UnrequestedCancellation => (
-                FailureClass::Invariant,
-                ExecutionReason::DriverUnrequestedCancellation,
-            ),
             Self::DeadlineExceeded(_) => (
                 FailureClass::Control,
                 ExecutionReason::DriverDeadlineExceeded,
@@ -153,10 +131,6 @@ impl FailureProjection for DriverFailure {
                 FailureClass::Unexpected,
                 ExecutionReason::DriverExitHookPanicked,
             ),
-            Self::DuplicateRootGrant => (
-                FailureClass::Invariant,
-                ExecutionReason::DriverDuplicateRootGrant,
-            ),
             Self::MissingOperator { .. } => (
                 FailureClass::Invariant,
                 ExecutionReason::DriverMissingOperator,
@@ -164,10 +138,6 @@ impl FailureProjection for DriverFailure {
             Self::TerminalOutput => (
                 FailureClass::Invariant,
                 ExecutionReason::DriverTerminalOutput,
-            ),
-            Self::DroppedWithPendingExit => (
-                FailureClass::Invariant,
-                ExecutionReason::DriverDroppedWithPendingExit,
             ),
         };
         FailureFact::new(class, reason.reason())

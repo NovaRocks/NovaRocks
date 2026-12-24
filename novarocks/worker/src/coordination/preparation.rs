@@ -17,13 +17,14 @@
 
 //! Admission order is process-wide. Taking an entry for compilation and
 //! withdrawing it are mutually exclusive operations on the same queue.
-use super::ports::{PreparationFailure, PreparedTask};
+use super::ports::{PreparationFailure, PreparationRollback, PreparedTask};
 use crate::TaskPreparationLimits;
 use novarocks_execution_types::TaskIdentity;
 use std::{
     collections::VecDeque,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{Arc, Condvar, Mutex},
+    task::{Context, Poll},
     thread,
     time::{Duration, Instant},
 };
@@ -88,6 +89,17 @@ impl Drop for PendingRollback {
         state.disposing -= 1;
         state.retained_bytes -= self.bytes;
         state.exited += 1;
+    }
+}
+
+/// The bytes return after the rolled-back resources are gone.
+struct HeldRollback {
+    rollback: Box<dyn PreparationRollback>,
+    _held: PendingRollback,
+}
+impl PreparationRollback for HeldRollback {
+    fn poll_rollback(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        self.rollback.poll_rollback(cx)
     }
 }
 
@@ -187,16 +199,16 @@ impl Queue {
             let mut state = self.state.lock().expect("preparation queue");
             state.running -= 1;
             if let Preparation::Failed(failure) = &mut result
-                && let Some(cleanup) = failure.cleanup.take()
+                && let Some(rollback) = failure.rollback.take()
             {
                 state.disposing += 1;
                 let held = PendingRollback {
                     queue: self.clone(),
                     bytes,
                 };
-                failure.cleanup = Some(Box::new(move || {
-                    let _held = held;
-                    cleanup();
+                failure.rollback = Some(Box::new(HeldRollback {
+                    rollback,
+                    _held: held,
                 }));
             } else {
                 state.exited += 1;

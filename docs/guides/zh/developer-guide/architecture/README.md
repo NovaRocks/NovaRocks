@@ -38,8 +38,8 @@ under the License.
 
 ## 用一个 Join 解释优化器入口
 
-[SSB Q2.1](../../user-guide/performance/ssb.md) 中，事实表和三个维表构成四个输入。先检查计划实际识别的连接图，再看[会话选项](../../../../../novarocks/sql/planner/src/optimizer/options.rs)如何传入[多表重排](../../../../../novarocks/sql/planner/src/optimizer/cascades_rules/multi_join_reorder/pass.rs)。
+[SSB Q2.1](../../user-guide/performance/ssb.md) 中，事实表和三个维表构成四个输入。先看[会话选项](../../../../../novarocks/sql/planner/src/optimizer/options.rs)如何传入[连接重排](../../../../../novarocks/sql/planner/src/optimizer/join_reorder.rs)。
 
-当这四个输入被识别为同一条链时，代码用 `graph.atom_count()` 取得 4。在默认阈值 4 下，这一轮把小链留给 `JoinAssociativity`。阈值为 3 时，满足其他条件的四输入链可以由多表规则产生候选。继续查[统计估算](../../../../../novarocks/sql/planner/src/optimizer/estimate/)和[代价计算](../../../../../novarocks/sql/planner/src/optimizer/cost.rs)。候选发生变化不保证最终计划改变，结论要用实际计划和结果核对。
+`find_regions` 把这四个输入划进同一个区域，三个维表都只与事实表有连接边。`reorder_joins` 为每个连通的输入子集登记一个组，再为每种切分登记一条连接，共 12 种切分。左右方向和数据分布由后续规则与代价搜索决定。继续查[统计估算](../../../../../novarocks/sql/planner/src/optimizer/estimate/)和[代价计算](../../../../../novarocks/sql/planner/src/optimizer/cost.rs)。候选发生变化不保证最终计划改变，结论要用实际计划和结果核对。
 
 跨模块调整前，阅读[应用职责](application-domains.md)和对应的[开发边界](../development/README.md#其他模块)。

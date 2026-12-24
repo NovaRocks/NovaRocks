@@ -21,7 +21,9 @@
 //! stable sort by the partition and order keys, explicit per-row frame
 //! membership, and each function's SQL definition.
 
-use crate::exec::pipeline::{step::NextStep, test_driver::TestDriver};
+use crate::exec::pipeline::{
+    operator_exit::test_support::ExitProbe, step::NextStep, test_driver::TestDriver,
+};
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use std::{cmp::Ordering, num::NonZeroU32, sync::Arc};
@@ -1414,7 +1416,11 @@ fn compiled_window_later_owned_batch_refusal_cancel_and_last_arrow_alias() {
         }
         assert_eq!(driver.advance_to_boundary().unwrap_err(), failure);
         drop(driver);
-        operator.begin_exit().unwrap();
+        // The failed driver already began this exit.
+        assert_eq!(
+            ExitProbe::new().poll(operator.as_mut()),
+            std::task::Poll::Ready(Ok(()))
+        );
         drop(operator);
         drop(failure);
         drop(state);

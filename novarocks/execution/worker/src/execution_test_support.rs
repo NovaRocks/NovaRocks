@@ -137,6 +137,9 @@ impl ExchangeFrameTransmitter for UnusedTransport {
     ) {
         panic!("result-only fixture attempted demand registration")
     }
+    fn notify_sender_stopped(&self, _: &RuntimeEndpoint, _: ExchangeStreamIdentity) {
+        panic!("result-only fixture attempted a stop notice")
+    }
     fn watch_unit_facts(
         &self,
         _: RuntimeEndpoint,

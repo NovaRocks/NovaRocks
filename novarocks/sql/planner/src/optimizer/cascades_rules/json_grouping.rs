@@ -79,9 +79,7 @@ pub(crate) fn prepare_json_grouping(
                     control,
                 )?;
             }
-            let input = &mut memo.groups[group].logical_exprs[ordinal];
-            input.op = prepared.op;
-            input.children = prepared.children;
+            memo.replace_logical_expr(group, ordinal, prepared);
             changed = true;
         }
         if changed {

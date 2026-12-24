@@ -485,7 +485,7 @@ impl TaskPreparer for MetadataExecution {
                 TaskFailureCategory::Execution,
                 MetadataTurnFinished,
             ),
-            cleanup: None,
+            rollback: None,
         })
     }
 }

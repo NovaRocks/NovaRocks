@@ -348,12 +348,12 @@ fn fanout_sibling_deadline_wakes_a_memory_park_in_the_executor() {
     let completion = DriverGroupCompletion::new(1, state.error_state());
     let context = Arc::new(TaskContext::new(None, state.clone(), Some(key), None, None));
     let executor = GlobalDriverExecutor::new(1);
-    assert!(executor.submit(vec![DriverRunner::new(
+    executor.submit_all(vec![DriverRunner::new(
         driver,
         completion.clone(),
         context,
-        TURN
-    )]));
+        TURN,
+    )]);
     wait_until(|| schedule.is_in_blocked());
     assert!(Instant::now() < deadline.at());
     wait_until(|| timed.consumed.load(Ordering::Acquire) == 1);
@@ -456,7 +456,11 @@ fn only_the_recovered_task_wakes_when_the_pool_remains_full() {
         for _ in 0..2 {
             let mut ready = shared.queue.lock().unwrap().pop_front().unwrap();
             assert_eq!(ready.process_for_test(TURN), DriverState::Finished);
-            ready.driver_finished();
+            assert!(
+                ready
+                    .exit_step(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                    .is_ready()
+            );
         }
         assert_eq!(completion.conclusion(), Some(Ok(())));
         assert!(polls.iter().all(|seen| seen.load(Ordering::Acquire) == 2));

@@ -486,7 +486,7 @@ pub(crate) fn sql_mv_target_state_scan(source: &ScanSource) -> Option<&SqlMvTarg
 /// SQL scan carrier.  Every compiler artifact carries a tokenized SQL source;
 /// concrete provider materialization belongs exclusively to the paired
 /// application `QueryTableBindingStore`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ScanSource {
     Sql(SqlScanSource),
 }
@@ -514,7 +514,7 @@ pub(crate) fn test_sql_scan_source(kind: SqlScanKind) -> ScanSource {
     ))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TableDef {
     pub name: String,
     pub columns: Vec<ColumnDef>,

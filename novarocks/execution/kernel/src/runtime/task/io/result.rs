@@ -224,7 +224,10 @@ impl RootInputAuthorityInner {
         self.publish_receipt();
     }
     fn report_readiness_fault(&self, invariant: bool) {
-        use crate::runtime::{execution_health::ExecutionExitOrigin, task::ExecutionReason};
+        use crate::runtime::{
+            execution_health::{ExecutionExitOrigin, ExecutionExitStage},
+            task::ExecutionReason,
+        };
         use novarocks_failure_types::{FailureClass, FailureFact};
         self.unresolved
             .store(true, std::sync::atomic::Ordering::Release);
@@ -233,6 +236,7 @@ impl RootInputAuthorityInner {
                 identity: self.task,
                 phase: novarocks_execution_types::TaskFailurePhase::Execution,
             },
+            ExecutionExitStage::Cleanup,
             FailureFact::new(
                 if invariant {
                     FailureClass::Invariant
@@ -347,7 +351,10 @@ impl RootInputAuthorityInner {
         changed: bool,
         publishing: Option<std::mem::ManuallyDrop<std::task::Waker>>,
     ) {
-        use crate::runtime::{execution_health::ExecutionExitOrigin, task::ExecutionReason};
+        use crate::runtime::{
+            execution_health::{ExecutionExitOrigin, ExecutionExitStage},
+            task::ExecutionReason,
+        };
         use novarocks_failure_types::{FailureClass, FailureFact};
         let index = phase as usize;
         {
@@ -366,6 +373,7 @@ impl RootInputAuthorityInner {
                 identity: self.task,
                 phase: novarocks_execution_types::TaskFailurePhase::Execution,
             },
+            ExecutionExitStage::Cleanup,
             FailureFact::new(
                 if changed {
                     FailureClass::Invariant
@@ -465,9 +473,18 @@ impl RootInputAuthorityInner {
         self.publish_to(&self.runtime_receipt);
         self.publish_to(&self.preparation_receipt);
     }
+    /// A readiness notification still runs foreign callbacks.
+    fn notification_running(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        !self.unresolved.load(Ordering::Acquire)
+            && (self.notifying.load(Ordering::Acquire)
+                || self.notify_pending.load(Ordering::Acquire))
+    }
+    /// Also wake while the position is held: an exiting Root waits only for
+    /// the notification once its producer has ended.
     fn publish_to(self: &Arc<Self>, slot: &std::sync::Mutex<RootInputReceiptObserver>) {
         loop {
-            if self.progress() == RootWorkExitProgress::Pending {
+            if self.notification_running() {
                 return;
             }
             let mut publishing = {
@@ -659,6 +676,11 @@ impl RootInputAuthority {
     pub fn input_exit_progress(&self) -> RootWorkExitProgress {
         self.inner.progress()
     }
+    /// Whether a readiness notification is still running, regardless of who
+    /// holds the position.
+    pub fn notification_running(&self) -> bool {
+        self.inner.notification_running()
+    }
     /// Registers the one original factory's qualified metadata Waker, then
     /// rechecks physical progress. The Waker must own no Task/input authority.
     /// Its clone/wake/drop failure is an independent supervision incident and
@@ -838,15 +860,11 @@ pub trait RootResultSession: Send + Sync + 'static {
     /// Task terminal; callers continue observing the producer until then.
     fn finish_input(&self) -> Result<(), TaskIoError>;
     fn producer_state(&self) -> RootProducerState;
-    /// Dedicated physical-exit readiness. It is independent of writable
-    /// credit, is stable for this session, and retains its admitted metadata
-    /// backing through late subscription/notification tails.
-    fn producer_exit_observable(&self) -> Arc<Observable>;
-    /// Register the factory's shared metadata-only waker and observe the same
-    /// whole-work receipt used by preparation rollback. Registration and the
-    /// state observation must cover the final transition without a lost wake.
-    /// Unresolved retains actual work and is never a successful exit.
-    fn poll_producer_exit(&self, waker: &std::task::Waker) -> RootWorkExitProgress;
+    /// Wait until the producer job and the input notification no longer run.
+    /// `Ready` includes a job that ended with an error, which its own owner
+    /// reports. A failed registration or notification does not end a running
+    /// job. Every call must pass the same metadata-only waker.
+    fn poll_producer_exit(&self, waker: &std::task::Waker) -> std::task::Poll<()>;
     fn abort(&self, reason: ResultAbort);
 }
 

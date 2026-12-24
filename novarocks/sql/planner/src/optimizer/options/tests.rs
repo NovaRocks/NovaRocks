@@ -38,7 +38,6 @@ fn disable_blocks_named_rule_only() {
 fn defaults_match_existing_optimizer_constants() {
     let opts = OptimizerOptions::default_settings();
     assert_eq!(opts.rewrite_max_iterations, 32);
-    assert_eq!(opts.cbo_max_groups, 5000);
     assert_eq!(opts.optimize_timeout, Duration::from_secs(10));
 }
 
@@ -193,6 +192,14 @@ fn join_preferences_reach_the_optimizer_and_separate_compilation_digests() {
             cost_estimation_worker_count: Some(16),
             ..settings.clone()
         },
+        SessionOptimizerSettings {
+            join_reordering_strategy: Some(JoinReorderingStrategy::None),
+            ..settings.clone()
+        },
+        SessionOptimizerSettings {
+            max_reordered_joins: Some(2),
+            ..settings.clone()
+        },
     ] {
         assert_ne!(override_settings.stable_digest_material(), digest);
         let opts = OptimizerOptions::from_session(&override_settings);
@@ -204,7 +211,25 @@ fn join_preferences_reach_the_optimizer_and_separate_compilation_digests() {
             Some(opts.cost_options.join_max_broadcast_table_size_bytes),
             override_settings.join_max_broadcast_table_size_bytes
         );
+        assert_eq!(
+            Some(opts.join_reordering_strategy),
+            override_settings.join_reordering_strategy
+        );
+        assert_eq!(
+            Some(opts.max_reordered_joins),
+            override_settings.max_reordered_joins
+        );
     }
+}
+
+#[test]
+fn join_reordering_defaults_apply_without_session_overrides() {
+    let opts = OptimizerOptions::from_session(&SessionOptimizerSettings::default());
+    assert_eq!(
+        opts.join_reordering_strategy,
+        JoinReorderingStrategy::Automatic
+    );
+    assert_eq!(opts.max_reordered_joins, 8);
 }
 
 #[test]
@@ -218,45 +243,6 @@ fn sqlx2_optimizer_uses_admission_frozen_query_mem_limit() {
         opts.cost_options.profile.query_mem_limit_bytes,
         512.0 * 1024.0 * 1024.0
     );
-}
-
-#[test]
-fn reorder_knobs_default_to_starrocks() {
-    let o = OptimizerOptions::default_settings();
-    assert!(o.reorder.enable_dp);
-    assert!(o.reorder.enable_greedy);
-    assert_eq!(o.reorder.max_reorder_node_use_exhaustive, 4);
-    assert_eq!(o.reorder.max_reorder_node_use_dp, 10);
-    assert_eq!(o.reorder.max_reorder_node_use_greedy, 16);
-    assert_eq!(o.reorder.max_reorder_node, 50);
-}
-
-#[test]
-fn from_session_overrides_reorder_knobs() {
-    let s = SessionOptimizerSettings {
-        enable_dp_join_reorder: Some(false),
-        enable_greedy_join_reorder: Some(false),
-        max_reorder_node_use_exhaustive: Some(2),
-        max_reorder_node_use_dp: Some(7),
-        max_reorder_node_use_greedy: Some(9),
-        max_reorder_node: Some(40),
-        ..Default::default()
-    };
-    let o = OptimizerOptions::from_session(&s);
-    assert!(!o.reorder.enable_dp);
-    assert!(!o.reorder.enable_greedy);
-    assert_eq!(o.reorder.max_reorder_node_use_exhaustive, 2);
-    assert_eq!(o.reorder.max_reorder_node_use_dp, 7);
-    assert_eq!(o.reorder.max_reorder_node_use_greedy, 9);
-    assert_eq!(o.reorder.max_reorder_node, 40);
-}
-
-#[test]
-fn from_session_reorder_knobs_default_when_unset() {
-    // No session override → ReorderOptions stays at StarRocks defaults.
-    let o = OptimizerOptions::from_session(&SessionOptimizerSettings::default());
-    assert!(o.reorder.enable_dp);
-    assert_eq!(o.reorder.max_reorder_node_use_dp, 10);
 }
 
 #[test]

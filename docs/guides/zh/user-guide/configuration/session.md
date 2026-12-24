@@ -44,13 +44,13 @@
 | [`join_max_broadcast_table_size`](session-usage.md#join_max_broadcast_table_size) | varchar | 生效 | `100MB` | 部署 `join-max-broadcast-table-size` | Maximum estimated size of a table that can be broadcast when using automatic join type selection |
 | `join_multi_clause_independence_factor` | double | 无执行效果 | — | 内置 | Scales the strength of independence assumption for selectivity estimates of multi-clause joins. Accepted without execution effect |
 | `join_partitioned_build_min_row_count` | bigint | 无执行效果 | — | 内置 | Minimum number of join build side rows required to use partitioned join lookup. Accepted without execution effect |
-| `join_reordering_strategy` | varchar | 无执行效果 | — | 内置 | Join reordering strategy. Possible values: [NONE, ELIMINATE_CROSS_JOINS, AUTOMATIC]. Accepted without execution effect |
+| [`join_reordering_strategy`](session-usage.md#join_reordering_strategy) | varchar | 生效 | `AUTOMATIC` | 部署 `optimizer.join-reordering-strategy` | Join reordering strategy. Possible values: [NONE, ELIMINATE_CROSS_JOINS, AUTOMATIC] |
 | `mark_distinct_strategy` | varchar | 无执行效果 | — | 内置 | Deprecated. Strategy to use for distinct aggregations.. Possible values: [NONE, ALWAYS, AUTOMATIC]. Accepted without execution effect |
 | `max_drivers_per_task` | integer | 无执行效果 | — | 内置 | Maximum number of drivers per task. Accepted without execution effect |
 | `max_hash_partition_count` | integer | 无执行效果 | — | 内置 | Maximum number of partitions for distributed joins and aggregations. Accepted without execution effect |
 | `max_partial_top_n_memory` | varchar | 无执行效果 | — | 内置 | Max memory size for partial Top N aggregations. This can be turned off by setting it with '0'. Accepted without execution effect |
 | [`max_recursion_depth`](session-usage.md#max_recursion_depth) | integer | 生效 | `10` | 部署 `max-recursion-depth` | Maximum recursive CTE expansion depth |
-| `max_reordered_joins` | integer | 无执行效果 | — | 内置 | The maximum number of joins to reorder as one group in cost-based join reordering. Accepted without execution effect |
+| [`max_reordered_joins`](session-usage.md#max_reordered_joins) | integer | 生效 | `8` | 部署 `optimizer.max-reordered-joins` | The maximum number of joins to reorder as one group in cost-based join reordering |
 | `max_tasks_waiting_for_execution_per_query` | integer | 无执行效果 | — | 内置 | Maximum number of tasks waiting to be scheduled per query. Split enumeration is paused by the scheduler when this threshold is crossed. Accepted without execution effect |
 | `max_tasks_waiting_for_node_per_query` | integer | 无执行效果 | — | 内置 | Maximum possible number of tasks waiting for node allocation per query before scheduling of new tasks is paused. Accepted without execution effect |
 | `max_unacknowledged_splits_per_task` | integer | 无执行效果 | — | 内置 | Maximum number of leaf splits awaiting delivery to a given task. Accepted without execution effect |
@@ -61,12 +61,6 @@
 | `min_input_rows_per_task` | bigint | 无执行效果 | — | 内置 | Minimum input rows required per task. This will help optimizer determine hash partition count for joins and aggregations. Accepted without execution effect |
 | `min_input_size_per_task` | varchar | 无执行效果 | — | 内置 | Minimum input data size required per task. This will help optimizer determine hash partition count for joins and aggregations. Accepted without execution effect |
 | `non_estimatable_predicate_approximation_enabled` | boolean | 无执行效果 | — | 内置 | Approximate the cost of filters which cannot be accurately estimated even with complete statistics. Accepted without execution effect |
-| [`novarocks_cbo_enable_dp_join_reorder`](session-usage.md#novarocks_cbo_enable_dp_join_reorder) | boolean | 生效 | `true` | 内置 | Enable dynamic programming join reordering |
-| [`novarocks_cbo_enable_greedy_join_reorder`](session-usage.md#novarocks_cbo_enable_greedy_join_reorder) | boolean | 生效 | `true` | 内置 | Enable greedy join reordering |
-| [`novarocks_cbo_max_reorder_node`](session-usage.md#novarocks_cbo_max_reorder_node) | bigint | 生效 | `50` | 内置 | Maximum join count to reorder |
-| [`novarocks_cbo_max_reorder_node_use_dp`](session-usage.md#novarocks_cbo_max_reorder_node_use_dp) | bigint | 生效 | `10` | 内置 | Maximum join count for dynamic programming reordering |
-| [`novarocks_cbo_max_reorder_node_use_exhaustive`](session-usage.md#novarocks_cbo_max_reorder_node_use_exhaustive) | bigint | 生效 | `4` | 内置 | Maximum join count for exhaustive reordering |
-| [`novarocks_cbo_max_reorder_node_use_greedy`](session-usage.md#novarocks_cbo_max_reorder_node_use_greedy) | bigint | 生效 | `16` | 内置 | Maximum join count for greedy reordering |
 | [`novarocks_disable_optimizer_rules`](session-usage.md#novarocks_disable_optimizer_rules) | varchar | 生效 | 空字符串 | 内置 | Comma-separated optimizer rules to disable |
 | [`novarocks_enable_cbo_table_prune`](session-usage.md#novarocks_enable_cbo_table_prune) | boolean | 生效 | `false` | 内置 | Prune tables during cost optimization |
 | [`novarocks_enable_common_subexpr_reuse`](session-usage.md#novarocks_enable_common_subexpr_reuse) | boolean | 生效 | `true` | 内置 | Reuse common subexpressions |

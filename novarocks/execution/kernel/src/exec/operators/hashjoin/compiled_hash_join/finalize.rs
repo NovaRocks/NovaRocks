@@ -26,10 +26,12 @@ use super::super::{
 use super::frame::CompiledJoinFrame;
 use super::*;
 use crate::exec::pipeline::{
-    operator::{ExitFailure, ExitObservation, FinishWatch, OperatorLifecycle},
+    operator::ExitReason,
+    operator_exit::ExitWait,
     shape::{ControlStep, Source, SourceKernel},
 };
 use novarocks_functions::KernelEvaluationControl;
+use std::task::{Context, Poll};
 
 pub(crate) struct JoinFinalizeSourceOperatorFactory {
     name: String,
@@ -77,8 +79,7 @@ impl OperatorFactory for JoinFinalizeSourceOperatorFactory {
 
             worker: Some(FinalizeWorker::new()),
             prepare_failure: invalid,
-            exit_wait: false,
-            exit_failure: None,
+            exit_wait: ExitWait::default(),
             profiles: None,
             key_counters: None,
             reports_partitions: driver_id == 0,
@@ -101,8 +102,7 @@ struct JoinFinalizeSourceOperator {
 
     worker: Option<FinalizeWorker>,
     prepare_failure: Option<ExecutionFailure>,
-    exit_wait: bool,
-    exit_failure: Option<ExecutionFailure>,
+    exit_wait: ExitWait,
     profiles: Option<crate::runtime::profile::OperatorProfiles>,
     key_counters: Option<[crate::runtime::profile::CounterRef; 3]>,
     // Count the shared artifact once in the original additive task projection.
@@ -184,6 +184,7 @@ impl JoinFinalizeSourceOperator {
             .as_ref()
             .ok_or_else(|| ConstructionFailure::MissingOwner.into())
     }
+    /// `false` means that a sibling is still withdrawing the shared build.
     fn cleanup(&mut self) -> ExecutionResult<bool> {
         let Some(frame) = &self.frame else {
             self.worker = None;
@@ -214,8 +215,7 @@ impl JoinFinalizeSourceOperator {
             Err(cause) => {
                 let first = frame.fail(cause);
                 self.worker = None;
-                self.exit_failure.get_or_insert(first);
-                Ok(true)
+                Err(first)
             }
         }
     }
@@ -321,48 +321,17 @@ impl OperatorLifecycle for JoinFinalizeSourceOperator {
             .activate(&work, self.control.query_memory())
             .map_err(|cause| frame.fail(cause))
     }
-    fn cancel(&mut self) {
-        if let Some(cause) = self.error.error()
-            && let Some(frame) = &self.frame
-        {
-            frame.fail(cause);
-        }
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
+        self.cleanup().map(drop)
     }
-    fn on_driver_failure(&mut self) {
-        self.cancel();
-    }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.exit_wait = !self.cleanup()?;
-        Ok(())
-    }
-    fn observe_exit(&mut self) -> ExitObservation {
-        if self.exit_wait {
-            match self.cleanup() {
-                Ok(true) => self.exit_wait = false,
-                Ok(false) => {}
-                Err(cause) => {
-                    self.exit_failure.get_or_insert(cause);
-                    self.worker = None;
-                    self.exit_wait = false;
-                }
-            }
-        }
-        let mut observation = if self.exit_wait {
-            ExitObservation::pending(FinishWatch::Notify(
-                self.frame
-                    .as_ref()
-                    .expect("pending original frame")
-                    .completion
-                    .observable(),
-            ))
-        } else {
-            ExitObservation::exited()
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        let Some(changed) = self.control_observable() else {
+            return Poll::Ready(Ok(()));
         };
-        observation.failure = self.exit_failure.take().map(ExitFailure::Required);
-        observation
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
+        let mut wait = std::mem::take(&mut self.exit_wait);
+        let exit = wait.poll(&changed, cx, || self.cleanup());
+        self.exit_wait = wait;
+        exit
     }
 }
 impl SourceKernel for JoinFinalizeSourceOperator {

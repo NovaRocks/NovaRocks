@@ -423,3 +423,244 @@ fn pattern_rejects_non_join_structure() {
         "JoinPredicateMoveAround pattern must only match Join roots"
     );
 }
+
+fn scan_predicates<'a>(expr: &'a OptExpr, out: &mut Vec<&'a ScanOp>) {
+    if let Operator::LogicalScan(scan) = &expr.op {
+        out.push(scan);
+    }
+    for child in &expr.children {
+        scan_predicates(child, out);
+    }
+}
+
+/// Run the production stages from the first pushdown to the one that follows
+/// this rule.
+fn propagate(plan: OptExpr, ctx: &mut RewriteContext<'static>) -> OptExpr {
+    use crate::optimizer::rewrite::pipeline::{RewritePipeline, RewriteStage};
+    use crate::optimizer::rewrite::rules::predicate_pushdown::{
+        predicate_move_around_rules, predicate_pushdown_rules,
+    };
+    RewritePipeline::from_stages(vec![
+        RewriteStage::new(
+            "Push",
+            RewritePhase::StructuralRewrite,
+            predicate_pushdown_rules(),
+        ),
+        RewriteStage::new(
+            "MoveAround",
+            RewritePhase::StructuralRewrite,
+            predicate_move_around_rules(),
+        ),
+        RewriteStage::new(
+            "PushAgain",
+            RewritePhase::StructuralRewrite,
+            predicate_pushdown_rules(),
+        ),
+    ])
+    .rewrite(plan, ctx)
+    .unwrap()
+}
+
+/// No predicate rule has anything left to do.
+fn assert_settled(plan: &OptExpr, ctx: &mut RewriteContext<'static>) {
+    use crate::optimizer::rewrite::rules::predicate_pushdown::{
+        predicate_move_around_rules, predicate_pushdown_rules,
+    };
+    use crate::optimizer::rewrite::tree::rewrite_with_rule;
+    for rule in predicate_pushdown_rules()
+        .into_iter()
+        .chain(predicate_move_around_rules())
+    {
+        let (_, changed) = rewrite_with_rule(plan.clone(), rule.as_ref(), ctx).unwrap();
+        assert!(!changed, "{} still rewrites the plan", rule.name());
+    }
+}
+
+#[test]
+fn constant_reaches_every_input_of_a_transitive_join_chain() {
+    let mut arena = ScalarArena::new();
+    let pair = make_inner_join(
+        &mut arena,
+        eq(col_expr("a", "k", 1), col_expr("b", "k", 2)),
+        make_scan("a", &[("k", 1)]),
+        make_scan("b", &[("k", 2)]),
+    );
+    let c = make_filter(
+        &mut arena,
+        eq(col_expr("c", "k", 3), int_lit(5)),
+        make_scan("c", &[("k", 3)]),
+    );
+    let join = make_inner_join(
+        &mut arena,
+        eq(col_expr("b", "k", 2), col_expr("c", "k", 3)),
+        pair,
+        c,
+    );
+    let expected: Vec<_> = [("a", 1), ("b", 2), ("c", 3)]
+        .into_iter()
+        .map(|(alias, id)| {
+            intern_typed(
+                &mut arena,
+                &eq(col_expr(alias, "k", id), int_lit(5)),
+                crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
+            )
+            .unwrap()
+        })
+        .collect();
+
+    let mut ctx = make_ctx(arena);
+    let RewriteResult::Changed(first) = JoinPredicateMoveAround
+        .apply(join.clone(), &mut ctx)
+        .unwrap()
+    else {
+        panic!("the constant must reach the opposite join");
+    };
+    let mut derived = Vec::new();
+    let Operator::LogicalFilter(filter) = &first.left().op else {
+        panic!("both columns of the pair are filtered at once");
+    };
+    scalar_expr::split_conjuncts(&ctx.scalar_arena().borrow(), filter.predicate, &mut derived);
+    assert_eq!(derived, expected[..2]);
+
+    let out = propagate(join, &mut ctx);
+    let mut scans = Vec::new();
+    scan_predicates(&out, &mut scans);
+    for (scan, expected) in scans.iter().zip(&expected) {
+        assert_eq!(scan.predicates, vec![*expected]);
+    }
+    assert_settled(&out, &mut ctx);
+}
+
+#[test]
+fn equality_through_the_opposite_input_settles_in_one_scan() {
+    let mut arena = ScalarArena::new();
+    let join = make_inner_join(
+        &mut arena,
+        and(
+            eq(col_expr("a", "x", 1), col_expr("b", "k", 3)),
+            eq(col_expr("a", "y", 2), col_expr("b", "k", 3)),
+        ),
+        make_scan("a", &[("x", 1), ("y", 2)]),
+        make_scan("b", &[("k", 3)]),
+    );
+    let mut ctx = make_ctx(arena);
+    let out = propagate(join, &mut ctx);
+    let mut scans = Vec::new();
+    scan_predicates(&out, &mut scans);
+    let arena = ctx.scalar_arena();
+    assert_eq!(
+        scans[0]
+            .predicates
+            .iter()
+            .flat_map(|&id| {
+                crate::optimizer::logical_props::collect_strict_column_equalities(
+                    &arena.borrow(),
+                    id,
+                )
+            })
+            .collect::<Vec<_>>(),
+        vec![(col_id(1), col_id(2))]
+    );
+    assert!(scans[1].predicates.is_empty());
+    assert_settled(&out, &mut ctx);
+}
+
+#[test]
+fn derived_filter_is_recognized_after_a_projection_renamed_its_column() {
+    use crate::optimizer::operator::{ProjectOp, ScalarProjectItem};
+    let mut arena = ScalarArena::new();
+    let source = intern_typed(
+        &mut arena,
+        &col_expr("t", "a", 1),
+        crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
+    )
+    .unwrap();
+    let renamed = OptExpr::new(
+        Operator::LogicalProject(ProjectOp {
+            items: vec![ScalarProjectItem {
+                expr: source,
+                output_name: "x".into(),
+                output_column_id: col_id(2),
+                expr_display: None,
+            }],
+            output_qualifier: None,
+        }),
+        vec![make_scan("t", &[("a", 1)])],
+    );
+    let right = make_filter(
+        &mut arena,
+        eq(col_expr("r", "b", 3), int_lit(5)),
+        make_scan("r", &[("b", 3)]),
+    );
+    let join = make_inner_join(
+        &mut arena,
+        eq(col_expr("s", "x", 2), col_expr("r", "b", 3)),
+        renamed,
+        right,
+    );
+    let mut ctx = make_ctx(arena);
+    let out = propagate(join, &mut ctx);
+    let mut scans = Vec::new();
+    scan_predicates(&out, &mut scans);
+    assert_eq!(scans[0].predicates.len(), 1);
+    assert!(matches!(out.left().op, Operator::LogicalProject(_)));
+    assert_settled(&out, &mut ctx);
+}
+
+#[test]
+fn null_safe_key_neither_carries_a_constant_nor_links_columns() {
+    use novarocks_scalar_types::OperatorFunction::Identical;
+    let mut arena = ScalarArena::new();
+    let same =
+        |left, right| crate::common::binary_operator::test_predicate(Identical, vec![left, right]);
+    let a = make_filter(
+        &mut arena,
+        eq(col_expr("a", "x", 1), int_lit(5)),
+        make_scan("a", &[("x", 1), ("y", 2)]),
+    );
+    let join = make_inner_join(
+        &mut arena,
+        and(
+            same(col_expr("a", "x", 1), col_expr("b", "k", 3)),
+            same(col_expr("a", "y", 2), col_expr("b", "k", 3)),
+        ),
+        a,
+        make_scan("b", &[("k", 3)]),
+    );
+    assert!(matches!(
+        JoinPredicateMoveAround
+            .apply(join, &mut make_ctx(arena))
+            .unwrap(),
+        RewriteResult::Unchanged
+    ));
+}
+
+#[test]
+fn constant_already_below_every_side_of_a_nested_join_is_not_derived_again() {
+    let mut arena = ScalarArena::new();
+    let mut filtered = |alias: &str, id| {
+        make_filter(
+            &mut arena,
+            eq(col_expr(alias, "k", id), int_lit(7)),
+            make_scan(alias, &[("k", id)]),
+        )
+    };
+    let (a, b, c) = (filtered("a", 1), filtered("b", 2), filtered("c", 3));
+    let pair = make_inner_join(
+        &mut arena,
+        eq(col_expr("a", "k", 1), col_expr("b", "k", 2)),
+        a,
+        b,
+    );
+    let join = make_inner_join(
+        &mut arena,
+        eq(col_expr("b", "k", 2), col_expr("c", "k", 3)),
+        pair,
+        c,
+    );
+    let mut ctx = make_ctx(arena);
+    assert!(matches!(
+        JoinPredicateMoveAround.apply(join, &mut ctx).unwrap(),
+        RewriteResult::Unchanged
+    ));
+}

@@ -89,7 +89,6 @@ struct OriginalSession {
     spec: RootResultWriteSpec,
     authority: Arc<RootInputAuthority>,
     finished: AtomicBool,
-    exit_observable: Arc<Observable>,
     exit_waker: Mutex<Option<std::task::Waker>>,
     arrays: Vec<std::sync::Weak<dyn arrow::array::Array>>,
     schema: ChunkSchemaRef,
@@ -181,7 +180,6 @@ impl RootResultSession for OriginalSession {
         assert!(!self.finished.swap(true, Ordering::AcqRel));
         // Submission is synchronous; retained output is Context-owned, not a job.
         let exit_waker = self.exit_waker.lock().unwrap().clone();
-        self.exit_observable.notify_observers();
         if let Some(waker) = exit_waker {
             waker.wake();
         }
@@ -195,25 +193,12 @@ impl RootResultSession for OriginalSession {
             RootProducerState::Accepting
         }
     }
-    fn producer_exit_observable(&self) -> Arc<Observable> {
-        self.exit_observable.clone()
-    }
-    fn poll_producer_exit(&self, waker: &std::task::Waker) -> RootWorkExitProgress {
-        let mut registered = self.exit_waker.lock().unwrap();
-        if let Some(previous) = registered.as_ref() {
-            if !previous.will_wake(waker) {
-                return RootWorkExitProgress::Unresolved;
-            }
+    fn poll_producer_exit(&self, waker: &std::task::Waker) -> std::task::Poll<()> {
+        self.exit_waker.lock().unwrap().replace(waker.clone());
+        if self.finished.load(Ordering::Acquire) {
+            std::task::Poll::Ready(())
         } else {
-            *registered = Some(waker.clone());
-        }
-        let issuer = self.authority.input_exit_progress();
-        if issuer == RootWorkExitProgress::Unresolved {
-            RootWorkExitProgress::Unresolved
-        } else if self.finished.load(Ordering::Acquire) && issuer == RootWorkExitProgress::Exited {
-            RootWorkExitProgress::Exited
-        } else {
-            RootWorkExitProgress::Pending
+            std::task::Poll::Pending
         }
     }
     fn abort(&self, reason: ResultAbort) {
@@ -374,7 +359,6 @@ fn original_receiver_preserves_carrier_schema_and_accounting_with_profiler() {
         spec,
         authority: Arc::clone(&authority),
         finished: AtomicBool::new(false),
-        exit_observable: Arc::new(Observable::new()),
         exit_waker: Mutex::new(None),
         arrays,
         schema: Arc::clone(&schema),

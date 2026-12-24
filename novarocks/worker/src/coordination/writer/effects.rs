@@ -119,7 +119,14 @@ impl NodeTask {
                         generation,
                         conclusion,
                         source,
+                        cleanup,
                     } => {
+                        if cleanup
+                            && let TaskConclusion::Terminated(TerminationDetail::Failed(failure)) =
+                                &conclusion
+                        {
+                            tracing::warn!(%task,decided=true,fact=?failure.fact(),detail=%failure.detail(),"Task cleanup error reported");
+                        }
                         match &conclusion {
                             TaskConclusion::Terminated(TerminationDetail::Failed(failure)) => {
                                 tracing::debug!(%task,generation,?source,phase=?failure.phase(), category=?failure.category(),"Task failure committed");
@@ -138,6 +145,12 @@ impl NodeTask {
                     }
                     Effect::PublishDiagnostics { task, diagnostics } => {
                         let mut snapshot = self.snapshot(task)?;
+                        let known = snapshot.diagnostics.entries().len();
+                        for entry in diagnostics.entries.iter().skip(known) {
+                            if entry.cleanup {
+                                tracing::warn!(%task,decided=false,fact=?entry.fact,detail=%entry.detail,"Task cleanup error reported");
+                            }
+                        }
                         snapshot.diagnostics =
                             TaskSecondaryDiagnosticsSnapshot::from_protocol(&diagnostics)
                                 .ok_or(CoreError::IllegalFact)?;

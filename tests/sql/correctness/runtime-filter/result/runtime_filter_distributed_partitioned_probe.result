@@ -13,7 +13,7 @@ partitioned_probe	1000	1001000
 matching_rows	grouped_rows
 1	10
 
--- query 31
+-- query 32
 -- types	bigint
 competing_wait_rows
 10

@@ -20,7 +20,7 @@
 -- 2. Null-safe equality remains a null-safe atom predicate in the final plan;
 --    Rust unit tests cover the transitive edge synthesis guard directly.
 -- 3. Reordering must retain every equality needed to match a row. Run each
---    example with the rule enabled and disabled on exactly the same rows.
+--    example with and without reordering on exactly the same rows.
 
 -- No pair initially agrees. Adding (0, 0) matches all 64 copies of key 0.
 CREATE TABLE ${case_db}.pairs (x BIGINT, y BIGINT);
@@ -39,18 +39,17 @@ JOIN ${case_db}.copies b ON a.x = b.bk AND a.y = b.bk
 JOIN ${case_db}.keys_c c ON b.bk = c.ck
 JOIN ${case_db}.keys_d d ON c.ck = d.dk
 JOIN ${case_db}.keys_e e ON d.dk = e.ek;
-WITH SESSION novarocks_disable_optimizer_rules = 'MultiJoinReorder'
+WITH SESSION join_reordering_strategy = 'NONE'
 SELECT count(*) FROM ${case_db}.pairs a
 JOIN ${case_db}.copies b ON a.x = b.bk AND a.y = b.bk
 JOIN ${case_db}.keys_c c ON b.bk = c.ck
 JOIN ${case_db}.keys_d d ON c.ck = d.dk
 JOIN ${case_db}.keys_e e ON d.dk = e.ek;
 
-WITH SESSION novarocks_cbo_max_reorder_node_use_exhaustive = 2
 SELECT count(*) FROM ${case_db}.pairs a
 JOIN ${case_db}.copies b ON a.x = b.bk AND a.y = b.bk
 JOIN ${case_db}.keys_c c ON b.bk = c.ck;
-WITH SESSION novarocks_cbo_max_reorder_node_use_exhaustive = 2, novarocks_disable_optimizer_rules = 'MultiJoinReorder'
+WITH SESSION join_reordering_strategy = 'NONE'
 SELECT count(*) FROM ${case_db}.pairs a
 JOIN ${case_db}.copies b ON a.x = b.bk AND a.y = b.bk
 JOIN ${case_db}.keys_c c ON b.bk = c.ck;
@@ -61,7 +60,7 @@ JOIN ${case_db}.copies b ON a.x = b.bk AND a.y = b.bk
 JOIN ${case_db}.keys_c c ON b.bk = c.ck
 JOIN ${case_db}.keys_d d ON c.ck = d.dk
 JOIN ${case_db}.keys_e e ON d.dk = e.ek;
-WITH SESSION novarocks_disable_optimizer_rules = 'MultiJoinReorder'
+WITH SESSION join_reordering_strategy = 'NONE'
 SELECT count(*) FROM ${case_db}.pairs a
 JOIN ${case_db}.copies b ON a.x = b.bk AND a.y = b.bk
 JOIN ${case_db}.keys_c c ON b.bk = c.ck
@@ -85,7 +84,7 @@ JOIN ${case_db}.candidates b ON a.x = b.p AND a.x = b.q
 CROSS JOIN ${case_db}.one_c c
 JOIN ${case_db}.one_d d ON c.k = d.k
 JOIN ${case_db}.one_e e ON d.k = e.k AND a.x = e.k;
-WITH SESSION novarocks_disable_optimizer_rules = 'MultiJoinReorder'
+WITH SESSION join_reordering_strategy = 'NONE'
 SELECT count(*) FROM ${case_db}.one_a a
 JOIN ${case_db}.candidates b ON a.x = b.p AND a.x = b.q
 CROSS JOIN ${case_db}.one_c c
@@ -98,7 +97,7 @@ JOIN ${case_db}.candidates b ON a.x = b.p AND a.x = b.q
 CROSS JOIN ${case_db}.one_c c
 JOIN ${case_db}.one_d d ON c.k = d.k
 JOIN ${case_db}.one_e e ON d.k = e.k AND a.x = e.k;
-WITH SESSION novarocks_disable_optimizer_rules = 'MultiJoinReorder'
+WITH SESSION join_reordering_strategy = 'NONE'
 SELECT count(*) FROM ${case_db}.one_a a
 JOIN ${case_db}.candidates b ON a.x = b.p AND a.x = b.q
 CROSS JOIN ${case_db}.one_c c
@@ -124,7 +123,7 @@ JOIN ${case_db}.cities c ON k.city = c.city
 JOIN ${case_db}.pickup p ON o.id = p.id
 JOIN ${case_db}.delivery d ON o.id = d.id
 WHERE c.area = 'East';
-WITH SESSION novarocks_disable_optimizer_rules = 'MultiJoinReorder'
+WITH SESSION join_reordering_strategy = 'NONE'
 SELECT count(*) FROM ${case_db}.orders o
 JOIN ${case_db}.riders k ON o.from_city = k.city AND o.to_city = k.city
 JOIN ${case_db}.cities c ON k.city = c.city
@@ -135,7 +134,6 @@ WHERE c.area = 'East';
 DROP TABLE IF EXISTS ${case_db}.strict_eq_a;
 DROP TABLE IF EXISTS ${case_db}.strict_eq_b;
 DROP TABLE IF EXISTS ${case_db}.strict_eq_c;
-SET SESSION novarocks_cbo_max_reorder_node_use_exhaustive = 2;
 CREATE TABLE ${case_db}.strict_eq_a (a1 BIGINT, a2 BIGINT, payload BIGINT);
 CREATE TABLE ${case_db}.strict_eq_b (b BIGINT, payload BIGINT);
 CREATE TABLE ${case_db}.strict_eq_c (c BIGINT, payload BIGINT);
@@ -157,8 +155,6 @@ FROM (
 ) a
 JOIN ${case_db}.strict_eq_b b ON a.a1 = b.b
 JOIN ${case_db}.strict_eq_c c ON a.a2 = c.c;
-
-SET SESSION novarocks_cbo_max_reorder_node_use_exhaustive = 4;
 
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.payload, b.payload, c.payload

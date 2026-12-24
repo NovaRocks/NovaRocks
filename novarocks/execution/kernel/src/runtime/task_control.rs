@@ -39,24 +39,16 @@ use std::{
 /// lifecycle. `is_stopped` is the owner's cheap presence view; waits register
 /// against that same domain. Notifications are readiness, not an arbiter.
 pub trait TaskExecutionPort: TaskConclusionPort<ExecutionFailure> {
-    /// The exact original runtime health, with no Task acceptance authority.
-    fn execution_health(&self) -> Arc<crate::runtime::execution_health::ExecutionHealth>;
     /// Unmanaged kernel fixtures have no original Worker measurement record.
     fn execution_measurements(
         &self,
     ) -> Option<&crate::runtime::task_measurements::TaskExecutionMeasurements> {
         None
     }
-    /// Secondary cleanup never submits or refines a Task conclusion. The
-    /// original rich source stays borrowed, outside the acceptance fence.
+    /// A cleanup error decides the Task only while it has no conclusion. It
+    /// never replaces one, and an error caused by the Task's own stop is a
+    /// diagnostic.
     fn report_cleanup(&self, cause: &ExecutionFailure, phase: TaskFailurePhase);
-    /// Passive reporters never transfer the originating error graph.
-    fn report_unresolved_exit(&self, fact: FailureFact, phase: TaskFailurePhase);
-    /// Active Worker ports can submit the original source through the same
-    /// conclusion ingress used by ordinary execution failures.
-    fn report_unresolved_failure(&self, cause: &ExecutionFailure, phase: TaskFailurePhase) {
-        self.report_unresolved_exit(cause.failure_fact(), phase);
-    }
     fn is_stopped(&self) -> bool;
     fn stop_observable(&self) -> Arc<Observable>;
     fn wait_until_stopped(&self, duration: Duration) -> bool;
@@ -125,29 +117,6 @@ impl FailureProjection for TaskExecutionOwnerRetired {
     }
 }
 
-/// A detached neutral metadata reporter. It cannot retain a Task port, a
-/// source graph, RuntimeState, input or work resource after control retirement.
-#[derive(Clone)]
-pub(crate) struct ExecutionExitReporter {
-    health: Arc<crate::runtime::execution_health::ExecutionHealth>,
-    origin: crate::runtime::execution_health::ExecutionExitOrigin,
-}
-impl ExecutionExitReporter {
-    pub(crate) fn new(
-        health: Arc<crate::runtime::execution_health::ExecutionHealth>,
-        origin: crate::runtime::execution_health::ExecutionExitOrigin,
-    ) -> Self {
-        Self { health, origin }
-    }
-    pub(crate) fn report(&self, fact: FailureFact) {
-        self.health.report_unresolved(self.origin, fact);
-    }
-    #[cfg(test)]
-    pub(crate) fn failure(&self) -> Option<crate::runtime::execution_health::ExecutionExitFault> {
-        self.health.failure()
-    }
-}
-
 /// A preparation or execution scope borrows the same authority. Keeping this
 /// narrow owned capability in a job does not retain a RuntimeState, driver,
 /// expression arena, input, construction factory or thread work lease.
@@ -159,7 +128,6 @@ pub struct TaskExecutionControl {
     /// Only control receipts use this diagnostic cache. A later legal derived
     /// refinement reads its actual originating source directly from the owner.
     observed_control: OnceLock<ExecutionFailure>,
-    exit_reporter: ExecutionExitReporter,
 }
 impl fmt::Debug for TaskExecutionControl {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -188,14 +156,9 @@ impl TaskExecutionControl {
         if identity != owner.identity() {
             return Err(TaskControlIdentityMismatch);
         }
-        let exit_reporter = ExecutionExitReporter::new(
-            owner.execution_health(),
-            crate::runtime::execution_health::ExecutionExitOrigin::Task { identity, phase },
-        );
         Ok(Self {
             identity,
             owner,
-            exit_reporter,
             phase,
             observed_control: OnceLock::new(),
         })
@@ -224,17 +187,7 @@ impl TaskExecutionControl {
             owner: Arc::clone(&self.owner),
             phase,
             observed_control: OnceLock::new(),
-            exit_reporter: ExecutionExitReporter::new(
-                self.exit_reporter.health.clone(),
-                crate::runtime::execution_health::ExecutionExitOrigin::Task {
-                    identity: self.identity,
-                    phase,
-                },
-            ),
         }
-    }
-    pub(crate) fn exit_health_reporter(&self) -> ExecutionExitReporter {
-        self.exit_reporter.clone()
     }
     pub fn report_failure(&self, cause: ExecutionFailure) {
         self.owner.submit(TaskConclusionProposal::Failed {
@@ -244,9 +197,6 @@ impl TaskExecutionControl {
     }
     pub fn report_cleanup(&self, cause: &ExecutionFailure) {
         self.owner.report_cleanup(cause, self.phase);
-    }
-    pub fn report_unresolved_exit(&self, cause: &ExecutionFailure) {
-        self.owner.report_unresolved_failure(cause, self.phase);
     }
     pub fn accepted(&self) -> Option<Arc<AcceptedTaskConclusion<ExecutionFailure>>> {
         self.owner.accepted()
@@ -268,9 +218,9 @@ impl TaskExecutionControl {
             return None;
         }
         let Some(accepted) = self.owner.accepted() else {
-            let observation = TaskExecutionOwnerRetired::new(self.identity);
-            self.exit_reporter.report(observation.failure_fact());
-            return Some(ExecutionFailure::from_domain(observation));
+            return Some(ExecutionFailure::from_domain(
+                TaskExecutionOwnerRetired::new(self.identity),
+            ));
         };
         if let Some(original) = accepted.originating_failure() {
             return Some(original.clone());
@@ -302,9 +252,6 @@ impl TaskExecutionControl {
 impl crate::runtime::task::ExecutionFailureReporter for TaskExecutionControl {
     fn report_cleanup(&self, cause: &ExecutionFailure) {
         TaskExecutionControl::report_cleanup(self, cause);
-    }
-    fn report_unresolved_exit(&self, cause: &ExecutionFailure) {
-        TaskExecutionControl::report_unresolved_exit(self, cause);
     }
     fn report_failure(&self, error: ExecutionFailure) {
         TaskExecutionControl::report_failure(self, error);
@@ -378,7 +325,6 @@ pub(crate) mod test_support {
         origin: Option<ExecutionFailure>,
     }
     pub(crate) struct Owner {
-        health: Arc<crate::runtime::execution_health::ExecutionHealth>,
         measurements: Option<Box<crate::runtime::task_measurements::TaskExecutionMeasurements>>,
         cleanup: Mutex<[Option<FailureFact>; 4]>,
         identity: TaskIdentity,
@@ -417,7 +363,6 @@ pub(crate) mod test_support {
                 novarocks_cluster_types::testkit::worker_process_id(),
             );
             Arc::new(Self {
-                health: Arc::new(crate::runtime::execution_health::ExecutionHealth::default()),
                 measurements,
                 cleanup: Mutex::new([None; 4]),
                 identity,
@@ -544,24 +489,12 @@ pub(crate) mod test_support {
         ) -> Option<&crate::runtime::task_measurements::TaskExecutionMeasurements> {
             self.measurements.as_deref()
         }
-        fn execution_health(&self) -> Arc<crate::runtime::execution_health::ExecutionHealth> {
-            self.health.clone()
-        }
         fn report_cleanup(&self, cause: &ExecutionFailure, _: TaskFailurePhase) {
             let fact = cause.failure_fact();
             let mut cleanup = self.cleanup.lock().unwrap();
             if let Some(slot) = cleanup.iter_mut().find(|slot| slot.is_none()) {
                 *slot = Some(fact);
             }
-        }
-        fn report_unresolved_exit(&self, fact: FailureFact, phase: TaskFailurePhase) {
-            self.health.report_unresolved(
-                crate::runtime::execution_health::ExecutionExitOrigin::Task {
-                    identity: self.identity,
-                    phase,
-                },
-                fact,
-            );
         }
         fn is_stopped(&self) -> bool {
             self.stopped.load(Ordering::Acquire)
@@ -630,14 +563,8 @@ pub(crate) mod test_support {
     }
     #[cfg(test)]
     impl TaskExecutionPort for DeferredOwner {
-        fn execution_health(&self) -> Arc<crate::runtime::execution_health::ExecutionHealth> {
-            self.owner.execution_health()
-        }
         fn report_cleanup(&self, cause: &ExecutionFailure, phase: TaskFailurePhase) {
             self.owner.report_cleanup(cause, phase);
-        }
-        fn report_unresolved_exit(&self, fact: FailureFact, phase: TaskFailurePhase) {
-            self.owner.report_unresolved_exit(fact, phase);
         }
         fn is_stopped(&self) -> bool {
             self.owner.is_stopped()
@@ -673,14 +600,6 @@ pub(crate) mod test_support {
         assert!(
             owner.accepted().is_none(),
             "an observation cannot reconstruct or accept a conclusion"
-        );
-        assert_eq!(owner.health.failure().unwrap().fact(), expected);
-        assert_eq!(
-            owner.health.failure().unwrap().origin(),
-            crate::runtime::execution_health::ExecutionExitOrigin::Task {
-                identity: owner.identity(),
-                phase: TaskFailurePhase::Preparation,
-            }
         );
         assert_eq!(
             control
@@ -751,7 +670,7 @@ pub(crate) mod test_support {
         assert_eq!(notifications.load(Ordering::SeqCst), 1);
     }
     #[test]
-    fn cleanup_and_unknown_exit_leave_the_exact_accepted_task_receipt_unchanged() {
+    fn a_cleanup_report_leaves_the_exact_accepted_task_receipt_unchanged() {
         use novarocks_execution_types::AbortCause;
         let owner = Owner::new();
         let control = owner.view(TaskFailurePhase::Execution);
@@ -760,22 +679,12 @@ pub(crate) mod test_support {
         let original = accepted;
         let cleanup = ExecutionFailure::from(novarocks_functions::KernelFailure::ResourceExhausted);
         control.report_cleanup(&cleanup);
-        control.report_unresolved_exit(&cleanup);
         let current = control.accepted().unwrap();
         assert!(Arc::ptr_eq(&current, &original));
         assert!(current.originating_failure().is_none());
         assert_eq!(
             owner.cleanup.lock().unwrap()[0],
             Some(cleanup.failure_fact())
-        );
-        let fault = owner.health.failure().unwrap();
-        assert_eq!(fault.fact(), cleanup.failure_fact());
-        assert_eq!(
-            fault.origin(),
-            crate::runtime::execution_health::ExecutionExitOrigin::Task {
-                identity: owner.identity,
-                phase: TaskFailurePhase::Execution,
-            }
         );
         // An independently authored original failure still has its own legal
         // acceptance path; cleanup did not consume or refine that opportunity.

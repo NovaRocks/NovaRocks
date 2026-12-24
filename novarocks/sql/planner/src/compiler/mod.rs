@@ -33,7 +33,10 @@ pub use crate::analyzer::access_columns::{
     AccessRecord, AccessTarget, CheckContext, CheckSubject, RelationRead,
 };
 pub use crate::explain::ExplainLevel;
-pub use crate::optimizer::options::{JoinDistributionType, SessionOptimizerSettings};
+pub use crate::optimizer::is_known_rule_name;
+pub use crate::optimizer::options::{
+    JoinDistributionType, JoinReorderingStrategy, SessionOptimizerSettings,
+};
 mod prepared_description;
 pub(crate) use prepared_description::DescriptionAnalysis;
 pub use prepared_description::{SqlDescribedColumn, SqlPreparedDescription};

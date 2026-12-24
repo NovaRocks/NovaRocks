@@ -25,6 +25,9 @@ pub(crate) mod cte_rewrite;
 pub(crate) mod derive;
 pub(crate) mod estimate;
 pub(crate) mod extract;
+pub(crate) mod hash_join_key;
+pub(crate) mod join_graph;
+pub(crate) mod join_reorder;
 pub(crate) mod logical_props;
 pub(crate) mod memo;
 pub(crate) mod memo_copy;
@@ -67,7 +70,6 @@ use crate::optimizer::scalar::ScalarArena;
 #[cfg(test)]
 use crate::optimizer::statistics::TableStatistics;
 use crate::optimizer::stats_input::{OptimizerStatsInput, QueryStatsSnapshot};
-use memo::MExpr;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
@@ -386,18 +388,14 @@ fn optimize_with_root_property(
     stats::derive_group_statistics(&mut memo, &stats_input, control)?;
     cascades_rules::json_grouping::prepare_json_grouping(&mut memo, &stats_input, control)?;
 
-    // 6b. In-memo multi-candidate join reorder (StarRocks-aligned, one-shot):
-    //     inject alternative join orders into each reorderable inner/cross
-    //     chain so the cost search chooses among them with distribution
-    //     awareness. Gated by the "MultiJoinReorder" name so
-    //     `SET disable_optimizer_rules='MultiJoinReorder'` turns the pass off
-    //     entirely; the legacy RBO reorder was retired, so this is now the only
-    //     join-reorder mechanism.
+    // 6b. Add the connected join orders of each region. The search below picks
+    //     one of them together with its distribution.
     control.checkpoint(CompilePhase::Validate, 0)?;
-    if options.is_enabled("MultiJoinReorder") {
-        cascades_rules::multi_join_reorder::run_multi_join_reorder(
+    if options.join_reordering_strategy == options::JoinReorderingStrategy::Automatic {
+        join_reorder::reorder_joins(
             &mut memo,
-            &options.reorder,
+            root_group,
+            options.max_reordered_joins,
             &stats_input,
             control,
         )?;
@@ -548,14 +546,9 @@ fn optimizer_rejects_unbound_scan_stats() {
 /// the standard `optimize()` rule pipelines (query logical rewrite,
 /// CBO transformations, CBO implementations).
 ///
-/// Used by the server-side `SET disable_optimizer_rules` parser to
-/// detect typos in rule names so they can be surfaced via `warn!`
-#[allow(
-    dead_code,
-    reason = "Retained for staged SQL planner migration consumers and test helpers."
-)]
-/// without rejecting the SET statement.
-pub(crate) fn is_known_rule_name(name: &str) -> bool {
+/// The session registry rejects a `novarocks_disable_optimizer_rules` value
+/// that contains any other name.
+pub fn is_known_rule_name(name: &str) -> bool {
     cascades_rules::all_transformation_rules()
         .iter()
         .any(|r| r.name() == name)
@@ -596,7 +589,6 @@ pub(crate) fn test_optimizer_control() -> &'static dyn PureCompileControl {
 /// Terminates when:
 /// - No new expressions are added (fixed-point)
 /// - Iteration limit reached
-/// - Memo group count exceeds budget (join associativity explosion guard)
 /// - Wall-clock deadline exceeded
 const EXPLORE_MAX_ITERATIONS: usize = 16;
 
@@ -625,18 +617,6 @@ fn explore(
                     if !options.is_enabled(rule.name()) {
                         continue;
                     }
-                    // D2 (reorder/associativity mutual exclusion): skip
-                    // JoinAssociativity on chains the in-memo reorder pass owns —
-                    // it already injected multi-candidate orders for them, so
-                    // re-associating here is redundant double-enumeration. The
-                    // group-count throttle stays as a backstop for chains the
-                    // pass did not own (bailed, or beyond its size cap).
-                    if rule.name() == "JoinAssociativity"
-                        && (memo.reorder_owned_groups.contains(&group_id)
-                            || memo.groups.len() > 200)
-                    {
-                        continue;
-                    }
                     if rule.matches(&expr.op) {
                         let pattern = rule.pattern();
                         // Root the binder on the SAME expr legacy used. The
@@ -644,8 +624,6 @@ fn explore(
                         // live `logical_exprs`: rules only ever APPEND to the
                         // tail during explore (`add_expr_to_group`), never
                         // reorder/remove, so existing indices are stable.
-                        // (MExpr ids are not unique across snapshots, so we key
-                        // on position, not id.)
                         let bindings = crate::optimizer::binder::bind(
                             &pattern, memo, group_id, expr_index, control,
                         )?;
@@ -660,39 +638,13 @@ fn explore(
                             let new_exprs = rule.apply_bound(binding, memo, control)?;
                             for new_expr in new_exprs {
                                 work.step()?;
-                                // Dedup: compare operator AND children to avoid
-                                // infinite JoinCommutativity A<->B oscillation.
-                                let mut already_exists = false;
-                                for existing in &memo.groups[group_id].logical_exprs {
-                                    work.step()?;
-                                    if existing.children == new_expr.children
-                                        && op_equal(&existing.op, &new_expr.op)
-                                    {
-                                        already_exists = true;
-                                        break;
-                                    }
-                                }
-                                if !already_exists {
-                                    let mexpr = MExpr {
-                                        id: next_expr_id_observed(memo, &mut work)?,
-                                        op: new_expr.op,
-                                        children: new_expr.children,
-                                    };
-                                    memo.add_expr_to_group(group_id, mexpr);
-                                    changed = true;
-                                }
+                                // Dedup on operator AND children avoids infinite
+                                // JoinCommutativity A<->B oscillation.
+                                changed |= memo.add_expr_to_group(group_id, new_expr, &mut work)?;
                             }
                         }
                     }
                 }
-            }
-            // Stop if memo grew too large (exponential join enumeration). This
-            // is a hard cap, not an error: explore returns early and the best
-            // plan is extracted from whatever groups exist. Application
-            // diagnostics, not the compiler, own observability of the cap.
-            if memo.groups.len() > options.cbo_max_groups {
-                work.finish()?;
-                return Ok(());
             }
         }
         if !changed {
@@ -733,7 +685,7 @@ fn implement(
             }
             for (expr_index, expr) in exprs.iter().enumerate() {
                 work.step()?;
-                for rule in rules {
+                for (rule_index, rule) in rules.iter().enumerate() {
                     work.step()?;
                     if !options.is_enabled(rule.name()) {
                         continue;
@@ -747,13 +699,9 @@ fn implement(
                         continue;
                     }
                     if rule.matches(&expr.op) {
-                        let application_key = (
-                            group_id,
-                            expr.children.clone(),
-                            format!("{:?}", expr.op),
-                            rule.name().to_string(),
-                        );
-                        if !implemented_logical_rules.insert(application_key) {
+                        // Positions identify the application: implement only
+                        // appends, so an expression never moves or changes.
+                        if !implemented_logical_rules.insert((group_id, expr_index, rule_index)) {
                             continue;
                         }
                         let pattern = rule.pattern();
@@ -762,8 +710,7 @@ fn implement(
                         // live `logical_exprs`: implement only appends (physical
                         // alternatives and any newly-allocated groups go
                         // elsewhere/at the tail), so existing logical indices are
-                        // stable. (MExpr ids are not unique, so we key on
-                        // position, not id.)
+                        // stable.
                         let bindings = crate::optimizer::binder::bind(
                             &pattern, memo, group_id, expr_index, control,
                         )?;
@@ -778,25 +725,7 @@ fn implement(
                             let new_exprs = rule.apply_bound(binding, memo, control)?;
                             for new_expr in new_exprs {
                                 work.step()?;
-                                let mut already_exists = false;
-                                for existing in &memo.groups[group_id].physical_exprs {
-                                    work.step()?;
-                                    if existing.children == new_expr.children
-                                        && op_equal(&existing.op, &new_expr.op)
-                                    {
-                                        already_exists = true;
-                                        break;
-                                    }
-                                }
-                                if !already_exists {
-                                    let mexpr = MExpr {
-                                        id: next_expr_id_observed(memo, &mut work)?,
-                                        op: new_expr.op,
-                                        children: new_expr.children,
-                                    };
-                                    memo.add_expr_to_group(group_id, mexpr);
-                                    changed = true;
-                                }
+                                changed |= memo.add_expr_to_group(group_id, new_expr, &mut work)?;
                             }
                         }
                     }
@@ -806,21 +735,6 @@ fn implement(
     }
     work.finish()?;
     Ok(())
-}
-
-fn next_expr_id_observed(
-    memo: &Memo,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<usize, SqlCompileError> {
-    let mut count = 0usize;
-    for group in &memo.groups {
-        work.step()?;
-        count = count
-            .checked_add(group.logical_exprs.len())
-            .and_then(|count| count.checked_add(group.physical_exprs.len()))
-            .ok_or(SqlCompileError::ResourceExhausted)?;
-    }
-    Ok(count)
 }
 
 fn should_skip_single_dedup_implementation(
@@ -853,15 +767,6 @@ fn is_split_global_aggregate(op: &Operator) -> bool {
         Operator::LogicalAggregate(agg)
             if agg.stage == operator::AggStage::Global && agg.is_split
     )
-}
-
-/// Shallow equality check for operators (structural comparison via Debug format).
-///
-/// This is conservative: two operators are equal only if their Debug
-/// representations match exactly. False negatives are harmless (we just
-/// keep a duplicate in the group).
-fn op_equal(a: &Operator, b: &Operator) -> bool {
-    format!("{:?}", a) == format!("{:?}", b)
 }
 
 /// Proof of a new binding authored after SQL analysis.

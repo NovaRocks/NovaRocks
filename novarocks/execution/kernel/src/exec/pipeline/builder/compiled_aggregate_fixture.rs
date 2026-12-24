@@ -1049,6 +1049,13 @@ impl ExchangeFrameTransmitter for LoopbackTransmitter {
         self.unit
             .register_unit_demands(destination, entries, stop, activity, done)
     }
+    fn notify_sender_stopped(
+        &self,
+        destination: &RuntimeEndpoint,
+        stream: novarocks_execution_types::ExchangeStreamIdentity,
+    ) {
+        self.unit.notify_sender_stopped(destination, stream)
+    }
     fn watch_unit_facts(
         &self,
         destination: RuntimeEndpoint,

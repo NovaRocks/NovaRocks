@@ -47,7 +47,7 @@ use crate::{
             driver_step::DriverStep,
             input::PreparedInput,
             operator::{
-                ConstructionFailure, InputConstructionFactory, InputConstructionOwner,
+                ConstructionFailure, ExitReason, InputConstructionFactory, InputConstructionOwner,
                 InputEncodingPolicy, Operator, OperatorLifecycle,
             },
             operator_factory::OperatorFactory,
@@ -360,7 +360,6 @@ struct ContentOperator {
     host: Host,
     state: State,
     normal: bool,
-    exited: bool,
 }
 
 impl InputEncodingPolicy for ContentOperator {}
@@ -408,7 +407,6 @@ impl ContentOperator {
             },
             state,
             normal: false,
-            exited: false,
         }
     }
 
@@ -422,10 +420,6 @@ impl ContentOperator {
     }
 
     fn retire(&mut self) -> ExecutionResult<()> {
-        if self.exited {
-            return Ok(());
-        }
-        self.exited = true;
         // Record the Task's existing failure before dropping any pending unit
         // or graph cursor that can report an abandonment.
         let outcome = (|| {
@@ -537,11 +531,7 @@ impl OperatorLifecycle for ContentOperator {
         Ok(())
     }
 
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.retire()
-    }
-
-    fn close(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
         self.retire()
     }
 }

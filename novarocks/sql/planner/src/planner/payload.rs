@@ -298,7 +298,7 @@ pub enum PlanRowCountAssertion {
 }
 
 #[allow(dead_code)]
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PlanAssertOneRowNode {
     pub recursion_probe_depth: Option<std::num::NonZeroU32>,
     pub declared_violation: Option<novarocks_failure_types::FailureReason>,

@@ -1,4 +1,4 @@
--- query 30
+-- query 31
 -- types	varchar
 Explain String
 RUNTIME FILTER GRAPH
@@ -96,15 +96,15 @@ PLAN FRAGMENT 5
      columns: k, v
      min-max stats
      predicates: c.k IS NOT NULL
-
--- query 31
--- types	bigint	bigint	varchar	bigint
-k	v	name	v
-1	10	d	100
-1	10	d	100
-2	20	d	200
 
 -- query 32
+-- types	bigint	bigint	varchar	bigint
+k	v	name	v
+1	10	d	100
+1	10	d	100
+2	20	d	200
+
+-- query 33
 -- types	varchar
 Explain String
 RUNTIME FILTER GRAPH
@@ -203,49 +203,49 @@ PLAN FRAGMENT 5
      min-max stats
      predicates: c.k IS NOT NULL
 
--- query 33
+-- query 34
 -- types	bigint	bigint	varchar	bigint
 k	v	name	v
 1	10	d	100
 1	10	d	100
 2	20	d	200
 
--- query 34
+-- query 35
 -- types	bigint	bigint	varchar	bigint
 k	v	name	v
 1	10	d	700
 1	10	d	700
 2	20	d	700
 
--- query 35
+-- query 36
 -- types	bigint	bigint	bigint
 k	d_id	rn
 1	7	1
 1	7	2
 2	7	1
 
--- query 43
--- types	bigint	bigint	bigint	bigint
-k	k	k	v
-1	1	1	100
-1	1	1	100
-
 -- query 44
 -- types	bigint	bigint	bigint	bigint
 k	k	k	v
 1	1	1	100
 1	1	1	100
-2	2	NULL	NULL
 
 -- query 45
 -- types	bigint	bigint	bigint	bigint
 k	k	k	v
 1	1	1	100
 1	1	1	100
+2	2	NULL	NULL
+
+-- query 46
+-- types	bigint	bigint	bigint	bigint
+k	k	k	v
+1	1	1	100
+1	1	1	100
 NULL	NULL	3	300
 NULL	NULL	NULL	300
 
--- query 46
+-- query 47
 -- types	bigint	bigint	bigint	bigint
 k	k	k	v
 1	1	1	100
@@ -254,22 +254,16 @@ k	k	k	v
 NULL	NULL	3	300
 NULL	NULL	NULL	300
 
--- query 47
--- types	bigint	bigint
-k	k
-1	1
-1	1
-
 -- query 48
 -- types	bigint	bigint
 k	k
-2	2
+1	1
+1	1
 
 -- query 49
 -- types	bigint	bigint
-k	n
-1	2
-2	1
+k	k
+2	2
 
 -- query 50
 -- types	bigint	bigint
@@ -278,26 +272,32 @@ k	n
 2	1
 
 -- query 51
--- types	bigint
-k
-1
+-- types	bigint	bigint
+k	n
+1	2
+2	1
 
 -- query 52
 -- types	bigint
 k
-2
+1
 
 -- query 53
+-- types	bigint
+k
+2
+
+-- query 54
 -- types	bigint
 k
 1
 2
 
--- query 55
+-- query 56
 -- types	bigint	bigint	bigint	bigint
 k	k	k	v
 
--- query 56
+-- query 57
 -- types	bigint	bigint	bigint	bigint
 k	k	k	v
 1	1	NULL	NULL

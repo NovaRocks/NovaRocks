@@ -1,22 +1,22 @@
--- query 9
--- types	bigint	bigint	bigint	bigint	bigint	bigint
-k1	k2	k1	k2	k1	k2
-1	2	1	2	1	2
-1	2	1	2	1	2
-
 -- query 10
 -- types	bigint	bigint	bigint	bigint	bigint	bigint
 k1	k2	k1	k2	k1	k2
 1	2	1	2	1	2
 1	2	1	2	1	2
 
--- query 17
+-- query 11
+-- types	bigint	bigint	bigint	bigint	bigint	bigint
+k1	k2	k1	k2	k1	k2
+1	2	1	2	1	2
+1	2	1	2	1	2
+
+-- query 18
 -- types	bigint	bigint	bigint	bigint
 k	k	x	y
 1	1	1	1
 1	1	1	1
 
--- query 18
+-- query 19
 -- types	bigint	bigint	bigint	bigint
 k	k	x	y
 1	1	1	1

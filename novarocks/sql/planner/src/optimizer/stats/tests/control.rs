@@ -101,10 +101,6 @@ fn statistics_control_entry_preserves_errors_even_for_empty_or_cached_groups() {
         memo.groups[root].logical_exprs.clear();
         assert_class(
             pick_group_representative(&memo, root, &input(), &control).unwrap_err(),
-            error.clone(),
-        );
-        assert_class(
-            copy_in_join_tree(&mut memo, &JoinTree::Leaf(root), &input(), &control).unwrap_err(),
             error,
         );
         assert_eq!(
@@ -118,7 +114,7 @@ fn statistics_control_observes_real_members_and_preserves_canonical_ties() {
     let mut memo = Memo::new();
     let root = memo.new_group(values(0, 5));
     for id in 1..320 {
-        memo.add_expr_to_group(root, values(id, id + 9));
+        memo.push_alternative(root, values(id, id + 9));
     }
     assert_eq!(memo.groups[root].logical_exprs.len(), 320);
     for error in [

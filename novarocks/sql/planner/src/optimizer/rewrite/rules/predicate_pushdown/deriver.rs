@@ -22,15 +22,27 @@ use arrow::datatypes::DataType;
 
 use crate::column_id::ColumnId;
 use crate::common::{BinOp, LiteralValue};
+use crate::optimizer::opt_expr::OptExpr;
+use crate::optimizer::property::EquivalenceClasses;
 use crate::optimizer::rewrite::rules::predicate_pushdown::predicate_group::{
     PredicateDerivedKind, PredicateGroup, PredicateOrigin, dedupe_groups,
+};
+use crate::optimizer::rewrite::rules::predicate_pushdown::row_guarantee::{
+    guaranteed_column_equalities, subtree_guarantees_predicate,
 };
 use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode};
 use crate::optimizer::scalar_expr;
 
+/// Filters that the join's terms imply for one input and that this input does
+/// not already guarantee. `inputs` are the left and the right child, and the
+/// id sets are their output columns.
+///
+/// An input can itself be a join. An equality between two of its columns is
+/// then derived as well, even if they come from different relations.
 pub(crate) fn derive_inner_join_predicates(
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
+    inputs: [&OptExpr; 2],
     left_ids: &HashSet<ColumnId>,
     right_ids: &HashSet<ColumnId>,
     join_groups: &[PredicateGroup],
@@ -67,32 +79,34 @@ pub(crate) fn derive_inner_join_predicates(
         }
     }
 
+    // Only a class with columns on both inputs says more here than the
+    // inputs' own terms do.
+    let columns = EqualColumns::new(arena, equality_pairs);
+    let shared_classes: Vec<[Vec<ScalarId>; 2]> = columns
+        .classes
+        .classes()
+        .iter()
+        .map(|class| {
+            [left_ids, right_ids].map(|ids| {
+                class
+                    .iter()
+                    .filter(|id| ids.contains(id))
+                    .map(|id| columns.operands[&id])
+                    .collect()
+            })
+        })
+        .filter(|members: &[Vec<ScalarId>; 2]| members.iter().all(|side| !side.is_empty()))
+        .collect();
+
     let mut derived = Vec::new();
-    for (left, right) in equality_pairs {
-        if !is_cross_side_pair(arena, left, right, left_ids, right_ids) {
-            continue;
-        }
-        for constraint in &constraints {
-            let target = if same_column(arena, constraint.column, left) {
-                transfer_comparison_operand(arena, constraint.column, left, right, control)?
-            } else if same_column(arena, constraint.column, right) {
-                transfer_comparison_operand(arena, constraint.column, right, left, control)?
-            } else {
-                None
-            };
-            if let Some(target) = target
-                && let Some(group) = substitute_constraint_column(
-                    function_catalog,
-                    arena,
-                    constraint,
-                    target,
-                    derived_kind_for_constraint(&constraint.kind),
-                    control,
-                )?
-            {
-                derived.push(group);
-            }
-        }
+    for members in &shared_classes {
+        derived.extend(derive_class_constraints(
+            function_catalog,
+            arena,
+            members,
+            &constraints,
+            control,
+        )?);
     }
 
     for group in filter_groups.iter().filter(|g| g.effects.can_share()) {
@@ -106,7 +120,174 @@ pub(crate) fn derive_inner_join_predicates(
         )?);
     }
 
-    Ok(dedupe_groups(arena, derived))
+    let mut missing = Vec::new();
+    for group in dedupe_groups(arena, derived) {
+        let input = match single_column_side(arena, group.expr, left_ids, right_ids) {
+            Some(Side::Left) => inputs[0],
+            Some(Side::Right) => inputs[1],
+            None => continue,
+        };
+        if !subtree_guarantees_predicate(arena, input, group.expr, control)? {
+            missing.push(group);
+        }
+    }
+
+    let sides = [(inputs[0], left_ids), (inputs[1], right_ids)];
+    for (side, (input, ids)) in sides.into_iter().enumerate() {
+        if shared_classes.iter().all(|members| members[side].len() < 2) {
+            continue;
+        }
+        // Terms written on this input alone reach it without help.
+        let mut known = guaranteed_column_equalities(arena, input);
+        for &(left, right) in &columns.pairs {
+            if ids.contains(&left) && ids.contains(&right) {
+                known.merge_pair(left, right);
+            }
+        }
+        for members in &shared_classes {
+            missing.extend(derive_column_equalities(
+                function_catalog,
+                arena,
+                &members[side],
+                &mut known,
+                control,
+            )?);
+        }
+    }
+    Ok(missing)
+}
+
+/// Columns made equal by ordinary equalities, with the operand that stands
+/// for each column in a derived predicate.
+struct EqualColumns {
+    pairs: Vec<(ColumnId, ColumnId)>,
+    classes: EquivalenceClasses,
+    operands: HashMap<ColumnId, ScalarId>,
+}
+
+impl EqualColumns {
+    fn new(arena: &ScalarArena, equalities: Vec<(ScalarId, ScalarId)>) -> Self {
+        let mut columns = Self {
+            pairs: Vec::with_capacity(equalities.len()),
+            classes: EquivalenceClasses::default(),
+            operands: HashMap::new(),
+        };
+        for (left, right) in equalities {
+            let (Some(left_id), Some(right_id)) = (
+                scalar_expr::column_id(arena, left),
+                scalar_expr::column_id(arena, right),
+            ) else {
+                continue;
+            };
+            // Columns of different types share no comparison domain.
+            if arena.data_type(left) != arena.data_type(right) {
+                continue;
+            }
+            columns.pairs.push((left_id, right_id));
+            columns.classes.merge_pair(left_id, right_id);
+            columns.operands.entry(left_id).or_insert(left);
+            columns.operands.entry(right_id).or_insert(right);
+        }
+        columns
+    }
+}
+
+/// Apply each constant bound on one member to every other member.
+fn derive_class_constraints(
+    function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
+    arena: &mut ScalarArena,
+    members: &[Vec<ScalarId>; 2],
+    constraints: &[ColumnConstraint],
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<Vec<PredicateGroup>, crate::compiler::SqlCompileError> {
+    let members: Vec<ScalarId> = members.iter().flatten().copied().collect();
+    let on_class: Vec<(&ColumnConstraint, ScalarId)> = constraints
+        .iter()
+        .filter_map(|constraint| {
+            let source = members
+                .iter()
+                .find(|&&member| same_column(arena, constraint.column, member))?;
+            Some((constraint, *source))
+        })
+        .collect();
+
+    // The same bound on several members gives the same results. Start from one.
+    let mut distinct: Vec<(&ColumnConstraint, ScalarId)> = Vec::new();
+    for &(constraint, source) in &on_class {
+        let repeated = distinct.iter().any(|&(prior, prior_source)| {
+            arena.value_type(prior.column) == arena.value_type(constraint.column)
+                && arena.value_type(prior_source) == arena.value_type(source)
+                && prior.kind == constraint.kind
+        });
+        if !repeated {
+            distinct.push((constraint, source));
+        }
+    }
+
+    let mut derived = Vec::new();
+    for (constraint, source) in distinct {
+        for &member in &members {
+            if same_column(arena, source, member) {
+                continue;
+            }
+            let Some(target) =
+                transfer_comparison_operand(arena, constraint.column, source, member, control)?
+            else {
+                continue;
+            };
+            let stated = on_class.iter().any(|&(other, other_source)| {
+                same_column(arena, other_source, member)
+                    && arena.data_type(other.column) == arena.data_type(target)
+                    && other.kind == constraint.kind
+            });
+            if stated {
+                continue;
+            }
+            derived.extend(substitute_constraint_column(
+                function_catalog,
+                arena,
+                constraint,
+                target,
+                derived_kind_for_constraint(&constraint.kind),
+                control,
+            )?);
+        }
+    }
+    Ok(derived)
+}
+
+/// Link the members that one input has not made equal yet, using as few
+/// equalities as possible.
+fn derive_column_equalities(
+    function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
+    arena: &mut ScalarArena,
+    members: &[ScalarId],
+    known: &mut EquivalenceClasses,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<Vec<PredicateGroup>, crate::compiler::SqlCompileError> {
+    let mut derived = Vec::new();
+    let Some((&first, rest)) = members.split_first() else {
+        return Ok(derived);
+    };
+    let first_id = scalar_expr::column_id(arena, first).expect("a class member is a column");
+    for &member in rest {
+        let member_id = scalar_expr::column_id(arena, member).expect("a class member is a column");
+        if known
+            .class_containing(first_id)
+            .is_some_and(|class| class.contains(member_id))
+        {
+            continue;
+        }
+        let expr = binary_bool(function_catalog, arena, first, BinOp::Eq, member, control)?;
+        known.merge_pair(first_id, member_id);
+        derived.push(PredicateGroup::new(
+            arena,
+            expr,
+            PredicateOrigin::Derived,
+            PredicateDerivedKind::Equivalence,
+        ));
+    }
+    Ok(derived)
 }
 
 fn extract_column_pair_equality(
@@ -132,7 +313,7 @@ fn extract_column_pair_equality(
         .then_some((left, right))
 }
 
-fn extract_column_literal_constraint(
+pub(super) fn extract_column_literal_constraint(
     arena: &ScalarArena,
     expr: ScalarId,
 ) -> Option<ColumnConstraint> {
@@ -393,13 +574,13 @@ struct BranchCandidates {
 }
 
 #[derive(Clone, Debug)]
-struct ColumnConstraint {
-    column: ScalarId,
-    kind: ConstraintKind,
+pub(super) struct ColumnConstraint {
+    pub(super) column: ScalarId,
+    pub(super) kind: ConstraintKind,
 }
 
-#[derive(Clone, Debug)]
-enum ConstraintKind {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum ConstraintKind {
     Eq(ScalarId),
     InList(Vec<ScalarId>),
     Lower { op: BinOp, value: ScalarId },
@@ -829,7 +1010,7 @@ fn same_column(arena: &ScalarArena, left: ScalarId, right: ScalarId) -> bool {
     }
 }
 
-fn column_id_of(arena: &ScalarArena, expr: ScalarId) -> Option<ColumnId> {
+pub(super) fn column_id_of(arena: &ScalarArena, expr: ScalarId) -> Option<ColumnId> {
     match arena.node(expr) {
         ScalarNode::ColumnRef(column_id) if *column_id != ColumnId::UNSET => Some(*column_id),
         _ => widening_source(arena, expr).and_then(|source| match arena.node(source) {
@@ -988,7 +1169,7 @@ fn is_literal(arena: &ScalarArena, expr: ScalarId) -> bool {
         )
 }
 
-fn binary_bool(
+pub(crate) fn binary_bool(
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     left: ScalarId,

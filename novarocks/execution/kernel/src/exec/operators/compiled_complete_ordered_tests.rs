@@ -20,8 +20,12 @@
 //! or partition width. Literal group results and recorded public port requests
 //! are independent oracles. This component owns no external service/process.
 
-use super::super::super::super::{Event, session_for};
+use super::super::super::{Event, session_for};
 use super::*;
+use crate::exec::operators::scan::StreamScanSourceOperatorFactory;
+use crate::exec::operators::scan::ordered_source_fixture::{BoundOp, Pages, Source};
+use crate::exec::pipeline::operator::ExitReason;
+use crate::exec::pipeline::operator_exit::test_support::exit_now;
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use arrow::array::ArrayRef;
@@ -671,15 +675,8 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
         crate::exec::pipeline::step::NextStep::Finished
     ));
     drop(processor);
-    operator.close().unwrap();
+    exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
     assert!(source.pages.exit.is_exited());
-    let exit = operator.observe_exit();
-    assert!(matches!(
-        exit.progress,
-        crate::exec::pipeline::operator::ExitProgress::Exited
-    ));
-    assert!(exit.failure.is_none());
-    assert!(exit.unresolved_exit.is_none());
     assert_eq!(source.claims.load(Ordering::SeqCst), 1);
     assert_eq!(source.pages.closes.load(Ordering::SeqCst), 1);
     assert_eq!(source.pages.consumed.load(Ordering::SeqCst), 1);
@@ -798,7 +795,7 @@ fn compiled_ordered_complete_pending_endpoint_cannot_run_or_bind_on_the_local_pa
     drop(pending);
     let mut local = partial.create(2, 0);
     initialize(local.as_mut(), &tracker, &creation, &runtime);
-    local.close().unwrap();
+    exit_now(local.as_mut(), ExitReason::Finished).unwrap();
     let producer = session_for(&f.program, f.producer);
     let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
     let control = RuntimeKernelControl::new(runtime.error_state());

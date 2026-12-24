@@ -104,7 +104,7 @@ FROM (
 
 -- Make the joins require the same two positions as the set comparisons.
 -- query 5
-SET SESSION novarocks_disable_optimizer_rules = 'MultiJoinReorder,JoinAssociativity,JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 -- query 6
 SET SESSION join_distribution_type = 'PARTITIONED';
 

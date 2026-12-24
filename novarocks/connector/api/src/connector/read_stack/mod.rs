@@ -57,9 +57,8 @@ pub use mv_target_selection::{
 };
 pub use page_source::{
     ConnectorDataCacheOptions, ConnectorPageSourceProviderOptions, ConnectorPreparationControl,
-    ConnectorPreparationExit, ConnectorPreparationProgress, ConnectorPreparationStart,
-    ConnectorPreparedPageSource, PageOutputCustody, PageSourceFileMetrics, PageSourceMetrics,
-    SourcePage,
+    ConnectorPreparationProgress, ConnectorPreparationStart, ConnectorPreparedPageSource,
+    PageOutputCustody, PageSourceFileMetrics, PageSourceMetrics, SourcePage,
 };
 pub use page_stream::{
     ConnectorPageStream, ConnectorTurn, ConnectorTurnPort, Cooperate, FileReaderFirstBatch,

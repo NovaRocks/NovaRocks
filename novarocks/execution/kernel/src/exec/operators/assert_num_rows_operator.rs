@@ -614,11 +614,6 @@ struct TypedKeyState {
     index: KeyIndex,
 }
 impl AssertNumRowsOperator {
-    fn clear_state(&mut self) {
-        if let RuntimeAssertNumRowsMode::PerKeyAtMostOne { seen_keys, .. } = &mut self.mode {
-            *seen_keys = None;
-        }
-    }
     fn observe_keyed(&mut self, chunk: &Chunk, ctx: &mut DriverStep<'_>) -> ExecutionResult<()> {
         let RuntimeAssertNumRowsMode::PerKeyAtMostOne {
             declared_violation,
@@ -877,17 +872,6 @@ impl OperatorLifecycle for AssertNumRowsOperator {
 
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.construction = Some(factory);
-    }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.clear_state();
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.clear_state();
-        Ok(())
-    }
-    fn cancel(&mut self) {
-        self.clear_state();
     }
     fn name(&self) -> &str {
         &self.name
@@ -1337,7 +1321,9 @@ mod failure_fact_tests {
 #[cfg(test)]
 mod typed_state_tests {
     use super::*;
-    use crate::exec::pipeline::test_driver::TestDriver;
+    use crate::exec::pipeline::{
+        operator::ExitReason, operator_exit::test_support::exit_now, test_driver::TestDriver,
+    };
     use crate::runtime::runtime_state::RuntimeState;
     use arrow::{
         array::{BooleanArray, Int32Array},
@@ -1571,8 +1557,7 @@ mod typed_state_tests {
                 .expect_err("next distinct key must meet the measured parent limit")
         };
         assert_eq!(error.failure_fact().class(), FailureClass::Resource);
-        op.cancel();
-        op.close().unwrap();
+        exit_now(op.as_mut(), ExitReason::Failed).unwrap();
         drop(op);
         assert_eq!(tracker.current(), 0);
         assert_eq!(parent.current(), 0);
@@ -1894,7 +1879,9 @@ mod applicability_long_key_tests {
     //! and KeyInput preparation. Source metadata custody itself is not hidden.
     use super::*;
     use crate::exec::hash_table::key_index::BYTE_HASH_INITS;
-    use crate::exec::pipeline::test_driver::TestDriver;
+    use crate::exec::pipeline::{
+        operator::ExitReason, operator_exit::test_support::exit_now, test_driver::TestDriver,
+    };
     use arrow::{
         array::{BooleanArray, StringArray},
         datatypes::DataType,
@@ -1969,8 +1956,7 @@ mod applicability_long_key_tests {
             BYTE_HASH_INITS.with(|n| n.get()) > 0,
             "the same live byte path is actually observed for TRUE"
         );
-        op.cancel();
-        op.close().unwrap();
+        exit_now(op.as_mut(), ExitReason::Canceled).unwrap();
         drop(op);
         assert_eq!(tracker.current(), 0);
     }

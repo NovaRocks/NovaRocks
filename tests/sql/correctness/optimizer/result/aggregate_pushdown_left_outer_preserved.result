@@ -6,9 +6,9 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:PROJECT [a.k, sum(sum(a.v))] stats={rows=50}
-  1:PROJECT [a.k, sum(sum(a.v))] stats={rows=50}
-    2:HASH AGGREGATE (SINGLE, group by: [a.k]) stats={rows=50}
+0:PROJECT [a.k, sum(sum(a.v))] stats={rows=100}
+  1:PROJECT [a.k, sum(sum(a.v))] stats={rows=100}
+    2:HASH AGGREGATE (SINGLE, group by: [a.k]) stats={rows=100}
       aggregations: sum(sum(a.v))
       3:GATHER stats={rows=100}
 PLAN FRAGMENT 1

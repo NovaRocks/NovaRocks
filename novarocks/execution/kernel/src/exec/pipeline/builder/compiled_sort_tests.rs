@@ -19,7 +19,12 @@
 //! through compiled SortOrder roots only. The oracle is an independent stable
 //! Rust sort over the literal rows.
 
-use crate::exec::pipeline::{step::NextStep, test_driver::TestDriver};
+use crate::exec::pipeline::{
+    operator::ExitReason,
+    operator_exit::test_support::{ExitProbe, exit_now},
+    step::NextStep,
+    test_driver::TestDriver,
+};
 use std::cmp::Ordering;
 use std::sync::Arc;
 
@@ -783,11 +788,11 @@ fn compiled_partition_topn_preserves_refusal_and_releases_retained_input_on_exit
             "the first refusal remains authoritative"
         );
         drop(driver);
-        if cancel {
-            operator.cancel();
-        } else {
-            operator.begin_exit().unwrap();
-        }
+        // The failed driver already began this exit.
+        assert_eq!(
+            ExitProbe::new().poll(operator.as_mut()),
+            std::task::Poll::Ready(Ok(()))
+        );
         assert_eq!(
             input_tracker.current(),
             0,
@@ -936,7 +941,7 @@ fn compiled_topn_prunes_real_view_runs_and_compacts_the_final_offset() {
         let last_body = first.clone();
         drop(output);
         drop(driver);
-        operator.close().unwrap();
+        exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
         drop(operator);
         assert!(
             tracker.current() > 0,

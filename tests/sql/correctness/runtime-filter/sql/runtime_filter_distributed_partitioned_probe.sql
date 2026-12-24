@@ -212,7 +212,8 @@ FROM grouped g
 JOIN small_build b ON g.k = b.k;
 
 -- Preserve the nested join order so the full producer/scan wait remains visible.
-SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity,JoinAssociativity,MultiJoinReorder';
+SET SESSION join_reordering_strategy = 'NONE';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
 -- @skip_result_check=true
 -- @result_contains=SINK multicast

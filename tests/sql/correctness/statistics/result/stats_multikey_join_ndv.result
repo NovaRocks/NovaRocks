@@ -36,7 +36,7 @@ PLAN FRAGMENT 2
     PARTITION: HASH_PARTITIONED (l.k1, l.k2)
 4:HASH AGGREGATE (LOCAL, group by: [l.k1, l.k2]) stats={rows=224}
   aggregations: count()
-  5:HASH JOIN (BROADCAST, INNER, eq: [l.k1 = r.k1, l.k2 = r.k2]) bcast_verdict=feasible stats={rows=447}
+  5:HASH JOIN (BROADCAST, INNER, eq: [l.k1 = r.k1, l.k2 = r.k2]) bcast_verdict=feasible stats={rows=946}
     6:SCAN ${case_db}.oq12_stats_mj_l (alias=l) stats={rows=1000}
          TABLE: ${case_db}.oq12_stats_mj_l
          connector-filter scan=cr0 disposition=pruning-only

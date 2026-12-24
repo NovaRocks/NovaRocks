@@ -260,8 +260,7 @@ fn time_slice_hot_hash_probe_drains_rejected_candidates_within_one_long_turn() {
         drop(driver);
         let [finalizer] = finalizers;
         for mut operator in [build, finalizer] {
-            operator.begin_exit().unwrap();
-            operator.close().unwrap();
+            exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
         }
     }
 }
@@ -302,11 +301,12 @@ fn empty_build_probe(
     driver.signal_eos().unwrap();
     driver.advance_to_boundary().unwrap();
     finalize(std::slice::from_mut(&mut f), &runtime);
-    e.begin_exit().unwrap();
-    f.begin_exit().unwrap();
+    exit_now(e.as_mut(), ExitReason::Finished).unwrap();
+    exit_now(f.as_mut(), ExitReason::Finished).unwrap();
     (q, declaration, runtime, construction)
 }
 
+/// `inspect` ends the open probe's exit itself.
 pub(crate) fn with_open_nested_mark_probe(inspect: impl FnOnce(&mut dyn Operator, &RuntimeState)) {
     let right_rows = vec![(None, Some(20)); 600];
     let mut packages = packages(&single_plan(
@@ -371,9 +371,9 @@ pub(crate) fn with_open_nested_mark_probe(inspect: impl FnOnce(&mut dyn Operator
     assert!(matches!(page.next, NextStep::Runnable));
     assert!(tracker.current() > 0);
     inspect(probe.as_mut(), &runtime);
-    for mut operator in [probe, build, finalize_build] {
-        operator.begin_exit().unwrap();
-        operator.close().unwrap();
+    drop(probe);
+    for mut operator in [build, finalize_build] {
+        exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
     }
     drop(construction);
     drop(declaration);
@@ -409,7 +409,7 @@ fn b3_b0_control_finishes_without_unadmitted_probe_input_or_upstream_eos() {
             .unwrap()
             .is_some()
     );
-    q.begin_exit().unwrap();
+    exit_now(q.as_mut(), ExitReason::Finished).unwrap();
     assert!(runtime.error().is_none());
 }
 #[test]
@@ -445,8 +445,7 @@ fn empty_build_in_drain_fragment_waits_for_probe_eos() {
             driver.advance_to_boundary().unwrap().next,
             NextStep::Finished
         ));
-        probe.begin_exit().unwrap();
-        probe.close().unwrap();
+        exit_now(probe.as_mut(), ExitReason::Finished).unwrap();
         assert!(runtime.error().is_none());
     }
 }
@@ -593,8 +592,7 @@ fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
             probe.operator_mut(),
             finalize_build.as_mut(),
         ] {
-            operator.begin_exit().unwrap();
-            operator.close().unwrap();
+            exit_now(operator, ExitReason::Finished).unwrap();
         }
         assert!(runtime.error().is_none());
     }

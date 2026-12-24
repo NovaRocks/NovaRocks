@@ -255,6 +255,9 @@ pub struct ColumnStatistic {
     pub(crate) width: ColumnWidth,
     pub(crate) grounded: GroundedColumn,
     pub(crate) reported_width_source: Option<StatsSource>,
+    /// Rows of the relation this column came from, before filters removed any.
+    /// It stands in for a missing join-key NDV and never becomes one.
+    pub(crate) base_rows: Option<f64>,
     pub ndv: DistinctValueCount,
     pub confidence: Confidence,
 }
@@ -299,6 +302,7 @@ impl ColumnStatistic {
             width: Default::default(),
             grounded: Default::default(),
             reported_width_source: None,
+            base_rows: None,
             ndv: DistinctValueCount::unknown(StatsMissingReason::ColumnNotReported(
                 "ndv".to_string(),
             )),
@@ -1130,6 +1134,9 @@ fn decode_decimal_be_bytes(bytes: &[u8], scale: i32) -> Option<f64> {
 
 /// Selectivity constants aligned with StarRocks StatisticsEstimateCoefficient.
 pub const PREDICATE_UNKNOWN_FILTER: f64 = 0.25;
+/// Applied once for all join keys without usable distinct counts. The value
+/// is Trino 484's UNKNOWN_FILTER_COEFFICIENT.
+pub(crate) const UNKNOWN_JOIN_KEYS_FILTER: f64 = 0.9;
 pub const IS_NULL_FILTER: f64 = 0.1;
 pub const IN_PREDICATE_DEFAULT_FILTER: f64 = 0.5;
 pub const UNKNOWN_GROUP_BY_CORRELATION: f64 = 0.75;

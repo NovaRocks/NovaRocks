@@ -30,7 +30,8 @@ use crate::{
             driver_step::DriverStep,
             input::{PreparedInput, RawInput},
             operator::{
-                InputConstructionFactory, InputEncodingPolicy, Operator, OperatorLifecycle,
+                ExitReason, InputConstructionFactory, InputEncodingPolicy, Operator,
+                OperatorLifecycle,
             },
             operator_factory::OperatorFactory,
             shape::{ControlStep, SinkKernel, SinkStep, Transform},
@@ -124,7 +125,6 @@ impl OperatorFactory for SetOpInputOperatorFactory {
             slot,
             capture: None,
             finished: false,
-            exited: false,
             hits: None,
         }))
     }
@@ -137,7 +137,6 @@ struct SetOpInputOperator {
     slot: ExecutionResult<usize>,
     capture: Option<CaptureBuilder>,
     finished: bool,
-    exited: bool,
     hits: Option<CounterRef>,
 }
 
@@ -164,9 +163,6 @@ impl SetOpInputOperator {
     }
 
     fn exit(&mut self) -> ExecutionResult<()> {
-        if self.exited {
-            return Ok(());
-        }
         let result = (|| {
             let Ok(prep) = self.ports.prepared() else {
                 return Ok(());
@@ -194,7 +190,6 @@ impl SetOpInputOperator {
             Ok(())
         })();
         self.release();
-        self.exited = true;
         result
     }
 }
@@ -236,19 +231,8 @@ impl OperatorLifecycle for SetOpInputOperator {
         })();
         result.map_err(|cause| self.retain_failure(cause))
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
         self.exit()
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.exit()
-    }
-    fn cancel(&mut self) {
-        if let Some(cause) = self.ports.error.error() {
-            self.retain_failure(cause);
-        }
-    }
-    fn on_driver_failure(&mut self) {
-        self.cancel();
     }
 }
 
