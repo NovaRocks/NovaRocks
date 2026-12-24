@@ -410,6 +410,50 @@ fn array_invocation_frames_reuse_actual_ancestor_rows_across_intermediate_calls(
     drop(output);
     drop(evaluator);
     assert_eq!(allocator.outstanding(), 0);
+
+    // Neither body reads a parameter. The outer one is evaluated once for its
+    // parent row, and the inner one inside that nested evaluation.
+    let (compiled, batch) = program(
+        "any_match(a, x -> any_match(a, y -> bias > INTEGER '7'))",
+        &inputs,
+    );
+    let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
+        compiled,
+        RootOrdinal::new(0),
+        &HarnessControl,
+        Some(allocator.clone()),
+    )
+    .unwrap();
+    let (output, events) = observe(|| {
+        evaluator
+            .evaluate(
+                EvaluationInput::Batch {
+                    batch: &batch,
+                    source: None,
+                },
+                ScalarInvocationScope::new(selection, selection),
+                novarocks_functions::ScalarInvocationActivation::Activated,
+                &HarnessControl,
+                &mut PassThroughCallHost,
+            )
+            .unwrap()
+    });
+    assert_eq!(
+        output.values().as_ref(),
+        &arrow::array::BooleanArray::from(vec![false, false])
+    );
+    let reused = events
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Reuse {
+                scope: LambdaReuseScope::TopLevel,
+                use_id,
+                rows,
+            } => Some((use_id, rows)),
+            _ => None,
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(reused.into_values().collect::<Vec<_>>(), [[0], [0]]);
 }
 
 #[test]

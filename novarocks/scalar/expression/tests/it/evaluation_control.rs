@@ -568,6 +568,7 @@ fn join_probe_owned_root_frame_every_actual_callback_keeps_seven_causes_and_latc
 }
 
 mod callback_cases;
+mod deep_reentry;
 mod filter_conjunction;
 
 #[test]

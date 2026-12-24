@@ -169,6 +169,7 @@ fn copy_chain(all_true: bool, finite: bool) {
             value: no,
         },
     ];
+    let mut returns_child = false;
     let selected = finish_if(
         &children,
         &[],
@@ -177,9 +178,11 @@ fn copy_chain(all_true: bool, finite: bool) {
         false,
         b.data_type(),
         actual,
+        &mut returns_child,
         &mut work,
     )
     .unwrap();
+    assert!(returns_child);
     let copied = project_owned(selected, &actual_rows, &demand_rows, 6, &mut work)
         .unwrap()
         .retaining_result_type(&b, host.as_ref(), &Control)

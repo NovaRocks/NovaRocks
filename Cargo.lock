@@ -3743,6 +3743,7 @@ dependencies = [
  "novarocks-system-functions",
  "novarocks-temporal-functions",
  "novarocks-value-functions",
+ "recursive",
 ]
 
 [[package]]
@@ -3841,6 +3842,7 @@ dependencies = [
  "novarocks-value-arrays",
  "num-bigint 0.5.1",
  "num-traits",
+ "recursive",
  "regex",
  "ryu",
  "serde",

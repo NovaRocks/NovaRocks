@@ -389,6 +389,8 @@ pub(super) struct Frame<K = ExpressionUseId> {
     boolean: Option<BooleanRows>,
     candidate_group: Option<candidate_group::GroupRows>,
     dictionary_probe: Option<dictionary_cache::Probe>,
+    /// The node result is one child's value, whose custody is already complete.
+    returns_child: bool,
     _body_memory: Option<BodyFrameMemory>,
 }
 impl<K> Frame<K> {
@@ -519,6 +521,7 @@ impl<K> Frame<K> {
             boolean: None,
             candidate_group: None,
             dictionary_probe: None,
+            returns_child: false,
             _body_memory: body_memory,
         })
     }
@@ -998,7 +1001,19 @@ impl<K> Frame<K> {
                 return Ok(());
             }
         }
-        let value = child.value.into_value(selection, work)?;
+        // A computed IF branch already retains its sources. Read it without
+        // wrapping the array again, because the IF may return it unchanged.
+        let (value, branch_sources) = match child.value {
+            OwnedValue::Continued(value, owner)
+                if shape == ControlShape::If
+                    && child_index > 0
+                    && matches!(*value, OwnedValue::Selected(..)) =>
+            {
+                (*value, Some(owner))
+            }
+            value => (value, None),
+        };
+        let value = value.into_value(selection, work)?;
         let ty = value.data_type()?.clone();
         let output = value.materialize(selection, &ty, work)?;
         if let ControlShape::Case { simple, arms, .. } = shape {
@@ -1261,7 +1276,7 @@ impl<K> Frame<K> {
         self.children.push(Child {
             ordinals: child.ordinals,
             ordinal_storage: child.ordinal_storage,
-            value: OwnedValue::from_materialized(output),
+            value: OwnedValue::from_materialized(output).with_continuation(branch_sources),
         });
         Ok(())
     }
@@ -1458,6 +1473,7 @@ fn complete_node<'a, R, K: Ord + Clone>(
                     let [child] = std::mem::take(&mut frame.children)
                         .try_into()
                         .map_err(|_| invalid("TRY requires its original body"))?;
+                    frame.returns_child = true;
                     child.value.catch_try_row_errors(work)?
                 }
                 PreparedPureKernel::ControlIntrinsic(_) => {
@@ -1470,6 +1486,7 @@ fn complete_node<'a, R, K: Ord + Clone>(
                             local_selection.is_empty(),
                             result_type.data_type(),
                             local_selection,
+                            &mut frame.returns_child,
                             work,
                         )?
                     } else {
@@ -2227,6 +2244,10 @@ impl TreeDriver<'_, '_> {
         self.drive_with_lexical(first, lambda, reused_use, None, instances, work)
     }
 
+    /// Every nested evaluation enters here: reused outer rows, lambda bodies,
+    /// late regexp arguments and SQL/JSON inputs. Ordinary children stay on the
+    /// heap worklist, so only this entry needs to check the remaining stack.
+    #[recursive::recursive]
     fn drive_with_lexical<R>(
         &mut self,
         first: Frame,
@@ -2681,7 +2702,9 @@ impl TreeDriver<'_, '_> {
                     Some(PreparedPureKernel::ScalarInvocation(prepared)) if scalar_invocation::PreparedCall::Invocation(prepared).input_domain_policy() == novarocks_functions::InvocationInputDomainPolicy::OriginalActualDomain
                 )
             });
+            let mut returns_child = frame.returns_child;
             let value = if let Some(probe) = frame.dictionary_probe.take() {
+                returns_child = false;
                 if parent_requires_original
                     && let Some(error) = probe.first_error(value.row_errors())
                 {
@@ -2720,6 +2743,7 @@ impl TreeDriver<'_, '_> {
                     }
                 }
             } else if completion_output_rows != completion_rows {
+                returns_child = false;
                 project_owned(
                     value,
                     &completion_rows,
@@ -2745,9 +2769,16 @@ impl TreeDriver<'_, '_> {
             }
             // Preserve the original leaf/required-child failure before any new
             // custody request. Successful scalar aliases inherit their real inputs.
-            let value = value.retaining_children(child_sources, allocator, work.control)?;
-            let value = value.retaining_custody(self.source_custody.as_ref(), work.control)?;
-            let value = value.retaining_result_type(result_type, allocator, work.control)?;
+            // A child returned unchanged already retains all of them; wrapping it
+            // again would only add one custody layer per expression level.
+            let value = if returns_child {
+                value
+            } else {
+                value
+                    .retaining_children(child_sources, allocator, work.control)?
+                    .retaining_custody(self.source_custody.as_ref(), work.control)?
+                    .retaining_result_type(result_type, allocator, work.control)?
+            };
             if let Some(operand) = frame.operand.take() {
                 work.flush()?;
                 drop(operand);
@@ -2916,6 +2947,7 @@ fn finish_if(
     empty: bool,
     ty: &DataType,
     selection: Selection<'_>,
+    returns_child: &mut bool,
     work: &mut Work<'_, '_, impl Sized>,
 ) -> Result<OwnedValue, KernelFailure> {
     if row_errors.is_empty() {
@@ -2941,6 +2973,7 @@ fn finish_if(
                 .ok_or_else(|| internal("original IF fast path has no selected branch"))?;
             if let OwnedValue::Selected(array, errors) = child.value.uncontinued() {
                 if array.data_type() == ty {
+                    *returns_child = true;
                     return Ok(OwnedValue::Selected(array.clone(), errors.clone())
                         .with_continuation(child.value.continuation()));
                 }
