@@ -33,6 +33,8 @@ struct Flow {
     streams: Vec<SubscriptionRequest>,
     /// The first update of every producer, still without a reply.
     waiting: Vec<(Action, OperationIntent)>,
+    /// Creations that were sent and not answered.
+    creating: Vec<(Action, OperationIntent)>,
 }
 
 fn target(op: &OperationIntent) -> TaskIdentity {
@@ -46,11 +48,21 @@ fn target(op: &OperationIntent) -> TaskIdentity {
 
 impl Flow {
     fn installed(input: AttemptStart) -> Self {
+        Self::installed_except(input, None)
+    }
+
+    fn installed_except(input: AttemptStart, unanswered: Option<usize>) -> Self {
         let mut run = Run::from_start(input);
+        let unanswered = unanswered.map(|task| run.task(task));
         let mut effects = Vec::new();
+        let mut creating = Vec::new();
         for (send, batch) in run.first.clone() {
             effects.extend(run.send(send, confirmed(batch.header().unwrap())));
             for item in batch.items() {
+                if Some(target(item)) == unanswered {
+                    creating.push((send, item.clone()));
+                    continue;
+                }
                 let installed = TaskStatus::created(target(item)).with_installed();
                 effects.extend(run.send(send, create_ack(item, installed)));
             }
@@ -66,17 +78,21 @@ impl Flow {
                     _ => None,
                 })
                 .collect(),
+            creating,
             run,
         }
     }
 
     /// Every producer has its edges open.
     fn open(input: AttemptStart) -> Self {
-        let mut flow = Self::installed(input);
-        for (send, op) in std::mem::take(&mut flow.waiting) {
-            flow.run.send(send, accepted(&op));
+        Self::installed(input).accept_waiting()
+    }
+
+    fn accept_waiting(mut self) -> Self {
+        for (send, op) in std::mem::take(&mut self.waiting) {
+            self.run.send(send, accepted(&op));
         }
-        flow
+        self
     }
 
     fn see(&mut self, task: usize, state: TaskState) -> Vec<AttemptEffect> {
@@ -313,4 +329,116 @@ fn an_update_waiting_to_retry_ends_with_the_demand_for_its_task() {
             "{timing}: {step:?}"
         );
     }
+}
+
+#[test]
+fn a_required_terminal_is_cancelled_once_when_custody_is_proven_late() {
+    for receipt_first in [true, false] {
+        let mut input = chain();
+        input.plan.require_all_task_terminals = true;
+        let mut flow = Flow::installed_except(input, Some(SOURCE)).accept_waiting();
+        let effects = flow.see(CONSUMER, TaskState::Finished);
+        assert_eq!(flow.cancelled(&effects), [MIDDLE]);
+        flow.accept(&effects);
+
+        let (send, create) = flow.creating.remove(0);
+        let receipt = create_ack(&create, TaskStatus::created(target(&create)));
+        let (first, second) = if receipt_first {
+            let first = flow.run.send(send, receipt);
+            flow.accept(&first);
+            (first, flow.see(SOURCE, TaskState::Running))
+        } else {
+            let first = flow.see(SOURCE, TaskState::Running);
+            flow.accept(&first);
+            (first, flow.run.send(send, receipt))
+        };
+        assert_eq!(flow.cancelled(&first), [SOURCE], "{receipt_first}");
+        assert!(flow.cancelled(&second).is_empty(), "{receipt_first}");
+        assert!(failure(&second).is_none(), "{second:?}");
+    }
+}
+
+/// One producer feeds two consumers, each over its own edge.
+fn shared_source() -> AttemptStart {
+    start_graph(
+        &[(1, 1), (2, 2), (3, 1), (4, 3)],
+        &[
+            (DemandDriven, &[SOURCE], &[CONSUMER]),
+            (DemandDriven, &[SOURCE], &[MIDDLE]),
+            (DemandDriven, &[CONSUMER], &[0]),
+            (DemandDriven, &[MIDDLE], &[0]),
+        ],
+    )
+}
+
+#[test]
+fn a_released_close_ends_with_the_demand_for_its_producer() {
+    for in_flight in [true, false] {
+        for expiring in [true, false] {
+            let mut flow = Flow::open(shared_source());
+            let end = flow.run.first[0].1.deadline;
+            let effects = flow.see(CONSUMER, TaskState::Finished);
+            let (send, close) = sends(&effects).next().unwrap();
+            assert_eq!(close.kind(), OperationKind::UpdateTask);
+            if !in_flight {
+                flow.run.send(send, lost(close));
+            }
+            if expiring {
+                flow.run.now = end;
+            }
+
+            let effects = flow.see(MIDDLE, TaskState::Finished);
+            let context = format!("in_flight={in_flight} expiring={expiring}");
+            assert!(failure(&effects).is_none(), "{context} {effects:?}");
+            assert_eq!(flow.cancelled(&effects), [SOURCE], "{context}");
+            assert!(closed(&effects).is_empty(), "{context}");
+            let replies = flow.accept(&effects);
+            assert_eq!(sends(&replies).count(), 0, "{context}");
+
+            if in_flight {
+                let replies = flow.run.send(send, lost(close));
+                assert_eq!(sends(&replies).count(), 0, "{context}");
+                assert!(failure(&replies).is_none(), "{context}");
+            }
+            past_deadline(&mut flow.run, end, close);
+        }
+    }
+}
+
+#[test]
+fn a_close_for_a_producer_still_in_use_is_replayed_until_it_expires() {
+    let mut flow = Flow::open(shared_source());
+    let end = flow.run.first[0].1.deadline;
+    let effects = flow.see(CONSUMER, TaskState::Finished);
+    let (send, close) = sends(&effects).next().unwrap();
+    flow.run.send(send, lost(close));
+    flow.run.now = flow.run.core.next_deadline().unwrap();
+    assert!(flow.run.now < end);
+
+    let step = flow.run.turn(AttemptInput::Timer);
+    let effects = success(&mut flow.run, step);
+    assert_eq!(sends(&effects).count(), 1);
+    let (send, replayed) = sends(&effects).next().unwrap();
+    assert_eq!(replayed.operation_id(), close.operation_id());
+    let withdrawn = (ExchangeEdgeId::new(1).unwrap(), flow.run.task(CONSUMER));
+    assert_eq!(closed(&effects), [(flow.run.task(SOURCE), vec![withdrawn])]);
+    flow.run.send(send, lost(replayed));
+    flow.run.now = end;
+    let step = flow.run.turn(AttemptInput::Timer);
+    assert!(
+        matches!(&step.round_result, Some(Err(AttemptFailure::TaskProtocol(e))) if matches!(e.as_ref(), TaskExecutionError::OperationDeadlineExpired { operation_id, .. } if *operation_id == close.operation_id())),
+        "{step:?}"
+    );
+}
+
+#[test]
+fn a_real_failure_after_the_cancellation_is_reported_unchanged() {
+    let mut flow = Flow::open(chain());
+    let effects = flow.see(CONSUMER, TaskState::Finished);
+    flow.accept(&effects);
+    let effects = flow.see(SOURCE, TaskState::Failed);
+    assert!(
+        matches!(failure(&effects), Some(AttemptFailure::SelectedTask(task)) if task.identity() == flow.run.task(SOURCE) && format!("{task:?}").contains("original task failure")),
+        "{effects:?}"
+    );
 }

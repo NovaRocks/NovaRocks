@@ -1164,7 +1164,22 @@ impl QueryTaskExecution {
         {
             self.finish_stopped_split(operation);
         }
+        self.reconsider_after_custody(identity);
     }
+
+    /// A Task that still owes its terminal waits for the Worker to own it
+    /// before it can stop. That proof can arrive after its last reader left.
+    fn reconsider_after_custody(&mut self, identity: TaskIdentity) {
+        if self.strict_pending.contains(&identity)
+            && self
+                .task_by_identity_ref(identity)
+                .is_some_and(|task| task.create_ownership_proven() && !task.normally_stood_down())
+            && self.output_unneeded(identity)
+        {
+            self.unneeded.insert(identity);
+        }
+    }
+
     pub(crate) fn require_result_terminal_control(
         &mut self,
         root: TaskIdentity,
