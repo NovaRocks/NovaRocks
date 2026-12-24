@@ -765,6 +765,10 @@ Iceberg file, manifest, and partition elimination during scans
 - `sql-case:iceberg/iceberg_scan_pruning_correctness`
 - `sql-case:iceberg/runtime_file_pruning`
 
+**SQL secondary**
+
+- `sql-case:tpc-h/lineitem_calendar_pruning`
+
 **System primary**
 
 - `system-scenario:connector/iceberg-manifest-pruning` · [definition](../system-test-runner/src/scenarios/iceberg_manifest_pruning.rs)
@@ -779,6 +783,12 @@ Iceberg commit validation, conflict handling, and snapshot publication
 
 - `sql-case:iceberg-publication/append_reprepare`
 - `sql-case:iceberg-publication/branch_delete_lost_reply`
+- `sql-case:iceberg-publication/calendar_merge_conflict`
+- `sql-case:iceberg-publication/calendar_metadata_append`
+- `sql-case:iceberg-publication/calendar_row_delete_serializable`
+- `sql-case:iceberg-publication/calendar_row_delete_snapshot`
+- `sql-case:iceberg-publication/calendar_update_conflict`
+- `sql-case:iceberg-publication/calendar_update_disjoint`
 - `sql-case:iceberg-publication/ctas_contracts`
 - `sql-case:iceberg-publication/ctas_publication_failures`
 - `sql-case:iceberg-publication/dangling_dv`
@@ -1407,6 +1417,10 @@ Scalar simplification, constant folding, and expression sharing
 - `sql-case:optimizer/cse_projection`
 - `sql-case:optimizer/strict_equivalence_facts`
 - `sql-case:optimizer/trino_numeric_operator_folding`
+
+**SQL secondary**
+
+- `sql-case:tpc-h/lineitem_calendar_pruning`
 
 ### `optimizer.plan`
 
@@ -2514,6 +2528,7 @@ Result correctness for multi-operator analytical workloads
 - `sql-case:tpc-ds/q97`
 - `sql-case:tpc-ds/q98`
 - `sql-case:tpc-ds/q99`
+- `sql-case:tpc-h/lineitem_calendar_pruning`
 - `sql-case:tpc-h/q1`
 - `sql-case:tpc-h/q10`
 - `sql-case:tpc-h/q11`
