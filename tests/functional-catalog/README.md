@@ -1432,9 +1432,11 @@ Plan inspection and general optimizer decisions visible in the plan
 - `sql-case:optimizer/baseline_inner_join`
 - `sql-case:optimizer/column_id_binding_repeat_using`
 - `sql-case:optimizer/cost_model_explain`
+- `sql-case:optimizer/cross_join_elimination_dist`
 - `sql-case:optimizer/disable_join_commutativity`
 - `sql-case:optimizer/explain_analyze_actuals`
 - `sql-case:optimizer/explain_logical`
+- `sql-case:optimizer/join_reordering_dist`
 - `sql-case:optimizer/union_distinct_to_aggregate`
 - `sql-case:optimizer/window_ordering_reuses_child_sort`
 
@@ -1449,6 +1451,7 @@ Predicate derivation, movement, and pushdown in optimized plans
 - `sql-case:optimizer/derive_join_not_null_inner`
 - `sql-case:optimizer/derive_join_not_null_leftsemi`
 - `sql-case:optimizer/join_residual_effects`
+- `sql-case:optimizer/outer_join_filter_order`
 - `sql-case:optimizer/predicate_pushdown_scan_disabled_dist`
 - `sql-case:optimizer/predicate_relation_demand`
 - `sql-case:optimizer/residual_lowest_cover_join`
@@ -2032,6 +2035,7 @@ SQL session configuration and property semantics
 
 - `sql-case:session/iceberg_read_block_session_properties`
 - `sql-case:session/join_distribution_session_properties`
+- `sql-case:session/join_reordering_session_properties`
 - `sql-case:session/session_admission_errors`
 - `sql-case:session/session_prepared_identity`
 - `sql-case:session/session_property_registry`
