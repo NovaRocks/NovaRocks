@@ -1,5 +1,5 @@
 ---
-id: ADR-0381
+id: ADR-0382
 title: "Bind preimages to scalar overloads and decide scan residuals in the FE"
 domain: [sql-compiler]
 status: active
