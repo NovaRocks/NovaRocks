@@ -3080,10 +3080,6 @@ pub use source_custody_resources::{
 
 pub mod string_repeat_pad_core;
 
-mod calendar_input;
-pub mod calendar_time_text_shared;
-#[cfg(test)]
-mod calendar_time_text_shared_tests;
 pub mod map_lookup_core;
 mod scalar_invocation;
 pub mod scalar_invocation_data;
