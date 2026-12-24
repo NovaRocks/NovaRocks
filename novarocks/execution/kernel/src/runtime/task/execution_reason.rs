@@ -79,20 +79,12 @@ pub(crate) enum ExecutionReason {
         reason = "Stable Execution failure reason retained after its producer retired; never renumber or reuse."
     )]
     JoinRowIdExtent = 31,
-    AsyncSinkInvalidCapacity = 40,
-    AsyncSinkNotActivated = 41,
-    AsyncSinkReceiverClosed = 42,
-    AsyncSinkMissingPermit = 43,
-    AsyncSinkInputAfterFinish = 44,
-    AsyncSinkInterrupted = 46,
-    AsyncSinkPanicked = 47,
+    // 40-47 retired with the async sink operator and must not be reused.
     ReceiverMissingRootGrant = 50,
     ReceiverForeignRootTask = 51,
     RootInvalidDop = 52,
     RootInputAfterFinish = 53,
     RootNotActivated = 55,
-    #[cfg(test)]
-    TestWriteFailure = 60,
     FragmentIoUnavailable = 70,
     FragmentIoTimeout = 71,
     FragmentIoRemoteRejected = 72,

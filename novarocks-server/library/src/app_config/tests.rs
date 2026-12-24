@@ -559,7 +559,6 @@ fn test_cluster_heartbeat_settings_are_coordinator_only_and_nonzero() {
 fn execution_services_defaults_are_sane() {
     let cfg = RuntimeConfig::default();
     assert_eq!(cfg.execution_services.sink_io_max_blocking_threads, 16);
-    assert_eq!(cfg.execution_services.async_sink_queue_capacity, 8);
     // 0 means "derive from cores"; resolved value must be >= 1.
     assert!(cfg.execution_services.actual_sink_io_worker_threads() >= 1);
     assert!(cfg.execution_services.actual_sink_io_worker_threads() <= 4);

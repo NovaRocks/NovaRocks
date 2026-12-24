@@ -1031,7 +1031,7 @@ pub struct PathRewriteConfig {
 
 /// Execution-service resource boundaries (IW-1).
 ///
-/// These knobs size the dedicated `sink_io` runtime and the async-sink queue.
+/// These knobs size the dedicated `sink_io` runtime.
 /// Defaults add only a few (mostly idle) threads and do not change all-in-one
 /// behavior. `metadata_io` and `commit` retain their existing runtime owners;
 /// backend filesystem scans use the separately composed scan I/O runtime.
@@ -1041,8 +1041,6 @@ pub struct ExecutionServicesConfig {
     pub sink_io_worker_threads: usize,
     /// Max blocking threads for the dedicated sink I/O runtime.
     pub sink_io_max_blocking_threads: usize,
-    /// Bounded queue capacity (chunks) for `AsyncSinkOperator` backpressure.
-    pub async_sink_queue_capacity: usize,
 }
 
 fn default_sink_io_worker_threads() -> usize {
@@ -1053,16 +1051,11 @@ fn default_sink_io_max_blocking_threads() -> usize {
     16
 }
 
-fn default_async_sink_queue_capacity() -> usize {
-    8
-}
-
 impl Default for ExecutionServicesConfig {
     fn default() -> Self {
         Self {
             sink_io_worker_threads: default_sink_io_worker_threads(),
             sink_io_max_blocking_threads: default_sink_io_max_blocking_threads(),
-            async_sink_queue_capacity: default_async_sink_queue_capacity(),
         }
     }
 }

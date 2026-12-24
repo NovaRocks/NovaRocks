@@ -2746,6 +2746,50 @@ fn driver_resumes_after_mandatory_writer_finish_to_deliver_its_output() {
 }
 
 #[test]
+fn writer_waits_for_its_seal_as_a_running_step_and_is_woken_by_it() {
+    let stats = Arc::new(WriteExecutionStats::default());
+    let finish_gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let mut execution = TestWriteExecution::new(Arc::clone(&stats));
+    execution.finish_gate = Some(finish_gate.clone());
+    let state = test_runtime_state();
+    let factory = writer_factory(&writer_fixture(Arc::new(execution)), &state);
+    let mut operator = factory.create(1, 0);
+    bind(&mut operator, &state);
+    complete_input(operator.as_mut(), &state, input_chunk(vec![1, 2])).expect("append");
+    operator.finish_for_test(&state).expect("signal EOS");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let wait = loop {
+        let step = operator.drive_for_test(&state).expect("drain");
+        assert!(step.output.is_none(), "nothing is produced before the seal");
+        if let NextStep::Wait(wait) = step.next
+            && stats.finish_started.load(Ordering::Acquire) == 1
+            && !wait.is_ready()
+        {
+            break wait;
+        }
+        assert!(Instant::now() < deadline, "writer finish was not entered");
+        std::thread::sleep(Duration::from_millis(1));
+    };
+    assert!(operator.pending_finish().is_none());
+    assert!(
+        exits_ready(operator.as_mut()),
+        "a running writer has no exit to wait for"
+    );
+    finish_gate.add_permits(1);
+    assert!(poll_until(|| wait.is_ready(), Duration::from_secs(5)));
+    let outputs = wait_for_output(&mut operator, &state).expect("sealed output");
+    let columns = TableWriteRelationColumns::try_from_relation(&outputs[0]).expect("columns");
+    assert_eq!(columns.row_counts.value(0), 2);
+    assert!(poll_until(
+        || exits_ready(operator.as_mut()),
+        Duration::from_secs(5)
+    ));
+    assert_eq!(stats.finished.load(Ordering::Acquire), 1);
+    assert_eq!(stats.aborted.load(Ordering::Acquire), 0);
+}
+
+#[test]
 fn slow_writer_backpressure_is_part_of_composite_need_input() {
     struct SlowExecution {
         catalog_handle: CatalogHandle,

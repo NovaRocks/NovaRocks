@@ -136,7 +136,9 @@ use crate::exec::node::table_writer::{
 };
 use crate::exec::operators::blocked_duration::BlockedDuration;
 use crate::exec::pipeline::async_writer::{AsyncWriterOwner, AsyncWriterQueueConfig};
-use crate::exec::pipeline::operator::{FinishWatch, InputEncodingPolicy, Operator};
+use crate::exec::pipeline::operator::{
+    ExitObservation, FinishWatch, InputEncodingPolicy, Operator,
+};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::exec::pipeline::{
@@ -746,31 +748,14 @@ impl OperatorLifecycle for TableWriterOperator {
         }
         Ok(())
     }
-    fn observe_exit(&mut self) -> crate::exec::pipeline::operator::ExitObservation {
-        use crate::exec::pipeline::operator::ExitObservation;
-        let observing_exit = match self.state {
-            TableWriterState::Draining => {
-                self.writer_finish_requested
-                    && self.partial_child_finished()
-                    && !self.partial_output_available()
-            }
-            TableWriterState::Aborting | TableWriterState::Failed | TableWriterState::Finished => {
-                true
-            }
-            // The actor is serving this computation, not exiting. The step
-            // protocol advances it; it must not park active input dataflow.
-            TableWriterState::Open | TableWriterState::Producing => false,
-        };
-        if observing_exit {
+    fn observe_exit(&mut self) -> ExitObservation {
+        if self.stopped() {
             self.writer.observe_actor_exit()
         } else {
             ExitObservation::exited()
         }
     }
-    fn visit_exits(
-        &mut self,
-        visit: &mut dyn FnMut(crate::exec::pipeline::operator::ExitObservation),
-    ) {
+    fn visit_exits(&mut self, visit: &mut dyn FnMut(ExitObservation)) {
         visit(self.observe_exit());
         if let Some(partial) = self.partial_aggregate.as_mut() {
             partial.visit_exits(visit);
@@ -793,28 +778,8 @@ impl OperatorLifecycle for TableWriterOperator {
     }
 
     fn pending_finish(&self) -> Option<FinishWatch> {
-        let pending = match self.state {
-            TableWriterState::Draining => {
-                self.writer_finish_requested
-                    && self.partial_child_finished()
-                    && !self.partial_output_available()
-                    && (!self.writer.is_done() || !self.writer.actor_exited())
-            }
-            TableWriterState::Aborting => !self.writer.is_done() || !self.writer.actor_exited(),
-            TableWriterState::Failed | TableWriterState::Finished => !self.writer.actor_exited(),
-            TableWriterState::Open | TableWriterState::Producing => false,
-        };
-        if !pending {
-            None
-        } else if self.writer.is_done() && !self.writer.actor_exited() {
-            // Terminal publication can precede the executor wrapper's exit,
-            // which has no completion observable of its own.
-            Some(FinishWatch::RecheckAfter(std::time::Duration::from_millis(
-                1,
-            )))
-        } else {
-            Some(FinishWatch::Notify(Arc::clone(&self.readiness_observable)))
-        }
+        (self.stopped() && !self.writer.actor_exited())
+            .then(|| FinishWatch::Notify(Arc::clone(&self.readiness_observable)))
     }
 }
 
@@ -1162,6 +1127,19 @@ impl TableWriterOperator {
 }
 
 impl TableWriterOperator {
+    /// Until its last output is handed over, this operator is running and an
+    /// ordinary step waits for the actor. Only afterwards is its return an exit.
+    fn stopped(&self) -> bool {
+        match self.state {
+            TableWriterState::Aborting | TableWriterState::Failed | TableWriterState::Finished => {
+                true
+            }
+            TableWriterState::Open | TableWriterState::Draining | TableWriterState::Producing => {
+                false
+            }
+        }
+    }
+
     fn stop_writer(&mut self, failed: bool) {
         if matches!(
             self.state,
@@ -1213,14 +1191,6 @@ impl TableWriterOperator {
             .as_ref()
             .is_none_or(ChildStep::is_complete)
     }
-    fn partial_output_available(&self) -> bool {
-        self.aggregate_output.is_some()
-            || self
-                .partial_aggregate
-                .as_ref()
-                .is_some_and(ChildStep::runnable)
-    }
-
     fn has_remaining_output(&self) -> bool {
         !self.emitted_row_count
             || self
