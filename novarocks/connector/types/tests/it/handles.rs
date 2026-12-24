@@ -18,23 +18,22 @@
 use bytes::Bytes;
 use novarocks_connector_types::{
     CatalogName, ConnectorErrorKind, ConnectorScanHandle, ConnectorSplit, ConnectorTableHandle,
-    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
 };
 
 #[test]
 fn connector_handles_preserve_their_typed_owner() {
     let owner = CatalogName::parse("lake.catalog").expect("catalog name");
     let table = ConnectorTableHandle::try_new(owner.clone(), Bytes::from_static(b"table-v1"))
-        .expect("bounded table handle");
+        .expect("table handle");
     let scan = ConnectorScanHandle::try_new(owner.clone(), Bytes::from_static(b"scan-v1"))
-        .expect("bounded scan handle");
+        .expect("scan handle");
     let split = ConnectorSplit::try_new(
         owner.clone(),
         "split-0001",
         Bytes::from_static(b"split-v1"),
         Some(128),
     )
-    .expect("bounded split");
+    .expect("split");
 
     assert_eq!(table.owner(), &owner);
     assert_eq!(scan.owner(), &owner);
@@ -44,14 +43,19 @@ fn connector_handles_preserve_their_typed_owner() {
 }
 
 #[test]
-fn handle_payload_over_the_hard_limit_is_rejected() {
-    let owner = CatalogName::parse("file").expect("catalog name");
-    let oversized = Bytes::from(vec![0_u8; MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES + 1]);
-
+fn large_handles_preserve_bytes_and_require_a_split_id() {
+    let owner = CatalogName::parse("file").unwrap();
+    let payload = Bytes::from(vec![0xa5; 20 << 20]);
+    let table = ConnectorTableHandle::try_new(owner.clone(), payload.clone()).unwrap();
+    let scan = ConnectorScanHandle::try_new(owner.clone(), payload.clone()).unwrap();
+    let split = ConnectorSplit::try_new(owner.clone(), "s", payload.clone(), None).unwrap();
+    assert_eq!(table.payload(), &payload);
+    assert_eq!(scan.payload(), &payload);
+    assert_eq!(split.payload(), &payload);
     assert_eq!(
-        ConnectorTableHandle::try_new(owner, oversized)
-            .expect_err("oversized payload must not allocate into a handle")
+        ConnectorSplit::try_new(owner, "", payload, None)
+            .unwrap_err()
             .kind(),
-        ConnectorErrorKind::ResourceExhausted
+        ConnectorErrorKind::InvalidRequest
     );
 }

@@ -171,8 +171,6 @@ fn context(stop: &novarocks_resource_api::stop::StopSource) -> ConnectorRequestC
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         stop.view(),
-        4096,
-        64 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()

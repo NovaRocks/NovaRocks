@@ -238,7 +238,7 @@ fn nanosecond_bounds_use_local_microseconds_without_scaling_other_metrics() {
         "ts",
         TemporalType::Timestamp(TemporalPrecision::NANOSECONDS),
     );
-    let queried = StatisticsDataVersion::try_new(bytes::Bytes::from_static(b"data-v1")).unwrap();
+    let queried = StatisticsDataVersion::new(bytes::Bytes::from_static(b"data-v1"));
     let observation = |value| {
         StatisticsMetricState::Available(StatisticsMetricObservation::new(
             StatisticsMetricValue::I64(value),
@@ -250,7 +250,7 @@ fn nanosecond_bounds_use_local_microseconds_without_scaling_other_metrics() {
     };
     let evidence = StatisticsEvidence::try_new(
         queried.clone(),
-        StatisticsEvidenceRevision::try_new(bytes::Bytes::from_static(b"rev-1")).unwrap(),
+        StatisticsEvidenceRevision::new(bytes::Bytes::from_static(b"rev-1")),
         StatisticsRowCoverage::AllVisibleRows,
         std::collections::BTreeMap::from([
             (StatisticsMetric::RowCount, observation(100)),

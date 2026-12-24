@@ -3136,8 +3136,6 @@ mod tests {
             crate::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(1),
                 novarocks_resource_api::stop::StopSource::new().view(),
-                crate::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                crate::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .expect("attempt request context"),
@@ -3214,8 +3212,6 @@ mod tests {
             crate::connector::ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(1),
                 novarocks_resource_api::stop::StopSource::new().view(),
-                crate::connector::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                crate::connector::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .expect("attempt request context"),

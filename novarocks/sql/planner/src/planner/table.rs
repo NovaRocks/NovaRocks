@@ -532,15 +532,12 @@ pub struct TableDef {
 mod tests {
     use std::num::{NonZeroU32, NonZeroU64};
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
 
     use arrow::datatypes::{DataType, Field};
-    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_types::{
         CatalogName, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity,
         ConnectorTablePlanningFacts, ConnectorTableUniqueConstraint,
     };
-    use novarocks_resource_api::stop::StopSource;
 
     use super::*;
 
@@ -615,14 +612,6 @@ mod tests {
             Field::new("id", DataType::Int64, false),
             Field::new("customer_id", DataType::Int64, false),
         ]));
-        let context = ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_secs(1),
-            StopSource::new().view(),
-            4_096,
-            4_096,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .expect("valid connector context");
         let facts = ConnectorTablePlanningFacts::try_new(
             &schema,
             vec![],
@@ -637,7 +626,6 @@ mod tests {
                 vec![Arc::from("id")],
             )],
             vec![],
-            context.max_total_payload_bytes(),
         )
         .expect("valid typed planning facts");
         SqlUkFkTableFacts::from_connector_planning_facts(&schema, &facts)

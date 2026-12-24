@@ -38,12 +38,6 @@ pub const MAX_CONNECTOR_TABLE_PLANNING_FACT_FOREIGN_KEY_CONSTRAINTS: usize = 1_0
 pub const MAX_CONNECTOR_TABLE_PLANNING_FACT_CONSTRAINT_COLUMNS: usize = 256;
 pub const MAX_CONNECTOR_TABLE_PLANNING_FACT_PARTITION_SOURCE_COLUMNS: usize = 256;
 
-const TABLE_PLANNING_FACT_COLUMN_BYTES: usize = 16;
-const TABLE_PLANNING_FACT_CONSTRAINT_BYTES: usize = 16;
-const TABLE_DEFINITION_COLUMN_BYTES: usize = 24;
-const TABLE_DEFINITION_TYPE_NODE_BYTES: usize = 16;
-const COLUMN_DEFAULT_NODE_BYTES: usize = 24;
-
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ConnectorNamespaceIdentity {
     pub catalog_name: CatalogName,
@@ -413,7 +407,6 @@ impl ConnectorTablePlanningFacts {
         unique_constraints: Vec<ConnectorTableUniqueConstraint>,
         foreign_key_constraints: Vec<ConnectorTableForeignKeyConstraint>,
         partition_source_column_ordinals: Vec<u32>,
-        max_total_payload_bytes: usize,
     ) -> Result<Self, ConnectorError> {
         Self::try_new_projection(
             schema,
@@ -421,7 +414,6 @@ impl ConnectorTablePlanningFacts {
             unique_constraints,
             foreign_key_constraints,
             Some(partition_source_column_ordinals),
-            max_total_payload_bytes,
         )
     }
 
@@ -432,7 +424,6 @@ impl ConnectorTablePlanningFacts {
         column_facts: Vec<ConnectorTableColumnPlanningFact>,
         unique_constraints: Vec<ConnectorTableUniqueConstraint>,
         foreign_key_constraints: Vec<ConnectorTableForeignKeyConstraint>,
-        max_total_payload_bytes: usize,
     ) -> Result<Self, ConnectorError> {
         Self::try_new_projection(
             schema,
@@ -440,7 +431,6 @@ impl ConnectorTablePlanningFacts {
             unique_constraints,
             foreign_key_constraints,
             None,
-            max_total_payload_bytes,
         )
     }
 
@@ -450,29 +440,12 @@ impl ConnectorTablePlanningFacts {
         mut unique_constraints: Vec<ConnectorTableUniqueConstraint>,
         mut foreign_key_constraints: Vec<ConnectorTableForeignKeyConstraint>,
         mut partition_source_column_ordinals: Option<Vec<u32>>,
-        max_total_payload_bytes: usize,
     ) -> Result<Self, ConnectorError> {
-        let write_default_bytes = validate_column_facts(schema, &column_facts)?;
+        validate_column_facts(schema, &column_facts)?;
         validate_unique_constraints(schema, &mut unique_constraints)?;
         validate_foreign_key_constraints(schema, &mut foreign_key_constraints)?;
         if let Some(ordinals) = &mut partition_source_column_ordinals {
             validate_partition_source_columns(schema, ordinals)?;
-        }
-
-        let bytes = planning_facts_bytes(
-            &column_facts,
-            &unique_constraints,
-            &foreign_key_constraints,
-            partition_source_column_ordinals
-                .as_deref()
-                .unwrap_or_default(),
-        )
-        .saturating_add(write_default_bytes);
-        if bytes > max_total_payload_bytes {
-            return Err(ConnectorError::new(
-                super::ConnectorErrorKind::ResourceExhausted,
-                "connector table planning facts exceed request total payload budget",
-            ));
         }
 
         Ok(Self {
@@ -510,14 +483,12 @@ impl ConnectorTablePlanningFacts {
     }
 }
 
-/// Validate the per-column facts against the frozen schema and return the byte
-/// cost contributed by their write-default trees.
 fn validate_column_facts(
     schema: &SchemaRef,
     column_facts: &[ConnectorTableColumnPlanningFact],
-) -> Result<usize, ConnectorError> {
+) -> Result<(), ConnectorError> {
     if column_facts.is_empty() {
-        return Ok(0);
+        return Ok(());
     }
     if column_facts.len() > MAX_CONNECTOR_TABLE_PLANNING_FACT_COLUMNS {
         return Err(ConnectorError::new(
@@ -531,7 +502,6 @@ fn validate_column_facts(
             "connector table planning facts do not cover the frozen schema",
         ));
     }
-    let mut write_default_bytes = 0usize;
     for (expected, fact) in column_facts.iter().enumerate() {
         let expected = u32::try_from(expected).map_err(|_| {
             ConnectorError::new(
@@ -571,13 +541,6 @@ fn validate_column_facts(
             crate::validate_write_input_projection_observed(value, input.storage_type(), || {
                 Ok::<_, ConnectorError>(())
             })?;
-            let bytes = write_input_representation_bytes(input).ok_or_else(|| {
-                ConnectorError::new(
-                    super::ConnectorErrorKind::ResourceExhausted,
-                    "connector planning write input representation overflowed",
-                )
-            })?;
-            write_default_bytes = write_default_bytes.saturating_add(bytes);
         }
         if let Some(write_default) = fact.write_default.as_ref() {
             if matches!(write_default, ConnectorColumnDefault::Null) {
@@ -586,14 +549,13 @@ fn validate_column_facts(
                     "connector column write default cannot be NULL at the top level",
                 ));
             }
-            write_default_bytes =
-                write_default_bytes.saturating_add(validate_column_default(write_default, 1)?);
+            validate_column_default(write_default, 1)?;
         }
     }
-    Ok(write_default_bytes)
+    Ok(())
 }
 
-/// Validate one write-default subtree and account its actual bytes.
+/// Validate one write-default subtree.
 ///
 /// The invariants mirror the neutral column-default vocabulary this value is
 /// projected to: a FIXED default must match its declared width, a map key can
@@ -602,7 +564,7 @@ fn validate_column_facts(
 fn validate_column_default(
     value: &ConnectorColumnDefault,
     depth: usize,
-) -> Result<usize, ConnectorError> {
+) -> Result<(), ConnectorError> {
     if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(corrupt_column_default(format!(
             "connector column write default: {}",
@@ -610,14 +572,8 @@ fn validate_column_default(
         )));
     }
 
-    let mut bytes = COLUMN_DEFAULT_NODE_BYTES;
     match value {
-        ConnectorColumnDefault::String(text) => {
-            bytes = bytes.saturating_add(text.len());
-        }
-        ConnectorColumnDefault::Binary(payload) => {
-            bytes = bytes.saturating_add(payload.len());
-        }
+        ConnectorColumnDefault::String(_) | ConnectorColumnDefault::Binary(_) => {}
         ConnectorColumnDefault::Decimal {
             precision, scale, ..
         } => {
@@ -644,18 +600,15 @@ fn validate_column_default(
                     "connector column write default FIXED size does not match its byte length",
                 ));
             }
-            bytes = bytes.saturating_add(fixed_bytes.len());
         }
         ConnectorColumnDefault::Struct(fields) => {
-            for (name, field_value) in fields {
-                bytes = bytes
-                    .saturating_add(name.len())
-                    .saturating_add(validate_column_default(field_value, depth + 1)?);
+            for (_, field_value) in fields {
+                validate_column_default(field_value, depth + 1)?;
             }
         }
         ConnectorColumnDefault::Array(elements) => {
             for element in elements {
-                bytes = bytes.saturating_add(validate_column_default(element, depth + 1)?);
+                validate_column_default(element, depth + 1)?;
             }
         }
         ConnectorColumnDefault::Map(entries) => {
@@ -671,9 +624,8 @@ fn validate_column_default(
                         "connector column write default contains a duplicate map key",
                     ));
                 }
-                bytes = bytes
-                    .saturating_add(validate_column_default(key, depth + 1)?)
-                    .saturating_add(validate_column_default(map_value, depth + 1)?);
+                validate_column_default(key, depth + 1)?;
+                validate_column_default(map_value, depth + 1)?;
                 keys.push(key);
             }
         }
@@ -691,7 +643,7 @@ fn validate_column_default(
         | ConnectorColumnDefault::TimestamptzNanos { .. }
         | ConnectorColumnDefault::Uuid(_) => {}
     }
-    Ok(bytes)
+    Ok(())
 }
 
 fn corrupt_column_default(message: impl Into<String>) -> ConnectorError {
@@ -883,70 +835,6 @@ fn compare_foreign_key_constraints(
         })
 }
 
-fn write_input_representation_bytes(input: &super::ConnectorWriteFieldRequest) -> Option<usize> {
-    use novarocks_scalar_types::owned_resources::type_representation as representation;
-    let mut bytes = std::mem::size_of::<super::ConnectorWriteFieldRequest>().checked_add(
-        representation::arrow_field_value_retained_bytes(input.field())?,
-    )?;
-    for value in [input.execution_type(), input.storage_type()]
-        .into_iter()
-        .flatten()
-    {
-        bytes = bytes.checked_add(representation::function_value_type_retained_bytes(value)?)?;
-    }
-    Some(bytes)
-}
-
-pub fn planning_facts_bytes(
-    column_facts: &[ConnectorTableColumnPlanningFact],
-    unique_constraints: &[ConnectorTableUniqueConstraint],
-    foreign_key_constraints: &[ConnectorTableForeignKeyConstraint],
-    partition_source_column_ordinals: &[u32],
-) -> usize {
-    column_facts
-        .len()
-        .saturating_mul(TABLE_PLANNING_FACT_COLUMN_BYTES)
-        .saturating_add(
-            partition_source_column_ordinals
-                .len()
-                .saturating_mul(std::mem::size_of::<u32>()),
-        )
-        .saturating_add(unique_constraints.iter().fold(0usize, |bytes, constraint| {
-            bytes
-                .saturating_add(TABLE_PLANNING_FACT_CONSTRAINT_BYTES)
-                .saturating_add(
-                    constraint
-                        .column_ordinals
-                        .len()
-                        .saturating_mul(std::mem::size_of::<u32>()),
-                )
-        }))
-        .saturating_add(
-            foreign_key_constraints
-                .iter()
-                .fold(0usize, |bytes, constraint| {
-                    bytes
-                        .saturating_add(TABLE_PLANNING_FACT_CONSTRAINT_BYTES)
-                        .saturating_add(
-                            constraint
-                                .local_column_ordinals
-                                .len()
-                                .saturating_mul(std::mem::size_of::<u32>()),
-                        )
-                        .saturating_add(constraint.referenced_table.catalog_name.as_str().len())
-                        .saturating_add(constraint.referenced_table.namespace.len())
-                        .saturating_add(constraint.referenced_table.table.len())
-                        .saturating_add(
-                            constraint
-                                .referenced_column_names
-                                .iter()
-                                .map(|name| name.len())
-                                .sum::<usize>(),
-                        )
-                }),
-        )
-}
-
 /// Connector-neutral declared type facts for table-definition rendering.
 ///
 /// The query catalog may also retain an exact declared Variant identity after
@@ -1070,7 +958,6 @@ impl ConnectorTableDefinitionFacts {
         planning_facts: &ConnectorTablePlanningFacts,
         columns: Vec<ConnectorTableDefinitionColumn>,
         table_comment: Option<Arc<str>>,
-        max_total_payload_bytes: usize,
     ) -> Result<Self, ConnectorError> {
         let expected_ordinals = if planning_facts.column_facts().is_empty() {
             (0..schema.fields().len()).collect::<Vec<_>>()
@@ -1088,10 +975,6 @@ impl ConnectorTableDefinitionFacts {
             ));
         }
 
-        let mut bytes = columns
-            .len()
-            .saturating_mul(TABLE_DEFINITION_COLUMN_BYTES)
-            .saturating_add(table_comment.as_ref().map_or(0, |value| value.len()));
         for (column, expected_ordinal) in columns.iter().zip(expected_ordinals) {
             let expected_ordinal = u32::try_from(expected_ordinal).map_err(|_| {
                 corrupt_definition("connector table definition schema ordinal does not fit u32")
@@ -1107,14 +990,7 @@ impl ConnectorTableDefinitionFacts {
                     "connector table definition nullability does not match the frozen schema",
                 ));
             }
-            bytes = bytes.saturating_add(column.comment.as_ref().map_or(0, |value| value.len()));
-            bytes = bytes.saturating_add(validate_definition_type(&column.data_type, 1)?);
-        }
-        if bytes > max_total_payload_bytes {
-            return Err(ConnectorError::new(
-                super::ConnectorErrorKind::ResourceExhausted,
-                "connector table definition exceeds the request total payload budget",
-            ));
+            validate_definition_type(&column.data_type, 1)?;
         }
 
         Ok(Self {
@@ -1139,7 +1015,7 @@ impl ConnectorTableDefinitionFacts {
 fn validate_definition_type(
     data_type: &ConnectorTableDefinitionType,
     depth: usize,
-) -> Result<usize, ConnectorError> {
+) -> Result<(), ConnectorError> {
     if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(corrupt_definition(format!(
             "connector table definition: {}",
@@ -1147,7 +1023,6 @@ fn validate_definition_type(
         )));
     }
 
-    let mut bytes = TABLE_DEFINITION_TYPE_NODE_BYTES;
     match data_type {
         ConnectorTableDefinitionType::Decimal { precision, scale } => {
             if !(1..=38).contains(precision) || scale > precision {
@@ -1164,12 +1039,11 @@ fn validate_definition_type(
             ));
         }
         ConnectorTableDefinitionType::Array(element) => {
-            bytes = bytes.saturating_add(validate_definition_type(element, depth + 1)?);
+            validate_definition_type(element, depth + 1)?;
         }
         ConnectorTableDefinitionType::Map(key, value) => {
-            bytes = bytes
-                .saturating_add(validate_definition_type(key, depth + 1)?)
-                .saturating_add(validate_definition_type(value, depth + 1)?);
+            validate_definition_type(key, depth + 1)?;
+            validate_definition_type(value, depth + 1)?;
         }
         ConnectorTableDefinitionType::Struct(fields) => {
             let mut names = std::collections::BTreeSet::new();
@@ -1180,14 +1054,12 @@ fn validate_definition_type(
                         "connector table definition contains an empty or duplicate struct field",
                     ));
                 }
-                bytes = bytes
-                    .saturating_add(field.name.len())
-                    .saturating_add(validate_definition_type(&field.data_type, depth + 1)?);
+                validate_definition_type(&field.data_type, depth + 1)?;
             }
         }
         _ => {}
     }
-    Ok(bytes)
+    Ok(())
 }
 
 fn corrupt_definition(message: impl Into<String>) -> ConnectorError {

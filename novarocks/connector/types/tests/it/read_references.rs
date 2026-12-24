@@ -48,7 +48,6 @@ fn spi5b_reference_facts_are_canonicalized_deterministically() {
             },
         ],
         Some(20),
-        1024,
     )
     .expect("facts are valid");
 
@@ -69,7 +68,6 @@ fn spi5b_reference_facts_reject_unknown_named_reference_snapshot() {
             snapshot_id: 20,
         }],
         None,
-        1024,
     )
     .expect_err("unknown named-reference snapshot is corrupt connector data");
 
@@ -103,7 +101,6 @@ fn spi5b_reference_facts_sort_and_validate_references_against_snapshots() {
             },
         ],
         Some(7),
-        4096,
     )
     .expect("well-formed reference facts");
 
@@ -136,10 +133,36 @@ fn spi5b_reference_facts_sort_and_validate_references_against_snapshots() {
                 snapshot_id: 99,
             }],
             None,
-            4096,
         )
         .expect_err("references to an unknown snapshot must fail")
         .kind(),
         ConnectorErrorKind::CorruptData
     );
+}
+
+#[test]
+fn large_reference_list_preserves_names_and_snapshot_ownership() {
+    let name: Arc<str> = "branch".repeat(11 << 20).into();
+    let facts = ConnectorReadReferenceFacts::try_new(
+        vec![11, 7],
+        vec![],
+        vec![
+            ConnectorReadNamedReference {
+                name: "main".into(),
+                kind: ConnectorReadReferenceKind::Branch,
+                snapshot_id: 11,
+            },
+            ConnectorReadNamedReference {
+                name: name.clone(),
+                kind: ConnectorReadReferenceKind::Branch,
+                snapshot_id: 7,
+            },
+        ],
+        Some(11),
+    )
+    .unwrap();
+    assert_eq!(facts.named_references()[0].name, name);
+    assert_eq!(facts.named_references()[0].snapshot_id, 7);
+    assert_eq!(facts.named_references()[1].name.as_ref(), "main");
+    assert_eq!(facts.current_snapshot_id(), Some(11));
 }

@@ -48,9 +48,7 @@
 // Design: ADR-0133 (docs/adr/ADR-0133-dataflow-connector-writer-and-frontend-commit.md)
 
 pub mod adapter;
-pub mod budget;
 mod failure;
-pub mod limits;
 pub mod prepared;
 pub mod relation;
 pub mod runtime;
@@ -59,8 +57,6 @@ pub mod target;
 pub mod writer;
 
 pub use adapter::{TypedConnectorWriteRuntime, WriteRuntimeAdapter};
-pub use budget::{UniqueWriterHandleLedger, validate_writer_handle_bytes};
-pub use limits::MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES;
 pub use prepared::{
     ConnectorWriteProductionProof, ConnectorWriteRowChange, WriteRowCountAccumulator,
     validate_write_fragment_targets,
@@ -102,6 +98,6 @@ pub use session::{
 pub use target::{validate_dense_target_ordinals, validate_query_target_ordinals};
 pub use writer::{
     ConnectorBatchWriter, ConnectorOpenWriterRequest, ConnectorPositionShardSource,
-    ConnectorPreparedWriterFinish, ConnectorWriteExecution, ConnectorWriteExecutionFactory,
-    ConnectorWriterPhysicalContext,
+    ConnectorPreparedWriter, ConnectorPreparedWriterFinish, ConnectorWriteExecution,
+    ConnectorWriteExecutionFactory, ConnectorWriterPhysicalContext,
 };

@@ -103,9 +103,10 @@ pub use credential_lease::{
     VendedS3InProcessAcquisitionIdentity,
 };
 pub use data_mutation::{
-    ConnectorDataMutation, ConnectorDataMutationExecuteRequest,
-    ConnectorDataMutationPlanningRequest, ConnectorDataMutationReconcileRequest,
-    ConnectorDataMutationResolver, ConnectorDataMutationSession,
+    ConnectorDataMutation, ConnectorDataMutationExecuteError, ConnectorDataMutationExecuteRequest,
+    ConnectorDataMutationPlan, ConnectorDataMutationPlanningRequest,
+    ConnectorDataMutationReconcileRequest, ConnectorDataMutationResolver,
+    ConnectorDataMutationSession,
 };
 pub use dev_memory_catalog::{
     DevMemoryCatalogDefinition, DevMemoryCatalogDefinitionError,
@@ -297,9 +298,8 @@ use novarocks_connector_types::{
     ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteOperationId,
     DdlPropertyChange, DdlPropertyDeclaration, DdlPropertyValue, LakePublicationDisposition,
     LakePublicationFamily, LakePublicationId, LocalConnectorBinding, LocalConnectorBindingEpoch,
-    LocalConnectorBindingKey, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES,
-    StorageAccessDomainId, StorageCredentialScopePrefix, VendedS3SeedGrantId,
+    LocalConnectorBindingKey, MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES, StorageAccessDomainId,
+    StorageCredentialScopePrefix, VendedS3SeedGrantId,
 };
 #[cfg(test)]
 use novarocks_connector_types::{

@@ -4590,8 +4590,6 @@ mod eager_attempt_io_tests {
             let context = ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
                 novarocks_resource_api::stop::StopSource::new().view(),
-                64 * 1024,
-                1024 * 1024,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
@@ -5024,8 +5022,6 @@ mod eager_attempt_io_tests {
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() - std::time::Duration::from_millis(1),
             novarocks_resource_api::stop::StopSource::new().view(),
-            64 * 1024,
-            1024 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("expired context");
@@ -5220,8 +5216,6 @@ mod terminal_finalization_tests {
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             business_stop.view(),
-            65536,
-            262144,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -5485,8 +5479,6 @@ mod terminal_finalization_tests {
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             novarocks_resource_api::stop::StopSource::new().view(),
-            65536,
-            262144,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();

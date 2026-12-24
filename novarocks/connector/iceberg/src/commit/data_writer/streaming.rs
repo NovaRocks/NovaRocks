@@ -480,8 +480,6 @@ mod tests {
         let request = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
             stop.view(),
-            1024,
-            2048,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();

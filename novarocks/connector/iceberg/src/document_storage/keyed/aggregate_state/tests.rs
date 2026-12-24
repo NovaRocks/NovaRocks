@@ -175,8 +175,6 @@ fn request(metadata: &TableMetadata) -> KeyedDocumentObservationRequest {
         context: ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
             StopSource::default().view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),

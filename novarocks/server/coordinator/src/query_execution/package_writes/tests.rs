@@ -96,7 +96,7 @@ fn input_shape() -> ConnectorWriteInputShape {
 /// plan's handle payloads come from.
 pub(crate) struct SealedSession {
     targets: Vec<ConnectorWriteTargetPlan>,
-    catalog: CatalogHandle,
+    payloads: Vec<Arc<ConnectorEncodedPayload>>,
 }
 
 impl SealedSession {
@@ -113,7 +113,19 @@ impl SealedSession {
                     )
                 })
                 .collect(),
-            catalog: adapter.binding().catalog_handle().clone(),
+            payloads: ordinals
+                .iter()
+                .map(|_| {
+                    Arc::new(ConnectorEncodedPayload::new(
+                        ConnectorEnvelopeHeader::new(
+                            adapter.binding().connector_name().clone(),
+                            adapter.binding().catalog_handle().clone(),
+                            ConnectorCodecCategory::WriteHandle,
+                        ),
+                        bytes::Bytes::from_static(b"sealed-writer-handle"),
+                    ))
+                })
+                .collect(),
         }
     }
 }
@@ -125,16 +137,9 @@ impl WriteRecipeSession for SealedSession {
 
     fn writer_handle_payload(
         &self,
-        handle: &ConnectorWriterHandle,
-    ) -> Result<ConnectorEncodedPayload, String> {
-        Ok(ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(
-                handle.binding().connector_name().clone(),
-                self.catalog.clone(),
-                ConnectorCodecCategory::WriteHandle,
-            ),
-            bytes::Bytes::from_static(b"sealed-writer-handle"),
-        ))
+        ordinal: WriteTargetOrdinal,
+    ) -> Result<Arc<ConnectorEncodedPayload>, String> {
+        Ok(self.payloads[ordinal.get() as usize].clone())
     }
 }
 
@@ -247,7 +252,7 @@ pub(crate) fn insert_values_plan() -> (p::PhysicalPlan, SealedSession) {
 fn insert_values_plan_writing(written: u32, sealed: &[u32]) -> (p::PhysicalPlan, SealedSession) {
     let session = SealedSession::sealing(sealed);
     let handle = session
-        .writer_handle_payload(&adapter().wrap_writer_handle(()))
+        .writer_handle_payload(WriteTargetOrdinal::try_new(0).unwrap())
         .expect("handle payload");
     let ordinal = WriteTargetOrdinal::try_new(written).expect("ordinal");
     let ints = p::ConstantPoolId::new(1);
@@ -641,7 +646,7 @@ fn the_sealing_session_authors_the_written_recipe_the_package_carries() {
     let draft = &writes[&ordinal];
     let (writer, target) = writer_target(&plan);
     assert_eq!(draft.binding(), session.targets[0].handle().binding());
-    assert_eq!(draft.payload(), &target.handle);
+    assert!(Arc::ptr_eq(draft.payload(), &target.handle));
     assert_eq!(draft.input(), session.targets[0].input());
 
     let packages = extract(&plan, &writes).expect("checked packages");
@@ -678,9 +683,16 @@ fn the_sealing_session_authors_the_written_recipe_the_package_carries() {
             assert!(facts.table_writers().is_empty());
         }
 
-        let bytes = encode_fragment_package(package, &control)
-            .unwrap_or_else(|error| panic!("fragment {id:?} encodes: {error}"))
-            .encode_to_vec();
+        let wire = encode_fragment_package(package, &control)
+            .unwrap_or_else(|error| panic!("fragment {id:?} encodes: {error}"));
+        assert_eq!(wire.connector_payloads.len(), usize::from(writes_here));
+        if writes_here {
+            assert_eq!(
+                wire.writes[0].handle_payload_id,
+                Some(wire.connector_payloads[0].id)
+            );
+        }
+        let bytes = wire.encode_to_vec();
         // The recipe travels in the writer fragment's package and the finish
         // fragment carries none; each receiver reads its package back and the
         // sender reproduces the exact bytes.
@@ -691,6 +703,16 @@ fn the_sealing_session_authors_the_written_recipe_the_package_carries() {
             &expected,
             "fragment {id:?} decodes its recipe"
         );
+        if writes_here {
+            let p::NodeKind::TableWriter { target } = &decoded.fragment().nodes()[&writer].kind
+            else {
+                panic!("expected the original table writer");
+            };
+            assert!(Arc::ptr_eq(
+                &target.handle,
+                decoded.writes()[&writer].payload()
+            ));
+        }
         let again = encode_fragment_package(&decoded, &control)
             .expect("re-encode")
             .encode_to_vec();
@@ -720,7 +742,7 @@ fn a_sealed_target_the_plan_does_not_write_is_not_authored() {
 /// is defaulted.
 #[test]
 fn a_written_target_the_session_did_not_seal_is_refused() {
-    let (plan, session) = insert_values_plan_writing(0, &[1]);
+    let (plan, session) = insert_values_plan_writing(1, &[0]);
     match author_frozen_writes(&plan, &session, &SqlCompileControl::unbounded()) {
         Err(PackageFreezeError::Facts(reason)) => {
             assert!(reason.contains("did not seal"), "{reason}");
@@ -740,17 +762,17 @@ fn a_handle_payload_foreign_to_its_binding_is_refused_by_the_draft_law() {
         }
         fn writer_handle_payload(
             &self,
-            handle: &ConnectorWriterHandle,
-        ) -> Result<ConnectorEncodedPayload, String> {
+            _ordinal: WriteTargetOrdinal,
+        ) -> Result<Arc<ConnectorEncodedPayload>, String> {
             let selected_catalog_name = CatalogName::parse("other").expect("instance");
-            Ok(ConnectorEncodedPayload::new(
+            Ok(Arc::new(ConnectorEncodedPayload::new(
                 ConnectorEnvelopeHeader::new(
-                    handle.binding().connector_name().clone(),
+                    adapter().binding().connector_name().clone(),
                     CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([5; 32])),
                     ConnectorCodecCategory::WriteHandle,
                 ),
                 bytes::Bytes::from_static(b"foreign"),
-            ))
+            )))
         }
     }
     let (plan, session) = insert_values_plan();

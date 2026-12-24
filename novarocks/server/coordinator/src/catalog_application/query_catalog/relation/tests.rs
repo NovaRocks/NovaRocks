@@ -110,7 +110,7 @@ impl ObservedMetadata {
     }
     fn references(
         &self,
-        request: ConnectorReadReferenceFactsRequest,
+        _request: ConnectorReadReferenceFactsRequest,
     ) -> Result<ConnectorReadReferenceFacts, ConnectorError> {
         self.counts.reference.fetch_add(1, Ordering::Relaxed);
         self.counts.events.lock().unwrap().push("reference");
@@ -123,7 +123,6 @@ impl ObservedMetadata {
                 snapshot_id: 10,
             }],
             Some(20),
-            request.context.max_total_payload_bytes(),
         )
     }
 }
@@ -339,7 +338,6 @@ impl ObservedView {
             }),
             None,
             vec![],
-            request.context.max_total_payload_bytes(),
         )
     }
 }

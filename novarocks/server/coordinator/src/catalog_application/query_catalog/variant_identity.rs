@@ -161,26 +161,12 @@ mod tests {
 
     use super::*;
     use arrow::datatypes::Schema;
-    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_connector_types::{
         ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnVisibility,
         ConnectorTableDefinitionColumn, ConnectorTableDefinitionStructField,
         ConnectorTablePlanningFacts,
     };
-    use novarocks_resource_api::stop::StopSource;
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
-
-    fn context() -> ConnectorRequestContext {
-        ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_secs(60),
-            StopSource::new().view(),
-            1_024,
-            64 * 1_024,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .unwrap()
-    }
 
     fn definitions(field: &Field, declared: D) -> ConnectorTableDefinitionFacts {
         ConnectorTableDefinitionFacts::try_new(
@@ -193,7 +179,6 @@ mod tests {
                 None,
             )],
             None,
-            context().max_total_payload_bytes(),
         )
         .unwrap()
     }
@@ -418,7 +403,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            context().max_total_payload_bytes(),
         )
         .unwrap();
         let definitions = ConnectorTableDefinitionFacts::try_new(
@@ -434,7 +418,6 @@ mod tests {
                 ConnectorTableDefinitionColumn::new(2, D::Variant, true, None),
             ],
             None,
-            context().max_total_payload_bytes(),
         )
         .unwrap();
         for ordinal in [0, 1] {

@@ -30,7 +30,7 @@ use novarocks_connector_types::ConnectorRowMutationEffect;
 use super::{
     ConnectorError, ConnectorErrorKind, ConnectorRequestContext, ConnectorTableHandle,
     ConnectorWriteBaseVersion, ConnectorWriteFieldToken, ConnectorWriteOperationId,
-    ConnectorWriteTargetRef, LocalConnectorBindingKey, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
+    ConnectorWriteTargetRef, LocalConnectorBindingKey,
 };
 
 #[cfg(test)]
@@ -709,7 +709,6 @@ impl ConnectorRowMutationPreparation {
                 ));
             }
         }
-        validate_payload(&payload)?;
         check_active()?;
         Ok(Self {
             owner,
@@ -880,16 +879,6 @@ fn validate_effects(
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
             format!("{subject} contains duplicate effects"),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_payload(payload: &Bytes) -> Result<(), ConnectorError> {
-    if payload.len() > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            "row-mutation connector payload exceeds hard limit",
         ));
     }
     Ok(())
@@ -1184,6 +1173,13 @@ mod tests {
     fn preparation_with_base_version_ordinal(
         base_version_ordinal: Option<i64>,
     ) -> ConnectorRowMutationPreparation {
+        mutation_preparation(base_version_ordinal, Bytes::from_static(b"payload"))
+    }
+
+    fn mutation_preparation(
+        base_version_ordinal: Option<i64>,
+        payload: Bytes,
+    ) -> ConnectorRowMutationPreparation {
         let catalog_name = super::super::CatalogName::parse("iceberg").expect("valid catalog name");
         let owner = LocalConnectorBindingKey {
             catalog_name: catalog_name.clone(),
@@ -1235,7 +1231,7 @@ mod tests {
             match_contract,
             ConnectorRowMutationStrategy::PositionDelete,
             base_version_ordinal,
-            Bytes::from_static(b"payload"),
+            payload,
         )
         .expect("preparation")
     }
@@ -1372,6 +1368,16 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn position_delete_retains_the_original_preparation_payload() {
+        let bytes = Bytes::from(vec![9; 20 << 20]);
+        let prepared = mutation_preparation(Some(23), bytes.clone());
+        let copy = prepared.clone();
+        assert!(copy.payload() == &bytes);
+        assert_eq!(copy.preparation_identity(), prepared.preparation_identity());
+        assert_eq!(copy.base_version_ordinal(), Some(23));
     }
 
     #[test]

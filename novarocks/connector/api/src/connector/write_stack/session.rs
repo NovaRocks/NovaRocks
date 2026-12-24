@@ -932,7 +932,7 @@ impl ConnectorWriteSessionPlan {
     /// any fragment is encoded.
     pub fn try_new(
         commit: ConnectorWriteCommitSession,
-        targets: Vec<ConnectorWriteTargetPlan>,
+        mut targets: Vec<ConnectorWriteTargetPlan>,
     ) -> Result<Self, ConnectorError> {
         let ordinals = targets
             .iter()
@@ -1007,6 +1007,8 @@ impl ConnectorWriteSessionPlan {
                 ));
             }
         }
+        // Dense ordinals may arrive in any order. Session consumers index by ordinal.
+        targets.sort_unstable_by_key(ConnectorWriteTargetPlan::ordinal);
         Ok(Self { commit, targets })
     }
 

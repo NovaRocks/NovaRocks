@@ -25,10 +25,9 @@ use novarocks_connector_types::{
 pub(crate) fn project_source_type(
     source: &Type,
     control: &dyn ConnectorOperationControl,
-    mut reserve: impl FnMut(usize) -> Result<(), ConnectorError>,
 ) -> Result<ConnectorSourceType, ConnectorError> {
     let mut nodes = Vec::new();
-    append_nodes(source, control, &mut reserve, &mut nodes)?;
+    append_nodes(source, control, &mut nodes)?;
     Ok(ConnectorSourceType::Iceberg(IcebergSourceType::try_new(
         nodes,
     )?))
@@ -37,14 +36,12 @@ pub(crate) fn project_source_type(
 fn append_nodes(
     source: &Type,
     control: &dyn ConnectorOperationControl,
-    reserve: &mut impl FnMut(usize) -> Result<(), ConnectorError>,
     nodes: &mut Vec<IcebergSourceTypeNode>,
 ) -> Result<(), ConnectorError> {
     use IcebergSourcePrimitive as Primitive;
     use IcebergSourceTypeNode as Node;
 
     control.check_active()?;
-    reserve(std::mem::size_of::<Node>())?;
     match source {
         Type::Primitive(primitive) => nodes.push(Node::Primitive(project_primitive(primitive))),
         Type::Variant(_) => nodes.push(Node::Primitive(Primitive::Variant)),
@@ -58,14 +55,12 @@ fn append_nodes(
             })?;
             nodes.push(Node::Struct { field_count });
             for field in fields {
-                reserve(std::mem::size_of::<Node>())?;
-                reserve(field.name.len())?;
                 nodes.push(Node::Field {
                     id: field.id,
                     name: field.name.as_str().into(),
                     required: field.required,
                 });
-                append_nodes(&field.field_type, control, reserve, nodes)?;
+                append_nodes(&field.field_type, control, nodes)?;
             }
         }
         Type::List(list) => {
@@ -74,7 +69,7 @@ fn append_nodes(
                 element_id: element.id,
                 element_required: element.required,
             });
-            append_nodes(&element.field_type, control, reserve, nodes)?;
+            append_nodes(&element.field_type, control, nodes)?;
         }
         Type::Map(map) => {
             nodes.push(Node::Map {
@@ -82,8 +77,8 @@ fn append_nodes(
                 value_id: map.value_field.id,
                 value_required: map.value_field.required,
             });
-            append_nodes(&map.key_field.field_type, control, reserve, nodes)?;
-            append_nodes(&map.value_field.field_type, control, reserve, nodes)?;
+            append_nodes(&map.key_field.field_type, control, nodes)?;
+            append_nodes(&map.value_field.field_type, control, nodes)?;
         }
     }
     Ok(())

@@ -3655,7 +3655,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         write: SqlWritePlanInput,
         ordinal: WriteTargetOrdinal,
         auxiliary: &WriterAuxiliaryPlan,
-        handle: novarocks_connector_types::ConnectorEncodedPayload,
+        handle: std::sync::Arc<novarocks_connector_types::ConnectorEncodedPayload>,
     ) -> Result<LoweredNode, ContractLoweringError> {
         if source.fragment != self.current_fragment {
             return Err(ContractLoweringError::UnexpectedFragment {

@@ -23,6 +23,7 @@
 //! to the carrier-neutral query-execution service.
 
 use arrow::datatypes::FieldRef;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::publication::{
@@ -96,29 +97,32 @@ pub(super) fn resolve_columns(
                     "ANALYZE columns must not be empty",
                 ));
             }
+            // Report ambiguity only for a requested name, in request order.
+            let mut by_name = HashMap::with_capacity(bound_columns.len());
+            for field in bound_columns {
+                by_name
+                    .entry(field.name().to_ascii_lowercase())
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(field));
+            }
+            let mut selected = HashSet::with_capacity(requested_columns.len());
             let mut resolved = Vec::with_capacity(requested_columns.len());
             for requested in requested_columns {
-                let mut matches = bound_columns
-                    .iter()
-                    .filter(|bound| bound.name().eq_ignore_ascii_case(requested));
-                let Some(column) = matches.next() else {
+                let Some(&column) = by_name.get(&requested.to_ascii_lowercase()) else {
                     return Err(StatisticsApplicationError::invalid_analyze_property(
                         format!(
                             "ANALYZE requested column '{requested}' does not exist on the captured table"
                         ),
                     ));
                 };
-                if matches.next().is_some() {
+                let Some(column) = column else {
                     return Err(StatisticsApplicationError::invalid_analyze_property(
                         format!(
                             "ANALYZE requested column '{requested}' matches multiple captured table columns"
                         ),
                     ));
-                }
-                if resolved
-                    .iter()
-                    .any(|existing: &FieldRef| existing.name().eq_ignore_ascii_case(column.name()))
-                {
+                };
+                if !selected.insert(column.name()) {
                     return Err(StatisticsApplicationError::invalid_analyze_property(
                         format!("ANALYZE requested column '{requested}' is duplicated"),
                     ));
@@ -670,9 +674,7 @@ impl CoordinatorStatisticsAttemptExecutor {
     }
 
     #[cfg(test)]
-    fn publication_outcome(
-        outcome: ExternalMutationOutcome<novarocks_connector_types::StatisticsReceipt>,
-    ) -> StatisticsPublicationOutcome {
+    fn publication_outcome(outcome: ExternalMutationOutcome<()>) -> StatisticsPublicationOutcome {
         Self::publication_outcome_ref(&outcome)
     }
     fn publication_failure(
@@ -721,7 +723,6 @@ impl CoordinatorStatisticsAttemptExecutor {
             StatisticsPublicationReady::Committed {
                 effect,
                 finalization,
-                ..
             } => Self::completed_publication(*effect, finalization, None),
             StatisticsPublicationReady::Settled(outcome) => Self::publication_outcome_ref(outcome),
         }
@@ -749,7 +750,7 @@ impl CoordinatorStatisticsAttemptExecutor {
         }
     }
     fn publication_outcome_ref(
-        outcome: &ExternalMutationOutcome<novarocks_connector_types::StatisticsReceipt>,
+        outcome: &ExternalMutationOutcome<()>,
     ) -> StatisticsPublicationOutcome {
         match outcome {
             ExternalMutationOutcome::KnownCommitted {

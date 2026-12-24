@@ -70,8 +70,6 @@ fn published_storage_uses_each_layer_authority_from_the_original_statement() {
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         novarocks_resource_api::stop::StopSource::new().view(),
-        4096,
-        64 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -126,8 +124,6 @@ fn published_storage_uses_each_layer_authority_from_the_original_statement() {
     let next = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         novarocks_resource_api::stop::StopSource::new().view(),
-        4096,
-        64 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();

@@ -188,6 +188,18 @@ impl ConnectorWriteExecution for ObservedConnectorWriteExecution {
         self.inner.catalog_handle()
     }
 
+    fn prepare_writer(
+        &self,
+        handle: novarocks_connector_api::connector::write_stack::ConnectorWriterHandle,
+        target: WriteTargetOrdinal,
+        expected_schema: &arrow::datatypes::SchemaRef,
+    ) -> Result<
+        novarocks_connector_api::connector::write_stack::ConnectorPreparedWriter,
+        ConnectorError,
+    > {
+        self.inner.prepare_writer(handle, target, expected_schema)
+    }
+
     async fn open_writer(
         &self,
         request: ConnectorOpenWriterRequest,
@@ -473,8 +485,6 @@ mod tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
             StopSource::new().view(),
-            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::OperationIdentity::Statement(
                 novarocks_connector_types::ConnectorIdentity::new(
                     "alice",
@@ -556,7 +566,11 @@ mod tests {
             .open_writer(ConnectorOpenWriterRequest {
                 physical_written_bytes: None,
                 resources: None,
-                handle: adapter().wrap_writer_handle(()),
+                prepared:
+                    novarocks_connector_api::connector::write_stack::ConnectorPreparedWriter::new(
+                        adapter().wrap_writer_handle(()),
+                        (),
+                    ),
                 target: target(),
                 expected_schema: Arc::new(arrow::datatypes::Schema::empty()),
                 physical,

@@ -454,8 +454,6 @@ mod tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             novarocks_resource_api::stop::StopSource::new().view(),
-            1024,
-            1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("valid connector request context")
@@ -499,7 +497,6 @@ mod tests {
                 (Arc::from("z"), Arc::from("2")),
                 (Arc::from("a"), Arc::from("1")),
             ],
-            context().max_total_payload_bytes(),
         )
         .expect("valid view metadata");
 
@@ -520,7 +517,6 @@ mod tests {
                 (Arc::from("a"), Arc::from("1")),
                 (Arc::from("a"), Arc::from("2")),
             ],
-            context().max_total_payload_bytes(),
         )
         .expect_err("duplicate properties are corrupt connector data");
 
@@ -539,7 +535,6 @@ mod tests {
             None,
             None,
             Vec::new(),
-            context().max_total_payload_bytes(),
         )
         .expect("standard view metadata may omit its default catalog");
 
@@ -636,7 +631,6 @@ mod declaration_tests {
             None,
             None,
             Vec::new(),
-            super::tests::context().max_total_payload_bytes(),
         )
     }
 
@@ -682,7 +676,7 @@ mod declaration_tests {
     }
 
     #[test]
-    fn original_payload_budget_includes_complete_nested_type_backing() {
+    fn view_metadata_preserves_large_definitions_and_nested_types() {
         let mut definition = super::tests::definition();
         let value_type = FunctionValueType::new(
             DataType::Struct(
@@ -700,10 +694,15 @@ mod declaration_tests {
             value_type,
         }]
         .into();
+        definition.raw_sql = format!("SELECT 1 /*{}*/", "a".repeat(66 << 20)).into();
+        let original = definition.clone();
+        let result = metadata(definition, "v").unwrap();
+        assert_eq!(result.definition.raw_sql, original.raw_sql);
         assert_eq!(
-            metadata(definition, "v").unwrap_err().kind(),
-            ConnectorErrorKind::ResourceExhausted
+            result.definition.columns[0].value_type,
+            original.columns[0].value_type
         );
+        assert_eq!(result.version.as_ref(), "v");
     }
 
     #[test]

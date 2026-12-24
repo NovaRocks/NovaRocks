@@ -931,8 +931,6 @@ mod original_admission_tests {
             let original = ConnectorRequestContext::try_new(
                 std::time::Instant::now() + Duration::from_secs(10),
                 StopSource::new().view(),
-                1024,
-                4096,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap()

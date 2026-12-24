@@ -28,3 +28,4 @@ mod static_predicate;
 mod statistics;
 mod statistics_evidence;
 mod write_recipe;
+mod write_target;

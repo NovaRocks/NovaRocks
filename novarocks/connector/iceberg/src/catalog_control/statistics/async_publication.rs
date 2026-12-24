@@ -34,8 +34,8 @@ use publication::{Projection, StatisticsDraftPreparer};
 use std::num::{NonZeroU64, NonZeroUsize};
 
 pub(super) enum PreparedStatisticsPublication {
-    NoOp(ExternalMutationOutcome<StatisticsReceipt>),
-    Active(StatisticsPublicationSource),
+    Settled(Box<ExternalMutationOutcome<()>>),
+    Active(Box<StatisticsPublicationSource>),
 }
 
 pub(super) struct StatisticsPublicationSource {
@@ -44,9 +44,9 @@ pub(super) struct StatisticsPublicationSource {
     prefix: PreparedChange,
     preparer: Arc<dyn Preparer>,
     publisher: Arc<dyn Publisher>,
-    journal: PublicationJournal<StatisticsReceipt>,
+    journal: PublicationJournal<()>,
     policy: RetryPolicy,
-    progress: Box<StatisticsPublicationProgress>,
+    progress: StatisticsPublicationProgress,
 }
 
 struct StatisticsPublicationProgress {
@@ -175,7 +175,7 @@ impl StatisticsPublicationSource {
         intent: OperationIntent,
         preparer: Arc<dyn Preparer>,
         publisher: Arc<dyn Publisher>,
-        journal: PublicationJournal<StatisticsReceipt>,
+        journal: PublicationJournal<()>,
         policy: RetryPolicy,
     ) -> Self {
         Self {
@@ -186,11 +186,11 @@ impl StatisticsPublicationSource {
             publisher,
             journal,
             policy,
-            progress: Box::new(StatisticsPublicationProgress {
+            progress: StatisticsPublicationProgress {
                 started: false,
                 ready: None,
                 close: None,
-            }),
+            },
         }
     }
 
@@ -218,11 +218,10 @@ impl StatisticsPublicationSource {
         let ready = match self.journal.project_retained_committed_frontier(report) {
             RetainedPublicationProjection::Committed {
                 effect,
-                receipt,
+                receipt: (),
                 finalization,
             } => StatisticsPublicationReady::Committed {
                 effect,
-                receipt,
                 finalization,
             },
             RetainedPublicationProjection::Settled(outcome) => {
@@ -279,8 +278,7 @@ impl StatisticsPublicationSource {
                     cleanup: previous,
                 },
             )) => {
-                // The original runner's typed fact, not cancellation or an
-                // empty receipt, proves ownership of the uncommitted objects.
+                // The original verdict proves ownership of the uncommitted objects.
                 let cleanup = self
                     .operation
                     .cleanup_in(crate::commit::model::CleanupScope::EntireOperation, current)
@@ -362,20 +360,19 @@ pub(super) fn geometry(
     future_bytes: usize,
 ) -> Result<ConnectorMetadataMaintenanceIoGeometry, ConnectorError> {
     let io = OperationLimits::default().io_requests as usize;
+    // A prepared session holds either a terminal verdict or the active source,
+    // including its progress, in a single allocation.
+    let publication = std::mem::size_of::<StatisticsPublicationSource>()
+        .max(std::mem::size_of::<ExternalMutationOutcome<()>>());
     let headers = std::mem::size_of::<IcebergStatisticsCollectionSession>()
-        .checked_add(std::mem::size_of::<StatisticsPublicationProgress>())
+        .checked_add(publication)
         .and_then(|n| n.checked_add(ConnectorStatisticsSession::session_backing_bytes()))
         .and_then(|n| n.checked_add(std::mem::size_of::<StatisticsDraftPreparer>()))
         .and_then(|n| n.checked_add(std::mem::size_of::<CatalogPublisher>()))
+        .and_then(|n| n.checked_add(PublicationJournal::<()>::prepared_publisher_backing_bytes()))
         .and_then(|n| {
             n.checked_add(
-                PublicationJournal::<StatisticsReceipt>::prepared_publisher_backing_bytes(),
-            )
-        })
-        .and_then(|n| {
-            n.checked_add(
-                std::mem::size_of::<Projection>()
-                    + std::mem::size_of::<PublicationJournal<StatisticsReceipt>>(),
+                std::mem::size_of::<Projection>() + std::mem::size_of::<PublicationJournal<()>>(),
             )
         })
         .and_then(|n| n.checked_add(future_bytes))
@@ -387,20 +384,12 @@ pub(super) fn geometry(
             }
             n.checked_add(bytes(ScopedStatisticsPublisher::preflight_original))
         })
-        .and_then(|n| {
-            n.checked_add(
-                PublicationJournal::<StatisticsReceipt>::prepared_preflight_future_bytes(),
-            )
-        })
+        .and_then(|n| n.checked_add(PublicationJournal::<()>::prepared_preflight_future_bytes()))
         .and_then(|n| n.checked_add(super::scoped_cpu::known_source_bytes().ok()?))
         .and_then(|n| n.checked_add(std::mem::size_of::<ScopedStatisticsPublisher>()))
         .and_then(|n| n.checked_add(IcebergCommitOperation::fixed_backing_bytes().ok()?))
-        .and_then(|n| n.checked_add(PublicationJournal::<StatisticsReceipt>::fixed_backing_bytes()))
-        .and_then(|n| {
-            n.checked_add(
-                PublicationJournal::<StatisticsReceipt>::retained_evidence_backing_bytes(),
-            )
-        })
+        .and_then(|n| n.checked_add(PublicationJournal::<()>::fixed_backing_bytes()))
+        .and_then(|n| n.checked_add(PublicationJournal::<()>::retained_evidence_backing_bytes()))
         .and_then(|n| {
             n.checked_add(
                 crate::fs_io::governed_writer_backing_bytes()
@@ -432,7 +421,7 @@ pub(super) fn geometry(
 struct ScopedStatisticsPublisher {
     inner: Arc<dyn crate::commit::attempt::prepared::PublicationPreparer>,
     projection: Projection,
-    journal: PublicationJournal<StatisticsReceipt>,
+    journal: PublicationJournal<()>,
     cpu: std::sync::Weak<dyn novarocks_connector_api::connector::StatisticsCpuPort>,
     pending: std::sync::Mutex<Option<Arc<super::scoped_cpu::StatisticsCpuOriginal>>>,
 }

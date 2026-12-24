@@ -93,14 +93,14 @@ pub use type_projection::{
 pub use value::{
     ConnectorValue, ConnectorValueRef, ConnectorValueType, MAX_CONNECTOR_DECIMAL_PRECISION,
 };
-pub use write::{ConnectorWriteFieldToken, MAX_CONNECTOR_WRITE_TARGETS, WriteTargetOrdinal};
+pub use write::{ConnectorWriteFieldToken, WriteTargetOrdinal};
 pub use write_input::{
     ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldRef, ConnectorWriteInput,
     ConnectorWriteInputRef, ConnectorWriteInputShape, validate_write_input_projection_observed,
     write_field_matches_execution_type_observed, write_input_projection_identity_observed,
 };
 pub use write_layout::ConnectorWriteLayoutRecipeDraft;
-pub use write_recipe::{ConnectorWriteRecipeDraft, MAX_CONNECTOR_WRITER_HANDLE_BYTES};
+pub use write_recipe::ConnectorWriteRecipeDraft;
 pub use write_schema::*;
 
 pub use scan::{

@@ -385,11 +385,7 @@ pub(crate) fn prepare_row_mutation(
     let match_source_schema = projected_schema(&match_source_payload, &[])?;
     let match_source = ConnectorTableHandle::try_new(
         owner.catalog_name.clone(),
-        encode_payload(
-            &match_source_payload,
-            "row-mutation match source",
-            request.context.max_handle_payload_bytes(),
-        )?,
+        encode_payload(&match_source_payload, "row-mutation match source")?,
     )?;
     let target_width = u32::try_from(canonical_fields.len()).map_err(|_| layout_overflow())?;
     let after_start = target_start
@@ -694,8 +690,6 @@ mod tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             novarocks_resource_api::stop::StopSource::new().view(),
-            16 * 1024,
-            64 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request context")

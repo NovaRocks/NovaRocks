@@ -1141,6 +1141,17 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             .clone()
     }
 
+    /// Facts frozen before send for a possible application. Reading these
+    /// to locate the target for attribution does not establish a commit.
+    pub(crate) fn entry_applied_facts(&self, entry: JournalEntryRef) -> Option<R> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .entries
+            .get(&entry.0)
+            .map(|entry| entry.checked.receipts.applied.clone())
+    }
+
     pub(crate) fn entry_descriptor(
         &self,
         entry_ref: JournalEntryRef,
@@ -2842,8 +2853,6 @@ mod tests {
                 ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(60),
                     stop.view(),
-                    64 * 1024,
-                    1024 * 1024,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap(),
@@ -3113,8 +3122,6 @@ mod tests {
         let preparation = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             StopSource::new().view(),
-            64,
-            128,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -4093,8 +4100,7 @@ mod tests {
                 .process_local_payload()
                 .is_none()
         );
-        let wire = evidence.try_to_wire_v1().unwrap();
-        let decoded = ExternalMutationEvidence::try_from_wire_v1(&wire).unwrap();
+        let decoded = evidence.without_process_local_payload();
         assert_eq!(decoded, evidence);
         assert!(
             PublicationJournal::<String>::from_evidence(&decoded)

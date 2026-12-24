@@ -661,6 +661,7 @@ Iceberg insert, update, merge, and write-side value adaptation
 **System primary**
 
 - `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/iceberg-large-schema-statements` · [definition](../system-test-runner/src/scenarios/iceberg_large_schema.rs)
 
 **System secondary**
 
@@ -773,6 +774,7 @@ Iceberg commit validation, conflict handling, and snapshot publication
 **SQL primary**
 
 - `sql-case:iceberg-publication/append_reprepare`
+- `sql-case:iceberg-publication/branch_delete_lost_reply`
 - `sql-case:iceberg-publication/ctas_contracts`
 - `sql-case:iceberg-publication/ctas_publication_failures`
 - `sql-case:iceberg-publication/dangling_dv`
@@ -834,6 +836,7 @@ Iceberg scan results, lineage, and data decoding
 
 - `system-scenario:auth-g2/change-window` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:auth-g2/metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/iceberg-large-schema-statements` · [definition](../system-test-runner/src/scenarios/iceberg_large_schema.rs)
 
 ### `iceberg.refs`
 

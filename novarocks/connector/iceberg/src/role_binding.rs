@@ -576,14 +576,14 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
+    use novarocks_connector_api::connector::ConnectorWriteHandleWireEncoder;
     use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogProperty, CatalogVersion};
     use novarocks_fs::{
         FileCancellation, FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner,
     };
     use novarocks_rpc_codec::FieldPath;
     use novarocks_rpc_codec::connector_write::{
-        ConnectorWriteFragmentDecoder, ConnectorWriteFragmentEncoder, ConnectorWriteHandleDecoder,
-        ConnectorWriteHandleEncoder, ValidatedCommitFragment, ValidatedWriterHandle,
+        ConnectorWriteFragmentDecoder, ConnectorWriteFragmentEncoder, ValidatedCommitFragment,
     };
 
     use crate::commit::write_stack::domain::{
@@ -713,14 +713,11 @@ mod tests {
             normalized.connector_name().clone(),
         ));
         let raw = encoder
-            .encode_writer_handle(&adapter.wrap_writer_handle(writer_handle()))
+            .encode_writer_handle_payload(&adapter.wrap_writer_handle(writer_handle()))
             .expect("encode a writer handle for this generation");
         let decoded = write
             .handle_decoder()
-            .decode_writer_handle(
-                &ValidatedWriterHandle::parse(raw, FieldPath::root("writer_handle"))
-                    .expect("canonical carrier"),
-            )
+            .decode_writer_handle_payload(&raw)
             .expect("decode a writer handle for this generation");
         assert_eq!(
             adapter
@@ -997,9 +994,12 @@ mod tests {
         ));
         let raw = write
             .handle_encoder()
-            .encode_writer_handle(&adapter.wrap_writer_handle(writer_handle()))
+            .encode_writer_handle_payload(&adapter.wrap_writer_handle(writer_handle()))
             .expect("the coordinator encodes its own generation's handle");
-        assert!(ValidatedWriterHandle::parse(raw, FieldPath::root("writer_handle")).is_ok());
+        assert_eq!(
+            raw.header().category(),
+            novarocks_connector_types::ConnectorCodecCategory::WriteHandle
+        );
 
         let encoder = IcebergWriteFragmentEncoder::new(adapter.clone());
         let raw = encoder

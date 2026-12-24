@@ -220,12 +220,14 @@ mod tests {
                         ConnectorCodecCategory::WriteHandle,
                     ),
                     payload.payload().clone(),
-                );
+                )
+                .into();
             } else {
                 payload = ConnectorEncodedPayload::new(
                     payload.header().clone(),
                     bytes::Bytes::from_static(b"canonical writer"),
-                );
+                )
+                .into();
             }
             ConnectorWriteRecipeDraft::try_new(binding, payload, input)
                 .map_err(PureConnectorCompileError::Connector)

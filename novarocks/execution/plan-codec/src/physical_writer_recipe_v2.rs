@@ -1216,7 +1216,7 @@ fn decode_writer_recipes_core<H, F: ValueSchemaCreationFactory<H>>(
             )),
             work,
         )?;
-        let payload = context.payloads.payload_observed(
+        let payload = context.payloads.shared_payload_observed(
             definition
                 .handle_payload_id
                 .expect("preflight required payload ID"),
@@ -1265,7 +1265,7 @@ fn decode_writer_recipes_core<H, F: ValueSchemaCreationFactory<H>>(
             )
             .map_err(created_failure)?
         } else {
-            ConnectorWriteRecipeDraft::try_new_from_borrowed_input_observed(
+            ConnectorWriteRecipeDraft::try_new_from_shared_payload_observed(
                 connector,
                 payload,
                 &input,

@@ -4555,7 +4555,6 @@ dependencies = [
  "novarocks-mv-functions",
  "novarocks-numeric-functions",
  "novarocks-physical-plan",
- "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-scalar-types",
  "novarocks-sql-parser",

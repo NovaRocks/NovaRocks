@@ -191,7 +191,6 @@ pub(crate) async fn prepare_analysis(
                     (target, mode)
                 }
             };
-            seal_analysis_write_targets(&input.session)?;
             let routes = incremental_change_stream_routes(
                 &input.session,
                 &crate::catalog_application::resolver::ResolvedTableTarget {
@@ -263,7 +262,6 @@ pub(crate) async fn prepare_analysis(
                 super::first_refresh_staging::sole_publication_write_target(&input.session)
                     .map_err(contract_error)?;
             let ordinal = write_target.ordinal();
-            seal_analysis_write_targets(&input.session)?;
             let write_binding = admit_session_connector_write_target(
                 &bindings,
                 novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity::try_new(
@@ -462,7 +460,6 @@ pub(crate) async fn prepare_analysis(
                     mode == novarocks_mv::product::MvIncrementalWriteMode::RowDelta,
                 )
                 .map_err(contract_error)?;
-            seal_analysis_write_targets(&input.session)?;
             let target = crate::catalog_application::resolver::ResolvedTableTarget {
                 connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
                 catalog: request.target_catalog,
@@ -586,68 +583,4 @@ fn validate_target(
         ));
     }
     Ok(())
-}
-
-/// Validate the same session's actual sealed recipes before analysis consumes
-/// their ordinals. The original Connector refusal remains a Connector failure.
-fn seal_analysis_write_targets(session: &ConnectorWriteSession) -> Result<(), MvApplicationError> {
-    session.seal_write_targets().map_err(connector_error)?;
-    Ok(())
-}
-
-#[cfg(test)]
-mod original_failure_tests {
-    use super::*;
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-    use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
-
-    #[test]
-    fn actual_session_seal_refusal_keeps_its_connector_fact_and_one_received_cause() {
-        use crate::query_execution::write_session::tests::{fixture_with_outcome, known_committed};
-        // The real session encoder and single-handle author refuse this value;
-        // no simulated SQL/control error stands in for the Connector request.
-        let fixture = fixture_with_outcome(
-            1,
-            novarocks_connector_types::MAX_CONNECTOR_WRITER_HANDLE_BYTES + 1,
-            known_committed(),
-        );
-        let error = seal_analysis_write_targets(&fixture.session)
-            .expect_err("the original writer-handle author must refuse the oversized recipe");
-        let cause = error
-            .original_failure()
-            .expect("actual Connector refusal is retained")
-            .clone();
-        let connector = cause
-            .downcast_ref::<ConnectorError>()
-            .expect("the first capture owns the actual ConnectorError");
-        assert_eq!(connector.kind(), ConnectorErrorKind::ResourceExhausted);
-        assert_eq!(cause.failure_fact(), connector.failure_fact());
-        assert_eq!(cause.failure_fact().class(), FailureClass::Resource);
-        assert_eq!(
-            error.kind(),
-            crate::mv::domain::application::MvApplicationErrorKind::Engine
-        );
-        assert_eq!(error.compile_control_error(), None);
-        let received = error.clone();
-        assert_eq!(received.original_failure(), Some(&cause));
-        assert_eq!(
-            std::error::Error::source(&received)
-                .and_then(|source| source.downcast_ref::<SharedFailureCause>()),
-            Some(&cause)
-        );
-        assert_eq!(
-            received.original_failure().unwrap().failure_fact(),
-            connector.failure_fact()
-        );
-        let recorded = fixture.recorded.lock().unwrap();
-        assert_eq!(recorded.begin, 1);
-        assert_eq!(recorded.finish, 0);
-        assert_eq!(recorded.abort, 0);
-        drop(recorded);
-        fixture
-            .session
-            .abort_for_test(crate::query_execution::write_session::tests::request_context())
-            .expect("retire the same original uncommitted session");
-        assert_eq!(fixture.recorded.lock().unwrap().abort, 1);
-    }
 }

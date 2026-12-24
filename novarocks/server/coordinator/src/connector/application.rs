@@ -69,22 +69,16 @@ pub(crate) fn query_connector_request_context(
     cancellation: novarocks_query::cancellation::QueryCancellationView,
     identity: novarocks_connector_types::OperationIdentity,
 ) -> Result<ConnectorRequestContext, String> {
-    ConnectorRequestContext::try_new(
-        deadline,
-        cancellation.stop_token(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-        identity,
-    )
-    .map(|request| match request.initiation() {
-        ConnectorRequestInitiation::Statement => {
-            request.with_statement_publication(cancellation.publication().map(|original| {
-                Arc::new(QueryPublication(original)) as Arc<dyn ConnectorPublicationAuthority>
-            }))
-        }
-        ConnectorRequestInitiation::Background => request,
-    })
-    .map_err(|error| error.to_string())
+    ConnectorRequestContext::try_new(deadline, cancellation.stop_token(), identity)
+        .map(|request| match request.initiation() {
+            ConnectorRequestInitiation::Statement => {
+                request.with_statement_publication(cancellation.publication().map(|original| {
+                    Arc::new(QueryPublication(original)) as Arc<dyn ConnectorPublicationAuthority>
+                }))
+            }
+            ConnectorRequestInitiation::Background => request,
+        })
+        .map_err(|error| error.to_string())
 }
 
 pub(crate) fn background_request_context(
@@ -93,8 +87,6 @@ pub(crate) fn background_request_context(
     ConnectorRequestContext::try_new(
         ungoverned_connector_deadline(),
         stop,
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::OperationIdentity::Background,
     )
 }
@@ -106,8 +98,6 @@ pub fn connector_request_context(
     ConnectorRequestContext::try_new(
         ungoverned_connector_deadline(),
         stop,
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .map_err(|error| error.to_string())
@@ -595,10 +585,7 @@ pub fn acquire_metadata_planning_pin(
 
 #[cfg(test)]
 mod source_value_type_tests {
-    use super::{
-        sql_column_from_connector_binding, sql_columns_from_connector_metadata,
-        test_request_context,
-    };
+    use super::{sql_column_from_connector_binding, sql_columns_from_connector_metadata};
     use arrow::datatypes::{DataType, Field, Schema};
     use novarocks_catalog_types::schema::{ColumnDefault, SqlType};
     use novarocks_connector_types::{
@@ -746,7 +733,6 @@ mod source_value_type_tests {
             vec![],
             vec![],
             vec![],
-            test_request_context().max_total_payload_bytes(),
         )
         .unwrap();
         let historical = ConnectorTablePlanningFacts::try_new_snapshot_source(
@@ -754,7 +740,6 @@ mod source_value_type_tests {
             current.column_facts().to_vec(),
             vec![],
             vec![],
-            test_request_context().max_total_payload_bytes(),
         )
         .unwrap();
         let selected_catalog_name = CatalogName::parse("test").unwrap();
@@ -838,15 +823,9 @@ mod source_value_type_tests {
             .with_write_default(Some(default))
         })
         .collect();
-        let planning = ConnectorTablePlanningFacts::try_new(
-            &source,
-            declarations,
-            vec![],
-            vec![],
-            vec![],
-            test_request_context().max_total_payload_bytes(),
-        )
-        .unwrap();
+        let planning =
+            ConnectorTablePlanningFacts::try_new(&source, declarations, vec![], vec![], vec![])
+                .unwrap();
         let selected_catalog_name = CatalogName::parse("test").unwrap();
         let metadata = crate::connector::schema_creation::declared_test_metadata(
             ConnectorTableMetadataHeader {

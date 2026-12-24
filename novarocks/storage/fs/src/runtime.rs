@@ -335,9 +335,7 @@ mod tests {
 
     use super::*;
     use novarocks_connector_api::connector::ConnectorRequestContext;
-    use novarocks_connector_types::{
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+
     use novarocks_resource_api::stop::StopSource;
 
     #[test]
@@ -346,8 +344,6 @@ mod tests {
         let request = ConnectorRequestContext::try_new(
             admitted,
             StopSource::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request");

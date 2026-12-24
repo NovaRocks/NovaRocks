@@ -114,9 +114,9 @@ use arrow::record_batch::RecordBatch;
 
 use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_api::connector::write_stack::{
-    ConnectorOpenWriterRequest, ConnectorWriteExecution, ConnectorWriterHandle,
-    WRITE_RELATION_COLUMN_COUNT, WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_ROW_COUNT_INDEX,
-    WriterRowKind, row_count_to_wire, target_ordinal_to_wire,
+    ConnectorOpenWriterRequest, ConnectorWriteExecution, WRITE_RELATION_COLUMN_COUNT,
+    WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_ROW_COUNT_INDEX, WriterRowKind,
+    row_count_to_wire, target_ordinal_to_wire,
 };
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_functions::selected_copy::null_array_buffer_capacity;
@@ -162,7 +162,7 @@ struct TableWriterPlan {
     resource_factory: Option<WriterResourceFactory>,
     physical_written_bytes: Option<novarocks_connector_api::connector::ConnectorIoBytes>,
     position_shards: Option<Arc<crate::exec::node::table_writer::PositionShardWriterSources>>,
-    handle: ConnectorWriterHandle,
+    prepared: novarocks_connector_api::connector::write_stack::ConnectorPreparedWriter,
     target: WriteTargetOrdinal,
     execution: Arc<dyn ConnectorWriteExecution>,
     expected_schema: arrow::datatypes::SchemaRef,
@@ -229,7 +229,7 @@ impl TableWriterOperatorFactory {
         binding: &TableWriterRuntimeBinding,
         work_pages: WorkPages,
     ) -> ExecutionResult<Self> {
-        if binding.execution.catalog_handle() != binding.handle.binding().catalog_handle() {
+        if binding.execution.catalog_handle() != binding.handle().binding().catalog_handle() {
             return Err(writer_contract(
                 "table writer catalog handle does not match its query-leased write execution",
             ));
@@ -265,7 +265,7 @@ impl TableWriterOperatorFactory {
                 partial_columns: partial_columns.into(),
                 physical_written_bytes: binding.physical_written_bytes.clone(),
                 position_shards: binding.position_shards.clone(),
-                handle: binding.handle.clone(),
+                prepared: binding.prepared.clone(),
                 target,
                 execution: Arc::clone(&binding.execution),
                 expected_schema,
@@ -367,7 +367,7 @@ impl TableWriterOperatorFactory {
             physical_written_bytes: physical_written_bytes
                 .as_ref()
                 .map(novarocks_connector_api::connector::ConnectorIoBytes::recorder),
-            handle: plan.handle.clone(),
+            prepared: plan.prepared.clone(),
             target: plan.target,
             expected_schema: Arc::clone(&plan.expected_schema),
             physical,

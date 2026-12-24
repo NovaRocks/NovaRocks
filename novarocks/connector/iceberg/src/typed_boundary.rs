@@ -4860,10 +4860,7 @@ mod attempt_access_tests {
     use std::sync::{Arc, Weak};
     use std::time::{Duration, Instant};
 
-    use novarocks_connector_types::{
-        CatalogHandle, CatalogName, CatalogVersion, ConnectorName,
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
     use super::*;
@@ -4887,8 +4884,6 @@ mod attempt_access_tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             resources.stop.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("attempt context")
@@ -5826,8 +5821,6 @@ mod prepared_source_relation_tests {
         let context = ConnectorRequestContext::try_new(
             Instant::now() + std::time::Duration::from_secs(30),
             novarocks_resource_api::stop::StopSource::new().view(),
-            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -5995,7 +5988,6 @@ mod prepared_source_relation_tests {
                 crate::file_reader::execution_payload::encode_payload(
                     &match_source,
                     "test match source",
-                    novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
                 )
                 .unwrap(),
             )

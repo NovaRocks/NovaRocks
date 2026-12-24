@@ -586,9 +586,7 @@ impl PreparedLogicalComputation {
 #[cfg(test)]
 mod initial_reservation_tests {
     use super::*;
-    use novarocks_connector_types::{
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+
     use novarocks_execution_types::{AttemptId, QueryProcessNamespace};
     use novarocks_query::{
         api::{LogicalBackendOpenRequest, LogicalExecutionBackendPort},
@@ -633,8 +631,6 @@ mod initial_reservation_tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             StopSource::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()

@@ -711,8 +711,7 @@ mod unified_tests {
                 Bytes::from_static(b"orders"),
             )
             .expect("table handle"),
-            data_version: StatisticsDataVersion::try_new(Bytes::from_static(b"data-v1"))
-                .expect("data version"),
+            data_version: StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
         });
         binding.admission = QueryTableBindingAdmission::Exact(planning_pin);
         binding
@@ -740,8 +739,6 @@ mod unified_tests {
         ConnectorRequestContext::try_new(
             deadline,
             stop.view(),
-            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request context")

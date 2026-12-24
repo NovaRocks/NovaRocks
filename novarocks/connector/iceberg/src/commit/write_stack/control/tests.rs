@@ -152,3 +152,102 @@ fn write_statistics_keeps_frozen_domains_independently_of_source_tags() {
         assert_eq!(forged.metadata()[NR_LOGICAL_TYPE_KEY], wrong_tag);
     }
 }
+
+// Observe the private session's (target, identity) contract and the actual Puffin contents.
+#[tokio::test]
+async fn write_statistics_merge_target_sketches_into_one_blob_per_field() {
+    use crate::commit::write_stack::domain::{
+        IcebergFrozenRewriteBranchInput, IcebergSealedWriteTarget, IcebergSessionFacts,
+        IcebergWriteBranch, IcebergWriteCommitSession, IcebergWriteFlavor, IcebergWriteSessionId,
+    };
+    use crate::commit::write_stack::test_support::table_facts;
+    use crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1;
+    use crate::stats_loader::StatsLoader;
+    use novarocks_connector_api::connector::{
+        ConnectorWriteAdmissionPurpose, StatisticsArtifactDraft, StatisticsArtifactIdentity,
+        write_stack::WriteStatisticsArtifact,
+    };
+    use novarocks_connector_types::{ConnectorErrorKind, WriteTargetOrdinal};
+    use novarocks_iceberg_functions::estimate_compact_theta;
+
+    let target = |id| WriteTargetOrdinal::try_new(id).unwrap();
+    let identity =
+        StatisticsArtifactIdentity::try_new(vec![7], APACHE_DATASKETCHES_THETA_V1).unwrap();
+    let mut facts =
+        IcebergSessionFacts::ordinary(ConnectorWriteAdmissionPurpose::OrdinaryDml, None);
+    facts.rewrite_inputs = vec![IcebergFrozenRewriteBranchInput::default(); 6];
+    let handle = IcebergWriteCommitSession::try_new_sealed(
+        IcebergWriteSessionId::new(),
+        table_facts(),
+        IcebergWriteFlavor::DistributedRewrite,
+        facts,
+        (0..6)
+            .map(|id| IcebergSealedWriteTarget::new(target(id), IcebergWriteBranch::Data))
+            .collect(),
+    )
+    .unwrap()
+    .with_statistics_expectations([0, 5].map(|id| (target(id), vec![identity.clone()])).into())
+    .unwrap();
+    let artifact = |id, values| {
+        WriteStatisticsArtifact::new(
+            target(id),
+            StatisticsArtifactDraft::from_identity(
+                identity.clone(),
+                theta(values),
+                Default::default(),
+            )
+            .unwrap(),
+        )
+    };
+    let first = artifact(0, [1, 2]);
+    for invalid in [
+        vec![first.clone()],
+        vec![first.clone(), artifact(0, [2, 3])],
+    ] {
+        let error = super::validate_statistics_artifacts(&handle, &invalid).unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+    }
+    let merged =
+        super::validate_statistics_artifacts(&handle, &[first, artifact(5, [2, 3])]).unwrap();
+    let io = crate::iceberg::io::FileIO::new_with_memory();
+    let file = crate::stats_assembler::write_puffin_artifacts(
+        &io,
+        "memory://warehouse/merged.puffin",
+        17,
+        1,
+        &merged,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert_eq!(file.blob_metadata.len(), 1);
+    assert_eq!(StatsLoader::load_ndv_from_metadata(&file).unwrap()[&7], 3.0);
+    let bodies = StatsLoader::load_theta_bodies_from_file(&file.statistics_path, &io)
+        .await
+        .unwrap();
+    assert_eq!(bodies.len(), 1);
+    assert_eq!(estimate_compact_theta(&bodies[&7]).unwrap(), 3.0);
+}
+
+fn theta(values: [i32; 2]) -> bytes::Bytes {
+    use arrow::array::{ArrayRef, BinaryArray, Int32Array};
+    use novarocks_functions::{AggregateInputBatch, TypedAggregateFamily, TypedAggregateKernel};
+    let family = novarocks_iceberg_functions::IcebergThetaAggregateFamily::try_new().unwrap();
+    let signature = family.resolve_signature(&[DataType::Int32]).unwrap();
+    let kernel = family.prepare(&signature, &Default::default()).unwrap();
+    let input: ArrayRef = Arc::new(Int32Array::from_iter_values(values));
+    let batch = AggregateInputBatch::try_new(Some(&input), input.len()).unwrap();
+    let update = kernel.prepare_update(&batch).unwrap();
+    let mut state = kernel.create_state().unwrap();
+    for row in 0..input.len() {
+        kernel.update_row(&mut state, &update, row).unwrap();
+    }
+    let result = kernel.build_final(std::iter::once(&state)).unwrap();
+    bytes::Bytes::copy_from_slice(
+        result
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .unwrap()
+            .value(0),
+    )
+}

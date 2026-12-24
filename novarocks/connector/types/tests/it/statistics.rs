@@ -17,95 +17,108 @@
 
 use bytes::Bytes;
 use novarocks_connector_types::{
-    ConnectorErrorKind, MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_METRICS,
-    MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES, StatisticsDataVersion, StatisticsEvidenceRevision,
-    StatisticsMetric, StatisticsMetricRequest,
+    ConnectorErrorKind, StatisticsColumnSelection, StatisticsDataVersion,
+    StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricRequest, StatisticsMetricValue,
 };
 use std::sync::Arc;
 
 #[test]
-fn statistics_tokens_are_bounded_and_redacted() {
-    let version = StatisticsDataVersion::try_new(Bytes::from_static(b"snapshot-42"))
-        .expect("bounded data version");
-    let revision = StatisticsEvidenceRevision::try_new(Bytes::from_static(b"puffin-42"))
-        .expect("bounded evidence revision");
+fn opaque_statistics_values_preserve_all_bytes_and_redact_tokens() {
+    let data = Bytes::from("snapshot-42".repeat(8_192));
+    let evidence = Bytes::from("puffin-42".repeat(8_192));
+    let version = StatisticsDataVersion::new(data.clone());
+    let revision = StatisticsEvidenceRevision::new(evidence.clone());
+    assert_eq!(version.as_bytes(), &data);
+    assert_eq!(revision.as_bytes(), &evidence);
     let debug = format!("{version:?} {revision:?}");
     assert!(debug.contains("digest"));
     assert!(!debug.contains("snapshot-42"));
     assert!(!debug.contains("puffin-42"));
 
-    assert_eq!(
-        StatisticsDataVersion::try_new(Bytes::from(vec![
-            0;
-            MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES + 1
-        ]))
-        .expect_err("oversized token must fail")
-        .kind(),
-        ConnectorErrorKind::ResourceExhausted
+    use novarocks_connector_types::{
+        StatisticsBasisRelation, StatisticsMetricObservation, StatisticsMetricSource,
+        StatisticsNumericNature,
+    };
+    let metric = StatisticsMetricObservation::new(
+        StatisticsMetricValue::Bytes(evidence.clone()),
+        version,
+        StatisticsMetricSource::ConnectorArtifact,
+        StatisticsNumericNature::Exact,
+        StatisticsBasisRelation::Identical,
     );
+    assert_eq!(metric.value(), &StatisticsMetricValue::Bytes(evidence));
 }
 
 #[test]
-fn statistics_metric_request_requires_a_bounded_nonempty_typed_selection() {
+fn explicit_selection_preserves_order_and_spelling_and_rejects_case_duplicates() {
+    let columns = vec![Arc::from("V".repeat(90_000)), Arc::from("id")];
     assert_eq!(
-        StatisticsMetricRequest::try_new(vec![])
-            .expect_err("empty statistics request must fail")
-            .kind(),
-        ConnectorErrorKind::InvalidRequest
+        StatisticsColumnSelection::explicit(columns.clone()).unwrap(),
+        StatisticsColumnSelection::Explicit(columns),
     );
-    let bounded_wide_request = std::iter::once(StatisticsMetric::RowCount)
-        .chain(
-            (0..MAX_CONNECTOR_STATISTICS_COLUMNS).map(|index| StatisticsMetric::ThetaNdv {
-                column: Arc::from(format!("c{index}")),
-            }),
-        )
-        .collect();
-    StatisticsMetricRequest::try_new(bounded_wide_request)
-        .expect("one table metric plus the maximum column metrics must fit");
+    for columns in [
+        vec![],
+        vec![Arc::from("")],
+        vec![Arc::from("v"), Arc::from("V")],
+    ] {
+        assert_eq!(
+            StatisticsColumnSelection::explicit(columns)
+                .unwrap_err()
+                .kind(),
+            ConnectorErrorKind::InvalidRequest,
+        );
+    }
+}
 
-    let mut all_metrics_wide_request = Vec::with_capacity(1 + MAX_CONNECTOR_STATISTICS_METRICS);
-    all_metrics_wide_request.push(StatisticsMetric::RowCount);
-    for index in 0..MAX_CONNECTOR_STATISTICS_COLUMNS {
+#[test]
+fn statistics_request_preserves_table_metrics_and_every_ordered_column_metric() {
+    let mut metrics = vec![StatisticsMetric::RowCount, StatisticsMetric::DataFileBytes];
+    for index in (0..1_025).rev() {
         let column: Arc<str> = Arc::from(format!("c{index}"));
-        all_metrics_wide_request.extend([
+        metrics.extend([
             StatisticsMetric::NullCount {
-                column: Arc::clone(&column),
+                column: column.clone(),
             },
             StatisticsMetric::Minimum {
-                column: Arc::clone(&column),
+                column: column.clone(),
             },
             StatisticsMetric::Maximum {
-                column: Arc::clone(&column),
+                column: column.clone(),
             },
             StatisticsMetric::AverageSize {
-                column: Arc::clone(&column),
+                column: column.clone(),
             },
             StatisticsMetric::ThetaNdv { column },
         ]);
     }
-    StatisticsMetricRequest::try_new(all_metrics_wide_request)
-        .expect("every metric for the maximum column count must fit");
+    let request = StatisticsMetricRequest::try_new(metrics.clone()).unwrap();
+    assert_eq!(request.metrics(), metrics);
+}
 
-    let oversized_column_request = (0..=MAX_CONNECTOR_STATISTICS_COLUMNS)
-        .map(|index| StatisticsMetric::ThetaNdv {
-            column: Arc::from(format!("c{index}")),
-        })
-        .collect();
-    assert_eq!(
-        StatisticsMetricRequest::try_new(oversized_column_request)
-            .expect_err("oversized column metric request must fail")
-            .kind(),
-        ConnectorErrorKind::ResourceExhausted
-    );
-    assert_eq!(
-        StatisticsMetricRequest::try_new(vec![
-            StatisticsMetric::RowCount,
-            StatisticsMetric::RowCount,
-        ])
-        .expect_err("duplicate table metrics must fail")
-        .kind(),
-        ConnectorErrorKind::InvalidRequest
-    );
+#[test]
+fn statistics_metrics_must_be_nonempty_and_unique() {
+    let column = StatisticsMetric::Minimum {
+        column: Arc::from("v"),
+    };
+    for metrics in [
+        vec![],
+        vec![StatisticsMetric::RowCount, StatisticsMetric::RowCount],
+        vec![
+            StatisticsMetric::DataFileBytes,
+            StatisticsMetric::DataFileBytes,
+        ],
+        vec![column.clone(), column],
+        vec![StatisticsMetric::NullCount {
+            column: Arc::from(""),
+        }],
+    ] {
+        assert_eq!(
+            StatisticsMetricRequest::try_new(metrics)
+                .unwrap_err()
+                .kind(),
+            ConnectorErrorKind::InvalidRequest,
+        );
+    }
 }
 
 #[test]

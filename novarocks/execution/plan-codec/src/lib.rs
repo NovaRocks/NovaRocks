@@ -74,11 +74,8 @@ pub mod physical_writer_recipe_v2;
 pub mod physical_writer_schema_v2;
 pub mod resource_preflight_v2;
 mod runtime_filter_facts;
-mod sealed_write_targets;
 pub use runtime_filter_facts::runtime_filter_comparator_digest;
 pub mod value_type_table;
-
-pub use sealed_write_targets::SealedWriteTargets;
 
 // Refuse flags that would make capability reporting disagree with compiled seams.
 #[cfg(any(

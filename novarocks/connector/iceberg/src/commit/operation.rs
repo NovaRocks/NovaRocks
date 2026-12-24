@@ -789,8 +789,6 @@ impl IcebergCommitOperation {
         let mut request = match ConnectorRequestContext::try_new(
             deadline,
             stop.view(),
-            self.inner.request.max_handle_payload_bytes(),
-            self.inner.request.max_total_payload_bytes(),
             self.inner.request.identity().clone(),
         ) {
             Ok(request) => request,

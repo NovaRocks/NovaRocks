@@ -704,6 +704,7 @@ impl novarocks_connector_api::connector::write_stack::TypedConnectorWriteRuntime
 struct MergeSealedRecipes {
     adapter:
         novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter<MergeRecipeConnector>,
+    payloads: Vec<std::sync::Arc<novarocks_connector_types::ConnectorEncodedPayload>>,
     targets: Vec<novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan>,
 }
 impl MergeSealedRecipes {
@@ -723,6 +724,7 @@ impl MergeSealedRecipes {
             adapter: novarocks_connector_api::connector::write_stack::WriteRuntimeAdapter::new(
                 std::sync::Arc::new(connector),
             ),
+            payloads: Vec::new(),
             targets: Vec::new(),
         }
     }
@@ -774,6 +776,17 @@ impl MergeSealedRecipes {
                 input,
             ),
         );
+        let binding = self.adapter.binding();
+        self.payloads.push(std::sync::Arc::new(
+            novarocks_connector_types::ConnectorEncodedPayload::new(
+                novarocks_connector_types::ConnectorEnvelopeHeader::new(
+                    binding.connector_name().clone(),
+                    binding.catalog_handle().clone(),
+                    novarocks_connector_types::ConnectorCodecCategory::WriteHandle,
+                ),
+                bytes::Bytes::copy_from_slice(&ordinal.to_le_bytes()),
+            ),
+        ));
     }
     fn target(
         &self,
@@ -784,12 +797,11 @@ impl MergeSealedRecipes {
             .find(|target| target.ordinal().get() == ordinal)
             .expect("the original scripted target was sealed")
     }
-    fn payload(&self, ordinal: u32) -> novarocks_connector_types::ConnectorEncodedPayload {
-        crate::query_execution::package_writes::WriteRecipeSession::writer_handle_payload(
-            self,
-            self.target(ordinal).handle(),
-        )
-        .unwrap()
+    fn payload(
+        &self,
+        ordinal: u32,
+    ) -> std::sync::Arc<novarocks_connector_types::ConnectorEncodedPayload> {
+        self.payloads[ordinal as usize].clone()
     }
 }
 impl crate::query_execution::package_writes::WriteRecipeSession for MergeSealedRecipes {
@@ -800,19 +812,8 @@ impl crate::query_execution::package_writes::WriteRecipeSession for MergeSealedR
     }
     fn writer_handle_payload(
         &self,
-        handle: &novarocks_connector_api::connector::write_stack::ConnectorWriterHandle,
-    ) -> Result<novarocks_connector_types::ConnectorEncodedPayload, String> {
-        let ordinal = *self
-            .adapter
-            .writer_handle(handle)
-            .map_err(|error| error.to_string())?;
-        Ok(novarocks_connector_types::ConnectorEncodedPayload::new(
-            novarocks_connector_types::ConnectorEnvelopeHeader::new(
-                handle.binding().connector_name().clone(),
-                handle.binding().catalog_handle().clone(),
-                novarocks_connector_types::ConnectorCodecCategory::WriteHandle,
-            ),
-            bytes::Bytes::copy_from_slice(&ordinal.to_le_bytes()),
-        ))
+        ordinal: novarocks_connector_types::WriteTargetOrdinal,
+    ) -> Result<std::sync::Arc<novarocks_connector_types::ConnectorEncodedPayload>, String> {
+        Ok(self.payload(ordinal.get()))
     }
 }

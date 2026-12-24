@@ -122,10 +122,7 @@ pub(crate) fn prepare_iceberg_execution_binding(
 mod tests {
     use std::time::{Duration, Instant};
 
-    use novarocks_connector_types::{
-        CatalogName, ConnectorName, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+    use novarocks_connector_types::{CatalogName, ConnectorName};
 
     use super::*;
 
@@ -138,8 +135,6 @@ mod tests {
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             novarocks_resource_api::stop::StopSource::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("valid request context");

@@ -2380,7 +2380,10 @@ pub(crate) mod tests {
         ConnectorOpenWriterRequest {
             physical_written_bytes: None,
             resources: None,
-            handle: writer_handle(),
+            prepared: novarocks_connector_api::connector::write_stack::ConnectorPreparedWriter::new(
+                writer_handle(),
+                (),
+            ),
             target: target(0),
             expected_schema: Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)])),
             physical:

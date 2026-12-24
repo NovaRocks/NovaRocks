@@ -24,7 +24,7 @@
 //! The coordinator owns the manifest and decides when a target is complete.
 
 use novarocks_connector_api::connector::write_stack::RootRowKind;
-use novarocks_connector_types::MAX_CONNECTOR_WRITE_TARGETS;
+use novarocks_connector_types::WriteTargetOrdinal;
 
 pub const WRITE_COMMIT_HEADER_BYTES: usize = 36;
 pub const DELETE_VERIFICATION_PAYLOAD_BYTES: usize = 40;
@@ -40,13 +40,12 @@ pub fn kind_from_wire(kind: i8) -> Result<RootRowKind, WriteCommitCodecError> {
         _ => Err(WriteCommitCodecError::Kind),
     }
 }
-/// `target_ordinal_from_wire`: non-negative and below the frozen target count.
+/// Share the signed relation range without allocating on a malformed record.
 fn valid_target(target: i32) -> Result<(), WriteCommitCodecError> {
-    if usize::try_from(target).is_ok_and(|target| target < MAX_CONNECTOR_WRITE_TARGETS) {
-        Ok(())
-    } else {
-        Err(WriteCommitCodecError::Target)
-    }
+    let value = u32::try_from(target).map_err(|_| WriteCommitCodecError::Target)?;
+    WriteTargetOrdinal::try_new(value)
+        .map(|_| ())
+        .map_err(|_| WriteCommitCodecError::Target)
 }
 const MAGIC: [u8; 4] = *b"PWC1";
 

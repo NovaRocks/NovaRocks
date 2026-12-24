@@ -53,8 +53,6 @@ const MAX_PARTITION_FIELDS: usize = 4_096;
 const MAX_TARGET_REFS: usize = 1_024;
 const MAX_MAIN_ANCESTORS: usize = 100_000;
 const MAX_MAINTENANCE_SNAPSHOTS: usize = 100_000;
-/// Two `i64` values per projected snapshot, charged against the request budget.
-const MAINTENANCE_SNAPSHOT_BYTES: usize = 16;
 
 /// The branch every Iceberg table has by default. A ref with any other name is
 /// a non-default reference as far as maintenance is concerned; this literal is
@@ -326,8 +324,6 @@ fn refresh_base_observation(
     context: &ConnectorRequestContext,
 ) -> Result<IcebergStorageRefreshBaseObservation, ConnectorError> {
     let object_id = iceberg_object_id_from_uuid(table.uuid().to_string())?;
-    let mut budget = 0_usize;
-    reserve_bytes(context, &mut budget, object_id.as_bytes().len())?;
     validate_context(context)?;
     Ok(IcebergStorageRefreshBaseObservation {
         object_id,
@@ -344,13 +340,11 @@ fn maintenance_metadata_observation(
             "Iceberg MV maintenance metadata exceeds the inspection snapshot limit",
         ));
     }
-    let mut budget = 0_usize;
     let mut snapshots = Vec::with_capacity(table.snapshots().len());
     // `snapshots()`, never `history()`: the snapshot log only records commits
     // to the default branch, so any snapshot reachable through another ref has
     // a real timestamp that the log simply does not carry.
     for snapshot in table.snapshots() {
-        reserve_bytes(context, &mut budget, MAINTENANCE_SNAPSHOT_BYTES)?;
         snapshots.push(IcebergStorageSnapshotInfo {
             snapshot_id: snapshot.snapshot_id(),
             timestamp_ms: snapshot.timestamp_ms(),
@@ -435,7 +429,6 @@ fn refresh_target_observation(
             "Iceberg MV refresh target partition spec exceeds the inspection field limit",
         ));
     }
-    let mut budget = 0_usize;
     let mut partition_fields = Vec::with_capacity(spec.fields().len());
     for field in spec.fields() {
         let source = schema.field_by_id(field.source_id).ok_or_else(|| {
@@ -444,8 +437,6 @@ fn refresh_target_observation(
                 field.name, field.source_id
             ))
         })?;
-        reserve(context, &mut budget, &field.name)?;
-        reserve(context, &mut budget, &source.name)?;
         partition_fields.push(IcebergStoragePartitionField {
             partition_field_id: field.field_id,
             partition_field_name: field.name.clone(),
@@ -463,7 +454,6 @@ fn refresh_target_observation(
     }
     let mut ref_snapshot_ids = BTreeMap::new();
     for (name, reference) in refs.iter() {
-        reserve(context, &mut budget, name)?;
         ref_snapshot_ids.insert(name.clone(), reference.snapshot_id);
     }
 
@@ -519,7 +509,6 @@ fn refresh_target_observation(
         .collect();
 
     let table_uuid = table.uuid().to_string();
-    reserve(context, &mut budget, &table_uuid)?;
     validate_context(context)?;
     Ok(IcebergStorageRefreshTargetObservation {
         table_uuid,
@@ -546,16 +535,12 @@ fn target_observation(
             "Iceberg MV target schema exceeds the inspection field limit",
         ));
     }
-    let mut budget = 0_usize;
     let fields = schema
         .as_struct()
         .fields()
         .iter()
         .map(|field| {
-            reserve(context, &mut budget, &field.name)?;
-            let source_type = project_source_type(&field.field_type, context, |bytes| {
-                reserve_bytes(context, &mut budget, bytes)
-            })?;
+            let source_type = project_source_type(&field.field_type, context)?;
             Ok(IcebergStorageTargetField {
                 field_id: field.id,
                 name: field.name.clone(),
@@ -578,8 +563,6 @@ fn target_observation(
                 field.name, field.source_id
             ))
         })?;
-        reserve(context, &mut budget, &field.name)?;
-        reserve(context, &mut budget, &source.name)?;
         partition_fields.push(IcebergStoragePartitionField {
             partition_field_id: field.field_id,
             partition_field_name: field.name.clone(),
@@ -589,7 +572,6 @@ fn target_observation(
         });
     }
     let table_uuid = table.uuid().to_string();
-    reserve(context, &mut budget, &table_uuid)?;
     validate_context(context)?;
     Ok(IcebergStorageTargetObservation {
         table_uuid,
@@ -728,7 +710,6 @@ fn selected_source_schema_observation(
             "source schema fields differ from the selected To projection",
         ));
     }
-    let mut budget = 0_usize;
     let mut fields = Vec::with_capacity(schema.as_struct().fields().len());
     for (ordinal, field) in schema.as_struct().fields().iter().enumerate() {
         validate_context(context)?;
@@ -755,10 +736,7 @@ fn selected_source_schema_observation(
                 "source schema field differs from its selected To declaration",
             ));
         }
-        reserve(context, &mut budget, &field.name)?;
-        let source_type = project_source_type(&field.field_type, context, |bytes| {
-            reserve_bytes(context, &mut budget, bytes)
-        })?;
+        let source_type = project_source_type(&field.field_type, context)?;
         fields.push(IcebergStorageSourceField {
             connector_field_id: Bytes::copy_from_slice(&field.id.to_be_bytes()),
             name: field.name.clone(),
@@ -775,7 +753,6 @@ fn selected_source_schema_observation(
         }
     }
     let uuid = table.uuid().to_string();
-    reserve(context, &mut budget, &uuid)?;
     validate_context(context)?;
     Ok(IcebergStorageSourceSchemaObservation {
         object_id: iceberg_object_id_from_uuid(uuid)?,
@@ -807,26 +784,17 @@ fn exact_schema_observation(
         table,
         Some(metadata_location),
     )?;
-    let mut budget = object_id.as_bytes().len();
-    reserve_bytes(context, &mut budget, metadata_version.payload().len())?;
     // Match the existing admitted metadata/CREATE identity encodings. These
     // bytes remain connector-owned; consumers only compare them for equality.
     let schema_version = exact_schema_version(target.schema_id);
     let partition_spec_version = exact_partition_spec_version(target.partition.target_spec_id);
     let sort_order_version = exact_sort_order_version(table.default_sort_order_id());
-    reserve_bytes(context, &mut budget, schema_version.len())?;
-    reserve_bytes(context, &mut budget, partition_spec_version.len())?;
-    reserve_bytes(context, &mut budget, sort_order_version.len())?;
     let fields = target
         .fields
         .into_iter()
         .enumerate()
         .map(|(ordinal, field)| {
             let connector_field_id = Bytes::copy_from_slice(&field.field_id.to_be_bytes());
-            reserve_bytes(context, &mut budget, 32)?;
-            reserve_bytes(context, &mut budget, connector_field_id.len())?;
-            reserve(context, &mut budget, &field.name)?;
-            reserve_bytes(context, &mut budget, field.source_type.retained_bytes())?;
             Ok((
                 u32::try_from(ordinal)
                     .map_err(|_| exhausted("MV physical field ordinal exceeds u32"))?,
@@ -840,11 +808,6 @@ fn exact_schema_observation(
         })
         .collect::<Result<Vec<_>, ConnectorError>>()?;
     let partition_fields = exact_partition_fields(&target.partition)?;
-    for field in &partition_fields {
-        reserve_bytes(context, &mut budget, 48)?;
-        reserve_bytes(context, &mut budget, field.partition_field_id().len())?;
-        reserve_bytes(context, &mut budget, field.source_target_field_id().len())?;
-    }
     validate_context(context)?;
     Ok(IcebergStorageExactSchemaObservation {
         object_id,
@@ -965,11 +928,6 @@ fn decoded_table_generation(
     let serialized = table_info.serialized_metadata.ok_or_else(|| {
         corrupt("Iceberg storage inspection handle has no serialized table metadata")
     })?;
-    if serialized.len() > context.max_total_payload_bytes() {
-        return Err(exhausted(
-            "Iceberg storage inspection metadata exceeds the request payload budget",
-        ));
-    }
     let table = crate::metadata_json::from_metadata_str(&serialized).map_err(|error| {
         corrupt(format!(
             "decode Iceberg storage inspection metadata: {error}"
@@ -1016,30 +974,6 @@ fn validate_context(context: &ConnectorRequestContext) -> Result<(), ConnectorEr
     Ok(())
 }
 
-fn reserve(
-    context: &ConnectorRequestContext,
-    budget: &mut usize,
-    value: &str,
-) -> Result<(), ConnectorError> {
-    reserve_bytes(context, budget, value.len())
-}
-
-pub(crate) fn reserve_bytes(
-    context: &ConnectorRequestContext,
-    budget: &mut usize,
-    additional: usize,
-) -> Result<(), ConnectorError> {
-    *budget = budget
-        .checked_add(additional)
-        .ok_or_else(|| exhausted("Iceberg storage inspection payload accounting overflowed"))?;
-    if *budget > context.max_total_payload_bytes() {
-        return Err(exhausted(
-            "Iceberg storage inspection facts exceed the request payload budget",
-        ));
-    }
-    Ok(())
-}
-
 fn iceberg_object_id_from_uuid(uuid: String) -> Result<ConnectorTableObjectId, ConnectorError> {
     ConnectorTableObjectId::try_new(Bytes::from(uuid)).map_err(|error| {
         ConnectorError::new(
@@ -1074,12 +1008,10 @@ mod tests {
 
     use super::*;
 
-    fn context(max_total_payload_bytes: usize) -> ConnectorRequestContext {
+    fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(10),
             novarocks_resource_api::stop::StopSource::new().view(),
-            max_total_payload_bytes.min(1024),
-            max_total_payload_bytes,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("context")
@@ -1093,6 +1025,18 @@ mod tests {
         format_version: FormatVersion,
         properties: HashMap<String, String>,
     ) -> TableMetadata {
+        metadata_at(
+            format_version,
+            properties,
+            "file:///storage-inspector-test".to_string(),
+        )
+    }
+
+    fn metadata_at(
+        format_version: FormatVersion,
+        properties: HashMap<String, String>,
+        location: String,
+    ) -> TableMetadata {
         let schema = Schema::builder()
             .with_fields(vec![
                 NestedField::required(1, "id", Type::Primitive(PrimitiveType::Long)).into(),
@@ -1104,7 +1048,7 @@ mod tests {
             schema,
             PartitionSpec::unpartition_spec().into_unbound(),
             SortOrder::unsorted_order(),
-            "file:///storage-inspector-test".to_string(),
+            location,
             format_version,
             properties,
         )
@@ -1115,9 +1059,25 @@ mod tests {
     }
 
     #[test]
+    fn visible_properties_preserve_large_locations_in_order() {
+        let location = format!("s3://lake/{}", "p".repeat(66 << 20));
+        let table = metadata_at(FormatVersion::V2, HashMap::new(), location.clone());
+        let properties =
+            crate::table_properties::table_definition_properties(&table, &context()).unwrap();
+        assert!(properties.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        let (_, value) = properties
+            .iter()
+            .find(|(name, _)| name == "location")
+            .unwrap();
+        assert!(
+            matches!(value, novarocks_connector_types::DdlPropertyValue::Varchar(path) if path == &location)
+        );
+    }
+
+    #[test]
     fn target_projection_preserves_field_identity_and_nullability() {
-        let observed = target_observation(&metadata(HashMap::new()), &context(4096))
-            .expect("target observation");
+        let observed =
+            target_observation(&metadata(HashMap::new()), &context()).expect("target observation");
         assert_eq!(observed.fields.len(), 2);
         assert_eq!(observed.fields[0].field_id, 1);
         assert_eq!(observed.fields[0].name, "id");
@@ -1138,7 +1098,7 @@ mod tests {
 
     #[test]
     fn create_source_projection_keeps_opaque_connector_field_ids() {
-        let observed = create_source_observation(&metadata(HashMap::new()), &context(4096))
+        let observed = create_source_observation(&metadata(HashMap::new()), &context())
             .expect("source observation");
         assert_eq!(observed.fields.len(), 2);
         assert_eq!(
@@ -1193,8 +1153,8 @@ mod tests {
     fn exact_schema_uses_the_same_metadata_version_as_document_observation() {
         let table = metadata(HashMap::new());
         let location = "file:///warehouse/db/t/metadata/v7.metadata.json";
-        let observed = exact_schema_observation(&table, Some(location), &context(4096)).unwrap();
-        let source = create_source_observation(&table, &context(4096)).unwrap();
+        let observed = exact_schema_observation(&table, Some(location), &context()).unwrap();
+        let source = create_source_observation(&table, &context()).unwrap();
         assert_eq!(
             observed.metadata_version,
             crate::document_storage::observation::committed_version_from_metadata(
@@ -1223,7 +1183,7 @@ mod tests {
         let later = exact_schema_observation(
             &table,
             Some("file:///warehouse/db/t/metadata/v8.metadata.json"),
-            &context(4096),
+            &context(),
         )
         .unwrap();
         assert_ne!(observed.metadata_version, later.metadata_version);
@@ -1271,10 +1231,8 @@ mod tests {
             .build()
             .unwrap()
             .metadata;
-        let before =
-            exact_schema_observation(&table, Some("file:///v1.json"), &context(4096)).unwrap();
-        let after =
-            exact_schema_observation(&sorted, Some("file:///v2.json"), &context(4096)).unwrap();
+        let before = exact_schema_observation(&table, Some("file:///v1.json"), &context()).unwrap();
+        let after = exact_schema_observation(&sorted, Some("file:///v2.json"), &context()).unwrap();
         assert_eq!(before.object_id, after.object_id);
         assert_eq!(before.schema_version, after.schema_version);
         assert_eq!(before.partition_spec_version, after.partition_spec_version);
@@ -1290,22 +1248,16 @@ mod tests {
     }
 
     #[test]
-    fn exact_schema_rejects_uncommitted_handles_and_budget_exhaustion() {
+    fn exact_schema_rejects_uncommitted_handles() {
         let table = metadata(HashMap::new());
         for location in [None, Some("")] {
             assert_eq!(
-                exact_schema_observation(&table, location, &context(4096))
+                exact_schema_observation(&table, location, &context())
                     .unwrap_err()
                     .kind(),
                 ConnectorErrorKind::CorruptData
             );
         }
-        assert_eq!(
-            exact_schema_observation(&table, Some("file:///v1.metadata.json"), &context(1))
-                .unwrap_err()
-                .kind(),
-            ConnectorErrorKind::ResourceExhausted
-        );
     }
 
     #[test]
@@ -1316,7 +1268,7 @@ mod tests {
         ] {
             let observed = target_observation(
                 &metadata_with_format(FormatVersion::V3, properties),
-                &context(4096),
+                &context(),
             )
             .expect("v3 target observation");
             assert!(observed.format_v3);
@@ -1335,7 +1287,7 @@ mod tests {
         .build()
         .unwrap()
         .metadata;
-        let observation = create_source_observation(&table, &context(4096)).unwrap();
+        let observation = create_source_observation(&table, &context()).unwrap();
         assert_eq!(observation.format_version, FormatVersion::V3);
         assert_eq!(observation.selected_snapshot_id, Some(11));
         assert!(!observation.selected_snapshot_has_row_range);
@@ -1354,7 +1306,7 @@ mod tests {
             HashMap::new(),
         );
         let observed =
-            refresh_base_observation(&table, &context(4096)).expect("refresh base observation");
+            refresh_base_observation(&table, &context()).expect("refresh base observation");
         assert_eq!(
             observed.object_id.as_bytes().as_ref(),
             table.uuid().to_string().as_bytes()
@@ -1476,8 +1428,7 @@ mod tests {
             .collect();
         assert_eq!(logged, vec![11]);
 
-        let observed =
-            maintenance_metadata_observation(&table, &context(4096)).expect("maintenance");
+        let observed = maintenance_metadata_observation(&table, &context()).expect("maintenance");
         assert_eq!(
             observed.snapshots,
             vec![
@@ -1505,7 +1456,7 @@ mod tests {
             HashMap::new(),
         );
         let observed =
-            maintenance_metadata_observation(&default_only, &context(4096)).expect("maintenance");
+            maintenance_metadata_observation(&default_only, &context()).expect("maintenance");
         assert_eq!(observed.non_default_reference_count, 0);
 
         let with_extra_refs = maintenance_metadata(
@@ -1522,16 +1473,15 @@ mod tests {
             ],
             HashMap::new(),
         );
-        let observed = maintenance_metadata_observation(&with_extra_refs, &context(4096))
-            .expect("maintenance");
+        let observed =
+            maintenance_metadata_observation(&with_extra_refs, &context()).expect("maintenance");
         assert_eq!(observed.non_default_reference_count, 2);
     }
 
     #[test]
     fn maintenance_projection_has_no_summary_counters_without_a_current_snapshot() {
         let table = maintenance_metadata(Vec::new(), HashMap::new());
-        let observed =
-            maintenance_metadata_observation(&table, &context(4096)).expect("maintenance");
+        let observed = maintenance_metadata_observation(&table, &context()).expect("maintenance");
         assert_eq!(observed.current_snapshot_id, None);
         assert!(observed.snapshots.is_empty());
         assert_eq!(observed.non_default_reference_count, 0);
@@ -1546,8 +1496,7 @@ mod tests {
             vec![SnapshotFixture::new(11, 1_700_000_001_000).on_main()],
             HashMap::new(),
         );
-        let observed =
-            maintenance_metadata_observation(&missing, &context(4096)).expect("maintenance");
+        let observed = maintenance_metadata_observation(&missing, &context()).expect("maintenance");
         assert_eq!(observed.total_data_files, None);
         assert_eq!(observed.total_delete_files, None);
         assert_eq!(observed.total_files_size_bytes, None);
@@ -1565,7 +1514,7 @@ mod tests {
             HashMap::new(),
         );
         let observed =
-            maintenance_metadata_observation(&unparsable, &context(4096)).expect("maintenance");
+            maintenance_metadata_observation(&unparsable, &context()).expect("maintenance");
         assert_eq!(observed.total_data_files, None);
         assert_eq!(observed.total_delete_files, None);
         assert_eq!(observed.total_files_size_bytes, None);
@@ -1582,8 +1531,7 @@ mod tests {
             ],
             HashMap::new(),
         );
-        let observed =
-            maintenance_metadata_observation(&valid, &context(4096)).expect("maintenance");
+        let observed = maintenance_metadata_observation(&valid, &context()).expect("maintenance");
         assert_eq!(observed.total_data_files, Some(42));
         assert_eq!(observed.total_delete_files, Some(7));
         assert_eq!(observed.total_files_size_bytes, Some(104_857_600));
@@ -1597,7 +1545,7 @@ mod tests {
                 .map(|(key, value)| (key.to_string(), value.to_string()))
                 .collect(),
         );
-        maintenance_metadata_observation(&table, &context(4096))
+        maintenance_metadata_observation(&table, &context())
             .expect("maintenance")
             .policy
     }

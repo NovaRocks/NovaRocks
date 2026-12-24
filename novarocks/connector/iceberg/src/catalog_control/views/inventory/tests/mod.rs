@@ -44,8 +44,6 @@ fn small_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         StopSource::new().view(),
-        64,
-        64,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
@@ -690,8 +688,6 @@ async fn listing_admission_distinguishes_per_page_and_original_deadlines() {
         ConnectorRequestContext::try_new(
             (Instant::now() + Duration::from_secs(300)).into_std(),
             stop.view(),
-            64,
-            64,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()

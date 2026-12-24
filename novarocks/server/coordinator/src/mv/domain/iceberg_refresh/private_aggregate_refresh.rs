@@ -1686,8 +1686,8 @@ mod distinct_repair_cost_tests {
 
     #[test]
     fn exact_to_manifest_count_requires_both_metrics_over_all_queried_rows() {
-        let current = StatisticsDataVersion::try_new(b"To".as_slice().into()).unwrap();
-        let stale = StatisticsDataVersion::try_new(b"From".as_slice().into()).unwrap();
+        let current = StatisticsDataVersion::new(b"To".as_slice().into());
+        let stale = StatisticsDataVersion::new(b"From".as_slice().into());
         let nulls = StatisticsMetric::NullCount {
             column: Arc::from("operand"),
         };
@@ -1715,7 +1715,7 @@ mod distinct_repair_cost_tests {
             }
             let evidence = StatisticsEvidence::try_new(
                 current.clone(),
-                StatisticsEvidenceRevision::try_new(b"metrics".as_slice().into()).unwrap(),
+                StatisticsEvidenceRevision::new(b"metrics".as_slice().into()),
                 coverage,
                 metrics,
             )

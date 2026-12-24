@@ -40,11 +40,6 @@ pub const MAX_MV_OBSERVATION_PARTITION_FIELDS: usize = 4_096;
 pub const MAX_MV_OBSERVATION_REFS: usize = 1_024;
 pub const MAX_MV_OBSERVATION_SNAPSHOTS: usize = 100_000;
 
-const FIELD_FIXED_BYTES: usize = 32;
-const PARTITION_FIELD_FIXED_BYTES: usize = 48;
-const SNAPSHOT_BYTES: usize = 16;
-const REF_FIXED_BYTES: usize = 16;
-const MARKER_FIXED_BYTES: usize = 24;
 const MAX_MV_SOURCE_FIELD_ID_BYTES: usize = 1024;
 
 /// One coordinate in the analyzed source schema. The name verifies that the
@@ -253,10 +248,6 @@ impl MvObservedSourceField {
         &self.source_type
     }
 
-    fn retained_type_bytes(&self) -> usize {
-        self.source_type.retained_bytes()
-    }
-
     pub const fn nullable(&self) -> bool {
         self.nullable
     }
@@ -312,14 +303,6 @@ impl MvSourceSchemaObservation {
         if fields.len() > MAX_MV_OBSERVATION_FIELDS {
             return exhausted("MV CREATE source observation exceeds the field limit");
         }
-        let mut used = 0usize;
-        reserve(
-            &mut used,
-            object_id.as_bytes().len(),
-            context,
-            "MV CREATE source",
-        )?;
-        reserve(&mut used, schema_version.len(), context, "MV CREATE source")?;
         let mut identities = HashSet::with_capacity(fields.len());
         for field in &fields {
             if !identities.insert(field.connector_field_id().as_ref()) {
@@ -327,15 +310,6 @@ impl MvSourceSchemaObservation {
                     "MV CREATE source observation has duplicate connector field identities",
                 );
             }
-            reserve(
-                &mut used,
-                FIELD_FIXED_BYTES
-                    .saturating_add(field.connector_field_id().len())
-                    .saturating_add(field.name().len())
-                    .saturating_add(field.retained_type_bytes()),
-                context,
-                "MV CREATE source",
-            )?;
         }
         validate_context(context)?;
         Ok(Self {
@@ -414,10 +388,6 @@ impl MvObservedField {
 
     pub fn source_type(&self) -> &ConnectorSourceType {
         &self.source_type
-    }
-
-    fn retained_type_bytes(&self) -> usize {
-        self.source_type.retained_bytes()
     }
 
     pub const fn nullable(&self) -> bool {
@@ -537,7 +507,7 @@ impl MvCreatedTargetObservation {
         if schema_id < 0 {
             return corrupt("created MV target observation has a negative schema ID");
         }
-        validate_fields_and_partition(&fields, &partition, context, "created MV target")?;
+        validate_fields_and_partition(&fields, &partition, "created MV target")?;
         Ok(Self {
             table,
             table_uuid,
@@ -612,16 +582,6 @@ impl MvSchemaValidationObservation {
         if partition_fields.len() > MAX_MV_OBSERVATION_PARTITION_FIELDS {
             return exhausted("MV exact schema observation exceeds the partition field limit");
         }
-        let mut used = 0;
-        for size in [
-            object_id.as_bytes().len(),
-            metadata_version.payload().len(),
-            schema_version.len(),
-            partition_spec_version.len(),
-            sort_order_version.len(),
-        ] {
-            reserve(&mut used, size, context, "MV exact schema")?;
-        }
         let mut ids = HashSet::new();
         let mut ordinals = HashSet::new();
         let mut names = HashSet::new();
@@ -634,15 +594,6 @@ impl MvSchemaValidationObservation {
                     "MV exact schema observation has duplicate field identity, ordinal, or name",
                 );
             }
-            reserve(
-                &mut used,
-                FIELD_FIXED_BYTES
-                    .saturating_add(field.connector_field_id().len())
-                    .saturating_add(field.name().len())
-                    .saturating_add(field.retained_type_bytes()),
-                context,
-                "MV exact schema",
-            )?;
         }
         let mut partition_ids = HashSet::with_capacity(partition_fields.len());
         for partition_field in &partition_fields {
@@ -653,14 +604,6 @@ impl MvSchemaValidationObservation {
                     "MV exact schema observation has a duplicate partition identity or missing source field",
                 );
             }
-            reserve(
-                &mut used,
-                PARTITION_FIELD_FIXED_BYTES
-                    .saturating_add(partition_field.partition_field_id().len())
-                    .saturating_add(partition_field.source_target_field_id().len()),
-                context,
-                "MV exact schema",
-            )?;
         }
         validate_context(context)?;
         Ok(Self {
@@ -790,7 +733,6 @@ impl MvRefreshTargetObservation {
         {
             return exhausted("MV refresh target observation exceeds a collection bound");
         }
-        let mut used = 0;
         let mut ids = HashSet::with_capacity(field_ids.len());
         for field_id in &field_ids {
             if !ids.insert(*field_id) {
@@ -802,29 +744,16 @@ impl MvRefreshTargetObservation {
             if *snapshot_id < 0 {
                 return corrupt("MV refresh target ref has a negative snapshot ID");
             }
-            reserve(
-                &mut used,
-                REF_FIXED_BYTES + name.len(),
-                context,
-                "MV refresh target refs",
-            )?;
         }
         for snapshot_id in &main_ancestor_snapshot_ids {
             if *snapshot_id < 0 {
                 return corrupt("MV refresh target lineage has a negative snapshot ID");
             }
-            reserve(&mut used, 8, context, "MV refresh target lineage")?;
         }
         for snapshot_id in snapshot_markers.keys() {
             if *snapshot_id < 0 {
                 return corrupt("MV refresh target marker has a negative snapshot ID");
             }
-            reserve(
-                &mut used,
-                MARKER_FIXED_BYTES,
-                context,
-                "MV refresh target markers",
-            )?;
         }
         Ok(Self {
             table,
@@ -922,17 +851,10 @@ impl MvMaintenanceMetadataObservation {
             return corrupt("MV maintenance observation has a negative current snapshot ID");
         }
         let mut ids = HashSet::with_capacity(snapshots.len());
-        let mut used = 0;
         for snapshot in &snapshots {
             if snapshot.snapshot_id < 0 || !ids.insert(snapshot.snapshot_id) {
                 return corrupt("MV maintenance observation has an invalid snapshot ID");
             }
-            reserve(
-                &mut used,
-                SNAPSHOT_BYTES,
-                context,
-                "MV maintenance observation",
-            )?;
         }
         if let Some(id) = current_snapshot_id
             && !ids.contains(&id)
@@ -1157,7 +1079,6 @@ fn validate_table(table: &ConnectorTableIdentity, subject: &str) -> Result<(), C
 fn validate_fields_and_partition(
     fields: &[MvObservedField],
     partition: &MvObservedPartitionSpec,
-    context: &ConnectorRequestContext,
     subject: &str,
 ) -> Result<(), ConnectorError> {
     if fields.is_empty() {
@@ -1171,7 +1092,6 @@ fn validate_fields_and_partition(
     if partition.spec_id < 0 {
         return corrupt(format!("{subject} partition has a negative spec ID"));
     }
-    let mut used = 0;
     let mut ids = HashSet::with_capacity(fields.len());
     let mut names = HashSet::with_capacity(fields.len());
     for field in fields {
@@ -1179,14 +1099,6 @@ fn validate_fields_and_partition(
         if !ids.insert(field.field_id) || !names.insert(field.name.to_ascii_lowercase()) {
             return corrupt(format!("{subject} observation has duplicate schema fields"));
         }
-        reserve(
-            &mut used,
-            FIELD_FIXED_BYTES
-                .saturating_add(field.name.len())
-                .saturating_add(field.retained_type_bytes()),
-            context,
-            subject,
-        )?;
     }
     let mut partition_ids = HashSet::with_capacity(partition.fields.len());
     let mut partition_names = HashSet::with_capacity(partition.fields.len());
@@ -1213,14 +1125,6 @@ fn validate_fields_and_partition(
             }
             _ => {}
         }
-        reserve(
-            &mut used,
-            PARTITION_FIELD_FIXED_BYTES
-                + field.partition_field_name.len()
-                + field.source_column_name.len(),
-            context,
-            subject,
-        )?;
     }
     Ok(())
 }
@@ -1228,26 +1132,6 @@ fn validate_fields_and_partition(
 fn require_non_empty(value: &str, subject: &str) -> Result<(), ConnectorError> {
     if value.trim().is_empty() {
         corrupt(format!("{subject} is empty"))
-    } else {
-        Ok(())
-    }
-}
-fn reserve(
-    used: &mut usize,
-    additional: usize,
-    context: &ConnectorRequestContext,
-    subject: &str,
-) -> Result<(), ConnectorError> {
-    *used = used.checked_add(additional).ok_or_else(|| {
-        ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            format!("{subject} payload accounting overflowed"),
-        )
-    })?;
-    if *used > context.max_total_payload_bytes() {
-        exhausted(format!(
-            "{subject} exceeds the connector request payload budget"
-        ))
     } else {
         Ok(())
     }
@@ -1289,8 +1173,6 @@ mod tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             novarocks_resource_api::stop::StopSource::new().view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -1328,6 +1210,32 @@ mod tests {
     }
 
     #[test]
+    fn target_retains_complete_ordered_field_names_and_schema_identity() {
+        let name = "n".repeat(66 << 20);
+        let mut columns = fields();
+        columns.push(MvObservedField::new(
+            2,
+            name.clone(),
+            long_source_type(),
+            true,
+        ));
+        let target = MvCreatedTargetObservation::try_new(
+            table(),
+            "uuid".into(),
+            7,
+            columns,
+            partition(),
+            &context(),
+        )
+        .unwrap();
+        assert_eq!(target.table_uuid(), "uuid");
+        assert_eq!(target.schema_id(), 7);
+        assert_eq!(target.fields()[0].name(), "id");
+        assert_eq!(target.fields()[1].field_id(), 2);
+        assert!(target.fields()[1].name() == name.as_str());
+    }
+
+    #[test]
     fn target_rejects_inconsistent_partition_and_cancelled_context() {
         let bad = MvObservedPartitionSpec::new(
             0,
@@ -1357,8 +1265,6 @@ mod tests {
         let cancelled = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             stop.view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();

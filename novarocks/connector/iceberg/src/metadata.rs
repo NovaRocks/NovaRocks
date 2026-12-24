@@ -364,11 +364,7 @@ impl IcebergMetadata {
         };
         ConnectorTableHandle::try_new(
             self.descriptor.catalog_name.clone(),
-            encode_payload(
-                &payload,
-                "staged write table handle",
-                context.max_handle_payload_bytes(),
-            )?,
+            encode_payload(&payload, "staged write table handle")?,
         )
     }
 
@@ -923,7 +919,7 @@ impl ConnectorMetadata for IcebergMetadata {
                 &request.context,
             )
             .map_err(unavailable)?;
-        read_reference_facts(loaded.table.metadata(), &request.context)
+        read_reference_facts(loaded.table.metadata())
     }
 
     fn read_reference_facts_async(
@@ -953,7 +949,7 @@ impl ConnectorMetadata for IcebergMetadata {
                 )
                 .await
                 .map_err(unavailable)?;
-            read_reference_facts(loaded.table.metadata(), &request.context)
+            read_reference_facts(loaded.table.metadata())
         })
     }
 
@@ -2011,13 +2007,12 @@ pub(crate) fn build_table_metadata_with_domains(
             &schema,
             &planning_facts,
             table_comment.as_deref(),
-            &request.context,
         )?
     };
     let statistics_data_version = crate::statistics_codec::statistics_data_version(
         &metadata.uuid().to_string(),
         projected_snapshot,
-    )?;
+    );
     let data_projection = crate::typed_read::runtime::IcebergReadProjection::for_state_owner(
         crate::document_storage::keyed::aggregate_state::read_storage_owner(metadata)?,
     );
@@ -2085,11 +2080,7 @@ pub(crate) fn build_table_metadata_with_domains(
             statistics_data_version: Some(statistics_data_version),
             table: ConnectorTableHandle::try_new(
                 descriptor.catalog_name.clone(),
-                encode_payload(
-                    &payload,
-                    "table handle",
-                    request.context.max_handle_payload_bytes(),
-                )?,
+                encode_payload(&payload, "table handle")?,
             )?,
         },
         schema,
@@ -2235,11 +2226,7 @@ impl ConnectorScanPlanning for IcebergMetadata {
             selector,
             ConnectorScanHandle::try_new(
                 self.descriptor.catalog_name.clone(),
-                encode_payload(
-                    &payload,
-                    "scan handle",
-                    request.context.max_handle_payload_bytes(),
-                )?,
+                encode_payload(&payload, "scan handle")?,
             )?,
             output_schema,
             predicate_dispositions,
@@ -2345,7 +2332,6 @@ impl ConnectorScanPlanning for IcebergMetadata {
             });
         let hard_limit = request.max_split_bytes.map(NonZeroU64::get);
         let mut splits = Vec::new();
-        let mut total_payload_bytes = 0_usize;
         let mut pending = Vec::new();
         let mut pending_bytes = 0_u64;
         for leaf in leaves {
@@ -2371,10 +2357,8 @@ impl ConnectorScanPlanning for IcebergMetadata {
                     &scan,
                     &name_mapping,
                     &mut splits,
-                    &mut total_payload_bytes,
                     std::mem::take(&mut pending),
                     pending_bytes,
-                    &request.context,
                 )?;
                 pending_bytes = 0;
             }
@@ -2392,10 +2376,8 @@ impl ConnectorScanPlanning for IcebergMetadata {
                 &scan,
                 &name_mapping,
                 &mut splits,
-                &mut total_payload_bytes,
                 pending,
                 pending_bytes,
-                &request.context,
             )?;
         }
         let composite_splits_planned = u64::try_from(splits.len()).unwrap_or(u64::MAX);
@@ -2830,10 +2812,8 @@ fn push_data_split(
     scan: &IcebergScanPayload,
     name_mapping: &Option<String>,
     splits: &mut Vec<ConnectorSplit>,
-    total_payload_bytes: &mut usize,
     units: Vec<IcebergFrozenScanUnitPayload>,
     estimated_bytes: u64,
-    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<(), ConnectorError> {
     let payload = SplitPayload {
         version: ICEBERG_SPLIT_V5,
@@ -2851,16 +2831,7 @@ fn push_data_split(
         name_mapping: name_mapping.clone(),
         metadata: None,
     };
-    let payload = encode_payload(&payload, "split", context.max_handle_payload_bytes())?;
-    let next_total = total_payload_bytes
-        .checked_add(payload.len())
-        .filter(|total| *total <= context.max_total_payload_bytes())
-        .ok_or_else(|| {
-            ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "Iceberg split payloads exceed the request budget",
-            )
-        })?;
+    let payload = encode_payload(&payload, "split")?;
     let split = ConnectorSplit::try_new(
         connector.descriptor.catalog_name.clone(),
         format!(
@@ -2874,7 +2845,6 @@ fn push_data_split(
         Some(estimated_bytes),
     )?;
     splits.push(split);
-    *total_payload_bytes = next_total;
     Ok(())
 }
 
@@ -2967,14 +2937,12 @@ fn parse_metadata_table_type(value: &str) -> Option<MetadataTableType> {
 
 fn read_reference_facts(
     metadata: &crate::iceberg::spec::TableMetadata,
-    context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<ConnectorReadReferenceFacts, ConnectorError> {
-    read_reference_facts_with_coverage(metadata, context, true)
+    read_reference_facts_with_coverage(metadata, true)
 }
 
 fn read_reference_facts_with_coverage(
     metadata: &crate::iceberg::spec::TableMetadata,
-    context: &novarocks_connector_api::connector::ConnectorRequestContext,
     complete: bool,
 ) -> Result<ConnectorReadReferenceFacts, ConnectorError> {
     ConnectorReadReferenceFacts::try_new(
@@ -3005,7 +2973,6 @@ fn read_reference_facts_with_coverage(
             })
             .collect(),
         metadata.current_snapshot_id(),
-        context.max_total_payload_bytes(),
     )
 }
 
@@ -3029,23 +2996,13 @@ pub(crate) fn metadata_column_names(metadata: &crate::iceberg::spec::TableMetada
     columns
 }
 
-fn encode_payload(
-    payload: &impl Serialize,
-    subject: &str,
-    max_payload_bytes: usize,
-) -> Result<Bytes, ConnectorError> {
+fn encode_payload(payload: &impl Serialize, subject: &str) -> Result<Bytes, ConnectorError> {
     let payload = serde_json::to_vec(payload).map_err(|error| {
         ConnectorError::new(
             ConnectorErrorKind::Internal,
             format!("serialize Iceberg {subject}: {error}"),
         )
     })?;
-    if payload.len() > max_payload_bytes {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            format!("Iceberg {subject} exceeds the request payload budget"),
-        ));
-    }
     Ok(Bytes::from(payload))
 }
 
@@ -3149,8 +3106,6 @@ mod plan_splits_pruning_tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             novarocks_resource_api::stop::StopSource::new().view(),
-            256 * 1024,
-            1024 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request context")
@@ -4010,7 +3965,7 @@ mod plan_splits_pruning_tests {
         };
         ConnectorTableHandle::try_new(
             connector.descriptor.catalog_name.clone(),
-            encode_payload(&payload, "test exact revision", 64 * 1024).unwrap(),
+            encode_payload(&payload, "test exact revision").unwrap(),
         )
         .unwrap()
     }
@@ -4090,7 +4045,7 @@ mod plan_splits_pruning_tests {
             Some(serde_json::to_string(&metadata).unwrap());
         let table = ConnectorTableHandle::try_new(
             connector.descriptor.catalog_name.clone(),
-            encode_payload(&payload, "test exact selector", 64 * 1024).unwrap(),
+            encode_payload(&payload, "test exact selector").unwrap(),
         )
         .unwrap();
         let from = connector

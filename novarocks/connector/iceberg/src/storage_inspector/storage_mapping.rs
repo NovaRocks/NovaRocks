@@ -28,8 +28,7 @@ use crate::metadata::TableMetadataProjection;
 
 use super::{
     IcebergStorageInspector, corrupt, decoded_table_generation, exact_schema_version,
-    iceberg_object_id_from_uuid, invalid, project_source_type, reserve_bytes,
-    retained_source_projection,
+    iceberg_object_id_from_uuid, invalid, project_source_type, retained_source_projection,
 };
 
 impl IcebergStorageInspector {
@@ -144,7 +143,6 @@ impl IcebergStorageInspector {
         let declarations = nominal_declaration::from_metadata_checked(&table, &|_| {
             super::validate_context(&context)
         })?;
-        let mut bytes = 0;
         let columns = columns
             .iter()
             .map(|column| {
@@ -162,9 +160,7 @@ impl IcebergStorageInspector {
                     .iter()
                     .find(|field| field.id == id)
                     .ok_or_else(|| invalid("MV output has no current Iceberg storage field"))?;
-                let storage = project_source_type(&field.field_type, &context, |n| {
-                    reserve_bytes(&context, &mut bytes, n)
-                })?;
+                let storage = project_source_type(&field.field_type, &context)?;
                 let declaration = declare_column(&table, field, &storage, &declarations, &context)?;
                 map_column(column, &storage, !field.required, &declaration)
             })
@@ -376,8 +372,6 @@ mod tests {
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(10),
             novarocks_resource_api::stop::StopSource::new().view(),
-            4096,
-            65_536,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -388,7 +382,7 @@ mod tests {
             .fields()
             .iter()
             .map(|field| {
-                let storage = project_source_type(&field.field_type, &context, |_| Ok(())).unwrap();
+                let storage = project_source_type(&field.field_type, &context).unwrap();
                 let declaration =
                     declare_column(table, field, &storage, &nominal, &context).unwrap();
                 (Arc::clone(field), storage, declaration)
@@ -403,8 +397,6 @@ mod tests {
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(10),
             novarocks_resource_api::stop::StopSource::new().view(),
-            4096,
-            65_536,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();

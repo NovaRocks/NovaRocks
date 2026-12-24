@@ -21,9 +21,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::query_execution::dml::add_files::{
-    AddFilesArguments, AddFilesEvidence, AddFilesPrepared,
-};
+use crate::query_execution::dml::add_files::{AddFilesArguments, AddFilesPrepared};
 use novarocks_cluster_types::ClusterRole;
 use novarocks_connector_types::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion};
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
@@ -50,7 +48,7 @@ struct RecordingAddFilesEngine {
 impl AddFilesEngine for RecordingAddFilesEngine {
     fn plan_add_files(
         &self,
-        request: PlanAddFilesRequest,
+        _request: PlanAddFilesRequest,
     ) -> Result<PreparedAddFiles, AddFilesPlanError> {
         self.plan_calls.fetch_add(1, Ordering::SeqCst);
         Ok(PreparedAddFiles {
@@ -58,14 +56,6 @@ impl AddFilesEngine for RecordingAddFilesEngine {
                 catalog: "ice".to_string(),
                 namespace: "db".to_string(),
                 table: "orders".to_string(),
-                connector_name: "iceberg".to_string(),
-                catalog_name: "ice".to_string(),
-                incarnation: [1; 16],
-                mutation_operation_id: request.mutation_operation_id,
-                request_digest: [2; 32],
-                plan_digest: [3; 32],
-                state_digest: [4; 32],
-                public_plan_wire: vec![6],
             },
             handle: Arc::new(TestPrepared),
         })
@@ -83,11 +73,7 @@ impl AddFilesEngine for RecordingAddFilesEngine {
         self.outcome.clone().expect("test may cross the send edge")
     }
 
-    fn adjudicate_add_files(
-        &self,
-        _prepared: &dyn AddFilesPrepared,
-        _evidence: &AddFilesEvidence,
-    ) -> AddFilesOutcome {
+    fn adjudicate_add_files(&self, _prepared: &dyn AddFilesPrepared) -> AddFilesOutcome {
         self.adjudicate_calls.fetch_add(1, Ordering::SeqCst);
         self.adjudicated.clone().expect("test may adjudicate once")
     }
@@ -257,12 +243,7 @@ fn add_files_unknown_adjudication_keeps_one_original_outcome() {
         ConnectorErrorKind::Unavailable,
         "response lost after send",
     ));
-    let evidence = AddFilesEvidence {
-        schema_version: 1,
-        digest: [0; 32],
-        wire_bytes: vec![1],
-    };
-    let unknown = AddFilesOutcome::CommitUnknown { failure, evidence };
+    let unknown = AddFilesOutcome::CommitUnknown { failure };
     let engine = RecordingAddFilesEngine {
         outcome: Some(unknown.clone()),
         adjudicated: Some(unknown),

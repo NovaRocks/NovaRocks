@@ -1021,8 +1021,6 @@ pub(in crate::query_execution) mod tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
             novarocks_resource_api::stop::StopSource::new().view(),
-            64 * 1_024,
-            64 * 1_024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request context")
@@ -1084,7 +1082,6 @@ pub(in crate::query_execution) mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            request_context().max_total_payload_bytes(),
         )
         .expect("planning facts");
         crate::connector::schema_creation::declared_test_metadata(
@@ -1115,7 +1112,6 @@ pub(in crate::query_execution) mod tests {
             metadata.planning_facts.column_facts().to_vec(),
             vec![],
             vec![],
-            request_context().max_total_payload_bytes(),
         )
         .unwrap();
         let error = super::resolve_equality_delete_key_columns(&metadata, &["id".to_string()], &[])
@@ -1604,7 +1600,6 @@ pub(in crate::query_execution) mod tests {
                 Vec::new(),
                 Vec::new(),
                 Vec::new(),
-                context.max_total_payload_bytes(),
             )
             .unwrap();
             let base = plain_table();

@@ -675,8 +675,6 @@ mod tests {
         let connector_context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             StopSource::new().view(),
-            4_096,
-            4_096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -733,8 +731,6 @@ mod tests {
                 ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(1),
                     StopSource::new().view(),
-                    4096,
-                    4096,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap(),

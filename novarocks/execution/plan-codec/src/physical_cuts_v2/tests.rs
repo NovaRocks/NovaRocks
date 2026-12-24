@@ -619,7 +619,7 @@ fn missing_closed_headers_and_remote_reference_presence_refuse_without_local_loo
             8 => raw_route_mut(&mut x.inbound[0]).fields[0]
                 .field_token
                 .push(0),
-            9 => raw_route_mut(&mut x.inbound[0]).write_target_ordinal = 4096,
+            9 => raw_route_mut(&mut x.inbound[0]).write_target_ordinal = i32::MAX as u32 + 1,
             10 => raw_writer_mut(&mut x.inbound[1]).fields[0].role = i32::MAX,
             11 => x.runtime_filters[0].domain = None,
             12 => x.runtime_filters[0].producers[0].binding_id = None,

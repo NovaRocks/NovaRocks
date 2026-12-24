@@ -214,15 +214,20 @@ impl Fixture {
                 resources: options
                     .resources
                     .or_else(|| (branch == IcebergWriteBranch::Data).then(writer_resources)),
-                handle: self.adapter.wrap_writer_handle(handle),
+                prepared: self
+                    .execution
+                    .prepare_writer(
+                        self.adapter.wrap_writer_handle(handle),
+                        WriteTargetOrdinal::try_new(0).unwrap(),
+                        &batch.schema(),
+                    )
+                    .unwrap(),
                 target: WriteTargetOrdinal::try_new(0).unwrap(),
                 expected_schema: batch.schema(),
                 physical: ConnectorWriterPhysicalContext::new([1; 16], 1, [2; 16], 0, 0),
                 context: ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(60),
                     stop.view(),
-                    64 * 1024,
-                    1024 * 1024,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap(),

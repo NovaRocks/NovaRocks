@@ -31,7 +31,6 @@ use novarocks_connector_api::connector::write_stack::{
 };
 use novarocks_connector_types::{
     CatalogHandle, CatalogName, CatalogVersion, ConnectorError, ConnectorErrorKind, ConnectorName,
-    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
 };
 use novarocks_local_program::SlotId;
 use novarocks_resource_api::stop::StopSource;
@@ -43,6 +42,7 @@ use crate::exec::node::table_write_relation::WriterMultiplexRelationSchema;
 use crate::exec::pipeline::driver::{Driver, DriverState};
 use crate::exec::pipeline::global_driver_executor::{DriverGroupCompletion, DriverRunner};
 use crate::exec::pipeline::task_context::TaskContext;
+use novarocks_connector_api::connector::write_stack::ConnectorWriterHandle;
 
 fn poll_until<F: FnMut() -> bool>(mut pred: F, timeout: Duration) -> bool {
     let deadline = Instant::now() + timeout;
@@ -646,8 +646,6 @@ pub(crate) fn request_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(60),
         StopSource::new().view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("request context")
@@ -839,8 +837,16 @@ impl WriterFixture {
         relation: WriterMultiplexRelationSchema,
         partial_count: usize,
     ) -> Result<Self, crate::exec::fragment::error::ExecPlanBuildError> {
-        let binding =
-            TableWriterRuntimeBinding::try_new(handle, execution, physical, request, encoder)?;
+        let binding = TableWriterRuntimeBinding::try_new(
+            novarocks_connector_api::connector::write_stack::ConnectorPreparedWriter::new(
+                handle,
+                (),
+            ),
+            execution,
+            physical,
+            request,
+            encoder,
+        )?;
         if projection.schema.as_ref() != expected_schema.as_ref() {
             return Err(crate::exec::fragment::error::ExecPlanBuildError::new(
                 crate::exec::fragment::error::ExecPlanInvariant::Schema,

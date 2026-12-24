@@ -3155,7 +3155,6 @@ pub(crate) fn prepared_document_field_bindings(
     metadata: &crate::iceberg::spec::TableMetadata,
     context: &ConnectorRequestContext,
 ) -> Result<Vec<ConnectorPreparedCreateFieldBinding>, ConnectorError> {
-    let mut type_bytes = 0;
     let nominal =
         crate::schema_mapping::nominal_declaration::from_metadata_checked(metadata, &|_| {
             context.original_operation_control().check_active()
@@ -3169,10 +3168,7 @@ pub(crate) fn prepared_document_field_bindings(
         .map(|(ordinal, field)| {
             let ordinal = u32::try_from(ordinal)
                 .map_err(|_| invalid("Iceberg staged-create field ordinal exceeds u32"))?;
-            let source_type =
-                crate::source_type::project_source_type(&field.field_type, context, |bytes| {
-                    crate::storage_inspector::reserve_bytes(context, &mut type_bytes, bytes)
-                })?;
+            let source_type = crate::source_type::project_source_type(&field.field_type, context)?;
             let declaration = crate::storage_inspector::storage_mapping::declare_column(
                 metadata,
                 field,

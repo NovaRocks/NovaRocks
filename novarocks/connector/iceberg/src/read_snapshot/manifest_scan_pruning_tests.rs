@@ -125,8 +125,6 @@ async fn governed_list_decoding_releases_bytes_and_never_queues_after_decode() {
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         owner.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
@@ -219,8 +217,6 @@ async fn governed_scan_admits_data_and_delete_manifests_and_releases_refused_bac
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         owner.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
@@ -459,8 +455,6 @@ async fn scan_candidates_yield_and_then_observe_the_original_stop() {
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         owner.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();

@@ -17,6 +17,7 @@
 
 use std::sync::Arc;
 
+use novarocks_connector_api::connector::ConnectorDataMutationPlan;
 use novarocks_connector_api::connector::{
     ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorDataMutation,
     ConnectorDataMutationExecuteRequest, ConnectorDataMutationPlanningRequest,
@@ -28,8 +29,8 @@ use novarocks_connector_api::connector::{
     StatisticsReadRequest,
 };
 use novarocks_connector_types::{
-    CatalogConnectorBinding, CatalogName, ConnectorDataMutationPlan, ConnectorDataMutationReceipt,
-    ConnectorError, ConnectorErrorKind, ConnectorName, ConnectorObjectKind, ConnectorScanHandle,
+    CatalogConnectorBinding, CatalogName, ConnectorDataMutationReceipt, ConnectorError,
+    ConnectorErrorKind, ConnectorName, ConnectorObjectKind, ConnectorScanHandle,
     ConnectorTableHandle, ConnectorTableIdentity, ConnectorViewIdentity,
     ConnectorViewMetadataValue, LocalConnectorBinding, LocalConnectorBindingEpoch,
     LocalConnectorBindingKey, StatisticsEvidence,

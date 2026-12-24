@@ -808,12 +808,7 @@ pub fn row_count_from_wire(rows: i64) -> Result<u64, ConnectorError> {
         .map_err(|_| super::failure::WriteCountFailure::Negative { value: rows }.into())
 }
 
-/// The sealed target profile fits the signed relation carrier. This is a
-/// build-time invariant, never a runtime memory refusal or a truncating cast.
-const _: () = assert!(
-    novarocks_connector_types::MAX_CONNECTOR_WRITE_TARGETS > 0
-        && novarocks_connector_types::MAX_CONNECTOR_WRITE_TARGETS - 1 <= i32::MAX as usize
-);
+/// Construction already checked the signed relation range.
 pub fn target_ordinal_to_wire(target: novarocks_connector_types::WriteTargetOrdinal) -> i32 {
     target.get() as i32
 }
@@ -1200,8 +1195,6 @@ mod tests {
             target_ordinal_from_wire(-1).expect_err("negative").kind(),
             ConnectorErrorKind::CorruptData
         );
-        // Beyond the sealed target bound the ordinal owner rejects it.
-        assert!(target_ordinal_from_wire(i32::MAX).is_err());
     }
 
     #[test]
@@ -1758,26 +1751,6 @@ mod borrowed_root_descriptor_tests {
                 .validate_exact_arrow_schema(&Schema::new(original.fields().clone()).with_metadata(
                     std::collections::HashMap::from([("opaque".to_owned(), "value".to_owned())]),
                 ))
-                .is_err()
-        );
-    }
-}
-
-#[cfg(test)]
-mod target_wire_boundary_tests {
-    use super::*;
-    #[test]
-    fn every_sealed_target_round_trips_through_the_signed_wire_carrier() {
-        for ordinal in 0..novarocks_connector_types::MAX_CONNECTOR_WRITE_TARGETS {
-            let target =
-                novarocks_connector_types::WriteTargetOrdinal::try_new(ordinal as u32).unwrap();
-            let wire = target_ordinal_to_wire(target);
-            assert_eq!(wire, ordinal as i32);
-            assert_eq!(target_ordinal_from_wire(wire).unwrap(), target);
-        }
-        assert!(target_ordinal_from_wire(-1).is_err());
-        assert!(
-            target_ordinal_from_wire(novarocks_connector_types::MAX_CONNECTOR_WRITE_TARGETS as i32)
                 .is_err()
         );
     }

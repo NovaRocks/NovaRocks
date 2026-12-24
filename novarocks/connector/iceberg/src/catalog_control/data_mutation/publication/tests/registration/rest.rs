@@ -42,6 +42,7 @@ struct CatalogState {
     revision: u32,
     requests: Vec<StandardCommit>,
     issued_unconfirmed: Option<StandardCommit>,
+    fail_reads_after_commit: bool,
 }
 
 impl CatalogState {
@@ -150,6 +151,7 @@ impl RestTarget {
             revision: 1,
             requests: vec![],
             issued_unconfirmed: None,
+            fail_reads_after_commit: false,
         }));
         let loads = Arc::clone(&state);
         let commits = Arc::clone(&state);
@@ -161,7 +163,18 @@ impl RestTarget {
                     "/v1/namespaces/db",
                     Reply::json(200, &json!({"namespace":["db"], "properties":{}})),
                 )
-                .on_fn("GET", TABLE_ROUTE, move |_, _| loads.lock().unwrap().read())
+                .on_fn("GET", TABLE_ROUTE, move |_, _| {
+                    let state = loads.lock().unwrap();
+                    if state.fail_reads_after_commit && state.revision > 1 {
+                        Reply::json(
+                            404,
+                            &json!({"error": {"type": "NoSuchTableException",
+                            "code": 404, "message": "injected table loss during finalization"}}),
+                        )
+                    } else {
+                        state.read()
+                    }
+                })
                 .on_fn("POST", TABLE_ROUTE, move |request, index| {
                     let lose_response = on_commit(request, index);
                     let incoming = serde_json::from_slice(&request.body).unwrap();
@@ -407,7 +420,8 @@ fn rest_lost_registration_response_retains_exact_evidence_until_reconciliation()
         context(&novarocks_resource_api::stop::StopSource::new()),
         &budget,
     );
-    let plan = execution.plan.clone();
+    let facts = execution.plan.facts().clone();
+    let frozen = Arc::downgrade(execution.plan.frozen::<PlannedIcebergMutation>().unwrap());
     let original_context = execution.context.clone();
     let outcome = adapter.execute(execution).unwrap();
     let ExternalMutationOutcome::CommitUnknown { evidence, failure } = outcome else {
@@ -418,54 +432,16 @@ fn rest_lost_registration_response_retains_exact_evidence_until_reconciliation()
         connector_reason::ICEBERG_COMMIT_STATE_UNKNOWN
     );
     assert_eq!(budget.held.load(Ordering::SeqCst), 0);
-    assert_eq!(evidence.schema_version(), 4);
-    let json: serde_json::Value = serde_json::from_slice(evidence.connector_payload()).unwrap();
-    assert_eq!(json["version"], 4);
-    assert_eq!(json["publication"]["phase"], "with_facts");
-    let facts = &json["publication"]["facts"];
-    for key in [
-        "authority",
-        "operation_id",
-        "attempt",
-        "shape",
-        "namespace",
-        "table",
-        "target_ref",
-        "base",
-        "published_snapshot_id",
-    ] {
-        assert!(facts.get(key).is_some(), "missing frozen fact {key}");
-    }
-    let legacy = std::str::from_utf8(evidence.connector_payload())
+    assert!(frozen.upgrade().is_none());
+    assert!(evidence.connector_payload().is_empty());
+    let (journal, entry) = PublicationJournal::<DataPublication>::from_evidence(&evidence)
         .unwrap()
-        .replacen(r#""version":4"#, r#""version":3"#, 1)
-        .replace(r#""with_facts""#, r#""dispatched""#);
-    let legacy = ExternalMutationEvidence::try_new(
-        3,
-        evidence.descriptor().clone(),
-        evidence.incarnation(),
-        evidence.operation_id(),
-        evidence.operation_kind(),
-        legacy.into(),
-    )
-    .unwrap();
-    let incompatible =
-        ConnectorDataMutationReconcileRequest::try_new(&plan, legacy, original_context.clone())
-            .unwrap();
+        .unwrap();
+    let original_receipt = journal.entry_applied_facts(entry).unwrap().receipt;
     assert_eq!(
-        adapter.reconcile(incompatible).unwrap_err().kind(),
-        ConnectorErrorKind::InvalidRequest
+        original_receipt.summary(),
+        ConnectorDataMutationPlanSummary::new(1, 1, original.len() as u64)
     );
-    let logical: IcebergDataMutationEvidenceV4 =
-        decode_canonical_json(evidence.connector_payload(), "actual registration evidence")
-            .unwrap();
-    assert_eq!(logical.file_count, 1);
-    assert_eq!(logical.row_count, 1);
-    assert_eq!(logical.total_bytes, original.len() as u64);
-    assert!(matches!(
-        logical.publication,
-        RecoveryPublication::WithPublicationFacts { .. }
-    ));
     {
         let mut state = target.state.lock().unwrap();
         let frozen = state
@@ -479,21 +455,180 @@ fn rest_lost_registration_response_retains_exact_evidence_until_reconciliation()
         let _ = state.commit(frozen);
     }
     let reconciled = adapter
-        .reconcile(ConnectorDataMutationReconcileRequest {
-            owner: adapter.binding_key().clone(),
-            operation_id: evidence.operation_id(),
-            operation_kind: REGISTER_EXISTING_FILES_KIND.into(),
-            request_digest: plan.request_digest(),
-            plan_digest: plan.plan_digest(),
-            state_digest: plan.state_digest(),
-            evidence,
-            context: original_context,
-        })
+        .reconcile(
+            ConnectorDataMutationReconcileRequest::try_new(
+                &facts,
+                evidence,
+                original_context.after_external_effect(),
+            )
+            .unwrap(),
+        )
         .unwrap();
-    assert_committed(reconciled, 1, 1, original.len() as u64);
+    assert_eq!(
+        assert_committed(reconciled, 1, 1, original.len() as u64),
+        original_receipt
+    );
+    assert!(frozen.upgrade().is_none());
     assert_eq!(target.server.requests_to("POST", TABLE_ROUTE).len(), 1);
     assert_eq!(std::fs::read(path).unwrap(), original);
     let files = live_files(&target.runtime, &read_table(&target.connector));
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].lower_bounds()[&1], Datum::long(5));
+}
+
+#[test]
+fn registration_keeps_the_applied_count_when_necessary_finalization_fails() {
+    let target = RestTarget::new(|_, _| false);
+    target.state.lock().unwrap().fail_reads_after_commit = true;
+    let dir = tempfile::tempdir().unwrap();
+    let file = external_file(
+        &dir.path().join("rows.parquet"),
+        vec![Some(5)],
+        Some(1),
+        None,
+    );
+    let budget = Budget::new(8 * 1024 * 1024);
+    let outcome = execute(
+        &target.connector,
+        format!("file://{}", file.display()),
+        &budget,
+    );
+    let ExternalMutationOutcome::KnownCommitted {
+        receipt,
+        effect: ExternalMutationEffect::Applied,
+        finalization: ExternalMutationFinalization::Failed(_),
+        ..
+    } = outcome
+    else {
+        panic!("expected failed finalization on a proven commit: {outcome:?}")
+    };
+    assert_eq!(receipt.summary().file_count(), 1);
+    assert_eq!(target.server.requests_to("POST", TABLE_ROUTE).len(), 1);
+    assert_eq!(target.state.lock().unwrap().metadata.snapshots().count(), 1);
+    target.state.lock().unwrap().fail_reads_after_commit = false;
+    assert_eq!(
+        live_files(&target.runtime, &read_table(&target.connector)).len(),
+        1
+    );
+    assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn registration_reconciliation_requires_the_expected_snapshot_uuid_and_entire_marker() {
+    #[derive(Clone, Copy, Debug)]
+    enum Observation {
+        Missing,
+        OtherTable,
+        DifferentMarker,
+        Cancelled,
+        LatePositive,
+        Expired,
+    }
+    for observation in [
+        Observation::Missing,
+        Observation::OtherTable,
+        Observation::DifferentMarker,
+        Observation::Cancelled,
+        Observation::LatePositive,
+        Observation::Expired,
+    ] {
+        let target = RestTarget::new(|_, index| index == 0);
+        let stop = StopSource::new();
+        let budget = Budget::new(8 * 1024 * 1024);
+        let adapter = IcebergDataMutationAdapter::try_new(Arc::clone(&target.connector)).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let file = external_file(
+            &dir.path().join("one.parquet"),
+            vec![Some(1)],
+            Some(1),
+            None,
+        );
+        let original = context(&stop);
+        let execution = request(
+            &adapter,
+            &target.connector,
+            format!("file://{}", file.display()),
+            original.clone(),
+            &budget,
+        );
+        let facts = execution.plan.facts().clone();
+        let ExternalMutationOutcome::CommitUnknown { evidence, .. } =
+            adapter.execute(execution).unwrap()
+        else {
+            panic!("expected a lost reply");
+        };
+        let mut context = original.after_external_effect();
+        {
+            let mut state = target.state.lock().unwrap();
+            let frozen = state.issued_unconfirmed.take().unwrap();
+            if !matches!(observation, Observation::Missing) {
+                let _ = state.commit(frozen);
+                assert!(state.metadata.current_snapshot_id().is_some());
+            }
+            match observation {
+                Observation::Missing => {}
+                Observation::OtherTable | Observation::DifferentMarker => {
+                    let mut metadata = serde_json::to_value(&state.metadata).unwrap();
+                    if matches!(observation, Observation::OtherTable) {
+                        metadata["table-uuid"] = json!(uuid::Uuid::new_v4());
+                    } else {
+                        // Keep the identity digest and operation id. A changed count alone invalidates the proof.
+                        let marker = &mut metadata["snapshots"][0]["summary"][MARKER_PROPERTY];
+                        let mut decoded: IcebergDataMutationMarkerV1 =
+                            serde_json::from_str(marker.as_str().unwrap()).unwrap();
+                        decoded.file_count += 1;
+                        *marker = json!(serde_json::to_string(&decoded).unwrap());
+                    }
+                    state.metadata = serde_json::from_value(metadata).unwrap();
+                }
+                Observation::Cancelled | Observation::LatePositive => {
+                    stop.request_stop();
+                    if matches!(observation, Observation::LatePositive) {
+                        let (journal, entry) =
+                            PublicationJournal::<DataPublication>::from_evidence(&evidence)
+                                .unwrap()
+                                .unwrap();
+                        let descriptor = journal.entry_descriptor(entry).unwrap();
+                        let actual = descriptor
+                            .attribution
+                            .observe_table_metadata(&state.metadata)
+                            .unwrap();
+                        journal
+                            .append_positive_proof_with_finalization(
+                                descriptor.key,
+                                actual,
+                                ExternalMutationFinalization::Complete,
+                            )
+                            .unwrap();
+                    }
+                }
+                Observation::Expired => context = context.with_earlier_deadline(Instant::now()),
+            }
+        }
+        let reads = target.server.requests_to("GET", TABLE_ROUTE).len();
+        let result = adapter
+            .reconcile(
+                ConnectorDataMutationReconcileRequest::try_new(&facts, evidence, context).unwrap(),
+            )
+            .unwrap();
+        let after = target.server.requests_to("GET", TABLE_ROUTE).len();
+        if matches!(observation, Observation::LatePositive) {
+            assert_committed(result, 1, 1, std::fs::metadata(file).unwrap().len());
+        } else {
+            assert!(
+                matches!(result, ExternalMutationOutcome::CommitUnknown { .. }),
+                "{observation:?}: {result:?}"
+            );
+        }
+        if matches!(
+            observation,
+            Observation::LatePositive | Observation::Cancelled | Observation::Expired
+        ) {
+            assert_eq!(after, reads, "{observation:?}");
+        } else {
+            assert!(after > reads, "{observation:?}");
+        }
+        assert_eq!(target.server.requests_to("POST", TABLE_ROUTE).len(), 1);
+        assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+    }
 }

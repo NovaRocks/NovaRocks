@@ -107,14 +107,14 @@ impl DeleteCommitInput {
             .map_err(|error| crate::query::internal_error(error.to_string()))?;
         let result = session.execute_once();
         match result {
-            ResolvedDataMutation::CommitUnknown { evidence, .. } => {
+            ResolvedDataMutation::CommitUnknown { .. } => {
                 let adjudication = self
                     .attempt
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .begin_adjudication()
                     .map_err(|error| crate::query::internal_error(error.to_string()))?;
-                self.finish(session.adjudicate_once(evidence), Some(adjudication))
+                self.finish(session.adjudicate_once(), Some(adjudication))
             }
             other => self.finish(other, None),
         }

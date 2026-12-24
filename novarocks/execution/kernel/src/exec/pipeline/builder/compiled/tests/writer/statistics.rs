@@ -778,7 +778,10 @@ fn compile_statistics_plan(
 
 fn binding(recorded: &Arc<Mutex<Recorded>>) -> TableWriterRuntimeBinding {
     TableWriterRuntimeBinding::try_new(
-        writer_handle(),
+        novarocks_connector_api::connector::write_stack::ConnectorPreparedWriter::new(
+            writer_handle(),
+            (),
+        ),
         Arc::new(RecordingExecution {
             catalog_handle: catalog_handle(),
             recorded: Arc::clone(recorded),

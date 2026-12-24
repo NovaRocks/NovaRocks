@@ -86,8 +86,6 @@ fn context(stop: &StopSource) -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(120),
         stop.view(),
-        64 * 1024,
-        256 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
@@ -146,9 +144,11 @@ fn request(
             .unwrap(),
         )
         .unwrap();
-    assert_eq!(plan.summary(), ConnectorDataMutationPlanSummary::default());
-    ConnectorDataMutationExecuteRequest::try_new(plan, context)
-        .unwrap()
+    assert_eq!(
+        plan.facts().summary(),
+        ConnectorDataMutationPlanSummary::default()
+    );
+    ConnectorDataMutationExecuteRequest::new(plan, context)
         .with_registration_byte_author(ConnectorPayloadRetentionGuard::from_byte_budget(
             Arc::clone(budget),
         ))
@@ -828,4 +828,40 @@ fn a_known_leaf_id_outside_its_bound_ancestry_does_not_produce_pruning_metrics()
     assert!(!files[0].lower_bounds().contains_key(&1));
     assert!(!files[0].upper_bounds().contains_key(&1));
     assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn registration_preserves_a_definite_catalog_conflict_without_publishing_files() {
+    let (_executor, _warehouse, base) = exact_connector_with_table(
+        FormatVersion::V2,
+        NestedField::optional(1, "value", Type::Primitive(PrimitiveType::Long)),
+        vec![("commit.retry.num-retries".into(), "0".into())],
+        None,
+    );
+    let (connector, sends) = observe_mutation(&base, true);
+    let dir = tempfile::tempdir().unwrap();
+    let file = external_file(
+        &dir.path().join("rows.parquet"),
+        vec![Some(5)],
+        Some(1),
+        None,
+    );
+    let budget = Budget::new(8 * 1024 * 1024);
+    let outcome = execute(&connector, format!("file://{}", file.display()), &budget);
+    let ExternalMutationOutcome::KnownUncommitted { failure, .. } = outcome else {
+        panic!("expected definite catalog rejection: {outcome:?}");
+    };
+    assert_eq!(
+        failure.failure_fact().reason(),
+        connector_reason::COMMIT_TRANSACTION_CONFLICT
+    );
+    assert_eq!(sends.load(Ordering::SeqCst), 1);
+    assert_eq!(budget.held.load(Ordering::SeqCst), 0);
+    assert!(file.exists());
+    assert!(
+        read_table(&connector)
+            .metadata()
+            .current_snapshot()
+            .is_none()
+    );
 }

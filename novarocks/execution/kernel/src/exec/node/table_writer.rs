@@ -35,8 +35,8 @@ use novarocks_scalar_types::{BorrowedTypedValueBinding, TypedValueBinding, Value
 use novarocks_value_arrays::{ValueError, ValueFailure, ValueViolation};
 
 use novarocks_connector_api::connector::write_stack::{
-    ConnectorPositionShardSource, ConnectorWriteExecution, ConnectorWriterHandle,
-    ConnectorWriterPhysicalContext,
+    ConnectorPositionShardSource, ConnectorPreparedWriter, ConnectorWriteExecution,
+    ConnectorWriterHandle, ConnectorWriterPhysicalContext,
 };
 use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorResourceLedger};
 use novarocks_connector_types::ConnectorMutationContributionGroupId;
@@ -972,7 +972,7 @@ pub struct TableWriterRuntimeBinding {
     pub(crate) resource_factory: Option<WriterResourceFactory>,
     pub(crate) physical_written_bytes: Option<novarocks_connector_api::connector::ConnectorIoBytes>,
     pub(crate) position_shards: Option<Arc<PositionShardWriterSources>>,
-    pub(crate) handle: ConnectorWriterHandle,
+    pub(crate) prepared: ConnectorPreparedWriter,
     pub(crate) execution: Arc<dyn ConnectorWriteExecution>,
     pub(crate) physical_template: TableWriterPhysicalContextTemplate,
     pub(crate) request_context: ConnectorRequestContext,
@@ -987,13 +987,13 @@ impl TableWriterRuntimeBinding {
     /// attempt-local physical template, the request context and the
     /// commit-fragment encoder.
     pub fn try_new(
-        handle: ConnectorWriterHandle,
+        prepared: ConnectorPreparedWriter,
         execution: Arc<dyn ConnectorWriteExecution>,
         physical_template: TableWriterPhysicalContextTemplate,
         request_context: ConnectorRequestContext,
         fragment_encoder: Arc<dyn ConnectorCommitFragmentEncoder>,
     ) -> Result<Self, ExecPlanBuildError> {
-        if execution.catalog_handle() != handle.binding().catalog_handle() {
+        if execution.catalog_handle() != prepared.handle().binding().catalog_handle() {
             return Err(ExecPlanBuildError::new(
                 ExecPlanInvariant::Node,
                 "table writer catalog handle does not match its query-leased write execution",
@@ -1003,7 +1003,7 @@ impl TableWriterRuntimeBinding {
             resource_factory: None,
             physical_written_bytes: None,
             position_shards: None,
-            handle,
+            prepared,
             execution,
             physical_template,
             request_context,
@@ -1044,7 +1044,7 @@ impl TableWriterRuntimeBinding {
     }
 
     pub const fn handle(&self) -> &ConnectorWriterHandle {
-        &self.handle
+        self.prepared.handle()
     }
 
     pub const fn physical_template(&self) -> TableWriterPhysicalContextTemplate {

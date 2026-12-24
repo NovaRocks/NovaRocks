@@ -77,7 +77,7 @@ impl StatisticsReader for HeldStatisticsReader {
                 request.table.owner() == &self.identity.descriptor.catalog_name
                     && request.table.payload().as_ref() == b"orders"
                     && request.data_version
-                        == StatisticsDataVersion::try_new(Bytes::from_static(b"data-v1")).unwrap()
+                        == StatisticsDataVersion::new(Bytes::from_static(b"data-v1"))
                     && request.metrics.metrics() == [StatisticsMetric::RowCount]
                     && request.narrowed_read.is_none(),
                 Ordering::Release,
@@ -121,7 +121,7 @@ fn held_statistics_binding(connector: Arc<HeldStatisticsReader>) -> QueryTableBi
             Bytes::from_static(b"orders"),
         )
         .unwrap(),
-        data_version: StatisticsDataVersion::try_new(Bytes::from_static(b"data-v1")).unwrap(),
+        data_version: StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
     });
     binding.admission =
         QueryTableBindingAdmission::Exact(ConnectorControlPlanningPin::new(control, || {}));
@@ -304,8 +304,6 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(10),
         stop.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();

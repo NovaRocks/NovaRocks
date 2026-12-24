@@ -137,8 +137,6 @@ mod tests {
         let context = ConnectorRequestContext::try_new(
             deadline,
             stop.view(),
-            1,
-            1,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -156,8 +154,6 @@ mod tests {
         let context = ConnectorRequestContext::try_new(
             expired,
             StopSource::new().view(),
-            1,
-            1,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();

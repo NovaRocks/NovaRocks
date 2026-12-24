@@ -24,9 +24,8 @@ use arrow_schema::{DataType, Field, Fields, UnionFields, UnionMode};
 use novarocks_connector_types::{
     ConnectorEncodedPayload, ConnectorError, ConnectorErrorKind, ConnectorWriteFieldBinding,
     ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteRecipeDraft,
-    MAX_CONNECTOR_WRITER_HANDLE_BYTES, PureConnectorCompileError, WRITE_FIELD_ALLOCATION_CHARGE,
-    WriteSchemaVisit, WriterOwnedResourceFacts, arrow_fields_exact,
-    validate_write_field_schema_events,
+    PureConnectorCompileError, WRITE_FIELD_ALLOCATION_CHARGE, WriteSchemaVisit,
+    WriterOwnedResourceFacts, arrow_fields_exact, validate_write_field_schema_events,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
@@ -111,8 +110,13 @@ fn original_five_roles_and_charged_invoice_survive_observed_construction() {
     ];
     for input in shapes {
         let (binding, payload) = envelope();
-        let expected = ConnectorWriteRecipeDraft::try_new(binding, payload, input.clone()).unwrap();
+        let payload = Arc::new(payload);
+        let expected =
+            ConnectorWriteRecipeDraft::try_new(binding, payload.clone(), input.clone()).unwrap();
         let (actual, facts) = construct(&input, &Control::default());
+        assert!(Arc::ptr_eq(expected.payload(), &payload));
+        assert!(!Arc::ptr_eq(actual.payload(), &payload));
+        assert_eq!(actual.charged_bytes(), expected.charged_bytes());
         assert_eq!(actual, expected);
         assert_eq!(actual.input(), &input);
         assert!(facts.allocation_requests > 16);
@@ -446,35 +450,31 @@ fn coexistence_overflow_is_typed_resource_before_any_late_checkpoint() {
 }
 
 #[test]
-fn original_writer_law_resource_error_stays_ordinary_connector_error() {
+fn large_writer_payload_survives_observed_and_owned_construction() {
     let (binding, payload) = envelope();
     let payload = ConnectorEncodedPayload::new(
         payload.header().clone(),
-        bytes::Bytes::from(vec![42; MAX_CONNECTOR_WRITER_HANDLE_BYTES + 1]),
+        bytes::Bytes::from(vec![42; 17 * 1024 * 1024 + 1]),
     );
     let input = ConnectorWriteInputShape::Data {
         fields: vec![field(1, DataType::Int64)],
     };
     let expected =
         ConnectorWriteRecipeDraft::try_new(binding.clone(), payload.clone(), input.clone())
-            .unwrap_err();
+            .unwrap();
     let control = Control::default();
     let mut work =
         CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
-    let failure = ConnectorWriteRecipeDraft::try_new_observed(
+    let observed = ConnectorWriteRecipeDraft::try_new_observed(
         &binding,
         &payload,
         &input,
-        MAX_CONNECTOR_WRITER_HANDLE_BYTES + 1024 * 1024,
+        17 * 1024 * 1024 + 1024 * 1024,
         &mut |_| Ok(()),
         &mut work,
     )
-    .unwrap_err();
-    let PureConnectorCompileError::Connector(error) = failure else {
-        panic!()
-    };
-    assert_eq!(error, expected);
-    assert_eq!(error.kind(), ConnectorErrorKind::ResourceExhausted);
+    .unwrap();
+    assert_eq!(observed.payload(), expected.payload());
 }
 
 #[test]

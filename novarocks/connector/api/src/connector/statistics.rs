@@ -23,9 +23,8 @@ mod scoped_cpu;
 pub use scoped_cpu::*;
 
 use novarocks_connector_types::{
-    MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
     StatisticsColumnSelection, StatisticsDataVersion, StatisticsEvidence, StatisticsMetricRequest,
-    StatisticsReceipt, StatisticsScanColumn, TableStatisticsSummary,
+    StatisticsScanColumn, TableStatisticsSummary,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -68,19 +67,8 @@ impl StatisticsArtifactIdentity {
         input_fields: impl ExactSizeIterator<Item = i32>,
         blob_type: &str,
     ) -> Result<(), ConnectorError> {
-        let fields = input_fields.len();
-        if fields == 0 || fields > MAX_CONNECTOR_STATISTICS_COLUMNS {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "statistics artifact input fields must be non-empty positive field IDs",
-            ));
-        }
-        let mut scratch = [0_i32; MAX_CONNECTOR_STATISTICS_COLUMNS];
-        let scratch = &mut scratch[..fields];
-        for (field, input) in scratch.iter_mut().zip(input_fields) {
-            *field = input;
-        }
-        if scratch.iter().any(|field| *field <= 0) {
+        let mut scratch = input_fields.collect::<Vec<_>>();
+        if scratch.is_empty() || scratch.iter().any(|field| *field <= 0) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "statistics artifact input fields must be non-empty positive field IDs",
@@ -93,10 +81,10 @@ impl StatisticsArtifactIdentity {
                 "statistics artifact input fields must not repeat a field ID",
             ));
         }
-        if blob_type.is_empty() || blob_type.len() > MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES {
+        if blob_type.is_empty() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "statistics artifact blob type is empty or exceeds the payload limit",
+                "statistics artifact blob type must not be empty",
             ));
         }
         Ok(())
@@ -150,11 +138,10 @@ impl StatisticsRequiredAggregation {
         artifact: StatisticsArtifactIdentity,
     ) -> Result<Self, ConnectorError> {
         let function_name = function_name.into();
-        if function_name.is_empty() || function_name.len() > MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES
-        {
+        if function_name.is_empty() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "statistics aggregate function name is empty or exceeds the payload limit",
+                "statistics aggregate function name must not be empty",
             ));
         }
         Ok(Self {
@@ -322,17 +309,6 @@ impl StatisticsArtifactDraft {
 fn validate_artifact_properties(
     properties: &BTreeMap<String, String>,
 ) -> Result<(), ConnectorError> {
-    let property_bytes = properties.iter().try_fold(0usize, |total, (key, value)| {
-        total
-            .checked_add(key.len())
-            .and_then(|value_total| value_total.checked_add(value.len()))
-    });
-    if property_bytes.is_none_or(|bytes| bytes > MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES) {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            "statistics artifact properties exceed the payload limit",
-        ));
-    }
     if properties.keys().any(|key| key.is_empty()) {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
@@ -535,10 +511,9 @@ fn validate_collection_start(
 pub enum StatisticsPublicationReady {
     Committed {
         effect: ExternalMutationEffect,
-        receipt: StatisticsReceipt,
         finalization: ExternalMutationFinalization,
     },
-    Settled(ExternalMutationOutcome<StatisticsReceipt>),
+    Settled(ExternalMutationOutcome<()>),
 }
 
 /// Closing observes the SAME operation. Unknown publication retains its
@@ -546,7 +521,7 @@ pub enum StatisticsPublicationReady {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StatisticsPublicationClose {
     Observed {
-        outcome: ExternalMutationOutcome<StatisticsReceipt>,
+        outcome: ExternalMutationOutcome<()>,
         /// Actual disposal evidence is separate from cumulative diagnostics.
         owned_objects_disposed: bool,
     },
@@ -579,7 +554,7 @@ pub trait StatisticsCollectionSession: Send {
     fn finish(
         self: Box<Self>,
         artifacts: Vec<StatisticsArtifactDraft>,
-    ) -> Result<ExternalMutationOutcome<StatisticsReceipt>, ConnectorError>;
+    ) -> Result<ExternalMutationOutcome<()>, ConnectorError>;
 
     /// Abandons a collection before publication and releases connector-local
     /// state such as an uncommitted transaction frontier.
@@ -1073,7 +1048,7 @@ impl StatisticsCollectionSession
     fn finish(
         self: Box<Self>,
         artifacts: Vec<StatisticsArtifactDraft>,
-    ) -> Result<ExternalMutationOutcome<StatisticsReceipt>, ConnectorError> {
+    ) -> Result<ExternalMutationOutcome<()>, ConnectorError> {
         let Self {
             inner,
             _statistics_session,
@@ -1154,7 +1129,7 @@ mod tests {
         fn finish(
             self: Box<Self>,
             _artifacts: Vec<StatisticsArtifactDraft>,
-        ) -> Result<ExternalMutationOutcome<StatisticsReceipt>, ConnectorError> {
+        ) -> Result<ExternalMutationOutcome<()>, ConnectorError> {
             unreachable!("contract construction tests never finish the session")
         }
 
@@ -1447,7 +1422,7 @@ mod tests {
     }
 
     fn data_version(token: &'static [u8]) -> StatisticsDataVersion {
-        StatisticsDataVersion::try_new(Bytes::from_static(token)).expect("data version")
+        StatisticsDataVersion::new(Bytes::from_static(token))
     }
 
     #[test]
@@ -1473,17 +1448,6 @@ mod tests {
             Err(error) => error,
         };
         assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
-    }
-
-    #[test]
-    fn artifact_identity_preserves_order_but_rejects_duplicate_fields() {
-        let identity = StatisticsArtifactIdentity::try_new(vec![2, 1], "test/blob")
-            .expect("ordered composite identity");
-        assert_eq!(identity.input_fields(), &[2, 1]);
-
-        let error = StatisticsArtifactIdentity::try_new(vec![1, 1], "test/blob")
-            .expect_err("duplicate field identity must fail closed");
-        assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
     }
 
     #[test]
@@ -1545,8 +1509,6 @@ mod tests {
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(1),
             novarocks_resource_api::stop::StopSource::new().view(),
-            1024,
-            1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("context");

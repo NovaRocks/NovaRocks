@@ -32,32 +32,30 @@ use sha2::{Digest, Sha256};
 #[cfg(test)]
 use novarocks_connector_api::connector::ExternalMutationEffect;
 use novarocks_connector_api::connector::{
-    ConnectorDataMutation, ConnectorDataMutationExecuteRequest,
+    ConnectorDataMutation, ConnectorDataMutationExecuteRequest, ConnectorDataMutationPlan,
     ConnectorDataMutationPlanningRequest, ConnectorDataMutationReconcileRequest,
     ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorOperationControl,
     ConnectorProcessLocalPayload, ConnectorRequestContext, ExternalMutationEvidence,
     ExternalMutationFinalization, ExternalMutationOutcome,
 };
 use novarocks_connector_types::{
-    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId,
-    LocalConnectorBindingKey,
+    CONNECTOR_DATA_MUTATION_CONTRACT_VERSION, ConnectorAddFilesFormat, ConnectorAddFilesRecursion,
+    ConnectorDataMutationOperation, ConnectorDataMutationPlanFacts,
+    ConnectorDataMutationPlanSummary, ConnectorDataMutationReceipt, ConnectorDeleteCondition,
+    DELETE_KIND,
 };
 use novarocks_connector_types::{
-    ConnectorAddFilesFormat, ConnectorAddFilesRecursion, ConnectorDataMutationOperation,
-    ConnectorDataMutationPlan, ConnectorDataMutationPlanSummary, ConnectorDataMutationReceipt,
-    ConnectorDeleteCondition, DELETE_KIND,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, LocalConnectorBindingKey,
 };
 
 use super::add_files::procedure_error;
 use crate::catalog::CatalogTableName;
 use crate::catalog::admission::{CatalogAdmissionRequest, CatalogOperation, connector_unsupported};
 use crate::commit::attempt::RetryPolicy;
-use crate::commit::commit_failure::{
-    CommitFailureKind, original_commit_failure, validation_failure,
-};
+use crate::commit::attempt::observation::PublicationJournal;
+use crate::commit::commit_failure::{CommitFailureKind, original_commit_failure};
 use crate::commit::delete_condition::IcebergDeleteConditionFact;
 use crate::commit::model::{CommitOperation, OperationToken, StartSnapshot};
-use crate::commit::recovery::FrozenPublicationFacts;
 use crate::iceberg::spec::TableMetadata;
 use crate::metadata::{IcebergMetadata, IcebergTablePayload};
 use crate::metadata_context::IcebergMetadataContext;
@@ -67,14 +65,8 @@ mod publication;
 
 const PLAN_PAYLOAD_VERSION: u16 = 2;
 const DELETE_PLAN_PAYLOAD_VERSION: u16 = 1;
-const RECEIPT_PAYLOAD_VERSION: u16 = 1;
-const EVIDENCE_PAYLOAD_VERSION: u16 = 4;
 const MARKER_VALUE_VERSION: u16 = 1;
-const TRUNCATE_OPERATION_KIND: &str = "truncate";
-const MAX_DURABLE_TRUNCATE_EVIDENCE_HEX_BYTES: usize = 16 * 1024;
-pub(crate) const MAX_DURABLE_ICEBERG_TRUNCATE_EVIDENCE_WIRE_BYTES: usize =
-    MAX_DURABLE_TRUNCATE_EVIDENCE_HEX_BYTES / 2;
-const MAX_DURABLE_ICEBERG_TRUNCATE_RECEIPT_CONNECTOR_PAYLOAD_BYTES: usize = 64;
+const PLAN_DIGEST_DOMAIN: &[u8] = b"novarocks.connector-data-mutation.plan.v1\0";
 const MARKER_PROPERTY: &str = "novarocks.connector.data-mutation.v1";
 const IDENTITY_DIGEST_DOMAIN: &[u8] = b"novarocks.iceberg.data-mutation.identity.v1\0";
 const TRUNCATE_STATE_DIGEST_DOMAIN: &[u8] = b"novarocks.iceberg.data-mutation.truncate-state.v1\0";
@@ -82,8 +74,7 @@ const DELETE_STATE_DIGEST_DOMAIN: &[u8] = b"novarocks.iceberg.data-mutation.dele
 const METADATA_VERSION_DIGEST_DOMAIN: &[u8] =
     b"novarocks.iceberg.data-mutation.metadata-version.v1\0";
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug, Serialize)]
 struct IcebergDataMutationPlanPayloadV2 {
     version: u16,
     namespace: String,
@@ -143,45 +134,6 @@ fn delete_fact<'a>(
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct IcebergDataMutationReceiptV1 {
-    version: u16,
-    snapshot_id: i64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct IcebergDataMutationEvidenceV4 {
-    version: u16,
-    namespace: String,
-    table: String,
-    target_ref: String,
-    table_uuid: String,
-    base_snapshot_id: Option<i64>,
-    base_sequence_number: Option<i64>,
-    operation_id_hex: String,
-    operation_kind: String,
-    request_digest_hex: String,
-    plan_digest_hex: String,
-    state_digest_hex: String,
-    identity_digest_hex: String,
-    file_count: u32,
-    row_count: u64,
-    total_bytes: u64,
-    publication: RecoveryPublication,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "phase", rename_all = "snake_case", deny_unknown_fields)]
-enum RecoveryPublication {
-    MarkerOnly {},
-    #[serde(rename = "with_facts")]
-    WithPublicationFacts {
-        facts: Box<FrozenPublicationFacts>,
-    },
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 struct IcebergDataMutationMarkerV1 {
     version: u16,
     identity_digest_hex: String,
@@ -214,7 +166,6 @@ enum TruncateMode {
     WholeBranch,
 }
 
-#[derive(Clone)]
 enum PlannedIcebergMutation {
     RegisterExistingFiles {
         payload: RegistrationPlanPayload,
@@ -228,20 +179,37 @@ enum PlannedIcebergMutation {
     },
     Delete {
         payload: Box<IcebergDeletePlanPayloadV1>,
+        condition: Option<Arc<IcebergDeleteConditionFact>>,
         table_location: String,
         policy: RetryPolicy,
     },
 }
 
 impl PlannedIcebergMutation {
-    fn connector_payload(&self) -> Result<Bytes, ConnectorError> {
-        match self {
+    fn plan_digest(
+        &self,
+        request: [u8; 32],
+        state: [u8; 32],
+        summary: ConnectorDataMutationPlanSummary,
+    ) -> Result<[u8; 32], ConnectorError> {
+        // Keep the established canonical field order in the snapshot marker's identity.
+        let input = match self {
             Self::RegisterExistingFiles { payload, .. } => {
                 canonical_json(payload, "Iceberg registration plan")
             }
             Self::Truncate { payload, .. } => canonical_json(payload, "Iceberg truncate plan"),
             Self::Delete { payload, .. } => canonical_json(payload, "Iceberg DELETE plan"),
-        }
+        }?;
+        let mut hasher = Sha256::new();
+        hasher.update(PLAN_DIGEST_DOMAIN);
+        hasher.update(CONNECTOR_DATA_MUTATION_CONTRACT_VERSION.to_be_bytes());
+        hasher.update(request);
+        hasher.update(state);
+        hasher.update(summary.file_count().to_be_bytes());
+        hasher.update(summary.row_count().to_be_bytes());
+        hasher.update(summary.total_bytes().to_be_bytes());
+        digest_bytes(&mut hasher, &input);
+        Ok(hasher.finalize().into())
     }
 
     fn is_main_truncate(&self) -> bool {
@@ -276,7 +244,6 @@ impl PlannedIcebergMutation {
                 },
                 target_ref: "main".into(),
                 base_snapshot_id: payload.base_snapshot_id,
-                base_sequence_number: payload.base_sequence_number,
             }),
             Self::RegisterExistingFiles { .. } => None,
         }
@@ -290,49 +257,6 @@ impl PlannedIcebergMutation {
                 ..
             } => Some(CommitOperation::Truncate),
             _ => None,
-        }
-    }
-
-    fn execution_delete_fact(
-        &self,
-        request: &ConnectorDataMutationExecuteRequest,
-        key: &LocalConnectorBindingKey,
-    ) -> Result<Option<Arc<IcebergDeleteConditionFact>>, ConnectorError> {
-        let presented = request.delete_condition();
-        match (self, presented) {
-            (Self::Delete { payload, .. }, Some(presented)) => {
-                let FrozenDeleteCondition::SealedPredicate {
-                    digest,
-                    partition_proof_digest,
-                } = payload.condition
-                else {
-                    return Err(invalid(
-                        "Whole-table Iceberg DELETE cannot carry a sealed predicate",
-                    ));
-                };
-                let fact = delete_fact(presented, key)?;
-                payload.validate_fact(fact)?;
-                if fact.digest != digest || fact.partition_proof_digest != partition_proof_digest {
-                    return Err(invalid(
-                        "Iceberg DELETE predicate differs from its planned proof",
-                    ));
-                }
-                Ok(Some(Arc::clone(fact)))
-            }
-            (Self::Delete { payload, .. }, None)
-                if matches!(
-                    payload.condition,
-                    FrozenDeleteCondition::SealedPredicate { .. }
-                ) =>
-            {
-                Err(invalid(
-                    "Iceberg DELETE requires its original sealed predicate",
-                ))
-            }
-            (_, Some(_)) => Err(invalid(
-                "Sealed DELETE predicate requires an Iceberg DELETE plan",
-            )),
-            (_, None) => Ok(None),
         }
     }
 }
@@ -386,25 +310,10 @@ struct DataPublication {
 }
 
 #[derive(Clone)]
-struct CachedPlan {
-    request_digest: [u8; 32],
-    plan: ConnectorDataMutationPlan,
-    private: PlannedIcebergMutation,
-    execution: Arc<Mutex<()>>,
-}
-
-#[derive(Clone)]
-struct TerminalRecord {
-    plan_digest: [u8; 32],
-    outcome: ExternalMutationOutcome<ConnectorDataMutationReceipt>,
-}
-
-#[derive(Clone)]
 struct MutationRecoverySource {
     target: DataFinalizationFacts,
     target_ref: String,
     base_snapshot_id: Option<i64>,
-    base_sequence_number: Option<i64>,
 }
 
 impl From<&IcebergDataMutationPlanPayloadV2> for MutationRecoverySource {
@@ -417,7 +326,6 @@ impl From<&IcebergDataMutationPlanPayloadV2> for MutationRecoverySource {
             },
             target_ref: plan.target_ref.clone(),
             base_snapshot_id: plan.base_snapshot_id,
-            base_sequence_number: plan.base_sequence_number,
         }
     }
 }
@@ -432,7 +340,6 @@ impl MutationRecoverySource {
             },
             target_ref: "main".into(),
             base_snapshot_id: start.map(|s| s.snapshot_id),
-            base_sequence_number: start.map(|s| s.sequence_number),
         }
     }
 }
@@ -441,7 +348,7 @@ impl MutationRecoverySource {
 struct MutationRecoveryTemplate {
     descriptor: CatalogConnectorBinding,
     key: LocalConnectorBindingKey,
-    plan: ConnectorDataMutationPlan,
+    plan: ConnectorDataMutationPlanFacts,
     source: MutationRecoverySource,
     summary: ConnectorDataMutationPlanSummary,
 }
@@ -450,7 +357,7 @@ impl MutationRecoveryTemplate {
     fn new(
         descriptor: CatalogConnectorBinding,
         key: LocalConnectorBindingKey,
-        plan: ConnectorDataMutationPlan,
+        plan: ConnectorDataMutationPlanFacts,
         source: MutationRecoverySource,
     ) -> Self {
         let summary = plan.summary();
@@ -489,7 +396,7 @@ impl MutationRecoveryTemplate {
         self.source.target.clone()
     }
 
-    fn receipt(&self, snapshot_id: i64) -> Result<ConnectorDataMutationReceipt, ConnectorError> {
+    fn receipt(&self) -> Result<ConnectorDataMutationReceipt, ConnectorError> {
         ConnectorDataMutationReceipt::try_new(
             self.descriptor.clone(),
             self.key.incarnation,
@@ -499,170 +406,26 @@ impl MutationRecoveryTemplate {
             self.plan.plan_digest(),
             self.plan.state_digest(),
             self.summary,
-            durable_receipt_payload(snapshot_id)?,
         )
     }
 
-    fn publication_receipt(&self, snapshot_id: i64) -> Result<DataPublication, ConnectorError> {
+    fn publication_receipt(&self) -> Result<DataPublication, ConnectorError> {
         Ok(DataPublication {
-            receipt: self.receipt(snapshot_id)?,
+            receipt: self.receipt()?,
             finalization: self.finalization(),
         })
     }
 
-    fn evidence(
-        &self,
-        publication: RecoveryPublication,
-    ) -> Result<ExternalMutationEvidence, ConnectorError> {
-        let summary = self.summary;
-        let payload = IcebergDataMutationEvidenceV4 {
-            version: EVIDENCE_PAYLOAD_VERSION,
-            namespace: self.source.target.namespace.clone(),
-            table: self.source.target.table.clone(),
-            target_ref: self.source.target_ref.clone(),
-            table_uuid: self.source.target.table_uuid.clone(),
-            base_snapshot_id: self.source.base_snapshot_id,
-            base_sequence_number: self.source.base_sequence_number,
-            operation_id_hex: hex_encode(self.plan.operation_id().to_bytes()),
-            operation_kind: self.plan.operation_kind().into(),
-            request_digest_hex: hex_encode(self.plan.request_digest()),
-            plan_digest_hex: hex_encode(self.plan.plan_digest()),
-            state_digest_hex: hex_encode(self.plan.state_digest()),
-            identity_digest_hex: hex_encode(identity_digest(
-                &self.descriptor,
-                &self.key,
-                &self.plan,
-            )),
-            file_count: summary.file_count(),
-            row_count: summary.row_count(),
-            total_bytes: summary.total_bytes(),
-            publication,
-        };
-        validate_recovery_facts(&payload, self.plan.operation_id())?;
-        let evidence = ExternalMutationEvidence::try_new(
-            EVIDENCE_PAYLOAD_VERSION,
+    fn evidence(&self) -> Result<ExternalMutationEvidence, ConnectorError> {
+        ExternalMutationEvidence::try_new(
+            CONNECTOR_DATA_MUTATION_CONTRACT_VERSION,
             self.descriptor.clone(),
             self.key.incarnation,
             self.plan.operation_id(),
             self.plan.operation_kind(),
-            canonical_json(&payload, "Iceberg data mutation evidence")?,
-        )?;
-        validate_durable_evidence(&evidence)?;
-        Ok(evidence)
+            Bytes::new(),
+        )
     }
-}
-
-fn validate_durable_evidence(evidence: &ExternalMutationEvidence) -> Result<(), ConnectorError> {
-    if evidence.operation_kind() == TRUNCATE_OPERATION_KIND
-        && evidence.try_to_wire_v1()?.len() > MAX_DURABLE_ICEBERG_TRUNCATE_EVIDENCE_WIRE_BYTES
-    {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            format!(
-                "Iceberg TRUNCATE evidence wire exceeds durable {} byte cap for a {} byte lowercase-hex journal field",
-                MAX_DURABLE_ICEBERG_TRUNCATE_EVIDENCE_WIRE_BYTES,
-                MAX_DURABLE_TRUNCATE_EVIDENCE_HEX_BYTES
-            ),
-        ));
-    }
-    Ok(())
-}
-
-fn validate_recovery_facts(
-    evidence: &IcebergDataMutationEvidenceV4,
-    operation: ConnectorMutationOperationId,
-) -> Result<(), ConnectorError> {
-    let uuid = uuid::Uuid::parse_str(&evidence.table_uuid)
-        .map_err(|_| invalid("Iceberg mutation recovery has an invalid table UUID"))?;
-    if evidence.base_snapshot_id.is_some() != evidence.base_sequence_number.is_some()
-        || evidence
-            .base_sequence_number
-            .is_some_and(|sequence| sequence < 0)
-        || evidence.namespace.is_empty()
-        || evidence.table.is_empty()
-        || evidence.target_ref.is_empty()
-    {
-        return Err(invalid(
-            "Iceberg mutation recovery has inconsistent source or target facts",
-        ));
-    }
-    if let RecoveryPublication::WithPublicationFacts { facts } = &evidence.publication {
-        let ident = TableIdent::new(
-            NamespaceIdent::new(evidence.namespace.clone()),
-            evidence.table.clone(),
-        );
-        facts
-            .validate_existing_target(
-                OperationToken::from_mutation(operation),
-                &ident,
-                uuid,
-                &evidence.target_ref,
-                crate::commit::model::RequestShape::SnapshotProducing,
-            )
-            .map_err(|error| invalid(error.to_string()))?;
-    }
-    Ok(())
-}
-
-trait IcebergDataMutationBackend: Send + Sync {
-    fn admit(&self, request: &ConnectorDataMutationPlanningRequest) -> Result<(), ConnectorError>;
-
-    fn plan(
-        &self,
-        request: &ConnectorDataMutationPlanningRequest,
-    ) -> Result<
-        (
-            PlannedIcebergMutation,
-            [u8; 32],
-            ConnectorDataMutationPlanSummary,
-        ),
-        ConnectorError,
-    >;
-
-    fn execute(
-        &self,
-        planned: &PlannedIcebergMutation,
-        condition: Option<Arc<IcebergDeleteConditionFact>>,
-        marker: &IcebergDataMutationMarkerV1,
-        recovery: &MutationRecoveryTemplate,
-        context: &ConnectorRequestContext,
-    ) -> Result<ExternalMutationOutcome<ConnectorDataMutationReceipt>, ConnectorError>;
-
-    fn execute_registration(
-        &self,
-        planned: &PlannedIcebergMutation,
-        request: &ConnectorDataMutationExecuteRequest,
-        descriptor: &CatalogConnectorBinding,
-        key: &LocalConnectorBindingKey,
-    ) -> Result<ExternalMutationOutcome<ConnectorDataMutationReceipt>, ConnectorError>;
-
-    fn evidence_policy(&self) -> crate::catalog::publication::CatalogEvidencePolicy;
-    fn positive_attribution_finalization(&self) -> ExternalMutationFinalization;
-
-    fn finalize_reconciled(
-        &self,
-        facts: &DataFinalizationFacts,
-        context: &ConnectorRequestContext,
-    ) -> Result<(), ConnectorError>;
-
-    fn lookup_marker(
-        &self,
-        namespace: &str,
-        table: &str,
-        target_ref: &str,
-        operation_id_hex: &str,
-        identity_digest_hex: &str,
-        context: &ConnectorRequestContext,
-    ) -> Result<MarkerLookup, ConnectorError>;
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-enum MarkerLookup {
-    Matching {
-        observation: crate::commit::publication_descriptor::PositiveAttributionObservation,
-    },
-    Conflicting,
-    Missing,
 }
 
 struct RegisteredIcebergDataMutationBackend {
@@ -692,9 +455,7 @@ impl RegisteredIcebergDataMutationBackend {
             .map(|loaded| loaded.into_table())
             .map_err(|(kind, message)| ConnectorError::new(kind, message))
     }
-}
 
-impl IcebergDataMutationBackend for RegisteredIcebergDataMutationBackend {
     fn admit(&self, request: &ConnectorDataMutationPlanningRequest) -> Result<(), ConnectorError> {
         let target = self.connector.table_payload(request.operation().table())?;
         if target.metadata_table_type.is_some() {
@@ -865,62 +626,6 @@ impl IcebergDataMutationBackend for RegisteredIcebergDataMutationBackend {
             }
         }
     }
-
-    fn execute(
-        &self,
-        planned: &PlannedIcebergMutation,
-        condition: Option<Arc<IcebergDeleteConditionFact>>,
-        marker: &IcebergDataMutationMarkerV1,
-        recovery: &MutationRecoveryTemplate,
-        context: &ConnectorRequestContext,
-    ) -> Result<ExternalMutationOutcome<ConnectorDataMutationReceipt>, ConnectorError> {
-        self.execute_publication(planned, condition, marker, recovery, context)
-    }
-
-    fn execute_registration(
-        &self,
-        planned: &PlannedIcebergMutation,
-        request: &ConnectorDataMutationExecuteRequest,
-        descriptor: &CatalogConnectorBinding,
-        key: &LocalConnectorBindingKey,
-    ) -> Result<ExternalMutationOutcome<ConnectorDataMutationReceipt>, ConnectorError> {
-        self.publish_registration(planned, request, descriptor, key)
-    }
-
-    fn evidence_policy(&self) -> crate::catalog::publication::CatalogEvidencePolicy {
-        self.runtime.novarocks_catalog().evidence_policy()
-    }
-    fn positive_attribution_finalization(&self) -> ExternalMutationFinalization {
-        self.runtime
-            .novarocks_catalog()
-            .positive_attribution_finalization()
-    }
-
-    fn finalize_reconciled(
-        &self,
-        facts: &DataFinalizationFacts,
-        context: &ConnectorRequestContext,
-    ) -> Result<(), ConnectorError> {
-        self.finalize_publication_facts(facts, context)
-    }
-
-    fn lookup_marker(
-        &self,
-        namespace: &str,
-        table: &str,
-        target_ref: &str,
-        operation_id_hex: &str,
-        identity_digest_hex: &str,
-        context: &ConnectorRequestContext,
-    ) -> Result<MarkerLookup, ConnectorError> {
-        let table = self.reload_table(namespace, table, context)?;
-        find_marker(
-            table.metadata(),
-            target_ref,
-            operation_id_hex,
-            identity_digest_hex,
-        )
-    }
 }
 
 fn plan_delete(
@@ -981,7 +686,7 @@ fn plan_delete(
         metadata_identity,
         condition: FrozenDeleteCondition::AllRows,
     };
-    if let ConnectorDeleteCondition::SealedPredicate { digest } = condition {
+    let condition = if let ConnectorDeleteCondition::SealedPredicate { digest } = condition {
         let fact = delete_fact(
             request
                 .process_local()
@@ -1004,7 +709,10 @@ fn plan_delete(
             digest,
             partition_proof_digest: fact.partition_proof_digest,
         };
-    }
+        Some(Arc::clone(fact))
+    } else {
+        None
+    };
     let policy = RetryPolicy::from_properties(source.properties())
         .map_err(|error| invalid(error.to_string()))?;
     let state = canonical_json(&payload, "Iceberg DELETE plan state")?;
@@ -1015,6 +723,7 @@ fn plan_delete(
     Ok((
         PlannedIcebergMutation::Delete {
             payload: Box::new(payload),
+            condition,
             table_location: source.location().into(),
             policy,
         },
@@ -1023,51 +732,10 @@ fn plan_delete(
     ))
 }
 
-fn find_marker(
-    metadata: &TableMetadata,
-    target_ref: &str,
-    operation_id_hex: &str,
-    identity_digest_hex: &str,
-) -> Result<MarkerLookup, ConnectorError> {
-    let target_snapshot = target_snapshot_id(metadata, target_ref)?;
-    let mut cursor = target_snapshot;
-    let mut remaining = metadata.snapshots().len();
-    while let Some(snapshot_id) = cursor {
-        let Some(snapshot) = metadata.snapshot_by_id(snapshot_id) else {
-            break;
-        };
-        remaining = remaining
-            .checked_sub(1)
-            .ok_or_else(|| corrupt("Iceberg snapshot ancestry contains a cycle"))?;
-        if let Some(raw) = snapshot
-            .summary()
-            .additional_properties
-            .get(MARKER_PROPERTY)
-        {
-            let marker: IcebergDataMutationMarkerV1 =
-                decode_canonical_json(raw.as_bytes(), "Iceberg data mutation marker")?;
-            if marker.operation_id_hex == operation_id_hex {
-                return Ok(if marker.identity_digest_hex == identity_digest_hex {
-                    MarkerLookup::Matching { observation: crate::commit::publication_descriptor::PositiveAttributionObservation::SnapshotMarker {
-                            table_uuid: metadata.uuid(), snapshot_id,
-                            marker_key: MARKER_PROPERTY.to_owned(), marker_value: raw.clone(),
-                        } }
-                } else {
-                    MarkerLookup::Conflicting
-                });
-            }
-        }
-        cursor = snapshot.parent_snapshot_id();
-    }
-    Ok(MarkerLookup::Missing)
-}
-
 pub struct IcebergDataMutationAdapter {
     key: LocalConnectorBindingKey,
     descriptor: CatalogConnectorBinding,
-    backend: Arc<dyn IcebergDataMutationBackend>,
-    plans: Mutex<HashMap<ConnectorMutationOperationId, CachedPlan>>,
-    terminal: Mutex<HashMap<ConnectorMutationOperationId, TerminalRecord>>,
+    backend: RegisteredIcebergDataMutationBackend,
 }
 
 impl IcebergDataMutationAdapter {
@@ -1076,16 +744,6 @@ impl IcebergDataMutationAdapter {
             catalog_name: connector.descriptor().catalog_name.clone(),
             incarnation: connector.incarnation(),
         };
-        Self::new_with_backend(
-            key,
-            Arc::new(RegisteredIcebergDataMutationBackend::new(connector)),
-        )
-    }
-
-    fn new_with_backend(
-        key: LocalConnectorBindingKey,
-        backend: Arc<dyn IcebergDataMutationBackend>,
-    ) -> Result<Self, ConnectorError> {
         let descriptor = CatalogConnectorBinding {
             connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")?,
             catalog_name: key.catalog_name.clone(),
@@ -1093,9 +751,7 @@ impl IcebergDataMutationAdapter {
         Ok(Self {
             key,
             descriptor,
-            backend,
-            plans: Mutex::new(HashMap::new()),
-            terminal: Mutex::new(HashMap::new()),
+            backend: RegisteredIcebergDataMutationBackend::new(connector),
         })
     }
 
@@ -1106,43 +762,6 @@ impl IcebergDataMutationAdapter {
             ));
         }
         Ok(())
-    }
-
-    #[cfg(test)]
-    fn marker(
-        &self,
-        plan: &ConnectorDataMutationPlan,
-        payload: &IcebergDataMutationPlanPayloadV2,
-    ) -> IcebergDataMutationMarkerV1 {
-        MutationRecoveryTemplate::new(
-            self.descriptor.clone(),
-            self.key.clone(),
-            plan.clone(),
-            payload.into(),
-        )
-        .marker()
-    }
-
-    fn evidence(
-        &self,
-        plan: &ConnectorDataMutationPlan,
-        payload: &IcebergDataMutationPlanPayloadV2,
-    ) -> Result<ExternalMutationEvidence, ConnectorError> {
-        MutationRecoveryTemplate::new(
-            self.descriptor.clone(),
-            self.key.clone(),
-            plan.clone(),
-            payload.into(),
-        )
-        .evidence(RecoveryPublication::MarkerOnly {})
-    }
-
-    fn preflight_durable_truncate_evidence(
-        &self,
-        plan: &ConnectorDataMutationPlan,
-        payload: &IcebergDataMutationPlanPayloadV2,
-    ) -> Result<(), ConnectorError> {
-        validate_durable_evidence(&self.evidence(plan, payload)?)
     }
 }
 
@@ -1159,303 +778,144 @@ impl ConnectorDataMutation for IcebergDataMutationAdapter {
         &self,
         request: ConnectorDataMutationPlanningRequest,
     ) -> Result<ConnectorDataMutationPlan, ConnectorError> {
-        request.validate()?;
         self.ensure_owner(request.owner())?;
         self.backend.admit(&request)?;
-        let mut plans = self
-            .plans
-            .lock()
-            .map_err(|error| internal(format!("Iceberg data mutation plan lock: {error}")))?;
-        if let Some(cached) = plans.get(&request.operation_id()) {
-            if cached.request_digest == request.request_digest() {
-                return Ok(cached.plan.clone());
-            }
-            return Err(invalid(
-                "Iceberg data mutation operation was replayed with a different request",
-            ));
-        }
-        let (private, state_digest, summary) = self.backend.plan(&request)?;
-        let connector_payload = private.connector_payload()?;
-        let plan = request.freeze_plan(state_digest, summary, connector_payload)?;
-        if let Some((payload, _)) = private.truncate_parts() {
-            self.preflight_durable_truncate_evidence(&plan, payload)?;
-        }
-        plans.insert(
-            request.operation_id(),
-            CachedPlan {
-                request_digest: request.request_digest(),
-                plan: plan.clone(),
-                private,
-                execution: Arc::new(Mutex::new(())),
-            },
-        );
-        Ok(plan)
+        let (private, state, summary) = self.backend.plan(&request)?;
+        request.context.check_active()?;
+        let digest = private.plan_digest(request.request_digest(), state, summary)?;
+        request.freeze_plan(
+            state,
+            summary,
+            digest,
+            ConnectorProcessLocalPayload::new(self.key.clone(), Arc::new(private)),
+        )
     }
 
     fn execute(
         &self,
         request: ConnectorDataMutationExecuteRequest,
     ) -> Result<ExternalMutationOutcome<ConnectorDataMutationReceipt>, ConnectorError> {
-        request.plan.validate()?;
-        self.ensure_owner(request.plan.owner())?;
-        let cached = self
-            .plans
-            .lock()
-            .map_err(|error| internal(format!("Iceberg data mutation plan lock: {error}")))?
-            .get(&request.plan.operation_id())
-            .cloned()
-            .ok_or_else(|| invalid("Iceberg data mutation plan is not registered"))?;
-        if cached.plan.plan_digest() != request.plan.plan_digest() {
-            return Err(invalid(
-                "Iceberg data mutation execute request conflicts with the planned operation",
-            ));
-        }
-        let _execution = cached
-            .execution
-            .lock()
-            .map_err(|error| internal(format!("Iceberg data mutation execution lock: {error}")))?;
-        if let Some(record) = self
-            .terminal
-            .lock()
-            .map_err(|error| internal(format!("Iceberg data mutation terminal lock: {error}")))?
-            .get(&request.plan.operation_id())
-            .cloned()
-        {
-            if record.plan_digest == request.plan.plan_digest() {
-                if let ExternalMutationOutcome::CommitUnknown { evidence, .. } = &record.outcome
-                    && let Some((journal, entry)) =
-                        crate::commit::attempt::observation::PublicationJournal::<DataPublication>::from_evidence(evidence)?
-                    {
-                        let recovered = publication::project_for_operation(
-                            journal.catalog_entry_outcome(entry), request.plan.operation_kind(),
-                        );
-                        return Ok(project_update_outcome(&cached.private, recovered));
-                    }
-                return Ok(record.outcome);
-            }
-            return Err(invalid(
-                "Iceberg data mutation operation was executed with a different plan",
-            ));
-        }
-        let condition = match cached.private.execution_delete_fact(&request, &self.key) {
-            Ok(condition) => condition,
-            Err(error) => {
-                return Ok(ExternalMutationOutcome::KnownUncommitted {
-                    failure: ConnectorMutationFailure::from_connector(error),
-                    cleanup: ExternalMutationFinalization::Complete,
-                });
-            }
-        };
-        let outcome = if let Some(source) = cached.private.recovery_source() {
+        let facts = request.plan.facts();
+        self.ensure_owner(facts.owner())?;
+        let planned = request.plan.frozen::<PlannedIcebergMutation>()?;
+        let outcome = if let Some(source) = planned.recovery_source() {
             let template = MutationRecoveryTemplate::new(
                 self.descriptor.clone(),
                 self.key.clone(),
-                request.plan.clone(),
+                facts.clone(),
                 source,
             );
-            let marker = template.marker();
-            match self.backend.lookup_marker(
-                &template.source.target.namespace,
-                &template.source.target.table,
-                &marker.target_ref,
-                &marker.operation_id_hex,
-                &marker.identity_digest_hex,
+            self.backend.execute_publication(
+                planned,
+                &template.marker(),
+                &template,
                 &request.context,
-            ) {
-                Ok(MarkerLookup::Matching { .. }) => ExternalMutationOutcome::CommitUnknown {
-                    failure: failure(
-                        ConnectorMutationFailureKind::Unavailable,
-                        "An existing data mutation marker has no original local send journal",
-                    ),
-                    evidence: template.evidence(RecoveryPublication::MarkerOnly {})?,
-                },
-                Ok(MarkerLookup::Conflicting) => ExternalMutationOutcome::CommitUnknown {
-                    failure: failure(
-                        ConnectorMutationFailureKind::Conflict,
-                        "Iceberg data mutation marker conflicts with this operation",
-                    ),
-                    evidence: template.evidence(RecoveryPublication::MarkerOnly {})?,
-                },
-                Ok(MarkerLookup::Missing) => self.backend.execute(
-                    &cached.private,
-                    condition,
-                    &marker,
-                    &template,
-                    &request.context,
-                )?,
-                Err(error) => {
-                    let failure = if error.kind() == ConnectorErrorKind::NotFound
-                        && let Some(operation) = cached.private.main_update_operation()
-                    {
-                        validation_failure(operation, "Iceberg commit target table does not exist")
-                    } else {
-                        crate::commit::attempt::before_send_failure(&publication::format_error(
-                            error,
-                        ))
-                    };
-                    ExternalMutationOutcome::KnownUncommitted {
-                        failure,
-                        cleanup: ExternalMutationFinalization::Complete,
-                    }
-                }
-            }
-        } else {
-            self.backend.execute_registration(
-                &cached.private,
-                &request,
-                &self.descriptor,
-                &self.key,
             )?
+        } else {
+            self.backend
+                .publish_registration(planned, &request, &self.descriptor, &self.key)?
         };
-        let outcome = project_update_outcome(&cached.private, outcome);
-        self.terminal
-            .lock()
-            .map_err(|error| internal(format!("Iceberg data mutation terminal lock: {error}")))?
-            .insert(
-                request.plan.operation_id(),
-                TerminalRecord {
-                    plan_digest: request.plan.plan_digest(),
-                    outcome: outcome.clone(),
-                },
-            );
-        Ok(outcome)
+        Ok(project_update_outcome(planned, outcome))
     }
 
     fn reconcile(
         &self,
         request: ConnectorDataMutationReconcileRequest,
     ) -> Result<ExternalMutationOutcome<ConnectorDataMutationReceipt>, ConnectorError> {
-        self.ensure_owner(&request.owner)?;
-        let evidence: IcebergDataMutationEvidenceV4 = decode_canonical_json(
-            request.evidence.connector_payload(),
-            "Iceberg data mutation evidence",
-        )?;
-        validate_evidence_request(&self.descriptor, &self.key, &request, &evidence)?;
-        let Some((journal, entry)) = crate::commit::attempt::observation::PublicationJournal::<
-            DataPublication,
-        >::from_evidence(&request.evidence)?
+        let facts = &request.facts;
+        self.ensure_owner(facts.owner())?;
+        if request.evidence.descriptor() != &self.descriptor
+            || request.evidence.incarnation() != self.key.incarnation
+            || request.evidence.operation_id() != facts.operation_id()
+            || request.evidence.operation_kind() != facts.operation_kind()
+        {
+            return Err(invalid(
+                "Iceberg data mutation evidence does not match its reconcile request",
+            ));
+        }
+        let Some((journal, entry)) =
+            PublicationJournal::<DataPublication>::from_evidence(&request.evidence)?
         else {
             return Ok(ExternalMutationOutcome::CommitUnknown {
-                failure: unknown_reconciliation_failure(
-                    &request,
+                failure: failure(
                     ConnectorMutationFailureKind::Unavailable,
                     "Read-only data mutation reconciliation has no original in-process journal owner",
                 ),
                 evidence: request.evidence,
             });
         };
-        if let committed @ ExternalMutationOutcome::KnownCommitted { .. } =
-            journal.catalog_entry_outcome(entry)
+        let outcome = || {
+            publication::project_for_operation(
+                journal.catalog_entry_outcome(entry),
+                facts.operation_kind(),
+            )
+        };
+        let original = outcome();
+        if matches!(original, ExternalMutationOutcome::KnownCommitted { .. })
+            || request.context.check_active().is_err()
         {
-            return Ok(publication::project_for_operation(
-                committed,
-                &request.operation_kind,
+            return Ok(original);
+        }
+        let frozen = journal
+            .entry_applied_facts(entry)
+            .ok_or_else(|| corrupt("Data mutation journal entry is unavailable"))?;
+        let receipt = frozen.receipt;
+        if receipt.request_digest() != facts.request_digest()
+            || receipt.state_digest() != facts.state_digest()
+            || receipt.plan_digest() != facts.plan_digest()
+        {
+            return Err(invalid(
+                "Iceberg data mutation plan differs from its original publication",
             ));
         }
-        let fresh_context;
-        let observation_context = if matches!(
-            request.operation_kind.as_ref(),
-            novarocks_connector_types::REGISTER_EXISTING_FILES_KIND | DELETE_KIND
-        ) {
-            fresh_context = request.context.clone().after_external_effect();
-            &fresh_context
-        } else {
-            &request.context
+        let target = frozen.finalization;
+        let descriptor = journal
+            .entry_descriptor(entry)
+            .ok_or_else(|| corrupt("Data mutation journal entry is unavailable"))?;
+        let Ok(table) =
+            self.backend
+                .reload_table(&target.namespace, &target.table, &request.context)
+        else {
+            return Ok(outcome());
         };
-        let observed = self.backend.lookup_marker(
-            &evidence.namespace,
-            &evidence.table,
-            &evidence.target_ref,
-            &evidence.operation_id_hex,
-            &evidence.identity_digest_hex,
-            observation_context,
-        );
-        let observed = match observed {
-            Err(error) if request.operation_kind.as_ref() == DELETE_KIND => {
-                return Ok(ExternalMutationOutcome::CommitUnknown {
-                    failure: original_commit_failure(
-                        CommitOperation::Delete,
-                        CommitFailureKind::Unknown,
-                        ConnectorMutationFailure::from_connector(error),
-                    ),
-                    evidence: request.evidence,
-                });
-            }
-            other => other?,
+        let Some(observation) = descriptor
+            .attribution
+            .observe_table_metadata(table.metadata())
+        else {
+            return Ok(outcome());
         };
-        match observed {
-            MarkerLookup::Matching { observation } => {
-                let descriptor = journal
-                    .entry_descriptor(entry)
-                    .ok_or_else(|| corrupt("Data mutation journal entry is unavailable"))?;
-                if journal
-                    .append_positive_proof_with_finalization(
-                        descriptor.key,
-                        observation,
-                        self.backend.positive_attribution_finalization(),
-                    )
-                    .is_err()
-                {
-                    if let committed @ ExternalMutationOutcome::KnownCommitted { .. } =
-                        journal.catalog_entry_outcome(entry)
-                    {
-                        return Ok(publication::project_for_operation(
-                            committed,
-                            &request.operation_kind,
-                        ));
-                    }
-                    return Ok(ExternalMutationOutcome::CommitUnknown {
-                        failure: unknown_reconciliation_failure(
-                            &request,
-                            ConnectorMutationFailureKind::Conflict,
-                            "Observed data mutation marker does not prove the exact original request",
-                        ),
-                        evidence: request.evidence,
-                    });
-                }
-                let mut result = journal.catalog_entry_outcome(entry);
-                if let ExternalMutationOutcome::KnownCommitted { receipt, .. } = &result {
-                    let finalized = journal
-                        .finalization_context(entry, self.backend.evidence_policy())
-                        .and_then(|grant| grant.for_io(&request.context))
-                        .and_then(|context| {
-                            let _finalizing = journal.finalization_activity(entry);
-                            self.backend
-                                .finalize_reconciled(&receipt.finalization, &context)
-                        });
-                    if let Err(error) = finalized {
-                        journal.record_entry_finalization(
-                            entry,
-                            ExternalMutationFinalization::Failed(failure(
-                                ConnectorMutationFailureKind::Internal,
-                                error.message(),
-                            )),
-                        );
-                    }
-                    result = journal.catalog_entry_outcome(entry);
-                }
-                Ok(publication::project_for_operation(
-                    result,
-                    &request.operation_kind,
-                ))
-            }
-            MarkerLookup::Conflicting => Ok(ExternalMutationOutcome::CommitUnknown {
-                failure: unknown_reconciliation_failure(
-                    &request,
-                    ConnectorMutationFailureKind::Conflict,
-                    "Iceberg data mutation marker conflicts with reconciliation evidence",
-                ),
-                evidence: request.evidence,
-            }),
-            MarkerLookup::Missing => Ok(ExternalMutationOutcome::CommitUnknown {
-                failure: unknown_reconciliation_failure(
-                    &request,
-                    ConnectorMutationFailureKind::Unavailable,
-                    "Iceberg data mutation marker is not yet visible",
-                ),
-                evidence: request.evidence,
-            }),
+        if !descriptor.attribution.matches_observation(&observation) {
+            return Ok(outcome());
         }
+        let catalog = self.backend.runtime.novarocks_catalog();
+        if journal
+            .append_positive_proof_with_finalization(
+                descriptor.key,
+                observation,
+                catalog.positive_attribution_finalization(),
+            )
+            .is_err()
+        {
+            // A concurrent positive conclusion wins without repeating its finalization.
+            return Ok(outcome());
+        }
+        let finalized = journal
+            .finalization_context(entry, catalog.evidence_policy())
+            .and_then(|grant| grant.for_io(&request.context))
+            .and_then(|context| {
+                let _finalizing = journal.finalization_activity(entry);
+                self.backend.finalize_publication_facts(&target, &context)
+            });
+        if let Err(error) = finalized {
+            journal.record_entry_finalization(
+                entry,
+                ExternalMutationFinalization::Failed(failure(
+                    ConnectorMutationFailureKind::Internal,
+                    error.message(),
+                )),
+            );
+        }
+        Ok(outcome())
     }
 }
 
@@ -1485,77 +945,6 @@ fn project_update_outcome(
         }
         other => other,
     }
-}
-
-fn unknown_reconciliation_failure(
-    request: &ConnectorDataMutationReconcileRequest,
-    kind: ConnectorMutationFailureKind,
-    detail: &'static str,
-) -> ConnectorMutationFailure {
-    match request.operation_kind.as_ref() {
-        novarocks_connector_types::REGISTER_EXISTING_FILES_KIND => {
-            publication::registration_unknown(detail)
-        }
-        DELETE_KIND => original_commit_failure(
-            CommitOperation::Delete,
-            CommitFailureKind::Unknown,
-            failure(kind, detail),
-        ),
-        _ => failure(kind, detail),
-    }
-}
-
-fn durable_receipt_payload(snapshot_id: i64) -> Result<Bytes, ConnectorError> {
-    let payload = canonical_json(
-        &IcebergDataMutationReceiptV1 {
-            version: RECEIPT_PAYLOAD_VERSION,
-            snapshot_id,
-        },
-        "Iceberg data mutation receipt",
-    )?;
-    if payload.len() > MAX_DURABLE_ICEBERG_TRUNCATE_RECEIPT_CONNECTOR_PAYLOAD_BYTES {
-        return Err(internal(format!(
-            "Iceberg TRUNCATE receipt connector payload exceeds fixed {} byte durable bound",
-            MAX_DURABLE_ICEBERG_TRUNCATE_RECEIPT_CONNECTOR_PAYLOAD_BYTES
-        )));
-    }
-    Ok(payload)
-}
-
-fn validate_evidence_request(
-    descriptor: &CatalogConnectorBinding,
-    key: &LocalConnectorBindingKey,
-    request: &ConnectorDataMutationReconcileRequest,
-    evidence: &IcebergDataMutationEvidenceV4,
-) -> Result<(), ConnectorError> {
-    if request.evidence.schema_version() != EVIDENCE_PAYLOAD_VERSION
-        || request.evidence.descriptor() != descriptor
-        || request.evidence.incarnation() != key.incarnation
-        || request.evidence.operation_id() != request.operation_id
-        || request.evidence.operation_kind() != request.operation_kind.as_ref()
-        || evidence.version != EVIDENCE_PAYLOAD_VERSION
-        || evidence.operation_id_hex != hex_encode(request.operation_id.to_bytes())
-        || evidence.operation_kind != request.operation_kind.as_ref()
-        || evidence.request_digest_hex != hex_encode(request.request_digest)
-        || evidence.plan_digest_hex != hex_encode(request.plan_digest)
-        || evidence.state_digest_hex != hex_encode(request.state_digest)
-        || evidence.identity_digest_hex
-            != hex_encode(identity_digest_parts(
-                descriptor,
-                key,
-                request.operation_id,
-                &request.operation_kind,
-                request.request_digest,
-                request.plan_digest,
-                request.state_digest,
-            ))
-    {
-        return Err(invalid(
-            "Iceberg data mutation evidence does not match its reconcile request",
-        ));
-    }
-    validate_durable_evidence(&request.evidence)?;
-    validate_recovery_facts(evidence, request.operation_id)
 }
 
 /// Fail closed unless the table is still the exact base state this plan froze.
@@ -1642,38 +1031,18 @@ fn target_snapshot_id(
 fn identity_digest(
     descriptor: &CatalogConnectorBinding,
     key: &LocalConnectorBindingKey,
-    plan: &ConnectorDataMutationPlan,
-) -> [u8; 32] {
-    identity_digest_parts(
-        descriptor,
-        key,
-        plan.operation_id(),
-        plan.operation_kind(),
-        plan.request_digest(),
-        plan.plan_digest(),
-        plan.state_digest(),
-    )
-}
-
-fn identity_digest_parts(
-    descriptor: &CatalogConnectorBinding,
-    key: &LocalConnectorBindingKey,
-    operation_id: ConnectorMutationOperationId,
-    operation_kind: &str,
-    request_digest: [u8; 32],
-    plan_digest: [u8; 32],
-    state_digest: [u8; 32],
+    plan: &ConnectorDataMutationPlanFacts,
 ) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(IDENTITY_DIGEST_DOMAIN);
     digest_bytes(&mut hasher, descriptor.connector_name.as_str().as_bytes());
     digest_bytes(&mut hasher, descriptor.catalog_name.as_str().as_bytes());
     digest_bytes(&mut hasher, &key.incarnation.to_bytes());
-    digest_bytes(&mut hasher, &operation_id.to_bytes());
-    digest_bytes(&mut hasher, operation_kind.as_bytes());
-    digest_bytes(&mut hasher, &request_digest);
-    digest_bytes(&mut hasher, &plan_digest);
-    digest_bytes(&mut hasher, &state_digest);
+    digest_bytes(&mut hasher, &plan.operation_id().to_bytes());
+    digest_bytes(&mut hasher, plan.operation_kind().as_bytes());
+    digest_bytes(&mut hasher, &plan.request_digest());
+    digest_bytes(&mut hasher, &plan.plan_digest());
+    digest_bytes(&mut hasher, &plan.state_digest());
     hasher.finalize().into()
 }
 
@@ -1741,6 +1110,7 @@ fn canonical_json<T: Serialize>(value: &T, label: &str) -> Result<Bytes, Connect
         .map_err(|error| internal(format!("encode {label}: {error}")))
 }
 
+#[cfg(test)]
 fn decode_canonical_json<T>(payload: &[u8], label: &str) -> Result<T, ConnectorError>
 where
     T: Serialize + for<'de> Deserialize<'de>,

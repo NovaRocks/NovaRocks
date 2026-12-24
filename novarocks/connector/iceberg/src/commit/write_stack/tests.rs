@@ -89,8 +89,6 @@ pub(in crate::commit) fn request_context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         novarocks_resource_api::stop::StopSource::new().view(),
-        64 * 1024,
-        1024 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("request context")
@@ -3324,7 +3322,9 @@ impl FrozenRewriteLake {
                 .open_writer(ConnectorOpenWriterRequest {
                     physical_written_bytes: None,
                     resources: Some(super::test_support::writer_resources()),
-                    handle: target.handle().clone(),
+                    prepared: execution
+                        .prepare_writer(target.handle().clone(), target.ordinal(), &batch.schema())
+                        .unwrap(),
                     target: target.ordinal(),
                     expected_schema: batch.schema(),
                     physical,
@@ -3579,6 +3579,7 @@ impl FrozenRewriteLake {
 }
 
 mod baseline_contract_tests;
+mod prepared_writer;
 mod rewrite_begin;
 mod row_mutation_begin;
 
@@ -4061,8 +4062,6 @@ fn prepared_logical_rows_require_exact_adapter_and_live_context_and_exclude_ordi
     let cancelled = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         stop.view(),
-        65536,
-        1048576,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -4316,8 +4315,6 @@ fn async_finish_first_poll_cancellation_is_authoritatively_uncommitted() {
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -4389,8 +4386,6 @@ fn cancelled_abort_retires_only_the_proven_unstarted_empty_session() {
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -4522,15 +4517,19 @@ fn seal_test_data_output(
         )
         .unwrap();
     let mut writer = executor
-        .block_on(execution.open_writer(ConnectorOpenWriterRequest {
-            physical_written_bytes: None,
-            resources: Some(super::test_support::writer_resources()),
-            handle: target.handle().clone(),
-            target: target.ordinal(),
-            expected_schema: schema.clone(),
-            physical,
-            context: request_context(),
-        }))
+        .block_on(
+            execution.open_writer(ConnectorOpenWriterRequest {
+                physical_written_bytes: None,
+                resources: Some(super::test_support::writer_resources()),
+                prepared: execution
+                    .prepare_writer(target.handle().clone(), target.ordinal(), &schema)
+                    .unwrap(),
+                target: target.ordinal(),
+                expected_schema: schema.clone(),
+                physical,
+                context: request_context(),
+            }),
+        )
         .unwrap();
     let batch = RecordBatch::try_new(schema, vec![Arc::new(Int64Array::from(vec![7, 9]))]).unwrap();
     executor.block_on(writer.append(batch)).unwrap();
@@ -4613,8 +4612,6 @@ fn complete_received_abort_deletes_only_the_actual_sealed_writer_output() {
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -4679,8 +4676,6 @@ fn complete_received_first_poll_refusal_cleans_same_output_without_publication()
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -4901,8 +4896,6 @@ fn empty_artifact_row_deltas_settle_noop_before_any_catalog_io() {
                 let context = ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(30),
                     stop.view(),
-                    64 * 1024,
-                    1024 * 1024,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap();
@@ -5532,15 +5525,19 @@ fn open_streaming_data_writer(
     );
     let writer = lake
         .executor
-        .block_on(execution.open_writer(ConnectorOpenWriterRequest {
-            physical_written_bytes: None,
-            resources: Some(super::test_support::writer_resources()),
-            handle: target.handle().clone(),
-            target: target.ordinal(),
-            expected_schema: schema.clone(),
-            physical: ConnectorWriterPhysicalContext::new([1; 16], 1, [2; 16], 0, 0),
-            context,
-        }))
+        .block_on(
+            execution.open_writer(ConnectorOpenWriterRequest {
+                physical_written_bytes: None,
+                resources: Some(super::test_support::writer_resources()),
+                prepared: execution
+                    .prepare_writer(target.handle().clone(), target.ordinal(), &schema)
+                    .unwrap(),
+                target: target.ordinal(),
+                expected_schema: schema.clone(),
+                physical: ConnectorWriterPhysicalContext::new([1; 16], 1, [2; 16], 0, 0),
+                context,
+            }),
+        )
         .unwrap();
     (writer, schema)
 }
@@ -5576,8 +5573,6 @@ fn cancelled_data_stack_aborts_open_streams_before_deleting_original_objects() {
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         stop.view(),
-        64 * 1024,
-        1024 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();

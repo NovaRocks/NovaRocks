@@ -259,8 +259,6 @@ async fn final_table_failure_rechecks_original_cancellation_and_deadline() {
             let context = ConnectorRequestContext::try_new_with_query_deadline(
                 &deadline,
                 stop.view(),
-                MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();

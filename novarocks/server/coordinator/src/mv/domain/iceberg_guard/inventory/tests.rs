@@ -186,8 +186,6 @@ async fn deleting_an_earlier_table_cannot_hide_the_only_owner_of_private_state()
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         stop.view(),
-        64,
-        64,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
