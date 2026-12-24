@@ -17,7 +17,10 @@
 
 //! Separate inputs can belong to the same decision without losing their order.
 
-use super::fixtures::*;
+use super::{
+    fixtures::*,
+    operation_settlement::{accepted, install_graph, observe},
+};
 use novarocks_attempt::{
     effect::{AttemptEffect, EffectBody},
     error::{NodeExecutionObservationFailure as Loss, TaskExecutionError},
@@ -32,8 +35,8 @@ use novarocks_coordination_types::{
     AttemptFailureClass, LogicalToAttempt, LogicalToAttemptBody, QueryFailureReason,
 };
 use novarocks_execution_types::{
-    SafeDetail, TaskFailure, TaskOutputFacts, TaskState, TaskStatus, TaskStatusVersion,
-    TerminationDetail, failure::FailureProjection,
+    ExchangeDeliveryRequirement::DemandDriven, SafeDetail, TaskFailure, TaskOutputFacts, TaskState,
+    TaskStatus, TaskStatusVersion, TerminationDetail, failure::FailureProjection,
 };
 
 pub(super) fn streams() -> (Run, [SubscriptionRequest; 3]) {
@@ -340,6 +343,114 @@ fn an_expired_root_wait_names_the_lost_stream_or_the_protocol_error() {
                 matches!(failure(&effects),Some(TaskExecutionError::Schedule(detail)) if detail.contains("required root terminal control")),
                 "{effects:?}"
             );
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum Settling {
+    Drive,
+    SealRequest,
+    TerminalControl,
+}
+
+/// Apply both facts, then let the named input decide what the loss means.
+fn settle_lost_source(
+    input: novarocks_attempt::start::AttemptStart,
+    settling: Settling,
+    order: &str,
+) -> Vec<AttemptEffect> {
+    let (mut run, streams, send, op) = install_graph(input);
+    run.send(send, accepted(&op));
+    for item in order.chars() {
+        let input = match item {
+            'F' => observe(&run, &streams[1], 1, TaskState::Finished),
+            'L' => foreign(&run, &streams[2]),
+            'S' => AttemptInput::Port(LogicalToAttempt {
+                activation: run.activation,
+                body: match settling {
+                    Settling::Drive => continue,
+                    Settling::SealRequest => LogicalToAttemptBody::SealRequest,
+                    Settling::TerminalControl => {
+                        LogicalToAttemptBody::TerminalControlDemand { root: run.task(0) }
+                    }
+                },
+            }),
+            _ => unreachable!(),
+        };
+        run.core.apply(run.now, input).unwrap();
+    }
+    let step = run.core.drive(run.now).unwrap();
+    run.apply(step)
+}
+
+const SETTLINGS: [Settling; 3] = [
+    Settling::Drive,
+    Settling::SealRequest,
+    Settling::TerminalControl,
+];
+
+fn ordinary_source() -> novarocks_attempt::start::AttemptStart {
+    start_graph(
+        &[(1, 1), (2, 2), (3, 3)],
+        &[(DemandDriven, &[1], &[0]), (DemandDriven, &[2], &[1])],
+    )
+}
+
+#[test]
+fn losing_a_source_whose_consumer_finished_in_the_same_turn_is_harmless() {
+    for settling in SETTLINGS {
+        for order in ["FLS", "LFS"] {
+            let effects = settle_lost_source(ordinary_source(), settling, order);
+            assert!(
+                failure(&effects).is_none(),
+                "{settling:?} {order} {effects:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn losing_a_source_that_is_still_needed_fails_the_attempt() {
+    let with_active_peer = || {
+        start_graph(
+            &[(1, 1), (2, 2), (3, 3), (4, 3)],
+            &[
+                (DemandDriven, &[1], &[0]),
+                (DemandDriven, &[2], &[1]),
+                (DemandDriven, &[3], &[0]),
+            ],
+        )
+    };
+    let needing_every_terminal = || {
+        let mut input = ordinary_source();
+        input.plan.require_all_task_terminals = true;
+        input
+    };
+    let expect_lost = |effects: &[AttemptEffect], context: &str| {
+        assert!(
+            matches!(
+                failure(effects),
+                Some(TaskExecutionError::NodeExecutionUnobservable { .. })
+            ),
+            "{context} {effects:?}"
+        );
+    };
+    for settling in SETTLINGS {
+        for order in ["FLS", "LFS"] {
+            for (reason, input) in [
+                ("active peer", with_active_peer()),
+                ("strict reader", start()),
+                ("required terminal", needing_every_terminal()),
+            ] {
+                let effects = settle_lost_source(input, settling, order);
+                expect_lost(&effects, &format!("{reason} {settling:?} {order}"));
+            }
+        }
+        // A later finish cannot change what an earlier request decided.
+        if !matches!(settling, Settling::Drive) {
+            let effects = settle_lost_source(ordinary_source(), settling, "LSF");
+            expect_lost(&effects, &format!("late finish {settling:?}"));
         }
     }
 }

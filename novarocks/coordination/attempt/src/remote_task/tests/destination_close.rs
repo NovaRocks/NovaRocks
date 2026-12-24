@@ -285,6 +285,20 @@ fn normal_stand_down_covers_unreleased_withdrawal_and_settles_released_input() {
             .is_some()
     );
 }
+
+#[test]
+fn normal_stand_down_discards_a_close_before_the_worker_owns_the_task() {
+    let (mut producer, edge, target, sibling, mut ids) = producer_with_two_destinations();
+    producer.create_ownership_proven = false;
+    enqueue(&mut producer, &mut ids, close_member(edge, target)).unwrap();
+    producer.begin_normal_stand_down();
+    assert_eq!(producer.pending_updates(), 0);
+    assert_eq!(
+        enqueue(&mut producer, &mut ids, close_member(edge, sibling)).unwrap(),
+        UpdateAdmission::DiscardedNoLongerNeeded
+    );
+}
+
 fn close_member(edge: ExchangeEdgeId, destination: TaskIdentity) -> TaskDomainUpdate {
     TaskDomainUpdate::CloseExchangeDestination {
         destinations: vec![(edge, destination)],

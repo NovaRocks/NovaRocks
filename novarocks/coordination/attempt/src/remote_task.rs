@@ -297,11 +297,14 @@ impl RemoteTask {
     pub(crate) const fn normally_stood_down(&self) -> bool {
         self.normal_stand_down
     }
+    /// No input or edge change matters any more. Only the whole-task cancel
+    /// may still be sent, and sends already in flight still report back.
     pub(crate) fn begin_normal_stand_down(&mut self) {
         self.normal_stand_down = true;
-        self.discard_pending(self.create_ownership_proven);
+        self.discard_pending();
         self.retire_unneeded_creation();
         self.stop(TaskSlot::Update);
+        self.stop(TaskSlot::Withdraw);
     }
 
     // Demand can disappear before the send is proven unsent, or after it.
@@ -319,7 +322,7 @@ impl RemoteTask {
         self.stop(TaskSlot::Update);
         self.stop(TaskSlot::Withdraw);
         self.stop(TaskSlot::Cancel);
-        self.discard_pending(true);
+        self.discard_pending();
     }
 
     pub(crate) fn take_retired(&mut self) -> Vec<RetiredTimer> {
@@ -405,15 +408,10 @@ impl RemoteTask {
         })
     }
 
-    fn discard_pending(&mut self, include_destination_close: bool) {
-        if !self.pending_ordinary.is_empty() {
-            self.discarded_updates += self.pending_ordinary.len();
-            self.pending_ordinary.clear();
-        }
-        if include_destination_close && !self.pending_control.is_empty() {
-            self.discarded_updates += self.pending_control.len();
-            self.pending_control.clear();
-        }
+    fn discard_pending(&mut self) {
+        self.discarded_updates += self.pending_ordinary.len() + self.pending_control.len();
+        self.pending_ordinary.clear();
+        self.pending_control.clear();
     }
 
     /// The Worker has published the installation fact for this task. An
@@ -497,7 +495,7 @@ impl RemoteTask {
         operation: TaskOperationId,
         update: TaskDomainUpdate,
     ) -> Result<UpdateAdmission, TaskExecutionError> {
-        if let Some(disposition) = self.update_disposition(&update) {
+        if let Some(disposition) = self.update_disposition() {
             return Ok(disposition);
         }
         self.admit_domain(&update)?;
@@ -513,9 +511,8 @@ impl RemoteTask {
         Ok(UpdateAdmission::Queued)
     }
 
-    fn update_disposition(&self, update: &TaskDomainUpdate) -> Option<UpdateAdmission> {
-        if (self.normal_stand_down
-            && (self.create_ownership_proven || !is_destination_close(update)))
+    fn update_disposition(&self) -> Option<UpdateAdmission> {
+        if self.normal_stand_down
             || matches!(self.state, RemoteTaskState::Terminal)
             || self.awaiting_terminal_status
         {
@@ -965,8 +962,7 @@ impl RemoteTask {
         }
         released.operation.state.in_flight = None;
         let identity = released.operation.request.identity();
-        let obsolete_input =
-            self.normal_stand_down && !is_destination_close(released.operation.request.domain());
+        let obsolete_input = self.normal_stand_down;
         if ack.is_applied() {
             let AckPayload::Update(receipt) = ack.payload() else {
                 return Err(TaskExecutionError::MissingReceipt(
@@ -1188,7 +1184,7 @@ impl RemoteTask {
         self.stop(TaskSlot::Cancel);
         self.state = RemoteTaskState::Terminal;
         self.awaiting_terminal_status = false;
-        self.discard_pending(true);
+        self.discard_pending();
         // A terminal task is never created again, so neither its seed nor its
         // frozen parts can be needed. A send already in flight keeps its own
         // handle until it settles.
@@ -1197,7 +1193,7 @@ impl RemoteTask {
 
     fn await_terminal_status(&mut self) {
         self.awaiting_terminal_status = true;
-        self.discard_pending(true);
+        self.discard_pending();
     }
 
     fn close_creation(&mut self) {

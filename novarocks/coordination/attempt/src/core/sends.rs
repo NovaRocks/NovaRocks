@@ -57,7 +57,7 @@ impl Core {
                 OperationKey::Task(identity, slot) => self
                     .execution
                     .task_by_identity(identity)
-                    .and_then(|mut t| {
+                    .and_then(|t| {
                         t.operation(slot)
                             .map(|(_, state)| state.dispatch(send, first))
                     })
@@ -238,7 +238,7 @@ impl Core {
         };
         let mut batches = BTreeMap::new();
         for task in self.execution.take_dirty() {
-            let mut row = self
+            let row = self
                 .execution
                 .task_by_identity(task)
                 .ok_or(Error::UnknownOperation)?;
@@ -247,7 +247,6 @@ impl Core {
             let payload = row.take_released_payload();
             let terminal = row.is_terminal();
             let withdrawn = row.normally_stood_down();
-            drop(row);
             if let Some(payload) = payload {
                 self.emit(
                     EffectClass::Cleanup,
@@ -342,13 +341,12 @@ impl Core {
     pub(super) fn stop_node_business(&mut self, p: Part) -> Result<(), Error> {
         self.stop_header(p);
         for task in self.execution.tasks_for_node_execution(p).to_vec() {
-            let mut row = self.execution.task_by_identity(task).unwrap();
+            let row = self.execution.task_by_identity(task).unwrap();
             row.stop_business();
             for (id, key, replay) in row.take_retired() {
                 self.dispatch.retire(id, key, replay);
             }
             let payload = row.take_released_payload();
-            drop(row);
             if let Some(payload) = payload {
                 self.emit(
                     EffectClass::Cleanup,
@@ -363,7 +361,7 @@ impl Core {
         while let Some((id, key)) = self.dispatch.expired(self.now) {
             match key {
                 OperationKey::Task(task, slot) => {
-                    let mut row = self
+                    let row = self
                         .execution
                         .task_by_identity(task)
                         .ok_or(Error::UnknownOperation)?;
@@ -372,7 +370,6 @@ impl Core {
                     let err = replay.expired(self.now, id, slot.kind());
                     self.dispatch.retire(id, key, replay);
                     row.stop(slot);
-                    drop(row);
                     self.fail(protocol(err));
                 }
                 OperationKey::Header(p) => {
@@ -397,7 +394,7 @@ impl Core {
                 // Failure stops business. Leave no retry alive while publishing it.
                 match key {
                     OperationKey::Task(task, slot) => {
-                        let mut row = self.execution.task_by_identity(task).unwrap();
+                        let row = self.execution.task_by_identity(task).unwrap();
                         row.stop(slot);
                         for (id, key, replay) in row.take_retired() {
                             self.dispatch.retire(id, key, replay);
@@ -501,7 +498,7 @@ impl Core {
         // A member that reported first was waiting for the header. Other
         // creates will schedule their own retry when their reply arrives.
         for task in confirmed_members {
-            let mut row = self.execution.task_by_identity(task).unwrap();
+            let row = self.execution.task_by_identity(task).unwrap();
             if let Some((op, state)) = row.operation(TaskSlot::Create)
                 && state.in_flight.is_none()
                 && let Some(timer) = &mut state.replay
@@ -548,7 +545,7 @@ impl Core {
         reply: Option<OperationReply>,
         early_abort_header_rejected: bool,
     ) -> Result<(), Error> {
-        let mut row = self
+        let row = self
             .execution
             .task_by_identity(task)
             .ok_or(Error::UnknownOperation)?;
@@ -556,7 +553,6 @@ impl Core {
         let (original, state) = row.operation(slot).ok_or(Error::UnknownOperation)?;
         state.receive(send)?;
         let replay = state.replay.take();
-        drop(row);
         let result = match &reply {
             _ if original != id
                 || reply
@@ -586,7 +582,7 @@ impl Core {
                 .remote_node_execution(p)
                 .unwrap()
                 .acknowledged();
-        let mut row = self.execution.task_by_identity(task).unwrap();
+        let row = self.execution.task_by_identity(task).unwrap();
         if let Some(mut replay) = replay {
             let key = OperationKey::Task(task, slot);
             if retry && let Some((_, state)) = row.operation(slot) {
@@ -601,7 +597,6 @@ impl Core {
         } else {
             row.stop(slot);
         }
-        drop(row);
         if slot == TaskSlot::Create {
             if retry {
                 self.execution.retire_unneeded_creation(task)?;

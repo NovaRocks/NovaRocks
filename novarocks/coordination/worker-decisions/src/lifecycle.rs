@@ -40,14 +40,6 @@ pub fn classify_task_transition(from: TaskState, to: TaskState) -> TaskTransitio
         ),
         TaskState::Running => matches!(
             to,
-            TaskState::Flushing
-                | TaskState::Finished
-                | TaskState::Canceling
-                | TaskState::Aborting
-                | TaskState::Failing
-        ),
-        TaskState::Flushing => matches!(
-            to,
             TaskState::Finished | TaskState::Canceling | TaskState::Aborting | TaskState::Failing
         ),
         TaskState::Canceling => matches!(to, TaskState::Canceled),
@@ -76,7 +68,7 @@ pub enum RootDrainAction {
 /// second terminal authority.
 pub const fn classify_root_drain(state: TaskState) -> RootDrainAction {
     match state {
-        TaskState::Running | TaskState::Flushing => RootDrainAction::Finish,
+        TaskState::Running => RootDrainAction::Finish,
         TaskState::Canceling | TaskState::Aborting | TaskState::Failing => {
             RootDrainAction::RecordOnly
         }

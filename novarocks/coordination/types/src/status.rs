@@ -137,14 +137,6 @@ pub fn classify_observed_task_transition(
         ),
         TaskState::Running => matches!(
             to,
-            TaskState::Flushing
-                | TaskState::Finished
-                | TaskState::Canceling
-                | TaskState::Aborting
-                | TaskState::Failing
-        ),
-        TaskState::Flushing => matches!(
-            to,
             TaskState::Finished | TaskState::Canceling | TaskState::Aborting | TaskState::Failing
         ),
         TaskState::Canceling => matches!(to, TaskState::Canceled),
@@ -334,7 +326,7 @@ mod transition_tests {
             ObservedTaskTransition::TerminalOverwrite
         );
         assert_eq!(
-            classify_observed_task_transition(TaskState::Flushing, TaskState::Running),
+            classify_observed_task_transition(TaskState::Running, TaskState::Planned),
             ObservedTaskTransition::Illegal
         );
     }

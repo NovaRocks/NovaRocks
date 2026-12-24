@@ -42,13 +42,10 @@ fn pending_seal_distinguishes_both_orders_in_one_turn() {
 }
 
 #[test]
-fn running_and_flushing_do_not_publish_a_successful_seal() {
+fn a_running_root_does_not_publish_a_successful_seal() {
     let mut s = Script::chain(false);
     s.frame(s.status(s.root, TaskState::Running, 2));
     s.apply(AttemptInput::Port(s.seal()));
-    s.drive();
-    assert_eq!(s.sealed(), None);
-    s.frame(s.status(s.root, TaskState::Flushing, 3));
     s.drive();
     assert_eq!(s.sealed(), None);
     s.frame(s.status(s.root, TaskState::Finished, 4));

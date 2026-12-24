@@ -1784,7 +1784,7 @@ pub(super) async fn forward(
     let work = async {
         let (body, trailers) = match unary_body(&mut inbound, buffers.clone()).await {
             Err(error)
-                if matches!(path.as_str(), DELIVER | GRANTS)
+                if matches!(path.as_str(), DELIVER | DEMAND | GRANTS)
                     && inbound.stream_id() == response.stream_id()
                     && error.downcast_ref::<h2::Error>().is_some_and(|reset| {
                         reset.is_reset()
@@ -1794,7 +1794,8 @@ pub(super) async fn forward(
             {
                 // Authentication has already checked the live BE caller and
                 // listener. This actual ingress reset abandons only the
-                // unforwarded request. No Unit or subscription has been selected.
+                // unforwarded request. No Unit, demand or subscription has been
+                // selected.
                 return Ok(());
             }
             Err(error) if path == DELIVER => {
@@ -5470,6 +5471,65 @@ mod tests {
     async fn only_a_verified_demand_cancel_recovers_failed_trailers() -> Result<()> {
         demand_failure_wire(h2::Reason::CANCEL, DemandOutputPhase::Trailers).await?;
         demand_failure_wire(h2::Reason::REFUSED_STREAM, DemandOutputPhase::Trailers).await
+    }
+
+    /// Reset a request whose body never ended. Returns the proxy's verdict and
+    /// the first path that reached the upstream, which a later probe also uses.
+    async fn unfinished_request(
+        path: &'static str,
+        reason: h2::Reason,
+    ) -> Result<(Result<()>, String)> {
+        let core = super::super::tests::core();
+        let control = RootReplyFaultControl { core: core.clone() };
+        let stream = stream();
+        control.bind_exchange_peers(peers(stream), Instant::now() + Duration::from_secs(5))?;
+        let (up_client, up_server) = tokio::io::duplex(65536);
+        let (down_client, down_server) = tokio::io::duplex(65536);
+        let scenario = async {
+            let ((up_sender, up_driver), mut upstream) =
+                tokio::try_join!(client::handshake(up_client), server::handshake(up_server))?;
+            let ((mut sender, down_driver), mut downstream) = tokio::try_join!(
+                client::handshake(down_client),
+                server::handshake(down_server)
+            )?;
+            let drivers = async { tokio::join!(up_driver, down_driver) };
+            let exchange = async {
+                let caller = RpcProcessIdentity::Worker(stream.source().task().worker_process_id());
+                let request = signed_request(path, peers(stream)[0].1.clone(), caller)?;
+                let (_reply, mut send) = sender.send_request(request, false)?;
+                let (request, response) = downstream.accept().await.context("no request")??;
+                send.send_reset(reason);
+                let buffers = BufferContext::standalone(core.clone());
+                let verdict = tokio::select! {
+                    verdict = forward(request, response, up_sender.clone(), 1, buffers) => verdict,
+                    _ = downstream.accept() => bail!("the downstream connection closed early"),
+                };
+                let probe = Request::builder().uri("/probe").body(())?;
+                let (_probe, _) = up_sender.ready().await?.send_request(probe, true)?;
+                let (first, _response) = upstream.accept().await.context("no probe")??;
+                Ok((verdict, first.uri().path().to_owned()))
+            };
+            tokio::select! {
+                result = exchange => result,
+                _ = drivers => bail!("both connections closed before the probe"),
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(3), scenario)
+            .await
+            .context("unfinished request fixture deadline")?
+    }
+
+    #[tokio::test]
+    async fn only_a_peer_cancel_abandons_a_request_before_its_body_ends() -> Result<()> {
+        for path in [DELIVER, DEMAND, GRANTS] {
+            let (verdict, first) = unfinished_request(path, h2::Reason::CANCEL).await?;
+            verdict.with_context(|| format!("canceled {path}"))?;
+            assert_eq!(first, "/probe", "{path}");
+            let (verdict, first) = unfinished_request(path, h2::Reason::REFUSED_STREAM).await?;
+            assert!(verdict.is_err(), "{path}");
+            assert_eq!(first, "/probe", "{path}");
+        }
+        Ok(())
     }
 
     #[derive(Clone, Copy)]

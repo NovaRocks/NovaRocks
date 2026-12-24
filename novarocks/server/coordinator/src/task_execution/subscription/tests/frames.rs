@@ -46,10 +46,10 @@ async fn status_counters_and_markers_wait_for_application_without_advancing_the_
         TaskOutputFacts::default(),
     )
     .unwrap();
-    let flushing = TaskStatus::try_new(
+    let still_running = TaskStatus::try_new(
         identity,
         TaskStatusVersion::FIRST.next().unwrap(),
-        TaskState::Flushing,
+        TaskState::Running,
         None,
         TaskOutputFacts::default(),
     )
@@ -71,7 +71,10 @@ async fn status_counters_and_markers_wait_for_application_without_advancing_the_
     );
     b.peer.expect_covered_frames_then_close(vec![
         wire(CoveredStatusStreamFact::Status(running.clone()), Some(1)),
-        wire(CoveredStatusStreamFact::Status(flushing.clone()), Some(2)),
+        wire(
+            CoveredStatusStreamFact::Status(still_running.clone()),
+            Some(2),
+        ),
         wire(CoveredStatusStreamFact::Status(finished.clone()), Some(3)),
         wire(CoveredStatusStreamFact::FinalCounters(counters), Some(4)),
         wire(CoveredStatusStreamFact::FinalCounters(next), Some(5)),
@@ -94,7 +97,7 @@ async fn status_counters_and_markers_wait_for_application_without_advancing_the_
     ]);
     let expected = [
         (ObservationFact::Status(running), Some(1)),
-        (ObservationFact::Status(flushing), Some(2)),
+        (ObservationFact::Status(still_running), Some(2)),
         (ObservationFact::Status(finished), Some(3)),
         (ObservationFact::FinalCounters(counters), Some(4)),
         (ObservationFact::FinalCounters(next), Some(5)),

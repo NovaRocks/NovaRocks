@@ -1128,13 +1128,14 @@ message ApplyTaskOperationsResponse {
 }
 
 // Lifecycle state of one task. The families are kept distinct on purpose: a
-// task that finished executing but still owes output is FLUSHING, and a normal
-// stand-down is a different terminal state from a failure and from an abort.
+// normal stand-down is a different terminal state from a failure and from an
+// abort.
 enum TaskState {
+  reserved 3;
+  reserved "TASK_STATE_FLUSHING";
   TASK_STATE_UNSPECIFIED = 0;
   TASK_STATE_PLANNED = 1;
   TASK_STATE_RUNNING = 2;
-  TASK_STATE_FLUSHING = 3;
   TASK_STATE_FINISHED = 4;
   TASK_STATE_CANCELING = 5;
   TASK_STATE_CANCELED = 6;
@@ -1236,9 +1237,9 @@ message TaskTermination {
   }
 }
 
-// Output facts of one task. responsibility_complete is the fact that separates
-// FLUSHING from FINISHED: an operator returning end-of-stream is not enough,
-// this task's output must also have been produced, consumed, or acknowledged.
+// Output facts of one task. FINISHED requires responsibility_complete: an
+// operator returning end-of-stream is not enough, this task's output must also
+// have been produced, consumed, or acknowledged.
 message TaskOutputFacts {
   bool responsibility_complete = 1;
   optional uint64 buffered_rows = 2;   // absent means not reported, never zero

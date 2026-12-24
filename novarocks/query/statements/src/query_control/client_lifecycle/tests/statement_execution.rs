@@ -546,7 +546,7 @@ fn query_memory_uses_accepted_task_versions_across_attempts_and_history() {
 }
 
 #[test]
-fn stage_preserves_flushing_and_known_failure_while_peers_exit() {
+fn stage_reports_an_abort_and_keeps_a_known_failure_while_peers_exit() {
     use novarocks_execution_types::{
         AbortCause, SafeDetail, TaskFailure, TerminationDetail,
         failure::{FailureClass, FailureFact, FailureReason},
@@ -588,11 +588,9 @@ fn stage_preserves_flushing_and_known_failure_while_peers_exit() {
         (stage.state, stage.done)
     };
 
-    observe(first, 2, TaskState::Flushing, None);
+    observe(first, 2, TaskState::Running, None);
     observe(peer, 2, TaskState::Running, None);
     assert_eq!(stage_state(), (StatementStageState::Running, false));
-    observe(peer, 3, TaskState::Flushing, None);
-    assert_eq!(stage_state(), (StatementStageState::Flushing, false));
     observe(
         first,
         3,
@@ -612,7 +610,7 @@ fn stage_preserves_flushing_and_known_failure_while_peers_exit() {
     );
     observe(
         peer,
-        4,
+        3,
         TaskState::Failed,
         Some(TerminationDetail::Failed(failure)),
     );
@@ -654,7 +652,7 @@ fn success_compatible_task_cancellation_preserves_the_actual_stage_state() {
             TaskStatus::try_new(
                 first,
                 TaskStatusVersion::new(2).unwrap(),
-                TaskState::Flushing,
+                TaskState::Running,
                 None,
                 TaskOutputFacts::default(),
             )
@@ -679,7 +677,7 @@ fn success_compatible_task_cancellation_preserves_the_actual_stage_state() {
         let stage = &graph.stages[graph.root];
         (stage.state, stage.done)
     };
-    assert_eq!(stage_state(), (StatementStageState::Flushing, false));
+    assert_eq!(stage_state(), (StatementStageState::Running, false));
     writer
         .observe_status(
             TaskStatus::try_new(

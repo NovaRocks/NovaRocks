@@ -42,8 +42,23 @@ pub(super) fn id(value: u64) -> NonZeroU64 {
     NonZeroU64::new(value).unwrap()
 }
 
+/// Three Stages of one Task: the Root reads the second over an ordinary edge,
+/// and the second must drain the third.
 pub(super) fn start() -> AttemptStart {
-    let (graph, identity) = strict_graph();
+    use ExchangeDeliveryRequirement::{DemandDriven, MustDrain};
+    start_graph(
+        &[(1, 1), (2, 2), (3, 3)],
+        &[(DemandDriven, &[1], &[0]), (MustDrain, &[2], &[1])],
+    )
+}
+
+/// Tasks are `(stage, worker)` and the first one is the Root. Edges name Tasks
+/// by position, and their ids follow the listed order from one.
+pub(super) fn start_graph(
+    tasks: &[(u32, u64)],
+    edges: &[(ExchangeDeliveryRequirement, &[usize], &[usize])],
+) -> AttemptStart {
+    let (graph, identity) = graph(tasks, edges);
     let mut headers = BTreeMap::new();
     for (index, task) in graph.tasks.values().enumerate() {
         headers.insert(
@@ -138,25 +153,27 @@ fn backend(index: u64) -> WorkerProcessId {
     let raw = (7u128 << 76) | (2u128 << 62) | u128::from(index);
     WorkerProcessId::try_from_bytes(raw.to_be_bytes()).unwrap()
 }
-fn strict_graph() -> (FrozenTaskGraph, AttemptActivationIdentity) {
+fn graph(
+    shape: &[(u32, u64)],
+    links: &[(ExchangeDeliveryRequirement, &[usize], &[usize])],
+) -> (FrozenTaskGraph, AttemptActivationIdentity) {
     let execution =
         QueryExecutionId::new(QueryId::new(71, 72), AttemptId::new(1).unwrap()).unwrap();
     let coordinator = CoordinatorProcessId::try_from_bytes(backend(700).to_bytes()).unwrap();
     let mut tasks = BTreeMap::new();
-    let mut stages = BTreeMap::new();
+    let mut stages = BTreeMap::<StageId, Vec<TaskIdentity>>::new();
     let mut identities = Vec::new();
-    for index in 1..=3 {
+    for (index, &(stage, worker)) in (1u32..).zip(shape) {
         let id = TaskId::new(index).unwrap();
-        let stage = StageId::new(index).unwrap();
-        let backend = backend(u64::from(index));
-        let identity = TaskIdentity::new(execution, stage, id, backend);
+        let backend = backend(worker);
+        let identity = TaskIdentity::new(execution, StageId::new(stage).unwrap(), id, backend);
         identities.push(identity);
         tasks.insert(
             id,
             FrozenTask {
                 identity,
                 node_execution: NodeExecutionRef::new(execution, coordinator, backend),
-                fragment_id: index,
+                fragment_id: stage,
                 split_plan_nodes: Box::new([]),
                 creation: FrozenCreation {
                     resource: PayloadRef(NonZeroU64::new(u64::from(index)).unwrap()),
@@ -167,41 +184,35 @@ fn strict_graph() -> (FrozenTaskGraph, AttemptActivationIdentity) {
                 },
             },
         );
-        stages.insert(stage, Box::from([identity]));
+        stages
+            .entry(identity.stage_id())
+            .or_default()
+            .push(identity);
     }
-    let mut edges = BTreeMap::new();
-    for (n, producer, destination, delivery) in [
-        (
-            1,
-            identities[1],
-            identities[0],
-            ExchangeDeliveryRequirement::DemandDriven,
-        ),
-        (
-            2,
-            identities[2],
-            identities[1],
-            ExchangeDeliveryRequirement::MustDrain,
-        ),
-    ] {
-        let edge = ExchangeEdgeId::new(n).unwrap();
-        edges.insert(
-            edge,
-            FrozenExchangeEdge {
+    let edges = (1u32..)
+        .zip(links)
+        .map(|(n, &(delivery, producers, destinations))| {
+            let edge = ExchangeEdgeId::new(n).unwrap();
+            let members = |tasks: &[usize]| tasks.iter().map(|&task| identities[task]).collect();
+            let row = FrozenExchangeEdge {
                 edge,
-                producer_stage: producer.stage_id(),
-                consumer_stage: destination.stage_id(),
+                producer_stage: identities[producers[0]].stage_id(),
+                consumer_stage: identities[destinations[0]].stage_id(),
                 destination_node: FragmentNodeId::new(n as i32),
                 delivery,
-                producers: Box::from([producer]),
-                destinations: Box::from([destination]),
-            },
-        );
-    }
+                producers: members(producers),
+                destinations: members(destinations),
+            };
+            (edge, row)
+        })
+        .collect();
     let graph = FrozenTaskGraph {
         root: identities[0],
         tasks,
-        stages,
+        stages: stages
+            .into_iter()
+            .map(|(stage, tasks)| (stage, tasks.into_boxed_slice()))
+            .collect(),
         edges,
     };
     (

@@ -37,9 +37,9 @@ use novarocks_coordination_types::{
     logical_port::{AttemptToLogicalBody as LogicalFact, RemoteClosure},
 };
 use novarocks_execution_types::{
-    AbortCause, ExchangeDeliveryRequirement, ExchangeEdgeId, NodeExecutionReceipt,
-    NodeExecutionRef, NodeExecutionState as State, OperationKind as Kind,
-    OperationOutcome as Verdict, TaskState, TaskStatus,
+    AbortCause, ExchangeDeliveryRequirement, NodeExecutionReceipt, NodeExecutionRef,
+    NodeExecutionState as State, OperationKind as Kind, OperationOutcome as Verdict, TaskState,
+    TaskStatus,
 };
 use std::time::Duration;
 
@@ -108,19 +108,15 @@ fn a_task_failure_after_the_normal_command_aborts_every_open_node() {
 
 #[test]
 fn an_early_abort_counts_toward_headers_ready_before_strict_drain() {
-    let mut input = start();
-    for (id, delivery) in [
-        (1, ExchangeDeliveryRequirement::MustDrain),
-        (2, ExchangeDeliveryRequirement::DemandDriven),
-    ] {
-        input
-            .plan
-            .graph
-            .edges
-            .get_mut(&ExchangeEdgeId::new(id).unwrap())
-            .unwrap()
-            .delivery = delivery;
-    }
+    // The last Task still drains into the Root after the middle one finished.
+    let input = start_graph(
+        &[(1, 1), (2, 2), (3, 3), (4, 2)],
+        &[
+            (ExchangeDeliveryRequirement::MustDrain, &[1], &[0]),
+            (ExchangeDeliveryRequirement::DemandDriven, &[2], &[1]),
+            (ExchangeDeliveryRequirement::MustDrain, &[3], &[0]),
+        ],
+    );
     let mut run = Run::from_start(input);
     let mut effects = run.confirm(0);
     effects.extend(run.confirm(1));
@@ -138,8 +134,8 @@ fn an_early_abort_counts_toward_headers_ready_before_strict_drain() {
     let root = observe(&run, &streams[0], 0, TaskState::Finished);
     effects.extend(apply(&mut run, root));
     effects.extend(command(&mut run, Command::SealRequest));
-    let flushing = observe(&run, &streams[1], 1, TaskState::Flushing);
-    effects.extend(apply(&mut run, flushing));
+    let finished = observe(&run, &streams[1], 1, TaskState::Finished);
+    effects.extend(apply(&mut run, finished));
     assert_eq!(
         closes(&effects)
             .map(|(_, op)| op.kind())
@@ -150,7 +146,7 @@ fn an_early_abort_counts_toward_headers_ready_before_strict_drain() {
     let completed = |e: &AttemptEffect| matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::AttemptTerminal(AttemptTerminal::Completed)));
     assert!(!effects.iter().any(completed));
     let before = effects.len();
-    let drained = observe(&run, &streams[1], 1, TaskState::Finished);
+    let drained = observe(&run, &streams[1], 3, TaskState::Finished);
     effects.extend(apply(&mut run, drained));
     assert!(effects.iter().any(completed), "{effects:?}");
     assert_eq!(
