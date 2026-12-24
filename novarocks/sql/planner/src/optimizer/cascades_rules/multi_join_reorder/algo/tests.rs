@@ -761,8 +761,9 @@ fn check_candidates(inputs: &[Vec<Row>], joins: &[&[(u32, BinOp, u32)]], expecte
             .equivalence_classes;
         let class = classes.class_containing(ColumnId(1)).unwrap();
         assert!(class.contains(ColumnId(4)));
+        // A cross join keeps the equalities of its inputs.
         for id in [2, 3] {
-            assert!(classes.class_containing(ColumnId(id)).is_none());
+            assert!(class.contains(ColumnId(id)));
         }
     }
     let graph = flatten_join_chain(&mut memo, root, control)
