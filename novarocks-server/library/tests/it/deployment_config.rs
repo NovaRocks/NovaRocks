@@ -1030,6 +1030,13 @@ fn role_deadlines_are_effective_and_the_deployment_covers_replay() {
                 }
             );
             assert!(e.checked_add(r).unwrap() < a && a < h);
+            if !custom {
+                use novarocks_rpc_codec::rpc::{
+                    SUBSCRIPTION_KEEPALIVE_INTERVAL, SUBSCRIPTION_KEEPALIVE_TIMEOUT,
+                };
+                let detection = SUBSCRIPTION_KEEPALIVE_INTERVAL + SUBSCRIPTION_KEEPALIVE_TIMEOUT;
+                assert!(detection < std::time::Duration::from_millis(e));
+            }
         }
     }
 }
