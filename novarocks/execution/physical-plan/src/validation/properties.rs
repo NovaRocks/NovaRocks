@@ -274,19 +274,7 @@ fn validate_fragment_output_properties_core(
         work.flush()?;
         structure?;
         proof.require_declared_broadcast_equivalence(work)?;
-        let guarantee_admission = if admission.is_none() {
-            admit.as_deref_mut().map(|parent| (&mut resources, parent))
-        } else {
-            None
-        };
-        let facts = super::guarantee::validate_guarantees_observed(
-            fragment,
-            proof.facts(),
-            limits,
-            admission.map(|(_, limits)| limits),
-            guarantee_admission,
-            work,
-        )?;
+        let facts = proof.facts();
         let mut errors = ValidationContext::with_limits(limits);
         let _completion =
             visit_property_graph(fragment, &mut resources, &mut admit, work, |event, work| {

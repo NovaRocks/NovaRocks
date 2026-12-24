@@ -78,7 +78,7 @@ use novarocks_connector_types::{
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_physical_plan::{
     ConnectorColumnReference, ConnectorReadReference, ExactInputVersion, NullOrdering,
-    PredicateGuaranteeKind, SortDirection,
+    SortDirection,
 };
 use novarocks_query::preparation::{
     ConnectorReadFactPort, FrozenReadAccess, ReadAccessDeposit, ReadAccessSink,
@@ -90,6 +90,7 @@ use novarocks_rpc_codec::connector_read::{
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
+use novarocks_sql::compiler::ScanFilterDecision;
 use novarocks_sql::compiler::{
     ConnectorReadColumnFact, ConnectorReadColumnNeed, ConnectorReadFact, ConnectorReadLimitFact,
     ConnectorReadNeed, ConnectorReadPredicateFact, ConnectorReadRelationNeed,
@@ -2384,6 +2385,7 @@ fn connector_constraint(
     )
 }
 
+// Design: ADR-0382 (docs/adr/ADR-0382-bind-function-preimages-and-decide-scan-residuals-in-fe.md)
 /// Whether the connector consumed the entire offer and SQL can prove each
 /// offered occurrence in its original expression. Callers that require the
 /// original WHERE must separately prove that every original atom was offered.
@@ -2425,9 +2427,9 @@ fn predicate_facts(
     outcomes: &[ReadPushdownOutcome],
 ) -> Box<[ConnectorReadPredicateFact]> {
     let guarantee = if entire_filter_exact(need, offer, outcomes) {
-        PredicateGuaranteeKind::Exact
+        ScanFilterDecision::Exact
     } else {
-        PredicateGuaranteeKind::PruningOnly
+        ScanFilterDecision::PruningOnly
     };
     need.predicates()
         .iter()

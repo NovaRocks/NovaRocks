@@ -559,7 +559,7 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
     Server, "http-server.authentication.jwt.user-mapping.file", Both, Supported(NonEmptyText), Unavailable,
         "JWT identity mapping rules", true;
     Server, "management.user", Both, Supported(NonEmptyText), Unavailable,
-        "Fixed management read identity", true;
+        "Fixed management identity", true;
     Server, "management.user.https-enabled", Both, Supported(Boolean), Trino("false"),
         "Apply the fixed management identity to HTTPS";
     Server, DISCOVERY_URI, Both, Supported(List), Unavailable,
@@ -596,6 +596,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Time to retain terminal Task and node execution information";
     Server, "task.termination-timeout", Both, Supported(Duration), Trino("1m"),
         "Time to wait for local work to terminate before detaching it";
+    Server, "shutdown.grace-period", Both, Supported(Duration), Trino("2m"),
+        "Wait before and after in-flight work during a remote worker shutdown; no effect on the coordinator";
     Server, "query.max-run-time", Fe, Supported(Duration), Trino("100d"),
         "Total time of a query after its effective session is fixed";
     Server, "query.max-concurrent-queries", Fe, Supported(Text), Trino("1000"),

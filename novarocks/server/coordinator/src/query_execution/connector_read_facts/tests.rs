@@ -259,17 +259,14 @@ fn only_an_exact_filter_answer_guarantees_a_predicate() {
     let need = a_need(None);
     let offer = offer_of(&need);
     for (disposition, expected) in [
-        (
-            ReadPushdownDisposition::Exact,
-            PredicateGuaranteeKind::Exact,
-        ),
+        (ReadPushdownDisposition::Exact, ScanFilterDecision::Exact),
         (
             ReadPushdownDisposition::PruningOnly,
-            PredicateGuaranteeKind::PruningOnly,
+            ScanFilterDecision::PruningOnly,
         ),
         (
             ReadPushdownDisposition::Unsupported,
-            PredicateGuaranteeKind::PruningOnly,
+            ScanFilterDecision::PruningOnly,
         ),
     ] {
         let mut outcomes = all_answered(&offer, disposition, ReadPushdownDisposition::Exact);
@@ -282,6 +279,18 @@ fn only_an_exact_filter_answer_guarantees_a_predicate() {
         assert_eq!(facts.len(), 1);
         assert_eq!(facts[0].guarantee(), expected, "{disposition:?}");
     }
+
+    let mut outcomes = all_answered(
+        &offer,
+        ReadPushdownDisposition::Exact,
+        ReadPushdownDisposition::Exact,
+    );
+    outcomes[offer.filter.unwrap()].residual =
+        Some(ConnectorReadConstraint::of_summary(TupleDomain::none()));
+    assert_eq!(
+        predicate_facts(&need, &offer, &outcomes)[0].guarantee(),
+        ScanFilterDecision::PruningOnly
+    );
 }
 
 /// A filter the connector declined leaves the reader nothing to apply. The

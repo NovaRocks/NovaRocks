@@ -28,7 +28,7 @@ use novarocks_local_program::{
     BindingRequirement, CompiledScanInput, ProgramNodeId, ProgramNodeKind, ProgramScanSource,
     ScanSourceKind, StaticLayout,
 };
-use novarocks_physical_plan::{NodeKind, PhysicalNode, PredicateGuaranteeKind, Relation};
+use novarocks_physical_plan::{NodeKind, PhysicalNode, Relation};
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 pub(crate) struct LoweredScan {
@@ -40,10 +40,7 @@ pub(crate) struct LoweredScan {
 
 /// The admitted scan shape: a source-tree leaf over one connector work-unit
 /// read whose output is exactly its connector outputs in order, with its original
-/// ordered residuals and guarantees admitted by the checked package. Exact
-/// guarantees remain in the connector recipe; pruning-only guarantees retain
-/// their local residual. The sole FragmentPackage guarantee proof gate rejects
-/// function calls without their guarantee's own proof before this compiler.
+/// ordered SQL residuals. Connector filtering remains in the read recipe.
 /// Every other shape is refused here, before channels or expressions exist.
 pub(crate) fn admit_scan(
     node: &PhysicalNode,
@@ -53,7 +50,6 @@ pub(crate) fn admit_scan(
     let NodeKind::Scan {
         relation,
         connector_outputs,
-        residuals,
         ..
     } = &node.kind
     else {
@@ -81,24 +77,6 @@ pub(crate) fn admit_scan(
                     "metadata relation is not a system table",
                 ));
             }
-        }
-    }
-    for guarantee in relation.predicate_guarantees().iter() {
-        let evaluated = residuals.contains(&guarantee.predicate);
-        work.step()?;
-        match guarantee.kind {
-            // The checked package owns the guarantee proof and the validated
-            // connector recipe owns its row filtering. Do not invent a local
-            // expression use or repeat the connector's exact predicate here.
-            PredicateGuaranteeKind::Exact => {}
-            // The checked package already binds a pruning-only predicate to a
-            // residual; this compiler never evaluates a guarantee on its own.
-            PredicateGuaranteeKind::PruningOnly if !evaluated => {
-                return Err(FragmentCompileError::Invalid(
-                    "pruning-only guarantee has no scan residual",
-                ));
-            }
-            PredicateGuaranteeKind::PruningOnly => {}
         }
     }
     // The compiled layout is the public schema itself, so the output port

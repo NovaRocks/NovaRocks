@@ -624,63 +624,155 @@ async fn each_username_and_impersonation_check_uses_its_original_subject() {
 }
 
 #[tokio::test]
-async fn management_writes_require_both_verified_credentials_and_system_permission() {
+async fn management_reads_and_writes_share_one_identity_and_check_their_own_permission() {
     use novarocks_access_control::{AccessError, SystemAction};
     use novarocks_access_control_testkit::{Call, TestPolicy};
     use novarocks_http_access::IdentityUse::ManagementWrite;
+    use std::sync::Arc;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("password.db");
     write(&path, format!("bob:{PBKDF}\n")).unwrap();
-    let mut cfg = config();
-    cfg.management_user = Some("bob".into());
-    cfg.https_methods = vec![Method::Password, Method::Insecure];
-    cfg.passwords.push(
-        PasswordFile {
-            path,
-            refresh: Duration::from_secs(30),
-            cache_size: 2,
-        }
-        .into(),
-    );
-    let policy = std::sync::Arc::new(TestPolicy::default());
-    let role = PreparedAuthentication::prepare(cfg)
-        .unwrap()
-        .with_access_control(policy.clone())
-        .start(1)
-        .unwrap();
-    for secure in [false, true] {
+    let start = |fixed: Option<&str>, allow_http: bool, policy: &Arc<TestPolicy>| {
+        let mut cfg = config();
+        cfg.management_user = fixed.map(Into::into);
+        cfg.allow_insecure_http = allow_http;
+        cfg.https_methods = vec![Method::Password, Method::Insecure];
+        cfg.passwords.push(
+            PasswordFile {
+                path: path.clone(),
+                refresh: Duration::from_secs(30),
+                cache_size: 2,
+            }
+            .into(),
+        );
+        PreparedAuthentication::prepare(cfg)
+            .unwrap()
+            .with_access_control(policy.clone())
+            .start(1)
+            .unwrap()
+    };
+    let requested = |user: &str| {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-trino-user", user.parse().unwrap());
+        headers
+    };
+    let monitor = Some("monitor");
+    for (fixed, allow_http, secure, headers, expected) in [
+        (
+            monitor,
+            true,
+            false,
+            HeaderMap::new(),
+            Ok(("monitor", Method::FixedManagement)),
+        ),
+        (
+            monitor,
+            true,
+            false,
+            requested("ops"),
+            Ok(("ops", Method::FixedManagement)),
+        ),
+        (
+            monitor,
+            false,
+            false,
+            HeaderMap::new(),
+            Ok(("monitor", Method::FixedManagement)),
+        ),
+        (
+            monitor,
+            true,
+            true,
+            basic(b"bob:password"),
+            Ok(("bob", Method::Password)),
+        ),
+        (
+            None,
+            true,
+            false,
+            requested("ops"),
+            Ok(("ops", Method::Insecure)),
+        ),
+        (
+            None,
+            true,
+            true,
+            basic(b"bob:password"),
+            Ok(("bob", Method::Password)),
+        ),
+        (None, false, false, requested("ops"), Err(Error::Disabled)),
+    ] {
+        let policy = Arc::new(TestPolicy::default());
+        let role = start(fixed, allow_http, &policy);
+        let read = role.authenticate(&headers, secure, ManagementRead).await;
+        let reads = policy.calls();
+        let written = role.authenticate(&headers, secure, ManagementWrite).await;
+        assert_eq!(read, written);
         assert_eq!(
-            role.authenticate(&basic(b"bob:"), secure, ManagementWrite)
-                .await,
+            written.as_ref().map(|id| (id.user.as_str(), id.method)),
+            expected.as_ref().copied()
+        );
+        let mut calls = policy.calls().split_off(reads.len());
+        if written.is_ok() {
+            let last = calls.last_mut().unwrap();
+            assert_eq!(last.1, Call::System(SystemAction::WriteSystemInformation));
+            last.1 = Call::System(SystemAction::ReadSystemInformation);
+        }
+        assert_eq!(calls, reads);
+
+        // Every check up to the final permission applies to both uses alike.
+        if fixed.is_some() && written.is_ok_and(|id| id.user == "ops") {
+            policy.decide(|_, call| match call {
+                Call::System(SystemAction::Impersonate(_)) => {
+                    Err(AccessError::Denied("impersonation".into()))
+                }
+                _ => Ok(()),
+            });
+            for purpose in [ManagementRead, ManagementWrite] {
+                assert_eq!(
+                    role.authenticate(&headers, secure, purpose).await,
+                    Err(Error::PermissionDenied)
+                );
+            }
+        }
+        role.shutdown().await;
+    }
+
+    let policy = Arc::new(TestPolicy::default());
+    let role = start(None, true, &policy);
+    let credentials = basic(b"bob:password");
+    for (denied, granted, refused) in [
+        (
+            SystemAction::ReadSystemInformation,
+            ManagementWrite,
+            ManagementRead,
+        ),
+        (
+            SystemAction::WriteSystemInformation,
+            ManagementRead,
+            ManagementWrite,
+        ),
+    ] {
+        policy.decide(move |_, call| {
+            if call == &Call::System(denied.clone()) {
+                Err(AccessError::Denied("management".into()))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(role.authenticate(&credentials, true, granted).await.is_ok());
+        assert_eq!(
+            role.authenticate(&credentials, true, refused).await,
             Err(Error::PermissionDenied)
         );
     }
-    let credentials = basic(b"bob:password");
-    let identity = role
-        .authenticate(&credentials, true, ManagementWrite)
-        .await
-        .unwrap();
-    assert_eq!(identity.user, "bob");
-    assert_eq!(identity.method, Method::Password);
-    assert_eq!(
-        policy.calls().last().unwrap().1,
-        Call::System(SystemAction::WriteSystemInformation)
-    );
-    policy.decide(|_, call| match call {
-        Call::System(
-            SystemAction::ReadSystemInformation | SystemAction::WriteSystemInformation,
-        ) => Err(AccessError::Denied("management".into())),
-        _ => Ok(()),
-    });
-    assert_eq!(
-        role.authenticate(&HeaderMap::new(), false, ManagementRead)
-            .await,
-        Err(Error::PermissionDenied)
-    );
-    assert_eq!(
-        role.authenticate(&credentials, true, ManagementWrite).await,
-        Err(Error::PermissionDenied)
-    );
+    policy.decide(|_, _| Err(AccessError::SourceUnavailable("offline".into())));
+    for purpose in [ManagementRead, ManagementWrite] {
+        assert_eq!(
+            role.authenticate(&credentials, true, purpose).await,
+            Err(Error::Unavailable)
+        );
+    }
     role.shutdown().await;
 }
 

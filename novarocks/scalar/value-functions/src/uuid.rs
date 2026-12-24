@@ -59,6 +59,7 @@ pub(super) fn contribute(
             // successful sample supplies all sixteen bytes.
             result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true })),
             static_row_error: None,
+            preimage: None,
             refine_effects: None,
             implementation: ScalarImplementation::Row(RowKernelFactory::stateful(Generate)),
         }],

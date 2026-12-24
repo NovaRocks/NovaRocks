@@ -60,6 +60,14 @@ Iceberg 的 `information_schema.columns` 和 `system.jdbc.columns` 逐表列举�
 
 区分 FE、BE 和登记状态。成员还需通过 Catalog 核验才能接收相关任务。
 
+| `state` | 含义 |
+|---|---|
+| `active` | 可以接收新任务 |
+| `shutting_down` | worker 已开始[平滑下线](../administration/lifecycle.md#平滑下线一台-worker)或停机排空，不再接收新任务 |
+| `inactive` | 登记仍在，但心跳失败或尚未满足放置条件 |
+
+这是 FE 最近一次心跳看到的状态。停机很快时，可能来不及出现 `shutting_down`。查询系统表本身需要可用的 worker，最后一台 worker 下线时改用 FE 的 `GET /novarocks/v1/workers`。
+
 `node_id varchar`、`http_uri varchar`、`node_version varchar`、`coordinator boolean`、`state varchar`。
 
 ### system.runtime.queries

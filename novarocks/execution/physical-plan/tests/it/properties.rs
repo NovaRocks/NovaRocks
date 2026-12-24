@@ -185,8 +185,6 @@ fn caller_graph_composition_matches_original_formulas_and_cumulative_prefix() {
                 facts.projection_work,
             )
         };
-        // Complete property validation also checks guarantees; derivation
-        // returns its occurrence proof. Compare each to its own original author.
         assert_eq!(
             fields(facts),
             fields(if derive { derived.1 } else { original })

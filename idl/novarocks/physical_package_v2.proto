@@ -238,7 +238,8 @@ message DataRelation {
   reserved "work_source";
   bytes selection_digest = 3; // Exactly 32 bytes.
   repeated RelationField schema = 4;
-  repeated PredicateGuarantee predicate_guarantees = 5;
+  reserved 5;
+  reserved "predicate_guarantees";
   PhysicalProperties provided_properties = 6;
 }
 message MetadataRelation {
@@ -248,24 +249,14 @@ message MetadataRelation {
   reserved "work_source";
   bytes selection_digest = 4;
   repeated RelationField schema = 5;
-  repeated PredicateGuarantee predicate_guarantees = 6;
+  reserved 6;
+  reserved "predicate_guarantees";
   PhysicalProperties provided_properties = 7;
   bytes coverage_evidence = 8;
 }
 message RelationField {
   optional uint32 column_payload_id = 1;
   optional uint32 value_type_id = 2;
-}
-message PredicateGuarantee {
-  reserved 1;
-  reserved "predicate_expr_id";
-  optional uint32 predicate_root = 3;
-  PredicateGuaranteeKind kind = 2;
-}
-enum PredicateGuaranteeKind {
-  PREDICATE_GUARANTEE_KIND_UNSPECIFIED = 0;
-  PREDICATE_GUARANTEE_KIND_EXACT = 1;
-  PREDICATE_GUARANTEE_KIND_PRUNING_ONLY = 2;
 }
 message ValueDefinition {
   uint32 id = 1;

@@ -1545,7 +1545,8 @@ fn tag_required_columns_rule_runs_through_pipeline_and_stamps_nodes() {
     );
 
     let pipeline = query_rewrite_pipeline();
-    let mut ctx = RewriteContext::for_query(["FoldConstant".into()]);
+    let mut ctx =
+        RewriteContext::for_query(["FoldConstant".into(), "RewriteCalendarPreimage".into()]);
     ctx.set_query_stats_input(
         crate::optimizer::stats_input::OptimizerStatsInput::from_test_table_statistics(
             &HashMap::new(),

@@ -319,71 +319,27 @@ fn slow_exit_does_not_reduce_the_new_resident_sample() {
 /// Drive the actual host, notification pump and final role reports while
 /// reclamation holds a blocking thread. Only the test shortens the window.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[expect(
-    clippy::disallowed_methods,
-    reason = "The test owns the prepare join through actual host installation."
-)]
 async fn worker_drain_and_deadline_do_not_wait_for_reclamation() {
-    use super::super::{WorkerApplicationHost, WorkerDataRuntime, supervise};
-    use crate::{
-        composition, connector_manifest::ConnectorManifest, scan_io::ScanIoRuntime,
-        static_plan::ServerStaticPlan,
-    };
-    let runtime = tokio::runtime::Handle::current();
-    let build = crate::build_information::BuildInformation::fixture();
-    let connectors = Arc::new(ConnectorManifest::seal().unwrap());
-    let functions = composition::compose_process_function_set().unwrap();
-    let plan = ServerStaticPlan::compose(&functions, &connectors).unwrap();
+    use super::super::test_support::{PreparedWorker, WorkerComposition};
+    use super::super::{GracefulShutdown, supervise};
+    let composition = WorkerComposition::new();
     for mode in ["normal", "readiness_failure", "expired"] {
-        let directory = tempfile::tempdir().unwrap();
-        let role = crate::launch::tests::worker_for_shutdown(directory.path());
-        let layout = role
-            .config
-            .runtime
-            .effective_worker_memory_layout()
-            .unwrap();
-        let resources =
-            composition::compose_worker_resources(layout, false, runtime.clone()).unwrap();
-        let scan = ScanIoRuntime::start(&role.config.runtime).unwrap();
-        let config = composition::compose_worker_server_config(
-            &role.config,
-            &build,
-            &role.rpc_trust,
-            &role.http,
-            &[],
-            role.worker_rpc_listeners.as_ref().unwrap(),
-            Instant::now(),
-            build.node_version().unwrap(),
-            &plan,
-            functions.clone(),
-            connectors.clone(),
-            resources,
-            runtime.clone(),
-            novarocks_coordination_runtime::CoordinationExecutor::for_test(runtime.clone()),
-            &scan.services(),
-            #[cfg(novarocks_dev_controls)]
-            None,
-        )
-        .unwrap();
-        #[cfg(novarocks_dev_controls)]
-        let pool = config.local_memory.pool_handle().unwrap();
-        let data = WorkerDataRuntime::new(
-            runtime.clone(),
-            config.rpc_trust.clone(),
-            config.rpc_transport.clone(),
-            config.rpc_ingress.message_limits(),
-        )
-        .with_transport_memory_observation(config.local_memory.create_service_observation());
-        let (request, mut shutdown) = role_stop_channel();
-        let (publish, mut reports) = tokio::sync::mpsc::unbounded_channel();
-        shutdown.report_to(move |report| publish.send(report).unwrap());
-        let stop = shutdown.clone();
-        let host = tokio::task::spawn_blocking(move || {
-            WorkerApplicationHost::prepare(config, data, Some(stop))
-        })
-        .await
-        .unwrap()
-        .unwrap();
+        let PreparedWorker {
+            host,
+            scan,
+            pool,
+            request,
+            shutdown,
+            mut reports,
+            directory: _directory,
+            ..
+        } = composition.prepare(|_| {}).await;
+        #[cfg(not(novarocks_dev_controls))]
+        drop(pool);
+        let graceful = GracefulShutdown {
+            request: request.clone(),
+            grace_period: Duration::ZERO,
+        };
         #[cfg(novarocks_dev_controls)]
         let wait = host.memory_notification_for_test().unwrap();
         let activity = host.local_activity();
@@ -422,7 +378,14 @@ async fn worker_drain_and_deadline_do_not_wait_for_reclamation() {
         } else {
             Duration::from_secs(10)
         };
-        let execution = supervise(host, pressure, scan.services(), &shutdown, window);
+        let execution = supervise(
+            host,
+            pressure,
+            scan.services(),
+            &shutdown,
+            &graceful,
+            window,
+        );
         tokio::pin!(execution);
         let verify = async {
             if mode != "readiness_failure" {

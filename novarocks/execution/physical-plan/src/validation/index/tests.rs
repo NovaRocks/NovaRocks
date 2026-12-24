@@ -260,7 +260,6 @@ fn scan_fixture(count: usize) -> Fragment {
             column: column.clone(),
             ty: ValueType::new(DataType::Int64, false),
         }]),
-        predicate_guarantees: Box::default(),
         provided_properties: singleton(),
         coverage_evidence: Box::from([4]),
     });

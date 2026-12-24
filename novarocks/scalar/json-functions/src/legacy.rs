@@ -366,6 +366,7 @@ pub(super) fn register(
                     Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true }))
                 },
                 static_row_error: None,
+                preimage: None,
                 refine_effects: None,
                 implementation: ScalarImplementation::Row(factory),
             });

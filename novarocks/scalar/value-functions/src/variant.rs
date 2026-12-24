@@ -55,6 +55,7 @@ pub(super) fn contribute(
                 })
             }),
             static_row_error: None,
+            preimage: None,
             refine_effects: None,
             implementation: ScalarImplementation::Row(RowKernelFactory::new(IsNull)),
         }],
@@ -73,6 +74,7 @@ pub(super) fn contribute(
         implementation_id: implementation.clone(),
         result_type: Some(result_type),
         static_row_error: None,
+        preimage: None,
         refine_effects: None,
         implementation: ScalarImplementation::Row(body),
     };

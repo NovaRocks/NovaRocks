@@ -144,7 +144,6 @@ fn scan_occurrence_is_unique_without_splitting_connector_relation_identity() {
 }
 
 fn finish_scan_predicate_contract(
-    guarantees: &[PredicateGuaranteeKind],
     residual_count: usize,
     fixture_constants: &mut novarocks_physical_plan::testkit::constant_fixture::ConstantFixture,
 ) -> Result<Fragment, ValidationErrors> {
@@ -152,7 +151,7 @@ fn finish_scan_predicate_contract(
     let column = ConnectorColumnReference {
         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn, 33),
     };
-    let mut relation = metadata_relation(&binding, column.clone());
+    let relation = metadata_relation(&binding, column.clone());
     let mut builder = FragmentBuilder::new(FragmentId::new(92));
     let scan = builder.reserve_node_id().unwrap();
     let value = builder
@@ -177,18 +176,6 @@ fn finish_scan_predicate_contract(
         novarocks_scalar_types::EvaluationDemand::TruthOnly,
         novarocks_expression_types::RootScope::Port(0),
     );
-    let predicate_guarantees = guarantees
-        .iter()
-        .map(|kind| PredicateGuarantee {
-            predicate,
-            kind: *kind,
-        })
-        .collect::<Vec<_>>()
-        .into_boxed_slice();
-    match &mut relation {
-        Relation::Data(relation) => relation.predicate_guarantees = predicate_guarantees,
-        Relation::Metadata(relation) => relation.predicate_guarantees = predicate_guarantees,
-    }
     builder
         .insert_node_unchecked(PhysicalNode {
             expressions: None,
@@ -220,53 +207,13 @@ fn finish_scan_predicate_contract(
 }
 
 #[test]
-fn pruning_only_relation_predicate_requires_one_scan_residual() {
+fn scan_predicate_contract_rejects_duplicate_residuals() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let missing = finish_scan_predicate_contract(
-        &[PredicateGuaranteeKind::PruningOnly],
-        0,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(missing.contains("pruning-only relation predicate must be evaluated"));
-
-    finish_scan_predicate_contract(
-        &[PredicateGuaranteeKind::PruningOnly],
-        1,
-        &mut fixture_constants,
-    )
-    .unwrap();
-    finish_scan_predicate_contract(&[PredicateGuaranteeKind::Exact], 0, &mut fixture_constants)
-        .unwrap();
-    finish_scan_predicate_contract(&[PredicateGuaranteeKind::Exact], 1, &mut fixture_constants)
-        .unwrap();
-}
-
-#[test]
-fn scan_predicate_contract_rejects_duplicate_guarantees_and_residuals() {
-    let mut fixture_constants =
-        novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
-    let duplicate_guarantee = finish_scan_predicate_contract(
-        &[
-            PredicateGuaranteeKind::Exact,
-            PredicateGuaranteeKind::PruningOnly,
-        ],
-        1,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
-    assert!(duplicate_guarantee.contains("conflicting guarantees"));
-
-    let duplicate_residual = finish_scan_predicate_contract(
-        &[PredicateGuaranteeKind::PruningOnly],
-        2,
-        &mut fixture_constants,
-    )
-    .unwrap_err()
-    .to_string();
+    finish_scan_predicate_contract(1, &mut fixture_constants).unwrap();
+    let duplicate_residual = finish_scan_predicate_contract(2, &mut fixture_constants)
+        .unwrap_err()
+        .to_string();
     assert!(duplicate_residual.contains("duplicate residual predicate"));
 }
 

@@ -53,6 +53,7 @@ pub(super) fn definition() -> Result<ScalarPartialDefinition, FunctionCatalogErr
         implementation_id: implementation_id.clone(),
         result_type: None,
         static_row_error: None,
+        preimage: None,
         refine_effects: None,
         implementation: ScalarImplementation::Row(implementation),
     };

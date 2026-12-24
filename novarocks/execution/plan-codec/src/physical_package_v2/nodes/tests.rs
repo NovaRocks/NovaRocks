@@ -659,7 +659,6 @@ fn relation_limits() -> RelationProjectionLimits {
     RelationProjectionLimits {
         max_definitions: 0,
         max_schema_fields: 0,
-        max_predicate_guarantees: 0,
         max_metadata_kind_bytes: 0,
         max_coverage_bytes: 0,
         max_allocation_requests: 8,

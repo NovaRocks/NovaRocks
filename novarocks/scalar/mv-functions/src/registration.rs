@@ -69,6 +69,7 @@ impl MaintenanceScalar {
                     },
                     result_type: None,
                     static_row_error: None,
+                    preimage: None,
                     refine_effects: None,
                     implementation: self.body,
                 }],

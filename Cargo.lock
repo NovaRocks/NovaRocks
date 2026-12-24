@@ -3855,11 +3855,13 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "futures",
  "novarocks-access-control",
  "novarocks-access-control-testkit",
  "serde",
  "tokio",
  "tower 0.5.2",
+ "tracing",
 ]
 
 [[package]]
@@ -4452,12 +4454,14 @@ dependencies = [
  "async-trait",
  "bytes",
  "chrono",
+ "futures",
  "hex",
  "http",
  "iana-time-zone",
  "libc",
  "novarocks-access-control",
  "novarocks-access-control-rules",
+ "novarocks-access-control-testkit",
  "novarocks-attempt",
  "novarocks-builtin-functions",
  "novarocks-catalog",
@@ -5110,6 +5114,7 @@ dependencies = [
  "futures",
  "h2",
  "hyper",
+ "novarocks-access-control-testkit",
  "novarocks-cluster-types",
  "novarocks-connector-api",
  "novarocks-connector-types",

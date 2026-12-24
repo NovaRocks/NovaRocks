@@ -64,10 +64,11 @@ async fn info_uses_real_lifecycle_and_shutdown_belongs_to_the_service() {
         "test-version".into(),
         "blue_".into(),
         true,
+        "process".into(),
         started_at,
     );
     let lifecycle = admission.clone();
-    let routes = info.routes(access, move || {
+    let observe = move || {
         let phase = lifecycle.phase();
         NodeInfoLifecycle {
             started: phase.ever_ready,
@@ -76,7 +77,8 @@ async fn info_uses_real_lifecycle_and_shutdown_belongs_to_the_service() {
                 CoordinatorServingState::Draining | CoordinatorServingState::Stopping
             ),
         }
-    });
+    };
+    let routes = info.routes(access, observe, None);
     let mut listener = TrinoService::start(
         tokio::runtime::Handle::current(),
         &TrinoServiceSettings::default(),

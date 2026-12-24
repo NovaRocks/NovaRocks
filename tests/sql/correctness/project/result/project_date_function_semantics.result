@@ -159,3 +159,50 @@ id	_col1	_col2
 2	0	-1
 3	NULL	-1
 4	-1	NULL
+
+-- query 64
+-- types	boolean	integer
+guarded	chosen
+NULL	0
+
+-- query 65
+-- types	integer	boolean
+id	in_year
+1	false
+2	false
+3	NULL
+4	false
+
+-- query 66
+-- types	integer	boolean	boolean	boolean	boolean
+id	this_year	impossible	possible	excluded
+1	true	false	true	false
+2	false	false	true	NULL
+3	NULL	NULL	NULL	NULL
+4	false	false	true	NULL
+
+-- query 71
+-- types	boolean	integer
+guarded	chosen
+NULL	0
+
+-- query 72
+-- types	integer	boolean
+id	in_year
+1	false
+2	false
+3	NULL
+4	false
+
+-- query 73
+-- types	integer	boolean	boolean	boolean	boolean
+id	this_year	impossible	possible	excluded
+1	true	false	true	false
+2	false	false	true	NULL
+3	NULL	NULL	NULL	NULL
+4	false	false	true	NULL
+
+-- query 76
+-- types	boolean	boolean
+ordinary	guarded
+true	NULL

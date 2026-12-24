@@ -59,7 +59,7 @@ impl FragmentBuilder {
     /// The caller then authors actual roots, control and complete call facts
     /// for this same fragment before proving output properties. Final package
     /// publication still runs the complete validator; this entry cannot turn
-    /// pending effects, predicate guarantees or properties into proof.
+    /// pending effects or properties into proof.
     ///
     /// Source ownership and the structural validator's internal allocations
     /// remain the caller's admission responsibility. This port observes their

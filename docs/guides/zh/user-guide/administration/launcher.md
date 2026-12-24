@@ -84,7 +84,26 @@ PID 文件缺省在 `<数据根>/var/run/launcher.pid`。显式 `--pid-file` 可
 
 将环境覆盖与必改键分开记录。环境覆盖包括安装标识、数据目录、角色监听和发现入口。在同机运行多个 worker 时，按实际地址冲突给各实例配置不同的 Data、Control 和 HTTP 监听。预检再次通过后观察各角色的 READY、`/v1/info` 和 `system.runtime.nodes`，并执行一次实际数据读取。
 
-官方 chart 的探针命令、镜像路径和 worker 下线策略随上游部署而定。迁移 ConfigMap 后，应分别核对镜像入口、健康探针、SIGTERM 排空期限及配置与数据卷挂载。Trino 484 健康脚本依赖容器内命令和固定非零的本机主 HTTP 端口。使用 NovaRocks 进程的容器可按实际主监听配置 HTTP 探针。
+官方 chart 的探针命令和镜像路径随上游部署而定。迁移 ConfigMap 后，应分别核对镜像入口、健康探针、SIGTERM 排空期限及配置与数据卷挂载。Trino 484 健康脚本依赖容器内命令和固定非零的本机主 HTTP 端口。使用 NovaRocks 进程的容器可按实际主监听配置 HTTP 探针。
+
+### 官方 chart 的平滑下线
+
+chart 的 `worker.gracefulShutdown` 在 `preStop` 中向本机发送 `PUT /v1/info/state`，再等待 1 号进程退出。NovaRocks 接受相同的请求和 `shutdown.grace-period`，行为见[平滑下线](lifecycle.md#平滑下线一台-worker)。chart 会把这个键写进两种角色的配置，在 coordinator 上不起作用。以下条件根据 chart 1.45.0 的模板整理，尚未在真实 Kubernetes 和镜像上验证。
+
+- **终止期限。** chart 的 `terminationGracePeriodSeconds` 默认为 30 秒，启用时必须调大。chart 要求至少为宽限期的两倍，这只是下限，没有包含在途工作和清理的时间。按[估算公式](lifecycle.md#平滑下线一台-worker)，默认宽限期加 10 分钟等待时间约为 930 秒，再加余量。
+- **`preStop` 要等进程退出才能返回。** 自写脚本如果发完请求就返回，编排器会接着发送 SIGTERM，在途查询失败。
+- **先确认权限。** 官方脚本不检查响应。得到 403 时 worker 没有开始下线，脚本会一直等到期限用完，进程随后被强行终止。启用前用脚本中的用户手工发送一次请求，在可以停止的节点上确认返回 200。自写脚本应检查 200 和 `/v1/info/state`，失败时报错退出。
+- **镜像。** chart 用 `tail --pid=1` 等待，因此 NovaRocks 必须是容器的 1 号进程，镜像中要有 `curl` 和 `tail`。
+
+脚本使用 HTTP，带用户名而不带密码。各部署方式需要的身份条件如下。
+
+| worker 的认证方式 | 使用官方脚本的条件 |
+|---|---|
+| 允许 HTTP 自报用户名 | 脚本中的用户有写权限 |
+| 设置了 `management.user` | 脚本中的用户就是固定用户，或固定用户获准冒充它，并且脚本中的用户有写权限。两者不同又没有冒充规则时返回 403 |
+| 关闭 HTTP，或关闭自报且没有 `management.user` | 官方脚本不可用，改用带凭据的 HTTPS 请求 |
+
+下线只需要写权限。同一个用户还要读取管理信息时，在同一条规则中写上 `"allow":["read","write"]`。规则按首条匹配生效，分成两条时第二条不起作用。
 
 ## 检查部署与管理接口
 

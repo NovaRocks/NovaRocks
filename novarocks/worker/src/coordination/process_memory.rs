@@ -16,7 +16,6 @@
 // under the License.
 
 use super::{api::WorkerTaskControl, execution_job::Control, writer::Route};
-use crate::WorkerServingState;
 use novarocks_execution_types::NodeExecutionRef;
 /// Diagnostics for the actual local decision. These values carry no port,
 /// execution borrow, accounting reference or new authority to submit.
@@ -197,7 +196,7 @@ impl WorkerTaskControl {
         if process != self.front.backend {
             return ProcessMemoryProtection::skipped(ProcessChanged);
         }
-        if self.front.serving.snapshot() != WorkerServingState::Running {
+        if !self.front.serving.snapshot().accepts_work() {
             return ProcessMemoryProtection::skipped(Stopping);
         }
         let Some(cause) =
@@ -230,7 +229,7 @@ impl WorkerTaskControl {
             report.outcome = Stale;
             return report;
         };
-        if !still_open() || self.front.serving.snapshot() != WorkerServingState::Running {
+        if !still_open() || !self.front.serving.snapshot().accepts_work() {
             report.outcome = Stopping;
             return report;
         }

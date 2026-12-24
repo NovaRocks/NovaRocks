@@ -100,6 +100,7 @@ static FUNCTIONS: LazyLock<PureEngineFunctionCatalog> = LazyLock::new(|| {
             implementation_id: PureImplementationId::try_new("test/copy-array-items/v1").unwrap(),
             result_type: None,
             static_row_error: None,
+            preimage: None,
             refine_effects: None,
             implementation: ScalarImplementation::Row(RowKernelFactory::new(CopyItems)),
         }],

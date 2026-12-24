@@ -124,6 +124,14 @@ fn json_object_sql_metadata_and_error_preservation() {
                 let ExprKind::FunctionCall { function, .. } = &expr.kind else {
                     continue;
                 };
+                if *query == 11 {
+                    // The fixture answers Exact for the id comparison. No
+                    // equality may survive in any fragment, even as a dead call.
+                    assert_ne!(
+                        function.function_id,
+                        novarocks_scalar_types::OperatorFunction::Equal.function_id()
+                    );
+                }
                 if function.function_id != object {
                     continue;
                 }
@@ -194,19 +202,13 @@ fn json_object_sql_metadata_and_error_preservation() {
                 .iter()
                 .copied()
                 .filter(|(fragment, node)| {
-                    let NodeKind::Scan {
-                        relation,
-                        residuals,
-                        ..
-                    } = &plan.fragments()[fragment].nodes()[node].kind
+                    let NodeKind::Scan { residuals, .. } =
+                        &plan.fragments()[fragment].nodes()[node].kind
                     else {
                         return false;
                     };
-                    residuals.len() == 1
-                        || matches!(
-                            relation.predicate_guarantees(),
-                            [guarantee] if guarantee.kind == novarocks_physical_plan::PredicateGuaranteeKind::Exact
-                        )
+                    assert!(residuals.is_empty());
+                    true
                 })
                 .count();
             assert_eq!(scans, 1, "one Scan applies the necessary id predicate");

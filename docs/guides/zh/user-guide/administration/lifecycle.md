@@ -35,7 +35,7 @@ under the License.
 
 1. 在 LB/Gateway 中 external deactivate 旧 coordinator，先停止把新连接路由到它。
 2. 用 coordinator 实例的 `bin/launcher stop --etc-dir DIR` 发送 SIGTERM 并等待退出。排空期间 `/livez` 仍为 200，`/readyz` 变为 503。Trino 拒绝新 `POST`，尚未执行的登记在首次 `GET` 时得到 `SERVER_SHUTTING_DOWN`。执行中的查询可继续取页、取消和心跳。写入期限到达时，仍在等待结果的 SQL `GET` 可在最终关闭前立即写出排空决定。写入阻塞即断开，响应后不再复用该连接。
-3. coordinator 退出后再停止 worker。为每个角色分别预留排空和最终清理的总时间，另加编排器余量。下表适用于正常停机。
+3. coordinator 退出后再停止 worker。只缩减或更换个别 worker 时，coordinator 保持运行，改用[平滑下线](#平滑下线一台-worker)。为每个角色分别预留排空和最终清理的总时间，另加编排器余量。下表适用于正常停机。
 
 | 角色 | 排空窗口 | 最终清理窗口 |
 | --- | --- | --- |
@@ -45,6 +45,58 @@ under the License.
 coordinator 在 `novarocks.properties` 中分别使用 `novarocks.server.coordinator-drain-timeout-ms` 和 `novarocks.server.coordinator-cleanup-timeout-ms`。编排器的 `terminationGracePeriodSeconds: 360` 示例见[可丢弃 FE 部署](disposable-frontend.md)。worker 默认两段合计最多 90 秒，修改本地期限后应相应调整编排器预算。
 
 最终清理由独立的进程监督线程限时，运行时关闭不会再获得一整段时间。到点仍未完成时，监督线程向标准错误输出 `NOVAROCKS_ROLE_FINAL_TIMEOUT` 和 `status` 并退出。此时退出码仍反映原停止原因，不能据正常退出码断定每个执行体都已返回。在关闭监听前保存各目标的分离指标和日志。
+
+## 平滑下线一台 worker
+
+缩容或更换节点时，让 worker 先跑完手上的工作再退出。直接发送 SIGTERM 会中止它正在参与的查询。
+
+1. 确认其余 worker 都为 `eligible=true`，并且安装了业务使用的 catalog。否则新查询会等待或返回 `NO_NODES_AVAILABLE`。
+2. 在这台 worker 的[系统规则](../security/access.md#查询和管理权限)中给下线用户授予 `system_information` 的 `write` 权限。默认策略拒绝这项操作。
+3. 向这台 worker 自己的地址发送请求，不要发给负载均衡器。正文是带双引号的 JSON 字符串。返回 200 表示已开始下线，重复请求也返回 200。
+
+```bash
+WORKER=http://127.0.0.1:18041
+curl --noproxy '*' -sS -o /dev/null -w '%{http_code}\n' -X PUT \
+  -H 'Content-Type: application/json' -H 'X-Trino-User: ops' \
+  -d '"SHUTTING_DOWN"' "$WORKER/v1/info/state"
+curl --noproxy '*' -fsS "$WORKER/v1/info/state"
+```
+
+4. 等待进程以 0 退出。期间可用上面的第二条命令读到 `"SHUTTING_DOWN"`。
+
+worker 收到请求后依次做以下几件事。
+
+| 阶段 | 行为 |
+|---|---|
+| 公布下线 | `/v1/info/state` 立即变化。coordinator 下一次心跳后不再向它放置新查询 |
+| 第一个宽限期 | 等待 [`shutdown.grace-period`](../configuration/query-keys.md#shutdowngrace-period)，默认 2 分钟。继续接收已经放置过来的任务 |
+| 等待工作结束 | 等本机的查询执行全部退出，不设上限 |
+| 第二个宽限期 | 再等同样长的时间，让 coordinator 读完最终状态 |
+| 停机 | 与收到 SIGTERM 时的排空和清理相同，见上表 |
+
+下线开始后不能撤回，请求 `ACTIVE` 返回 400。coordinator 不支持远程下线，返回 500，请用 SIGTERM。
+
+平滑下线不能保证在途查询一定成功。其他节点故障、客户端取消和查询自身的期限仍然有效。下线途中收到 SIGTERM 时，worker 立即按 SIGTERM 停机，不再等待，在途查询随之失败。
+
+编排器的终止期限按下式估算。
+
+```text
+终止期限 = 2 × shutdown.grace-period
+         + 愿意等待在途工作的时间
+         + task.termination-timeout（默认 1 分钟）
+         + 最终清理 30 秒
+         + 少量余量
+```
+
+例如使用默认配置并愿意等 10 分钟，合计 240 + 600 + 60 + 30 = 930 秒，再加余量。期限用完后编排器会强行终止进程，在途查询失败。
+
+| 观察 | 能说明什么 |
+|---|---|
+| PUT 返回 200 | 下线已开始，不表示工作已结束 |
+| worker 的 `/v1/info/state` 为 `"SHUTTING_DOWN"` | 正在平滑下线，或已进入停机 |
+| FE 的 `GET /novarocks/v1/workers` 中这一行 `eligible=false` | 新查询不再使用它 |
+| worker 日志中的 `graceful shutdown` 各行 | 当前处于哪个阶段，以及开始等待时的活动执行数 |
+| 进程退出码为 0 | 停机流程正常完成，仍需检查有无 `NOVAROCKS_ROLE_FINAL_TIMEOUT` |
 
 ## 升级集群
 

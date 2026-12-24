@@ -147,7 +147,7 @@ impl WorkerNodeState {
     pub(crate) const fn sql_name(self) -> &'static str {
         match self {
             Self::Active => "active",
-            Self::Draining => "draining",
+            Self::Draining => "shutting_down",
             Self::Inactive => "inactive",
         }
     }
