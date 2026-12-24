@@ -31,96 +31,6 @@ use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 #[cfg(test)]
 pub(crate) type QualifiedRef = (Option<String>, String);
 
-pub(crate) fn collect_scalar_column_id_refs_strict(
-    arena: &ScalarArena,
-    expr: ScalarId,
-) -> Option<HashSet<ColumnId>> {
-    let mut out = HashSet::new();
-    collect_scalar_column_id_refs_strict_inner(arena, expr, &mut out)?;
-    Some(out)
-}
-
-fn collect_scalar_column_id_refs_strict_inner(
-    arena: &ScalarArena,
-    expr: ScalarId,
-    out: &mut HashSet<ColumnId>,
-) -> Option<()> {
-    match arena.node(expr) {
-        ScalarNode::ColumnRef(column_id) => {
-            if *column_id == ColumnId::UNSET {
-                return None;
-            }
-            out.insert(*column_id);
-        }
-        ScalarNode::StaticMark
-        | ScalarNode::LocalValue(_)
-        | ScalarNode::LambdaParamRef { .. }
-        | ScalarNode::Literal(_)
-        | ScalarNode::Constant(_) => {}
-        ScalarNode::BooleanConnective { left, right, .. }
-        | ScalarNode::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            collect_scalar_column_id_refs_strict_inner(arena, *left, out)?;
-            collect_scalar_column_id_refs_strict_inner(arena, *right, out)?;
-        }
-        ScalarNode::Cast { child, .. }
-        | ScalarNode::IsNull { child, .. }
-        | ScalarNode::Nested(child) => {
-            collect_scalar_column_id_refs_strict_inner(arena, *child, out)?;
-        }
-        ScalarNode::FunctionCall { args, .. } | ScalarNode::AggregateCall { args, .. } => {
-            for arg in args {
-                collect_scalar_column_id_refs_strict_inner(arena, *arg, out)?;
-            }
-            if let ScalarNode::AggregateCall { order_by, .. } = arena.node(expr) {
-                for key in order_by {
-                    collect_scalar_column_id_refs_strict_inner(arena, key.expr, out)?;
-                }
-            }
-        }
-        ScalarNode::LambdaFunction { body, .. } | ScalarNode::Lambda { body, .. } => {
-            collect_scalar_column_id_refs_strict_inner(arena, *body, out)?;
-        }
-        ScalarNode::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            if let Some(operand) = operand {
-                collect_scalar_column_id_refs_strict_inner(arena, *operand, out)?;
-            }
-            for (when, then) in when_then {
-                collect_scalar_column_id_refs_strict_inner(arena, *when, out)?;
-                collect_scalar_column_id_refs_strict_inner(arena, *then, out)?;
-            }
-            if let Some(else_expr) = else_expr {
-                collect_scalar_column_id_refs_strict_inner(arena, *else_expr, out)?;
-            }
-        }
-        ScalarNode::WindowCall {
-            args,
-            partition_by,
-            order_by,
-            ..
-        } => {
-            for arg in args {
-                collect_scalar_column_id_refs_strict_inner(arena, *arg, out)?;
-            }
-            for expr in partition_by {
-                collect_scalar_column_id_refs_strict_inner(arena, *expr, out)?;
-            }
-            for key in order_by {
-                collect_scalar_column_id_refs_strict_inner(arena, key.expr, out)?;
-            }
-        }
-    }
-    Some(())
-}
-
 /// ScalarId equi-join key pair for the OptExpr rewrite path.
 ///
 /// Operands are column references proven to remain NULL through the original
@@ -275,7 +185,7 @@ pub(crate) fn join_equi_keys_opt(
 
 fn null_rejecting_columns(arena: &ScalarArena, predicate: ScalarId) -> Option<[ScalarId; 2]> {
     let [left, right] =
-        crate::optimizer::cascades_rules::implement::strict_comparison_operands(arena, predicate)?;
+        crate::optimizer::hash_join_key::strict_comparison_operands(arena, predicate)?;
     use crate::compiler::selected_scalar_call::{comparison_target, comparison_type};
     let left_type = arena.value_type(left);
     let right_type = arena.value_type(right);

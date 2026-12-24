@@ -88,7 +88,7 @@ RESET SESSION enable_dynamic_filtering;
 | 要隔离的因素 | 检查的会话属性 |
 |---|---|
 | 静态谓词和运行时过滤 | `novarocks_enable_connector_static_predicate_pushdown`、`enable_dynamic_filtering`。二者在不同阶段生效 |
-| 连接顺序 | `novarocks_cbo_enable_dp_join_reorder`、`novarocks_cbo_enable_greedy_join_reorder` 和 [SSB 实验](ssb.md)中的规模阈值。记录实际 Join 树 |
+| 连接顺序 | [`join_reordering_strategy`](../configuration/session-usage.md#join_reordering_strategy)，做法见 [SSB 实验](ssb.md)。记录实际 Join 树 |
 | 缓存 | `novarocks_enable_scan_datacache` 控制读已有条目，`novarocks_enable_populate_datacache` 控制填充，分别记录冷、热状态 |
 | 并行度与改写 | `novarocks_pipeline_dop`、`novarocks_enable_materialized_view_rewrite`。调整前记录基线和当前可用资源 |
 

@@ -16,7 +16,8 @@
 -- under the License.
 
 -- Fix the tree so only the one-row dimension can be broadcast.
-SET SESSION novarocks_disable_optimizer_rules = 'MultiJoinReorder,JoinAssociativity,JoinCommutativity';
+SET SESSION join_reordering_strategy = 'NONE';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 SET SESSION join_max_broadcast_table_size = '1kB';
 CREATE TABLE ${case_db}.a (k BIGINT, d_id BIGINT);
 CREATE TABLE ${case_db}.b (k BIGINT, v BIGINT);

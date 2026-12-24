@@ -51,7 +51,7 @@ fn search_statistics_control_one_shot_failure_is_not_empty_group_fallback() {
             children: vec![],
         });
         for id in 1..320 {
-            memo.add_expr_to_group(
+            memo.push_alternative(
                 root,
                 MExpr {
                     id,

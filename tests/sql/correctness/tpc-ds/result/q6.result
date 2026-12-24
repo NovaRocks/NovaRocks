@@ -1,5 +1,5 @@
 -- query 1
--- legacy
+-- types	varchar	bigint
 state	cnt
 VT	14
 ME	16

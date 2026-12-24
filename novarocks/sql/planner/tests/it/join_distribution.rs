@@ -88,9 +88,8 @@ use novarocks_sql_testkit::try_sql_source_with_optimizer_in;
 
 pub(super) fn partitioned_query(sql: &str, columns: &[&str]) -> SqlAuthoredPhysicalPlan {
     let settings = SessionOptimizerSettings {
-        disabled_rules: ["MultiJoinReorder", "JoinCommutativity", "JoinAssociativity"]
-            .map(String::from)
-            .to_vec(),
+        disabled_rules: vec!["JoinCommutativity".into()],
+        join_reordering_strategy: Some(novarocks_sql::compiler::JoinReorderingStrategy::None),
         join_distribution_type: Some(novarocks_sql::compiler::JoinDistributionType::Partitioned),
         enable_materialized_view_rewrite: Some(false),
         enable_common_subexpr_reuse: Some(false),

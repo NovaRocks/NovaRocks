@@ -31,7 +31,6 @@ pub(crate) fn opt_expr_to_memo(
     control: &dyn PureCompileControl,
 ) -> Result<GroupId, SqlCompileError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
-    let mut next_id = super::next_expr_id_observed(memo, &mut work)?;
     struct Frame<'a> {
         expr: &'a OptExpr,
         next_child: usize,
@@ -62,13 +61,10 @@ pub(crate) fn opt_expr_to_memo(
         let op = frame.expr.op.clone();
         control.checkpoint(CompilePhase::Validate, 0)?;
         let mexpr = MExpr {
-            id: next_id,
+            id: memo.next_expr_id(),
             op,
             children: frame.children,
         };
-        next_id = next_id
-            .checked_add(1)
-            .ok_or(SqlCompileError::ResourceExhausted)?;
         let group = memo.new_group(mexpr);
         if let Operator::LogicalCTEProduce(op) = &frame.expr.op {
             memo.cte_produce_groups.insert(op.cte_id, group);

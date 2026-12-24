@@ -25,6 +25,9 @@ catalogs = ["ice_rest_parquet_session"]
 [case_conditions.join_distribution_session_properties]
 catalogs = ["ice_rest"]
 
+[case_conditions.join_reordering_session_properties]
+catalogs = ["ice_rest"]
+
 [case_conditions.query_memory_per_node]
 catalogs = ["ice_rest"]
 
@@ -48,3 +51,4 @@ secondary = ["sql.prepared"]
 
 [case_selection_groups]
 join_distribution_session_properties = ["targeted"]
+join_reordering_session_properties = ["targeted"]

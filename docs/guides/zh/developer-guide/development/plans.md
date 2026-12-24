@@ -48,14 +48,16 @@ ORDER BY l.k, r.w;
 
 ## 为什么打开 Join 重排却看不到变化
 
-打开[多表重排入口](../../../../../novarocks/sql/planner/src/optimizer/cascades_rules/multi_join_reorder/pass.rs)，从 `run_multi_join_reorder` 跟到 `reorder_chain`。
+打开[重排入口](../../../../../novarocks/sql/planner/src/optimizer/join_reorder.rs)，从 `reorder_joins` 看起。
 
-1. 先看 `flatten_join_chain` 得到的图和 `atom_count()`。SQL 中表名出现的次数未必等于这条可重排链的输入数。上面的 LEFT JOIN 是保护结果语义的例子，不能用来证明多表内连接规则会触发。
-2. 在默认设置下，最多四个输入的链由结合律规则处理。超过总规模上限也会提前返回。对交给多表规则的链，要检查它记录了哪些组，以免结合律规则重复枚举。
-3. 某个输入的行数置信度是 `Fallback` 时，这个入口会关闭动态规划和贪心枚举。先定位[统计来源](../../../../../novarocks/connector/iceberg/src/stats_loader.rs)，再考虑阈值。单独打开一个会话开关不能补足缺少的统计。
-4. `inject_candidate` 把候选放回 Memo。对照实际胜出的计划、输入行数和执行耗时。只在候选生成处停下无法解释为什么某棵树最终胜出。
+1. `find_regions` 从根向下划定可以重排的区域。外连接、半连接、聚合和投影都是边界，两侧各自成段。SQL 中表名出现的次数未必等于一个区域的输入数。上面的 LEFT JOIN 是保护结果语义的例子，不能用来证明内连接会重排。
+2. 每个区域得到一个 `RegionOutcome`。`TooFewInputs` 表示不足三个输入，`MissingBaseRows` 表示有输入缺少行数。先定位[统计来源](../../../../../novarocks/connector/iceberg/src/stats_loader.rs)，会话开关不能补足缺少的统计。
+3. 输入数达到 `max_reordered_joins` 加一时，剩余部分作为一个输入，跨段的顺序不会出现。
+4. `Enumerated` 只说明候选已经进入 Memo。对照实际胜出的计划、输入行数和执行耗时。只在候选生成处停下无法解释为什么某棵树最终胜出。
 
-继续按 [SSB Q2.1 对照实验](../../user-guide/performance/ssb.md)固定数据，记录阈值、Join 树和构建侧。检查结果时使用相同的基线和排序。诊断用的会话设置应在实验后恢复。
+连接条件怎样分配到每一步、同一组输入取哪个行数，见 [ADR-0386](../../../../adr/ADR-0386-enumerate-connected-join-splits-in-the-memo.md)。
+
+继续按 [SSB Q2.1 对照实验](../../user-guide/performance/ssb.md)固定数据，记录重排策略、Join 树和构建侧。检查结果时使用相同的基线和排序。诊断用的会话设置应在实验后恢复。
 
 ## 为新行为选测试
 

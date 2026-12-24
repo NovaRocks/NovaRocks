@@ -109,6 +109,9 @@ impl Target {
             direct,
         })
     }
+    fn key(self) -> (ColumnId, Option<ScalarId>) {
+        (self.column, (!self.direct).then_some(self.expr))
+    }
     fn same(self, other: Self) -> bool {
         self.expr == other.expr || (self.direct && other.direct && self.column == other.column)
     }
@@ -117,6 +120,8 @@ impl Target {
 #[derive(Debug)]
 enum Term {
     Column(Target, Rule),
+    /// Two columns of one input compared with each other.
+    Equal(Target, Target),
     And(Vec<Term>),
     Or(Box<Term>, Box<Term>),
     Not(Box<Term>),
@@ -210,6 +215,16 @@ fn parse(
                 )
             })
         };
+        if op == BinOp::Eq
+            && !negated
+            && let Some((l, r)) = Target::new(arena, l).zip(Target::new(arena, r))
+        {
+            return Ok(if l.same(r) {
+                Term::Column(l, Rule::Null(false))
+            } else {
+                Term::Equal(l, r)
+            });
+        }
         if let Some((t, lit, op)) = pair {
             match endpoint::read(arena, lit, work)? {
                 Endpoint::Value(p) if !negated || op == BinOp::Eq => {
@@ -275,13 +290,20 @@ fn normalize(
 ) -> Result<Term, SqlCompileError> {
     let mut terms = Vec::new();
     let mut indices = HashMap::new();
+    let mut equal = group::Links::default();
     for &id in ids {
         let term = parse(arena, id, work)?;
+        // `x = y`, `y = z` already imply `x = z` and `y = x`.
+        if let Term::Equal(l, r) = &term
+            && !equal.link(l.key(), r.key())
+        {
+            continue;
+        }
         let Term::Column(target, rule) = term else {
             terms.push(term);
             continue;
         };
-        let key = (target.column, (!target.direct).then_some(target.expr));
+        let key = target.key();
         if matches!(rule, Rule::Exclude { .. }) {
             terms.push(Term::Column(target, rule));
             continue;
@@ -328,9 +350,15 @@ fn normalize(
 }
 
 mod estimate;
-use estimate::{Estimate, Lane};
+use estimate::Estimate;
+pub(super) use estimate::{Lane, covered_fraction};
+pub(super) use group::Links;
 
-fn converted_facts(arena: &ScalarArena, expr: ScalarId, base: GroundedColumn) -> GroundedColumn {
+pub(super) fn converted_facts(
+    arena: &ScalarArena,
+    expr: ScalarId,
+    base: GroundedColumn,
+) -> GroundedColumn {
     use novarocks_scalar_types::TrinoCastMode;
     let (child, try_cast) = match arena.node(expr) {
         ScalarNode::Nested(inner) => return converted_facts(arena, *inner, base),
@@ -361,7 +389,7 @@ fn converted_facts(arena: &ScalarArena, expr: ScalarId, base: GroundedColumn) ->
     c
 }
 
-fn write_cost(stat: &mut ColumnStatistic, c: GroundedColumn) {
+pub(super) fn write_cost(stat: &mut ColumnStatistic, c: GroundedColumn) {
     (stat.min_value, stat.max_value) = c.bounds.unwrap_or((f64::NEG_INFINITY, f64::INFINITY));
     stat.nulls_fraction = c.nulls.unwrap_or(0.);
     stat.nulls_estimated = c.nulls.is_some();
@@ -374,19 +402,53 @@ fn write_cost(stat: &mut ColumnStatistic, c: GroundedColumn) {
     }
 }
 
+/// Bounds shared by two equal columns. Disjoint inputs leave none.
+pub(super) fn shared_bounds(a: Option<(f64, f64)>, b: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    match (a, b) {
+        (Some((a, b)), Some((c, d))) => Some((a.max(c), b.min(d))).filter(|(lo, hi)| lo <= hi),
+        (one, None) | (None, one) => one,
+    }
+}
+
+/// The smaller known value. Equality makes one side's count bound the other.
+pub(super) fn least(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+    a.into_iter().chain(b).reduce(f64::min)
+}
+
 pub(super) fn projected(arena: &ScalarArena, expr: ScalarId, stat: &mut ColumnStatistic) {
     let facts = converted_facts(arena, expr, Lane::Cost.facts(stat));
     write_cost(stat, facts);
     stat.grounded = Default::default();
 }
 
+/// Comparing columns of different join inputs is not a filter on either.
+fn drop_cross_input(term: &mut Term, left: &HashMap<ColumnId, ColumnStatistic>) {
+    match term {
+        Term::Equal(l, r) if left.contains_key(&l.column) != left.contains_key(&r.column) => {
+            *term = Term::Unknown(PREDICATE_UNKNOWN_FILTER);
+        }
+        Term::And(terms) => terms.iter_mut().for_each(|t| drop_cross_input(t, left)),
+        Term::Or(a, b) => {
+            drop_cross_input(a, left);
+            drop_cross_input(b, left);
+        }
+        Term::Not(child) => drop_cross_input(child, left),
+        Term::Equal(..) | Term::Column(..) | Term::Empty | Term::Unknown(_) => {}
+    }
+}
+
+/// `left` names the left input's columns when the terms belong to a join.
 pub(super) fn evaluate(
     arena: &ScalarArena,
     columns: &HashMap<ColumnId, ColumnStatistic>,
+    left: Option<&HashMap<ColumnId, ColumnStatistic>>,
     ids: &[ScalarId],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(Estimate, Estimate), SqlCompileError> {
-    let term = normalize(arena, ids, work)?;
+    let mut term = normalize(arena, ids, work)?;
+    if let Some(left) = left {
+        drop_cross_input(&mut term, left);
+    }
     let run = |lane, work: &mut CompileCheckpoints<'_>| {
         group::Input {
             arena,

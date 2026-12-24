@@ -1,6 +1,6 @@
 -- query 1
--- legacy
-sum(sales)
+-- types	decimal(38, 2)
+_col0
 17030.91
 
 -- query 2

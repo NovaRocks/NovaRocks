@@ -82,7 +82,7 @@ fn commute(memo: &mut Memo, root: GroupId) {
     }
     let key = &mut join.condition.keys_mut()[0];
     std::mem::swap(&mut key.left, &mut key.right);
-    memo.add_expr_to_group(root, swapped);
+    memo.push_alternative(root, swapped);
 }
 
 #[test]

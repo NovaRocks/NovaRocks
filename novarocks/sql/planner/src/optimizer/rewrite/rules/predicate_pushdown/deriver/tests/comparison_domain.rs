@@ -17,6 +17,7 @@
 
 //! Necessary-filter properties at the real typed derivation boundary.
 use super::super::*;
+use super::unfiltered;
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
@@ -111,6 +112,7 @@ fn derive(
     derive_inner_join_predicates(
         sql_catalog![Value],
         arena,
+        [&unfiltered(), &unfiltered()],
         &HashSet::from([ColumnId::new_for_test(1)]),
         &HashSet::from([ColumnId::new_for_test(2)]),
         &[],

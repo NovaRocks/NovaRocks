@@ -1095,7 +1095,7 @@ fn equal_cost_winner_is_lowest_index_alternative() {
         }),
         children: vec![],
     };
-    memo.add_expr_to_group(gid, second_scan);
+    memo.push_alternative(gid, second_scan);
 
     // Confirm the fixture: the group must have exactly two physical exprs.
     assert_eq!(

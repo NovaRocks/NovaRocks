@@ -1,6 +1,6 @@
 -- query 1
--- legacy
-channel	i_brand_id	i_class_id	i_category_id	sum(sales)	sum(number_sales)
+-- types	varchar(7)	integer	integer	integer	decimal(38, 2)	bigint
+channel	i_brand_id	i_class_id	i_category_id	_col4	_col5
 NULL	NULL	NULL	NULL	674173362.51	155629
 catalog	NULL	NULL	NULL	237410857.47	46322
 catalog	1001001	NULL	NULL	1697729.02	347

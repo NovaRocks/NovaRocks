@@ -19,7 +19,7 @@
 /// original comparison C and eligibility E, evaluated as C AND coalesce(E,
 /// false). An optimizer must map them with the canonical predicate; it cannot
 /// recover their roles by inspecting arbitrary equality conjuncts later.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct NaaAuthorFacts<E> {
     pub comparison: E,
     pub eligibility: Option<E>,
