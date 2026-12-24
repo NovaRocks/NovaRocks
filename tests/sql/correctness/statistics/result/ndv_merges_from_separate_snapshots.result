@@ -1,0 +1,13 @@
+-- query 3
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+id	NULL	100.0	0.0	NULL	1	200
+k	NULL	20.0	0.0	NULL	0	19
+NULL	NULL	NULL	NULL	200.0	NULL	NULL
+
+-- query 5
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+id	NULL	110.0	0.0	NULL	1	210
+k	NULL	30.0	0.0	NULL	0	29
+NULL	NULL	NULL	NULL	210.0	NULL	NULL
