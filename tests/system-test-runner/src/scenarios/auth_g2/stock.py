@@ -78,11 +78,12 @@ s3.aws-secret-key={cfg['secret']}
     if stage in ("actions", "connector"):
         with cat.open("a") as target:
             target.write("iceberg.add-files-procedure.enabled=true\n")
+    rules = ("iceberg.security=FILE\nsecurity.config-file=/tmp/rules/catalog.json\n"
+             "security.json-pointer=/rules\nsecurity.refresh-period=100ms\n")
     if stage in ("local", "connector", "actions", "metadata", "catalog-only", "changes",
-                 "view-catalog", "view-changes"):
+                 "view-catalog", "view-changes", "view-mv-catalog"):
         with cat.open("a") as target:
-            target.write("iceberg.security=FILE\nsecurity.config-file=/tmp/rules/catalog.json\n"
-                         "security.json-pointer=/rules\nsecurity.refresh-period=100ms\n")
+            target.write(rules)
     command = """mkdir /tmp/warehouse /tmp/rules
 cp /auth/system.json /auth/catalog.json /tmp/rules/
 cp -R /etc/trino /tmp/g2
@@ -99,7 +100,8 @@ printf 'group-provider.name=file\\nfile.group-file=/tmp/rules/groups.json\\nfile
     if stage == "local":
         # With refresh configured the stock catalog defers loading until first access.
         command += "printf '{}' > /tmp/rules/catalog.json\n"
-    if stage == "metadata":
+    if stage == "metadata" or stage.startswith("view-mv-"):
+        # Replacement rewrites the owner only while the storage table is visible.
         command += """cat >catalog/mv.properties <<'EOF'
 connector.name=iceberg
 iceberg.catalog.type=TESTING_FILE_METASTORE
@@ -107,11 +109,11 @@ fs.local.enabled=true
 local.location=/tmp/warehouse
 hive.metastore.catalog.dir=local:///iceberg-catalog
 iceberg.materialized-views.hide-storage-table=false
-EOF
-"""
+""" + (rules if stage == "view-mv-catalog" else "") + "EOF\n"
     if stage == "read-only":
         command += "cp /auth/readonly.properties access-control.properties\n"
-    elif stage not in ("default", "connector", "catalog-only", "view-catalog"):
+    elif stage not in ("default", "connector", "catalog-only", "view-catalog",
+                       "view-mv-catalog"):
         command += """printf 'access-control.name=file\\nsecurity.config-file=/tmp/rules/system.json\\nsecurity.json-pointer=/rules\\nsecurity.refresh-period=100ms\\n' > access-control.properties
 """
     if stage in ("default", "queries", "actions", "connector"):

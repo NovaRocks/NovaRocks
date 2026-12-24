@@ -60,14 +60,25 @@ fn prepare_create(
     )
 }
 
-fn create(service: &QueryViewService, engine: &FakeViewEngine, sql: &str, mode: ViewExecutionMode) {
-    let ViewStatementResult::PreparedCreate(create) =
+fn pending_create(
+    service: &QueryViewService,
+    engine: &FakeViewEngine,
+    sql: &str,
+    mode: ViewExecutionMode,
+) -> PendingViewCreation {
+    let ViewStatementResult::PendingCreate(pending) =
         prepare_create(service, engine, sql, mode).unwrap()
     else {
-        panic!("expected a creation awaiting authorization");
+        panic!("expected a creation awaiting analysis");
     };
+    *pending
+}
+
+fn create(service: &QueryViewService, engine: &FakeViewEngine, sql: &str, mode: ViewExecutionMode) {
+    let create =
+        analyze_create(service, engine, pending_create(service, engine, sql, mode)).unwrap();
     service
-        .publish_create(engine, *create, sql, connector_context())
+        .publish_create(engine, create, sql, connector_context())
         .unwrap();
 }
 
@@ -405,11 +416,7 @@ fn local_publication_rechecks_conditional_create_and_transfer_identity_under_the
     let service = QueryViewService::new();
     let engine = FakeViewEngine::default();
     let sql = "CREATE VIEW IF NOT EXISTS v AS SELECT 1 AS x";
-    let ViewStatementResult::PreparedCreate(pending) =
-        prepare_create(&service, &engine, sql, definer("pending")).unwrap()
-    else {
-        panic!("expected a pending conditional create");
-    };
+    let pending = pending_create(&service, &engine, sql, definer("pending"));
     create(
         &service,
         &engine,
@@ -417,8 +424,10 @@ fn local_publication_rechecks_conditional_create_and_transfer_identity_under_the
         definer("first"),
     );
     let first = local(&service);
+    // Analysis still uses the snapshot in which the view was absent.
+    let pending = analyze_create(&service, &engine, pending).unwrap();
     service
-        .publish_create(&engine, *pending, sql, connector_context())
+        .publish_create(&engine, pending, sql, connector_context())
         .unwrap();
     assert!(Arc::ptr_eq(&first, &local(&service)));
 
@@ -440,11 +449,7 @@ fn local_publication_rechecks_conditional_create_and_transfer_identity_under_the
     assert_eq!(current.execution_mode, definer("Dana"));
 
     let replace_sql = "CREATE OR REPLACE VIEW v AS SELECT 5 AS x";
-    let ViewStatementResult::PreparedCreate(stale_replacement) =
-        prepare_create(&service, &engine, replace_sql, definer("stale")).unwrap()
-    else {
-        panic!("expected a pending replacement");
-    };
+    let stale_replacement = pending_create(&service, &engine, replace_sql, definer("stale"));
     let removed = prepare_transfer(&service, &engine, sql).unwrap();
     let stale = prepare_transfer(&service, &engine, sql).unwrap();
     declarations::execute(&service, &engine, "DROP VIEW v").unwrap();
@@ -469,13 +474,11 @@ fn local_publication_rechecks_conditional_create_and_transfer_identity_under_the
         error.execution_failure().unwrap().fact().reason(),
         COMMIT_TRANSACTION_CONFLICT
     );
+    // Another statement replaced the object between admission and analysis. The
+    // UUID observed with the captured snapshot still decides the publication.
+    let stale_replacement = analyze_create(&service, &engine, stale_replacement).unwrap();
     let error = service
-        .publish_create(
-            &engine,
-            *stale_replacement,
-            replace_sql,
-            connector_context(),
-        )
+        .publish_create(&engine, stale_replacement, replace_sql, connector_context())
         .unwrap_err();
     assert_eq!(
         error.execution_failure().unwrap().fact().reason(),

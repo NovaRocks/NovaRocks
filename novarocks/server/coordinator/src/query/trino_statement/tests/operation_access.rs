@@ -416,13 +416,13 @@ async fn describe_explain_and_create_use_the_transferred_view_owner() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn create_view_on_the_command_thread_can_cancel_an_owner_lookup() {
+async fn create_view_can_cancel_an_owner_lookup_while_resolving_its_definition() {
     let policy = Arc::new(TestPolicy::default());
     let groups = Arc::new(novarocks_access_control_testkit::TestUserGroups::default());
     let host = Arc::new(
         novarocks_catalog::ConnectorControlHost::new()
             .with_user_groups(groups.clone())
-            .with_system_policies(vec![policy], false)
+            .with_system_policies(vec![policy])
             .unwrap(),
     );
     crate::server::with_statement_service_and_control(

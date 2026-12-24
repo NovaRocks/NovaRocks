@@ -137,21 +137,9 @@ impl ViewEngine for SessionViewEngine {
 
     fn analyze_view_definition(
         &self,
-        request: novarocks_query::view::ViewDefinitionAnalysisRequest<'_>,
-        _context: &novarocks_connector_api::connector::ConnectorRequestContext,
+        preparation: novarocks_sql::compiler::SqlCapturedCatalogPreparation,
+        statement_session: Option<&novarocks_sql::sql_mode::StatementSessionEnvironment>,
     ) -> Result<novarocks_query::view::ViewAnalysis, novarocks_sql::compiler::SqlCompileError> {
-        let preparation =
-            novarocks_sql::compiler::SqlCapturedCatalogPreparation::try_new_definition(
-                request.query.clone(),
-                request.catalog,
-                request.database,
-                Some(novarocks_catalog_types::naming::TableIdentity::new(
-                    &request.target.catalog,
-                    &request.target.database,
-                    &request.target.view,
-                )),
-                novarocks_sql::compiler::SqlCompileControl::unbounded(),
-            )?;
         assert!(preparation.needs().is_empty(), "literal definition fixture");
         let sealed = crate::fixtures::functions::identity_only();
         preparation
@@ -159,7 +147,7 @@ impl ViewEngine for SessionViewEngine {
                 sealed.metadata(),
                 sealed.clone(),
                 crate::application::test_constant_policy(),
-                request.statement_session,
+                statement_session,
             )
             .map(|(columns, reads)| (columns.into_vec(), reads))
     }
@@ -180,7 +168,6 @@ fn view_context() -> ViewRequestContext<'static> {
     ViewRequestContext {
         current_catalog: None,
         current_database: "db",
-        statement_session: None,
         connector_context: Some(connector_context),
     }
 }
@@ -201,10 +188,15 @@ fn execute_view_statement(
     service
         .execute_command(engine, command, context)
         .and_then(|result| match result {
-            ViewStatementResult::PreparedCreate(prepared) => {
+            ViewStatementResult::PendingCreate(pending) => {
+                let preparation = pending.capture_definition(
+                    novarocks_sql::compiler::SqlCompileControl::unbounded(),
+                    Default::default(),
+                )?;
+                let prepared = service.analyze_create(engine, *pending, preparation, None)?;
                 service.publish_create(
                     engine,
-                    *prepared,
+                    prepared,
                     sql,
                     context.connector_context.unwrap(),
                 )?;

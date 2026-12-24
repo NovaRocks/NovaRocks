@@ -801,7 +801,7 @@ impl SourceFixture {
         let mut host = novarocks_catalog::ConnectorControlHost::new();
         if let Some(access) = &self.access {
             host = host
-                .with_system_policies(vec![access.policy.clone()], false)
+                .with_system_policies(vec![access.policy.clone()])
                 .unwrap()
                 .with_user_groups(access.groups.clone());
         }
@@ -1045,10 +1045,10 @@ impl ConnectorMetadata for SourceFixture {
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub(super) struct Column;
+pub(crate) struct Column;
 impl ColumnHandle for Column {}
 #[derive(Debug)]
-pub(super) struct Split;
+pub(crate) struct Split;
 impl novarocks_connector_api::connector::read_stack::ConnectorSplit for Split {
     fn retained_size_in_bytes(&self) -> u64 {
         0

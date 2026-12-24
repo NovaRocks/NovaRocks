@@ -2428,7 +2428,6 @@ mod tests {
 
     #[tokio::test]
     async fn drop_view_runs_the_original_synchronous_ddl_on_the_dispatcher() {
-        use crate::catalog_application::query_catalog::new_query_catalog_service;
         use crate::query_execution::kernels::ViewExecutionKernel;
         use novarocks_query::cpu::DispatchExecutorOwner;
         use novarocks_query::session_control::ClientSessionKey;
@@ -2460,13 +2459,9 @@ mod tests {
         let sealed = crate::fixtures::functions::identity_only();
         let view = ViewCommandExecutor::new(ViewExecutionKernel::new(
             Arc::new(sealed.metadata().clone()),
-            Arc::new(new_query_catalog_service()),
-            None,
             Arc::new(novarocks_catalog::ConnectorControlHost::new()),
-            Arc::new(novarocks_access_control::NoUserGroups),
             Arc::new(QueryViewService::new()),
             crate::application::test_constant_policy(),
-            Arc::new(novarocks_query::system_tables::SystemTableRegistry::try_new([]).unwrap()),
             sealed,
         ));
         let source = "DROP VIEW IF EXISTS dispatch_test";
@@ -2493,7 +2488,6 @@ mod tests {
                     },
                     request.session().current_catalog(),
                     request.session().current_database(),
-                    request.session().sql_semantics().statement_session(),
                     command.connector_context(),
                     request,
                 )

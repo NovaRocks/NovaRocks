@@ -29,7 +29,7 @@ under the License.
 SHOW CREATE MATERIALIZED VIEW view_name
 ```
 
-返回单列 `Create Materialized View`。核对 GRACE PERIOD、WHEN STALE、存储属性及源查询。查看定义不会触发刷新。
+返回单列 `Create Materialized View`。核对 GRACE PERIOD、WHEN STALE、存储属性及源查询。查看定义不会触发刷新。输出不显示所有者，照它重新创建时，执行者成为新的所有者。需要核对所有者时，查看 Catalog 视图元数据中的 `trino.run-as-owner`。
 
 ## 示例
 

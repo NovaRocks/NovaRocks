@@ -53,7 +53,6 @@ pub(super) struct ReadPreparationInput {
     pub(super) optimizer_limit: u64,
     pub(super) sql: Arc<str>,
     pub(super) query: ReadQueryInput,
-    pub(super) principal: Option<Arc<str>>,
     pub(super) timing: Option<ClientQueryTiming>,
     pub(super) session_properties:
         Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
@@ -161,7 +160,6 @@ pub(super) async fn prepare_read(
         .prepare_read_async(
             compiler::ReadStatementInput {
                 query,
-                principal: input.principal,
                 timing: input.timing,
             },
             input.purpose,
@@ -740,7 +738,6 @@ pub(super) fn build_read_action(
         window,
         parameters,
         planning_cpu,
-        principal,
         timing,
         statement_time,
         #[cfg(novarocks_dev_controls)]
@@ -781,7 +778,6 @@ pub(super) fn build_read_action(
         optimizer_limit: environment.optimizer_limit,
         sql,
         query,
-        principal,
         timing,
         session_properties: Arc::clone(&environment.session_properties),
         session_catalogs: Arc::clone(&environment.session_catalogs),

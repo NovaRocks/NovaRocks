@@ -549,13 +549,9 @@ fn build_coordinator_query_session_factory_from_role_products(
     let view_command_executor =
         core_capabilities::view_command_executor(core_capabilities::ViewCommandPorts::new(
             Arc::clone(&function_catalog),
-            Arc::clone(&catalog_service),
-            Some(Arc::clone(&catalog_application)),
             Arc::clone(&connector_control),
-            connector_control_host.user_groups(),
             Arc::clone(&products.view_service),
             host.constant_policy(),
-            products.system_relations.clone(),
             host.required_constant_interpreter().sealed_functions(),
         ));
     let iceberg_ref_command_executor = core_capabilities::iceberg_ref_command_executor(

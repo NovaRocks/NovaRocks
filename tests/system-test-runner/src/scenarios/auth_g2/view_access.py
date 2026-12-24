@@ -19,30 +19,11 @@
 import json
 from urllib.request import Request, urlopen
 
-from client import ALL, access, check, table, wait_for
-import stock
+from client import ALL, PROVIDE, access, check, table
 
 ORDERS = "lake.g3.orders"
 READ = "SELECT id FROM lake.g3.nova_default ORDER BY id"
 IDS = [[1], [2], [3]]
-PROVIDE = ["SELECT", "GRANT_SELECT"]
-
-
-def groups(p, removed=None):
-    users = {"loaders": "etl", "analysts": "alice", "auditors": "bob"}
-    lines = [f"{group}:{user}\n" for group, user in users.items() if user != removed]
-    path = p.files / "groups"
-    tmp = path.with_suffix(".new")
-    tmp.write_text("".join(lines))
-    tmp.replace(path)
-    stock.install(p.stock, "groups", path)
-    p.log(groups=lines)
-    for c in p.clients:
-        for group, user in users.items():
-            expected = [] if user == removed else [group]
-            actor = c.as_user(user)
-            wait_for(lambda: actor.sql("SELECT current_groups()") == [[expected]],
-                     f"{c.engine} group refresh for {user}")
 
 
 def rules(p, *rows, **more):
@@ -99,13 +80,13 @@ def basic(p):
                     c.expect(sql, [[i, "alice", ["analysts"]] for i in (1, 2, 3)])
         c.reject(f"SELECT id FROM {ORDERS}", "orders")
     for missing in ("etl", "alice"):
-        groups(p, missing)
+        p.groups(missing)
         for c in p.clients:
             if missing == "etl":
                 c.reject(READ, "etl", "orders")
             else:
                 c.reject(READ, "nova_default")
-        groups(p)
+        p.groups()
         for c in p.clients:
             c.expect(READ, IDS)
     rules(p, source, views, grant("orders", "alice"))
@@ -122,12 +103,12 @@ def held(p):
                    for name in ("orders", "nova_inv", "nova_default")]
         check(all("nextUri" in page and not page.get("data") for page, _ in pending),
               "expected unconsumed initial responses")
-        groups(p, "etl")
+        p.groups("etl")
         for first in pending[:2]:
             check(actor.finish(first) == IDS, "statement group snapshot")
         actor.finish(pending[2], "PERMISSION_DENIED")
         check("orders" in actor.last["error"]["message"], "current owner groups")
-        groups(p)
+        p.groups()
         actor.expect(READ, IDS)
 
 
@@ -224,7 +205,7 @@ def writes(p):
 
 
 def run(p):
-    groups(p)
+    p.groups()
     if p.stage == "view-system":
         seed(p)
     basic(p)

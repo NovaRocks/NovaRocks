@@ -66,7 +66,9 @@ impl MvRefreshPreparationIo {
         let name = || {
             format!(
                 "{}.{}.{}",
-                public.identity.catalog_name, public.identity.namespace, public.identity.view
+                public.identity.catalog_name.as_str(),
+                public.identity.namespace,
+                public.identity.view
             )
         };
         let owner = match &metadata.execution_mode {

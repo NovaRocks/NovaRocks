@@ -47,7 +47,6 @@ use novarocks_connector_types::{
 pub struct ConnectorControlHost {
     user_groups: Arc<dyn novarocks_access_control::UserGroups>,
     access_control: Arc<dyn novarocks_access_control::SystemAccessControl>,
-    restrict_materialized_views: bool,
     generations: CatalogGenerationOwner<ControlGeneration>,
     /// Serializes lifecycle mutations without storing any generation facts.
     /// `CatalogGenerationOwner` remains the sole routing and retention owner.
@@ -187,7 +186,6 @@ impl ConnectorControlHost {
         Self {
             user_groups: Arc::new(novarocks_access_control::NoUserGroups),
             access_control: Arc::new(novarocks_access_control_rules::DefaultSystemAccessControl),
-            restrict_materialized_views: false,
             generations,
             lifecycle: Arc::new(Mutex::new(())),
             compatibility,
@@ -201,7 +199,6 @@ impl ConnectorControlHost {
     pub fn with_system_policies(
         mut self,
         policies: Vec<Arc<dyn novarocks_access_control::SystemAccessControl>>,
-        restrict_materialized_views: bool,
     ) -> Result<Self, String> {
         use novarocks_access_control::AccessError;
         let generations = self.generations.clone();
@@ -229,7 +226,6 @@ impl ConnectorControlHost {
                 Ok(Some(binding.access_control().clone()))
             },
         )?);
-        self.restrict_materialized_views = restrict_materialized_views;
         Ok(self)
     }
 
@@ -247,10 +243,6 @@ impl ConnectorControlHost {
 
     pub fn access_control(&self) -> Arc<dyn novarocks_access_control::SystemAccessControl> {
         self.access_control.clone()
-    }
-
-    pub fn restrict_materialized_views(&self) -> bool {
-        self.restrict_materialized_views
     }
 
     /// Resolve the one factory selected for a connector during composition.

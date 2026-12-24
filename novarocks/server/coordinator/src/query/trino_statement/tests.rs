@@ -75,7 +75,7 @@ pub(in crate::query) async fn execute(
 fn control(policy: Arc<TestPolicy>) -> Arc<novarocks_catalog::ConnectorControlHost> {
     Arc::new(
         novarocks_catalog::ConnectorControlHost::new()
-            .with_system_policies(vec![policy], false)
+            .with_system_policies(vec![policy])
             .unwrap(),
     )
 }

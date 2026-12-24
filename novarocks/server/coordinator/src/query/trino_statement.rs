@@ -670,6 +670,98 @@ impl CoordinatorQuerySession {
     }
 }
 
+/// Resolve the relations of a pending view definition from the coordinator's
+/// catalog facts. Existence and publication keep the local view snapshot that
+/// admission captured, so resolution reads that same snapshot.
+async fn resolve_view_definition(
+    compiler: &compiler::CoordinatorQueryCompiler,
+    request: &RequestContext,
+    command: &CommandContext,
+    pending: &novarocks_query::view::PendingViewCreation,
+    source: &str,
+    health: &mut Option<novarocks_query::api::StatementBackendHealthFailure>,
+) -> Result<novarocks_sql::compiler::SqlCapturedCatalogPreparation, RoutedExecutionError> {
+    let custody = crate::query_execution::completion_facts::CoordinatorCompletionCustody::new();
+    let result =
+        capture_view_definition(compiler, request, command, pending, source, &custody).await;
+    if let Err(failure) = custody.close().await {
+        *health = Some(failure);
+    }
+    result
+}
+
+async fn capture_view_definition(
+    compiler: &compiler::CoordinatorQueryCompiler,
+    request: &RequestContext,
+    command: &CommandContext,
+    pending: &novarocks_query::view::PendingViewCreation,
+    source: &str,
+    custody: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
+) -> Result<novarocks_sql::compiler::SqlCapturedCatalogPreparation, RoutedExecutionError> {
+    use crate::query_execution::completion_facts::StatementFactScope;
+
+    let internal = |error: String| RoutedExecutionError::Application(internal_error(error));
+    let failed = |error: novarocks_sql::compiler::SqlCompileError| {
+        product_command_error(CommandError::from(error).with_analysis_source(source))
+    };
+    let execution = request.execution();
+    let semantics = execution.sql_semantics();
+    let connector = command.connector_context();
+    let capacity = execution
+        .result_capacity()
+        .ok_or_else(|| internal("CREATE VIEW has no admitted result capacity".into()))?;
+    let control = crate::query_execution::planning::sql_compile_control_from_execution(execution);
+    let bindings = Arc::new(
+        crate::catalog_application::query_bindings::QueryTableBindingStore::try_new()
+            .map_err(internal)?,
+    );
+    bindings
+        .capture_local_views(|| Ok(pending.local_views().clone()))
+        .map_err(failed)?;
+    let candidates = novarocks_sql::compiler::quoted_metadata_catalogs(
+        pending.query(),
+        Some(pending.default_catalog()),
+        pending.default_database(),
+        &control,
+    )
+    .map_err(failed)?;
+    let qualifications = compiler
+        .describe_catalog_qualifications(&bindings, &candidates)
+        .map_err(failed)?;
+    let mut preparation = pending
+        .capture_definition(control.clone(), qualifications)
+        .map_err(failed)?;
+    if semantics.has_default_computation_semantics() {
+        preparation = preparation.allow_fresh_mv_storage();
+    }
+    let scope = StatementFactScope::binding_only(
+        execution.view_owners(),
+        Arc::clone(&bindings),
+        connector.clone(),
+        Some(pending.default_catalog()),
+        capacity.scope(),
+        capacity.clone(),
+    )
+    .map_err(|error| {
+        RoutedExecutionError::Application(statement_computation::statement_work_error(error))
+    })?
+    .with_statement_time(semantics.statement_time())
+    .with_snapshot_planning_owned(control, execution.cancellation().clone());
+    let preparation = prepared_description::capture_catalog_facts(
+        custody,
+        compiler.completion_fact_owners(),
+        scope,
+        crate::query_execution::compiler::connector_session(connector).map_err(internal)?,
+        Arc::clone(execution.session_property_inputs()),
+        preparation,
+    )
+    .await
+    .map_err(internal)?
+    .map_err(failed)?;
+    bindings.seal_catalog_observations().await;
+    Ok(preparation)
+}
+
 impl CoordinatorQuerySession {
     async fn execute_trino_preparation(
         &self,
@@ -1351,6 +1443,7 @@ impl CoordinatorQuerySession {
             .take_execution_owner()
             .expect("one original View owner");
         let view = self.service.command_executor.view.clone();
+        let compiler = self.service.query_compiler.clone();
         let executor = self.service.dispatch_executor.clone();
         let timing = statement.take_control_timing();
         let execution_owner =
@@ -1360,6 +1453,7 @@ impl CoordinatorQuerySession {
             let publisher = view.clone();
             let user = access.subject.user().clone();
             let original = source.clone();
+            let mut health = None;
             let body = move |request: &RequestContext, context: &CommandContext| {
                 let command = match &command {
                     TrinoViewInput::Create(node) => ViewCommand::trino_create(&source, node, user)
@@ -1384,7 +1478,6 @@ impl CoordinatorQuerySession {
                     command,
                     request.session().current_catalog(),
                     request.session().current_database(),
-                    request.session().sql_semantics().statement_session(),
                     context.connector_context(),
                     request,
                 )
@@ -1399,7 +1492,7 @@ impl CoordinatorQuerySession {
                 )
                 .await
                 .map_err(|error| product_command_error(error.into_command_error()))?;
-                let prepared = match result {
+                let pending = match result {
                     crate::view::command::ViewExecution::Complete(output) => return Ok(*output),
                     crate::view::command::ViewExecution::Transfer(prepared) => {
                         use novarocks_access_control::{CatalogAction, TableName};
@@ -1436,8 +1529,37 @@ impl CoordinatorQuerySession {
                         .await
                         .map_err(product_command_error);
                     }
-                    crate::view::command::ViewExecution::Create(prepared) => prepared,
+                    crate::view::command::ViewExecution::Create(pending) => pending,
                 };
+                // Catalog lookups wait on the statement's own runtime, so a
+                // blocking worker is held only for the analysis itself.
+                let preparation = resolve_view_definition(
+                    &compiler,
+                    &input.request,
+                    &input.command,
+                    &pending,
+                    &original,
+                    &mut health,
+                )
+                .await?;
+                let analyzer = publisher.clone();
+                let source = original.clone();
+                let prepared = run_product_command(
+                    executor.clone(),
+                    input.request.clone(),
+                    input.command.clone(),
+                    move |request, _| {
+                        analyzer
+                            .analyze_create(
+                                *pending,
+                                preparation,
+                                request.session().sql_semantics().statement_session(),
+                            )
+                            .map_err(|error| error.with_analysis_source(&source))
+                    },
+                )
+                .await
+                .map_err(|error| product_command_error(error.into_command_error()))?;
                 // The analysis that produced the declaration also fixed the
                 // caller or nested view owner for each access.
                 for read in &prepared.reads {
@@ -1458,13 +1580,21 @@ impl CoordinatorQuerySession {
                     input.request,
                     input.command,
                     move |_, context| {
-                        publisher.publish_create(*prepared, &original, context.connector_context())
+                        publisher.publish_create(prepared, &original, context.connector_context())
                     },
                 )
                 .await
                 .map_err(product_command_error)
             }
             .await;
+            if let Some(health) = health {
+                // Without the original exits the root cannot be handed back.
+                return Err(internal_error(format!(
+                    "{}: {}",
+                    health.detail(),
+                    health.cause()
+                )));
+            }
             Ok((result, execution_owner.returned()))
         }) as TypedCommandWorker;
         self.finish_command_worker(statement, input.cancellation, worker)

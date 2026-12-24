@@ -135,13 +135,9 @@ pub(crate) fn query_compiler(ports: QueryCompilerPorts) -> CoordinatorQueryCompi
     );
     let view = domain::ViewExecutionKernel::new(
         Arc::clone(&ports.functions),
-        Arc::clone(&ports.catalog_service),
-        ports.catalog_application.clone(),
         Arc::clone(&ports.connector_control),
-        ports.connector_control_host.user_groups(),
         ports.view_service,
         ports.constant_policy,
-        ports.system_relations.clone(),
         Arc::clone(&ports.sealed_functions),
     );
     let system_tables = domain::SystemTableQueryKernel::new(ports.system_relations.clone());
@@ -517,36 +513,24 @@ pub struct ViewCommandPorts {
     constant_policy: novarocks_functions::ConstantValidation,
     functions: Arc<novarocks_functions::EngineFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    catalog_service: Arc<QueryCatalogService>,
-    catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    user_groups: Arc<dyn novarocks_access_control::UserGroups>,
     view_service: Arc<dyn ViewService>,
-    system_relations: Arc<SystemTableRegistry>,
 }
 
 impl ViewCommandPorts {
     pub fn new(
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
-        catalog_service: Arc<QueryCatalogService>,
-        catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        user_groups: Arc<dyn novarocks_access_control::UserGroups>,
         view_service: Arc<dyn ViewService>,
         constant_policy: novarocks_functions::ConstantValidation,
-        system_relations: Arc<SystemTableRegistry>,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     ) -> Self {
         Self {
             constant_policy,
             functions,
             sealed_functions,
-            catalog_service,
-            catalog_application,
             connector_control,
-            user_groups,
             view_service,
-            system_relations,
         }
     }
 }
@@ -554,13 +538,9 @@ impl ViewCommandPorts {
 pub(crate) fn view_command_executor(ports: ViewCommandPorts) -> ViewCommandExecutor {
     ViewCommandExecutor::new(domain::ViewExecutionKernel::new(
         ports.functions,
-        ports.catalog_service,
-        ports.catalog_application,
         ports.connector_control,
-        ports.user_groups,
         ports.view_service,
         ports.constant_policy,
-        ports.system_relations.clone(),
         ports.sealed_functions,
     ))
 }

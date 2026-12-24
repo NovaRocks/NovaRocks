@@ -6,6 +6,10 @@ status: active
 supersedes: []
 superseded-by: null
 related: [ADR-0117, ADR-0362]
+partially-superseded-by:
+  - id: ADR-0396
+    scope: "The reserved refresh entry and the materialized view restriction kept in ruling 1. Preserve nested view checks, delegated grants and owner transfers."
+    link: "ADR-0396-compute-materialized-views-as-their-owners.md"
 date: 2026-12-22
 provenance:
   - "discussion: 2026-12-22, view execution identities and Iceberg REST owner transfers"

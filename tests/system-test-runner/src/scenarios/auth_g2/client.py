@@ -130,8 +130,8 @@ class Client:
     def sql(self, sql, error=None, headers=None):
         return self.finish(self.submit(sql, headers), error)
 
-    def reject(self, sql, *objects, error="PERMISSION_DENIED"):
-        self.sql(sql, error)
+    def reject(self, sql, *objects, error="PERMISSION_DENIED", headers=None):
+        self.sql(sql, error, headers)
         for name in objects:
             check(name in self.last["error"]["message"],
                   f"{self.engine}: missing {name} in {error} for {sql}")
@@ -152,6 +152,7 @@ class Client:
 
 
 ALL = ["SELECT", "GRANT_SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP"]
+PROVIDE = ["SELECT", "GRANT_SELECT"]
 
 
 def table(name="orders", denied=(), rights=("SELECT",), user="alice", schema="sales", **other):

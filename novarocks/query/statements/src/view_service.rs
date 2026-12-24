@@ -24,9 +24,10 @@ use crate::api::{CommandError, CommandErrorKind};
 use crate::persisted_query_definition::{PersistedQueryDefinition, PersistedQueryDialect};
 use crate::view::errors::{already_exists, invoker_transfer, missing_view, view_conflict};
 use crate::view::{
-    CreateExternalViewRequest, CreateViewCommand, PreparedViewCreation, PreparedViewTransfer,
-    ViewCommand, ViewDefinitionAnalysisRequest, ViewEngine, ViewObject, ViewObservation,
-    ViewPublication, ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
+    CreateExternalViewRequest, CreateViewCommand, PendingViewCreation, PreparedViewCreation,
+    PreparedViewTransfer, ViewColumnDefinition, ViewCommand, ViewEngine, ViewObject,
+    ViewObservation, ViewPublication, ViewRequestContext, ViewService, ViewStatementResult,
+    ViewTarget,
 };
 use crate::view_iceberg;
 pub(crate) use novarocks_catalog_types::naming::DEFAULT_CATALOG;
@@ -36,7 +37,9 @@ use novarocks_catalog_types::naming::{
 use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_types::{CreateOrReplacePolicy, ViewExecutionMode};
 use novarocks_sql::analyze_error::AnalyzeError;
+use novarocks_sql::compiler::SqlCapturedCatalogPreparation;
 use novarocks_sql::planning::catalog::{SqlViewDefinition, SqlViewDialect, SqlViewOrigin};
+use novarocks_sql::sql_mode::StatementSessionEnvironment;
 use novarocks_sql_parser::{
     ast::{ObjectName, StatementPrincipalKind, TrinoSetAuthorization, ViewSecurity},
     build::{ident_from_catalog, object_name},
@@ -171,25 +174,25 @@ impl QueryViewService {
                 Err(view_exists(&target))
             };
         }
-        let connector_context = context.connector_context.ok_or_else(|| {
-            "view definition analysis requires the admitted connector request context".to_string()
-        })?;
-        if !local
-            && create.if_not_exists
-            && let Some(kind) =
+        if !local && create.if_not_exists {
+            let connector_context = context
+                .connector_context
+                .ok_or_else(|| "view observation requires connector request context".to_string())?;
+            if let Some(kind) =
                 engine.observe_view(&target, ViewObservation::CreateIfAbsent, connector_context)?
-        {
-            let label = match kind {
-                ViewObject::View { .. } => return Ok(ViewStatementResult::Ok),
-                ViewObject::Table => "Table",
-                ViewObject::MaterializedView => "Materialized view",
-            };
-            return Err(CommandError::from_user_error(already_exists(
-                &target.qualified_name(),
-                label,
-                create.source,
-                create.span,
-            )));
+            {
+                let label = match kind {
+                    ViewObject::View { .. } => return Ok(ViewStatementResult::Ok),
+                    ViewObject::Table => "Table",
+                    ViewObject::MaterializedView => "Materialized view",
+                };
+                return Err(CommandError::from_user_error(already_exists(
+                    &target.qualified_name(),
+                    label,
+                    create.source,
+                    create.span,
+                )));
+            }
         }
         let definition = PersistedQueryDefinition::new(
             create.raw_query,
@@ -197,21 +200,40 @@ impl QueryViewService {
             context.current_catalog.unwrap_or(DEFAULT_CATALOG),
             context.current_database,
         )?;
-        let (columns, reads) = engine.analyze_view_definition(
-            ViewDefinitionAnalysisRequest {
-                catalog: &definition.resolution.default_catalog,
-                database: &definition.resolution.default_database,
-                target: &target,
-                query: create.query,
-                local_views: &local_views,
-                statement_session: context.statement_session,
-            },
-            connector_context,
-        )?;
-        let comment = create.comment.map(str::to_owned);
-        let publication = if local {
-            let declaration = Arc::new(SqlViewDefinition {
+        Ok(ViewStatementResult::PendingCreate(Box::new(
+            PendingViewCreation {
                 execution_mode: create.execution_mode,
+                target,
+                definition,
+                query: create.query.clone(),
+                local_views,
+                comment: create.comment.map(str::to_owned),
+                span: create.span,
+                or_replace: create.or_replace,
+                if_not_exists: create.if_not_exists,
+            },
+        )))
+    }
+
+    fn prepare_publication(
+        &self,
+        create: PendingViewCreation,
+        columns: Vec<ViewColumnDefinition>,
+    ) -> Result<ViewPublication, CommandError> {
+        let PendingViewCreation {
+            execution_mode,
+            target,
+            definition,
+            query: _,
+            local_views,
+            comment,
+            span,
+            or_replace,
+            if_not_exists,
+        } = create;
+        if target.catalog == DEFAULT_CATALOG {
+            let declaration = Arc::new(SqlViewDefinition {
+                execution_mode,
                 identity: TableIdentity::new(&target.catalog, &target.database, &target.view),
                 origin: SqlViewOrigin::Session,
                 dialect: SqlViewDialect::Trino,
@@ -222,37 +244,34 @@ impl QueryViewService {
                 columns: columns.into(),
             });
             declaration.validate()?;
-            ViewPublication::Session {
+            Ok(ViewPublication::Session {
                 expected_uuid: local_views.entries.get(&target).map(|view| view.uuid),
                 target,
                 declaration,
                 comment,
-                policy: if create.or_replace {
+                policy: if or_replace {
                     CreateOrReplacePolicy::ReplaceIfExists
-                } else if create.if_not_exists {
+                } else if if_not_exists {
                     CreateOrReplacePolicy::NoOpIfExists
                 } else {
                     CreateOrReplacePolicy::FailIfExists
                 },
-            }
+            })
         } else {
-            ViewPublication::External {
-                span: create.span,
+            Ok(ViewPublication::External {
+                span,
                 request: CreateExternalViewRequest {
-                    execution_mode: create.execution_mode,
+                    execution_mode,
                     target,
                     columns,
                     definition,
                     comment,
-                    or_replace: create.or_replace,
-                    if_not_exists: create.if_not_exists,
+                    or_replace,
+                    if_not_exists,
                     properties: Vec::new(),
                 },
-            }
-        };
-        Ok(ViewStatementResult::PreparedCreate(Box::new(
-            PreparedViewCreation { reads, publication },
-        )))
+            })
+        }
     }
 
     fn prepare_transfer(
@@ -418,6 +437,18 @@ impl ViewService for QueryViewService {
                 self.show_create(engine, source, name, context)
             }
         }
+    }
+
+    fn analyze_create(
+        &self,
+        engine: &dyn ViewEngine,
+        pending: PendingViewCreation,
+        preparation: SqlCapturedCatalogPreparation,
+        statement_session: Option<&StatementSessionEnvironment>,
+    ) -> Result<PreparedViewCreation, CommandError> {
+        let (columns, reads) = engine.analyze_view_definition(preparation, statement_session)?;
+        let publication = self.prepare_publication(pending, columns)?;
+        Ok(PreparedViewCreation { reads, publication })
     }
 
     fn publish_create(

@@ -18,7 +18,7 @@
 //! The original refresh algorithm, suspended only at named I/O leaves.
 
 use super::async_facts::{PreparationError, require_source_snapshot, validate_source_snapshot};
-use super::async_original::{MvCatalogCaptureInput, MvCatalogCaptureQuery, capture_catalog};
+use super::async_original::{MvCatalogCaptureInput, MvCatalogCaptureQuery};
 use super::io_gate::MvRefreshPreparationIo;
 use super::*;
 use crate::catalog_application::query_bindings::QueryTableBindingStore;

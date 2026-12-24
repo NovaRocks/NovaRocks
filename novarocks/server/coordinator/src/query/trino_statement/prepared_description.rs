@@ -10,8 +10,8 @@ use crate::query::read_action::{
 use crate::query::session_property_computation::QuerySessionPropertyCpuInput;
 use crate::query::statement_computation::statement_work_error;
 use crate::query_execution::completion_facts::{
-    CoordinatorCompletionCustody, CoordinatorPlanningCpuSource, StatementFactScope,
-    install_coordinator_fact_source,
+    CompletionFactOwners, CoordinatorCompletionCustody, CoordinatorPlanningCpuSource,
+    StatementFactScope, install_coordinator_fact_source,
 };
 use arrow::{
     array::{ArrayRef, BooleanArray, Int32Array, Int64Array, StringArray},
@@ -34,8 +34,8 @@ use novarocks_scalar_types::{
     ValueTypeStorageLifetime,
 };
 use novarocks_sql::compiler::{
-    ConstantValidation, SqlCapturedCatalogPreparation, SqlDescribedColumn, SqlFunctionCatalog,
-    SqlPreparedParameters, SqlSessionContext, SqlWriteAssignments,
+    ConstantValidation, SqlCapturedCatalogPreparation, SqlCompileError, SqlDescribedColumn,
+    SqlFunctionCatalog, SqlPreparedParameters, SqlSessionContext, SqlWriteAssignments,
 };
 use std::{
     alloc::Layout,
@@ -265,6 +265,32 @@ async fn prepare_description(
         Some(health) => Err(health),
         None => Ok(result),
     }
+}
+
+/// Install the coordinator's catalog facts for one statement and resolve every
+/// round of relations its preparation needs. The caller closes the custody.
+/// The outer error is a refused installation; the inner one is the original
+/// catalog or analysis failure.
+pub(super) async fn capture_catalog_facts(
+    catalog: &CoordinatorCompletionCustody,
+    owners: CompletionFactOwners,
+    scope: StatementFactScope,
+    session: novarocks_connector_api::connector::read_stack::ConnectorSession,
+    property_inputs: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
+    mut preparation: SqlCapturedCatalogPreparation,
+) -> Result<Result<SqlCapturedCatalogPreparation, SqlCompileError>, String> {
+    install_coordinator_fact_source(catalog, owners, scope, session, property_inputs)?;
+    while !preparation.needs().is_empty() {
+        let continued = match catalog.resolve_catalog_relations(preparation.needs()).await {
+            Ok(facts) => preparation.continue_catalog(facts.into_boxed_slice()),
+            Err(error) => Err(error),
+        };
+        preparation = match continued {
+            Ok(preparation) => preparation,
+            Err(error) => return Ok(Err(error)),
+        };
+    }
+    Ok(Ok(preparation))
 }
 
 async fn run_description(
@@ -568,7 +594,13 @@ async fn run_description(
         qualifications,
     )
     .map_err(sql_error)?;
-    install_coordinator_fact_source(
+    if sql_session
+        .sql_semantics
+        .has_default_computation_semantics()
+    {
+        preparation = preparation.allow_fresh_mv_storage();
+    }
+    let mut preparation = capture_catalog_facts(
         catalog,
         job.compiler.completion_fact_owners(),
         StatementFactScope::governed_read_io(
@@ -580,21 +612,16 @@ async fn run_description(
             capacity.clone(),
         )
         .map_err(statement_work_error)?
+        .with_statement_time(sql_session.sql_semantics.statement_time())
         .with_snapshot_planning_owned(control.clone(), execution.cancellation().clone())
         .with_query_local_overlays(overlays),
         crate::query_execution::compiler::connector_session(&connector).map_err(internal_error)?,
         property_inputs,
+        preparation,
     )
-    .map_err(internal_error)?;
-    while !preparation.needs().is_empty() {
-        let facts = catalog
-            .resolve_catalog_relations(preparation.needs())
-            .await
-            .map_err(sql_error)?;
-        preparation = preparation
-            .continue_catalog(facts.into_boxed_slice())
-            .map_err(sql_error)?;
-    }
+    .await
+    .map_err(internal_error)?
+    .map_err(sql_error)?;
     if preparation.has_table_changes() {
         use crate::query_execution::completion_facts::{
             TableChangesPreparationInput, TableChangesPreparationTarget as Target,

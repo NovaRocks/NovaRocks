@@ -296,13 +296,6 @@ impl CatalogServiceMaterializer<'_> {
                         "view memo and its retained generation name another catalog".into(),
                     ));
                 }
-                if self.restrict_mv_data && view.is_materialized() {
-                    let binding = view
-                        .bind_mv_declaration(&self.bindings)
-                        .map_err(SqlCompileError::Compilation)?;
-                    let table = self.relation_table_for_need(need, binding, None)?;
-                    return CatalogRelationFact::resolved(need, table).map_err(fact_error);
-                }
                 self.view_fact(need, view.definition)
             }
             MemoizedQueryRelation::SelectionRefused(fact) => {
@@ -621,76 +614,7 @@ impl CatalogServiceMaterializer<'_> {
         &self,
         need: &CatalogRelationNeed,
     ) -> Result<CatalogRelationFact, SqlCompileError> {
-        self.resolve_relation_fact_sync_with_coverage(need, need.version().is_some())
-    }
-
-    pub(crate) fn resolve_relation_fact_sync_with_coverage(
-        &self,
-        need: &CatalogRelationNeed,
-        complete_first: bool,
-    ) -> Result<CatalogRelationFact, SqlCompileError> {
-        use super::super::query_catalog::relation::{StatementCatalogIo, load_statement_relation};
-        let relation = need.relation();
-        if let CatalogLookupTarget::IcebergMetadata { kind } = need.target() {
-            return crate::query_execution::completion_facts::catalog_fact_from(
-                need,
-                self.metadata_table_def(
-                    Some(&relation.catalog),
-                    &relation.namespace,
-                    &relation.table,
-                    kind,
-                    need.quoted_metadata_binding(),
-                ),
-            );
-        }
-        if let Some(fact) = self.local_view_fact(need) {
-            return fact;
-        }
-        if let Some(fact) = self.system_relation_fact(need) {
-            return fact;
-        }
-        if let Some(fact) = self.local_relation_fact(need) {
-            return fact;
-        }
-        let observation = match self.require_catalog_admission(&relation.catalog) {
-            Ok(observation) => observation,
-            Err(CatalogResolutionError::Missing { kind, reason }) => {
-                return CatalogRelationFact::missing_with_kind(need, kind, reason)
-                    .map_err(fact_error);
-            }
-            Err(error) => return Err(error.into_compile()),
-        };
-        let key = QueryRelationRequestKey::from_need(need)?;
-        let result = if let Some(memo) = self.cached_relation(&key) {
-            self.relation_answer(need, memo)
-        } else if let Some(fact) = self.completed_numeric_snapshot(need) {
-            fact
-        } else if let Some(fact) = self.completed_current_table(need) {
-            fact
-        } else {
-            self.bindings
-                .require_catalog_observation_allowed()
-                .map_err(SqlCompileError::Compilation)?;
-            let observed = match self.loader.connector_read_context() {
-                Some((controls, context)) => futures::executor::block_on(load_statement_relation(
-                    &self.bindings,
-                    controls,
-                    context.clone(),
-                    need,
-                    complete_first,
-                    StatementCatalogIo::Synchronous,
-                )),
-                None => self.loader.prepare_relation(need),
-            };
-            self.retain_relation_observation(need, key, observed)
-                .map_err(CatalogResolutionError::into_compile)
-        };
-        let admission = self
-            .verify_catalog_admission(&relation.catalog, observation.as_ref())
-            .map_err(CatalogResolutionError::into_compile);
-        let fact = result?;
-        admission?;
-        Ok(fact)
+        futures::executor::block_on(self.resolve_relation_fact_async(need))
     }
 
     #[cfg(test)]
@@ -785,13 +709,6 @@ mod tests {
         error: CatalogResolutionError,
     }
     impl QueryTableBindingLoader for RefusingLoader {
-        fn prepare_relation(
-            &self,
-            _: &CatalogRelationNeed,
-        ) -> CatalogResolutionResult<ConnectorQueryRelationMaterialization> {
-            self.calls.fetch_add(1, Ordering::Relaxed);
-            Err(self.error.clone())
-        }
         fn prepare_relation_async<'a>(
             &'a self,
             _: &'a CatalogRelationNeed,
@@ -926,108 +843,98 @@ mod tests {
 
     #[tokio::test]
     async fn initial_absent_catalog_answers_the_exact_need_without_entering_a_connector() {
-        for asynchronous in [false, true] {
-            let service = crate::catalog_application::query_catalog::new_query_catalog_service();
-            let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
-            let calls = Arc::new(AtomicUsize::new(0));
-            let application = ObservedCatalogAdmission {
-                answers: vec![novarocks_catalog::CatalogAdmission::Absent],
-                calls: AtomicUsize::new(0),
-            };
-            let materializer = CatalogServiceMaterializer::new(
-                Some("ice"),
-                &service,
-                bindings.clone(),
-                Box::new(RefusingLoader {
-                    calls: calls.clone(),
-                    error: CatalogResolutionError::failed(
-                        "Connector must not observe an absent catalog",
-                    ),
-                }),
-            )
-            .with_catalog_application(Some(&application));
-            let (query, source) = query_source("SELECT id FROM ice.db.orders", Some("ice"), "db");
-            let [need] = source.needs() else {
-                panic!("one real SQL relation need")
-            };
-            let fact = if asynchronous {
-                materializer.resolve_relation_fact_async(need).await
-            } else {
-                materializer.resolve_relation_fact(need)
-            }
+        let service = crate::catalog_application::query_catalog::new_query_catalog_service();
+        let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
+        let calls = Arc::new(AtomicUsize::new(0));
+        let application = ObservedCatalogAdmission {
+            answers: vec![novarocks_catalog::CatalogAdmission::Absent],
+            calls: AtomicUsize::new(0),
+        };
+        let materializer = CatalogServiceMaterializer::new(
+            Some("ice"),
+            &service,
+            bindings.clone(),
+            Box::new(RefusingLoader {
+                calls: calls.clone(),
+                error: CatalogResolutionError::failed(
+                    "Connector must not observe an absent catalog",
+                ),
+            }),
+        )
+        .with_catalog_application(Some(&application));
+        let (query, source) = query_source("SELECT id FROM ice.db.orders", Some("ice"), "db");
+        let [need] = source.needs() else {
+            panic!("one real SQL relation need")
+        };
+        let fact = materializer
+            .resolve_relation_fact_async(need)
+            .await
             .unwrap();
-            assert_eq!(fact.id(), need.id());
-            assert_eq!(fact.relation(), need.relation());
-            assert!(matches!(
-                fact.outcome(),
-                novarocks_sql::compiler::CatalogRelationOutcome::Missing {
-                    kind: CatalogRelationMissingKind::Catalog,
-                    reason,
-                }
-                    if reason.contains("unknown catalog `ice`")
-            ));
-            assert_eq!(application.calls.load(Ordering::Relaxed), 1);
-            assert_eq!(calls.load(Ordering::Relaxed), 0);
-            assert!(bindings.captured_bindings().is_empty());
-            assert_missing_reaches_original_analysis(
-                query,
-                source,
-                fact,
-                "db",
-                novarocks_sql::analyze_error::AnalyzeErrorKind::TableReferenceCatalogNotFound,
-                "Catalog 'ice' not found",
-                "SELECT id FROM ".len(),
-            );
-        }
+        assert_eq!(fact.id(), need.id());
+        assert_eq!(fact.relation(), need.relation());
+        assert!(matches!(
+            fact.outcome(),
+            novarocks_sql::compiler::CatalogRelationOutcome::Missing {
+                kind: CatalogRelationMissingKind::Catalog,
+                reason,
+            }
+                if reason.contains("unknown catalog `ice`")
+        ));
+        assert_eq!(application.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
+        assert!(bindings.captured_bindings().is_empty());
+        assert_missing_reaches_original_analysis(
+            query,
+            source,
+            fact,
+            "db",
+            novarocks_sql::analyze_error::AnalyzeErrorKind::TableReferenceCatalogNotFound,
+            "Catalog 'ice' not found",
+            "SELECT id FROM ".len(),
+        );
     }
 
     #[tokio::test]
     async fn unavailable_catalog_is_a_typed_source_and_never_a_missing_fact() {
-        for asynchronous in [false, true] {
-            let service = crate::catalog_application::query_catalog::new_query_catalog_service();
-            let calls = Arc::new(AtomicUsize::new(0));
-            let application = ObservedCatalogAdmission {
-                answers: vec![novarocks_catalog::CatalogAdmission::Unavailable {
-                    reason: "original unavailable projection".into(),
-                }],
-                calls: AtomicUsize::new(0),
-            };
-            let materializer = CatalogServiceMaterializer::new(
-                Some("ice"),
-                &service,
-                Arc::new(QueryTableBindingStore::try_new().unwrap()),
-                Box::new(RefusingLoader {
-                    calls: calls.clone(),
-                    error: CatalogResolutionError::failed(
-                        "Connector must not observe an unavailable catalog",
-                    ),
-                }),
-            )
-            .with_catalog_application(Some(&application));
-            let need = orders_need("SELECT x FROM ice.db.orders");
-            let result = if asynchronous {
-                materializer.resolve_relation_fact_async(&need).await
-            } else {
-                materializer.resolve_relation_fact(&need)
-            };
-            let Err(SqlCompileError::CompilationSource(source)) = result else {
-                panic!("unavailable admission must retain the original typed source")
-            };
-            let original = source
-                .downcast_ref::<novarocks_catalog::CatalogApplicationError>()
-                .unwrap();
-            assert_eq!(
-                original.kind(),
-                novarocks_catalog::CatalogApplicationErrorKind::Unavailable
-            );
-            assert!(
-                original
-                    .to_string()
-                    .contains("original unavailable projection")
-            );
-            assert_eq!(application.calls.load(Ordering::Relaxed), 1);
-            assert_eq!(calls.load(Ordering::Relaxed), 0);
-        }
+        let service = crate::catalog_application::query_catalog::new_query_catalog_service();
+        let calls = Arc::new(AtomicUsize::new(0));
+        let application = ObservedCatalogAdmission {
+            answers: vec![novarocks_catalog::CatalogAdmission::Unavailable {
+                reason: "original unavailable projection".into(),
+            }],
+            calls: AtomicUsize::new(0),
+        };
+        let materializer = CatalogServiceMaterializer::new(
+            Some("ice"),
+            &service,
+            Arc::new(QueryTableBindingStore::try_new().unwrap()),
+            Box::new(RefusingLoader {
+                calls: calls.clone(),
+                error: CatalogResolutionError::failed(
+                    "Connector must not observe an unavailable catalog",
+                ),
+            }),
+        )
+        .with_catalog_application(Some(&application));
+        let need = orders_need("SELECT x FROM ice.db.orders");
+        let result = materializer.resolve_relation_fact_async(&need).await;
+        let Err(SqlCompileError::CompilationSource(source)) = result else {
+            panic!("unavailable admission must retain the original typed source")
+        };
+        let original = source
+            .downcast_ref::<novarocks_catalog::CatalogApplicationError>()
+            .unwrap();
+        assert_eq!(
+            original.kind(),
+            novarocks_catalog::CatalogApplicationErrorKind::Unavailable
+        );
+        assert!(
+            original
+                .to_string()
+                .contains("original unavailable projection")
+        );
+        assert_eq!(application.calls.load(Ordering::Relaxed), 1);
+        assert_eq!(calls.load(Ordering::Relaxed), 0);
     }
 
     #[test]
