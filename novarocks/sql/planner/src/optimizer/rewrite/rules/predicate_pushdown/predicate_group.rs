@@ -363,16 +363,6 @@ fn canonical_expr_list_key(arena: &ScalarArena, exprs: &[ScalarId]) -> String {
 pub(crate) struct ElidablePredicates(HashMap<PredicateKey, Vec<ScalarId>>);
 
 impl ElidablePredicates {
-    pub(crate) fn contains(&self, arena: &ScalarArena, expr: ScalarId) -> bool {
-        self.0
-            .get(&predicate_key(arena, expr))
-            .is_some_and(|entries| {
-                entries
-                    .iter()
-                    .any(|&prior| same_elidable_predicate(arena, prior, expr))
-            })
-    }
-
     pub(crate) fn insert(&mut self, arena: &ScalarArena, expr: ScalarId) -> bool {
         self.insert_candidate(arena, expr, predicate_key(arena, expr))
     }
