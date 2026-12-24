@@ -101,6 +101,18 @@ pub(crate) fn sql_compile_control_from_connector_request(
     )
 }
 
+/// Planning for a connector-prepared statement observes the original statement
+/// itself, whose planning limit starts after the connector request was made.
+pub(crate) fn sql_compile_control_from_statement(
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    cancellation: &QueryCancellationView,
+) -> novarocks_sql::compiler::SqlCompileControl {
+    novarocks_sql::compiler::SqlCompileControl::new(
+        Some(context.deadline()),
+        sql_cancellation_observation(cancellation.clone()),
+    )
+}
+
 #[allow(
     dead_code,
     reason = "Post-compile planning inputs remain explicit for target-gated assembly callers."

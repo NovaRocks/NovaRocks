@@ -159,7 +159,18 @@ fn ids(values: &[u32]) -> HashSet<ColumnId> {
 fn rendered_exprs(arena: &ScalarArena, groups: &[PredicateGroup]) -> String {
     groups
         .iter()
-        .map(|group| format!("{:?}", materialize(arena, group.expr).kind))
+        .map(|group| {
+            format!(
+                "{:?}",
+                materialize(
+                    arena,
+                    group.expr,
+                    crate::optimizer::test_optimizer_control()
+                )
+                .unwrap()
+                .kind
+            )
+        })
         .collect::<Vec<_>>()
         .join("\n")
 }

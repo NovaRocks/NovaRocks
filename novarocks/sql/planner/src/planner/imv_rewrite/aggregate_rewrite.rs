@@ -79,7 +79,9 @@ impl LogicalRewriteRule for RewriteAggregateStateRule {
     }
 
     fn matches(&self, expr: &OptExpr, ctx: &RewriteContext) -> bool {
-        let plan = opt_expr_to_plan(expr.clone(), ctx);
+        let Ok(plan) = opt_expr_to_plan(expr.clone(), ctx) else {
+            return true;
+        };
         matches!(
             &plan.kind,
             LogicalPlanKind::ImvDelta(delta)
@@ -3147,7 +3149,7 @@ mod tests {
         let RewriteResult::Changed(opt) = result else {
             panic!("expected Changed logical plan");
         };
-        to_logical_plan(opt, arena)
+        to_logical_plan(opt, arena, crate::optimizer::test_optimizer_control()).unwrap()
     }
 
     fn find_target_state_scan(plan: &LogicalPlanNode) -> &PlanScanNode {

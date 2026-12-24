@@ -297,8 +297,8 @@ impl ScalarArena {
     ) -> ScalarId {
         use crate::planner::optimizer_bridge::scalar::{intern_typed, materialize};
 
-        let left = materialize(self, left);
-        let right = materialize(self, right);
+        let left = materialize(self, left, crate::optimizer::test_optimizer_control()).unwrap();
+        let right = materialize(self, right, crate::optimizer::test_optimizer_control()).unwrap();
         let expression = crate::common::binary_operator::test_operator(op, left, right, policy);
         intern_typed(
             self,
@@ -503,7 +503,7 @@ pub(crate) fn intern_scalar_operator(
         .into_iter()
         .map(|operand| {
             work.step()?;
-            Ok(materialize(arena, operand))
+            materialize(arena, operand, control)
         })
         .collect::<Result<Vec<_>, crate::compiler::SqlCompileError>>()?;
     work.finish()?;

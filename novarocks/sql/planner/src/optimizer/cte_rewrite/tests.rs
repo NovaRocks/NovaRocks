@@ -232,8 +232,12 @@ fn test_inline_single_use_cte_preserves_consumer_output_columns_with_project() {
     };
     assert_eq!(project.items[0].output_name, "x_id");
     assert_eq!(project.items[0].output_column_id, consume_output_id);
-    let materialized =
-        crate::planner::optimizer_bridge::scalar::materialize(&arena, project.items[0].expr);
+    let materialized = crate::planner::optimizer_bridge::scalar::materialize(
+        &arena,
+        project.items[0].expr,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     let expected = column_ref(&output_columns()[0]);
     assert_eq!(
         materialized.value_type.data_type(),
@@ -312,8 +316,12 @@ fn test_inline_single_use_cte_projects_consumer_mapping_when_producer_keeps_extr
         consumer_join_column.column_id
     );
 
-    let materialized =
-        crate::planner::optimizer_bridge::scalar::materialize(&arena, project.items[0].expr);
+    let materialized = crate::planner::optimizer_bridge::scalar::materialize(
+        &arena,
+        project.items[0].expr,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     let ExprKind::ColumnRef { column_id, .. } = materialized.kind else {
         panic!("expected producer ColumnRef");
     };

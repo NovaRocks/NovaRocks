@@ -93,15 +93,23 @@ impl QueryStatisticsContext {
         bindings: Arc<QueryTableBindingStore>,
         connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> Result<Self, StatisticsSnapshotFailure> {
-        Ok(Self {
-            snapshot: DmlStatisticsSnapshot::from_evidence(
+        let evidence = crate::connector::until_stopped(connector_context, async {
+            Ok::<_, novarocks_connector_types::ConnectorError>(
                 project_statistics_evidence_async(
                     resolver.unified_statistics(),
                     &bindings,
                     connector_context,
                 )
-                .await?,
-            ),
+                .await,
+            )
+        })
+        .await
+        .map_err(|error| StatisticsSnapshotFailure {
+            label: "statement statistics".into(),
+            error,
+        })??;
+        Ok(Self {
+            snapshot: DmlStatisticsSnapshot::from_evidence(evidence),
         })
     }
 

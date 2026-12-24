@@ -59,26 +59,54 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
             table: op.table.clone(),
             alias: op.alias.clone(),
             columns: op.columns.clone(),
-            predicates: materialize_exprs(arena, &op.predicates),
+            predicates: materialize_exprs(
+                arena,
+                &op.predicates,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap(),
             required_columns: op.required_columns.clone(),
             mv_rewritten_from: None,
         }),
 
         Operator::LogicalFilter(op) => LogicalPlanKind::Filter(PlanFilterNode {
-            predicate: materialize(arena, op.predicate),
+            predicate: materialize(
+                arena,
+                op.predicate,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap(),
         }),
 
         Operator::LogicalProject(op) => LogicalPlanKind::Project(PlanProjectNode {
-            items: materialize_project_items(arena, &op.items),
+            items: materialize_project_items(
+                arena,
+                &op.items,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap(),
             output_qualifier: op.output_qualifier.clone(),
         }),
 
         Operator::LogicalAggregate(op) => {
-            let group_by = materialize_exprs(arena, &op.group_by);
+            let group_by = materialize_exprs(
+                arena,
+                &op.group_by,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             let aggregates = op
                 .aggregates
                 .iter()
-                .map(|a| materialize_aggregate_call(arena, a, &op.output_layout))
+                .map(|a| {
+                    materialize_aggregate_call(
+                        arena,
+                        a,
+                        &op.output_layout,
+                        crate::optimizer::test_optimizer_control(),
+                    )
+                    .unwrap()
+                })
                 .collect();
             LogicalPlanKind::Aggregate(LogicalAggregateNode {
                 group_by,
@@ -89,17 +117,27 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
         }
 
         Operator::LogicalJoin(op) => LogicalPlanKind::Join(LogicalJoinNode {
-            naa_author: op
-                .naa_author
-                .clone()
-                .map(|facts| Box::new(facts.map(|id| materialize(arena, id)))),
+            naa_author: op.naa_author.clone().map(|facts| {
+                Box::new(facts.map(|id| {
+                    materialize(arena, id, crate::optimizer::test_optimizer_control()).unwrap()
+                }))
+            }),
             join_type: op.join_type,
-            condition: op.condition.map(|id| materialize(arena, id)),
+            condition: op.condition.map(|id| {
+                materialize(arena, id, crate::optimizer::test_optimizer_control()).unwrap()
+            }),
         }),
 
         Operator::LogicalSort(op) => {
-            let items = materialize_sort_keys(arena, &op.items);
-            let analytic_partition_by = materialize_exprs(arena, &op.analytic_partition_exprs);
+            let items =
+                materialize_sort_keys(arena, &op.items, crate::optimizer::test_optimizer_control())
+                    .unwrap();
+            let analytic_partition_by = materialize_exprs(
+                arena,
+                &op.analytic_partition_exprs,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             LogicalPlanKind::Sort(PlanSortNode {
                 items,
                 analytic_partition_by,
@@ -119,7 +157,10 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
             let rows = op
                 .rows
                 .iter()
-                .map(|row| materialize_exprs(arena, row))
+                .map(|row| {
+                    materialize_exprs(arena, row, crate::optimizer::test_optimizer_control())
+                        .unwrap()
+                })
                 .collect();
             LogicalPlanKind::Values(PlanValuesNode {
                 rows,
@@ -128,8 +169,13 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
         }
 
         Operator::LogicalWindow(op) => {
-            let window_exprs =
-                materialize_window_exprs(arena, &op.window_exprs, &op.output_columns);
+            let window_exprs = materialize_window_exprs(
+                arena,
+                &op.window_exprs,
+                &op.output_columns,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             LogicalPlanKind::Window(PlanWindowNode {
                 window_exprs,
                 output_columns: op.output_columns.clone(),
@@ -140,19 +186,33 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
 
         Operator::LogicalApply(op) => LogicalPlanKind::apply(LogicalApplyNode {
             kind: op.kind,
-            subquery_expr: materialize(arena, op.subquery_expr),
+            subquery_expr: materialize(
+                arena,
+                op.subquery_expr,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap(),
             output_column: op.output_column.clone(),
             inner_output_column_id: op.inner_output_column_id,
             correlation_column_ids: op.correlation_column_ids.clone(),
-            correlation_conjuncts: materialize_exprs(arena, &op.correlation_conjuncts),
-            residual_predicate: op.residual_predicate.map(|id| materialize(arena, id)),
+            correlation_conjuncts: materialize_exprs(
+                arena,
+                &op.correlation_conjuncts,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap(),
+            residual_predicate: op.residual_predicate.map(|id| {
+                materialize(arena, id, crate::optimizer::test_optimizer_control()).unwrap()
+            }),
             need_check_max_rows: op.need_check_max_rows,
             use_semi_anti: op.use_semi_anti,
             uncorrelated_outer_predicate_columns: op.uncorrelated_outer_predicate_columns.clone(),
         }),
 
         Operator::LogicalTableFunction(op) => {
-            let args = materialize_exprs(arena, &op.args);
+            let args =
+                materialize_exprs(arena, &op.args, crate::optimizer::test_optimizer_control())
+                    .unwrap();
             LogicalPlanKind::TableFunction(PlanTableFunctionNode {
                 function_name: op.function_name.clone(),
                 args,

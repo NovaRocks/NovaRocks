@@ -513,10 +513,30 @@ pub(super) fn system_declarations(
     .with_default_visibility(baseline.query_max_run_time_visibility);
     run_time.decoder = PropertyDecoder::Duration;
     run_time.project = Some(|state, _, decoded| {
-        let PropertyDomainValue::Duration(duration) = decoded else {
+        let PropertyDomainValue::Duration { rounded, .. } = decoded else {
             return Err(SessionPropertyError::ProjectionInvariant);
         };
-        state.execution_settings.set_query_max_run_time(duration);
+        state.execution_settings.set_query_max_run_time(rounded);
+        Ok(())
+    });
+    let mut planning_time = PropertyDeclaration::catalog(
+        "query_max_planning_time",
+        SessionPropertyType::Varchar,
+        Some(V::Varchar(baseline.query_max_planning_time.to_string())),
+        "Maximum planning time of a query",
+        false,
+        |_| Ok(()),
+    )?
+    .with_default_source(Source::Deployment("query.max-planning-time"))
+    .with_default_visibility(baseline.query_max_planning_time_visibility);
+    planning_time.decoder = PropertyDecoder::Duration;
+    planning_time.project = Some(|state, _, decoded| {
+        let PropertyDomainValue::Duration { parsed, rounded } = decoded else {
+            return Err(SessionPropertyError::ProjectionInvariant);
+        };
+        state
+            .execution_settings
+            .set_query_max_planning_time(PlanningTimeLimit::new(rounded, parsed.canonical_text()));
         Ok(())
     });
     let mut broadcast_size = PropertyDeclaration::catalog(
@@ -557,7 +577,7 @@ pub(super) fn system_declarations(
             .set_query_mem_limit_bytes(bytes)
             .map_err(SessionPropertyError::SettingProjection)
     });
-    values.extend([run_time, broadcast_size, memory]);
+    values.extend([run_time, planning_time, broadcast_size, memory]);
     values.extend(cluster_memory_properties(baseline)?);
     super::trino_484::append_system_properties(&mut values);
     Ok(values)

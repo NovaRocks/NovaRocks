@@ -143,7 +143,7 @@ pub(crate) fn run_imv_rewrite(
     // Boundary materialization for ImvRewriteOutcome: callers outside the
     // optimizer still consume LogicalPlanNode. This is the optimizer-to-engine
     // exit, not an internal optimizer rewrite round-trip.
-    let plan_out = to_logical_plan(opt_out, &scalars.borrow());
+    let plan_out = to_logical_plan(opt_out, &scalars.borrow(), control)?;
     // This is an IMV input contract, not an optional optimization rule.
     // Aggregate roots may omit their sign, but each Delta producer may not.
     crate::planner::imv_rewrite::action_column::validate_delta_producer_scans(
@@ -1256,7 +1256,11 @@ pub(crate) mod tests {
             );
             assert_eq!(apply.route_keys.len(), visible.len());
             let optimized = optimize_logical_for_test(outcome.plan);
-            let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized).unwrap();
+            let physical = crate::planner::optimizer_bridge::to_physical_plan(
+                &optimized,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             assert!(matches!(
                 &physical.kind,
                 crate::planner::physical::PhysicalPlanKind::ContentApply { .. }
@@ -1304,7 +1308,11 @@ pub(crate) mod tests {
         );
         let optimized = optimize_logical_for_test(outcome.plan);
         assert_physical_project_refs_resolve_to_child_outputs(&optimized);
-        let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized).unwrap();
+        let physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let mut kinds = Vec::new();
         let mut joins = 0;
         physical_scan_kinds(&physical, &mut kinds, &mut joins);
@@ -1338,7 +1346,11 @@ pub(crate) mod tests {
         .unwrap();
         let optimized = optimize_logical_for_test(outcome.plan);
         assert_physical_project_refs_resolve_to_child_outputs(&optimized);
-        let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized).unwrap();
+        let physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let mut kinds = Vec::new();
         let mut joins = 0;
         physical_scan_kinds(&physical, &mut kinds, &mut joins);
@@ -1386,7 +1398,11 @@ pub(crate) mod tests {
         ));
         let outcome = run_imv_rewrite(make(TargetReadRequirement::ExistingRows)).unwrap();
         let optimized = optimize_logical_for_test(outcome.plan);
-        let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized).unwrap();
+        let physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let mut kinds = Vec::new();
         let mut joins = 0;
         physical_scan_kinds(&physical, &mut kinds, &mut joins);
@@ -3241,7 +3257,9 @@ pub(crate) mod tests {
         let rewritten = crate::planner::optimizer_bridge::logical::to_logical_plan(
             opt_out,
             &ctx.scalar_arena().borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
 
         assert_aggregate_change_stream_shape(&rewritten);
         let delta_input = find_signed_delta_project(&rewritten);

@@ -110,24 +110,25 @@ fn launch_error<T>(result: Result<T>) -> String {
 }
 
 #[test]
-fn deployment_config_join_defaults_reach_the_session_registry() {
+fn deployment_config_query_defaults_reach_the_session_registry() {
     use novarocks_query::sql::session::registry::{
         SessionPropertyOrigin, SessionPropertyRegistry, SessionPropertyValue,
     };
     let fixture = tempfile::tempdir().unwrap();
     let varchar = |value: &str| SessionPropertyValue::Varchar(value.into());
-    for (public, distribution, size, strategy, joins) in [
-        ("", "AUTOMATIC", "100MB", "AUTOMATIC", 8),
+    for (public, distribution, size, strategy, joins, planning) in [
+        ("", "AUTOMATIC", "100MB", "AUTOMATIC", 8, "10.00m"),
         (
             concat!(
                 "join-distribution-type=partITioned\njoin-max-broadcast-table-size=0B\n",
                 "optimizer.join-reordering-strategy=eliminate_Cross_joins\n",
-                "optimizer.max-reordered-joins=62\n",
+                "optimizer.max-reordered-joins=62\nquery.max-planning-time=90s\n",
             ),
             "PARTITIONED",
             "0B",
             "ELIMINATE_CROSS_JOINS",
             62,
+            "90.00s",
         ),
     ] {
         write_config(
@@ -146,6 +147,7 @@ fn deployment_config_join_defaults_reach_the_session_registry() {
             ("join_max_broadcast_table_size", varchar(size)),
             ("join_reordering_strategy", varchar(strategy)),
             ("max_reordered_joins", SessionPropertyValue::Integer(joins)),
+            ("query_max_planning_time", varchar(planning)),
         ] {
             let property = registry
                 .lookup_system(name, SessionPropertyOrigin::Header)

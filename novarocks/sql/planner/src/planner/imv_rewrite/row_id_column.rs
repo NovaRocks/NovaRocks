@@ -94,7 +94,9 @@ impl LogicalRewriteRule for InjectRowIdRule {
     }
 
     fn matches(&self, expr: &OptExpr, ctx: &RewriteContext) -> bool {
-        let plan = opt_expr_to_plan(expr.clone(), ctx);
+        let Ok(plan) = opt_expr_to_plan(expr.clone(), ctx) else {
+            return true;
+        };
         match &plan.kind {
             LogicalPlanKind::Scan(scan) => {
                 matches!(
@@ -285,7 +287,9 @@ mod tests {
         let changed = crate::planner::optimizer_bridge::logical::to_logical_plan(
             changed_expr,
             &arena.borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Scan(scan) = changed.kind else {
             panic!("expected Changed(Scan)");
         };
@@ -314,7 +318,9 @@ mod tests {
         let changed = crate::planner::optimizer_bridge::logical::to_logical_plan(
             changed_expr,
             &arena.borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Scan(scan) = changed.kind else {
             panic!("expected Changed(Scan)");
         };
@@ -345,7 +351,9 @@ mod tests {
         let changed = crate::planner::optimizer_bridge::logical::to_logical_plan(
             changed,
             &ctx.scalar_arena().borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Scan(scan) = changed.kind else {
             panic!("expected injected scan");
         };
@@ -390,7 +398,9 @@ mod tests {
         let changed = crate::planner::optimizer_bridge::logical::to_logical_plan(
             changed_expr,
             &arena.borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Scan(scan) = changed.kind else {
             panic!("expected Changed(Scan)");
         };
@@ -428,7 +438,9 @@ mod tests {
             let changed = crate::planner::optimizer_bridge::logical::to_logical_plan(
                 changed,
                 &ctx.scalar_arena().borrow(),
-            );
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             let LogicalPlanKind::Scan(scan) = changed.kind else {
                 panic!("expected injected scan");
             };

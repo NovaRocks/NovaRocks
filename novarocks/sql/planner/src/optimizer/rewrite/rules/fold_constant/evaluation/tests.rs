@@ -67,8 +67,18 @@ fn binary(
 ) -> ScalarId {
     let expression = crate::common::binary_operator::test_operator(
         op,
-        crate::planner::optimizer_bridge::scalar::materialize(arena, left),
-        crate::planner::optimizer_bridge::scalar::materialize(arena, right),
+        crate::planner::optimizer_bridge::scalar::materialize(
+            arena,
+            left,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap(),
+        crate::planner::optimizer_bridge::scalar::materialize(
+            arena,
+            right,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap(),
         DecimalOverflowPolicy::OutputNull,
     );
     let original = crate::planner::optimizer_bridge::scalar::intern_typed(

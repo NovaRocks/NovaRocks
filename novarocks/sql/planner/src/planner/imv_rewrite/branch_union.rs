@@ -51,7 +51,9 @@ impl LogicalRewriteRule for RewriteBranchUnionRule {
     }
 
     fn matches(&self, expr: &OptExpr, ctx: &RewriteContext) -> bool {
-        let plan = opt_expr_to_plan(expr.clone(), ctx);
+        let Ok(plan) = opt_expr_to_plan(expr.clone(), ctx) else {
+            return true;
+        };
         let LogicalPlanKind::ImvDelta(delta) = &plan.kind else {
             return false;
         };
@@ -391,7 +393,9 @@ mod tests {
         let rewritten = crate::planner::optimizer_bridge::logical::to_logical_plan(
             rewritten_expr,
             &arena.borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Union(_) = &rewritten.kind else {
             panic!("expected Changed(Union), got {rewritten:?}");
         };
@@ -429,7 +433,9 @@ mod tests {
         let rewritten = crate::planner::optimizer_bridge::logical::to_logical_plan(
             rewritten_expr,
             &arena.borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Union(_) = &rewritten.kind else {
             panic!("expected Changed(Union), got {rewritten:?}");
         };
@@ -537,8 +543,12 @@ mod tests {
             .rewrite(expr, &mut ctx)
             .expect("pipeline must succeed");
         let arena = ctx.scalar_arena();
-        let out =
-            crate::planner::optimizer_bridge::logical::to_logical_plan(out_expr, &arena.borrow());
+        let out = crate::planner::optimizer_bridge::logical::to_logical_plan(
+            out_expr,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
 
         // The root may be an apply-key Project above the branch Union. The
         // branch Union itself carries branch-scoped aggregate change-streams
@@ -1003,8 +1013,12 @@ mod tests {
             .rewrite(expr, &mut ctx)
             .expect("aggregate over filtered join must compose");
         let arena = ctx.scalar_arena();
-        let out =
-            crate::planner::optimizer_bridge::logical::to_logical_plan(out_expr, &arena.borrow());
+        let out = crate::planner::optimizer_bridge::logical::to_logical_plan(
+            out_expr,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
 
         assert!(
             !plan_contains_imv_marker(&out),
@@ -1029,8 +1043,12 @@ mod tests {
             .rewrite(expr, &mut ctx)
             .expect("nested join aggregate must use aggregate change stream");
         let arena = ctx.scalar_arena();
-        let out =
-            crate::planner::optimizer_bridge::logical::to_logical_plan(out_expr, &arena.borrow());
+        let out = crate::planner::optimizer_bridge::logical::to_logical_plan(
+            out_expr,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
 
         assert!(
             !plan_contains_imv_marker(&out),
@@ -1071,8 +1089,12 @@ mod tests {
             .rewrite(expr, &mut ctx)
             .expect("branch union of Project-over-Aggregate must compose");
         let arena = ctx.scalar_arena();
-        let out =
-            crate::planner::optimizer_bridge::logical::to_logical_plan(out_expr, &arena.borrow());
+        let out = crate::planner::optimizer_bridge::logical::to_logical_plan(
+            out_expr,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         assert!(
             !plan_contains_imv_marker(&out),
             "no marker may survive: each Project-over-Aggregate branch must fully decompose"
@@ -1122,8 +1144,12 @@ mod tests {
             .rewrite(expr, &mut ctx)
             .expect("branch union of aggregate-over-join must compose");
         let arena = ctx.scalar_arena();
-        let out =
-            crate::planner::optimizer_bridge::logical::to_logical_plan(out_expr, &arena.borrow());
+        let out = crate::planner::optimizer_bridge::logical::to_logical_plan(
+            out_expr,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         assert!(
             !plan_contains_imv_marker(&out),
             "no marker may survive: the inner joins must be delta-expanded and bound"

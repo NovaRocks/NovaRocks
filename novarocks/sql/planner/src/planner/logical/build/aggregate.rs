@@ -1307,7 +1307,13 @@ mod call_policy_tests {
                 is_internal: false,
             }],
         );
-        materialize_aggregate_call(&arena, &spec, &layout)
+        materialize_aggregate_call(
+            &arena,
+            &spec,
+            &layout,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap()
     }
 
     #[test]

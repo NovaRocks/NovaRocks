@@ -166,7 +166,7 @@ impl LogicalRewriteRule for BuildChangeStreamDescriptorRule {
         ctx: &mut RewriteContext,
     ) -> Result<RewriteResult, SqlCompileError> {
         self.fired.store(true, Ordering::SeqCst);
-        let plan = opt_expr_to_plan(expr, ctx);
+        let plan = opt_expr_to_plan(expr, ctx)?;
         let descriptor = build_change_stream_descriptor(&plan);
         if descriptor.has_aggregate() {
             let ext = ctx
@@ -220,7 +220,7 @@ impl LogicalRewriteRule for ValidateChangeStreamDescriptorRule {
         ctx: &mut RewriteContext,
     ) -> Result<RewriteResult, SqlCompileError> {
         self.fired.store(true, Ordering::SeqCst);
-        let plan = opt_expr_to_plan(expr, ctx);
+        let plan = opt_expr_to_plan(expr, ctx)?;
         let ext = ctx
             .extension::<ImvExtension>()
             .ok_or_else(|| "ValidateChangeStreamDescriptor requires ImvExtension".to_string())

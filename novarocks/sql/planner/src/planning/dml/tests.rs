@@ -457,7 +457,11 @@ fn mor_update_assertion_uses_physical_position_and_file_colocation() {
         let producer =
             super::build_update_change_event_expand(mor_match_producer(), &columns, &control, None)
                 .unwrap();
-        let mut physical = crate::planner::optimizer_bridge::to_physical_plan(&producer).unwrap();
+        let mut physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &producer,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         if renamed_child_outputs {
             // The optimizer may rename an output while preserving the
             // exact assignment identity used by ChangeEventExpand.
@@ -573,7 +577,11 @@ fn mor_merge_assertion_checks_no_action_rows_before_event_selection() {
             "NoAction is filtered by event selection after duplicate checking"
         );
 
-        let mut physical = crate::planner::optimizer_bridge::to_physical_plan(&producer).unwrap();
+        let mut physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &producer,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         crate::planner::pipeline::insert_pre_expand_keyed_assert(
             &mut physical,
             &PreExpandKeyedAssertSpec {

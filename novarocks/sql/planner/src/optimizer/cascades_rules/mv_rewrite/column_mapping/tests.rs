@@ -119,7 +119,14 @@ fn rewrite_typed(
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .unwrap()?;
-    Some(materialize(&arena, rewritten))
+    Some(
+        materialize(
+            &arena,
+            rewritten,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap(),
+    )
 }
 
 #[test]

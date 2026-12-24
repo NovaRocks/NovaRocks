@@ -65,7 +65,9 @@ impl LogicalRewriteRule for RewriteJoinDeltaRule {
     }
 
     fn matches(&self, expr: &OptExpr, ctx: &RewriteContext) -> bool {
-        let plan = opt_expr_to_plan(expr.clone(), ctx);
+        let Ok(plan) = opt_expr_to_plan(expr.clone(), ctx) else {
+            return true;
+        };
         matches!(
             &plan.kind,
             LogicalPlanKind::ImvDelta(_) if matches!(&plan.unary_input().kind, LogicalPlanKind::Join(_))
@@ -629,7 +631,9 @@ impl LogicalRewriteRule for UnsupportedJoinKindCheckRule {
             .extension::<ImvExtension>()
             .map(|ext| ext.annotation.change_stream.clone())
             .unwrap_or_default();
-        let plan = opt_expr_to_plan(expr.clone(), ctx);
+        let Ok(plan) = opt_expr_to_plan(expr.clone(), ctx) else {
+            return true;
+        };
         plan_contains_unsupported_join(&plan, &change_stream)
     }
 
@@ -735,7 +739,9 @@ mod tests {
         let changed = crate::planner::optimizer_bridge::logical::to_logical_plan(
             changed_expr,
             &arena.borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Union(union) = &changed.kind else {
             panic!("expected Union");
         };
@@ -829,8 +835,12 @@ mod tests {
         else {
             panic!("expected join delta expansion")
         };
-        let changed =
-            crate::planner::optimizer_bridge::logical::to_logical_plan(changed, &arena.borrow());
+        let changed = crate::planner::optimizer_bridge::logical::to_logical_plan(
+            changed,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
 
         assert_eq!(changed.children.len(), 2);
         for branch in &changed.children {
@@ -876,7 +886,9 @@ mod tests {
         let changed = crate::planner::optimizer_bridge::logical::to_logical_plan(
             changed_expr,
             &arena.borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Union(union) = &changed.kind else {
             panic!("expected Union");
         };
@@ -1024,7 +1036,9 @@ mod tests {
         let changed = crate::planner::optimizer_bridge::logical::to_logical_plan(
             changed_expr,
             &arena.borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Union(_) = &changed.kind else {
             panic!("expected Union");
         };

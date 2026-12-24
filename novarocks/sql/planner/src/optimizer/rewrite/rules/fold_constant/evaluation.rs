@@ -75,7 +75,7 @@ pub(super) fn fold_node(
         .ok_or_else(|| invalid("constant folding has no sealed function catalog"))?;
     let control = ctx.control_view();
     control.checkpoint(CompilePhase::Validate, 0)?;
-    let expression = materialize(arena, input);
+    let expression = materialize(arena, input, &control)?;
     let source = lower_required_constant_unit(
         &expression,
         Arc::clone(ctx.function_catalog_arc()),

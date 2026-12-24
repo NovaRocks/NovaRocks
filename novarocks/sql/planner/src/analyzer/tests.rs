@@ -5214,6 +5214,7 @@ fn metadata_order_by_hidden_column_survives_optimizer_id_binding() {
         .expect("optimize metadata ORDER BY");
         crate::planner::optimizer_bridge::id_binding::verify_optimized_tree_id_binding(
             &optimized_tree,
+            crate::optimizer::test_optimizer_control(),
         )
         .unwrap_or_else(|error| panic!("metadata ORDER BY binding failed for {sql}: {error}"));
     }

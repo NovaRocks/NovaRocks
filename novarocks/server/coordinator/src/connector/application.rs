@@ -64,6 +64,24 @@ impl ConnectorPublicationOperation for QueryOperation {
     }
 }
 
+/// Wait for one read-only Connector call, or for its request to stop.
+///
+/// A planning segment ends only when its future returns, so a Connector that
+/// does not notice the stop must not keep an expired segment waiting.
+pub(crate) async fn until_stopped<T, E: From<ConnectorError>>(
+    context: &ConnectorRequestContext,
+    call: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    tokio::select! {
+        biased;
+        () = context.stop().stopped() => Err(ConnectorError::observed_cancellation(
+            "Connector read was stopped",
+        )
+        .into()),
+        result = call => result,
+    }
+}
+
 pub(crate) fn query_connector_request_context(
     deadline: Instant,
     cancellation: novarocks_query::cancellation::QueryCancellationView,

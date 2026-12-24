@@ -318,7 +318,9 @@ impl LogicalRewriteRule for InjectActionColumnRule {
     }
 
     fn matches(&self, expr: &OptExpr, ctx: &RewriteContext) -> bool {
-        let plan = opt_expr_to_plan(expr.clone(), ctx);
+        let Ok(plan) = opt_expr_to_plan(expr.clone(), ctx) else {
+            return true;
+        };
         match &plan.kind {
             LogicalPlanKind::Scan(scan) => {
                 is_delta_scan_source(&scan.table.source)
@@ -377,7 +379,9 @@ impl LogicalRewriteRule for PropagateActionColumnRule {
     }
 
     fn matches(&self, expr: &OptExpr, ctx: &RewriteContext) -> bool {
-        let plan = opt_expr_to_plan(expr.clone(), ctx);
+        let Ok(plan) = opt_expr_to_plan(expr.clone(), ctx) else {
+            return true;
+        };
         match &plan.kind {
             LogicalPlanKind::Project(p) => {
                 if project_over_union_needs_row_id_output(&plan) {
@@ -855,7 +859,12 @@ mod tests {
         let RewriteResult::Changed(changed_expr) = result else {
             panic!("expected Changed(Scan), got {:?}", result);
         };
-        let changed = to_logical_plan(changed_expr, &arena);
+        let changed = to_logical_plan(
+            changed_expr,
+            &arena,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Scan(scan) = changed.kind else {
             panic!("expected Changed(Scan)");
         };
@@ -902,7 +911,12 @@ mod tests {
         else {
             panic!("expected Changed(Scan)");
         };
-        let changed = to_logical_plan(changed_expr, &arena);
+        let changed = to_logical_plan(
+            changed_expr,
+            &arena,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Scan(scan) = changed.kind else {
             panic!("expected Changed(Scan)");
         };
@@ -1301,7 +1315,12 @@ mod tests {
         let RewriteResult::Changed(changed_expr) = result else {
             panic!("expected Changed(Project)");
         };
-        let changed = to_logical_plan(changed_expr, &arena_rc.borrow());
+        let changed = to_logical_plan(
+            changed_expr,
+            &arena_rc.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Project(project) = changed.kind else {
             panic!("expected Changed(Project)");
         };
@@ -1618,7 +1637,12 @@ mod tests {
         };
 
         let arena_rc = ctx.scalar_arena();
-        let changed = to_logical_plan(changed_expr, &arena_rc.borrow());
+        let changed = to_logical_plan(
+            changed_expr,
+            &arena_rc.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Union(union) = &changed.kind else {
             panic!("expected Changed(Union)");
         };
@@ -1721,7 +1745,12 @@ mod tests {
         };
 
         let arena_rc = ctx.scalar_arena();
-        let changed = to_logical_plan(changed_expr, &arena_rc.borrow());
+        let changed = to_logical_plan(
+            changed_expr,
+            &arena_rc.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Project(project) = &changed.kind else {
             panic!("expected Changed(Project)");
         };
@@ -1803,7 +1832,12 @@ mod tests {
             panic!("expected Changed(Project)");
         };
         let arena_rc = ctx.scalar_arena();
-        let changed = to_logical_plan(changed_expr, &arena_rc.borrow());
+        let changed = to_logical_plan(
+            changed_expr,
+            &arena_rc.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Project(project) = changed.kind else {
             panic!("expected Changed(Project)");
         };
@@ -1852,7 +1886,12 @@ mod tests {
             panic!("expected Changed(Project)");
         };
         let arena_rc = ctx.scalar_arena();
-        let changed = to_logical_plan(changed_expr, &arena_rc.borrow());
+        let changed = to_logical_plan(
+            changed_expr,
+            &arena_rc.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Project(p) = changed.kind else {
             panic!("expected Changed(Project)");
         };

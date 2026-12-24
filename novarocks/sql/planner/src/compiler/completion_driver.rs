@@ -131,7 +131,8 @@ impl SqlFinalPlanCompileRequest {
     }
 
     /// The coordinator requires a decision for every original relation,
-    /// including when the incoming session has no identity.
+    /// including when the incoming session has no identity. The step is always
+    /// published, and logical planning starts only after it is answered.
     pub fn require_relation_access(mut self) -> Self {
         self.require_relation_access = true;
         self
@@ -515,9 +516,10 @@ fn authorize_step(
 ) -> Result<CompilerStep, SqlCompileError> {
     control.check()?;
     let relations = analyzed.take_relation_access();
-    if relations.is_empty()
-        || (!catalog.common.require_relation_access
-            && analyzed.session.sql_semantics.statement_session().is_none())
+    // A consumer that requires this step also separates binding from planning
+    // with it, so it is published even without a relation to check.
+    if !catalog.common.require_relation_access
+        && (relations.is_empty() || analyzed.session.sql_semantics.statement_session().is_none())
     {
         return rewrite_or_statistics_step(catalog, analyzed.plan()?, ordinal, control);
     }
@@ -788,7 +790,6 @@ fn statistics_or_optimize_step(
     first_need_ordinal: u32,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
-    control.observe_final_plan(super::SqlFinalPlanEvent::PlanningStarted);
     let (needs, next_need_ordinal) = collect_statistics_needs(&analyzed, first_need_ordinal)?;
     if needs.is_empty() {
         return optimize_and_prepare_connector(
@@ -965,7 +966,6 @@ impl SqlCompiler {
             require_relation_access: false,
             catalog_qualifications: super::CatalogQualifications::default(),
         };
-        control.observe_final_plan(super::SqlFinalPlanEvent::PlanningStarted);
         let step = optimize_and_prepare_connector(common, analyzed, statistics, 0, control)?;
         Ok(SqlCompileRequest::pending(
             step,
@@ -1065,8 +1065,7 @@ fn optimize_to_physical(
         ),
     }?;
     control.check()?;
-    let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized)
-        .map_err(SqlCompileError::Compilation)?;
+    let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized, control)?;
     root_semantics
         .domains(&physical.output_columns)
         .map_err(SqlCompileError::Compilation)?;
@@ -1150,7 +1149,6 @@ fn connector_or_ready_step(
         )
         .map_err(SqlCompileError::from)?;
     query_statistics.annotate_final_plan(&mut draft);
-    control.observe_final_plan(super::SqlFinalPlanEvent::PlanningFinished);
     Ok(CompilerStep::ready(
         common.version,
         draft,
@@ -1575,7 +1573,6 @@ pub(super) fn resume_connector_read(
         )
         .map_err(SqlCompileError::from)?;
     state.query_statistics.annotate_final_plan(&mut draft);
-    control.observe_final_plan(super::SqlFinalPlanEvent::PlanningFinished);
     Ok(CompilerStep::ready(
         state.common.version,
         draft,

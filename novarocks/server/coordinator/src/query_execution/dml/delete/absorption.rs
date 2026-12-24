@@ -184,8 +184,8 @@ async fn prove_delete_path(
             .map_err(DmlExecutionError::from_compile)?;
     }
     bindings.seal_catalog_observations().await;
-    let analyzed = facts
-        .analyze_dml_source(
+    let bound = facts
+        .bind_dml_source(
             preparation,
             DmlQueryExecutionKernel::function_catalog(state),
             Arc::clone(DmlQueryExecutionKernel::sealed_functions(state)),
@@ -193,6 +193,11 @@ async fn prove_delete_path(
         )
         .await
         .map_err(DmlExecutionError::from_compile)?;
+    execution
+        .cancellation()
+        .within_planning_limit(
+            async {
+                let analyzed = bound.plan().map_err(DmlExecutionError::from_compile)?;
     let probe = analyzed
         .probe_delete_absorption(&control)
         .map_err(DmlExecutionError::from_compile)?;
@@ -234,6 +239,10 @@ async fn prove_delete_path(
         }
     };
     Ok(decision)
+            },
+            DmlExecutionError::from_compile,
+        )
+        .await
 }
 
 pub(crate) fn original_target_overlay(

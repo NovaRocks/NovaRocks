@@ -185,7 +185,13 @@ impl GovernedStatementAction for ScopedQueryAction {
                     }
                 }
             };
-            owner.freeze_memory_limits(prepared.state.execution_settings().cluster_memory_limits());
+            let settings = prepared.state.execution_settings();
+            owner.freeze_memory_limits(settings.cluster_memory_limits());
+            if let Some(limit) = settings.query_max_planning_time()
+                && let Some(statement) = owner.decision()
+            {
+                statement.freeze_planning_limit(limit.clone());
+            }
             let window = owner
                 .result_window_alias()
                 .ok_or_else(|| internal_error("scoped query lacks its admitted window"))?;

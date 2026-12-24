@@ -262,9 +262,14 @@ fn splits_grouped_aggregate_into_global_over_local() {
     assert!(global.is_split);
     assert_eq!(global.group_by.len(), 1);
     assert!(
-        materialize(&memo.scalars, global.group_by[0])
-            .value_type
-            .nullable()
+        materialize(
+            &memo.scalars,
+            global.group_by[0],
+            crate::optimizer::test_optimizer_control()
+        )
+        .unwrap()
+        .value_type
+        .nullable()
     );
     assert_eq!(out[0].children.len(), 1);
     let local_group_id = out[0].children[0];
@@ -298,7 +303,12 @@ fn split_global_group_by_uses_local_group_key_layout_not_select_order_output() {
         panic!("expected global aggregate");
     };
     assert_eq!(global.group_by.len(), 1);
-    let group_by = materialize(&memo.scalars, global.group_by[0]);
+    let group_by = materialize(
+        &memo.scalars,
+        global.group_by[0],
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     let ExprKind::ColumnRef { column_id, .. } = &group_by.kind else {
         panic!("expected global group key column ref");
     };

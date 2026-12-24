@@ -952,8 +952,12 @@ fn computed_arithmetic_operands_keep_complete_types_source_bindings_and_effects(
                 .unwrap();
                 assert_eq!(arena.value_type(scalar), &expected);
                 assert!(arena.effects(scalar).may_raise_data());
-                let rebuilt =
-                    crate::planner::optimizer_bridge::scalar::materialize_exprs(&arena, &[scalar]);
+                let rebuilt = crate::planner::optimizer_bridge::scalar::materialize_exprs(
+                    &arena,
+                    &[scalar],
+                    crate::optimizer::test_optimizer_control(),
+                )
+                .unwrap();
                 assert!(
                     crate::analysis::expr_identity::typed_expr_semantically_eq(
                         actual,
@@ -1029,7 +1033,12 @@ fn computed_arithmetic_keeps_the_actual_constant_field_ordinal_and_compiler_sour
         crate::planner::optimizer_bridge::scalar::intern_typed(&mut arena, &actual, &control)
             .unwrap();
     assert!(arena.effects(scalar).may_raise_data());
-    let rebuilt = crate::planner::optimizer_bridge::scalar::materialize_exprs(&arena, &[scalar]);
+    let rebuilt = crate::planner::optimizer_bridge::scalar::materialize_exprs(
+        &arena,
+        &[scalar],
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     for expression in [&actual, &rebuilt[0]] {
         let operands = crate::common::binary_operator::typed_operands;
         let (operator, [left, _]) = operands(expression).expect("original product");

@@ -389,7 +389,12 @@ pub(crate) fn intern_test_predicate(
     operator: OperatorFunction,
     operands: Vec<ScalarId>,
 ) -> ScalarId {
-    let typed = crate::planner::optimizer_bridge::scalar::materialize_exprs(arena, &operands);
+    let typed = crate::planner::optimizer_bridge::scalar::materialize_exprs(
+        arena,
+        &operands,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     let typed = test_predicate(operator, typed);
     let ExprKind::FunctionCall {
         name,

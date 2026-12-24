@@ -701,7 +701,7 @@ fn coordinator_prepares_shared_query_settings() {
         "fe",
         concat!(
             "query.client.timeout=31s\nquery.max-length=504\n",
-            "query.max-run-time=92s\nmax-recursion-depth=17\n",
+            "query.max-run-time=92s\nquery.max-planning-time=0.5ms\nmax-recursion-depth=17\n",
             "sql.forced-session-time-zone=Asia/Shanghai\n"
         ),
     );
@@ -720,6 +720,9 @@ fn coordinator_prepares_shared_query_settings() {
         ("query.max-length", "1000000001"),
         ("max-recursion-depth", "0"),
         ("query.max-run-time", "-1m"),
+        ("query.max-planning-time", "-1m"),
+        ("query.max-planning-time", "10"),
+        ("query.max-planning-time", "1e25d"),
     ] {
         fixture.config("fe", &format!("{key}={value}\n"));
         fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(key));

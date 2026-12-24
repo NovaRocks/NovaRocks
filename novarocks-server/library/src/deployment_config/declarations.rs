@@ -600,6 +600,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Wait before and after in-flight work during a remote worker shutdown; no effect on the coordinator";
     Server, "query.max-run-time", Fe, Supported(Duration), Trino("100d"),
         "Total time of a query after its effective session is fixed";
+    Server, "query.max-planning-time", Fe, Supported(Duration), Trino("10m"),
+        "Time one planning segment of a query may take before the query fails";
     Server, "query.max-concurrent-queries", Fe, Supported(Text), Trino("1000"),
         "Maximum running statements in the default global resource group";
     Server, "query.max-queued-queries", Fe, Supported(Text), Trino("5000"),
