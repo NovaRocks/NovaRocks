@@ -80,6 +80,14 @@ impl TcpAcceptor {
             script.before_accept()?;
         }
         let accepted = self.listener.accept().await;
+        // An HTTP/2 receiver answers a large body with small window updates.
+        // Coalescing them waits for the sender's delayed acknowledgement each
+        // time the window runs out. The connecting side disables it as well.
+        if let Ok((stream, _)) = &accepted
+            && let Err(error) = stream.set_nodelay(true)
+        {
+            tracing::warn!(%error, "Failed to disable write coalescing on an accepted connection");
+        }
         #[cfg(novarocks_dev_controls)]
         if let Some(script) = self.script.as_mut() {
             script.first = false;
