@@ -3200,7 +3200,7 @@ dependencies = [
  "novarocks-access-control",
  "novarocks-access-control-testkit",
  "novarocks-config-value",
- "regex",
+ "novarocks-java-pattern",
  "serde_json",
  "tokio",
  "tracing",

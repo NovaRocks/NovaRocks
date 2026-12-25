@@ -15,8 +15,8 @@ novarocks-config-value.workspace = true
 tracing.workspace = true
 async-trait.workspace = true
 novarocks-access-control.workspace = true
+novarocks-java-pattern.workspace = true
 futures.workspace = true
-regex.workspace = true
 serde_json.workspace = true
 tokio = { workspace = true, features = ["sync","time"] }
 url.workspace = true

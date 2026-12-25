@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::patterns::{PrincipalMapping, Replacement, ResourcePattern};
+use super::patterns::{ResourcePattern, compile_expanded};
 use super::*;
-use regex::Regex;
+use novarocks_java_pattern::{JavaPattern, Replacer, Template};
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) enum Level {
@@ -29,8 +29,8 @@ pub(super) enum Level {
 
 #[derive(Default)]
 pub(super) struct Identity {
-    pub user: Option<Regex>,
-    pub group: Option<Regex>,
+    pub user: Option<JavaPattern>,
+    pub group: Option<JavaPattern>,
     pub requires_role: bool,
 }
 
@@ -112,20 +112,20 @@ pub(super) struct TableGrants {
 
 pub(super) struct QueryRule {
     pub identity: Identity,
-    pub owner: Option<Regex>,
+    pub owner: Option<JavaPattern>,
     pub allow: Names,
 }
 
 pub(super) struct PrincipalRule {
-    pub principal: Regex,
-    pub user: Option<Regex>,
-    pub extract: Option<PrincipalMapping>,
+    pub principal: JavaPattern,
+    pub user: Option<JavaPattern>,
+    pub extract: Option<Replacer>,
     pub allow: bool,
 }
 
 pub(super) enum Impersonation {
-    Direct(Regex),
-    Substitute(Regex, Replacement),
+    Direct(JavaPattern),
+    Substitute(JavaPattern, Template),
 }
 
 #[derive(Default)]
@@ -142,7 +142,7 @@ pub(super) struct Rules {
     pub information: Vec<(Identity, Names)>,
     pub principals: Option<Vec<PrincipalRule>>,
     pub impersonation: Option<Vec<(bool, Impersonation, bool)>>,
-    pub authorization: Vec<(Identity, Option<Regex>, bool)>,
+    pub authorization: Vec<(Identity, Option<JavaPattern>, bool)>,
 }
 
 impl Rules {
@@ -168,7 +168,7 @@ impl Rules {
                     || rule
                         .extract
                         .as_ref()
-                        .is_some_and(|replacement| replacement.extract(principal) == user))
+                        .is_some_and(|replacement| replacement.replace_all(principal) == user))
             {
                 return rule.allow;
             }
@@ -190,7 +190,7 @@ impl Rules {
                     let Some(captures) = original.captures(subject.user()) else {
                         continue;
                     };
-                    target.target_matches(&captures, user)?
+                    compile_expanded(&target.expand(&captures))?.is_match(user)
                 }
             };
             if matches {

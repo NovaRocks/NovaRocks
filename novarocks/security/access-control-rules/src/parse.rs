@@ -19,9 +19,9 @@
 //! (including row filters, masks and their environments) must never be
 //! ignored: dropping a condition can turn a deny into an allow.
 use super::Names;
-use super::patterns::{PrincipalMapping, Replacement, ResourcePattern, compile};
+use super::patterns::{ResourcePattern, compile};
 use super::rules::*;
-use regex::Regex;
+use novarocks_java_pattern::{JavaPattern, Replacer, Template, TemplateError};
 use serde_json::{Map, Value};
 
 type Parsed<T> = Result<T, &'static str>;
@@ -74,7 +74,7 @@ impl Fields {
             .transpose()
     }
 
-    fn pattern(&mut self, key: &str) -> Parsed<Option<Regex>> {
+    fn pattern(&mut self, key: &str) -> Parsed<Option<JavaPattern>> {
         self.string(key)?.map(|s| compile(&s)).transpose()
     }
 
@@ -244,12 +244,11 @@ impl Fields {
     }
 
     fn principal(&mut self) -> Parsed<PrincipalRule> {
-        let raw = self.string("principal")?.ok_or(INVALID)?;
-        let principal = compile(&raw)?;
+        let principal = self.pattern("principal")?.ok_or(INVALID)?;
         let user = self.pattern("user")?;
         let extract = self
             .string("principal_to_user")?
-            .map(|text| PrincipalMapping::parse(&raw, &text))
+            .map(|text| Replacer::new(&principal, &text).map_err(template_error))
             .transpose()?;
         if user.is_none() && extract.is_none() {
             return Err("Missing principal mapping");
@@ -268,16 +267,18 @@ impl Fields {
         let requires_role = self.pattern("original_role")?.is_some();
         let target = self.string("new_user")?.ok_or(INVALID)?;
         let matcher = if let Some(original) = self.pattern("original_user")? {
-            let replacement = Replacement::parse(&target, &original)?;
-            replacement.validate_pattern()?;
-            Impersonation::Substitute(original, replacement)
+            let template = Template::parse(&target, &original).map_err(template_error)?;
+            compile(&before_substitution(&target)?)?;
+            // Check the shape once, because every request fills in its own text.
+            compile(&template.expand_with("x"))?;
+            Impersonation::Substitute(original, template)
         } else {
             Impersonation::Direct(compile(&target)?)
         };
         Ok((requires_role, matcher, self.boolean("allow", true)?))
     }
 
-    fn authorization(&mut self, system: bool) -> Parsed<(Identity, Option<Regex>, bool)> {
+    fn authorization(&mut self, system: bool) -> Parsed<(Identity, Option<JavaPattern>, bool)> {
         self.alias("original_user", "originalUser")?;
         self.alias("original_group", "originalGroup")?;
         self.alias("original_role", "originalRole")?;
@@ -325,6 +326,30 @@ impl Fields {
             allow,
         })
     }
+}
+
+/// Trino reads `new_user` as an expression before it fills in the groups, so
+/// the text has to be legal there too. `$` is an anchor in that reading, and
+/// a literal character has the same syntax around it.
+fn before_substitution(text: &str) -> Parsed<String> {
+    let mut output = String::new();
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match (c, chars.peek()) {
+            ('$', Some('{')) => return Err("new_user can only refer to groups by number"),
+            ('$', _) => output.push('\\'),
+            _ => {}
+        }
+        output.push(c);
+        if c == '\\' {
+            output.extend(chars.next());
+        }
+    }
+    Ok(output)
+}
+
+fn template_error(error: TemplateError) -> &'static str {
+    error.error().reason
 }
 
 fn names(values: &[&str]) -> Names {
