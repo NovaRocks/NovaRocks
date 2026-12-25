@@ -26,7 +26,6 @@ novarocks-functions.workspace = true
 novarocks-memory.workspace = true
 novarocks-memory-failure.workspace = true
 novarocks-dev-controls = { workspace = true, features = ["typed"] }
-novarocks-process-stop.workspace = true
 novarocks-observation-markers.workspace = true
 novarocks-plan-codec.workspace = true
 novarocks-rpc-codec.workspace = true
@@ -52,7 +51,6 @@ uuid = { workspace = true, features = ["v7"] }
 futures.workspace = true
 arrow-buffer.workspace = true
 novarocks-value-arrays.workspace = true
-libc.workspace = true
 novarocks-execution-testkit.workspace = true
 tokio = { workspace = true, features = ["io-util", "test-util"] }
 novarocks-aggregate-functions.workspace = true
@@ -61,7 +59,6 @@ novarocks-iceberg.workspace = true
 novarocks-value-functions.workspace = true
 novarocks-expression.workspace = true
 novarocks-sql-parser.workspace = true
-novarocks-test-support.workspace = true
 novarocks-worker-decisions.workspace = true
 tempfile.workspace = true
 novarocks-sql.workspace = true
