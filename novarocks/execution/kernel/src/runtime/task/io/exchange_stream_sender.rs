@@ -1256,14 +1256,9 @@ impl ExchangeStreamSender {
         loop {
             #[cfg(novarocks_dev_controls)]
             self.check_initial_demand_test_hold();
-            let (operation, watch, forget) = {
+            let (watch, forget) = {
                 let mut state = self.state.lock().expect("exchange stream sender lock");
                 let terminal = state.status != ExchangeStreamSenderStatus::Open;
-                #[cfg(novarocks_dev_controls)]
-                let permit_control = !matches!(state.test_send, TestSend::Held(_));
-                #[cfg(not(novarocks_dev_controls))]
-                let permit_control = true;
-                let operation = self.control_operation(&mut state, permit_control);
                 let watch =
                     !terminal && !state.watching && state.produced_through > state.custody_through;
                 let forget = terminal && state.watching;
@@ -1273,11 +1268,38 @@ impl ExchangeStreamSender {
                 if forget {
                     state.watching = false;
                 }
-                (operation, watch, forget)
+                (watch, forget)
             };
             if forget {
                 self.transmitter.forget_unit_facts(self.config.stream);
             }
+            if watch {
+                let weak = Arc::downgrade(self);
+                // A stop that races with this call runs another round, which
+                // forgets the stream again.
+                if let Err(failure) = self.transmitter.watch_unit_facts(
+                    self.config.destination.clone(),
+                    self.config.stream,
+                    Arc::new(move |notice| {
+                        if let Some(sender) = weak.upgrade() {
+                            sender.run_observed(|| sender.observe(notice));
+                        }
+                    }),
+                ) {
+                    self.fail(failure);
+                }
+            }
+            // The watch is in place before the peer can answer a demand. An
+            // operation counts as in flight once chosen, so choose it only
+            // after the watch had its chance to fail.
+            let operation = {
+                let mut state = self.state.lock().expect("exchange stream sender lock");
+                #[cfg(novarocks_dev_controls)]
+                let permit_control = !matches!(state.test_send, TestSend::Held(_));
+                #[cfg(not(novarocks_dev_controls))]
+                let permit_control = true;
+                self.control_operation(&mut state, permit_control)
+            };
             match operation {
                 Ok(Some(operation)) => {
                     let end = match operation {
@@ -1306,23 +1328,6 @@ impl ExchangeStreamSender {
                 }
                 Ok(None) => {}
                 Err(failure) => self.fail(failure),
-            }
-            if watch && self.snapshot().status == ExchangeStreamSenderStatus::Open {
-                let weak = Arc::downgrade(self);
-                if let Err(failure) = self.transmitter.watch_unit_facts(
-                    self.config.destination.clone(),
-                    self.config.stream,
-                    Arc::new(move |notice| {
-                        if let Some(sender) = weak.upgrade() {
-                            sender.run_observed(|| sender.observe(notice));
-                        }
-                    }),
-                ) {
-                    self.fail(failure);
-                }
-                if self.snapshot().status != ExchangeStreamSenderStatus::Open {
-                    self.transmitter.forget_unit_facts(self.config.stream);
-                }
             }
             if self.can_send() {
                 #[cfg(novarocks_dev_controls)]

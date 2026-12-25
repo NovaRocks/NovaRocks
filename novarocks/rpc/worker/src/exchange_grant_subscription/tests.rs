@@ -315,9 +315,7 @@ fn peer(stream: ExchangeStreamIdentity) -> Arc<ClientPeer> {
         destination: RuntimeEndpoint::new("127.0.0.1", 9090).unwrap(),
         pair: ExchangeProcessPair::for_stream(stream),
         watches: Mutex::default(),
-        revision: AtomicU64::new(0),
         generation: AtomicU64::new(2),
-        changed: Notify::new(),
         stop: StopSource::new(),
     })
 }
@@ -1138,24 +1136,198 @@ impl novarocks_worker_execution::runtime_filter_envelope::WorkerRuntimeFilterEnv
     }
 }
 
-#[tokio::test]
-async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_methods() {
-    use novarocks_rpc_codec::rpc::RpcEndpointDomain;
-    use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
-    use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
-
-    let peer_observation = novarocks_worker_execution::execution_test_support::test_local_memory()
-        .create_service_observation();
-    let expected_origin = peer_observation.explicit_owner().reference().unwrap();
+/// The base stream as the input's only sender.
+fn first_sender_stream() -> ExchangeStreamIdentity {
     let base = base_stream();
-    let stream = ExchangeStreamIdentity::try_new(
+    ExchangeStreamIdentity::try_new(
         ExchangeSource::new(base.source().task(), 0),
         base.destination(),
         base.destination_node(),
     )
+    .unwrap()
+}
+
+/// The same two processes and destination node, in another query.
+fn stream_of_another_query(base: ExchangeStreamIdentity) -> ExchangeStreamIdentity {
+    let execution = novarocks_execution_types::QueryExecutionId::new(
+        novarocks_execution_types::QueryId::new(9_001, 9_002),
+        novarocks_execution_types::AttemptId::new(1).unwrap(),
+    )
     .unwrap();
+    let task = |original: novarocks_execution_types::TaskIdentity| {
+        novarocks_execution_types::TaskIdentity::new(
+            execution,
+            original.stage_id(),
+            original.task_id(),
+            original.worker_process_id(),
+        )
+    };
+    ExchangeStreamIdentity::try_new(
+        ExchangeSource::new(task(base.source().task()), base.source().sender_ordinal()),
+        task(base.destination()),
+        base.destination_node(),
+    )
+    .unwrap()
+}
+
+type NoticeQueue = tokio::sync::mpsc::UnboundedReceiver<ExchangeGrantNotice>;
+
+fn notice_queue() -> (ExchangeGrantWake, NoticeQueue) {
+    let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+    let wake: ExchangeGrantWake = Arc::new(move |notice| {
+        let _ = sender.send(notice);
+    });
+    (wake, receiver)
+}
+
+async fn next_notice(queue: &mut NoticeQueue) -> ExchangeGrantNotice {
+    tokio::time::timeout(Duration::from_secs(8), queue.recv())
+        .await
+        .expect("the subscription delivers within the watchdog")
+        .expect("the watch is live")
+}
+
+async fn expect_facts(queue: &mut NoticeQueue, expected: ExchangeStreamFacts) {
+    match next_notice(queue).await {
+        ExchangeGrantNotice::Facts(facts) => assert_eq!(facts, expected),
+        other => panic!("expected {expected:?}, got {other:?}"),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn another_querys_streams_come_and_go_without_interrupting_grants() {
+    let stream = first_sender_stream();
+    let other = stream_of_another_query(stream);
     let port = Arc::new(TestPort::default());
+    port.publish(stream, facts(0, 1));
     let (_, capabilities) = installed_plane(stream, port.clone());
+    let (mut server, runtime) = start_unit_service(stream, port.clone(), capabilities);
+    let destination = RuntimeEndpoint::from_socket_addr(server.bound_addr());
+    let clients = ExchangeGrantClients::new(runtime, Duration::from_secs(2));
+    let (wake, mut notices) = notice_queue();
+    clients.watch(destination.clone(), stream, wake).unwrap();
+    expect_facts(&mut notices, facts(0, 1)).await;
+    // Leave the snapshot behind, so that every later notice is a live push.
+    port.publish(stream, facts(0, 2));
+    expect_facts(&mut notices, facts(0, 2)).await;
+
+    for round in 0..4 {
+        let (wake, mut other_notices) = notice_queue();
+        clients.watch(destination.clone(), other, wake).unwrap();
+        port.publish(stream, facts(0, 3 + 2 * round));
+        expect_facts(&mut notices, facts(0, 3 + 2 * round)).await;
+        port.publish(other, facts(0, 1 + round));
+        expect_facts(&mut other_notices, facts(0, 1 + round)).await;
+        clients.forget(other);
+        port.publish(stream, facts(0, 4 + 2 * round));
+        expect_facts(&mut notices, facts(0, 4 + 2 * round)).await;
+        assert_eq!(
+            clients.generations.load(Ordering::Acquire),
+            1,
+            "the original subscription stays open"
+        );
+    }
+    drop(clients);
+    server.stop().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_watched_during_a_snapshot_is_told_to_register_again_once() {
+    let stream = first_sender_stream();
+    let joining = stream_of_another_query(stream);
+    let port = Arc::new(TestPort::default());
+    port.publish(stream, facts(0, 1));
+    let (_, capabilities) = installed_plane(stream, port.clone());
+    let (mut server, runtime) = start_unit_service(stream, port.clone(), capabilities);
+    let destination = RuntimeEndpoint::from_socket_addr(server.bound_addr());
+    let clients = ExchangeGrantClients::new(runtime, Duration::from_secs(2));
+    // The first page wakes this watch before the snapshot completes.
+    let (joining_wake, mut joining_notices) = notice_queue();
+    let joining_wake = Mutex::new(Some(joining_wake));
+    let (joined_tx, joined_rx) = tokio::sync::oneshot::channel();
+    let joined_tx = Mutex::new(Some(joined_tx));
+    let weak = Arc::downgrade(&clients);
+    let joining_destination = destination.clone();
+    clients
+        .watch(
+            destination,
+            stream,
+            Arc::new(move |_| {
+                if let Some(wake) = joining_wake.lock().unwrap().take() {
+                    let watched = weak.upgrade().expect("the clients are live").watch(
+                        joining_destination.clone(),
+                        joining,
+                        wake,
+                    );
+                    let _ = joined_tx.lock().unwrap().take().unwrap().send(watched);
+                }
+            }),
+        )
+        .unwrap();
+    joined_rx.await.unwrap().unwrap();
+    assert!(matches!(
+        next_notice(&mut joining_notices).await,
+        ExchangeGrantNotice::Resynchronize
+    ));
+    // The receiver answers the repeated registration, and pushes it once.
+    port.publish(joining, facts(0, 4));
+    expect_facts(&mut joining_notices, facts(0, 4)).await;
+    assert!(joining_notices.try_recv().is_err());
+    assert_eq!(clients.generations.load(Ordering::Acquire), 1);
+    drop(clients);
+    server.stop().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_stream_watched_after_the_last_one_ended_uses_a_newer_generation() {
+    let stream = first_sender_stream();
+    let port = Arc::new(TestPort::default());
+    port.publish(stream, facts(0, 1));
+    let (_, capabilities) = installed_plane(stream, port.clone());
+    let (mut server, runtime) = start_unit_service(stream, port.clone(), capabilities);
+    let destination = RuntimeEndpoint::from_socket_addr(server.bound_addr());
+    let clients = ExchangeGrantClients::new(runtime, Duration::from_secs(2));
+    let live_peer = || clients.peers.lock().unwrap().values().next().cloned();
+    let (wake, mut notices) = notice_queue();
+    clients.watch(destination.clone(), stream, wake).unwrap();
+    expect_facts(&mut notices, facts(0, 1)).await;
+    let first = live_peer().unwrap();
+    clients.forget(stream);
+    assert!(live_peer().is_none());
+    assert!(first.stop.is_stopped());
+
+    let next = stream_of_another_query(stream);
+    port.publish(next, facts(0, 7));
+    let (wake, mut notices) = notice_queue();
+    clients.watch(destination, next, wake).unwrap();
+    expect_facts(&mut notices, facts(0, 7)).await;
+    let second = live_peer().unwrap();
+    let generation = second.generation.load(Ordering::Acquire);
+    assert!(generation > first.generation.load(Ordering::Acquire));
+    // A late message of the first subscription changes nothing.
+    second.apply(
+        NonZeroU64::new(first.generation.load(Ordering::Acquire)).unwrap(),
+        vec![codec::DecodedExchangeStreamState {
+            stream: next,
+            facts: facts(0, 9),
+        }],
+    );
+    assert!(notices.try_recv().is_err());
+    drop(clients);
+    server.stop().unwrap();
+}
+
+/// One real data listener for the receiving process, and the sending process'
+/// runtime that can reach it.
+fn start_unit_service(
+    stream: ExchangeStreamIdentity,
+    port: Arc<TestPort>,
+    capabilities: Arc<novarocks_worker::TaskInboundCapabilities>,
+) -> (crate::RpcListener, WorkerDataRuntime) {
+    use novarocks_rpc_codec::rpc::RpcEndpointDomain;
+    use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, TransportClass};
+    use novarocks_rpc_trust::{RpcIncomingAdapter, RpcProcessIdentity};
+
     let trust = crate::worker_test_support::test_backend_rpc_trust();
     trust
         .bind_process_identity(RpcProcessIdentity::Worker(
@@ -1190,7 +1362,7 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         ),
     )
     .with_exchange_demand_runtime(tokio::runtime::Handle::current());
-    let mut server = crate::RpcListener::start_with_admission(
+    let server = crate::RpcListener::start_with_admission(
         "127.0.0.1",
         0,
         service,
@@ -1216,8 +1388,26 @@ async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_m
         trust,
         crate::WorkerRpcTransport::Plaintext,
         crate::TransportMessageLimits::DEFAULT,
+    );
+    (server, runtime)
+}
+
+#[tokio::test]
+async fn authenticated_tonic_ingress_backend_service_roundtrips_all_three_unit_methods() {
+    let peer_observation = novarocks_worker_execution::execution_test_support::test_local_memory()
+        .create_service_observation();
+    let expected_origin = peer_observation.explicit_owner().reference().unwrap();
+    let base = base_stream();
+    let stream = ExchangeStreamIdentity::try_new(
+        ExchangeSource::new(base.source().task(), 0),
+        base.destination(),
+        base.destination_node(),
     )
-    .with_transport_memory_observation(peer_observation);
+    .unwrap();
+    let port = Arc::new(TestPort::default());
+    let (_, capabilities) = installed_plane(stream, port.clone());
+    let (mut server, runtime) = start_unit_service(stream, port.clone(), capabilities.clone());
+    let runtime = runtime.with_transport_memory_observation(peer_observation);
     let client = RpcClient::new_backend_endpoint(
         runtime.clone(),
         RuntimeEndpoint::from_socket_addr(server.bound_addr())

@@ -65,6 +65,11 @@ struct Scripted {
     grant: AtomicBool,
     target_bytes: AtomicUsize,
     hold_controls: AtomicBool,
+    /// Push the full grant to the watch before the demand call returns.
+    push_grant_first: AtomicBool,
+    refuse_watch: AtomicBool,
+    /// A reconnect reported while the watch is being installed.
+    resynchronize_on_watch: AtomicBool,
     refuse_retry: AtomicBool,
     control_calls: Mutex<VecDeque<ControlCall>>,
     calls: Mutex<VecDeque<Call>>,
@@ -212,6 +217,20 @@ impl ExchangeFrameTransmitter for Scripted {
     ) {
         self.wire_requests.fetch_add(1, Ordering::AcqRel);
         self.demands.lock().unwrap().extend(entries.iter().cloned());
+        if self.push_grant_first.load(Ordering::Acquire) {
+            for entry in &entries {
+                if let ExchangeDemandOperation::Register(backlog) = &entry.operation {
+                    let ranges = backlog.checked_ranges().unwrap();
+                    self.notice(
+                        entry.stream,
+                        ExchangeGrantNotice::Facts(ExchangeStreamFacts {
+                            credit_end_offset: ranges.last().unwrap().end_offset().unwrap(),
+                            ..Default::default()
+                        }),
+                    );
+                }
+            }
+        }
         if self.hold_controls.load(Ordering::Acquire) {
             self.control_calls.lock().unwrap().push_back(ControlCall {
                 entries,
@@ -268,7 +287,13 @@ impl ExchangeFrameTransmitter for Scripted {
         wake: ExchangeGrantWake,
     ) -> Result<(), FailureFact> {
         self.wire_requests.fetch_add(1, Ordering::AcqRel);
+        if self.refuse_watch.load(Ordering::Acquire) {
+            return Err(contract_failure());
+        }
         self.watches.lock().unwrap().insert(stream, wake);
+        if self.resynchronize_on_watch.load(Ordering::Acquire) {
+            self.notice(stream, ExchangeGrantNotice::Resynchronize);
+        }
         Ok(())
     }
     fn forget_unit_facts(&self, stream: ExchangeStreamIdentity) {
@@ -465,6 +490,106 @@ fn credit_before_target_sends_single_units_then_packs_the_unsent_suffix() {
     );
     suffix.complete(5);
     assert_eq!(transport.queued(), 0);
+}
+
+#[test]
+fn a_grant_pushed_before_the_first_demand_returns_is_used_without_a_reconnect() {
+    let transport = Arc::new(Scripted::default());
+    transport.push_grant_first.store(true, Ordering::Release);
+    transport.hold_controls.store(true, Ordering::Release);
+    let sender = sender(
+        transport.clone(),
+        scheduler(4),
+        1,
+        ExchangeDeliveryRequirement::DemandDriven,
+    );
+    publish(&sender, b"one", true);
+    assert_eq!(transport.control_calls.lock().unwrap().len(), 1);
+    let call = transport.take();
+    assert_eq!(call.frame.receiver.units.len(), 1);
+    call.complete(1);
+    let demand = transport.control_calls.lock().unwrap().pop_front().unwrap();
+    (demand.done)(ExchangeDemandCallOutcome::Observed(
+        std::num::NonZeroUsize::MAX,
+        vec![(
+            sender.config.stream,
+            Ok(ExchangeStreamFacts {
+                credit_end_offset: 3,
+                ..Default::default()
+            }),
+        )],
+    ));
+    drop(demand.activity);
+    let registrations = transport
+        .demands
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|entry| matches!(entry.operation, ExchangeDemandOperation::Register(_)))
+        .count();
+    assert_eq!(registrations, 1);
+    assert_eq!(sender.failure(), None);
+    sender.stop();
+}
+
+#[test]
+fn a_refused_watch_fails_the_stream_before_any_demand() {
+    let transport = Scripted::granting();
+    transport.refuse_watch.store(true, Ordering::Release);
+    let sender = sender(
+        transport.clone(),
+        scheduler(4),
+        1,
+        ExchangeDeliveryRequirement::DemandDriven,
+    );
+    let _ = sender.publish(&Bytes::from_static(b"one"), false);
+    assert_eq!(sender.failure(), Some(contract_failure()));
+    assert!(transport.demands.lock().unwrap().is_empty());
+    assert_eq!(transport.queued(), 0);
+    assert_eq!(sender.snapshot().active_control_calls, 0);
+    assert!(!sender.try_diagnostic_snapshot().unwrap().demand_active);
+}
+
+#[test]
+fn a_reconnect_around_the_first_demand_registers_again_and_sends_each_unit_once() {
+    // The connection can be rebuilt before the first demand or after it.
+    for reconnect_before_demand in [true, false] {
+        let transport = Arc::new(Scripted::default());
+        transport
+            .resynchronize_on_watch
+            .store(reconnect_before_demand, Ordering::Release);
+        let sender = sender(
+            transport.clone(),
+            scheduler(4),
+            1,
+            ExchangeDeliveryRequirement::DemandDriven,
+        );
+        let stream = sender.config.stream;
+        publish(&sender, b"one", false);
+        if !reconnect_before_demand {
+            transport.notice(stream, ExchangeGrantNotice::Resynchronize);
+        }
+        let demands = transport.demands.lock().unwrap().clone();
+        assert_eq!(demands.len(), if reconnect_before_demand { 1 } else { 2 });
+        assert!(demands.iter().all(|entry| *entry == demands[0]));
+        // Both answers carry the same grant, which is spent once.
+        for _ in 0..2 {
+            transport.notice(
+                stream,
+                ExchangeGrantNotice::Facts(ExchangeStreamFacts {
+                    credit_end_offset: 3,
+                    ..Default::default()
+                }),
+            );
+        }
+        let call = transport.take();
+        assert_eq!(call.frame.receiver.units.len(), 1);
+        assert_eq!(transport.queued(), 0);
+        call.complete(1);
+        assert_eq!(transport.queued(), 0);
+        assert_eq!(sender.failure(), None);
+        sender.stop();
+    }
 }
 
 #[test]

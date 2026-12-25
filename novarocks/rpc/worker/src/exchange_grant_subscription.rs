@@ -495,9 +495,7 @@ struct ClientPeer {
     destination: RuntimeEndpoint,
     pair: ExchangeProcessPair,
     watches: Mutex<ClientWatches>,
-    revision: AtomicU64,
     generation: AtomicU64,
-    changed: Notify,
     stop: StopSource,
 }
 
@@ -650,9 +648,7 @@ impl ExchangeGrantClients {
                     destination,
                     pair,
                     watches: Mutex::default(),
-                    revision: AtomicU64::new(0),
                     generation: AtomicU64::new(0),
-                    changed: Notify::new(),
                     stop: StopSource::new(),
                 });
                 peers.insert(pair.receiver, Arc::clone(&peer));
@@ -678,11 +674,9 @@ impl ExchangeGrantClients {
                         refused: None,
                     },
                 );
-                peer.revision.fetch_add(1, Ordering::Release);
             }
         }
         drop(peers);
-        peer.changed.notify_one();
         if start {
             let runtime = self.runtime.clone();
             let timeout = self.timeout;
@@ -713,17 +707,13 @@ impl ExchangeGrantClients {
         };
         let empty = {
             let mut watches = peer.watches.lock().expect("exchange grant client watches");
-            if watches.entries.remove(&stream).is_some() {
-                peer.revision.fetch_add(1, Ordering::Release);
-            }
+            watches.entries.remove(&stream);
             watches.entries.is_empty()
         };
         if empty {
             peer.stop.request_stop();
             peers.remove(&receiver);
         }
-        drop(peers);
-        peer.changed.notify_one();
     }
 }
 
@@ -748,6 +738,10 @@ async fn reconnect_delay(peer: &ClientPeer) -> bool {
     }
 }
 
+/// Keeps one subscription to one peer until its last watch is gone. A watch
+/// that joins or leaves only changes the table that incoming states are matched
+/// against, so it never interrupts another query's grants. Only a lost
+/// connection starts a new generation.
 async fn run_client(
     runtime: WorkerDataRuntime,
     timeout: Duration,
@@ -766,7 +760,6 @@ async fn run_client(
             }
         };
         peer.generation.store(generation.get(), Ordering::Release);
-        let revision = peer.revision.load(Ordering::Acquire);
         let subscription = codec::DecodedExchangeGrantSubscription {
             pair: peer.pair,
             generation,
@@ -796,13 +789,9 @@ async fn run_client(
         let mut snapshot = true;
         let mut seen = BTreeSet::new();
         loop {
-            if revision != peer.revision.load(Ordering::Acquire) {
-                break;
-            }
             let message = tokio::select! {
                 biased;
                 _ = peer.stop.view().stopped() => return,
-                _ = peer.changed.notified() => { continue; }
                 message = stream.message() => message,
             };
             let message = match message {
