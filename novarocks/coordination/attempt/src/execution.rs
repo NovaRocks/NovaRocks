@@ -117,7 +117,8 @@ pub struct QueryTaskExecution {
     // Diagnostic readers keep their own cursor; no idle graph scan is needed.
     accepted_protocol_dirty_tasks: BTreeSet<TaskId>,
     accepted_protocol_writer_evidence: BTreeMap<TaskId, Arc<TaskStatus>>,
-    required_result_terminal_control_deadline: Option<MonotonicInstant>,
+    /// The result ended early, so the root Task owes an explanation.
+    result_terminal_control_required: bool,
     /// Tasks whose output lost its last reader and still await that decision.
     unneeded: BTreeSet<TaskIdentity>,
 
@@ -247,7 +248,7 @@ impl QueryTaskExecution {
             accepted_protocol_revision: 0,
             accepted_protocol_dirty_tasks: BTreeSet::new(),
             accepted_protocol_writer_evidence: BTreeMap::new(),
-            required_result_terminal_control_deadline: None,
+            result_terminal_control_required: false,
             unneeded: BTreeSet::new(),
 
             dirty: BTreeSet::new(),
@@ -1187,19 +1188,12 @@ impl QueryTaskExecution {
         if root != self.graph.root_identity() {
             return Err(TaskExecutionError::UnknownOperation);
         }
-        let deadline = self.now.saturating_add(Duration::from_secs(30));
-        self.required_result_terminal_control_deadline
-            .get_or_insert(deadline);
+        self.result_terminal_control_required = true;
         Ok(())
     }
 
     pub(crate) fn result_terminal_control_required(&self) -> bool {
-        self.required_result_terminal_control_deadline.is_some()
-    }
-
-    pub(crate) fn result_terminal_control_recovery_deadline(&self) -> Option<MonotonicInstant> {
-        self.required_result_terminal_control_deadline
-            .filter(|_| self.failure.cause().is_none_or(|cause| cause.is_derived()))
+        self.result_terminal_control_required
     }
 
     pub fn failure_cause(&self) -> Option<&TerminationDetail> {

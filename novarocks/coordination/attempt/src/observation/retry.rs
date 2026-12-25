@@ -45,10 +45,6 @@ impl CoveredRetryBudget {
         self.errors.streak().map(|streak| streak.last)
     }
 
-    pub(super) fn take_last(&mut self) -> Option<NodeExecutionObservationFailure> {
-        self.errors.recovered().map(|streak| streak.last)
-    }
-
     #[cfg(test)]
     pub(super) fn failures(&self) -> u64 {
         self.errors.streak().map_or(0, |streak| streak.count)
