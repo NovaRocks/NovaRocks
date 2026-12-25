@@ -107,14 +107,11 @@ impl Scenario for RootDataOutage {
             Ok(observation) => observation,
             Err(error) => return combine(Err(error), reader.cancel()),
         };
+        let deadline = context.deadline();
         let result = exercise(context, &selected, &mut reader, &before).and_then(|execution| {
             let terminal = context
                 .handle()
-                .await_query_lifecycle_statement_observation(
-                    &observation,
-                    true,
-                    context.deadline(),
-                )?;
+                .await_query_lifecycle_statement_observation(&observation, true, deadline)?;
             ensure!(
                 terminal.attempt_id == 1 && terminal.execution_id.as_ref() == Some(&execution),
                 "the query changed attempt: {terminal:?}"
@@ -126,7 +123,6 @@ impl Scenario for RootDataOutage {
         } else {
             Ok(())
         };
-        let deadline = context.deadline();
         let drained = context
             .handle()
             .drain_query_lifecycle_statement_binding(&observation, deadline);
