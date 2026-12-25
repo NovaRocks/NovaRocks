@@ -24,7 +24,7 @@ pub use handle::{
     compiled_sink_kind, prepare_compiled_task, prepare_compiled_task_with_metadata_host,
 };
 pub use instance::*;
-pub use resources::ExchangeReceiverRetirement;
+pub use resources::TaskExchangeEndpoints;
 
 mod domain_failure;
 pub use domain_failure::SharedDomainFailure;

@@ -150,8 +150,14 @@ impl Preparation {
             observe(&installation)?;
         }
         let installation = installation?;
-        host.capabilities.install(descriptor.clone())?;
         let runtime = self.endpoints.runtime();
+        if let Some(exchange) = runtime.exchange.lock().expect(DORMANT_LOCK).as_ref() {
+            let registry = host.execution_runtime.exchange_registry();
+            for endpoint in exchange.endpoints() {
+                registry.publish(Arc::clone(endpoint));
+            }
+        }
+        host.capabilities.install(descriptor.clone())?;
         #[cfg(novarocks_dev_controls)]
         let injected = host.claim_execution_failure(descriptor.identity(), &runtime)?;
         host.bind_feedback(&descriptor, &runtime);
@@ -422,13 +428,9 @@ impl PreparedTask for Prepared {
             TerminationDetail::Canceled(_) => None,
         };
         if let Some(source) = source
-            && let Some(receiver) = runtime
-                .exchange_retirement
-                .lock()
-                .expect(DORMANT_LOCK)
-                .as_ref()
+            && let Some(exchange) = runtime.exchange.lock().expect(DORMANT_LOCK).as_ref()
         {
-            receiver.stop_construction(source);
+            exchange.stop_construction(source);
         }
         runtime.stop.request_stop();
         self.control.stop_observable().notify_observers();
@@ -445,7 +447,19 @@ impl PreparedTask for Prepared {
                 .take()
                 .expect("one execution retirement");
             let fact = kernel.retire(stopped);
-            let close = record_receiver_terminal(&host.capabilities, &runtime, descriptor, &fact);
+            let normal_close_validated = {
+                let exchange = runtime.exchange.lock().expect(DORMANT_LOCK);
+                if let LocalTaskOutcome::Failed(error) = fact.outcome() {
+                    host.capabilities.stop_failed_task(descriptor);
+                    if let Some(exchange) = exchange.as_ref() {
+                        exchange.stop_construction(error.cause().clone());
+                    }
+                }
+                exchange
+                    .iter()
+                    .flat_map(|exchange| exchange.endpoints())
+                    .all(|endpoint| endpoint.unconsumed_required_stream().is_none())
+            };
             host.split_queues.close_attempt(runtime.attempt);
             let finalizer = runtime
                 .final_statistics
@@ -456,14 +470,7 @@ impl PreparedTask for Prepared {
             let (final_statistics, final_memory, final_split_progress) =
                 finalizer.seal_with_profile_diagnostics(fact.profile());
             runtime.execution_counter_sink.stop_sampling();
-            let mut intent = self.production(&runtime, &fact);
-            let normal_close_validated = close.is_ok();
-            if let Err(error) = close
-                && matches!(intent, TaskTerminalIntent::SuccessfulProduction { .. })
-            {
-                self.control.report_failure(error.into_failure());
-                intent = TaskTerminalIntent::FinishExistingTermination { output: None };
-            }
+            let intent = self.production(&runtime, &fact);
             ExecutionOutcome {
                 intent,
                 normal_close_validated,

@@ -21,16 +21,7 @@ use std::sync::Arc;
 
 use crate::exec::pipeline::operator::input_construction::ReceiverInputConstructionStopOwner;
 
-#[cfg(test)]
-use crate::runtime::exchange::ExchangeColumnBinding;
-use crate::runtime::task::error::{
-    LocalTaskLaunchError, LocalTaskLaunchErrorKind, LocalTaskLaunchStage,
-};
-use crate::runtime::task::io::{
-    ExchangeReceiverKey, ExchangeReceiverPort, ExchangeReceiverRegistration,
-};
-#[cfg(test)]
-use novarocks_cluster_types::UniqueId;
+use crate::runtime::exchange::{EndpointClose, ExchangeReceiveEndpoint};
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum ResourceKind {
@@ -83,252 +74,69 @@ impl ResourceCleanupFaults {
     }
 }
 
-pub(crate) struct ExchangeRegistration {
-    port: Arc<dyn ExchangeReceiverPort>,
-    keys: Vec<ExchangeReceiverKey>,
-    close_observers: Vec<(
-        ExchangeReceiverKey,
-        crate::runtime::exchange::ExchangeReceiverCloseObserver,
-    )>,
-    _close_observer_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
-    active: bool,
-    cleanup_should_fail: bool,
-    construction_stop: Option<ReceiverInputConstructionStopOwner>,
-}
-
-impl ExchangeRegistration {
-    /// Register the program's receivers, already projected for this instance,
-    /// under their rollback and terminal-cleanup owner.
-    pub(crate) fn acquire_registrations(
-        port: Arc<dyn ExchangeReceiverPort>,
-        registrations: Vec<ExchangeReceiverRegistration>,
-        cleanup_should_fail: bool,
-        construction_stop: Option<ReceiverInputConstructionStopOwner>,
-    ) -> Result<Option<Self>, LocalTaskLaunchError> {
-        if registrations.is_empty() {
-            return Ok(None);
-        }
-        // One fixed observer slot per original receiver. The same admitted
-        // input-construction owner pays its actual metadata, not another Work
-        // or a copied stream-facts table. Its lifetime outlasts all these pins.
-        let first = registrations
-            .first()
-            .expect("nonempty original receiver set");
-        let storage = first
-            .creation_factory
-            .begin_typed_construction(&first.expected_chunk_schema)
-            .map_err(registration_error)?;
-        let layout = std::alloc::Layout::array::<(
-            ExchangeReceiverKey,
-            crate::runtime::exchange::ExchangeReceiverCloseObserver,
-        )>(registrations.len())
-        .map_err(|_| {
-            registration_error(crate::exec::pipeline::operator::ConstructionFailure::from(
-                novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic,
-            ))
-        })?;
-        storage.request(layout).map_err(registration_error)?;
-        let mut close_observers = Vec::new();
-        close_observers
-            .try_reserve_exact(registrations.len())
-            .map_err(|source| {
-                registration_error(super::ExecutionFailure::from_domain(
-                    novarocks_functions::allocation_failure::AllocationRefusal::new(
-                        "reserve original exchange close observers",
-                        source,
-                    ),
-                ))
-            })?;
-        if close_observers.capacity() > registrations.len() {
-            return Err(registration_error(
-                crate::exec::pipeline::operator::ConstructionFailure::InvalidSource(
-                    "exchange observer metadata exceeds its admitted layout".into(),
-                ),
-            ));
-        }
-        let mut registration = Self {
-            port,
-            keys: Vec::with_capacity(registrations.len()),
-            close_observers,
-            _close_observer_storage: storage.storage_lifetime(),
-            active: true,
-            cleanup_should_fail,
-            construction_stop,
-        };
-        for entry in registrations {
-            let key = entry.key;
-            let observer = match registration.port.register_with_close_observer(entry) {
-                Ok(observer) => observer,
-                Err(error) => {
-                    let diagnostics = registration.rollback().err().into_iter().collect();
-                    return Err(registration_error(error).with_cleanup_diagnostics(diagnostics));
-                }
-            };
-            registration.keys.push(key);
-            registration.close_observers.push((key, observer));
-        }
-        Ok(Some(registration))
-    }
-
-    fn rollback(&mut self) -> super::ExecutionResult<()> {
-        self.stop_construction(novarocks_functions::KernelFailure::Cancelled.into());
-        if self.active {
-            for key in self.keys.drain(..).rev() {
-                self.port.cancel(key);
-            }
-            self.active = false;
-        }
-        if self.cleanup_should_fail {
-            self.cleanup_should_fail = false;
-            return Err(super::ExecutionFailure::from_domain(
-                InjectedCleanupFailure(ResourceKind::Exchange),
-            ));
-        }
-        Ok(())
-    }
-
-    fn finish_success(&mut self) {
-        self.stop_construction(novarocks_functions::KernelFailure::Cancelled.into());
-        if self.active {
-            for key in self.keys.drain(..).rev() {
-                self.port.remove(key);
-            }
-            self.active = false;
-        }
-        self.cleanup_should_fail = false;
-    }
-
-    fn finish_cancelled(&mut self, failed: bool) {
-        self.stop_construction(novarocks_functions::KernelFailure::Cancelled.into());
-        if self.active {
-            for key in self.keys.drain(..).rev() {
-                if failed {
-                    self.port.cancel_failed(key);
-                } else {
-                    self.port.cancel(key);
-                }
-            }
-            self.active = false;
-        }
-        self.cleanup_should_fail = false;
-    }
-
-    fn stop_construction(&self, cause: super::ExecutionFailure) {
-        if let Some(stop) = &self.construction_stop {
-            stop.stop(cause);
-        }
-    }
-}
-
-impl Drop for ExchangeRegistration {
-    fn drop(&mut self) {
-        let _ = self.rollback();
-    }
-}
-
-/// The original receiver registration, moved to its application's retirement gate.
+/// The receive endpoints of one Task's inputs, closed by its execution job.
 ///
-/// Dropping an uncompleted or rolled-back task cancels its original receivers.
-/// A raw successful terminal fact selects the original success removal instead.
-/// This capability is deliberately not cloneable.
-pub struct ExchangeReceiverRetirement {
-    registration: ExchangeRegistration,
-    disposition: ExchangeRetirementDisposition,
+/// Dropping them unclosed stops them as a failure: nothing decided that their
+/// Task ended normally.
+pub struct TaskExchangeEndpoints {
+    endpoints: Box<[Arc<ExchangeReceiveEndpoint>]>,
+    /// Taken by the close.
+    construction: Option<ReceiverInputConstructionStopOwner>,
 }
 
-#[derive(Clone, Copy)]
-enum ExchangeRetirementDisposition {
-    Cancel,
-    Fail,
-    Remove,
-}
-
-impl ExchangeReceiverRetirement {
-    /// Read this exact original registration, including after kernel cancel
-    /// removed its route. These facts never authorize normal close by themselves.
-    pub fn stream_close_facts(
-        &self,
-        key: ExchangeReceiverKey,
-        expected: &[novarocks_execution_types::ExchangeStreamIdentity],
-    ) -> Result<
-        Vec<novarocks_execution_types::ExchangeStreamClose>,
-        crate::runtime::exchange::ExchangeFailure,
-    > {
-        let observer = self
-            .registration
-            .close_observers
-            .iter()
-            .find(|(actual, _)| *actual == key)
-            .map(|(_, observer)| observer)
-            .ok_or_else(crate::runtime::exchange::ExchangeFailure::receiver_unavailable)?;
-        observer.stream_close_facts(expected)
-    }
-    /// Record the kernel's fact before publishing task convergence. This does
-    /// not remove or cancel a receiver; the application's gate still owns that.
-    pub fn record_terminal(&mut self, fact: &super::LocalTaskTerminalFact) {
-        self.disposition = match fact.outcome() {
-            super::LocalTaskOutcome::Succeeded => ExchangeRetirementDisposition::Remove,
-            super::LocalTaskOutcome::Failed(error) => {
-                if self.registration.construction_stop.is_some() {
-                    self.stop_construction(error.cause().clone());
-                }
-                ExchangeRetirementDisposition::Fail
-            }
-            super::LocalTaskOutcome::Cancelled { .. } => ExchangeRetirementDisposition::Cancel,
-        };
-    }
-
-    /// The application fenced the original exact route before taking this
-    /// ownership, including when a NodeExecution abort stopped the Task.
-    pub fn record_failure_stop(&mut self) {
-        self.disposition = ExchangeRetirementDisposition::Fail;
-    }
-
-    /// Stop construction on a real failure or abort without retiring ingress.
-    pub fn stop_construction(&self, cause: super::ExecutionFailure) {
-        self.registration.stop_construction(cause);
-    }
-
-    /// Move the unique live source owner after the application has fenced
-    /// actual ingress borrowers. This is metadata transfer only: it neither
-    /// closes the signal nor destroys a source or registration. The original
-    /// supervised host must call close_after_ingress and dispose the returned
-    /// source outside that fence and all other dependency locks. Keys and the
-    /// original success/cancellation disposition remain with this registration.
-    pub fn take_construction_stop(&mut self) -> Option<ReceiverInputConstructionStopOwner> {
-        self.registration.construction_stop.take()
-    }
-
-    /// Retire synchronously while the caller holds its original inbound gate.
-    pub fn retire(self) {
-        drop(self);
-    }
-}
-
-impl Drop for ExchangeReceiverRetirement {
-    fn drop(&mut self) {
-        match self.disposition {
-            ExchangeRetirementDisposition::Remove => self.registration.finish_success(),
-            ExchangeRetirementDisposition::Cancel => self.registration.finish_cancelled(false),
-            ExchangeRetirementDisposition::Fail => self.registration.finish_cancelled(true),
+impl TaskExchangeEndpoints {
+    pub(crate) fn new(
+        endpoints: Vec<Arc<ExchangeReceiveEndpoint>>,
+        construction: ReceiverInputConstructionStopOwner,
+    ) -> Self {
+        Self {
+            endpoints: endpoints.into_boxed_slice(),
+            construction: Some(construction),
         }
+    }
+
+    pub fn endpoints(&self) -> &[Arc<ExchangeReceiveEndpoint>] {
+        &self.endpoints
+    }
+
+    /// Interrupt decoding on a failure or abort without closing the inputs.
+    pub fn stop_construction(&self, cause: super::ExecutionFailure) {
+        if let Some(construction) = &self.construction {
+            construction.stop(cause);
+        }
+    }
+
+    /// Close every input. This destroys queued data and decode material, so it
+    /// belongs in the job's blocking cleanup, after the source operators left.
+    pub fn close(mut self, how: EndpointClose) {
+        self.shut(how);
+    }
+
+    fn shut(&mut self, how: EndpointClose) {
+        for endpoint in std::mem::take(&mut self.endpoints) {
+            endpoint.shut(how);
+        }
+        if let Some(construction) = self.construction.take() {
+            drop(construction.close_after_ingress());
+        }
+    }
+}
+
+impl Drop for TaskExchangeEndpoints {
+    fn drop(&mut self) {
+        self.shut(EndpointClose::FailureStop);
     }
 }
 
 pub(crate) struct LocalTaskResources {
-    exchange_receiver_port: Option<Arc<dyn ExchangeReceiverPort>>,
-    exchange: Option<ExchangeRegistration>,
+    exchange: Option<TaskExchangeEndpoints>,
     cleanup_faults: ResourceCleanupFaults,
     query_task: Option<crate::runtime::node_execution_resources::NodeExecutionTaskGuard>,
 }
 
 impl LocalTaskResources {
-    pub(crate) fn new(
-        exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
-        cleanup_faults: ResourceCleanupFaults,
-    ) -> Self {
+    pub(crate) fn new(cleanup_faults: ResourceCleanupFaults) -> Self {
         Self {
-            exchange_receiver_port: Some(exchange_receiver_port),
             exchange: None,
             cleanup_faults,
             query_task: None,
@@ -346,54 +154,38 @@ impl LocalTaskResources {
         self.query_task = guard;
     }
 
-    pub(crate) fn acquire_compiled_exchange(
-        &mut self,
-        registrations: Vec<ExchangeReceiverRegistration>,
-        construction_stop: Option<ReceiverInputConstructionStopOwner>,
-    ) -> Result<(), LocalTaskLaunchError> {
-        self.exchange = ExchangeRegistration::acquire_registrations(
-            Arc::clone(
-                self.exchange_receiver_port
-                    .as_ref()
-                    .expect("preparing receiver factory"),
-            ),
-            registrations,
-            self.cleanup_faults.should_fail(ResourceKind::Exchange),
-            construction_stop,
-        )?;
-        Ok(())
+    pub(crate) fn hold_exchange(&mut self, endpoints: TaskExchangeEndpoints) {
+        self.exchange = Some(endpoints);
     }
 
-    pub(crate) fn take_exchange_retirement(&mut self) -> Option<ExchangeReceiverRetirement> {
-        self.exchange
-            .take()
-            .map(|registration| ExchangeReceiverRetirement {
-                registration,
-                disposition: ExchangeRetirementDisposition::Cancel,
-            })
+    pub(crate) fn take_exchange_endpoints(&mut self) -> Option<TaskExchangeEndpoints> {
+        self.exchange.take()
     }
 
-    /// The execution job owns every remaining registration. A receiver
-    /// transferred to the inbound gate is absent here until that gate retires.
+    /// The execution job owns every remaining resource. Endpoints it took are
+    /// absent here; the job closes them itself.
     pub(crate) fn retire(&mut self, outcome: &super::LocalTaskOutcome) {
         use super::LocalTaskOutcome;
-        if let Some(mut exchange) = self.exchange.take() {
-            match outcome {
-                LocalTaskOutcome::Succeeded => exchange.finish_success(),
-                LocalTaskOutcome::Failed(_) => exchange.finish_cancelled(true),
-                LocalTaskOutcome::Cancelled { .. } => exchange.finish_cancelled(false),
-            }
+        if let Some(exchange) = self.exchange.take() {
+            exchange.close(match outcome {
+                LocalTaskOutcome::Failed(_) => EndpointClose::FailureStop,
+                LocalTaskOutcome::Succeeded | LocalTaskOutcome::Cancelled { .. } => {
+                    EndpointClose::Normal
+                }
+            });
         }
-        drop(self.exchange_receiver_port.take());
         drop(self.query_task.take());
     }
 
     pub(crate) fn rollback(&mut self) -> Vec<super::ExecutionFailure> {
         let mut diagnostics = Vec::new();
-        if let Some(mut exchange) = self.exchange.take()
-            && let Err(error) = exchange.rollback()
-        {
-            diagnostics.push(error);
+        if let Some(exchange) = self.exchange.take() {
+            exchange.close(EndpointClose::FailureStop);
+            if self.cleanup_faults.should_fail(ResourceKind::Exchange) {
+                diagnostics.push(super::ExecutionFailure::from_domain(
+                    InjectedCleanupFailure(ResourceKind::Exchange),
+                ));
+            }
         }
         diagnostics
     }
@@ -405,233 +197,45 @@ impl Drop for LocalTaskResources {
     }
 }
 
-fn registration_error(
-    cause: impl Into<crate::runtime::task::ExecutionFailure>,
-) -> LocalTaskLaunchError {
-    LocalTaskLaunchError::from_failure(
-        LocalTaskLaunchStage::Register,
-        LocalTaskLaunchErrorKind::ResourceUnavailable,
-        cause.into(),
-    )
-}
-
 #[cfg(test)]
 mod receiver_construction_tests {
     use super::*;
-    use crate::exec::chunk::{ChunkSchemaRef, typed_fixture};
-    use crate::exec::pipeline::operator::input_construction::{
-        try_receiver_input_construction_factory, try_runtime_input_construction_factory,
-    };
+    use crate::exec::pipeline::operator::input_construction::try_receiver_input_construction_factory;
     use crate::exec::pipeline::operator::{ConstructionFailure, InputConstructionFactory};
-    use crate::runtime::execution_runtime::test_execution_runtime;
+    use crate::runtime::exchange::{ExchangeEndpointFactory, endpoint::fixture};
     use crate::runtime::runtime_state::RuntimeErrorState;
-    use crate::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort;
-    use crate::runtime::task::{
-        ExecutionFailure, LocalTaskExecutionError, LocalTaskExecutionErrorKind, LocalTaskOutcome,
-        LocalTaskTerminalFact, TaskCancelDetail,
-    };
-    use novarocks_execution_types::QueryId;
+    use crate::runtime::task::ExecutionFailure;
+    use novarocks_failure_types::FailureProjection;
 
-    fn typed_schema(factory: &dyn InputConstructionFactory) -> ChunkSchemaRef {
-        let declaration =
-            typed_fixture::layout(Arc::new(arrow::datatypes::Schema::empty()), &[], &[]);
-        factory.create_compiled_chunk_schema(&declaration).unwrap()
+    fn endpoints(
+        tracker: &Arc<LayoutProbe>,
+    ) -> (TaskExchangeEndpoints, Arc<dyn InputConstructionFactory>) {
+        tracker.reject_above(1024 * 1024);
+        let (factory, stop) = try_receiver_input_construction_factory(
+            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
+            tracker.clone(),
+            Arc::new(RuntimeErrorState::default()),
+        )
+        .unwrap();
+        let (mut input, _) = fixture::input(crate::runtime::exchange::test_task(), 1, 1);
+        input.creation_factory = factory.clone();
+        let endpoint = ExchangeEndpointFactory::default().create(input).unwrap();
+        (TaskExchangeEndpoints::new(vec![endpoint], stop), factory)
     }
 
-    fn entry(
-        key: ExchangeReceiverKey,
-        schema: &ChunkSchemaRef,
-        factory: &Arc<dyn InputConstructionFactory>,
-    ) -> ExchangeReceiverRegistration {
-        ExchangeReceiverRegistration {
-            key,
-            expected_senders: 1,
-            wire_chunk_schema: schema.clone(),
-            expected_chunk_schema: schema.clone(),
-            column_binding: ExchangeColumnBinding::Positional,
-            creation_factory: factory.clone(),
-        }
-    }
-
-    // A duplicate is the real registry's supported refusal, not a fabricated
-    // register failure. Protect prefix rollback and original primary/secondary
-    // diagnostics using exact typed creators and independent existing keys.
-    // This owner-local fixture needs no service, controller or timing gate.
+    // A normal quiesce cannot end the construction of data the Task may still
+    // read, while an originating failure must reach the decoder with its cause.
+    // The endpoint itself stays open until the job closes it.
     #[test]
-    fn receiver_construction_registration_duplicate_rolls_back_only_its_successful_prefix() {
-        for has_prefix in [false, true] {
-            let runtime = test_execution_runtime();
-            let port: Arc<dyn ExchangeReceiverPort> =
-                Arc::new(ExecutionRuntimeExchangeReceiverPort::new(runtime));
-            let existing_tracker = LayoutProbe::new("existing receiver declarations");
-            existing_tracker.reject_above(1024 * 1024);
-            let existing_factory = try_runtime_input_construction_factory(
-                crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-                existing_tracker.clone(),
-                Arc::new(RuntimeErrorState::default()),
-            )
-            .unwrap();
-            let existing_schema = typed_schema(existing_factory.as_ref());
-            let task = crate::runtime::exchange::test_task();
-            let prefix = ExchangeReceiverKey { task, node_id: 1 };
-            let conflict = ExchangeReceiverKey { task, node_id: 2 };
-            let sibling = ExchangeReceiverKey { task, node_id: 3 };
-            port.register(entry(conflict, &existing_schema, &existing_factory))
-                .unwrap();
-            port.register(entry(sibling, &existing_schema, &existing_factory))
-                .unwrap();
-            let before_conflict = port.snapshot(conflict).unwrap();
-            let before_sibling = port.snapshot(sibling).unwrap();
-
-            let tracker = LayoutProbe::new("candidate receiver declarations");
-            tracker.reject_above(1024 * 1024);
-            let (factory, stop) = try_receiver_input_construction_factory(
-                crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-                tracker.clone(),
-                Arc::new(RuntimeErrorState::default()),
-            )
-            .unwrap();
-            let schema = typed_schema(factory.as_ref());
-            let mut registrations = Vec::new();
-            if has_prefix {
-                registrations.push(entry(prefix, &schema, &factory));
-            }
-            registrations.push(entry(conflict, &schema, &factory));
-            let result = ExchangeRegistration::acquire_registrations(
-                port.clone(),
-                registrations,
-                has_prefix,
-                Some(stop),
-            );
-            let error = match result {
-                Err(error) => error,
-                Ok(_) => panic!("the original registry must refuse its already registered key"),
-            };
-            assert_eq!(error.stage(), LocalTaskLaunchStage::Register);
-            // Launch kind records the acquisition phase; the actual registry
-            // author, not this coarse envelope, owns semantic classification.
-            assert_eq!(error.kind(), LocalTaskLaunchErrorKind::ResourceUnavailable);
-            let fact = novarocks_failure_types::FailureProjection::failure_fact(error.cause());
-            assert_eq!(
-                fact.class(),
-                novarocks_failure_types::FailureClass::Invariant
-            );
-            assert_eq!(
-                fact.reason().domain(),
-                novarocks_failure_types::domain::EXCHANGE.get()
-            );
-            assert_eq!(fact.reason().code(), 100);
-            assert_eq!(
-                error.detail(),
-                format!(
-                    "exchange receiver already registered: task={} node_id=2",
-                    task,
-                )
-            );
-            if has_prefix {
-                assert_eq!(
-                    error
-                        .cleanup_diagnostics()
-                        .iter()
-                        .map(|cause| cause.detail())
-                        .collect::<Vec<_>>(),
-                    &["injected exchange registration cleanup failure"]
-                );
-                assert!(port.snapshot(prefix).is_none());
-                let refused = match port.receiver_pin(prefix, 1) {
-                    Err(error) => error,
-                    Ok(_) => panic!("the cancelled prefix cannot acquire a receiver handle"),
-                };
-                let fact = novarocks_failure_types::FailureProjection::failure_fact(&refused);
-                assert_eq!(fact.class(), novarocks_failure_types::FailureClass::Control);
-                assert_eq!(fact.reason().code(), 102);
-            } else {
-                assert!(error.cleanup_diagnostics().is_empty());
-            }
-            for (key, before) in [(conflict, before_conflict), (sibling, before_sibling)] {
-                let after = port
-                    .snapshot(key)
-                    .expect("a preexisting receiver must survive another owner's rollback");
-                assert_eq!(after.expected_senders, before.expected_senders);
-                assert_eq!(after.finished_senders, before.finished_senders);
-                assert_eq!(after.queued_chunks, before.queued_chunks);
-                assert_eq!(after.queued_rows, before.queued_rows);
-                assert_eq!(after.canceled, before.canceled);
-                assert!(!after.canceled);
-                assert!(port.receiver_pin(key, 1).is_ok());
-            }
-            let cancelled: ExecutionFailure = novarocks_functions::KernelFailure::Cancelled.into();
-            assert_eq!(
-                factory.observe_input_work(0).unwrap_err(),
-                ConstructionFailure::Caller(Box::new(cancelled))
-            );
-            drop(schema);
-            drop(factory);
-            assert_eq!(
-                tracker.current(),
-                0,
-                "the refused owner's actual creator aliases have exited"
-            );
-            port.remove(conflict);
-            port.remove(sibling);
-            drop(existing_schema);
-            drop(existing_factory);
-            assert_eq!(existing_tracker.current(), 0);
-        }
-    }
-
-    // Raw cancellation includes normal Quiesce and cannot end DATA creation;
-    // an originating failure must carry its exact typed cause immediately.
-    // The real registration remains installed until the original guard retires.
-    #[test]
-    fn receiver_construction_retirement_preserves_raw_cancel_and_original_failed_cause() {
+    fn inputs_keep_decoding_until_their_close_or_the_original_failure() {
         for failed in [false, true] {
-            let runtime = test_execution_runtime();
-            let port: Arc<dyn ExchangeReceiverPort> =
-                Arc::new(ExecutionRuntimeExchangeReceiverPort::new(runtime));
             let tracker = LayoutProbe::new("receiver terminal control");
-            tracker.reject_above(1024 * 1024);
-            let (factory, stop) = try_receiver_input_construction_factory(
-                crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-                tracker.clone(),
-                Arc::new(RuntimeErrorState::default()),
-            )
-            .unwrap();
-            let schema = typed_schema(factory.as_ref());
-            let instance = UniqueId::new(85_101, i64::from(failed));
-            let task = crate::runtime::exchange::test_task();
-            let key = ExchangeReceiverKey { task, node_id: 1 };
-            let registration = ExchangeRegistration::acquire_registrations(
-                port.clone(),
-                vec![entry(key, &schema, &factory)],
-                false,
-                Some(stop),
-            )
-            .unwrap()
-            .unwrap();
-            let mut retirement = ExchangeReceiverRetirement {
-                registration,
-                disposition: ExchangeRetirementDisposition::Cancel,
-            };
+            let (inputs, factory) = endpoints(&tracker);
+            let endpoint = inputs.endpoints()[0].clone();
             let original: ExecutionFailure =
                 novarocks_functions::KernelFailure::DeadlineExceeded.into();
-            let outcome = if failed {
-                LocalTaskOutcome::Failed(LocalTaskExecutionError::from_failure(
-                    LocalTaskExecutionErrorKind::Pipeline,
-                    original.clone(),
-                ))
-            } else {
-                LocalTaskOutcome::Cancelled {
-                    reason: TaskCancelDetail::new("normal quiesce"),
-                }
-            };
-            retirement.record_terminal(&LocalTaskTerminalFact::new(
-                QueryId::new(85_100, 1),
-                instance,
-                outcome,
-                None,
-            ));
             if failed {
+                inputs.stop_construction(original.clone());
                 assert_eq!(
                     factory.observe_input_work(1).unwrap_err(),
                     ConstructionFailure::Caller(Box::new(original.clone()))
@@ -639,30 +243,33 @@ mod receiver_construction_tests {
             } else {
                 factory.observe_input_work(1).unwrap();
             }
-            assert!(
-                port.snapshot(key).is_some(),
-                "a terminal fact alone cannot delete ingress"
-            );
-            retirement.retire();
-            assert!(port.snapshot(key).is_none());
-            let stopped = if failed {
-                original
+            assert!(endpoint.consumer().is_ok(), "only a close ends the input");
+            inputs.close(if failed {
+                EndpointClose::FailureStop
             } else {
-                novarocks_functions::KernelFailure::Cancelled.into()
+                EndpointClose::Normal
+            });
+            assert_eq!(endpoint.is_normally_closed(), !failed);
+            assert!(endpoint.consumer().is_err());
+            let ConstructionFailure::Caller(stopped) = factory.observe_input_work(1).unwrap_err()
+            else {
+                panic!("a closed input stops its decoder with a typed cause")
             };
             assert_eq!(
-                factory.observe_input_work(1).unwrap_err(),
-                ConstructionFailure::Caller(Box::new(stopped))
+                stopped.failure_fact().evidence(),
+                novarocks_failure_types::FailureEvidence::StopObservation
             );
-            drop(schema);
             drop(factory);
-            assert_eq!(tracker.current(), 0);
+            assert_eq!(
+                tracker.current(),
+                0,
+                "a closed endpoint holds no decode material"
+            );
         }
     }
 
     #[test]
-    fn receiver_source_owner_moves_without_retiring_registration_or_its_original_cause() {
-        use novarocks_failure_types::FailureProjection;
+    fn the_original_failure_exits_only_after_every_input_closed() {
         use std::sync::{
             Weak,
             atomic::{AtomicUsize, Ordering},
@@ -673,7 +280,7 @@ mod receiver_construction_tests {
         }
         impl std::fmt::Debug for Source {
             fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                f.write_str("original receiver retirement source")
+                f.write_str("original receiver stop source")
             }
         }
         impl std::fmt::Display for Source {
@@ -704,127 +311,19 @@ mod receiver_construction_tests {
                 self.drops.fetch_add(1, Ordering::SeqCst);
             }
         }
-        let runtime = test_execution_runtime();
-        let port: Arc<dyn ExchangeReceiverPort> =
-            Arc::new(ExecutionRuntimeExchangeReceiverPort::new(runtime));
-        let tracker = LayoutProbe::new("receiver detached source");
-        tracker.reject_above(1024 * 1024);
-        let (factory, stop) = try_receiver_input_construction_factory(
-            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            tracker.clone(),
-            Arc::new(RuntimeErrorState::default()),
-        )
-        .unwrap();
-        let schema = typed_schema(factory.as_ref());
-        let key = ExchangeReceiverKey {
-            task: crate::runtime::exchange::test_task(),
-            node_id: 1,
-        };
-        let registration = ExchangeRegistration::acquire_registrations(
-            port.clone(),
-            vec![entry(key, &schema, &factory)],
-            false,
-            Some(stop),
-        )
-        .unwrap()
-        .unwrap();
-        let mut retirement = ExchangeReceiverRetirement {
-            registration,
-            disposition: ExchangeRetirementDisposition::Cancel,
-        };
+        let tracker = LayoutProbe::new("receiver stop source");
+        let (inputs, factory) = endpoints(&tracker);
+        let endpoint = inputs.endpoints()[0].clone();
         let drops = Arc::new(AtomicUsize::new(0));
-        let original = ExecutionFailure::from_domain(Source {
+        inputs.stop_construction(ExecutionFailure::from_domain(Source {
             factory: Arc::downgrade(&factory),
             drops: drops.clone(),
-        });
-        let early_alias = original.clone();
-        retirement.record_terminal(&LocalTaskTerminalFact::new(
-            QueryId::new(85_102, 1),
-            UniqueId::new(85_102, 1),
-            LocalTaskOutcome::Failed(LocalTaskExecutionError::from_failure(
-                LocalTaskExecutionErrorKind::Pipeline,
-                original.clone(),
-            )),
-            None,
-        ));
-        let owner = retirement.take_construction_stop().unwrap();
-        assert!(retirement.take_construction_stop().is_none());
-        assert_eq!(retirement.registration.keys, vec![key]);
-        assert!(retirement.registration.active);
-        assert!(port.snapshot(key).is_some());
+        }));
+        assert!(endpoint.consumer().is_ok());
         assert_eq!(drops.load(Ordering::SeqCst), 0);
-        let detached = owner.close_after_ingress().unwrap();
-        assert!(detached.same_occurrence(&original));
-        assert!(factory.observe_input_work(1).is_err());
-        drop(detached);
-        drop(original);
-        assert_eq!(
-            drops.load(Ordering::SeqCst),
-            0,
-            "the real early source alias remains"
-        );
-        drop(early_alias);
+        inputs.close(EndpointClose::FailureStop);
         assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert!(
-            port.snapshot(key).is_some(),
-            "source disposal does not remove ingress"
-        );
-        retirement.retire();
-        assert!(port.snapshot(key).is_none());
         assert!(factory.observe_input_work(1).is_err());
-        drop(schema);
-        drop(factory);
-        assert_eq!(tracker.current(), 0);
-    }
-
-    #[test]
-    fn taking_receiver_source_owner_preserves_original_success_disposition() {
-        let runtime = test_execution_runtime();
-        let port: Arc<dyn ExchangeReceiverPort> =
-            Arc::new(ExecutionRuntimeExchangeReceiverPort::new(runtime));
-        let tracker = LayoutProbe::new("successful receiver detached source");
-        tracker.reject_above(1024 * 1024);
-        let (factory, stop) = try_receiver_input_construction_factory(
-            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            tracker.clone(),
-            Arc::new(RuntimeErrorState::default()),
-        )
-        .unwrap();
-        let schema = typed_schema(factory.as_ref());
-        let key = ExchangeReceiverKey {
-            task: crate::runtime::exchange::test_task(),
-            node_id: 1,
-        };
-        let registration = ExchangeRegistration::acquire_registrations(
-            port.clone(),
-            vec![entry(key, &schema, &factory)],
-            false,
-            Some(stop),
-        )
-        .unwrap()
-        .unwrap();
-        let mut retirement = ExchangeReceiverRetirement {
-            registration,
-            disposition: ExchangeRetirementDisposition::Cancel,
-        };
-        retirement.record_terminal(&LocalTaskTerminalFact::new(
-            QueryId::new(85_102, 2),
-            UniqueId::new(85_102, 2),
-            LocalTaskOutcome::Succeeded,
-            None,
-        ));
-        let owner = retirement.take_construction_stop().unwrap();
-        assert!(matches!(
-            retirement.disposition,
-            ExchangeRetirementDisposition::Remove
-        ));
-        assert_eq!(retirement.registration.keys, vec![key]);
-        assert!(owner.close_after_ingress().is_none());
-        assert!(port.snapshot(key).is_some());
-        retirement.retire();
-        assert!(port.snapshot(key).is_none());
-        assert!(factory.observe_input_work(1).is_err());
-        drop(schema);
         drop(factory);
         assert_eq!(tracker.current(), 0);
     }

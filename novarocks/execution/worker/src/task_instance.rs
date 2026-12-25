@@ -18,15 +18,12 @@
 //! Project the runtime instance from the deployment and established options.
 //! Compiled scans and outputs are bound separately during preparation.
 
-use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::query_options::QueryOptions;
-use novarocks_execution::runtime::task::{
-    ExchangeInputAssignment, ExchangeInputAssignments, TaskKey,
-};
-use novarocks_execution_types::FragmentSinkKind;
+use novarocks_execution::runtime::task::{ExchangeInputAssignments, TaskKey};
 use novarocks_execution_types::QueryId;
 use novarocks_execution_types::task_execution::descriptor::TaskDescriptor;
 
@@ -45,30 +42,7 @@ pub struct RpcTaskInstanceInput {
 pub fn project_task_instance(
     descriptor: &TaskDescriptor,
     query_options: QueryOptions,
-    sink_kind: FragmentSinkKind,
 ) -> RpcTaskInstanceInput {
-    // The complete inbound source set is the sender count; the topology froze
-    // it once, so there is no second count to reconcile it with.
-    let exchange_inputs = descriptor
-        .topology()
-        .inbound()
-        .iter()
-        .map(|inbound| {
-            let senders = NonZeroUsize::new(inbound.sources().len())
-                .expect("a validated inbound exchange node has sources");
-            let assignment = ExchangeInputAssignment::new(senders);
-            let assignment = if sink_kind == FragmentSinkKind::Result
-                && inbound.delivery()
-                    == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
-            {
-                assignment.with_source_roster(std::sync::Arc::from(inbound.sources()))
-            } else {
-                assignment
-            };
-            (inbound.node_id(), assignment)
-        })
-        .collect::<BTreeMap<_, _>>();
-
     let identity = descriptor.identity();
     RpcTaskInstanceInput {
         query_id: identity.query_execution_id().query_id(),
@@ -76,6 +50,8 @@ pub fn project_task_instance(
         task_key: TaskKey::new(descriptor.task_key()),
         query_options,
         pipeline_dop: descriptor.pipeline_dop(),
-        exchange_inputs: ExchangeInputAssignments::new(exchange_inputs),
+        exchange_inputs: ExchangeInputAssignments::new(Arc::clone(
+            descriptor.topology().inbound_index(),
+        )),
     }
 }

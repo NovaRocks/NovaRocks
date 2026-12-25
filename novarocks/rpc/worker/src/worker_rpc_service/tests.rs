@@ -26,8 +26,7 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
     use arrow::array::Int64Array;
     use bytes::Bytes;
     use novarocks_execution::exec::chunk::Chunk;
-    use novarocks_execution::runtime::exchange::ExchangePopResult;
-    use novarocks_execution::runtime::task::io::ExchangeReceiverPort;
+    use novarocks_execution::runtime::exchange::{EndpointClose, ExchangePopResult};
     use novarocks_execution_types::ExchangeDeliveryRequirement;
     use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeAdmissionVerdict;
     use novarocks_resource_api::stop::StopSource;
@@ -41,7 +40,7 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
 
     let fixture = real_unit_receiver_fixture(ExchangeDeliveryRequirement::MustDrain);
     let stream = fixture.stream;
-    let receiver = fixture.port.receiver_pin(fixture.key, 1).unwrap();
+    let receiver = fixture.endpoint.consumer().unwrap();
     let chunk = Chunk::try_new_with_columns(
         real_unit_schema(fixture.factory.as_ref(), arrow::datatypes::DataType::Int64),
         vec![Arc::new(Int64Array::from(vec![7, 42]))],
@@ -213,6 +212,7 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
         let flow = fixture
             .execution
             .exchange_registry()
+            .factory()
             .try_flow_snapshot()
             .unwrap();
         assert_eq!(flow.granted_not_received_bytes, unit.wire_bytes);
@@ -236,12 +236,13 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
             fixture
                 .execution
                 .exchange_registry()
+                .factory()
                 .try_flow_snapshot()
                 .unwrap()
                 .granted_not_received_bytes,
             unit.wire_bytes,
         );
-        assert!(receiver.consume_unit_for_fixture(1).unwrap().is_none());
+        assert!(receiver.consume_unit_for_fixture().unwrap().is_none());
         release.send(()).unwrap();
         job.await.unwrap().unwrap();
 
@@ -256,7 +257,7 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
                 facts: facts(1, unit.wire_bytes),
             }
         );
-        let Some(ExchangePopResult::Chunk(chunk)) = receiver.consume_unit_for_fixture(1).unwrap()
+        let Some(ExchangePopResult::Chunk(chunk)) = receiver.consume_unit_for_fixture().unwrap()
         else {
             panic!("the granted unit must reach the receiver");
         };
@@ -269,11 +270,11 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
                 .collect::<Vec<_>>(),
             [Some(7), Some(42)]
         );
-        assert!(receiver.consume_unit_for_fixture(1).unwrap().is_none());
+        assert!(receiver.consume_unit_for_fixture().unwrap().is_none());
     })
     .await;
     drop(release);
-    fixture.port.cancel(fixture.key);
+    fixture.endpoint.shut(EndpointClose::FailureStop);
     data.stop().unwrap();
     assert!(
         matches!(jobs.try_submit("exchange_unit",std::time::Instant::now()+Duration::from_secs(1)),Err(status) if status.code()==tonic::Code::Unavailable)

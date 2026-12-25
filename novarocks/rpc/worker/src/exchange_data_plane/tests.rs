@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_execution::runtime::task::io::UnavailableExchangeReceiverPort;
+use crate::exchange_grant_subscription::tests::RefusingPort;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::exchange_unit_codec as codec;
 
@@ -39,7 +39,7 @@ fn request() -> codec::DecodedExchangeUnitFrame {
 }
 fn plane(frame: &codec::DecodedExchangeUnitFrame) -> RpcExchangeDataPlane {
     RpcExchangeDataPlane::new(
-        Arc::new(UnavailableExchangeReceiverPort),
+        Arc::new(RefusingPort),
         TaskInboundCapabilities::new(),
         frame.stream.destination().worker_process_id(),
     )
@@ -214,7 +214,7 @@ fn authenticated_pair_cannot_substitute_another_backend_or_reused_destination() 
         tonic::Code::PermissionDenied
     );
     let wrong = RpcExchangeDataPlane::new(
-        Arc::new(UnavailableExchangeReceiverPort),
+        Arc::new(RefusingPort),
         TaskInboundCapabilities::new(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );

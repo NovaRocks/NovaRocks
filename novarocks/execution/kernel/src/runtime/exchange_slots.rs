@@ -15,40 +15,28 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Cumulative receive credit and independent Unit storage for one exact Exchange input.
+//! The credit window and Unit queue of one receive endpoint.
 
 // Design: ADR-0311 (docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)
 
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::atomic::Ordering;
 
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::ordered_retained_stream::exchange::{
-    ExchangeAdmissionVerdict, ExchangeBacklog, ExchangeCreditPrefix, ExchangeEnd,
-    ExchangeReceiptError, ExchangeStreamFacts, ExchangeUnitCloseDisposition, ExchangeUnitRange,
-    ExchangeUnitSequence,
+    ExchangeBacklog, ExchangeCreditPrefix, ExchangeEnd, ExchangeReceiptError, ExchangeStreamFacts,
+    ExchangeUnitCloseDisposition, ExchangeUnitRange, ExchangeUnitSequence,
 };
-use novarocks_execution_types::{
-    ExchangeInputOrder, ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskIdentity,
-};
-use novarocks_memory::lane::LaneShards;
+use novarocks_execution_types::{ExchangeInputOrder, ExchangeSource, ExchangeStreamIdentity};
 
-use super::exchange::ExchangeFailure;
-use super::exchange::online_unit::{AlignedExchangeUnit, ExchangeRecipe};
-use super::execution_runtime::ExchangeFlowLimits;
-use super::observable::Observable;
-use super::query_memory::QueryMemoryBinding;
-use super::task::io::exchange_receiver::ExchangeReceiverKey;
-use super::task::io::exchange_unit::{ExchangeStreamObservation, ExchangeUnitStateListener};
-use super::task_measurements::TaskExecutionMeasurements;
+use super::exchange::endpoint::{
+    Admission, EndpointState, ExchangeReceiveEndpoint, ExchangeRefusal, Gate, Intake,
+};
+use super::exchange::online_unit::AlignedExchangeUnit;
+use super::exchange::{ExchangeFailure, exchange_stopped};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ExchangeSlotError {
-    InvalidRegistration(&'static str),
-    DuplicateInstance(ExchangeReceiverKey),
-    UnknownStream(ExchangeStreamIdentity),
     ListenerAlreadyInstalled,
     Receipt(ExchangeReceiptError),
 }
@@ -62,16 +50,6 @@ impl From<ExchangeReceiptError> for ExchangeSlotError {
 impl fmt::Display for ExchangeSlotError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidRegistration(reason) => {
-                write!(f, "invalid exchange slot registration: {reason}")
-            }
-            Self::DuplicateInstance(key) => {
-                write!(f, "exchange slot instance is already registered: {key:?}")
-            }
-            Self::UnknownStream(stream) => write!(
-                f,
-                "exchange stream was not frozen for this instance: {stream:?}"
-            ),
             Self::ListenerAlreadyInstalled => {
                 f.write_str("exchange slot state listener is already installed")
             }
@@ -97,50 +75,6 @@ impl novarocks_failure_types::FailureProjection for ExchangeSlotError {
                 super::task::ExecutionReason::ExchangeStreamContract.reason(),
             ),
         }
-    }
-}
-
-/// All identities come from the frozen Task and route; counts cannot mint them.
-#[derive(Clone, Debug)]
-pub struct ExchangeSlotRegistration {
-    pub task: TaskIdentity,
-    pub node: FragmentNodeId,
-    pub streams: Vec<ExchangeStreamIdentity>,
-    pub grantable_unit_bytes: u64,
-    pub order: ExchangeInputOrder,
-}
-
-impl ExchangeSlotRegistration {
-    pub fn key(&self) -> ExchangeReceiverKey {
-        ExchangeReceiverKey {
-            task: self.task,
-            node_id: self.node.get(),
-        }
-    }
-
-    fn validate(&self) -> Result<(), ExchangeSlotError> {
-        if self.node.get() < 0 {
-            return Err(ExchangeSlotError::InvalidRegistration(
-                "the destination node must be nonnegative",
-            ));
-        }
-        if self.streams.is_empty() || self.grantable_unit_bytes == 0 {
-            return Err(ExchangeSlotError::InvalidRegistration(
-                "a frozen stream roster and positive unit limit are required",
-            ));
-        }
-        let mut seen = HashSet::new();
-        for stream in &self.streams {
-            if stream.destination() != self.task
-                || stream.destination_node() != self.node
-                || !seen.insert(*stream)
-            {
-                return Err(ExchangeSlotError::InvalidRegistration(
-                    "the stream roster must uniquely name this exact destination",
-                ));
-            }
-        }
-        Ok(())
     }
 }
 
@@ -291,6 +225,12 @@ impl Stream {
         })
     }
 
+    fn copying_index(&self, range: ExchangeUnitRange) -> Option<usize> {
+        self.units
+            .iter()
+            .position(|unit| unit.range == range && matches!(unit.phase, UnitPhase::Preparing))
+    }
+
     fn consumed(&self) -> bool {
         self.units.is_empty()
             && self
@@ -300,7 +240,7 @@ impl Stream {
 }
 
 #[derive(Default)]
-struct Window {
+pub(super) struct Window {
     streams: BTreeMap<ExchangeStreamIdentity, Stream>,
     last_grant: Option<ExchangeStreamIdentity>,
     last_claim: Option<ExchangeStreamIdentity>,
@@ -312,16 +252,15 @@ struct Window {
     queued_bytes: u64,
     granting: bool,
     refill_continuation: Option<RefillContinuation>,
-    closed: bool,
     refused: Option<crate::runtime::task::ExecutionFailure>,
 }
 
-struct WindowPolicy {
+pub(super) struct WindowPolicy {
     order: ExchangeInputOrder,
 }
 
 impl WindowPolicy {
-    fn for_order(order: ExchangeInputOrder) -> Self {
+    pub(super) fn for_order(order: ExchangeInputOrder) -> Self {
         Self { order }
     }
 
@@ -373,6 +312,87 @@ struct Candidate {
 }
 
 impl Window {
+    pub(super) fn new(streams: Vec<ExchangeStreamIdentity>) -> Self {
+        Self {
+            ready_streams: Vec::with_capacity(streams.len()),
+            streams: streams
+                .into_iter()
+                .map(|stream| (stream, Stream::default()))
+                .collect(),
+            ..Self::default()
+        }
+    }
+
+    /// The caller matched the stream against the roster and holds the queue.
+    pub(super) fn facts(&self, stream: ExchangeStreamIdentity) -> ExchangeStreamFacts {
+        self.streams[&stream].facts
+    }
+
+    pub(super) fn stream_facts(
+        &self,
+    ) -> impl Iterator<Item = (ExchangeStreamIdentity, ExchangeStreamFacts)> {
+        self.streams
+            .iter()
+            .map(|(stream, flow)| (*stream, flow.facts))
+    }
+
+    /// Bytes granted but not received, and bytes received but not claimed.
+    pub(super) fn held_bytes(&self) -> (u64, u64) {
+        (self.granted_bytes, self.queued_bytes)
+    }
+
+    pub(super) fn ready_units(&self) -> usize {
+        self.ready_units
+    }
+
+    pub(super) fn drained_streams(&self) -> usize {
+        self.drained_streams
+    }
+
+    pub(super) fn pending_demands(&self) -> usize {
+        self.streams
+            .values()
+            .filter(|flow| !flow.advertised.is_empty())
+            .count()
+    }
+
+    /// Close every stream that has no conclusion yet and copy the final facts
+    /// into roster order.
+    pub(super) fn settle_finals(
+        &mut self,
+        finals: &mut [ExchangeStreamFacts],
+    ) -> Vec<(ExchangeStreamIdentity, ExchangeStreamFacts)> {
+        self.streams
+            .iter_mut()
+            .map(|(stream, flow)| {
+                flow.facts
+                    .receiver_closed
+                    .get_or_insert(ExchangeUnitCloseDisposition::Withdrawn);
+                finals[stream.source().sender_ordinal() as usize] = flow.facts;
+                (*stream, flow.facts)
+            })
+            .collect()
+    }
+
+    /// Move the queue out for destruction outside the endpoint lock. Copies in
+    /// progress keep their window bytes until each one ends.
+    pub(super) fn take_queue(&mut self) -> Self {
+        let copying = self
+            .streams
+            .values()
+            .flat_map(|flow| &flow.units)
+            .filter(|unit| matches!(unit.phase, UnitPhase::Preparing))
+            .map(|unit| unit.range.wire_bytes)
+            .sum();
+        std::mem::replace(
+            self,
+            Self {
+                granted_bytes: copying,
+                ..Self::default()
+            },
+        )
+    }
+
     fn occupied_bytes(&self) -> u64 {
         self.granted_bytes + self.queued_bytes
     }
@@ -455,6 +475,62 @@ impl Window {
         })
     }
 
+    /// The caller matched the stream against the roster and holds the queue.
+    fn flow(&mut self, stream: ExchangeStreamIdentity) -> &mut Stream {
+        self.streams
+            .get_mut(&stream)
+            .expect("installed Exchange roster")
+    }
+
+    /// Mark one granted Unit as being copied. `false` when it needs no copy.
+    fn begin_copy(
+        &mut self,
+        stream: ExchangeStreamIdentity,
+        range: ExchangeUnitRange,
+        payload_bytes: usize,
+    ) -> Result<bool, ExchangeFailure> {
+        if let Some(failure) = &self.refused {
+            return Err(ExchangeFailure::Execution(failure.clone()));
+        }
+        if range.wire_bytes != payload_bytes as u64 {
+            return Err(ExchangeSlotError::Receipt(ExchangeReceiptError::InvalidWireBytes).into());
+        }
+        let flow = self.flow(stream);
+        if flow.end.is_some_and(|end| range.sequence >= end.sequence) {
+            return Err(ExchangeSlotError::Receipt(ExchangeReceiptError::EndConflict).into());
+        }
+        if range.sequence.get() <= flow.facts.custody_through {
+            return Ok(false);
+        }
+        let unit = flow
+            .units
+            .iter_mut()
+            .find(|unit| unit.range.sequence == range.sequence)
+            .ok_or(ExchangeSlotError::Receipt(
+                ExchangeReceiptError::MissingGrant,
+            ))?;
+        if unit.range != range {
+            return Err(ExchangeSlotError::Receipt(ExchangeReceiptError::UnitConflict).into());
+        }
+        if !matches!(unit.phase, UnitPhase::Reserved) {
+            return Ok(false);
+        }
+        unit.phase = UnitPhase::Preparing;
+        Ok(true)
+    }
+
+    /// Return the window bytes of a copy that will not become custody. After
+    /// closing, the queue is gone and only the bytes are left to return.
+    fn abandon_copy(&mut self, stream: ExchangeStreamIdentity, range: ExchangeUnitRange) {
+        if let Some(flow) = self.streams.get_mut(&stream) {
+            let Some(index) = flow.copying_index(range) else {
+                return;
+            };
+            flow.units.remove(index);
+        }
+        self.granted_bytes -= range.wire_bytes;
+    }
+
     fn refresh_stream(&mut self, stream: ExchangeStreamIdentity) {
         let flow = self
             .streams
@@ -502,280 +578,10 @@ impl Window {
     }
 }
 
-struct Instance {
-    key: ExchangeReceiverKey,
-    max_unit_bytes: u64,
-    policy: WindowPolicy,
-    state: Mutex<Window>,
-    binding: Option<QueryMemoryBinding>,
-    recipe: Arc<ExchangeRecipe>,
-    observable: Arc<Observable>,
-    decoding: AtomicUsize,
-    preparing: AtomicUsize,
-    registry: Weak<Registry>,
-}
-
-impl Drop for Instance {
-    fn drop(&mut self) {
-        if let Some(registry) = self.registry.upgrade() {
-            if let Ok(mut observed) = registry.observed.try_lock() {
-                observed.remove(&(self as *const Self as usize));
-            } else {
-                registry.stale_observers.store(true, Ordering::Release);
-            }
-        }
-    }
-}
-
-struct Registry {
-    directory: Mutex<HashMap<ExchangeReceiverKey, Arc<Instance>>>,
-    observed: Mutex<HashMap<usize, Weak<Instance>>>,
-    stale_observers: AtomicBool,
-    listener: OnceLock<Arc<dyn ExchangeUnitStateListener>>,
-    observation: Option<LaneShards>,
-    window_bytes: u64,
-    replayed_items: AtomicU64,
-    floor_grants: AtomicU64,
-    reserved_heads: AtomicU64,
-    data_calls: AtomicU64,
-    data_units: AtomicU64,
-    data_wire_bytes: AtomicU64,
-    credit_publications: AtomicU64,
-}
-
-pub struct ExchangeSlotRegistry {
-    core: Arc<Registry>,
-}
-
-#[derive(Clone, Copy, Debug, Default)]
-pub struct ExchangeFlowSnapshot {
-    pub live_instances: usize,
-    pub closed_instances: usize,
-    pub preparing: usize,
-    pub decoding: usize,
-    pub pending_demands: usize,
-    pub replayed_items: u64,
-    pub granted_not_received_bytes: u64,
-    pub received_not_claimed_bytes: u64,
-    pub window_bytes_per_receiver: u64,
-    pub max_instance_window_used_bytes: u64,
-    pub floor_grants: u64,
-    pub reserved_heads: u64,
-    pub data_calls: u64,
-    pub data_units: u64,
-    pub data_wire_bytes: u64,
-    pub credit_publications: u64,
-}
-
-#[cfg(test)]
-pub(super) struct ReceiverTestSnapshot {
-    pub held_units: usize,
-    pub decoding: usize,
-    pub preparing: usize,
-}
-
-#[derive(Clone, Copy, Debug)]
-pub struct ExchangeSlotStreamSnapshot {
-    pub facts: ExchangeStreamFacts,
-    pub observed_end: Option<ExchangeUnitSequence>,
-    pub handed_off_through: u64,
-}
-
-impl ExchangeSlotRegistry {
-    pub fn with_directory_observation(
-        limits: ExchangeFlowLimits,
-        observation: Option<LaneShards>,
-    ) -> Self {
-        Self {
-            core: Arc::new(Registry {
-                directory: Mutex::default(),
-                observed: Mutex::default(),
-                stale_observers: AtomicBool::new(false),
-                listener: OnceLock::new(),
-                observation,
-                window_bytes: limits.receive_window_bytes() as u64,
-                replayed_items: AtomicU64::new(0),
-                floor_grants: AtomicU64::new(0),
-                reserved_heads: AtomicU64::new(0),
-                data_calls: AtomicU64::new(0),
-                data_units: AtomicU64::new(0),
-                data_wire_bytes: AtomicU64::new(0),
-                credit_publications: AtomicU64::new(0),
-            }),
-        }
-    }
-
-    pub(super) fn register(
-        &self,
-        registration: ExchangeSlotRegistration,
-        binding: Option<QueryMemoryBinding>,
-        recipe: Arc<ExchangeRecipe>,
-        observable: Arc<Observable>,
-    ) -> Result<ExchangeSlotInstance, ExchangeSlotError> {
-        registration.validate()?;
-        let key = registration.key();
-        let instance = Arc::new(Instance {
-            key,
-            max_unit_bytes: registration.grantable_unit_bytes,
-            policy: WindowPolicy::for_order(registration.order),
-            state: Mutex::new(Window {
-                ready_streams: Vec::with_capacity(registration.streams.len()),
-                streams: registration
-                    .streams
-                    .into_iter()
-                    .map(|stream| (stream, Stream::default()))
-                    .collect(),
-                ..Window::default()
-            }),
-            binding,
-            recipe,
-            observable,
-            decoding: AtomicUsize::new(0),
-            preparing: AtomicUsize::new(0),
-            registry: Arc::downgrade(&self.core),
-        });
-        let install = || {
-            let mut directory = self
-                .core
-                .directory
-                .lock()
-                .expect("exchange credit directory");
-            if directory.contains_key(&key) {
-                return Err(ExchangeSlotError::DuplicateInstance(key));
-            }
-            let mut observed = self
-                .core
-                .observed
-                .lock()
-                .expect("exchange observation index");
-            if self.core.stale_observers.swap(false, Ordering::AcqRel) {
-                observed.retain(|_, instance| instance.strong_count() != 0);
-            }
-            observed.insert(Arc::as_ptr(&instance) as usize, Arc::downgrade(&instance));
-            directory.insert(key, Arc::clone(&instance));
-            Ok(())
-        };
-        match &self.core.observation {
-            Some(observation) => observation.run_service(install),
-            None => install(),
-        }?;
-        Ok(ExchangeSlotInstance {
-            #[cfg(novarocks_dev_controls)]
-            progress: None,
-            core: Arc::clone(&self.core),
-            instance,
-        })
-    }
-
-    pub fn set_listener(
-        &self,
-        listener: Arc<dyn ExchangeUnitStateListener>,
-    ) -> Result<(), ExchangeSlotError> {
-        self.core
-            .listener
-            .set(listener)
-            .map_err(|_| ExchangeSlotError::ListenerAlreadyInstalled)
-    }
-
-    pub fn sender_states(
-        &self,
-        sender: WorkerProcessId,
-        after: Option<ExchangeStreamIdentity>,
-        limit: usize,
-    ) -> Vec<ExchangeStreamObservation> {
-        let instances: Vec<_> = self
-            .core
-            .directory
-            .lock()
-            .expect("exchange credit directory")
-            .values()
-            .cloned()
-            .collect();
-        let mut page = BTreeMap::new();
-        for instance in instances {
-            let state = instance.state.lock().expect("exchange credit instance");
-            if state.closed {
-                continue;
-            }
-            for (stream, flow) in &state.streams {
-                if stream.source().task().worker_process_id() == sender
-                    && after.is_none_or(|after| *stream > after)
-                {
-                    page.insert(
-                        *stream,
-                        ExchangeStreamObservation {
-                            stream: *stream,
-                            facts: flow.facts,
-                        },
-                    );
-                    if page.len() > limit {
-                        page.pop_last();
-                    }
-                }
-            }
-        }
-        page.into_values().collect()
-    }
-
-    pub fn try_flow_snapshot(&self) -> Option<ExchangeFlowSnapshot> {
-        let mut observed = self.core.observed.try_lock().ok()?;
-        observed.retain(|_, instance| instance.strong_count() != 0);
-        let mut snapshot = ExchangeFlowSnapshot {
-            window_bytes_per_receiver: self.core.window_bytes,
-            replayed_items: self.core.replayed_items.load(Ordering::Relaxed),
-            floor_grants: self.core.floor_grants.load(Ordering::Relaxed),
-            reserved_heads: self.core.reserved_heads.load(Ordering::Relaxed),
-            data_calls: self.core.data_calls.load(Ordering::Relaxed),
-            data_units: self.core.data_units.load(Ordering::Relaxed),
-            data_wire_bytes: self.core.data_wire_bytes.load(Ordering::Relaxed),
-            credit_publications: self.core.credit_publications.load(Ordering::Relaxed),
-            ..Default::default()
-        };
-        for instance in observed.values().filter_map(Weak::upgrade) {
-            let window = instance.state.try_lock().ok()?;
-            snapshot.live_instances += 1;
-            snapshot.closed_instances += usize::from(window.closed);
-            snapshot.granted_not_received_bytes = snapshot
-                .granted_not_received_bytes
-                .checked_add(window.granted_bytes)?;
-            snapshot.received_not_claimed_bytes = snapshot
-                .received_not_claimed_bytes
-                .checked_add(window.queued_bytes)?;
-            snapshot.max_instance_window_used_bytes = snapshot
-                .max_instance_window_used_bytes
-                .max(window.granted_bytes + window.queued_bytes);
-            snapshot.decoding += instance.decoding.load(Ordering::Acquire);
-            snapshot.preparing += instance.preparing.load(Ordering::Acquire);
-            snapshot.pending_demands += window
-                .streams
-                .values()
-                .filter(|flow| !flow.advertised.is_empty())
-                .count();
-        }
-        Some(snapshot)
-    }
-}
-
-#[derive(Clone)]
-pub struct ExchangeSlotInstance {
-    #[cfg(novarocks_dev_controls)]
-    pub(super) progress: Option<Arc<super::exchange::ExchangeProgress>>,
-    core: Arc<Registry>,
-    instance: Arc<Instance>,
-}
-
 pub(super) struct ClaimedUnit {
     pub stream: ExchangeStreamIdentity,
     pub sequence: ExchangeUnitSequence,
     pub payload: AlignedExchangeUnit,
-}
-
-pub(super) struct ActiveExchangeDecode<'a>(&'a AtomicUsize);
-
-impl Drop for ActiveExchangeDecode<'_> {
-    fn drop(&mut self) {
-        self.0.fetch_sub(1, Ordering::Release);
-    }
 }
 
 fn record_allocation_refused(error: &ExchangeFailure) -> bool {
@@ -785,74 +591,52 @@ fn record_allocation_refused(error: &ExchangeFailure) -> bool {
     ))
 }
 
-impl ExchangeSlotInstance {
-    pub(super) fn memory_context(&self) -> Option<&novarocks_memory::MemoryTrackingContext> {
-        Some(self.instance.binding.as_ref()?.memory_context())
-    }
+#[cfg(test)]
+pub(super) struct ReceiverTestSnapshot {
+    pub held_units: usize,
+    pub decoding: usize,
+    pub preparing: usize,
+}
 
-    fn state(&self) -> std::sync::MutexGuard<'_, Window> {
-        self.instance
-            .state
-            .lock()
-            .expect("exchange credit instance")
-    }
-
-    fn publish(&self, stream: ExchangeStreamIdentity, facts: ExchangeStreamFacts) {
-        if let Some(listener) = self.core.listener.get() {
-            listener.changed(ExchangeStreamObservation { stream, facts });
-        }
-        self.instance.observable.defer_notify().arm();
-    }
-
-    pub(super) fn in_task_memory<T>(&self, step: impl FnOnce() -> T) -> Result<T, ExchangeFailure> {
-        if let Some(binding) = &self.instance.binding {
-            let value = binding.run_attributed(step)?;
-            return binding
-                .check_live_limit()
-                .map(|()| value)
-                .map_err(Into::into);
-        }
-        Ok(step())
-    }
-
-    fn prepare_records(&self, capacity: usize) -> Result<VecDeque<Unit>, ExchangeFailure> {
-        use std::alloc::Layout;
-        let layout = Layout::array::<Unit>(capacity).map_err(|_| {
+fn prepare_records(intake: &Intake, capacity: usize) -> Result<VecDeque<Unit>, ExchangeFailure> {
+    use std::alloc::Layout;
+    let layout = Layout::array::<Unit>(capacity).map_err(|_| {
+        ExchangeSlotError::Receipt(ExchangeReceiptError::RecordStorageAllocation {
+            bytes: u64::MAX,
+        })
+    })?;
+    let mut records = VecDeque::new();
+    let allocated = intake.in_task_memory(|| records.try_reserve_exact(capacity).is_ok())?;
+    if !allocated {
+        return Err(
             ExchangeSlotError::Receipt(ExchangeReceiptError::RecordStorageAllocation {
-                bytes: u64::MAX,
+                bytes: layout.size() as u64,
             })
-        })?;
-        let mut records = VecDeque::new();
-        let allocated = self.in_task_memory(|| records.try_reserve_exact(capacity).is_ok())?;
-        if !allocated {
-            return Err(ExchangeSlotError::Receipt(
-                ExchangeReceiptError::RecordStorageAllocation {
-                    bytes: layout.size() as u64,
-                },
-            )
-            .into());
-        }
-        Ok(records)
+            .into(),
+        );
     }
+    Ok(records)
+}
 
+impl ExchangeReceiveEndpoint {
     fn refill(&self) -> Result<(), ExchangeFailure> {
         self.refill_for(RefillCaller::Service).map(|_| ())
     }
 
     fn refill_for(&self, caller: RefillCaller) -> Result<RefillProgress, ExchangeFailure> {
-        self.refill_with(caller, |capacity| self.prepare_records(capacity))
+        self.refill_with(caller, prepare_records)
     }
 
     fn finish_data_refill(
         &self,
-        mut state: std::sync::MutexGuard<'_, Window>,
+        mut state: std::sync::MutexGuard<'_, EndpointState>,
         continuation: Option<RefillContinuation>,
     ) -> RefillProgress {
-        state.refill_continuation = continuation;
-        state.granting = false;
+        state.window.refill_continuation = continuation;
+        state.window.granting = false;
         drop(state);
         if continuation.is_some() {
-            self.instance.observable.defer_notify().arm();
+            self.observable.defer_notify().arm();
         }
         RefillProgress::EndDataStep
     }
@@ -860,12 +644,17 @@ impl ExchangeSlotInstance {
     fn refill_with(
         &self,
         caller: RefillCaller,
-        mut prepare_records: impl FnMut(usize) -> Result<VecDeque<Unit>, ExchangeFailure>,
+        mut prepare_records: impl FnMut(&Intake, usize) -> Result<VecDeque<Unit>, ExchangeFailure>,
     ) -> Result<RefillProgress, ExchangeFailure> {
-        let mut continuation = {
+        // The refill allocates for the Task, so it keeps the Task's memory
+        // binding until it returns even when the endpoint closes meanwhile.
+        let (intake, mut continuation) = {
             let mut state = self.state();
-            if state.closed
-                || state.granting
+            let Some(intake) = state.open_intake() else {
+                return Ok(RefillProgress::Continue);
+            };
+            let state = &mut state.window;
+            if state.granting
                 || state.refused.is_some()
                 || match caller {
                     RefillCaller::DataContinuation => state.refill_continuation.is_none(),
@@ -876,27 +665,28 @@ impl ExchangeSlotInstance {
                 return Ok(RefillProgress::Continue);
             }
             state.granting = true;
-            if caller == RefillCaller::DataContinuation {
+            let continuation = if caller == RefillCaller::DataContinuation {
                 state.refill_continuation.take()
             } else {
                 None
-            }
+            };
+            (intake, continuation)
         };
         loop {
             let candidate = {
                 let mut state = self.state();
+                let open = state.gate == Gate::Open;
+                let state = &mut state.window;
                 let reserved = state.retained_head;
-                let candidate = if state.closed || state.refused.is_some() {
+                let candidate = if !open || state.refused.is_some() {
                     None
                 } else {
-                    state.candidate(
-                        self.core.window_bytes,
-                        &self.instance.policy,
-                        continuation.take(),
-                    )
+                    state.candidate(self.window_bytes, &self.policy, continuation.take())
                 };
                 if state.retained_head.is_some() && state.retained_head != reserved {
-                    self.core.reserved_heads.fetch_add(1, Ordering::Relaxed);
+                    self.count(|factory| {
+                        factory.reserved_heads.fetch_add(1, Ordering::Relaxed);
+                    });
                 }
                 if candidate.is_none() {
                     state.granting = false;
@@ -918,11 +708,11 @@ impl ExchangeSlotInstance {
                     break Ok(None);
                 }
                 let preferred = needed.max(capacity.saturating_mul(2));
-                let mut prepared = prepare_records(preferred);
+                let mut prepared = prepare_records(&intake, preferred);
                 if matches!(&prepared, Err(error) if record_allocation_refused(error))
                     && preferred > needed
                 {
-                    prepared = prepare_records(needed);
+                    prepared = prepare_records(&intake, needed);
                 }
                 match prepared {
                     Ok(replacement) => break Ok(Some(replacement)),
@@ -939,21 +729,24 @@ impl ExchangeSlotInstance {
             // freed records or the sender stopped during preparation.
             let prepared = match prepared {
                 Err(error) if !record_allocation_refused(&error) => {
-                    state.granting = false;
-                    let original = state.refused.get_or_insert_with(|| error.into_execution());
+                    state.window.granting = false;
+                    let original = state
+                        .window
+                        .refused
+                        .get_or_insert_with(|| error.into_execution());
                     return Err(ExchangeFailure::Execution(original.clone()));
                 }
                 result => result,
             };
-            if state.closed
-                || state.refused.is_some()
-                || state.streams[&candidate.stream].head().is_none()
+            if state.gate != Gate::Open
+                || state.window.refused.is_some()
+                || state.window.streams[&candidate.stream].head().is_none()
             {
                 if caller.ends_data_step() && prepared.is_err() {
                     drop(state);
                     drop(prepared);
                     let state = self.state();
-                    let continuation = (!state.closed && state.refused.is_none())
+                    let continuation = (state.gate == Gate::Open && state.window.refused.is_none())
                         .then_some(RefillContinuation::Recheck);
                     return Ok(self.finish_data_refill(state, continuation));
                 }
@@ -964,11 +757,11 @@ impl ExchangeSlotInstance {
             let mut replacement = match prepared {
                 Ok(replacement) => replacement,
                 Err(failure) => {
-                    let released_records = state.occupied_bytes() < candidate.occupied_bytes
-                        || state.streams[&candidate.stream].units.len() < records;
+                    let released_records = state.window.occupied_bytes() < candidate.occupied_bytes
+                        || state.window.streams[&candidate.stream].units.len() < records;
                     if caller.ends_data_step() && (!candidate.necessary || released_records) {
                         let continuation = released_records.then(|| {
-                            let range = state.streams[&candidate.stream]
+                            let range = state.window.streams[&candidate.stream]
                                 .head()
                                 .expect("checked stream head");
                             RefillContinuation::Retry(candidate.stream, range)
@@ -979,16 +772,17 @@ impl ExchangeSlotInstance {
                         drop(state);
                         continue;
                     }
-                    state.granting = false;
+                    state.window.granting = false;
                     if candidate.necessary {
                         let failure = failure.into_execution();
-                        state.refused = Some(failure.clone());
+                        state.window.refused = Some(failure.clone());
                         return Err(ExchangeFailure::Execution(failure));
                     }
                     return Ok(RefillProgress::Continue);
                 }
             };
-            let flow = state
+            let window = &mut state.window;
+            let flow = window
                 .streams
                 .get_mut(&candidate.stream)
                 .expect("candidate roster");
@@ -1009,10 +803,9 @@ impl ExchangeSlotInstance {
             flow.credit = credit;
             flow.facts.credit_end_offset = credit.end_offset();
             #[cfg(novarocks_dev_controls)]
-            let progress = self.progress.as_ref().map(|p| {
+            let progress = self.observed_at().map(|at| {
                 (
-                    p,
-                    p.origin.elapsed().as_nanos(),
+                    at,
                     flow.units
                         .back()
                         .expect("newly granted unit")
@@ -1021,21 +814,21 @@ impl ExchangeSlotInstance {
                 )
             });
             let facts = flow.facts;
-            state.granted_bytes += growth;
-            state.last_grant = Some(candidate.stream);
-            state.retained_head = None;
-            if candidate.necessary {
-                self.core.floor_grants.fetch_add(1, Ordering::Relaxed);
-            }
-            self.core
-                .credit_publications
-                .fetch_add(1, Ordering::Relaxed);
+            window.granted_bytes += growth;
+            window.last_grant = Some(candidate.stream);
+            window.retained_head = None;
             drop(state);
+            self.count(|factory| {
+                if candidate.necessary {
+                    factory.floor_grants.fetch_add(1, Ordering::Relaxed);
+                }
+                factory.credit_publications.fetch_add(1, Ordering::Relaxed);
+            });
             drop(replacement);
             self.publish(candidate.stream, facts);
             #[cfg(novarocks_dev_controls)]
-            if let Some((progress, at, sequence)) = progress {
-                progress.record(
+            if let Some((at, sequence)) = progress {
+                self.observe_unit(
                     novarocks_observation_markers::EXCHANGE_CREDIT_ADVANCED,
                     candidate.stream,
                     sequence,
@@ -1051,131 +844,121 @@ impl ExchangeSlotInstance {
         }
     }
 
-    pub(super) fn facts(
-        &self,
-        stream: ExchangeStreamIdentity,
-    ) -> Result<ExchangeStreamFacts, ExchangeSlotError> {
-        self.state()
-            .streams
-            .get(&stream)
-            .map(|flow| flow.facts)
-            .ok_or(ExchangeSlotError::UnknownStream(stream))
-    }
-
+    /// Record announced data and grant what the window allows. An endpoint
+    /// that closed meanwhile records nothing.
     pub(super) fn register_backlog(
         &self,
         stream: ExchangeStreamIdentity,
         backlog: ExchangeBacklog,
-    ) -> Result<ExchangeStreamFacts, ExchangeFailure> {
-        self.in_task_memory(|| {
-            let mut state = self.state();
-            if let Some(failure) = &state.refused {
-                return Err(ExchangeFailure::Execution(failure.clone()));
+    ) -> Result<(), ExchangeRefusal> {
+        let intake = {
+            let state = self.state();
+            match self.admit(&state, stream)? {
+                Admission::Closed(_) => return Ok(()),
+                Admission::Open(intake) => intake,
             }
-            let closed = state.closed;
-            let flow = state
-                .streams
-                .get_mut(&stream)
-                .ok_or(ExchangeSlotError::UnknownStream(stream))?;
-            if !closed && flow.facts.receiver_closed.is_none() {
-                flow.register(&backlog, self.instance.max_unit_bytes)
-                    .map_err(ExchangeSlotError::from)?;
-            }
-            Ok(())
-        })??;
-        self.refill()?;
-        Ok(self.facts(stream)?)
+        };
+        intake
+            .in_task_memory(|| {
+                let mut state = self.state();
+                if state.gate != Gate::Open {
+                    return Ok(());
+                }
+                if let Some(failure) = &state.window.refused {
+                    return Err(ExchangeFailure::Execution(failure.clone()));
+                }
+                let flow = state.window.flow(stream);
+                if flow.facts.receiver_closed.is_none() {
+                    flow.register(&backlog, self.max_unit_bytes)
+                        .map_err(ExchangeSlotError::from)?;
+                }
+                Ok(())
+            })
+            .and_then(|result| result)
+            .and_then(|()| self.refill())
+            .map_err(|failure| intake.refuse_announcement(failure))
     }
 
     pub(super) fn observe_end(
         &self,
         stream: ExchangeStreamIdentity,
         end: ExchangeEnd,
-    ) -> Result<ExchangeStreamFacts, ExchangeFailure> {
+    ) -> Result<(), ExchangeRefusal> {
         let mut state = self.state();
-        let closed = state.closed;
-        let flow = state
-            .streams
-            .get_mut(&stream)
-            .ok_or(ExchangeSlotError::UnknownStream(stream))?;
+        let intake = match self.admit(&state, stream)? {
+            Admission::Closed(_) => return Ok(()),
+            Admission::Open(intake) => intake,
+        };
+        let flow = state.window.flow(stream);
         let original = flow.facts;
-        if !closed {
-            flow.publish_end(end).map_err(ExchangeSlotError::from)?;
-        }
+        let published = flow.publish_end(end);
         let facts = flow.facts;
-        state.refresh_stream(stream);
+        state.window.refresh_stream(stream);
         drop(state);
+        published
+            .map_err(|error| intake.refuse_announcement(ExchangeSlotError::from(error).into()))?;
         if facts != original {
             self.publish(stream, facts);
         }
-        Ok(facts)
+        Ok(())
     }
 
-    pub(super) fn observe_received_batch(&self, units: usize, bytes: u64) {
-        self.core.data_calls.fetch_add(1, Ordering::Relaxed);
-        self.core
-            .data_units
-            .fetch_add(units as u64, Ordering::Relaxed);
-        self.core
-            .data_wire_bytes
-            .fetch_add(bytes, Ordering::Relaxed);
-    }
-
-    pub(super) fn receive(
+    /// Copy one granted Unit into Task memory. `false` when there was nothing
+    /// left to take: it is already here, being copied, or no longer wanted.
+    pub(super) fn take_custody(
         &self,
         stream: ExchangeStreamIdentity,
         range: ExchangeUnitRange,
         payload: &[u8],
-        measurements: Option<&TaskExecutionMeasurements>,
-    ) -> Result<ExchangeAdmissionVerdict, ExchangeFailure> {
-        if range.wire_bytes != payload.len() as u64 {
-            return Err(ExchangeSlotError::Receipt(ExchangeReceiptError::InvalidWireBytes).into());
-        }
-        {
+    ) -> Result<bool, ExchangeRefusal> {
+        self.take_custody_with(stream, range, payload.len(), |intake| {
+            AlignedExchangeUnit::copy_from(payload, &intake.recipe)
+        })
+    }
+
+    fn take_custody_with(
+        &self,
+        stream: ExchangeStreamIdentity,
+        range: ExchangeUnitRange,
+        bytes: usize,
+        copy: impl FnOnce(&Intake) -> Result<AlignedExchangeUnit, ExchangeFailure>,
+    ) -> Result<bool, ExchangeRefusal> {
+        let intake = {
             let mut state = self.state();
-            if let Some(failure) = &state.refused {
-                return Err(ExchangeFailure::Execution(failure.clone()));
+            let intake = match self.admit(&state, stream)? {
+                Admission::Closed(_) => return Ok(false),
+                Admission::Open(intake) => intake,
+            };
+            match state.window.begin_copy(stream, range, bytes) {
+                Ok(true) => {
+                    self.preparing.fetch_add(1, Ordering::Release);
+                }
+                Ok(false) => {
+                    drop(state);
+                    self.count(|factory| {
+                        factory.replayed_items.fetch_add(1, Ordering::Relaxed);
+                    });
+                    return Ok(false);
+                }
+                Err(failure) => {
+                    drop(state);
+                    return Err(intake.refuse(failure));
+                }
             }
-            let closed = state.closed;
-            let flow = state
-                .streams
-                .get_mut(&stream)
-                .ok_or(ExchangeSlotError::UnknownStream(stream))?;
-            if flow.end.is_some_and(|end| range.sequence >= end.sequence) {
-                return Err(ExchangeSlotError::Receipt(ExchangeReceiptError::EndConflict).into());
-            }
-            if closed || range.sequence.get() <= flow.facts.custody_through {
-                self.core.replayed_items.fetch_add(1, Ordering::Relaxed);
-                return Ok(ExchangeAdmissionVerdict::Idempotent);
-            }
-            let unit = flow
-                .units
-                .iter_mut()
-                .find(|unit| unit.range.sequence == range.sequence)
-                .ok_or(ExchangeSlotError::Receipt(
-                    ExchangeReceiptError::MissingGrant,
-                ))?;
-            if unit.range != range {
-                return Err(ExchangeSlotError::Receipt(ExchangeReceiptError::UnitConflict).into());
-            }
-            if matches!(unit.phase, UnitPhase::Reserved) {
-                unit.phase = UnitPhase::Preparing;
-                self.instance.preparing.fetch_add(1, Ordering::Release);
-            } else {
-                self.core.replayed_items.fetch_add(1, Ordering::Relaxed);
-                return Ok(ExchangeAdmissionVerdict::Idempotent);
-            }
-        }
+            intake
+        };
         let obligation = CustodyObligation {
-            owner: self,
+            endpoint: self,
             stream,
             range,
             settled: false,
         };
-        let backing = self
-            .in_task_memory(|| AlignedExchangeUnit::copy_from(payload, &self.instance.recipe))
+        let backing = intake
+            .in_task_memory(|| copy(&intake))
             .and_then(|result| result);
-        obligation.complete(backing, measurements)
+        obligation
+            .complete(backing, &intake)
+            .map_err(|failure| intake.refuse(failure))
     }
 
     pub(super) fn claim(
@@ -1209,32 +992,30 @@ impl ExchangeSlotInstance {
         caller: RefillCaller,
     ) -> Result<(Option<ClaimedUnit>, RefillProgress), ExchangeFailure> {
         let mut state = self.state();
-        if let Some(failure) = &state.refused {
+        if state.gate != Gate::Open {
+            return Err(exchange_stopped());
+        }
+        let window = &mut state.window;
+        if let Some(failure) = &window.refused {
             return Err(ExchangeFailure::Execution(failure.clone()));
         }
-        let Some((stream, index)) =
-            state.choose_ready(consumer, self.instance.policy.order, source)
-        else {
+        let Some((stream, index)) = window.choose_ready(consumer, self.policy.order, source) else {
             return Ok((None, RefillProgress::Continue));
         };
-        let unit = &mut state
-            .streams
-            .get_mut(&stream)
-            .expect("selected stream")
-            .units[index];
+        let unit = &mut window.flow(stream).units[index];
         let range = unit.range;
         let UnitPhase::Ready(payload) =
             std::mem::replace(&mut unit.phase, UnitPhase::Claimed(consumer))
         else {
             unreachable!("the selected Unit is ready");
         };
-        state.queued_bytes -= range.wire_bytes;
-        state.ready_units -= 1;
-        state.last_claim = Some(stream);
-        state.refresh_stream(stream);
+        window.queued_bytes -= range.wire_bytes;
+        window.ready_units -= 1;
+        window.last_claim = Some(stream);
+        window.refresh_stream(stream);
         drop(state);
         let progress = self.refill_for(caller).inspect_err(|_| {
-            self.instance.observable.defer_notify().arm();
+            self.observable.defer_notify().arm();
         })?;
         Ok((
             Some(ClaimedUnit {
@@ -1252,17 +1033,18 @@ impl ExchangeSlotInstance {
         through: &[(ExchangeStreamIdentity, ExchangeUnitSequence)],
     ) -> Result<(), ExchangeSlotError> {
         let mut state = self.state();
-        if state.closed {
+        if state.gate != Gate::Open {
             return Ok(());
         }
+        let window = &mut state.window;
         for (index, (stream, seq)) in through.iter().enumerate() {
             if through[..index].contains(&(*stream, *seq)) {
                 return Err(ExchangeReceiptError::HandoffGap.into());
             }
-            let flow = state
+            let flow = window
                 .streams
                 .get(stream)
-                .ok_or(ExchangeSlotError::UnknownStream(*stream))?;
+                .ok_or(ExchangeReceiptError::HandoffGap)?;
             let mut earlier = false;
             let mut found = false;
             for unit in &flow.units {
@@ -1270,7 +1052,7 @@ impl ExchangeSlotInstance {
                     found = matches!(unit.phase, UnitPhase::Claimed(owner) if owner == consumer);
                     break;
                 }
-                if self.instance.policy.order == ExchangeInputOrder::OrderedPerStream
+                if self.policy.order == ExchangeInputOrder::OrderedPerStream
                     && !through[..index].contains(&(*stream, unit.range.sequence))
                 {
                     earlier = true;
@@ -1281,37 +1063,39 @@ impl ExchangeSlotInstance {
             }
         }
         for (stream, seq) in through {
-            let flow = state.streams.get_mut(stream).expect("validated stream");
+            let flow = window.flow(*stream);
             let index = flow
                 .units
                 .iter()
                 .position(|unit| unit.range.sequence == *seq)
                 .expect("validated claim");
             flow.units.remove(index);
-            state.refresh_stream(*stream);
+            window.refresh_stream(*stream);
         }
         drop(state);
-        self.instance.observable.defer_notify().arm();
+        self.observable.defer_notify().arm();
         Ok(())
     }
 
     pub(super) fn status(&self, consumer: u64) -> (usize, usize, bool, bool) {
         let state = self.state();
-        let ready = state
-            .choose_ready(consumer, self.instance.policy.order, None)
+        let window = &state.window;
+        let ready = window
+            .choose_ready(consumer, self.policy.order, None)
             .is_some();
         (
-            state.ready_units,
-            state.drained_streams,
+            window.ready_units,
+            window.drained_streams,
             ready,
-            state.closed || state.refused.is_some(),
+            state.gate != Gate::Open || window.refused.is_some(),
         )
     }
 
     #[cfg(test)]
-    pub(super) fn snapshot(&self) -> ReceiverTestSnapshot {
+    pub(super) fn custody_snapshot(&self) -> ReceiverTestSnapshot {
         let state = self.state();
         let held_units = state
+            .window
             .streams
             .values()
             .flat_map(|flow| &flow.units)
@@ -1319,24 +1103,21 @@ impl ExchangeSlotInstance {
             .count();
         ReceiverTestSnapshot {
             held_units,
-            decoding: self.instance.decoding.load(Ordering::Acquire),
-            preparing: self.instance.preparing.load(Ordering::Acquire),
+            decoding: self.decoding.load(Ordering::Acquire),
+            preparing: self.preparing.load(Ordering::Acquire),
         }
     }
 
-    pub(super) fn observe_decoder(&self) -> ActiveExchangeDecode<'_> {
-        self.instance.decoding.fetch_add(1, Ordering::Release);
-        ActiveExchangeDecode(&self.instance.decoding)
-    }
-
-    pub(super) fn complete(&self) -> Result<(), ExchangeFailure> {
+    /// The source operator exhausted every stream to its End.
+    pub(super) fn settle_consumed(&self) -> Result<(), ExchangeFailure> {
         let mut state = self.state();
-        if state.closed || state.refused.is_some() || !state.streams.values().all(Stream::consumed)
-        {
+        let open = state.gate == Gate::Open;
+        let window = &mut state.window;
+        if !open || window.refused.is_some() || !window.streams.values().all(Stream::consumed) {
             return Err(ExchangeSlotError::Receipt(ExchangeReceiptError::InputNotConsumed).into());
         }
         let mut changed = Vec::new();
-        for (stream, flow) in &mut state.streams {
+        for (stream, flow) in &mut window.streams {
             let close = ExchangeUnitCloseDisposition::Consumed {
                 final_sequence: flow.end.expect("consumed stream has End").sequence,
             };
@@ -1351,71 +1132,11 @@ impl ExchangeSlotInstance {
         }
         Ok(())
     }
-
-    pub fn stream_snapshot(
-        &self,
-        stream: ExchangeStreamIdentity,
-    ) -> Result<ExchangeSlotStreamSnapshot, ExchangeSlotError> {
-        let facts = self.facts(stream)?;
-        let handed_off_through = match facts.receiver_closed {
-            Some(ExchangeUnitCloseDisposition::Consumed { final_sequence }) => final_sequence.get(),
-            _ => 0,
-        };
-        Ok(ExchangeSlotStreamSnapshot {
-            facts,
-            observed_end: facts.observed_end_sequence,
-            handed_off_through,
-        })
-    }
-
-    pub(super) fn retire(&self, failed: bool) {
-        let mut state = self.state();
-        if state.closed {
-            return;
-        }
-        state.closed = true;
-        state.refill_continuation = None;
-        let mut retired = Vec::new();
-        let mut changed = Vec::new();
-        let mut preparing_bytes = 0;
-        for (stream, flow) in &mut state.streams {
-            if !failed && flow.facts.receiver_closed.is_none() {
-                flow.facts.receiver_closed = Some(ExchangeUnitCloseDisposition::Withdrawn);
-            }
-            changed.push((*stream, flow.facts));
-            preparing_bytes += flow
-                .units
-                .iter()
-                .filter(|unit| matches!(unit.phase, UnitPhase::Preparing))
-                .map(|unit| unit.range.wire_bytes)
-                .sum::<u64>();
-            retired.push(std::mem::take(&mut flow.units));
-            drop(std::mem::take(&mut flow.advertised));
-        }
-        state.granted_bytes = preparing_bytes;
-        state.queued_bytes = 0;
-        state.ready_units = 0;
-        state.ready_streams.clear();
-        drop(state);
-        self.core
-            .directory
-            .lock()
-            .expect("exchange credit directory")
-            .remove(&self.instance.key);
-        drop(retired);
-        if !failed {
-            for (stream, facts) in changed {
-                self.publish(stream, facts);
-            }
-        } else {
-            self.instance.observable.defer_notify().arm();
-        }
-    }
 }
 
-/// The sole preparer settles the original live grant after its copy returns.
+/// The sole copier settles its original grant after the copy returns.
 struct CustodyObligation<'a> {
-    owner: &'a ExchangeSlotInstance,
+    endpoint: &'a ExchangeReceiveEndpoint,
     stream: ExchangeStreamIdentity,
     range: ExchangeUnitRange,
     settled: bool,
@@ -1425,94 +1146,70 @@ impl CustodyObligation<'_> {
     fn complete(
         mut self,
         backing: Result<AlignedExchangeUnit, ExchangeFailure>,
-        measurements: Option<&TaskExecutionMeasurements>,
-    ) -> Result<ExchangeAdmissionVerdict, ExchangeFailure> {
-        let mut state = self.owner.state();
+        intake: &Intake,
+    ) -> Result<bool, ExchangeFailure> {
+        let mut state = self.endpoint.state();
         self.settled = true;
-        if state.closed {
-            state.granted_bytes -= self.range.wire_bytes;
-            return Ok(ExchangeAdmissionVerdict::Idempotent);
+        if state.gate != Gate::Open {
+            // Only the window bytes come back; the copy is not custody.
+            state.window.abandon_copy(self.stream, self.range);
+            return Ok(false);
         }
-        let previous_failure = state.refused.clone();
-        let flow = state.streams.get_mut(&self.stream).expect("custody roster");
+        let window = &mut state.window;
+        if let Some(failure) = window.refused.clone() {
+            window.abandon_copy(self.stream, self.range);
+            return Err(ExchangeFailure::Execution(failure));
+        }
+        let backing = match backing {
+            Ok(backing) => backing,
+            Err(error) => {
+                window.abandon_copy(self.stream, self.range);
+                let failure = error.into_execution();
+                window.refused = Some(failure.clone());
+                return Err(ExchangeFailure::Execution(failure));
+            }
+        };
+        let flow = window.flow(self.stream);
         let index = flow
-            .units
-            .iter()
-            .position(|unit| unit.range == self.range && matches!(unit.phase, UnitPhase::Preparing))
+            .copying_index(self.range)
             .ok_or(ExchangeSlotError::Receipt(
                 ExchangeReceiptError::InvalidCustodyObligation,
             ))?;
-        if let Some(failure) = previous_failure {
-            flow.units.remove(index);
-            state.granted_bytes -= self.range.wire_bytes;
-            return Err(ExchangeFailure::Execution(failure));
+        flow.units[index].phase = UnitPhase::Ready(backing);
+        flow.advance_custody();
+        let facts = flow.facts;
+        window.granted_bytes -= self.range.wire_bytes;
+        window.queued_bytes += self.range.wire_bytes;
+        window.ready_units += 1;
+        window.refresh_stream(self.stream);
+        if let Some(measurements) = intake.control.execution_measurements() {
+            measurements.record_exchange_bytes(self.range.wire_bytes);
         }
-        let result = match backing {
-            Ok(backing) => {
-                flow.units[index].phase = UnitPhase::Ready(backing);
-                flow.advance_custody();
-                let facts = flow.facts;
-                state.queued_bytes += self.range.wire_bytes;
-                state.ready_units += 1;
-                if let Some(measurements) = measurements {
-                    measurements.record_exchange_bytes(self.range.wire_bytes);
-                }
-                state.refresh_stream(self.stream);
-                Ok(facts)
-            }
-            Err(error) => {
-                flow.units.remove(index);
-                let failure = error.into_execution();
-                state.refused = Some(failure.clone());
-                Err(ExchangeFailure::Execution(failure))
-            }
-        };
-        state.granted_bytes -= self.range.wire_bytes;
         #[cfg(novarocks_dev_controls)]
-        let progress = self
-            .owner
-            .progress
-            .as_ref()
-            .map(|p| (p, p.origin.elapsed().as_nanos()));
+        let observed_at = self.endpoint.observed_at();
         drop(state);
-        let facts = result?;
-        self.owner.publish(self.stream, facts);
+        self.endpoint.publish(self.stream, facts);
         #[cfg(novarocks_dev_controls)]
-        if let Some((progress, at)) = progress {
-            progress.record(
+        if let Some(at) = observed_at {
+            self.endpoint.observe_unit(
                 novarocks_observation_markers::EXCHANGE_UNIT_APPLIED,
                 self.stream,
                 self.range.sequence,
                 || format!(" wire_bytes={} at_ns={at}", self.range.wire_bytes),
             );
         }
-        Ok(ExchangeAdmissionVerdict::Applied)
+        Ok(true)
     }
 }
 
 impl Drop for CustodyObligation<'_> {
     fn drop(&mut self) {
-        self.owner
-            .instance
-            .preparing
-            .fetch_sub(1, Ordering::Release);
-        if self.settled {
-            return;
-        }
-        let mut state = self.owner.state();
-        if state.closed {
-            state.granted_bytes -= self.range.wire_bytes;
-            return;
-        }
-
-        let flow = state.streams.get_mut(&self.stream).expect("custody roster");
-        if let Some(index) = flow
-            .units
-            .iter()
-            .position(|unit| unit.range == self.range && matches!(unit.phase, UnitPhase::Preparing))
-        {
-            flow.units.remove(index);
-            state.granted_bytes -= self.range.wire_bytes;
+        self.endpoint.preparing.fetch_sub(1, Ordering::Release);
+        if !self.settled {
+            self.endpoint
+                .state()
+                .window
+                .abandon_copy(self.stream, self.range);
         }
     }
 }

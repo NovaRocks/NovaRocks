@@ -506,7 +506,6 @@ fn compose_worker_application_services(
                     }
                 }),
             ),
-            Arc::clone(&exchange_receiver_port),
             Arc::clone(&execution_runtime),
             scan_stream_host,
         );

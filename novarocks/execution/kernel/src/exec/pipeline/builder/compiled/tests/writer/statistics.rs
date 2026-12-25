@@ -1700,7 +1700,6 @@ fn a_compiled_statistics_insert_runs_end_to_end_through_pipelines() {
     let insert = Insert {
         writer: Arc::clone(&compiled.writer),
         finish: Arc::clone(&compiled.finish),
-        receiver: compiled.receiver,
     };
     let recorded = Arc::new(Mutex::new(Recorded::default()));
     let chunks = run_insert(&insert, 1, &recorded).expect("the compiled insert runs");

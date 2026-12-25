@@ -65,7 +65,6 @@ use novarocks_scalar_types::{
 
 use super::family_fixture::{FixtureControl, constant_policy};
 use crate::exec::chunk::Chunk;
-use crate::exec::fragment::program::FragmentNodeId;
 use crate::exec::operators::{ResultSinkBuffer, ResultSinkFactory};
 use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::exec::pipeline::executor::prepare_compiled_program_pipeline_execution_with_profiler;
@@ -73,13 +72,8 @@ use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::endpoint::{RuntimeEndpoint, TaskDestination};
 use crate::runtime::exchange::online_unit;
 use crate::runtime::runtime_state::RuntimeState;
-use crate::runtime::task::exchange::{
-    CompiledExchangeReceivers, materialize_compiled_exchange_receivers,
-};
-use crate::runtime::task::instance::{
-    ExchangeInputAssignment, ExchangeInputAssignments, TaskSinkAssignment,
-};
-use crate::runtime::task::io::{ExchangeFrameTransmitter, ExchangeReceiverPort, NoopTaskEventSink};
+use crate::runtime::task::instance::TaskSinkAssignment;
+use crate::runtime::task::io::{ExchangeFrameTransmitter, NoopTaskEventSink};
 use crate::runtime::task::sink::materialize_compiled_sink;
 
 /// The frozen decimal policy every fixture call authors explicitly.
@@ -1200,41 +1194,15 @@ fn try_run_in(
     Ok(())
 }
 
-/// The single receiver of `program`, registered for `instance` with
-/// `senders` expected senders.
+/// The single receiver of `program` for `instance`, reachable by its senders.
 pub(crate) fn register(
     fixture: &crate::runtime::task::io::exchange::test_support::Fixture,
     program: &LocalProgram,
     instance: UniqueId,
     sources: &[UniqueId],
-    port: &Arc<dyn ExchangeReceiverPort>,
 ) -> ExchangeBindings {
-    let (_, input) = program
-        .exchange_inputs()
-        .iter()
-        .next()
-        .expect("one compiled exchange input");
-    let receiver = FragmentNodeId::new(i32::try_from(input.receiver_node).unwrap());
-    let CompiledExchangeReceivers {
-        registrations,
-        bindings,
-    } = materialize_compiled_exchange_receivers(
-        program,
-        Some(fixture.task(instance)),
-        &ExchangeInputAssignments::new(BTreeMap::from([(
-            receiver,
-            ExchangeInputAssignment::new(NonZeroUsize::new(sources.len()).unwrap()),
-        )])),
-        Arc::clone(port),
-        Some(&fixture.creation(instance)),
-    )
-    .expect("compiled receivers");
-    for registration in registrations {
-        let key = registration.key;
-        port.register(registration).expect("register receiver");
-        fixture.bind(key, sources);
-    }
-    bindings
+    assert_eq!(program.exchange_inputs().len(), 1);
+    fixture.receivers(program, instance, |_| sources.to_vec())
 }
 
 pub(crate) fn destination(

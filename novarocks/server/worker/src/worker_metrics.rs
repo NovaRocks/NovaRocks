@@ -190,7 +190,7 @@ impl ExchangeFlowMetrics {
             self.available.set(0);
             return Ok(());
         };
-        let receivers = runtime.exchange_registry().try_flow_snapshot();
+        let receivers = runtime.exchange_registry().factory().try_flow_snapshot();
         let sender = runtime.exchange_unit_scheduler().try_snapshot();
         let (Some(receivers), Some(sender)) = (receivers, sender) else {
             self.available.set(0);

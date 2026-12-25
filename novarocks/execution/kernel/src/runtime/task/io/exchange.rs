@@ -104,20 +104,30 @@ pub trait ExchangeFrameTransmitter: Send + Sync + 'static {
 #[cfg(any(test, novarocks_dev_controls))]
 pub(crate) mod test_support {
     use super::*;
+    use crate::exec::pipeline::binding::ExchangeBindings;
+    #[cfg(test)]
+    use crate::runtime::exchange::ExchangeEndpointInput;
+    use crate::runtime::exchange::ExchangeReceiveEndpoint;
     use crate::runtime::execution_runtime::ExecutionRuntime;
     use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
+    use crate::runtime::task::instance::ExchangeInputAssignments;
     use crate::runtime::task::io::exchange_unit::*;
     use crate::runtime::task::io::{
         ExchangeReceiverKey, ExchangeReceiverPort, ExecutionRuntimeExchangeReceiverPort,
     };
     use novarocks_cluster_types::UniqueId;
-    use novarocks_execution_types::{ExchangeSource, FragmentNodeId, TaskIdentity};
-    use novarocks_execution_types::{StageId, TaskId};
+    #[cfg(test)]
+    use novarocks_execution_types::ExchangeInputOrder;
+    use novarocks_execution_types::{
+        ExchangeDeliveryRequirement, ExchangeInbound, ExchangeSource, ExchangeTopology,
+        FragmentNodeId, StageId, TaskId, TaskIdentity,
+    };
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
     pub(crate) struct Fixture {
         pub(crate) runtime: Arc<ExecutionRuntime>,
+        #[cfg(test)]
         pub(crate) port: Arc<dyn ExchangeReceiverPort>,
         pub(crate) transport: Arc<UnitLoopback>,
         base: TaskIdentity,
@@ -131,12 +141,13 @@ pub(crate) mod test_support {
         pub(crate) fn with_runtime(runtime: Arc<ExecutionRuntime>) -> Arc<Self> {
             let port: Arc<dyn ExchangeReceiverPort> =
                 Arc::new(ExecutionRuntimeExchangeReceiverPort::new(runtime.clone()));
-            let transport = UnitLoopback::new(port.clone());
+            let transport = UnitLoopback::new(Arc::clone(&port));
             let base = crate::runtime::task_control::test_support::Owner::new()
                 .view(novarocks_execution_types::TaskFailurePhase::Execution)
                 .identity();
             Arc::new(Self {
                 runtime,
+                #[cfg(test)]
                 port,
                 transport,
                 base,
@@ -172,6 +183,7 @@ pub(crate) mod test_support {
         pub(crate) fn task(&self, instance: UniqueId) -> TaskIdentity {
             self.state(instance).error_state().task_identity().unwrap()
         }
+        #[cfg(test)]
         pub(crate) fn instance(&self, task: TaskIdentity) -> UniqueId {
             *self
                 .states
@@ -192,6 +204,7 @@ pub(crate) mod test_support {
                 crate::runtime::layout_probe::LayoutProbe::new("unit construction"), state.error_state().clone(),
             ).unwrap()
         }
+        #[cfg(test)]
         pub(crate) fn stream(
             &self,
             source: UniqueId,
@@ -206,29 +219,135 @@ pub(crate) mod test_support {
             )
             .unwrap()
         }
-        pub(crate) fn bind(&self, key: ExchangeReceiverKey, sources: &[UniqueId]) {
-            let streams = sources
-                .iter()
-                .enumerate()
-                .map(|(ordinal, source)| {
-                    self.stream(
-                        *source,
-                        self.instance(key.task),
-                        key.node_id,
-                        u32::try_from(ordinal).unwrap(),
-                    )
-                })
+        /// One input's frozen roster, with its senders in ordinal order.
+        fn inbound(
+            &self,
+            node: i32,
+            delivery: ExchangeDeliveryRequirement,
+            sources: &[UniqueId],
+        ) -> ExchangeInbound {
+            let sources = (0..)
+                .zip(sources)
+                .map(|(ordinal, source)| ExchangeSource::new(self.task(*source), ordinal))
                 .collect();
-            self.port
-                .bind_unit_receiver(
-                    key,
-                    streams,
-                    self.state(self.instance(key.task)).error_state().clone(),
-                    novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
-                        as u64,
-                    None,
+            ExchangeInbound::try_new(FragmentNodeId::new(node), sources, delivery).unwrap()
+        }
+        /// The assignments of a Task that has exactly these inputs.
+        pub(crate) fn assignments(
+            &self,
+            inputs: &[(i32, ExchangeDeliveryRequirement, &[UniqueId])],
+        ) -> ExchangeInputAssignments {
+            let inbound = inputs
+                .iter()
+                .map(|(node, delivery, sources)| self.inbound(*node, *delivery, sources))
+                .collect();
+            let topology = ExchangeTopology::try_new(Vec::new(), inbound).unwrap();
+            ExchangeInputAssignments::new(topology.inbound_index().clone())
+        }
+        pub(crate) fn try_receivers(
+            &self,
+            program: &novarocks_local_program::LocalProgram,
+            instance: UniqueId,
+            assignments: &ExchangeInputAssignments,
+            creation: &Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
+        ) -> Result<
+            Vec<Arc<ExchangeReceiveEndpoint>>,
+            crate::exec::pipeline::operator::ConstructionFailure,
+        > {
+            crate::runtime::task::exchange::build_compiled_exchange_endpoints(
+                program,
+                Some(self.task(instance)),
+                assignments,
+                Some(&self.runtime),
+                creation,
+                self.state(instance).error_state().clone(),
+                None,
+                #[cfg(novarocks_dev_controls)]
+                None,
+            )
+        }
+        /// Build the program's receivers and let the loopback reach them.
+        /// `sources` names the senders of one source fragment.
+        pub(crate) fn receivers(
+            &self,
+            program: &novarocks_local_program::LocalProgram,
+            instance: UniqueId,
+            sources: impl Fn(&novarocks_local_program::CompiledExchangeInput) -> Vec<UniqueId>,
+        ) -> ExchangeBindings {
+            let inputs = program
+                .exchange_inputs()
+                .values()
+                .map(|input| {
+                    let node = i32::try_from(input.receiver_node).unwrap();
+                    (node, input.delivery, sources(input))
+                })
+                .collect::<Vec<_>>();
+            let inputs = inputs
+                .iter()
+                .map(|(node, delivery, sources)| (*node, *delivery, sources.as_slice()))
+                .collect::<Vec<_>>();
+            let endpoints = self
+                .try_receivers(
+                    program,
+                    instance,
+                    &self.assignments(&inputs),
+                    &self.creation(instance),
                 )
-                .unwrap();
+                .expect("compiled receivers");
+            let mut bindings = ExchangeBindings::default();
+            for endpoint in endpoints {
+                self.publish(&endpoint);
+                bindings.insert(endpoint.key().node_id, endpoint);
+            }
+            bindings
+        }
+        /// One receiver whose wire and local columns are both `layout`.
+        #[cfg(test)]
+        pub(crate) fn receiver(
+            &self,
+            key: ExchangeReceiverKey,
+            sources: &[UniqueId],
+            order: ExchangeInputOrder,
+            layout: &novarocks_local_program::StaticLayout,
+        ) -> Arc<ExchangeReceiveEndpoint> {
+            self.receiver_with(key, sources, layout, |input| input.order = order)
+        }
+        #[cfg(test)]
+        pub(crate) fn receiver_with(
+            &self,
+            key: ExchangeReceiverKey,
+            sources: &[UniqueId],
+            layout: &novarocks_local_program::StaticLayout,
+            configure: impl FnOnce(&mut ExchangeEndpointInput),
+        ) -> Arc<ExchangeReceiveEndpoint> {
+            let instance = self.instance(key.task);
+            let creation = self.creation(instance);
+            let schema = creation.create_compiled_chunk_schema(layout).unwrap();
+            let roster = [(
+                key.node_id,
+                ExchangeDeliveryRequirement::DemandDriven,
+                sources,
+            )];
+            let mut input = ExchangeEndpointInput {
+                key,
+                inbound: self.assignments(&roster).inbound().clone(),
+                order: ExchangeInputOrder::Unordered,
+                wire_schema: schema.clone(),
+                local_schema: schema,
+                creation_factory: creation,
+                control: self.state(instance).error_state().clone(),
+                memory: None,
+                #[cfg(novarocks_dev_controls)]
+                observer: None,
+            };
+            configure(&mut input);
+            let registry = self.runtime.exchange_registry();
+            let endpoint = registry.factory().create(input).unwrap();
+            self.publish(&endpoint);
+            endpoint
+        }
+        fn publish(&self, endpoint: &Arc<ExchangeReceiveEndpoint>) {
+            self.runtime.exchange_registry().publish(endpoint.clone());
         }
         pub(crate) fn destination(
             &self,
@@ -498,19 +617,12 @@ pub(crate) fn discard_exchange_transmitter() -> std::sync::Arc<dyn ExchangeFrame
 }
 
 #[cfg(test)]
-pub(crate) fn in_process_test_exchange_receiver_port()
--> std::sync::Arc<dyn super::ExchangeReceiverPort> {
-    std::sync::Arc::new(super::ExecutionRuntimeExchangeReceiverPort::new(
-        crate::runtime::execution_runtime::test_execution_runtime(),
-    ))
-}
-
-#[cfg(test)]
 mod tests {
     use super::test_support::Fixture;
+    use crate::runtime::task::io::ExchangeReceiverKey;
     use crate::runtime::task::io::exchange_unit::ExchangeDemandEntry;
-    use crate::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverRegistration};
     use novarocks_cluster_types::UniqueId;
+    use novarocks_execution_types::ExchangeInputOrder;
 
     #[test]
     fn eos_uses_exact_source_identity_when_legacy_sender_fields_collide() {
@@ -521,25 +633,12 @@ mod tests {
             node_id: 70,
         };
         let sources = [UniqueId::new(1, 1), UniqueId::new(2, 2)];
-        let factory = fixture.creation(UniqueId::new(50, 60));
         let layout = crate::exec::chunk::typed_fixture::layout(
             std::sync::Arc::new(arrow::datatypes::Schema::empty()),
             &[],
             &[],
         );
-        port.register({
-            let expected_chunk_schema = factory.create_compiled_chunk_schema(&layout).unwrap();
-            ExchangeReceiverRegistration {
-                key,
-                expected_senders: 2,
-                wire_chunk_schema: expected_chunk_schema.clone(),
-                expected_chunk_schema,
-                column_binding: crate::runtime::exchange::ExchangeColumnBinding::Positional,
-                creation_factory: factory.clone(),
-            }
-        })
-        .unwrap();
-        fixture.bind(key, &sources);
+        let endpoint = fixture.receiver(key, &sources, ExchangeInputOrder::Unordered, &layout);
         for (ordinal, source) in sources.into_iter().enumerate() {
             port.register_unit_demand(
                 key,
@@ -556,10 +655,6 @@ mod tests {
             )
             .unwrap();
         }
-        let snapshot = port.snapshot(key).unwrap();
-        assert_eq!(snapshot.finished_senders, 2);
-        port.remove(key);
-        assert!(port.snapshot(key).is_none());
-        drop(factory);
+        assert_eq!(endpoint.snapshot().finished_senders, 2);
     }
 }

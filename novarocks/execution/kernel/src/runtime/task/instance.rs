@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
-use crate::exec::fragment::program::{FragmentContractVersion, FragmentNodeId};
+use crate::exec::fragment::program::FragmentContractVersion;
 use crate::runtime::endpoint::TaskDestination;
 use crate::runtime::query_options::QueryOptions;
 use novarocks_cluster_types::UniqueId;
-use novarocks_execution_types::QueryId;
+use novarocks_execution_types::{ExchangeTopology, InboundExchangeIndex, QueryId};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct TaskKey(UniqueId);
@@ -37,61 +37,25 @@ impl TaskKey {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ExchangeInputAssignment {
-    sender_count: NonZeroUsize,
-    source_roster: Option<std::sync::Arc<[novarocks_execution_types::ExchangeSource]>>,
-}
-
-impl ExchangeInputAssignment {
-    pub const fn new(sender_count: NonZeroUsize) -> Self {
-        Self {
-            sender_count,
-            source_roster: None,
-        }
-    }
-
-    pub const fn sender_count(&self) -> NonZeroUsize {
-        self.sender_count
-    }
-
-    pub fn with_source_roster(
-        mut self,
-        sources: std::sync::Arc<[novarocks_execution_types::ExchangeSource]>,
-    ) -> Self {
-        self.source_roster = Some(sources);
-        self
-    }
-
-    pub(crate) fn source_roster(
-        &self,
-    ) -> Option<&std::sync::Arc<[novarocks_execution_types::ExchangeSource]>> {
-        self.source_roster.as_ref()
-    }
-}
-
-#[derive(Clone, Debug, Default)]
-pub struct ExchangeInputAssignments(BTreeMap<FragmentNodeId, ExchangeInputAssignment>);
+/// The frozen inbound roster every exchange input of this Task is built from.
+#[derive(Clone, Debug)]
+pub struct ExchangeInputAssignments(Arc<InboundExchangeIndex>);
 
 impl ExchangeInputAssignments {
-    pub fn new(assignments: BTreeMap<FragmentNodeId, ExchangeInputAssignment>) -> Self {
-        Self(assignments)
+    pub fn new(inbound: Arc<InboundExchangeIndex>) -> Self {
+        Self(inbound)
     }
 
-    pub fn get(&self, node_id: &FragmentNodeId) -> Option<&ExchangeInputAssignment> {
-        self.0.get(node_id)
+    pub fn inbound(&self) -> &Arc<InboundExchangeIndex> {
+        &self.0
     }
+}
 
-    pub fn iter(&self) -> impl Iterator<Item = (&FragmentNodeId, &ExchangeInputAssignment)> {
-        self.0.iter()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    pub fn len(&self) -> usize {
-        self.0.len()
+impl Default for ExchangeInputAssignments {
+    fn default() -> Self {
+        let topology = ExchangeTopology::try_new(Vec::new(), Vec::new())
+            .expect("a topology without edges is valid");
+        Self(Arc::clone(topology.inbound_index()))
     }
 }
 

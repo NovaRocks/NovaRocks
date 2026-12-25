@@ -544,12 +544,12 @@ fn execute(staged: bool, limit: usize) -> Vec<Output> {
     }
     let bindings = instances
         .iter()
-        .map(|instance| register(&fixture, &inner, *instance, &[SOURCE_INSTANCE], &port))
+        .map(|instance| register(&fixture, &inner, *instance, &[SOURCE_INSTANCE]))
         .collect::<Vec<_>>();
     geometry(&inner, bindings[0].clone(), Some(2));
     let outer_bindings = outer
         .as_ref()
-        .map(|program| register(&fixture, program, OUTER_INSTANCE, instances, &port));
+        .map(|program| register(&fixture, program, OUTER_INSTANCE, instances));
     if let Some(program) = &outer {
         geometry(program, outer_bindings.as_ref().unwrap().clone(), None);
     }

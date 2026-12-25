@@ -19,13 +19,10 @@
 
 use super::*;
 use crate::rpc_ingress::RpcIngressOwnership;
-use novarocks_execution::runtime::exchange::{
-    ExchangeFailure, ExchangeReceiverPin, ExchangeReceiverSnapshot,
-};
-use novarocks_execution::runtime::layout_probe::LayoutProbe;
-use novarocks_execution::runtime::task::io::{
-    ExchangeReceiverKey, ExchangeReceiverRegistration, UnavailableExchangeReceiverPort,
-};
+#[cfg(novarocks_dev_controls)]
+use novarocks_execution::runtime::exchange::EndpointClose;
+use novarocks_execution::runtime::task::io::ExchangeReceiverKey;
+use novarocks_execution::runtime::task::io::exchange_unit::EXCHANGE_ROUTE_FAILURE_STOP;
 use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeBacklog, ExchangeBatchRange, ExchangeEnd, ExchangeUnitRange, ExchangeUnitSequence,
 };
@@ -84,23 +81,6 @@ impl TestPort {
 }
 
 impl ExchangeReceiverPort for TestPort {
-    fn bind_unit_receiver(
-        &self,
-        key: ExchangeReceiverKey,
-        streams: Vec<ExchangeStreamIdentity>,
-        control: Arc<novarocks_execution::runtime::runtime_state::RuntimeErrorState>,
-        grantable: u64,
-        observation: Option<novarocks_memory::lane::LaneShards>,
-    ) -> Result<(), ExchangeFailure> {
-        UnavailableExchangeReceiverPort.bind_unit_receiver(
-            key,
-            streams,
-            control,
-            grantable,
-            observation,
-        )
-    }
-
     fn register_unit_demand(
         &self,
         _: ExchangeReceiverKey,
@@ -202,33 +182,42 @@ impl ExchangeReceiverPort for TestPort {
         *self.listener.lock().unwrap() = Some(listener);
         Ok(())
     }
-    fn register(&self, registration: ExchangeReceiverRegistration) -> Result<(), ExchangeFailure> {
-        UnavailableExchangeReceiverPort.register(registration)
-    }
+}
 
-    fn cancel(&self, _: ExchangeReceiverKey) {}
-    fn cancel_failed(&self, _: ExchangeReceiverKey) {}
-    fn remove(&self, _: ExchangeReceiverKey) {}
-    fn cancel_task(&self, _: novarocks_execution_types::TaskIdentity) {}
-    fn receiver_pin(
-        &self,
-        key: ExchangeReceiverKey,
-        count: usize,
-    ) -> Result<ExchangeReceiverPin, ExchangeFailure> {
-        UnavailableExchangeReceiverPort.receiver_pin(key, count)
-    }
-    fn stream_close_facts(
-        &self,
-        key: ExchangeReceiverKey,
-        streams: &[ExchangeStreamIdentity],
-    ) -> Result<Vec<novarocks_execution_types::ExchangeStreamClose>, ExchangeFailure> {
-        // This subscription script has no actual consuming input and therefore
-        // cannot author a close disposition from its observation-only states.
-        UnavailableExchangeReceiverPort.stream_close_facts(key, streams)
-    }
+/// Refuses every request.
+pub(crate) struct RefusingPort;
 
-    fn snapshot(&self, _: ExchangeReceiverKey) -> Option<ExchangeReceiverSnapshot> {
-        None
+impl ExchangeReceiverPort for RefusingPort {
+    fn register_unit_demand(
+        &self,
+        _: ExchangeReceiverKey,
+        _: novarocks_execution::runtime::task::io::exchange_unit::ExchangeDemandEntry,
+    ) -> Result<ExchangeStreamObservation, FailureFact> {
+        Err(EXCHANGE_ROUTE_FAILURE_STOP)
+    }
+    fn receive_unit(
+        &self,
+        _: ExchangeReceiverKey,
+        _: novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame,
+    ) -> Result<
+        novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceipt,
+        FailureFact,
+    > {
+        Err(EXCHANGE_ROUTE_FAILURE_STOP)
+    }
+    fn unit_sender_states(
+        &self,
+        _: WorkerProcessId,
+        _: Option<ExchangeStreamIdentity>,
+        _: usize,
+    ) -> Result<Vec<ExchangeStreamObservation>, FailureFact> {
+        Err(EXCHANGE_ROUTE_FAILURE_STOP)
+    }
+    fn set_unit_state_listener(
+        &self,
+        _: Arc<dyn ExchangeUnitStateListener>,
+    ) -> Result<(), FailureFact> {
+        Err(EXCHANGE_ROUTE_FAILURE_STOP)
     }
 }
 
@@ -993,7 +982,7 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
         Code::InvalidArgument
     );
     let unavailable = crate::exchange_data_plane::RpcExchangeDataPlane::new(
-        Arc::new(UnavailableExchangeReceiverPort),
+        Arc::new(RefusingPort),
         novarocks_worker::TaskInboundCapabilities::new(),
         base.destination().worker_process_id(),
     );
@@ -1001,10 +990,7 @@ fn subscription_validates_authenticated_pair_zero_generation_and_missing_receive
         .subscribe_unit_grants(request, sender, CONTROL_REPLY, deadline)
         .err()
         .unwrap();
-    let expected = UnavailableExchangeReceiverPort
-        .unit_sender_states(sender, None, 1)
-        .unwrap_err();
-    assert_eq!(status_failure(&error), Some(expected));
+    assert_eq!(status_failure(&error), Some(EXCHANGE_ROUTE_FAILURE_STOP));
 }
 
 #[test]
@@ -1714,8 +1700,7 @@ pub(crate) struct RealUnitReceiverFixture {
     failure: Arc<novarocks_execution::runtime::runtime_state::RuntimeErrorState>,
     pub(crate) factory: Arc<dyn novarocks_execution::exec::pipeline::operator::InputConstructionFactory>,
     pub(crate) port: Arc<novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort>,
-    pub(crate) key: ExchangeReceiverKey,
-    registry_key: novarocks_execution::runtime::exchange::ExchangeKey,
+    pub(crate) endpoint: Arc<novarocks_execution::runtime::exchange::ExchangeReceiveEndpoint>,
     pub(crate) descriptor: Arc<novarocks_execution_types::TaskDescriptor>,
     _preparation: novarocks_worker_execution::worker_task_execution::node_test_support::RpcNodePreparation,
 }
@@ -1744,6 +1729,7 @@ fn receiver_with_limit(
         crate::TransportMessageLimits::DEFAULT
             .exchange
             .content_length,
+        None,
     )
 }
 
@@ -1752,8 +1738,9 @@ fn configured_receiver(
     delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
     limit: Option<u64>,
     content_length: usize,
+    observer: Option<Arc<RealUnitDecodeObservation>>,
 ) -> (RealUnitReceiverFixture, Option<ReceiverMemory>) {
-    use novarocks_execution::runtime::exchange::ExchangeColumnBinding;
+    use novarocks_execution::runtime::exchange::{ExchangeEndpointInput, ExchangeEndpointObserver};
     use novarocks_execution::runtime::execution_runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig,
     };
@@ -1817,27 +1804,10 @@ fn configured_receiver(
     let failure = Arc::new(RuntimeErrorState::for_task(owner.clone()));
     let factory = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        LayoutProbe::new("real receiver decoder"), failure.clone(),
+        novarocks_execution::runtime::layout_probe::LayoutProbe::new("real receiver decoder"), failure.clone(),
     ).unwrap();
     let port = Arc::new(ExecutionRuntimeExchangeReceiverPort::new(execution.clone()));
-    let key = ExchangeReceiverKey {
-        task: stream.destination(),
-        node_id: stream.destination_node().get(),
-    };
-    port.register({
-        let expected_chunk_schema =
-            real_unit_schema(factory.as_ref(), arrow::datatypes::DataType::Int64);
-        ExchangeReceiverRegistration {
-            key,
-            expected_senders: 1,
-            wire_chunk_schema: expected_chunk_schema.clone(),
-            expected_chunk_schema,
-            column_binding: ExchangeColumnBinding::Positional,
-            creation_factory: factory.clone(),
-        }
-    })
-    .unwrap();
-    let memory = if let Some(limit) = limit {
+    let (memory, binding) = if let Some(limit) = limit {
         use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
         use novarocks_memory::{AttemptMemoryLimit, ExternalRef, MemoryConsumer};
         let pump = execution
@@ -1877,31 +1847,16 @@ fn configured_receiver(
             .execution_measurements()
             .unwrap()
             .bind_memory(context.observe());
-        port.bind_unit_receiver_with_memory(
-            key,
-            vec![stream],
-            failure.clone(),
-            limits.max_unit_payload_bytes() as u64,
-            binding,
-            novarocks_execution_types::ExchangeInputOrder::Unordered,
+        (
+            Some(ReceiverMemory {
+                context,
+                _pump: pump,
+            }),
+            Some(binding),
         )
-        .unwrap();
-        Some(ReceiverMemory {
-            context,
-            _pump: pump,
-        })
     } else {
-        port.bind_unit_receiver(
-            key,
-            vec![stream],
-            failure.clone(),
-            limits.max_unit_payload_bytes() as u64,
-            None,
-        )
-        .unwrap();
-        None
+        (None, None)
     };
-    let registry_key = key;
     let descriptor = TaskDescriptor::new(
         stream.destination(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -1919,6 +1874,29 @@ fn configured_receiver(
         )
         .unwrap(),
     );
+    let schema = real_unit_schema(factory.as_ref(), arrow::datatypes::DataType::Int64);
+    let registry = execution.exchange_registry();
+    let endpoint = registry
+        .factory()
+        .create(ExchangeEndpointInput {
+            key: ExchangeReceiverKey {
+                task: stream.destination(),
+                node_id: stream.destination_node().get(),
+            },
+            inbound: Arc::clone(descriptor.topology().inbound_index()),
+            order: novarocks_execution_types::ExchangeInputOrder::Unordered,
+            wire_schema: schema.clone(),
+            local_schema: schema,
+            creation_factory: factory.clone(),
+            control: failure.clone(),
+            memory: binding,
+            observer: observer.map(|observer| ExchangeEndpointObserver {
+                observer,
+                origin: std::time::Instant::now(),
+            }),
+        })
+        .unwrap();
+    registry.publish(Arc::clone(&endpoint));
     (
         RealUnitReceiverFixture {
             stream,
@@ -1927,8 +1905,7 @@ fn configured_receiver(
             failure,
             factory,
             port,
-            key,
-            registry_key,
+            endpoint,
             descriptor: Arc::new(descriptor),
             _preparation: preparation,
         },
@@ -1954,7 +1931,7 @@ fn exchange_grant_window_precedes_two_real_copies_and_only_the_first_enters_cust
     let memory = memory.unwrap();
     let context = &memory.context;
     let registry = f.execution.exchange_registry();
-    let snapshot = || registry.try_flow_snapshot().unwrap();
+    let snapshot = || registry.factory().try_flow_snapshot().unwrap();
     let backlog = ExchangeBacklog {
         next_sequence: ExchangeUnitSequence::try_new(1).unwrap(),
         start_offset: 0,
@@ -1963,14 +1940,11 @@ fn exchange_grant_window_precedes_two_real_copies_and_only_the_first_enters_cust
         following_wire_lengths: vec![UNIT],
     };
     let grant = f
-        .port
-        .register_unit_demand(
-            f.key,
-            ExchangeDemandEntry {
-                stream: f.stream,
-                operation: ExchangeDemandOperation::Register(backlog),
-            },
-        )
+        .endpoint
+        .register(ExchangeDemandEntry {
+            stream: f.stream,
+            operation: ExchangeDemandOperation::Register(backlog),
+        })
         .unwrap();
     assert_eq!(grant.facts.credit_end_offset, UNIT * 2);
     assert_eq!(snapshot().window_bytes_per_receiver, 96 * 1024);
@@ -1980,17 +1954,16 @@ fn exchange_grant_window_precedes_two_real_copies_and_only_the_first_enters_cust
     let metadata = context.accounted_bytes();
     assert!((0..PHYSICAL).contains(&metadata));
     let deliver = |sequence| {
-        f.port.receive_unit(
-            f.key,
-            ExchangeUnitReceiverFrame::test_single_unit(
+        f.endpoint
+            .deliver(ExchangeUnitReceiverFrame::test_single_unit(
                 f.stream,
                 1,
                 sequence,
                 (sequence - 1) * UNIT,
                 Bytes::from(vec![7; UNIT as usize]),
                 false,
-            ),
-        )
+            ))
+            .map_err(|refusal| refusal.failure_fact())
     };
     assert_eq!(deliver(1).unwrap().facts.custody_through, 1);
     assert_eq!(context.accounted_bytes(), metadata + PHYSICAL);
@@ -2014,13 +1987,14 @@ fn exchange_grant_window_precedes_two_real_copies_and_only_the_first_enters_cust
     assert_eq!(facts.limit_bytes, 64 * 1024);
     assert_eq!(facts.allocated_bytes, metadata + PHYSICAL);
     assert_eq!(facts.delta_bytes, PHYSICAL as u64);
-    let page = registry.unit_sender_states(f.stream.source().task().worker_process_id(), None, 1);
+    let page = registry.open_streams(f.stream.source().task().worker_process_id(), None, 1);
     assert_eq!(page[0].facts.custody_through, 1);
     assert_eq!(snapshot().granted_not_received_bytes, 0);
     assert_eq!(snapshot().received_not_claimed_bytes, UNIT);
     assert_eq!(context.accounted_bytes(), metadata + PHYSICAL);
-    f.port.cancel_failed(f.key);
-    f.port.remove(f.key);
+    f.endpoint.shut(EndpointClose::FailureStop);
+    assert_eq!(snapshot().received_not_claimed_bytes, 0);
+    drop(f);
     assert_eq!(context.accounted_bytes(), 0);
 }
 
@@ -2038,7 +2012,7 @@ fn exchange_grant_claim_returns_window_before_the_last_arrow_alias_refunds_the_w
     let memory = memory.unwrap();
     let context = &memory.context;
     let registry = f.execution.exchange_registry();
-    let receiver = f.port.receiver_pin(f.key, 1).unwrap();
+    let receiver = f.endpoint.consumer().unwrap();
     let chunk = Chunk::try_new_with_columns(
         real_unit_schema(f.factory.as_ref(), arrow::datatypes::DataType::Int64),
         vec![Arc::new(arrow::array::Int64Array::from_iter_values(
@@ -2049,28 +2023,25 @@ fn exchange_grant_claim_returns_window_before_the_last_arrow_alias_refunds_the_w
     let payload = Bytes::from(encode_declared_exchange_unit(&chunk));
     let wire = payload.len() as u64;
     let physical = (payload.len() + 27).next_multiple_of(64) as i64 + 8;
-    f.port
-        .register_unit_demand(
-            f.key,
-            ExchangeDemandEntry::test_backlog(f.stream, 1, 0, wire),
-        )
+    f.endpoint
+        .register(ExchangeDemandEntry::test_backlog(f.stream, 1, 0, wire))
         .unwrap();
     let before = context.accounted_bytes();
-    f.port
-        .receive_unit(
-            f.key,
-            ExchangeUnitReceiverFrame::test_single_unit(f.stream, 1, 1, 0, payload, true),
-        )
+    f.endpoint
+        .deliver(ExchangeUnitReceiverFrame::test_single_unit(
+            f.stream, 1, 1, 0, payload, true,
+        ))
         .unwrap();
     assert_eq!(context.accounted_bytes(), before + physical);
     assert_eq!(
         registry
+            .factory()
             .try_flow_snapshot()
             .unwrap()
             .received_not_claimed_bytes,
         wire
     );
-    let Some(ExchangePopResult::Chunk(decoded)) = receiver.consume_unit_for_fixture(1).unwrap()
+    let Some(ExchangePopResult::Chunk(decoded)) = receiver.consume_unit_for_fixture().unwrap()
     else {
         panic!("expected a decoded unit")
     };
@@ -2079,6 +2050,7 @@ fn exchange_grant_claim_returns_window_before_the_last_arrow_alias_refunds_the_w
     drop(decoded);
     assert_eq!(
         registry
+            .factory()
             .try_flow_snapshot()
             .unwrap()
             .received_not_claimed_bytes,
@@ -2086,6 +2058,7 @@ fn exchange_grant_claim_returns_window_before_the_last_arrow_alias_refunds_the_w
     );
     assert_eq!(
         registry
+            .factory()
             .try_flow_snapshot()
             .unwrap()
             .granted_not_received_bytes,
@@ -2093,7 +2066,7 @@ fn exchange_grant_claim_returns_window_before_the_last_arrow_alias_refunds_the_w
     );
     assert!(context.accounted_bytes() >= physical);
     drop(receiver);
-    f.port.remove(f.key);
+    f.endpoint.shut(EndpointClose::Normal);
     assert_eq!(
         alias
             .as_any()
@@ -2261,6 +2234,7 @@ async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decode
         }
     }
 
+    let observation = Arc::new(RealUnitDecodeObservation::default());
     let RealUnitReceiverFixture {
         stream,
         execution,
@@ -2268,17 +2242,20 @@ async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decode
         failure,
         factory,
         port,
-        key,
-        registry_key,
+        endpoint,
         descriptor,
         _preparation,
-    } = real_unit_receiver_fixture(ExchangeDeliveryRequirement::MustDrain);
+    } = configured_receiver(
+        ExchangeDeliveryRequirement::MustDrain,
+        None,
+        crate::TransportMessageLimits::DEFAULT
+            .exchange
+            .content_length,
+        Some(observation.clone()),
+    )
+    .0;
     let registry = execution.exchange_registry();
-    let observation = Arc::new(RealUnitDecodeObservation::default());
-    registry
-        .install_test_observer(registry_key, observation.clone())
-        .unwrap();
-    let receiver = port.receiver_pin(key, 1).unwrap();
+    let receiver = endpoint.consumer().unwrap();
     // Keep the receiver's valid NRU1 header and recipe digest, but give its
     // Int64 decoder an actual Int32 batch body. With no Schema message, the
     // four-byte values buffer must fail the receiver's eight-byte geometry
@@ -2324,7 +2301,7 @@ async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decode
         assert_eq!(observation.starts.load(Ordering::Acquire), 0);
         observation.custody.release();
 
-        let consumer = tokio::task::spawn_blocking(move || receiver.consume_unit_for_fixture(1));
+        let consumer = tokio::task::spawn_blocking(move || receiver.consume_unit_for_fixture());
         observation.hold.entered.notified().await;
         let replay = client.deliver_exchange_unit_async(frame, Duration::from_secs(2), StopSource::new().view()).await.unwrap();
         assert!(matches!(codec::decode_delivery_response(&replay, stream, single_batch(demand), FieldPath::root("real_test")).unwrap(),
@@ -2346,12 +2323,12 @@ async fn authenticated_tonic_unknown_reply_preserves_custody_and_consumer_decode
         assert!(original.detail().contains("IPC fixed-width values are too short"), "the original unit body geometry guard must author the failure: {original}");
         assert!(!original.detail().contains("recipe digest or version differs"), "the valid receiver header must reach body validation: {original}");
         assert_eq!(observation.exits.load(Ordering::Acquire), 1);
-        assert_eq!(registry.unit_sender_states(stream.source().task().worker_process_id(), None, 1)[0].facts.custody_through, 1);
-        assert_eq!(port.stream_close_facts(key, &[stream]).unwrap()[0].disposition, ExchangeCloseDisposition::Withdrawn);
+        assert_eq!(registry.open_streams(stream.source().task().worker_process_id(), None, 1)[0].facts.custody_through, 1);
+        assert_eq!(endpoint.stream_closes()[0].disposition, ExchangeCloseDisposition::Withdrawn);
     }).await;
     drop(release_on_exit);
     drop(release_custody_on_exit);
-    port.cancel(key);
+    endpoint.shut(EndpointClose::FailureStop);
     server.stop().unwrap();
     control.stop().unwrap();
     result.expect("real decoder regression exceeded its failure watchdog");
@@ -2387,7 +2364,8 @@ mod delivery_limits {
 
     impl Receiver {
         fn new(config: RpcIngressConfig) -> Self {
-            let fixture = configured_receiver(MustDrain, None, config.exchange.content_length).0;
+            let fixture =
+                configured_receiver(MustDrain, None, config.exchange.content_length, None).0;
             let (server, control, client, _) = start_configured_receiver(
                 fixture.stream,
                 fixture.port.clone(),
@@ -2476,7 +2454,7 @@ mod delivery_limits {
         }
 
         fn stop(mut self) {
-            self.fixture.port.cancel(self.fixture.key);
+            self.fixture.endpoint.shut(EndpointClose::FailureStop);
             self.server.stop().unwrap();
             self.control.stop().unwrap();
         }
@@ -2511,11 +2489,7 @@ mod delivery_limits {
                 ordinary_request_max_bytes: ordinary * MIB,
                 ..Default::default()
             });
-            let pin = receiver
-                .fixture
-                .port
-                .receiver_pin(receiver.fixture.key, 1)
-                .unwrap();
+            let pin = receiver.fixture.endpoint.consumer().unwrap();
             let (sender, scheduler) = receiver.sender();
             let chunk = receiver.chunk(65 * MIB / 8, 7);
             let payload = Bytes::from(encode_declared_exchange_unit(&chunk));
@@ -2529,7 +2503,7 @@ mod delivery_limits {
                 assert_eq!(status, ExchangeStreamSenderStatus::Open);
                 assert_eq!(scheduler.snapshot().counters.data_rpcs, 1);
                 let Some(ExchangePopResult::Chunk(decoded)) =
-                    pin.consume_unit_for_fixture(1).unwrap()
+                    pin.consume_unit_for_fixture().unwrap()
                 else {
                     panic!("missing wide unit")
                 };
@@ -2568,11 +2542,7 @@ mod delivery_limits {
                 ..Default::default()
             });
             let stream = receiver.fixture.stream;
-            let pin = receiver
-                .fixture
-                .port
-                .receiver_pin(receiver.fixture.key, 1)
-                .unwrap();
+            let pin = receiver.fixture.endpoint.consumer().unwrap();
             let (sender, scheduler) = receiver.sender();
             let small = receiver.chunk(1, 42);
             let seed = Bytes::from(encode_declared_exchange_unit(&small));
@@ -2603,7 +2573,7 @@ mod delivery_limits {
             assert_eq!(scheduler.snapshot().counters.data_rpcs, 2 + packets);
             for expected in [&small, &small, &chunks[0], &chunks[1]] {
                 let Some(ExchangePopResult::Chunk(decoded)) =
-                    pin.consume_unit_for_fixture(1).unwrap()
+                    pin.consume_unit_for_fixture().unwrap()
                 else {
                     panic!("missing credited unit")
                 };
@@ -2695,11 +2665,11 @@ mod delivery_limits {
             .unwrap(),
             codec::DecodedExchangeDeliveryOutcome::Refused(oversized(limit + 1))
         );
-        let states = receiver
-            .fixture
-            .execution
-            .exchange_registry()
-            .unit_sender_states(stream.source().task().worker_process_id(), None, 1);
+        let states = receiver.fixture.execution.exchange_registry().open_streams(
+            stream.source().task().worker_process_id(),
+            None,
+            1,
+        );
         assert_eq!(states[0].facts.custody_through, 0);
         receiver.stop();
 
@@ -2732,7 +2702,8 @@ mod delivery_limits {
     async fn register_response_target_counts_against_control_encoding_limit() {
         for excess in [0, 1] {
             let config = RpcIngressConfig::default();
-            let fixture = configured_receiver(MustDrain, None, config.exchange.content_length).0;
+            let fixture =
+                configured_receiver(MustDrain, None, config.exchange.content_length, None).0;
             let stream = fixture.stream;
             let expected = codec::encode_demand_response(
                 config.exchange.target_bytes(),
@@ -2771,11 +2742,11 @@ mod delivery_limits {
                     "{reply:?}"
                 );
             }
-            let states = receiver
-                .fixture
-                .execution
-                .exchange_registry()
-                .unit_sender_states(stream.source().task().worker_process_id(), None, 1);
+            let states = receiver.fixture.execution.exchange_registry().open_streams(
+                stream.source().task().worker_process_id(),
+                None,
+                1,
+            );
             assert_eq!(states[0].facts.credit_end_offset, 3);
             receiver.stop();
         }

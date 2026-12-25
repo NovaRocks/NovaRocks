@@ -20,7 +20,6 @@ pub use exchange_edge::{
     EdgeSendGate, EdgeSendState, ExchangeDestinationKey, ExchangeEdgeGateError, ExchangeEdgeGates,
 };
 pub use exchange_receiver::{
-    ExchangeReceiverKey, ExchangeReceiverPort, ExchangeReceiverRegistration,
-    ExecutionRuntimeExchangeReceiverPort, UnavailableExchangeReceiverPort,
+    ExchangeReceiverKey, ExchangeReceiverPort, ExecutionRuntimeExchangeReceiverPort,
 };
 pub use result::{RootInputGate, RootResultWriteSpec, RootResultWriter, RootWriterStep};

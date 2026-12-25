@@ -15,24 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::exec::pipeline::binding::{ExchangeBinding, ExchangeBindings};
-use crate::runtime::task::instance::ExchangeInputAssignments;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use crate::exec::fragment::error::{
+    FragmentBindingError, FragmentBindingErrorKind, FragmentBindingTarget,
+};
 use crate::exec::fragment::program::FragmentNodeId;
 use crate::exec::pipeline::operator::{ConstructionFailure, InputConstructionFactory};
-use crate::runtime::exchange::ExchangeColumnBinding;
-use crate::runtime::task::io::{
-    ExchangeReceiverKey, ExchangeReceiverPort, ExchangeReceiverRegistration,
-};
-
-/// The receivers one compiled fragment instance registers before it runs,
-/// and the pipeline bindings its exchange sources pull from.
-pub(crate) struct CompiledExchangeReceivers {
-    pub(crate) registrations: Vec<ExchangeReceiverRegistration>,
-    pub(crate) bindings: ExchangeBindings,
-}
+use crate::runtime::exchange::{ExchangeEndpointInput, ExchangeKey, ExchangeReceiveEndpoint};
+use crate::runtime::execution_runtime::ExecutionRuntime;
+use crate::runtime::query_memory::QueryMemoryBinding;
+use crate::runtime::runtime_state::RuntimeErrorState;
+use crate::runtime::task::instance::ExchangeInputAssignments;
 
 #[cfg(test)]
 pub(crate) fn test_receiver_creation_factory() -> Arc<dyn InputConstructionFactory> {
@@ -47,43 +42,44 @@ pub(crate) fn test_receiver_creation_factory() -> Arc<dyn InputConstructionFacto
     .unwrap()
 }
 
-/// Project a compiled program's exchange inputs into receiver registrations
-/// and pipeline bindings for one fragment instance.
-///
-/// A compiled receiver is addressed by its edge's physical destination node,
-/// the same id the sender routes to, so `assignments` is keyed by that node
-/// and must cover exactly the program's receivers. Its expected schema is the
-/// compiled ExchangeSource layout; its wire schema comes from the exact cut
-/// source layout. It binds decoded wire columns to local columns by position:
-/// compiled sender and receiver slot ids are allocated per fragment and are
-/// never comparable.
-fn compiled_exchange_binding_refusal(
-    target: crate::exec::fragment::error::FragmentBindingTarget,
-    kind: crate::exec::fragment::error::FragmentBindingErrorKind,
+fn refusal(
+    target: FragmentBindingTarget,
+    kind: FragmentBindingErrorKind,
     detail: impl Into<String>,
 ) -> ConstructionFailure {
-    crate::runtime::task::ExecutionFailure::from(
-        crate::exec::fragment::error::FragmentBindingError::new(target, kind, detail),
-    )
-    .into()
+    crate::runtime::task::ExecutionFailure::from(FragmentBindingError::new(target, kind, detail))
+        .into()
 }
 
-pub(crate) fn materialize_compiled_exchange_receivers(
+/// Build the complete receive endpoint of every exchange input one compiled
+/// Task has. A failure drops the endpoints built before it.
+///
+/// A compiled receiver is addressed by its edge's physical destination node,
+/// the same id the sender routes to, so the frozen inbound roster must cover
+/// exactly the program's receivers. Decoded wire columns bind to local columns
+/// by position: compiled sender and receiver slot ids are allocated per
+/// fragment and are never comparable.
+pub(crate) fn build_compiled_exchange_endpoints(
     program: &novarocks_local_program::LocalProgram,
     task: Option<novarocks_execution_types::TaskIdentity>,
     assignments: &ExchangeInputAssignments,
-    receiver_port: Arc<dyn ExchangeReceiverPort>,
-    creation: Option<&Arc<dyn InputConstructionFactory>>,
-) -> Result<CompiledExchangeReceivers, ConstructionFailure> {
+    runtime: Option<&ExecutionRuntime>,
+    creation: &Arc<dyn InputConstructionFactory>,
+    control: Arc<RuntimeErrorState>,
+    memory: Option<&QueryMemoryBinding>,
+    #[cfg(novarocks_dev_controls)] observer: Option<
+        &Arc<dyn crate::runtime::exchange::TestEventObserver>,
+    >,
+) -> Result<Vec<Arc<ExchangeReceiveEndpoint>>, ConstructionFailure> {
     let nodes = program.graph().nodes();
+    let inbound = assignments.inbound();
     let mut receivers = BTreeSet::new();
-    let mut registrations = Vec::with_capacity(program.exchange_inputs().len());
-    let mut bindings = ExchangeBindings::default();
+    let mut endpoints = Vec::with_capacity(program.exchange_inputs().len());
     for (id, input) in program.exchange_inputs() {
         let node = nodes.get(id.index()).ok_or_else(|| {
-            compiled_exchange_binding_refusal(
-                crate::exec::fragment::error::FragmentBindingTarget::Program,
-                crate::exec::fragment::error::FragmentBindingErrorKind::MissingAssignment,
+            refusal(
+                FragmentBindingTarget::Program,
+                FragmentBindingErrorKind::MissingAssignment,
                 format!(
                     "compiled exchange input names missing local node {}",
                     id.index()
@@ -94,9 +90,9 @@ pub(crate) fn materialize_compiled_exchange_receivers(
             node.kind(),
             novarocks_local_program::ProgramNodeKind::ExchangeSource { .. }
         ) {
-            return Err(compiled_exchange_binding_refusal(
-                crate::exec::fragment::error::FragmentBindingTarget::Program,
-                crate::exec::fragment::error::FragmentBindingErrorKind::WrongAssignmentKind,
+            return Err(refusal(
+                FragmentBindingTarget::Program,
+                FragmentBindingErrorKind::WrongAssignmentKind,
                 format!(
                     "compiled exchange input at local node {} is not an exchange source",
                     id.index()
@@ -104,154 +100,82 @@ pub(crate) fn materialize_compiled_exchange_receivers(
             ));
         }
         let receiver = i32::try_from(input.receiver_node).map_err(|_| {
-            compiled_exchange_binding_refusal(
-                crate::exec::fragment::error::FragmentBindingTarget::Program,
-                crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+            refusal(
+                FragmentBindingTarget::Program,
+                FragmentBindingErrorKind::InvalidAssignment,
                 format!(
                     "compiled exchange receiver node {} exceeds i32",
                     input.receiver_node
                 ),
             )
         })?;
+        let target = FragmentBindingTarget::ExchangeNode(receiver);
         if !receivers.insert(receiver) {
-            return Err(compiled_exchange_binding_refusal(
-                crate::exec::fragment::error::FragmentBindingTarget::ExchangeNode(receiver),
-                crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+            return Err(refusal(
+                target,
+                FragmentBindingErrorKind::InvalidAssignment,
                 format!(
                     "compiled exchange receiver node {receiver} is addressed by more than one source"
                 ),
             ));
         }
-        let assignment = assignments
-            .get(&FragmentNodeId::new(receiver))
-            .ok_or_else(|| {
-                compiled_exchange_binding_refusal(
-                    crate::exec::fragment::error::FragmentBindingTarget::ExchangeNode(receiver),
-                    crate::exec::fragment::error::FragmentBindingErrorKind::MissingAssignment,
-                    format!("missing exchange assignment for compiled receiver node {receiver}"),
-                )
-            })?;
-        let expected_senders = assignment.sender_count().get();
-        let key = ExchangeReceiverKey {
-            task: task.ok_or_else(|| {
-                compiled_exchange_binding_refusal(
-                    crate::exec::fragment::error::FragmentBindingTarget::ExchangeNode(receiver),
-                    crate::exec::fragment::error::FragmentBindingErrorKind::MissingAssignment,
-                    "compiled exchange receiver requires a destination Task",
-                )
-            })?,
-            node_id: receiver,
-        };
-        registrations.push({
-            let creation = creation.ok_or(ConstructionFailure::MissingOwner)?;
-            let wire_chunk_schema = creation.create_compiled_chunk_schema(&input.wire_layout)?;
-            let expected_chunk_schema = creation.create_compiled_chunk_schema(
-                input
-                    .routing_layout
-                    .as_ref()
-                    .unwrap_or(node.output_layout()),
-            )?;
-            ExchangeReceiverRegistration {
-                key,
-                expected_senders,
-                wire_chunk_schema,
-                expected_chunk_schema,
-                column_binding: ExchangeColumnBinding::Positional,
-                creation_factory: Arc::clone(creation),
-            }
-        });
-        bindings.insert(
-            receiver,
-            ExchangeBinding {
-                key,
-                expected_senders,
-                receiver_port: Arc::clone(&receiver_port),
-            },
-        );
-        if *id == program.graph().root()
-            && matches!(
-                input.role,
-                novarocks_local_program::ProgramOutputRole::Summary(_)
-            )
-            && let Some(sources) = assignment.source_roster()
-        {
-            bindings.set_summary_roster(receiver, Arc::clone(sources));
+        if inbound.find(FragmentNodeId::new(receiver)).is_none() {
+            return Err(refusal(
+                target,
+                FragmentBindingErrorKind::MissingAssignment,
+                format!("missing exchange assignment for compiled receiver node {receiver}"),
+            ));
         }
+        let task = task.ok_or_else(|| {
+            refusal(
+                target,
+                FragmentBindingErrorKind::MissingAssignment,
+                "compiled exchange receiver requires a destination Task",
+            )
+        })?;
+        let runtime = runtime.ok_or(ConstructionFailure::MissingOwner)?;
+        let endpoint = runtime
+            .exchange_registry()
+            .factory()
+            .create(ExchangeEndpointInput {
+                key: ExchangeKey {
+                    task,
+                    node_id: receiver,
+                },
+                inbound: Arc::clone(inbound),
+                order: input.order,
+                wire_schema: creation.create_compiled_chunk_schema(&input.wire_layout)?,
+                local_schema: creation.create_compiled_chunk_schema(
+                    input
+                        .routing_layout
+                        .as_ref()
+                        .unwrap_or(node.output_layout()),
+                )?,
+                creation_factory: Arc::clone(creation),
+                control: Arc::clone(&control),
+                memory: memory.cloned(),
+                #[cfg(novarocks_dev_controls)]
+                observer: observer.map(|observer| {
+                    crate::runtime::exchange::ExchangeEndpointObserver {
+                        observer: Arc::clone(observer),
+                        origin: runtime.node_memory().observation_origin(),
+                    }
+                }),
+            })
+            .map_err(|failure| failure.into_execution())?;
+        endpoints.push(endpoint);
     }
-    if let Some((extra, _)) = assignments
+    if let Some(extra) = inbound
+        .nodes()
         .iter()
-        .find(|(node_id, _)| !receivers.contains(&node_id.get()))
+        .map(|node| node.node_id().get())
+        .find(|node| !receivers.contains(node))
     {
-        return Err(compiled_exchange_binding_refusal(
-            crate::exec::fragment::error::FragmentBindingTarget::ExchangeNode(extra.get()),
-            crate::exec::fragment::error::FragmentBindingErrorKind::ExtraAssignment,
-            format!(
-                "exchange assignment for node {} has no compiled exchange source",
-                extra.get()
-            ),
+        return Err(refusal(
+            FragmentBindingTarget::ExchangeNode(extra),
+            FragmentBindingErrorKind::ExtraAssignment,
+            format!("exchange assignment for node {extra} has no compiled exchange source"),
         ));
     }
-    Ok(CompiledExchangeReceivers {
-        registrations,
-        bindings,
-    })
-}
-
-#[cfg(test)]
-mod tests {
-    use std::collections::BTreeMap;
-    use std::num::NonZeroUsize;
-    use std::sync::Arc;
-
-    use super::{materialize_compiled_exchange_receivers, test_receiver_creation_factory};
-    use crate::exec::fragment::program::FragmentNodeId;
-    use crate::runtime::exchange::ExchangeKey;
-    use crate::runtime::task::handle::compiled_prepare::tests::gather_receiver_program;
-    use crate::runtime::task::instance::{ExchangeInputAssignment, ExchangeInputAssignments};
-    use crate::runtime::task::io::UnavailableExchangeReceiverPort;
-
-    #[test]
-    fn exchange_binding_takes_sender_count_from_instance_and_key_from_finst_id() {
-        let program = gather_receiver_program();
-        let receiver = program
-            .exchange_inputs()
-            .values()
-            .next()
-            .unwrap()
-            .receiver_node;
-        assert_eq!(program.exchange_inputs().len(), 1);
-        let node_id = FragmentNodeId::new(i32::try_from(receiver).unwrap());
-        let assignments = ExchangeInputAssignments::new(BTreeMap::from([(
-            node_id,
-            ExchangeInputAssignment::new(NonZeroUsize::new(3).unwrap()),
-        )]));
-        let creation = test_receiver_creation_factory();
-        let task = crate::runtime::exchange::test_task();
-        let receivers = materialize_compiled_exchange_receivers(
-            &program,
-            Some(task),
-            &assignments,
-            Arc::new(UnavailableExchangeReceiverPort),
-            Some(&creation),
-        )
-        .unwrap();
-        let binding = receivers
-            .bindings
-            .get(node_id.get())
-            .expect("receiver binding");
-        assert_eq!(binding.expected_senders, 3);
-        assert_eq!(
-            binding.key,
-            ExchangeKey {
-                task,
-                node_id: node_id.get(),
-            }
-        );
-        let [registration] = receivers.registrations.as_slice() else {
-            panic!("one compiled input has exactly one receiver registration")
-        };
-        assert_eq!(registration.expected_senders, 3);
-        assert_eq!(registration.key.task, task);
-        assert_eq!(registration.key.node_id, node_id.get());
-    }
+    Ok(endpoints)
 }

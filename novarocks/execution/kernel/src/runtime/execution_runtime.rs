@@ -223,7 +223,7 @@ impl ExecutionRuntime {
             // The execution runtime owns a named branch of the process
             // hierarchy, never a second root: a disconnected root makes every
             // charge under it invisible to the process memory boundary.
-            exchange_registry: Arc::new(ExecutionExchangeRegistry::with_directory_observation(
+            exchange_registry: Arc::new(ExecutionExchangeRegistry::with_observation(
                 exchange_flow_limits,
                 Some(exchange_directory_observation),
             )),

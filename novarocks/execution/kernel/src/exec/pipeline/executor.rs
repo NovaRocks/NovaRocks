@@ -474,12 +474,12 @@ pub(crate) fn prepare_compiled_program_with_sink_materializer(
                 ),
             )
         })?;
-        if runtime_state.error_state().task_identity() != Some(binding.key.task) {
+        if runtime_state.error_state().task_identity() != Some(binding.key().task) {
             return Err(crate::exec::fragment::error::program_binding_failure(
                 crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
                 format!(
                     "compiled exchange binding for node {node_id} names another Task {}",
-                    binding.key.task,
+                    binding.key().task,
                 ),
             ));
         }
