@@ -253,6 +253,7 @@ SQL client
   `core/turn.rs` 先传播本轮需求变化，再处理发送计时器。上游是否还被需要只看边上的关闭记录，先于失联裁决和发送计时，
   见 [ADR-0389](docs/adr/ADR-0389-derive-upstream-demand-from-edge-closures.md)。每次发送逐项回报一次，停发后仍收取在途回报。
   `execution/split.rs` 每批只向 Split 调度报告一个最终结果。见 [ADR-0379](docs/adr/ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md)。
+  `novarocks/coordination/types/src/retry.rs` 是状态订阅与 Root 读取共用的错误窗口。
   写入与统计的完整性、发布和最终确认仍由各自的领域负责。
   见 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 和
   [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md) 的纯核心分工。
@@ -710,7 +711,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   本地交换与汇聚按队列共享水位，远端发送按输出组累计留存，每个 Root 单独计算未确认容量。
   Root Sink 所在的 Driver 用 `novarocks/execution/worker/src/root_result_writer.rs` 逐步编码，只在接手新输入时检查池限制。
   `novarocks/worker/src/root_result_channel.rs` 先取得真实发送位置，再按累计确认退队，未提供过的队尾段可以续写。
-  `novarocks/query/statements/src/coordination/executor/relay.rs` 根据交付回执推进预取确认。
+  `novarocks/query/statements/src/coordination/executor/relay.rs` 根据交付回执推进预取确认，暂时的读取失败由
+  `relay/read_errors.rs` 在错误窗口内重取同一段。End 放进客户端队列后才记成功，见 [ADR-0394](docs/adr/ADR-0394-retry-root-reads-and-succeed-after-delivering-end.md)。
   见 [ADR-0365](docs/adr/ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md) 和
   [ADR-0393](docs/adr/ADR-0393-encode-root-results-on-the-driver-and-decide-reads-in-the-channel.md)。
 
@@ -988,7 +990,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    每个节点执行一条当前代次的覆盖流，沿已应用的源修订号续接。见 ADR-0315。
    Task 控制记录、观察事实、修订号索引与待发变更由 Worker 进程预留覆盖。执行数据和输出缓冲沿原归属记账。
    见 [ADR-0373](docs/adr/ADR-0373-cover-worker-task-control-metadata-with-process-headroom.md)。
-5. 逻辑执行核心通过 `BeginConvergence` 指定收尾模式和远端期限。attempt 核心独自判断各节点是否关闭。
+5. 逻辑执行核心通过 `BeginConvergence` 指定收尾模式和远端期限。失败和取消时立即发出，不等结果读取停下。
+   正常收尾要求中继已交出 End，且 Root 已成功结束。attempt 核心独自判断各节点是否关闭。
    创建头就绪只回传 `HeadersReady`，远端跟踪结束回传 `AllClosed` 或 `TrackingEnded`。逐节点结果交宿主统计和诊断。
    `task_execution/closing/record.rs` 按交入时间核对回执，严格早于有效期限才可确认。
    Release 和 Abort 在节点执行封闭时确认。最终计数由原 Task 实际停止后发布。
@@ -1077,7 +1080,8 @@ and [role deployment](docs/guides/zh/user-guide/getting-started/local-testing.md
   add TLS 1.3/h2 to RPC. See
   [RPC trust](docs/guides/zh/user-guide/security/internal-communication.md) and ADR-0110.
 - FE 的 `query.remote-task.max-error-duration` 默认 60 秒。业务操作从首次可发、节点清理从选定关闭、
-  状态订阅从首个可恢复失败分别计时。每次可恢复失败时检查，已满窗口且连续失败至少 3 次才放弃订阅。
+  状态订阅和 Root 读取从首个可恢复失败分别计时。每次可恢复失败时检查，已满窗口且连续失败至少 3 次才放弃。
+  Root 读取收到任何正常回复就重新计时。
   见[内部连接与文件描述符](docs/guides/zh/user-guide/administration/resources.md#内部连接与文件描述符)。
 - `task.termination-timeout` 在两端的 `config.properties` 中声明，默认 `1m`，最小 `1ms`。
   各自约束 FE 终止等待与 BE 本地观察，见[配置与关停窗口](docs/guides/zh/user-guide/administration/resources.md#本地终止期限)
