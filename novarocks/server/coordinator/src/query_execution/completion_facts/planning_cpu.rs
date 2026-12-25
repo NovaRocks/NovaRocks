@@ -21,9 +21,7 @@ use crate::query_execution::{
     connector_read_facts::FrozenConnectorReadAccess, package_freeze::CompiledPackageCarrier,
     physical_encoding::PreparedStaticPlan,
 };
-use crate::task_execution::blocking_io::{
-    ConnectorBlockingIoError, ConnectorOperationJob, ConnectorSourceCloseResult,
-};
+use crate::task_execution::blocking_io::{ConnectorBlockingIoError, ConnectorOperationJob};
 use async_trait::async_trait;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
@@ -836,10 +834,7 @@ impl Drop for PlanningDriverLoan<'_> {
         *target = self.body.take();
     }
 }
-fn run_planning_original(
-    original: &mut Arc<PlanningCpuOriginal>,
-    _: &ConnectorSourceCloseResult<'_>,
-) -> Option<()> {
+fn run_planning_original(original: &mut Arc<PlanningCpuOriginal>) -> Option<()> {
     original.run_once();
     Some(())
 }
@@ -1952,10 +1947,7 @@ mod map64_planning_worker_tests {
         )
     }
 
-    fn verify_on_original_cpu(
-        input: &mut Option<SqlCompileProgress>,
-        _: &ConnectorSourceCloseResult<'_>,
-    ) -> Option<()> {
+    fn verify_on_original_cpu(input: &mut Option<SqlCompileProgress>) -> Option<()> {
         assert!(
             std::thread::current()
                 .name()

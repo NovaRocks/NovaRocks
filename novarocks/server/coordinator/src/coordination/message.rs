@@ -17,11 +17,12 @@
 
 //! A batch is a prefix, retained by the execution owner until each input is applied.
 
+use super::jobs::SplitJobId;
+use crate::query_execution::split_assignment::{ScanNodeKey, source::SplitJobResult};
 use crate::task_execution::{
     filters::FilterResult,
     publish::PublicationResult,
     send::report::SendReport,
-    split::SplitEvent,
     subscription::read_record::{FrameContent, StreamKey, SubscriptionEvent},
 };
 use novarocks_attempt::input::ExecutorFact;
@@ -47,7 +48,9 @@ pub(super) enum Message {
     Result(LogicalActionId, ActionResult),
     Send(SendReport),
     Subscription(SubscriptionEvent),
-    Supply(AttemptActionId, SplitEvent),
+    /// May carry an open source, which its receiver has to close.
+    Split(SplitJobId, Box<SplitJobResult>),
+    SplitWake(ScanNodeKey, SplitJobId),
     Released(Box<crate::task_execution::activation::release::ReleaseReport>),
     Filter(AttemptActionId, Box<FilterResult>),
     Diagnostic(AttemptActionId, Box<ExecutorFact>),

@@ -19,10 +19,21 @@
 
 use super::*;
 use crate::input::{AckPayload, OperationReplyResult};
+use crate::split_delivery::SplitSubmission;
 use novarocks_execution_types::{
     PlanNodeSplitReceipt, SplitOffer, SplitSequence, SplitWatermark, TaskDomainReceipt,
     UpdateTaskReceipt, operation::OperationResult,
 };
+
+fn submission(task: TaskIdentity, node: PlanNodeId, offer: SplitOffer) -> SplitSubmission {
+    SplitSubmission {
+        task,
+        node,
+        offer,
+        payload: PayloadRef(NonZeroU64::new(2).unwrap()),
+        queued_bytes: 16,
+    }
+}
 
 #[test]
 fn a_terminal_marker_after_the_original_task_took_its_splits_is_admitted() {
@@ -170,8 +181,7 @@ fn a_split_for_a_plan_node_the_descriptor_does_not_own_is_refused() {
 }
 
 #[test]
-fn split_sender_attaching_after_installation_gets_the_latest_snapshot_once() {
-    use crate::effect::EffectBody;
+fn the_first_read_after_installation_gets_the_latest_split_progress_once() {
     let node = PlanNodeId::new(7).unwrap();
     let mut execution = many_tasks_with_split_node(1, Some(node));
     let task = identity(&execution, 1);
@@ -187,28 +197,24 @@ fn split_sender_attaching_after_installation_gets_the_latest_snapshot_once() {
     execution
         .apply_published(&snapshot, &mut StatusReport::default())
         .unwrap();
-    execution.bind_split_pump(Some(PayloadRef(NonZeroU64::MIN)));
-    assert!(execution.take_split_notice().is_none());
-    assert!(execution.split_pump_lifecycle(true).is_some());
-    assert!(
-        matches!(execution.take_split_notice(),Some(EffectBody::PumpSplitProgress{task: original,version,queues,..})
-            if original==task && version==snapshot.version() && queues==*snapshot.split_progress())
+    assert!(execution.next_split_progress().is_none());
+    execution.permit_split_supply(true);
+    let latest = execution.next_split_progress().expect("installed queue");
+    assert_eq!(
+        (latest.task, latest.version, &latest.queues),
+        (task, snapshot.version(), snapshot.split_progress())
     );
-    assert!(execution.take_split_notice().is_none());
+    assert!(execution.next_split_progress().is_none());
 }
 
 #[test]
-fn late_split_after_pump_close_preserves_the_first_cut() {
-    use crate::{
-        effect::EffectBody, input::SplitDeliveryRef, split_delivery::SplitDeliverySettlement,
-    };
+fn a_split_submitted_after_the_stop_keeps_the_first_verdict() {
+    use crate::split_delivery::SplitDeliverySettlement;
     for normal in [false, true] {
         let node = PlanNodeId::new(7).unwrap();
         let mut execution = many_tasks_with_split_node(1, Some(node));
         let task = identity(&execution, 1);
-        let pump = PayloadRef(NonZeroU64::MIN);
-        execution.bind_split_pump(Some(pump));
-        assert!(execution.split_pump_lifecycle(true).is_some());
+        execution.permit_split_supply(true);
         if normal {
             execution
                 .apply_published(
@@ -230,53 +236,31 @@ fn late_split_after_pump_close_preserves_the_first_cut() {
         execution.begin_terminal_cleanup();
         execution.begin_normal_drain();
         assert_eq!(execution.normal_drain_started(), normal);
-        assert!(execution.split_pump_lifecycle(false).is_some());
-        let delivery = SplitDeliveryRef(NonZeroU64::MIN);
-        execution
-            .accept_split_delivery(
-                pump,
-                delivery,
-                task,
-                TaskDomainIntent::SplitAssignment {
-                    node,
-                    offer: SplitOffer::Seal,
-                    payload: PayloadRef(NonZeroU64::new(2).unwrap()),
-                    queued_bytes: 16,
-                },
-            )
-            .unwrap();
-        let Some(EffectBody::PumpUpdateAdmitted {
-            delivery: original,
-            settlement: Some(outcome),
-            ..
-        }) = execution.take_split_notice()
-        else {
-            panic!("missing original delivery settlement")
-        };
-        assert_eq!(delivery, original);
+        execution.permit_split_supply(false);
+        execution.permit_split_supply(true);
+        assert!(!execution.split_supply_allowed());
+        let submission = submission(task, node, SplitOffer::Seal);
+        execution.submit_split(submission).unwrap();
+        let outcome = execution.next_split_outcome().expect("one verdict");
+        assert_eq!((outcome.task, outcome.payload), (task, submission.payload));
         assert!(matches!(
-            (normal, outcome),
+            (normal, outcome.settlement),
             (true, SplitDeliverySettlement::DestinationFinished(_))
                 | (false, SplitDeliverySettlement::Local(_))
         ));
-        assert!(execution.take_split_notice().is_none());
+        assert!(execution.next_split_outcome().is_none());
         assert_eq!(execution.task(task.task_id()).unwrap().pending_updates(), 0);
     }
 }
 
 #[test]
 fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
-    use crate::{
-        effect::EffectBody, input::SplitDeliveryRef, split_delivery::SplitDeliverySettlement,
-    };
+    use crate::split_delivery::SplitDeliverySettlement;
     for (terminal_first, reply_node) in [(true, 7), (false, 7), (true, 8)] {
         let node = PlanNodeId::new(7).unwrap();
         let mut execution = many_tasks_with_split_node(1, Some(node));
         let task = identity(&execution, 1);
-        let pump = PayloadRef(NonZeroU64::MIN);
-        let delivery = SplitDeliveryRef(NonZeroU64::MIN);
-        execution.bind_split_pump(Some(pump));
-        assert!(execution.split_pump_lifecycle(true).is_some());
+        execution.permit_split_supply(true);
         let publish = |execution: &mut QueryTaskExecution, terminal: bool| {
             let mut queues = crate::test_support::installed_queue(node, terminal);
             if terminal {
@@ -302,41 +286,20 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
                 .unwrap();
         };
         publish(&mut execution, false);
-        assert!(matches!(
-            execution.take_split_notice(),
-            Some(EffectBody::PumpSplitProgress {
-                terminal: false,
-                ..
-            })
-        ));
+        let terminal = |execution: &mut QueryTaskExecution| {
+            execution
+                .next_split_progress()
+                .map(|latest| latest.terminal)
+        };
+        assert_eq!(terminal(&mut execution), Some(false));
         let first = SplitSequence::new(1).unwrap();
-        execution
-            .accept_split_delivery(
-                pump,
-                delivery,
-                task,
-                TaskDomainIntent::SplitAssignment {
-                    node,
-                    offer: SplitOffer::batch(first, first, true).unwrap(),
-                    payload: PayloadRef(NonZeroU64::new(2).unwrap()),
-                    queued_bytes: 16,
-                },
-            )
-            .unwrap();
-        assert!(matches!(
-            execution.take_split_notice(),
-            Some(EffectBody::PumpUpdateAdmitted {
-                settlement: None,
-                ..
-            })
-        ));
+        let submission = submission(task, node, SplitOffer::batch(first, first, true).unwrap());
+        execution.submit_split(submission).unwrap();
+        assert!(execution.next_split_outcome().is_none());
         let intents = execution.next_intents(task).unwrap();
         let operation = intents[0].operation_id();
         execution.note_split_released(operation);
-        assert!(matches!(
-            execution.take_split_notice(),
-            Some(EffectBody::PumpOperationReleased { .. })
-        ));
+        assert!(execution.next_split_outcome().is_none());
         if !terminal_first {
             let result = crate::input::LocalDispatchResult::TransportUnknown;
             let failure = OperationAcknowledgement {
@@ -352,7 +315,7 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
             execution
                 .acknowledge_task_reply(task.stage_id(), task.task_id(), &failure)
                 .unwrap();
-            assert!(execution.take_split_notice().is_none());
+            assert!(execution.next_split_outcome().is_none());
             let replay = [execution
                 .task_by_identity(task)
                 .unwrap()
@@ -378,11 +341,8 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
         }
         if terminal_first {
             publish(&mut execution, true);
-            assert!(matches!(
-                execution.take_split_notice(),
-                Some(EffectBody::PumpSplitProgress { terminal: true, .. })
-            ));
-            assert!(execution.take_split_notice().is_none());
+            assert_eq!(terminal(&mut execution), Some(true));
+            assert!(execution.next_split_outcome().is_none());
         }
         let watermark = SplitWatermark::empty().apply_batch(first, true);
         let reply = OperationAcknowledgement {
@@ -405,32 +365,22 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
         if reply_node != 7 {
             assert!(matches!(result, Err(TaskExecutionError::DomainReceipt(_))));
             assert!(matches!(
-                execution.take_split_notice(),
-                Some(EffectBody::PumpOperationSettled {
-                    settlement: SplitDeliverySettlement::Local(_),
-                    ..
-                })
+                execution
+                    .next_split_outcome()
+                    .map(|outcome| outcome.settlement),
+                Some(SplitDeliverySettlement::Local(_))
             ));
-            assert!(execution.take_split_notice().is_none());
+            assert!(execution.next_split_outcome().is_none());
             continue;
         }
         result.unwrap();
         if !terminal_first {
             publish(&mut execution, true);
         }
-        let Some(EffectBody::PumpOperationSettled {
-            delivery: observed,
-            operation: settled,
-            settlement,
-            ..
-        }) = execution.take_split_notice()
-        else {
-            panic!("missing original EOF settlement")
-        };
-        assert_eq!(observed, delivery);
-        assert_eq!(settled, operation);
+        let outcome = execution.next_split_outcome().expect("EOF verdict");
+        assert_eq!((outcome.task, outcome.payload), (task, submission.payload));
         assert_eq!(
-            settlement,
+            outcome.settlement,
             SplitDeliverySettlement::Accepted(crate::split_delivery::AcceptedPlanNode {
                 plan_node_id: 7,
                 accepted_through_sequence: 1,
@@ -439,37 +389,63 @@ fn split_eof_acceptance_survives_either_order_of_terminal_and_update_reply() {
             })
         );
         if !terminal_first {
-            assert!(matches!(
-                execution.take_split_notice(),
-                Some(EffectBody::PumpSplitProgress { terminal: true, .. })
-            ));
+            assert_eq!(terminal(&mut execution), Some(true));
         }
-        assert!(execution.take_split_notice().is_none());
+        assert!(execution.next_split_outcome().is_none());
     }
 }
 
 #[test]
-fn normal_drain_stops_delivery_before_the_pump_exits_and_late_exit_cannot_restart_it() {
-    use crate::effect::EffectBody;
-
-    let mut execution = many_tasks(1);
-    let pump = PayloadRef(NonZeroU64::MIN);
-    execution.bind_split_pump(Some(pump));
-    assert!(matches!(
-        execution.split_pump_lifecycle(true),
-        Some(EffectBody::StartPump { .. })
-    ));
+fn normal_drain_settles_a_submitted_split_and_local_close_waits_for_nothing_else() {
+    use crate::split_delivery::SplitDeliverySettlement;
+    let node = PlanNodeId::new(7).unwrap();
+    let mut execution = many_tasks_with_split_node(1, Some(node));
     let task = identity(&execution, 1);
-    finish(&mut execution, task);
+    execution.permit_split_supply(true);
+    execution
+        .apply_published(
+            &TaskStatus::try_new(
+                task,
+                TaskStatusVersion::new(2).unwrap(),
+                TaskState::Running,
+                None,
+                Default::default(),
+            )
+            .unwrap()
+            .with_split_progress(crate::test_support::installed_queue(node, false)),
+            &mut StatusReport::default(),
+        )
+        .unwrap();
+    execution
+        .submit_split(submission(task, node, SplitOffer::Seal))
+        .unwrap();
+    assert!(!execution.splits_settled());
+    execution
+        .apply_published(
+            &TaskStatus::try_new(
+                task,
+                TaskStatusVersion::new(3).unwrap(),
+                TaskState::Finished,
+                None,
+                TaskOutputFacts::new(true),
+            )
+            .unwrap()
+            .with_split_progress(crate::test_support::installed_queue(node, true)),
+            &mut StatusReport::default(),
+        )
+        .unwrap();
     assert!(execution.root_seal_facts(false).normal_drain_can_start);
     execution.begin_normal_drain();
     assert!(execution.normal_drain_started());
+    execution.permit_split_supply(false);
     assert!(matches!(
-        execution.split_pump_lifecycle(false),
-        Some(EffectBody::StopPump { pump: original }) if original == pump
+        execution
+            .next_split_outcome()
+            .map(|outcome| outcome.settlement),
+        Some(SplitDeliverySettlement::DestinationFinished(_))
     ));
-    assert!(execution.split_pump_lifecycle(true).is_none());
-    assert!(execution.finish_split_pump(pump));
-    assert!(execution.split_pump_lifecycle(true).is_none());
-    assert!(execution.normal_drain_started());
+    // No source reports its exit to the core, so nothing else holds the close.
+    assert!(execution.splits_settled());
+    execution.permit_split_supply(true);
+    assert!(!execution.split_supply_allowed());
 }

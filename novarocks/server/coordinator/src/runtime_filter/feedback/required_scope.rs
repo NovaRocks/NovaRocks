@@ -17,10 +17,8 @@
 //! Required presence outcomes for deferred aggregate-repair scans.
 
 use std::sync::Mutex;
-use std::task::{Context, Poll};
 
 use arrow::datatypes::DataType;
-use futures::task::AtomicWaker;
 use novarocks_execution::runtime_filter::contribution::MembershipValues;
 use novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain;
 
@@ -37,14 +35,12 @@ enum Observation {
 
 pub(super) struct RequiredScopeFeedback {
     observation: Mutex<Observation>,
-    wake: AtomicWaker,
 }
 
 impl RequiredScopeFeedback {
     pub(super) fn new() -> Self {
         Self {
             observation: Mutex::new(Observation::Pending),
-            wake: AtomicWaker::new(),
         }
     }
 
@@ -58,26 +54,19 @@ impl RequiredScopeFeedback {
         } else {
             ScopePresence::Empty
         });
-        drop(observation);
-        self.wake.wake();
     }
 
     pub(super) fn close(&self) {
         *self.observation.lock().expect("required scope feedback") = Observation::Closed;
-        self.wake.wake();
     }
 }
 
 impl AttemptScopePresence for RequiredScopeFeedback {
-    fn poll_presence(
-        &self,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<ScopePresence, DistributedQueryError>> {
-        self.wake.register(cx.waker());
+    fn presence(&self) -> Option<Result<ScopePresence, DistributedQueryError>> {
         match &*self.observation.lock().expect("required scope feedback") {
-            Observation::Pending => Poll::Pending,
-            Observation::Resolved(value) => Poll::Ready(Ok(*value)),
-            Observation::Closed => Poll::Ready(Err(DistributedQueryError::new(
+            Observation::Pending => None,
+            Observation::Resolved(value) => Some(Ok(*value)),
+            Observation::Closed => Some(Err(DistributedQueryError::new(
                 DistributedQueryErrorKind::Failed,
                 "required aggregate group scope closed before split opening",
             ))),

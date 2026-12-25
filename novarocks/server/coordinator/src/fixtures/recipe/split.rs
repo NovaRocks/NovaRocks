@@ -15,28 +15,69 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One original Connector enumeration in the installed AP split pump.
+//! One original Connector enumeration in the installed split assignment.
 //! The gate holds its real CPU call; it is neither a protocol conclusion nor
 //! a receipt that a BE accepted a SplitAssignment update.
 use super::*;
 use crate::query_execution::{
-    split_assignment::{AssignmentTarget, RoundSplitSource, ScanNodeKey, SupervisedSplitSource},
+    split_assignment::{AssignmentTarget, ScanNodeKey, source::OwnedSource},
     split_assignment_round::RoundSplitAssignmentPlan,
 };
 use crate::task_execution::blocking_io::ConnectorBlockingIoResponsibility;
 use novarocks_connector_api::connector::{self as spi, read_stack as read};
 
+/// Where the source wakes its writer.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum SplitWake {
+    /// Before it blocks inside the fetch.
+    InFetch,
+    /// Before the fetch returns without a batch.
+    NotReady,
+    /// Before it blocks inside the close that follows its last batch.
+    InClose,
+}
+
 #[derive(Default)]
 pub(crate) struct OriginalSplitObservation {
+    pub(crate) wake: std::sync::OnceLock<SplitWake>,
     pub(crate) call: Arc<ReadCloseGate>,
+    pub(crate) close_call: Arc<ReadCloseGate>,
     pub(crate) closes: AtomicUsize,
     pub(crate) drops: AtomicUsize,
 }
 struct OriginalSource {
     observed: Arc<OriginalSplitObservation>,
+    waker: Option<std::task::Waker>,
     finished: bool,
 }
+impl OriginalSource {
+    fn wake_at(&self, moment: SplitWake) -> bool {
+        let due = self.observed.wake.get() == Some(&moment);
+        if due {
+            self.waker.as_ref().unwrap().wake_by_ref();
+        }
+        due
+    }
+}
 impl read::ConnectorSplitSource for OriginalSource {
+    fn poll_next_batch(
+        &mut self,
+        cx: &mut std::task::Context<'_>,
+        max_size: usize,
+        filter: &read::ConnectorReadDynamicFilterSnapshot,
+    ) -> std::task::Poll<
+        Result<
+            read::ConnectorSplitBatch<read::ConnectorReadSplit>,
+            novarocks_connector_types::ConnectorError,
+        >,
+    > {
+        self.waker = Some(cx.waker().clone());
+        self.wake_at(SplitWake::InFetch);
+        if self.wake_at(SplitWake::NotReady) {
+            return std::task::Poll::Pending;
+        }
+        std::task::Poll::Ready(self.next_batch(max_size, filter))
+    }
     fn next_batch(
         &mut self,
         max_size: usize,
@@ -55,6 +96,9 @@ impl read::ConnectorSplitSource for OriginalSource {
     }
     fn close(&mut self) -> Result<(), novarocks_connector_types::ConnectorError> {
         assert_eq!(self.observed.closes.fetch_add(1, Ordering::AcqRel), 0);
+        if self.wake_at(SplitWake::InClose) {
+            self.observed.close_call.wait();
+        }
         Ok(())
     }
 }
@@ -116,30 +160,23 @@ pub(crate) async fn original_plan(
 ) -> RoundSplitAssignmentPlan {
     let responsibility = ConnectorBlockingIoResponsibility::admit(scope, window).unwrap();
     let scan = ScanNodeKey::new(fragment, 7);
-    let backing = responsibility.retain_backing();
-    let source = RoundSplitSource {
+    let feedback = crate::runtime_filter::feedback::RuntimeFilterFeedbackState::new(
+        root.query_execution_id(),
+        Default::default(),
+    )
+    .unwrap();
+    let source = OwnedSource::new(
         scan,
-        source: SupervisedSplitSource::new(
-            Box::new(OriginalSource {
-                observed,
-                finished: false,
-            }),
-            7,
-            responsibility,
-        ),
-        encoder: Arc::new(EmptySourceEncoder),
-        feedback: Arc::new(
-            crate::runtime_filter::feedback::RuntimeFilterFeedbackState::new(
-                root.query_execution_id(),
-                Default::default(),
-            )
-            .unwrap(),
-        ),
-        feedback_bindings: Vec::new(),
-        initial_wait_initialized: false,
-        initial_wait_deadline: None,
-        _backing: Some(backing),
-    };
+        Box::new(OriginalSource {
+            observed,
+            waker: None,
+            finished: false,
+        }),
+        Arc::new(EmptySourceEncoder),
+        Arc::new(feedback),
+        Vec::new(),
+        Some(responsibility),
+    );
     RoundSplitAssignmentPlan::new(
         BTreeMap::from([(
             scan,

@@ -71,17 +71,18 @@ async fn activation_reader_and_send_panics_retire_the_registered_query() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
-async fn split_loop_panic_retires_the_registry_without_claiming_source_exit() {
+async fn a_panicking_split_job_fails_the_query_and_drops_its_source() {
     let mut rig = Rig::new().await;
     let split = Arc::new(OriginalSplitObservation::default());
     let mut c = rig.start(Some(split.clone())).await;
     rig.worker(&c);
     rig.peer.defer_single_root_terminal().unwrap();
     assert!(c.outcome(&[Fault::Split]).await.is_err());
-    rig.finish(c, true).await;
+    rig.finish(c, false).await;
+    // The panic took the source with it, so nobody could close it.
     assert_eq!(split.closes.load(Ordering::Acquire), 0);
-    assert_eq!(split.drops.load(Ordering::Acquire), 0);
-    rig.drain(true).await;
+    assert_eq!(split.drops.load(Ordering::Acquire), 1);
+    rig.drain(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

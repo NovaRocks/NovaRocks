@@ -21,9 +21,24 @@ use super::logical::infrastructure;
 use super::*;
 use crate::task_execution::send::{PreparedSendBatch, job::SendJob};
 use novarocks_attempt::{
-    effect::{DispatchBatch, EffectBody as Effect, OperationIntent, Publication, PumpKind},
+    effect::{DispatchBatch, EffectBody as Effect, OperationIntent, Publication},
     input::WithdrawalOutcome,
 };
+
+/// Runs a slow or foreign destructor away from the coordination thread.
+pub(super) fn dispose(
+    jobs: &mut Jobs,
+    output: &mut VecDeque<Request>,
+    drop: impl FnOnce() + Send + 'static,
+) {
+    jobs.disposals += 1;
+    output.push_back(Request {
+        key: JobKey::Dispose,
+        work: Work::Blocking(Box::new(drop)),
+        control: false,
+        closing: true,
+    });
+}
 
 impl Writer {
     fn request(
@@ -44,13 +59,7 @@ impl Writer {
     }
 
     pub(in crate::coordination) fn dispose(&mut self, drop: impl FnOnce() + Send + 'static) {
-        self.jobs.disposals += 1;
-        self.output.jobs.push_back(Request {
-            key: JobKey::Dispose,
-            work: Work::Blocking(Box::new(drop)),
-            control: false,
-            closing: true,
-        });
+        dispose(&mut self.jobs, &mut self.output.jobs, drop);
     }
 
     fn send(&mut self, id: AttemptActionId, batch: DispatchBatch) -> Result {
@@ -194,43 +203,10 @@ impl Writer {
                 }
                 self.fact(fact)?;
             }
-            Effect::StartPump {
-                pump,
-                kind: PumpKind::SplitAssignment,
-            } => {
-                let split = self
-                    .active()
-                    .split
-                    .as_ref()
-                    .expect("split assignment was prepared")
-                    .clone();
-                if !self.stopped {
-                    self.request(
-                        id,
-                        AttemptJob::Split(pump),
-                        Work::Future(Box::pin(async move {
-                            split
-                                .run(
-                                    id,
-                                    Arc::new(move |event| sender.emit(Message::Supply(id, event))),
-                                )
-                                .await;
-                        })),
-                        false,
-                        false,
-                    );
-                }
-            }
-            Effect::StartPump {
-                kind: PumpKind::DynamicFilters,
-                ..
-            } => {}
+            // Its reads arrive as their own effects.
+            Effect::StartPump { .. } => {}
             Effect::StopPump { pump } => {
-                let active = self.active();
-                if let Some(split) = &active.split {
-                    split.request_stop();
-                }
-                if let Some(filters) = &active.filters
+                if let Some(filters) = &self.active().filters
                     && filters.reference() == pump
                 {
                     filters.close();
@@ -273,11 +249,16 @@ impl Writer {
                     .filters
                     .clone()
                     .expect("prepared dynamic filters");
+                let inquiries = match &self.active().split {
+                    Some(splits) => splits.open_inquiries(),
+                    None => Vec::new(),
+                };
                 self.request(
                     id,
                     AttemptJob::AdmitFilter(request, task),
                     Work::Blocking(Box::new(move || {
-                        let result = filters.admit(id, request, task, version, feedback);
+                        let result =
+                            filters.admit(id, request, task, version, feedback, &inquiries);
                         sender.emit(Message::Filter(id, Box::new(result)));
                     })),
                     false,
@@ -344,19 +325,6 @@ impl Writer {
             Effect::Publish(publication) => {
                 let result = self.active().publications.publish(id, &publication);
                 self.published(result)?;
-            }
-            notice @ (Effect::PumpSplitProgress { .. }
-            | Effect::PumpUpdateAdmitted { .. }
-            | Effect::PumpOperationReleased { .. }
-            | Effect::PumpOperationSettled { .. }) => {
-                self.active()
-                    .split
-                    .as_ref()
-                    .expect("split notice requires assignment")
-                    .apply_notice(&notice)
-                    .map_err(|error| {
-                        QueryExecutionError::from_execution(error.preparation_input())
-                    })?;
             }
         }
         Ok(())

@@ -2062,6 +2062,15 @@ impl Loopback {
         Ok(SingleRootReleaseGuard(gate))
     }
 
+    /// The query this peer served has exited, so it may serve another one.
+    pub(crate) fn forget_single_root(&self) {
+        let mut state = self.peer.state.lock().expect("peer state");
+        state.single_root = None;
+        state.applied.clear();
+        state.subscribed.clear();
+        state.held.clear();
+    }
+
     /// Configure before Create. This withholds only terminal publications,
     /// not any RPC, Root DATA/End, AP turn or subscription's running facts.
     pub(crate) fn defer_single_root_terminal(&self) -> Result<(), Status> {

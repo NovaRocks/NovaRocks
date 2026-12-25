@@ -374,8 +374,7 @@ impl Core {
         if !self.closed_business {
             return Ok(());
         }
-        if !self.convergence.local_requested && self.execution.split_local_close_ready() {
-            self.execution.close_local_split_notices();
+        if !self.convergence.local_requested && self.execution.splits_settled() {
             self.convergence.local_requested = true;
             for p in self.convergence.exact.clone().iter().copied() {
                 if !self.convergence.resolved(p) && self.now < end {
@@ -406,7 +405,7 @@ impl Core {
             } else {
                 None
             };
-        // The local pump fence must not close status streams or a diagnostic
+        // The local job fence must not close status streams or a diagnostic
         // reader that can still serve a consumer. Final handoff is separate
         // from both the remote acknowledgement and the local exit report.
         if self.convergence.local_requested

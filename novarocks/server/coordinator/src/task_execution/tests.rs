@@ -1200,7 +1200,8 @@ fn original_manifest_and_passive_activation_form_one_attempt_projection() {
             statement_deadline,
             max_error_duration: Duration::from_secs(30),
         },
-        Box::new([]),
+        None,
+        None,
         &mut next,
     )
     .unwrap();
@@ -1277,14 +1278,6 @@ fn original_manifest_and_passive_activation_form_one_attempt_projection() {
         crate::task_execution::manifest_projection::price_task,
     )
     .expect("Core accepts the original wait caps and exact manifest projection");
-}
-
-/// The SAME frozen deployment as synchronous_root_control_round's old
-/// Harness::new(&[0], &[1], 64). This grants no Task/backend/Source work.
-pub(crate) fn split_component_chain_graph() -> TaskGraph {
-    let schedule = chain_schedule(&[0], &[1]);
-    build_graph(&schedule, &chain_edges(), &backends(2), 64)
-        .expect("the original split component chain is a legal graph")
 }
 
 pub(crate) fn start() -> novarocks_attempt::start::AttemptStart {
@@ -1374,7 +1367,8 @@ pub(crate) fn start() -> novarocks_attempt::start::AttemptStart {
                 }
             },
             retry: Default::default(),
-            pumps: Box::new([]),
+            split_profile: None,
+            dynamic_filters: None,
             require_all_task_terminals: false,
         },
         ids: IdSeed::new(1, 100),

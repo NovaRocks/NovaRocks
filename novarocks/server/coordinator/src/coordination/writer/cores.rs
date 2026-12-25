@@ -196,7 +196,7 @@ impl Writer {
     }
 }
 
-fn attempt_fault(original: impl std::fmt::Debug) -> QueryExecutionError {
+pub(super) fn attempt_fault(original: impl std::fmt::Debug) -> QueryExecutionError {
     tracing::error!(?original, "Attempt core rejected input");
     QueryExecutionError::from_execution(port_projection::owner_failure())
 }

@@ -348,7 +348,7 @@ impl ControlRpc {
     pub(crate) fn split_window(
         &self,
         marker: &'static str,
-        progress: &crate::query_execution::split_assignment::TargetProgress,
+        progress: &novarocks_attempt::split_delivery::TaskSplitSnapshot,
         queue: novarocks_execution_types::SplitProgress,
         decision: Option<&crate::query_execution::split_assignment::WindowDecision>,
         response_bytes: usize,

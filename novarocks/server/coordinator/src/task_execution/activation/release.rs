@@ -17,15 +17,15 @@
 
 //! Release the exact captures on the data runtime. A job result does not prove its exit.
 
-use super::super::split::pump::SplitPump;
 use crate::{
+    coordination::writer::splits::SplitSupply,
     query_execution::{
         artifact::{ManifestBoundAttemptOriginals, TaskExecutionPreparedQuery},
         attempt_initialization::AttemptReady,
         internal_consumer::attempt_handoff::AttemptHandoffProducer,
         lifecycle_plan::AttemptCredentialStorage,
     },
-    task_execution::{error::TaskExecutionError, profile_diagnostics::ProfileDiagnosticObserver},
+    task_execution::profile_diagnostics::ProfileDiagnosticObserver,
 };
 use novarocks_query::api::StatementBackendHealthFailure;
 use std::sync::Arc;
@@ -63,52 +63,37 @@ impl BackendOriginals {
 pub(crate) struct ReleaseInputs {
     #[cfg(all(test, novarocks_dev_controls))]
     pub(crate) disposal_gate: Option<std::sync::Weak<crate::fixtures::recipe::ReadCloseGate>>,
-    pub(crate) split: Option<Arc<SplitPump>>,
     pub(crate) originals: BackendOriginals,
 }
 
 pub(crate) struct ReleaseReport {
-    pub(crate) close_error: Option<TaskExecutionError>,
     pub(crate) health: Health,
 }
 
 impl ReleaseInputs {
-    /// A reported source error is distinct from inability to join the source.
-    /// On an unproven exit leave all remaining captures with the supervisor.
-    pub(crate) async fn run(slot: Arc<Mutex<Self>>) -> ReleaseReport {
-        Self::close_and_release(slot, BackendOriginals::release).await
+    /// Closes the sources of an execution that never started before it gives
+    /// up the originals they were opened with.
+    pub(crate) async fn run(
+        slot: Arc<Mutex<Self>>,
+        unstarted: Option<SplitSupply>,
+    ) -> ReleaseReport {
+        if let Some(splits) = unstarted {
+            splits.close_unstarted().await;
+        }
+        Self::release_with(slot, BackendOriginals::release).await
     }
 
-    pub(super) async fn close_and_release(
+    pub(super) async fn release_with(
         slot: Arc<Mutex<Self>>,
         release: impl FnOnce(&mut BackendOriginals),
     ) -> ReleaseReport {
         let mut inputs = slot.lock().await;
-        let mut close_error = None;
-        if let Some(split) = &inputs.split {
-            if !split.has_started() {
-                close_error = split.clone().close_unstarted().await.err();
-            }
-            if let Some(unresolved) = split.unresolved() {
-                return ReleaseReport {
-                    close_error,
-                    health: Err(StatementBackendHealthFailure::actual_exit_unproven(
-                        "split source close did not exit normally",
-                        Arc::new(unresolved),
-                    )),
-                };
-            }
-        }
-        drop(inputs.split.take());
         #[cfg(all(test, novarocks_dev_controls))]
         if let Some(gate) = inputs.disposal_gate.take().and_then(|gate| gate.upgrade()) {
             tokio::task::block_in_place(|| gate.wait());
         }
         release(&mut inputs.originals);
-        ReleaseReport {
-            close_error,
-            health: Ok(()),
-        }
+        ReleaseReport { health: Ok(()) }
     }
 }
 

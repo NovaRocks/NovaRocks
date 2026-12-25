@@ -547,12 +547,10 @@ fn freeze_mv_rewrite_selection(
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        collections::{BTreeMap, HashSet},
-        sync::{Arc, Mutex},
-    };
+    use std::{collections::HashSet, sync::Arc};
 
     use super::{MvRewriteDefinitionError, accept_mv_rewrite_candidate};
+    use crate::fixtures::events::Capture;
 
     use novarocks_sql::compiler::SqlCompileError;
     use novarocks_sql::planning::catalog::{
@@ -712,53 +710,6 @@ mod tests {
             )];
             assert!(!mv_read_binding_matches(&published, &observed));
         }
-    }
-
-    struct CapturedEvent {
-        level: tracing::Level,
-        fields: BTreeMap<String, String>,
-    }
-
-    #[derive(Clone, Default)]
-    struct Capture(Arc<Mutex<Vec<CapturedEvent>>>);
-
-    impl tracing::Subscriber for Capture {
-        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
-            true
-        }
-
-        fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
-            tracing::span::Id::from_u64(1)
-        }
-
-        fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
-        fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
-
-        fn event(&self, event: &tracing::Event<'_>) {
-            struct Fields(BTreeMap<String, String>);
-            impl tracing::field::Visit for Fields {
-                fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
-                    self.0.insert(field.name().into(), value.into());
-                }
-
-                fn record_debug(
-                    &mut self,
-                    field: &tracing::field::Field,
-                    value: &dyn std::fmt::Debug,
-                ) {
-                    self.0.insert(field.name().into(), format!("{value:?}"));
-                }
-            }
-            let mut fields = Fields(BTreeMap::new());
-            event.record(&mut fields);
-            self.0.lock().unwrap().push(CapturedEvent {
-                level: *event.metadata().level(),
-                fields: fields.0,
-            });
-        }
-
-        fn enter(&self, _: &tracing::span::Id) {}
-        fn exit(&self, _: &tracing::span::Id) {}
     }
 
     #[test]

@@ -128,12 +128,6 @@ pub enum EffectClass {
     Settlement,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum PumpKind {
-    SplitAssignment,
-    DynamicFilters,
-}
-
 #[derive(Clone, Debug)]
 pub enum Publication {
     ProtocolBatch(crate::publication::ProtocolPublication),
@@ -167,7 +161,7 @@ pub enum EffectBody {
     Withdraw {
         effect: AttemptEffectId,
     },
-    /// Drain the original local pumps while convergence replies remain live.
+    /// Drain the original local jobs while convergence replies remain live.
     PrepareLocalConvergence,
     /// No remaining observer can start a read or consume a new counter.
     CloseObservations,
@@ -184,9 +178,9 @@ pub enum EffectBody {
         request: AttemptRequestToken,
         node_execution: NodeExecutionRef,
     },
+    /// Start and stop collecting dynamic filter feedback.
     StartPump {
         pump: PayloadRef,
-        kind: PumpKind,
     },
     StopPump {
         pump: PayloadRef,
@@ -228,36 +222,6 @@ pub enum EffectBody {
     },
     Port(AttemptToLogical<AttemptFailure>),
     Publish(Publication),
-    /// Latest complete queue facts accepted by the original attempt. This
-    /// notification neither acknowledges an operation nor advances a cursor.
-    PumpSplitProgress {
-        pump: PayloadRef,
-        task: TaskIdentity,
-        version: novarocks_execution_types::TaskStatusVersion,
-        queues: novarocks_execution_types::SplitProgressSnapshot,
-        terminal: bool,
-        operation_limit: usize,
-        update_wait: novarocks_execution_types::MaxWait,
-    },
-    /// Local admission is reported even when no remote operation was released.
-    PumpUpdateAdmitted {
-        pump: PayloadRef,
-        delivery: crate::input::SplitDeliveryRef,
-        settlement: Option<crate::split_delivery::SplitDeliverySettlement>,
-    },
-    /// The association begins only at the original operation release point.
-    PumpOperationReleased {
-        pump: PayloadRef,
-        delivery: crate::input::SplitDeliveryRef,
-        operation: TaskOperationId,
-    },
-    /// Preserve the exact receipt, including split watermarks and queue depth.
-    PumpOperationSettled {
-        pump: PayloadRef,
-        delivery: crate::input::SplitDeliveryRef,
-        operation: TaskOperationId,
-        settlement: crate::split_delivery::SplitDeliverySettlement,
-    },
 }
 
 #[derive(Clone, Debug)]

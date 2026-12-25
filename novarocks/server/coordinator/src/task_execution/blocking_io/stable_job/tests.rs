@@ -32,7 +32,18 @@ struct ApplyInput {
     release: mpsc::Receiver<()>,
     _probe: Probe,
 }
-fn gated_apply(input: &mut ApplyInput, _: &ConnectorSourceCloseResult<'_>) -> Option<usize> {
+impl<T: Send + 'static> ConnectorOperationJob<T> {
+    pub(crate) async fn finish_in(
+        &mut self,
+        destination: &mut Option<Result<T, ConnectorBlockingIoError>>,
+    ) {
+        *destination = match std::future::poll_fn(|cx| self.poll_progress(cx)).await {
+            Ok(()) => self.try_take(),
+            Err(error) => Some(Err(error)),
+        };
+    }
+}
+fn gated_apply(input: &mut ApplyInput) -> Option<usize> {
     input.entered.send(()).unwrap();
     input.release.recv_timeout(Duration::from_secs(5)).unwrap();
     Some(17)
@@ -117,7 +128,7 @@ async fn delete_withdraws_the_unpublished_dispatch_input_and_retention() {
         &dispatcher.executor(),
         &responsibility,
         &mut input,
-        |_, _| {
+        |_| {
             assert!(
                 std::thread::current()
                     .name()
@@ -142,7 +153,7 @@ async fn delete_withdraws_the_unpublished_dispatch_input_and_retention() {
         &dispatcher.executor(),
         &responsibility,
         &mut input,
-        |_, _| panic!("cancelled input must never be published"),
+        |_| panic!("cancelled input must never be published"),
         &mut cancelled,
     )
     .unwrap();
@@ -182,7 +193,8 @@ async fn dropped_borrowed_wait_keeps_the_same_real_input_and_receipt() {
     let drops = Arc::new(AtomicUsize::new(0));
     let (entered, seen) = mpsc::sync_channel(1);
     let (release, released) = mpsc::sync_channel(1);
-    let mut job = supervisor.prepare_split_enumeration(
+    let mut job = ConnectorOperationJob::new(
+        supervisor.executor.clone(),
         vec![pin],
         ApplyInput {
             entered,
@@ -242,7 +254,7 @@ struct PanicInput {
     _drops: Probe,
     cause: Option<Probe>,
 }
-fn panicking_apply(input: &mut PanicInput, _: &ConnectorSourceCloseResult<'_>) -> Option<()> {
+fn panicking_apply(input: &mut PanicInput) -> Option<()> {
     std::panic::panic_any(input.cause.take().unwrap())
 }
 #[tokio::test]
@@ -256,7 +268,8 @@ async fn apply_unwind_restores_the_same_input_box_and_original_opaque_cause() {
     drop(responsibility);
     let input_drops = Arc::new(AtomicUsize::new(0));
     let cause_drops = Arc::new(AtomicUsize::new(0));
-    let mut job = supervisor.prepare_split_enumeration(
+    let mut job = ConnectorOperationJob::new(
+        supervisor.executor.clone(),
         vec![pin],
         PanicInput {
             _drops: Probe(Arc::clone(&input_drops)),
@@ -372,15 +385,23 @@ fn connector_children_share_their_original_window_and_refuse_foreign_windows() {
 
 #[tokio::test]
 async fn distinct_original_jobs_do_not_overwrite_each_others_raw_failure() {
-    fn fail(input: &mut Option<Probe>, _: &ConnectorSourceCloseResult<'_>) -> Option<()> {
+    fn fail(input: &mut Option<Probe>) -> Option<()> {
         std::panic::panic_any(input.take().unwrap());
     }
     let mut supervisor = ConnectorBlockingIoSupervisor::new(Handle::current());
     let dropped = Arc::new(AtomicUsize::new(0));
-    let mut first =
-        supervisor.prepare_split_enumeration(Vec::new(), Some(Probe(Arc::clone(&dropped))), fail);
-    let mut second =
-        supervisor.prepare_split_enumeration(Vec::new(), Some(Probe(Arc::clone(&dropped))), fail);
+    let mut first = ConnectorOperationJob::new(
+        supervisor.executor.clone(),
+        Vec::new(),
+        Some(Probe(Arc::clone(&dropped))),
+        fail,
+    );
+    let mut second = ConnectorOperationJob::new(
+        supervisor.executor.clone(),
+        Vec::new(),
+        Some(Probe(Arc::clone(&dropped))),
+        fail,
+    );
     let mut first_output = None;
     let mut second_output = None;
     first.finish_in(&mut first_output).await;

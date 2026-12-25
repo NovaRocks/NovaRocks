@@ -272,7 +272,7 @@ fn runtime_filter_missing_or_duplicate_contributions_cannot_supply_a_complete_ro
 #[tokio::test]
 async fn original_node_execution_read_shares_only_the_exact_diagnostic_alias_after_stream_exit() {
     use crate::query_execution::lifecycle_diagnostics::RuntimeFilterTerminalRollupSnapshot;
-    use novarocks_attempt::{effect::PumpKind, publication::RuntimeFilterDiagnostic};
+    use novarocks_attempt::publication::RuntimeFilterDiagnostic;
     use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
     use novarocks_proto::novarocks::QueryTerminalProfileContributionTelemetry as RawTelemetry;
     use novarocks_rpc_codec::lifecycle::terminal::CanonicalTerminalTelemetry;
@@ -295,7 +295,7 @@ async fn original_node_execution_read_shares_only_the_exact_diagnostic_alias_aft
     start.activation.policy.retain_diagnostics = true;
     start.observe_lifecycle_diagnostics = true;
     let split_ref = PayloadRef(NonZeroU64::new(11).unwrap());
-    start.plan.pumps = Box::new([(split_ref, PumpKind::SplitAssignment)]);
+    start.plan.split_profile = Some(split_ref);
     let part = *start.plan.headers.first_key_value().unwrap().0;
     let profile = Arc::new(OnceLock::new());
     let sources = AttemptDiagnosticSources::new(&start, Some((split_ref, profile.clone())));

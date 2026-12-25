@@ -85,6 +85,7 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         child: Mutex::new(Some(child)),
         actual_context: Mutex::new(None),
         close_error: Some(close_error),
+        first_wait: Duration::ZERO,
     });
     let _rescue = Rescue(probe.clone());
     let source = prepared_recipe(&probe, 7);
@@ -113,13 +114,13 @@ async fn internal_production_opening_cancellation_preserves_original_mio_child_a
         metadata_preparation: Some(Arc::downgrade(&io)),
         cancellation,
         runtime: tokio::runtime::Handle::current(),
+        feedback: Arc::new(RuntimeFilterFeedbackState::new(execution, Default::default()).unwrap()),
         blocking_io: supervisor.clone(),
     };
     let state = State {
         execution,
         recipes: vec![AttemptSourceRecipe { identity, recipe }].into_iter(),
         sources: OpenRoundSplitSources::with_capacity(1, supervisor.clone()),
-        feedback: Arc::new(RuntimeFilterFeedbackState::new(execution, Default::default()).unwrap()),
     };
     let mut initializing = InitializationProgress::new(supervisor.clone(), lifecycle, state);
     {

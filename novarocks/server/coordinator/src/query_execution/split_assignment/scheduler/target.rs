@@ -20,6 +20,7 @@
 
 use std::collections::VecDeque;
 
+use novarocks_attempt::split_delivery::TaskSplitSnapshot;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadSplit, STANDARD_SPLIT_WEIGHT_RAW,
 };
@@ -27,8 +28,7 @@ use novarocks_execution_types::SplitProgress;
 use novarocks_rpc_codec::connector_read::SPLIT_QUEUE_WINDOW_BYTES;
 
 use super::super::super::connector_domain::MeasuredSplit;
-use super::super::transport::TargetProgress;
-use super::SplitAssignmentSchedulerError;
+use super::{DiscardedSplits, SplitAssignmentSchedulerError};
 
 /// Trino's default `node-scheduler.max-splits-per-node`, in standard splits.
 const WINDOW_WEIGHT: u64 = 256 * STANDARD_SPLIT_WEIGHT_RAW;
@@ -62,8 +62,8 @@ pub(super) struct TargetScan {
     bytes: u64,
     pub(super) seal: Seal,
     retired: bool,
-    /// This turn's accepted snapshot. Absent until the task is installed.
-    pub(super) latest: Option<(TargetProgress, SplitProgress)>,
+    /// The last adopted facts. Absent until the task is installed.
+    pub(super) latest: Option<(TaskSplitSnapshot, SplitProgress)>,
     #[cfg(novarocks_dev_controls)]
     pub(super) pause_reported: bool,
 }
@@ -83,6 +83,7 @@ impl TargetScan {
         &self.pending
     }
 
+    #[cfg(test)]
     pub(super) fn is_settled(&self) -> bool {
         self.retired || self.seal == Seal::Confirmed
     }
@@ -139,21 +140,21 @@ impl TargetScan {
 
     /// Stops this scan here and returns the weight it still held. An update in
     /// flight is settled by the attempt and is not affected.
-    pub(super) fn retire(&mut self) -> u64 {
+    pub(super) fn retire(&mut self, discarded: &mut DiscardedSplits) -> u64 {
         self.retired = true;
-        self.pending.clear();
+        discarded.push(std::mem::take(&mut self.pending));
         self.issued.clear();
         self.bytes = 0;
         std::mem::take(&mut self.weight)
     }
 
     #[cfg(novarocks_dev_controls)]
-    pub(super) fn occupancy(&self, suffix: usize) -> super::super::transport::WindowOccupancy {
+    pub(super) fn occupancy(&self, suffix: usize) -> super::super::window::WindowOccupancy {
         let (pending_weight, pending_bytes) =
             self.pending.iter().fold((0, 0), |(weight, bytes), split| {
                 (weight + split.weight_raw(), bytes + split.retained_bytes())
             });
-        super::super::transport::WindowOccupancy {
+        super::super::window::WindowOccupancy {
             used_items: self.issued.len() as u64,
             used_bytes: self.bytes - pending_bytes,
             used_weight: self.weight - pending_weight,

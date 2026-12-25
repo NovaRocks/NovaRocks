@@ -31,9 +31,9 @@ use super::{
     profile_diagnostics::TaskFinalInfoCollector,
     publish::Publications,
     send::{CreationHeaderMaterialPreparation, FrozenSendRequests, SendPayloads, job::SendEnv},
-    split::pump::SplitPump,
 };
 use crate::{
+    coordination::writer::splits::SplitSupply,
     query_execution::{
         logical_binding::OriginalAttemptObservation,
         split_assignment_round::RoundSplitAssignmentPlan,
@@ -44,9 +44,7 @@ use crate::{
     },
     runtime_filter::feedback::RuntimeFilterFeedbackState,
 };
-use novarocks_attempt::{
-    AttemptCore, Core, effect::PumpKind, input::MembershipView, start::PayloadRef,
-};
+use novarocks_attempt::{AttemptCore, Core, input::MembershipView, start::PayloadRef};
 use novarocks_coordination_types::{MonotonicClock, MonotonicInstant};
 use novarocks_execution_types::{NodeExecutionRef, OperationWaitCaps};
 use novarocks_logical_execution::input::BackendFact;
@@ -133,7 +131,7 @@ pub(crate) struct ActivatedMaterial {
     pub(crate) roster: ClosingRoster,
     pub(crate) members: Members,
     pub(crate) initial_membership: MembershipView,
-    pub(crate) split: Option<Arc<SplitPump>>,
+    pub(crate) split: Option<SplitSupply>,
     pub(crate) filters: Option<Arc<DynamicFilters>>,
     pub(crate) diagnostics: Arc<DiagnosticReads>,
     pub(crate) publications: Publications,
@@ -179,15 +177,6 @@ impl Activation<'_> {
             .filter(|plan| plan.has_sources())
             .map(|_| (issue(), Arc::new(OnceLock::new())));
         let dynamic = self.feedback.as_ref().map(|_| issue());
-        let pumps = [
-            split
-                .as_ref()
-                .map(|(id, _)| (*id, PumpKind::SplitAssignment)),
-            dynamic.map(|id| (id, PumpKind::DynamicFilters)),
-        ]
-        .into_iter()
-        .flatten()
-        .collect();
         let tasks = split.as_ref().map(|_| {
             self.prepared
                 .graph()
@@ -207,7 +196,8 @@ impl Activation<'_> {
             self.header,
             self.inputs,
             self.policy,
-            pumps,
+            split.as_ref().map(|(reference, _)| *reference),
+            dynamic,
             &mut next_payload,
         )
         .map_err(|error| {
@@ -290,24 +280,10 @@ impl Activation<'_> {
             #[cfg(novarocks_dev_controls)]
             self.data.control_rpc.clone(),
         );
-        // Keep opened sources on the dormant owner until all fallible
-        // preparation has completed. The release slot owns them from here.
-        let split = split.zip(tasks).map(|((reference, profile), tasks)| {
+        // Sources leave the plan only after everything that can fail.
+        let split = split.zip(tasks).map(|(profile, tasks)| {
             let plan = self.split_plan.take().expect("nonempty assignment plan");
-            let pump = SplitPump::prepare(
-                reference,
-                activation.execution(),
-                plan,
-                tasks,
-                self.data.clone(),
-                profile,
-            )
-            .expect("nonempty assignment has a pump");
-            slot.release
-                .try_lock()
-                .expect("activation owns release inputs")
-                .split = Some(pump.clone());
-            pump
+            SplitSupply::prepare(activation.execution(), plan, tasks, self.data, profile)
         });
         *slot.material.lock().unwrap_or_else(|e| e.into_inner()) = Some(ActivatedMaterial {
             core,

@@ -20,35 +20,25 @@
 //! Aborting the original scheduler closes all its split sources and senders.
 //! Sequence spaces belong to the tasks of this execution.
 
-mod round;
 mod scheduler;
-mod supervised_source;
-mod transport;
+pub(crate) mod source;
+#[cfg(novarocks_dev_controls)]
+mod window;
 
-pub(crate) use supervised_source::SupervisedSplitSource;
-
-pub(crate) use round::{
-    RoundSplitAssignment, RoundSplitAssignmentStop, RoundSplitEnumeration,
-    RoundSplitEnumerationRequest, RoundSplitEnumerationResult, RoundSplitSource,
-};
 pub(crate) use scheduler::{
-    AssignmentTarget, ScanNodeKey, SplitAssignmentSchedulerError, SplitAssignmentStop,
+    AssignmentTarget, ScanNodeKey, SplitAssignmentScheduler, SplitAssignmentSchedulerError,
+    SplitAssignmentStop,
 };
 #[cfg(novarocks_dev_controls)]
-pub(crate) use transport::WindowDecision;
-#[cfg(test)]
-pub(crate) use transport::{AcceptedPlanNode, TaskUpdateTransportErrorKind};
-pub(crate) use transport::{
-    TargetProgress, TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport,
-    TaskUpdateTransportError,
-};
+pub(crate) use window::{WindowDecision, WindowObserver};
 
-// The synchronous test ports have no remote status stream. Give them an
-// explicit installed zero-occupancy snapshot for each fixture scan.
+/// An installed Task with an empty queue.
 #[cfg(test)]
-pub(crate) fn installed_test_progress(node: i32) -> Option<TargetProgress> {
+pub(crate) fn installed_test_progress(
+    node: i32,
+) -> novarocks_attempt::split_delivery::TaskSplitSnapshot {
     use novarocks_execution_types::*;
-    Some(TargetProgress {
+    novarocks_attempt::split_delivery::TaskSplitSnapshot {
         task: TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
@@ -70,5 +60,5 @@ pub(crate) fn installed_test_progress(node: i32) -> Option<TargetProgress> {
             window_bytes: 64 << 20,
             closed: false,
         }]),
-    })
+    }
 }

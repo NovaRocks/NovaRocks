@@ -50,7 +50,11 @@ async fn closing_feedback_preserves_the_original_read_result_and_fences_later_re
             f.peer.reject_filter_read(status);
         }
         let operation = novarocks_execution_types::testkit::task_operation_id();
-        let FilterResult { fact, cause } = {
+        let FilterResult {
+            fact,
+            cause,
+            answers,
+        } = {
             let read = f
                 .filters
                 .read(READ, REQUEST, f.task, operation, None, PAYLOAD);
@@ -61,6 +65,7 @@ async fn closing_feedback_preserves_the_original_read_result_and_fences_later_re
             assert!(!f.waiting());
             read.await
         };
+        assert!(answers.is_empty());
         let ExecutorFact::DynamicFiltersRead {
             request,
             task,
@@ -112,13 +117,15 @@ async fn admission_only_consumes_the_read_selected_by_the_core() {
         result: DynamicFilterRead::Available { version: actual, feedback: PAYLOAD }, ..
     } if actual == version));
     assert!(f.waiting());
-    let wrong = f.filters.admit(ADMIT, REQUEST, f.task, version, PUMP);
+    let wrong = f.filters.admit(ADMIT, REQUEST, f.task, version, PUMP, &[]);
     assert!(matches!(
         wrong.fact,
         ExecutorFact::DynamicFilterFeedbackAdmitted { result: Err(_), .. }
     ));
     assert!(f.waiting());
-    let admitted = f.filters.admit(ADMIT, REQUEST, f.task, version, PAYLOAD);
+    let admitted = f
+        .filters
+        .admit(ADMIT, REQUEST, f.task, version, PAYLOAD, &[]);
     assert!(
         matches!(admitted.fact, ExecutorFact::DynamicFilterFeedbackAdmitted {
         request: REQUEST, task, result: Ok(()),
@@ -156,6 +163,7 @@ async fn malformed_domain_fails_admission_and_preserves_an_earlier_winner() {
             f.task,
             DomainVersion::new(2).unwrap(),
             PAYLOAD,
+            &[],
         );
         let reference = HostFailureRef(NonZeroU64::new(ADMIT.get()).unwrap());
         assert!(

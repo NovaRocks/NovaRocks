@@ -46,6 +46,7 @@ mod closing_retry;
 mod deadlines;
 mod isolation;
 mod job_panic;
+mod split_takeover;
 mod supervisor_failure;
 mod writer_failure;
 
@@ -408,13 +409,13 @@ pub(in crate::coordination) fn interrupt_job(
     mut job: super::Request,
 ) -> super::Request {
     use super::{AttemptJob, JobKey, Work};
-    let JobKey::Attempt(id) = job.key else {
-        return job;
-    };
-    let fault = match writer.jobs.attempt[&id].kind {
-        AttemptJob::Reader(_) => Fault::Reader,
-        AttemptJob::Split(_) => Fault::Split,
-        AttemptJob::NodeInfo(..) | AttemptJob::TaskInfo(..) => Fault::Diagnostic,
+    let fault = match job.key {
+        JobKey::Split(_) => Fault::Split,
+        JobKey::Attempt(id) => match writer.jobs.attempt[&id].kind {
+            AttemptJob::Reader(_) => Fault::Reader,
+            AttemptJob::NodeInfo(..) | AttemptJob::TaskInfo(..) => Fault::Diagnostic,
+            _ => return job,
+        },
         _ => return job,
     };
     if writer.slot.probe.take(fault) {

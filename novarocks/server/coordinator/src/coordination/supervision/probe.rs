@@ -41,6 +41,7 @@ pub(crate) enum Fault {
     Reader,
     Diagnostic,
     Split,
+    SplitWoken,
 }
 
 #[derive(Default)]

@@ -98,7 +98,7 @@ fn unavailable_waits_for_independent_progress_and_only_admitted_feedback_advance
     advertise(&mut execution, first, 2, 1);
     advertise(&mut execution, second, 2, 1);
     assert!(matches!(advance(&mut execution, true, 1),
-        Some(EffectBody::StartPump { pump, kind: PumpKind::DynamicFilters }) if pump == source));
+        Some(EffectBody::StartPump { pump }) if pump == source));
     let Some(EffectBody::ReadDynamicFilters {
         operation: first_operation,
         request,
