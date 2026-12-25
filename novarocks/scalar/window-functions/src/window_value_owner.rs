@@ -35,7 +35,7 @@ use novarocks_functions::{
     FunctionEffectOwnerError, FunctionFailureBehavior, FunctionId, FunctionIntrinsicRowError,
     FunctionKind, FunctionResultType, FunctionVisibility, FunctionVolatility, KernelFailure,
     PreparedWindowKernel, PureFunctionMetadataOwner, PureImplementationDeclaration,
-    PureWindowImplementation, WindowCallContract, WindowCallOptions,
+    PureWindowImplementation, WindowCallContract,
 };
 
 /// Value windows inspect complete partitions, including SQL NULL inputs.
@@ -243,7 +243,6 @@ impl PureWindowImplementation for WindowValueOwner {
 fn canonical_call(
     operation: ValueOperation,
     input: CallEffectInput<'_>,
-    options: WindowCallOptions,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
     let count = match operation {
@@ -309,17 +308,6 @@ fn canonical_call(
             "value window result differs from its complete nullable source domain",
         ));
     }
-    let supported = options.frame().is_none_or(|frame| {
-        frame.exclusion == novarocks_scalar_types::WindowFrameExclusion::NoOthers
-    });
-    work.step().map_err(compile_failure)?;
-    if !supported {
-        return Err(invalid(
-            "value window requires the existing contiguous NO OTHERS geometry ABI",
-        ));
-    }
-    // SQL's original frame/peer owner already normalizes and authors membership.
-    // Preserve options verbatim; this owner does not derive defaults or ordering.
     Ok(())
 }
 
@@ -392,7 +380,7 @@ impl WindowValueOwner {
                 FunctionBindingError::Control(error) => compile_failure(error),
                 _ => invalid("window_value preparation has a stale selected binding"),
             })?;
-            canonical_call(self.operation, input, *contract.options(), &mut work)?;
+            canonical_call(self.operation, input, &mut work)?;
             work.flush().map_err(compile_failure)?;
             // The prepared object retains the same canonical contract. Its body is
             // a static pure implementation and needs no live resolver or authority.

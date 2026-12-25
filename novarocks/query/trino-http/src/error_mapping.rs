@@ -1227,6 +1227,7 @@ fn user_code(code: &str) -> Option<Code> {
         "query.execution.division_by_zero" => DivisionByZero,
         "query.execution.invalid_cast_argument" => InvalidCastArgument,
         "query.execution.invalid_function_argument" => InvalidFunctionArgument,
+        "query.execution.invalid_window_frame" => InvalidWindowFrame,
         "query.execution.exceeded_function_memory_limit" => ExceededFunctionMemoryLimit,
         "sql.analyze.too_many_arguments" => TooManyArguments,
         "query.execution.cancelled" => UserCanceled,

@@ -165,7 +165,7 @@ impl Fixture {
     }
     fn try_window(
         &self,
-        frame: Option<WindowFrame<u64>>,
+        frame: Option<WindowFrame<()>>,
         ignore_nulls: bool,
         distinct: bool,
         control: &dyn PureCompileControl,

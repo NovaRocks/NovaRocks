@@ -368,6 +368,167 @@ fn nth_value_uses_current_row_offset_and_both_frame_bounds_across_batches() {
 }
 
 #[test]
+fn value_windows_follow_retained_segments_and_cross_null_only_segments() {
+    use WindowFrameExclusion::{CurrentRow, Group, Ties};
+    let values: ArrayRef = Arc::new(Int32Array::from(vec![
+        None,
+        Some(20),
+        Some(30),
+        None,
+        Some(50),
+        Some(60),
+        None,
+    ]));
+    let offsets: ArrayRef = Arc::new(Int64Array::from(vec![1, 1, 3, 2, 3, 4, 4]));
+    let peers = [(0, 2), (2, 5), (5, 7)].map(|(start, end)| WindowRowRange { start, end });
+    let frames = [WindowRowRange { start: 0, end: 7 }; 7];
+    // For row 2, TIES keeps [NULL,20], [30], [60,NULL]. N=3 picks
+    // the middle segment under RESPECT and the right segment under IGNORE.
+    let cases = [
+        (
+            "first_value",
+            CurrentRow,
+            false,
+            [Some(20), None, None, None, None, None, None],
+        ),
+        (
+            "last_value",
+            CurrentRow,
+            false,
+            [None, None, None, None, None, None, Some(60)],
+        ),
+        (
+            "first_value",
+            Ties,
+            true,
+            [30, 20, 20, 20, 20, 20, 20].map(Some),
+        ),
+        (
+            "last_value",
+            Ties,
+            true,
+            [60, 60, 60, 60, 60, 60, 50].map(Some),
+        ),
+        (
+            "nth_value",
+            Ties,
+            false,
+            [None, Some(20), Some(30), Some(20), Some(50), None, None],
+        ),
+        (
+            "nth_value",
+            Ties,
+            true,
+            [
+                Some(30),
+                Some(20),
+                Some(60),
+                Some(60),
+                Some(60),
+                Some(60),
+                None,
+            ],
+        ),
+        (
+            "nth_value",
+            Group,
+            true,
+            [Some(30), Some(30), None, Some(60), None, None, None],
+        ),
+        (
+            "nth_value",
+            CurrentRow,
+            false,
+            [Some(20), None, None, Some(20), Some(30), None, None],
+        ),
+    ];
+    for (name, exclusion, ignore, expected) in cases {
+        let mut arguments = vec![EvaluatedArgument::Column(&values)];
+        if name == "nth_value" {
+            arguments.push(EvaluatedArgument::Column(&offsets));
+        }
+        let fixture = Fixture::new(name, ty(&values, true), DecimalOverflowPolicy::ReportError);
+        let frame = WindowFrame {
+            units: WindowFrameUnits::Groups,
+            start: WindowBound::UnboundedPreceding,
+            end: WindowBound::UnboundedFollowing,
+            exclusion,
+        };
+        let options =
+            WindowCallOptions::try_new(Some(frame), ignore, &CompileControl::default()).unwrap();
+        let prepared = fixture
+            .prepare(options, &CompileControl::default())
+            .unwrap();
+        let mut part = WindowEvaluationPartition::begin(
+            prepared.clone(),
+            geometry(&prepared, &arguments, &peers, &frames),
+            &Control::default(),
+        )
+        .unwrap();
+        let output = part
+            .evaluate(Selection::all(7), 7, &Control::default())
+            .unwrap();
+        assert_eq!(
+            ints(&output),
+            expected,
+            "{name} {exclusion:?}, ignore={ignore}"
+        );
+        part.finish(&Control::default()).unwrap();
+    }
+}
+
+#[test]
+fn nth_value_distinguishes_empty_original_frames_from_frames_emptied_by_exclusion() {
+    let values: ArrayRef = Arc::new(Int32Array::from(vec![11, 22, 33]));
+    let peers = [WindowRowRange { start: 0, end: 3 }];
+    let frames = [(0, 0), (0, 1), (1, 2)].map(|(start, end)| WindowRowRange { start, end });
+    // No current row is in its own frame. TIES must not insert it.
+    let frame = WindowFrame {
+        units: WindowFrameUnits::Rows,
+        start: WindowBound::Preceding(()),
+        end: WindowBound::Preceding(()),
+        exclusion: WindowFrameExclusion::Ties,
+    };
+    let fixture = Fixture::new(
+        "nth_value",
+        ty(&values, false),
+        DecimalOverflowPolicy::ReportError,
+    );
+    for ignore in [false, true] {
+        let options =
+            WindowCallOptions::try_new(Some(frame), ignore, &CompileControl::default()).unwrap();
+        let prepared = fixture
+            .prepare(options, &CompileControl::default())
+            .unwrap();
+        for ordinal in [Some(0), Some(1), None, Some(i64::MAX)] {
+            let offsets: ArrayRef = Arc::new(Int64Array::from(vec![Some(0), ordinal, Some(1)]));
+            let arguments = [
+                EvaluatedArgument::Column(&values),
+                EvaluatedArgument::Column(&offsets),
+            ];
+            let result = WindowEvaluationPartition::begin(
+                prepared.clone(),
+                geometry(&prepared, &arguments, &peers, &frames),
+                &Control::default(),
+            );
+            if ordinal == Some(0) {
+                let error = result
+                    .err()
+                    .expect("nonempty original frame must validate N");
+                assert_eq!(error.failure_fact().reason(), INVALID_FUNCTION_ARGUMENT);
+            } else {
+                let mut part = result.unwrap();
+                let output = part
+                    .evaluate(Selection::all(3), 3, &Control::default())
+                    .unwrap();
+                assert_eq!(ints(&output), [None; 3]);
+                part.finish(&Control::default()).unwrap();
+            }
+        }
+    }
+}
+
+#[test]
 fn nth_value_validates_nonempty_frames_before_skipping_nulls_or_emitting_output() {
     let values: ArrayRef = Arc::new(Int32Array::from(vec![None, None]));
     let fixture = Fixture::new(
@@ -761,8 +922,8 @@ fn compile_cause(error: FunctionSpecializationFailure) -> CompileControlError {
     }
 }
 #[test]
-fn every_compile_callback_preserves_three_primary_causes_on_success_and_ordinary_exclusion_tail() {
-    for name in NAMES {
+fn every_compile_callback_preserves_three_primary_causes_for_all_exclusions() {
+    for name in ["first_value", "last_value", "nth_value"] {
         let fixture = Fixture::new(
             name,
             FunctionValueType::new(DataType::Int32, true),
@@ -786,8 +947,7 @@ fn every_compile_callback_preserves_three_primary_causes_on_success_and_ordinary
             )
             .unwrap();
             let baseline = CompileControl::default();
-            let outcome = fixture.prepare(options, &baseline);
-            assert_eq!(outcome.is_ok(), exclusion == WindowFrameExclusion::NoOthers);
+            fixture.prepare(options, &baseline).unwrap();
             let trace = baseline.trace.lock().unwrap().clone();
             assert!(trace.len() > 2);
             for at in 0..trace.len() {
@@ -1122,8 +1282,8 @@ fn nonnull_float_bits_and_empty_partition_keep_original_options_and_nullable_res
     let options = WindowCallOptions::try_new(
         Some(WindowFrame {
             units: WindowFrameUnits::Rows,
-            start: WindowBound::Preceding(2),
-            end: WindowBound::Following(1),
+            start: WindowBound::Preceding(()),
+            end: WindowBound::Following(()),
             exclusion: WindowFrameExclusion::NoOthers,
         }),
         true,

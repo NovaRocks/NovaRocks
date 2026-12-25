@@ -27,7 +27,7 @@ use crate::{
     PreparedAggregateKernel, PureAggregateImplementation, ScopedRelationalEffects, SelectedValues,
     Selection, WindowCallContract, WindowCallOptions,
 };
-use novarocks_scalar_types::{CallEffects, CompilePhase, PureCompileControl, WindowFrameExclusion};
+use novarocks_scalar_types::{CallEffects, CompilePhase, PureCompileControl};
 use std::{fmt, sync::Arc};
 
 /// Half-open local partition row coordinates. Empty frames are legal; peer
@@ -38,6 +38,9 @@ pub struct WindowRowRange {
     pub end: usize,
 }
 
+mod retained;
+pub use retained::{WindowFrameRows, WindowFrames};
+
 #[cfg(test)]
 mod aggregate_tests;
 #[cfg(test)]
@@ -45,8 +48,6 @@ mod tests;
 
 /// Complete partition geometry supplied by the operator's ORDER/frame owner.
 /// This view makes no independent comparison or default-frame decision.
-/// Contiguous frames express NO OTHERS only. Other exclusions require an
-/// actual membership implementation, rather than silently ignoring options.
 #[derive(Clone, Copy, Debug)]
 pub struct WindowPartitionInput<'input> {
     input: FullPartitionWindowInput<'input, 'input>,
@@ -61,14 +62,6 @@ impl<'input> WindowPartitionInput<'input> {
         control: &dyn KernelEvaluationControl,
     ) -> Result<Self, KernelFailure> {
         control.checkpoint(0)?;
-        if input
-            .contract()
-            .options()
-            .frame()
-            .is_some_and(|frame| frame.exclusion != WindowFrameExclusion::NoOthers)
-        {
-            return Err(invalid("contiguous window frames require NO OTHERS"));
-        }
         let rows = input.partition_rows();
         if frames.len() != rows {
             return Err(invalid(
@@ -108,6 +101,13 @@ impl<'input> WindowPartitionInput<'input> {
     pub const fn peers(self) -> &'input [WindowRowRange] {
         self.peers
     }
+    /// Resolve exclusions against the original frame and the current peer
+    /// group using the same coordinates as the evaluated inputs.
+    pub fn retained_frames(self) -> WindowFrames<'input> {
+        WindowFrames::new(self.frames, self.peers, self.input.contract().options())
+    }
+
+    /// Original intervals, before applying any exclusion.
     pub const fn frames(self) -> &'input [WindowRowRange] {
         self.frames
     }

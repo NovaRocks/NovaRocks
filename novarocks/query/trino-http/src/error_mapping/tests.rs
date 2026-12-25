@@ -314,6 +314,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "query.execution.division_by_zero" => "DIVISION_BY_ZERO",
         "query.execution.invalid_cast_argument" => "INVALID_CAST_ARGUMENT",
         "query.execution.invalid_function_argument" => "INVALID_FUNCTION_ARGUMENT",
+        "query.execution.invalid_window_frame" => "INVALID_WINDOW_FRAME",
         "query.execution.exceeded_function_memory_limit" => "EXCEEDED_FUNCTION_MEMORY_LIMIT",
         "query.execution.cancelled" => "USER_CANCELED",
         "query.execution.query_queue_full" => "QUERY_QUEUE_FULL",

@@ -27,7 +27,7 @@ use arrow_schema::DataType;
 use novarocks_scalar_types::{
     CallEffects, CallProofScope, CompileControlError, DecimalOverflowPolicy, ExpressionUseId,
     FunctionEffectDeclaration, FunctionFailureBehavior, FunctionNullBehavior, FunctionVolatility,
-    ObservableEffects, SemanticParameters, WindowFrameExclusion,
+    ObservableEffects, SemanticParameters, WindowFrameExclusion, WindowFrameUnits,
 };
 use std::{sync::Mutex, time::Duration};
 
@@ -342,7 +342,7 @@ fn window_and_single_aggregate_sources_are_distinct_and_function_order_stays_sep
     let aggregate = aggregate_contract(&fixture, AggregateKernelPhase::Single, true, keys.clone());
     let frame = WindowFrame {
         units: WindowFrameUnits::Rows,
-        start: WindowBound::Preceding(2),
+        start: WindowBound::Preceding(()),
         end: WindowBound::CurrentRow,
         exclusion: WindowFrameExclusion::Ties,
     };
@@ -439,8 +439,8 @@ fn prepared_frame_vocabulary_and_absence_are_preserved_without_capability_claims
     for units in [WindowFrameUnits::Rows, WindowFrameUnits::Groups] {
         let frame = WindowFrame {
             units,
-            start: WindowBound::Preceding(u64::MAX),
-            end: WindowBound::Following(u64::MAX),
+            start: WindowBound::Preceding(()),
+            end: WindowBound::Following(()),
             exclusion: WindowFrameExclusion::NoOthers,
         };
         assert_eq!(
@@ -452,47 +452,42 @@ fn prepared_frame_vocabulary_and_absence_are_preserved_without_capability_claims
     }
 }
 #[test]
-fn zero_reversed_and_range_offset_frames_fail_closed() {
-    for (start, end) in [
-        (WindowBound::Preceding(0), WindowBound::CurrentRow),
-        (WindowBound::CurrentRow, WindowBound::Following(0)),
-        (WindowBound::Preceding(1), WindowBound::Preceding(2)),
-        (WindowBound::Following(2), WindowBound::Following(1)),
-        (WindowBound::Following(1), WindowBound::CurrentRow),
-        (
-            WindowBound::UnboundedFollowing,
-            WindowBound::UnboundedFollowing,
-        ),
-        (
-            WindowBound::UnboundedPreceding,
-            WindowBound::UnboundedPreceding,
-        ),
+fn check_bound_direction_before_observing_any_per_row_distances() {
+    use WindowBound::*;
+    for units in [
+        WindowFrameUnits::Rows,
+        WindowFrameUnits::Range,
+        WindowFrameUnits::Groups,
     ] {
-        assert_invalid(WindowCallOptions::try_new(
-            Some(WindowFrame {
-                units: WindowFrameUnits::Rows,
-                start,
-                end,
-                exclusion: WindowFrameExclusion::NoOthers,
-            }),
-            false,
-            &CompileControl::default(),
-        ));
-    }
-    for (start, end) in [
-        (WindowBound::Preceding(1), WindowBound::CurrentRow),
-        (WindowBound::CurrentRow, WindowBound::Following(1)),
-    ] {
-        assert_invalid(WindowCallOptions::try_new(
-            Some(WindowFrame {
-                units: WindowFrameUnits::Range,
-                start,
-                end,
-                exclusion: WindowFrameExclusion::NoOthers,
-            }),
-            false,
-            &CompileControl::default(),
-        ));
+        let prepare = |start, end| {
+            WindowCallOptions::try_new(
+                Some(WindowFrame {
+                    units,
+                    start,
+                    end,
+                    exclusion: WindowFrameExclusion::NoOthers,
+                }),
+                false,
+                &CompileControl::default(),
+            )
+        };
+        for (start, end) in [
+            (Following(()), CurrentRow),
+            (CurrentRow, Preceding(())),
+            (Following(()), Preceding(())),
+            (UnboundedFollowing, UnboundedFollowing),
+            (UnboundedPreceding, UnboundedPreceding),
+        ] {
+            assert_invalid(prepare(start, end));
+        }
+        for (start, end) in [
+            (Preceding(()), CurrentRow),
+            (CurrentRow, Following(())),
+            (Preceding(()), Preceding(())),
+            (Following(()), Following(())),
+        ] {
+            prepare(start, end).unwrap();
+        }
     }
 }
 
@@ -720,7 +715,7 @@ fn compile_control_failures_preserve_entry_and_positive_work_classification() {
             WindowCallOptions::try_new(Some(frame), false, &control).unwrap_err(),
             expected
         );
-        assert_eq!(*control.work.lock().unwrap(), [0, 2]);
+        assert_eq!(*control.work.lock().unwrap(), [0, 1]);
     }
 }
 #[test]

@@ -24,12 +24,10 @@
 //! frame. An empty frame folds no row and emits the aggregate's value for a
 //! group without input (NULL for SUM, MIN and MAX).
 //!
-//! Cost: a frame that starts at the partition start and ends no earlier than
-//! the rows already folded (UNBOUNDED PRECEDING frames, ROWS or RANGE) extends
-//! one running state and copies it, O(rows) for the partition. A frame equal
-//! to its predecessor copies the predecessor's state. Every other frame folds
-//! its own rows from a fresh state, O(rows x frame): the installed aggregates
-//! have no retraction, so a sliding frame is refolded, never slid.
+//! When the lower bound is unchanged and the upper bound advances, extend
+//! the previous inline state. Cumulative frames cost O(rows) per partition.
+//! A real exclusion breaks this chain on both sides. Aggregates without
+//! retraction must fold the retained segments in order from a fresh state.
 //!
 //! Required work belongs to the partition begin: every frame is folded and
 //! every frame's final value is built there once, so a result failure fails
@@ -48,16 +46,29 @@ use novarocks_functions::kernel_input::EvaluationCheckpoints;
 use novarocks_functions::{
     AggregateKernelPhase, AggregateStateMemoryPolicy, KernelEvaluationControl, KernelFailure,
     PreparedAggregateKernel, PreparedWindowKernel, SelectedAggregateUpdateInput, SelectedValues,
-    Selection, WindowCallContract, WindowKernelPartition, WindowPartitionInput, WindowRowRange,
+    Selection, WindowCallContract, WindowFrameRows, WindowKernelPartition, WindowPartitionInput,
 };
-use novarocks_scalar_types::{
-    CompileCheckpoints, CompilePhase, PureCompileControl, WindowFrameExclusion,
-};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::{alloc::Layout, fmt, sync::Arc};
 
 #[path = "aggregate_window_adapter_tracked.rs"]
 pub(super) mod tracked;
 pub(super) use tracked::{TrackedWindowOwner, admit_frame_modifiers, admit_known_frame_modifiers};
+
+/// An aggregate without retraction can only append to an intact prefix.
+/// Even removing the last row invalidates that state for the next frame.
+pub(super) fn append_from(
+    previous: Option<WindowFrameRows>,
+    frame: WindowFrameRows,
+) -> Option<usize> {
+    let last = previous?;
+    let raw = frame.raw();
+    (!last.has_exclusion()
+        && !frame.has_exclusion()
+        && last.raw().start == raw.start
+        && last.raw().end <= raw.end)
+        .then_some(last.raw().end)
+}
 
 /// States whose final values one partition begin builds per emitter call.
 /// The values are checked and dropped; output emission builds its own.
@@ -122,14 +133,6 @@ pub(super) fn prepare<K: InlineAggregateWindowKernel>(
             return Err(invalid(
                 "aggregate OVER requires an inline state without retained heap",
             ));
-        }
-        let exclusion = contract
-            .options()
-            .frame()
-            .is_some_and(|frame| frame.exclusion != WindowFrameExclusion::NoOthers);
-        work.step().map_err(compile_failure)?;
-        if exclusion {
-            return Err(invalid("aggregate OVER frame exclusion is unsupported"));
         }
         // An aggregate's own NULL rule decides which inputs it folds; the
         // adapter has no second rule that IGNORE NULLS could select.
@@ -213,35 +216,22 @@ impl<K: InlineAggregateWindowKernel> PreparedAggregateWindow<K> {
             control,
         )?;
         let prepared = self.aggregate.prepare_update(update, control)?;
-        // The running state holds exactly the rows [0, covered).
-        let mut running = self.aggregate.create_state(control)?;
-        let mut covered = 0;
-        let mut previous: Option<WindowRowRange> = None;
-        for frame in input.frames() {
+        let mut previous = None;
+        for frame in input.retained_frames() {
             work.flush()?;
-            let state = match states.last() {
-                Some(last) if previous == Some(*frame) => self.aggregate.copy_state(last)?,
-                _ if frame.start == 0 && frame.end >= covered => {
-                    for row in covered..frame.end {
-                        self.aggregate
-                            .update_row(&mut running, &prepared, row, control)?;
-                        work.step()?;
-                    }
-                    covered = frame.end;
-                    self.aggregate.copy_state(&running)?
-                }
-                _ => {
-                    let mut state = self.aggregate.create_state(control)?;
-                    for row in frame.start..frame.end {
-                        self.aggregate
-                            .update_row(&mut state, &prepared, row, control)?;
-                        work.step()?;
-                    }
-                    state
-                }
+            let (start, mut state) = match append_from(previous, frame).zip(states.last()) {
+                Some((start, last)) => (start, self.aggregate.copy_state(last)?),
+                None => (frame.raw().start, self.aggregate.create_state(control)?),
             };
+            for segment in frame.segments() {
+                for row in segment.start.max(start)..segment.end {
+                    self.aggregate
+                        .update_row(&mut state, &prepared, row, control)?;
+                    work.step()?;
+                }
+            }
             states.push(state);
-            previous = Some(*frame);
+            previous = Some(frame);
             work.step()?;
         }
         if states.len() != rows {

@@ -198,7 +198,9 @@ pub use value_arithmetic::{
 };
 pub use value_projection::arrow_type_equals_ignoring_metadata;
 
-pub use window::{WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnits};
+pub use window::{
+    WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameOffset, WindowFrameUnits,
+};
 
 pub mod result_render_type;
 

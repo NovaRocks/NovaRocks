@@ -18,13 +18,13 @@
 //! Exact whole-invocation source loans. Multiple semantic partitions are
 //! never relabelled as one partition. Geometry is supplied by the one host
 //! ORDER/frame author; this checker performs no comparison or frame math.
+use crate::WindowFrames;
 use crate::kernel_control::invalid;
 use crate::kernel_input::EvaluationCheckpoints;
 use crate::window_call::validate_full_window_arguments;
 use crate::{
     EvaluatedArgument, KernelEvaluationControl, KernelFailure, WindowCallContract, WindowRowRange,
 };
-use novarocks_scalar_types::WindowFrameExclusion;
 #[derive(Clone, Copy, Debug)]
 pub struct FullWindowInvocationInput<'input> {
     contract: &'input WindowCallContract,
@@ -89,16 +89,6 @@ impl<'input> WindowInvocationInput<'input> {
         control: &dyn KernelEvaluationControl,
     ) -> Result<Self, KernelFailure> {
         control.checkpoint(0)?;
-        if input
-            .contract()
-            .options()
-            .frame()
-            .is_some_and(|frame| frame.exclusion != WindowFrameExclusion::NoOthers)
-        {
-            return Err(invalid(
-                "contiguous window invocation frames require NO OTHERS",
-            ));
-        }
         let rows = input.invocation_rows();
         if frames.len() != rows {
             return Err(invalid(
@@ -167,6 +157,13 @@ impl<'input> WindowInvocationInput<'input> {
     pub const fn peers(self) -> &'input [WindowRowRange] {
         self.peers
     }
+    /// Resolve exclusions against the original frame and the current peer
+    /// group using the same coordinates as the evaluated inputs.
+    pub fn retained_frames(self) -> WindowFrames<'input> {
+        WindowFrames::new(self.frames, self.peers, self.input.contract().options())
+    }
+
+    /// Original intervals, before applying any exclusion.
     pub const fn frames(self) -> &'input [WindowRowRange] {
         self.frames
     }
