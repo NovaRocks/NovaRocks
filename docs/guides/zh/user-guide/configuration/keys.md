@@ -129,6 +129,7 @@
 | [`query.max-total-memory`](query-keys.md#querymax-total-memory) | coordinator | resource-protection (delete if unavailable) |
 | [`query.min-expire-age`](query-keys.md#querymin-expire-age) | coordinator | supported |
 | [`query.remote-task.max-error-duration`](query-keys.md#queryremote-taskmax-error-duration) | coordinator | supported |
+| [`query.reported-rule-stats-limit`](query-keys.md#queryreported-rule-stats-limit) | coordinator | supported |
 | [`shutdown.grace-period`](query-keys.md#shutdowngrace-period) | coordinator, worker | supported |
 | [`sink.max-buffer-size`](query-keys.md#sinkmax-buffer-size) | worker | supported |
 | [`sql.forced-session-time-zone`](query-keys.md#sqlforced-session-time-zone) | coordinator | supported |
