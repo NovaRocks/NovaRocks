@@ -384,7 +384,7 @@ impl ScalarEffectQuery<'_> {
                     function_order_by,
                     partition_by,
                     order_by,
-                    window_frame.as_ref(),
+                    window_frame.as_deref(),
                 ))?)
             }
             ExprKind::IsNull { expr: input, .. }

@@ -2620,7 +2620,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     aggregate_binding,
                     partition_by: (partition_by).into(),
                     order_by: (order_by).into(),
-                    window_frame,
+                    window_frame: window_frame.map(Into::into),
                     ignore_nulls,
                 },
                 value_type: result,

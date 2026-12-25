@@ -42,7 +42,7 @@ pub(super) fn build_window_and_project(
         let input_width = output_columns.len();
         let (mut window_exprs, rewritten_items) =
             extract_window_calls(&project_items, &mut output_columns, factory);
-        let input = project_window_keys(
+        let input = project_window_inputs(
             input,
             &mut window_exprs,
             &mut output_columns,
@@ -145,7 +145,7 @@ fn dedup_project_item_output_ids(
 
 /// Sort, peer detection and RANGE arithmetic must all read the same
 /// evaluation, even for a volatile key. Assign a fresh slot per occurrence.
-fn project_window_keys(
+fn project_window_inputs(
     input: LogicalPlanNode,
     windows: &mut [WindowExpr],
     output: &mut Vec<OutputColumn>,
@@ -153,6 +153,23 @@ fn project_window_keys(
     factory: &mut ColumnRefFactory,
 ) -> Result<LogicalPlanNode, String> {
     let mut computed = Vec::new();
+    let mut project_input = |key: &mut TypedExpr, label: &str| {
+        let name = format!("__window_{label}_{}", computed.len());
+        let column_id = factory.create(None, name.clone(), key.value_type.clone());
+        let projected = TypedExpr {
+            kind: ExprKind::ColumnRef {
+                column_id,
+                qualifier: None,
+                column: name.clone(),
+            },
+            value_type: key.value_type.clone(),
+        };
+        computed.push(ProjectItem {
+            expr: std::mem::replace(key, projected),
+            output_name: name,
+            output_column_id: column_id,
+        });
+    };
     for window in windows {
         for key in window
             .partition_by
@@ -162,21 +179,7 @@ fn project_window_keys(
             if matches!(key.kind, ExprKind::ColumnRef { .. }) {
                 continue;
             }
-            let name = format!("__window_key_{}", computed.len());
-            let column_id = factory.create(None, name.clone(), key.value_type.clone());
-            let projected = TypedExpr {
-                kind: ExprKind::ColumnRef {
-                    column_id,
-                    qualifier: None,
-                    column: name.clone(),
-                },
-                value_type: key.value_type.clone(),
-            };
-            computed.push(ProjectItem {
-                expr: std::mem::replace(key, projected),
-                output_name: name,
-                output_column_id: column_id,
-            });
+            project_input(key, "key");
         }
         if let Some(frame) = &mut window.window_frame {
             for bound in [&mut frame.start, &mut frame.end] {
@@ -195,7 +198,13 @@ fn project_window_keys(
                     let ExprKind::FunctionCall { args, .. } = &mut boundary.kind else {
                         return Err("missing RANGE arithmetic".into());
                     };
-                    let left = args.first_mut().ok_or("missing RANGE operand")?;
+                    let [left, distance] = &mut args[..] else {
+                        return Err("expected two RANGE operands".into());
+                    };
+                    // A strict arithmetic call can skip its second argument when
+                    // the sort key is NULL. Validate the offset independently so
+                    // even a NULL peer group observes invalid frame distances.
+                    project_input(distance, "distance");
                     replace_range_key(left, &key.expr)?;
                     replace_range_key(comparison_key, &key.expr)?;
                 }
@@ -457,7 +466,7 @@ fn rewrite_window_calls(
                 aggregate_binding: aggregate_binding.clone(),
                 partition_by: partition_by.clone().into_inner(),
                 order_by: order_by.clone().into_inner(),
-                window_frame: window_frame.clone(),
+                window_frame: window_frame.as_deref().cloned(),
                 result_type: expr.value_type.data_type().clone(),
                 output_name: win_output_name.clone(),
                 output_column_id,

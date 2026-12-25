@@ -26,6 +26,7 @@
 //!   and `n FOLLOWING` ends `n` rows after it, both clamped to the partition.
 //! - GROUPS counts whole peer runs.
 //! - RANGE searches the projected comparison key for each typed boundary.
+//!
 //! Exclusion is applied to these raw ranges by the shared invocation view.
 
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};

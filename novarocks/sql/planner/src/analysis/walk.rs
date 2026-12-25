@@ -111,7 +111,7 @@ pub(crate) fn try_for_each_child<'a, E>(
                 function_order_by,
                 partition_by,
                 order_by,
-                window_frame.as_ref(),
+                window_frame.as_deref(),
             ),
             each,
         ),

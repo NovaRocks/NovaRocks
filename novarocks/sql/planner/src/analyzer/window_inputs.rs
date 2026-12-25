@@ -72,7 +72,7 @@ impl AnalyzerContext<'_> {
                     function_order_by,
                     partition_by,
                     order_by,
-                    window_frame.as_ref(),
+                    window_frame.as_deref(),
                 ) {
                     self.check_grouped_window_inputs(input, keys, span, true)?;
                 }

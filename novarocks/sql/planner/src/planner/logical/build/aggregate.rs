@@ -845,7 +845,8 @@ fn rewrite_expr_children_with<E>(
                 .map(|frame| {
                     frame.try_map(|e| rewrite_child(e).map(novarocks_sql_parser::ast::AstBox::new))
                 })
-                .transpose()?,
+                .transpose()?
+                .map(Into::into),
             ignore_nulls: *ignore_nulls,
         },
         ExprKind::Lambda { params, body } => ExprKind::Lambda {
@@ -1033,7 +1034,7 @@ pub(super) fn collect_aggregates(
                 function_order_by,
                 partition_by,
                 order_by,
-                window_frame.as_ref(),
+                window_frame.as_deref(),
             ) {
                 collect_aggregates(input, out, factory, control)?;
             }

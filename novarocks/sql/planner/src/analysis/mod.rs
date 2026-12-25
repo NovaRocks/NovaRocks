@@ -728,7 +728,7 @@ pub enum ExprKind {
         aggregate_binding: Option<crate::binding::SqlFunctionBinding>,
         partition_by: AstVec<TypedExpr>,
         order_by: AstVec<SortItem>,
-        window_frame: Option<WindowFrame>,
+        window_frame: Option<AstBox<WindowFrame>>,
         /// `IGNORE NULLS` modifier for value window functions.
         /// `false` means default (RESPECT NULLS).
         ignore_nulls: bool,

@@ -142,22 +142,14 @@ FROM (VALUES 1, 2, 3) t(seq)
 ORDER BY seq;
 
 -- query 14
--- @skip_result_check=true
--- @expect_error_tier=target
--- @expect_sql_code=sql.analyze.invalid_argument
--- @expect_error_at=2:31
--- @expect_error=window frame offset must be a constant integer
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT sum(seq) OVER (
     ORDER BY seq ROWS BETWEEN -(-9223372036854775808) PRECEDING AND CURRENT ROW
 )
 FROM (VALUES 1, 2, 3) t(seq);
 
 -- query 15
--- @skip_result_check=true
--- @expect_error_tier=target
--- @expect_sql_code=sql.analyze.invalid_argument
--- @expect_error_at=2:31
--- @expect_error=window frame offset must be a constant integer
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT sum(seq) OVER (
     ORDER BY seq ROWS BETWEEN -9223372036854775808 / -1 PRECEDING AND CURRENT ROW
 )

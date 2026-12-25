@@ -203,16 +203,19 @@ fn wrap(slot: usize, child: TypedExpr) -> TypedExpr {
                 distinct: true,
                 binding: binding(),
                 aggregate_binding: None,
-                window_frame: Some(WindowFrame {
-                    frame_type: WindowFrameType::Rows,
-                    exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
-                    start: WindowBound::Preceding(
-                        novarocks_scalar_types::WindowFrameOffset::Count(
-                            novarocks_sql_parser::ast::AstBox::new(marker()),
+                window_frame: Some(
+                    WindowFrame {
+                        frame_type: WindowFrameType::Rows,
+                        exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
+                        start: WindowBound::Preceding(
+                            novarocks_scalar_types::WindowFrameOffset::Count(
+                                novarocks_sql_parser::ast::AstBox::new(marker()),
+                            ),
                         ),
-                    ),
-                    end: WindowBound::CurrentRow,
-                }),
+                        end: WindowBound::CurrentRow,
+                    }
+                    .into(),
+                ),
                 ignore_nulls: true,
             }
         }

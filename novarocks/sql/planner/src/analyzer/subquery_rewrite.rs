@@ -3705,6 +3705,7 @@ fn qualify_inner_shadowing_column_refs(
                             )
                         })
                         .unwrap_or_else(|e| match e {})
+                        .into()
                 }),
                 ignore_nulls,
             },
@@ -5127,6 +5128,7 @@ fn replace_placeholder_in_expr(
                             )
                         })
                         .unwrap_or_else(|e| match e {})
+                        .into()
                 }),
                 ignore_nulls: *ignore_nulls,
             },

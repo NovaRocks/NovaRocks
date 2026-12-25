@@ -1293,7 +1293,8 @@ pub(crate) fn materialize(
                         materialize(arena, *e, control).map(novarocks_sql_parser::ast::AstBox::new)
                     })
                 })
-                .transpose()?,
+                .transpose()?
+                .map(Into::into),
             ignore_nulls: *ignore_nulls,
         },
         ScalarNode::Lambda { params, body } => ExprKind::Lambda {
