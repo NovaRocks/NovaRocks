@@ -850,6 +850,7 @@ fn project_pushdown_merge_survives_physical_implementation_dedup() {
         &crate::optimizer::cascades_rules::all_implementation_rules(),
         &crate::optimizer::options::OptimizerOptions::default_settings(),
         crate::optimizer::test_optimizer_control(),
+        &crate::compiler::rule_statistics::RuleRecorder::default(),
     )
     .expect("implementation should finish");
 

@@ -59,18 +59,20 @@ pub(crate) use property::{DistributionSpec, OrderingSpec, PhysicalPropertySet};
 use std::cell::RefCell;
 #[cfg(test)]
 use std::collections::HashMap;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use crate::column_id::ColumnRefFactory;
-use crate::compiler::SqlCompileError;
+use crate::compiler::rule_statistics::{RuleCheck, RuleRecorder, RuleStep};
+use crate::compiler::{SqlCompileError, SqlRuleStatisticsObserver};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::scalar::ScalarArena;
 #[cfg(test)]
 use crate::optimizer::statistics::TableStatistics;
 use crate::optimizer::stats_input::{OptimizerStatsInput, QueryStatsSnapshot};
+use novarocks_failure_types::SharedFailureCause;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
@@ -88,6 +90,10 @@ use rule::Rule;
 /// rule will surface rather than silently spin.
 const OPTIMIZE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// Name in the rule statistics of choosing the cheapest plan from the memo.
+/// It covers the estimates that the choice needs.
+const COST_BASED_SEARCH: &str = "CostBasedSearch";
+
 /// Query-scoped services shared by every optimizer phase.
 ///
 /// Keeping these together makes the optimizer boundary explicit and prevents
@@ -103,6 +109,7 @@ pub(crate) struct OptimizerEnvironment<'a> {
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
     fold_dependency_observer: Option<Arc<dyn crate::compiler::SqlFoldDependencyObserver>>,
     json_path_fold_allocator: Option<Arc<crate::compiler::SqlJsonPathFoldAllocator>>,
+    rule_statistics_observer: Option<Arc<SqlRuleStatisticsObserver>>,
 }
 
 impl<'a> OptimizerEnvironment<'a> {
@@ -123,14 +130,16 @@ impl<'a> OptimizerEnvironment<'a> {
             control,
             fold_dependency_observer: None,
             json_path_fold_allocator: None,
+            rule_statistics_observer: None,
         }
     }
-    pub(crate) fn with_fold_services(
+    pub(crate) fn with_statement_services(
         mut self,
         control: &crate::compiler::SqlCompileControl,
     ) -> Self {
         self.fold_dependency_observer = control.fold_dependency_observer().cloned();
         self.json_path_fold_allocator = control.json_path_fold_allocator().cloned();
+        self.rule_statistics_observer = control.rule_statistics_observer().cloned();
         self
     }
 }
@@ -277,13 +286,78 @@ pub(crate) fn optimize_with_root_distribution_and_test_table_statistics(
 
 fn optimize_with_root_property(
     plan_expr: OptExpr,
-    mut scalar_arena: ScalarArena,
+    scalar_arena: ScalarArena,
     stats_input: OptimizerStatsInput,
     factory: ColumnRefFactory,
     mv_candidates: Vec<cascades_rules::mv_rewrite::MvRewriteCandidate>,
     root_required: PhysicalPropertySet,
     environment: OptimizerEnvironment<'_>,
 ) -> Result<OptimizedOperatorNode, SqlCompileError> {
+    optimize_within(
+        OPTIMIZE_TIMEOUT,
+        plan_expr,
+        scalar_arena,
+        stats_input,
+        factory,
+        mv_candidates,
+        root_required,
+        environment,
+    )
+}
+
+/// Own the rule records of one planning call, so that they outlive a failure,
+/// and tell the time limit of the optimizer from the one of the statement.
+fn optimize_within(
+    limit: Duration,
+    plan_expr: OptExpr,
+    scalar_arena: ScalarArena,
+    stats_input: OptimizerStatsInput,
+    factory: ColumnRefFactory,
+    mv_candidates: Vec<cascades_rules::mv_rewrite::MvRewriteCandidate>,
+    root_required: PhysicalPropertySet,
+    mut environment: OptimizerEnvironment<'_>,
+) -> Result<OptimizedOperatorNode, SqlCompileError> {
+    let observer = environment.rule_statistics_observer.take();
+    let request = environment.control;
+    let deadline = Instant::now() + limit;
+    let recorder = RuleRecorder::default();
+    let mut cost_based_search = RuleStep::new(&recorder, COST_BASED_SEARCH);
+    let mut result = optimize_recorded(
+        plan_expr,
+        scalar_arena,
+        stats_input,
+        factory,
+        mv_candidates,
+        root_required,
+        environment,
+        deadline,
+        &mut cost_based_search,
+    );
+    cost_based_search.planning_ended(&result);
+    if matches!(result, Err(SqlCompileError::DeadlineExceeded)) && Instant::now() >= deadline {
+        result = Err(match request.checkpoint(CompilePhase::Validate, 0) {
+            Ok(()) => SqlCompileError::CompilationSource(SharedFailureCause::new(
+                recorder.optimizer_timeout(limit),
+            )),
+            Err(statement) => statement.into(),
+        });
+    }
+    recorder.hand_over(observer.as_deref());
+    result
+}
+
+fn optimize_recorded(
+    plan_expr: OptExpr,
+    mut scalar_arena: ScalarArena,
+    stats_input: OptimizerStatsInput,
+    factory: ColumnRefFactory,
+    mv_candidates: Vec<cascades_rules::mv_rewrite::MvRewriteCandidate>,
+    root_required: PhysicalPropertySet,
+    environment: OptimizerEnvironment<'_>,
+    deadline: Instant,
+    cost_based_search: &mut RuleStep<'_>,
+) -> Result<OptimizedOperatorNode, SqlCompileError> {
+    let recorder = cost_based_search.recorder();
     let OptimizerEnvironment {
         settings: session_settings,
         workers,
@@ -293,8 +367,8 @@ fn optimize_with_root_property(
         control,
         fold_dependency_observer,
         json_path_fold_allocator,
+        rule_statistics_observer: _,
     } = environment;
-    let deadline = Instant::now() + OPTIMIZE_TIMEOUT;
     let bounded_control = OptimizerControl {
         request: control,
         deadline,
@@ -320,6 +394,7 @@ fn optimize_with_root_property(
     rewrite_ctx.policy_mut().max_iterations = options.rewrite_max_iterations;
     rewrite_ctx.set_query_stats_input(stats_input.clone());
     rewrite_ctx.set_deadline(deadline);
+    rewrite_ctx.set_rule_recorder(recorder);
     rewrite_ctx.set_column_ref_factory(Rc::clone(&factory));
     rewrite_ctx.set_fold_dependency_observer(fold_dependency_observer);
     rewrite_ctx.set_json_path_fold_allocator(json_path_fold_allocator);
@@ -396,7 +471,7 @@ fn optimize_with_root_property(
 
     // 6. Derive initial statistics.
     control.checkpoint(CompilePhase::Validate, 0)?;
-    stats::derive_group_statistics(&mut memo, &stats_input, control)?;
+    cost_based_search.part(|| stats::derive_group_statistics(&mut memo, &stats_input, control))?;
     cascades_rules::json_grouping::prepare_json_grouping(&mut memo, &stats_input, control)?;
 
     // 6b. Add the connected join orders of each region. The search below picks
@@ -409,6 +484,7 @@ fn optimize_with_root_property(
             options.max_reordered_joins,
             &stats_input,
             control,
+            recorder,
         )?;
     }
 
@@ -424,31 +500,32 @@ fn optimize_with_root_property(
             cascades_rules::mv_rewrite::rule::MvRewriteRule::new(mv_candidates),
         ));
     }
-    explore(&mut memo, &transform_rules, &options, control)?;
+    explore(&mut memo, &transform_rules, &options, control, recorder)?;
 
     control.checkpoint(CompilePhase::Validate, 0)?;
 
     // 8. Implement: apply implementation rules (logical -> physical).
     let impl_rules = cascades_rules::all_implementation_rules();
-    implement(&mut memo, &impl_rules, &options, control)?;
+    implement(&mut memo, &impl_rules, &options, control, recorder)?;
 
     // 9. Re-derive statistics for any newly created groups (e.g. from AggSplit).
     control.checkpoint(CompilePhase::Validate, 0)?;
-    stats::derive_group_statistics(&mut memo, &stats_input, control)?;
+    cost_based_search.part(|| stats::derive_group_statistics(&mut memo, &stats_input, control))?;
 
     control.checkpoint(CompilePhase::Validate, 0)?;
 
     // 10. Top-down search with property enforcement.
-    let mut optimized_tree = if check_mv_reads {
-        mv_read_consistency::search(
-            &mut memo,
-            root_group,
-            &root_required,
-            &stats_input,
-            &options.cost_options,
-            control,
-        )?
-    } else {
+    let mut optimized_tree = cost_based_search.part(|| {
+        if check_mv_reads {
+            return mv_read_consistency::search(
+                &mut memo,
+                root_group,
+                &root_required,
+                &stats_input,
+                &options.cost_options,
+                control,
+            );
+        }
         let mut context =
             search::SearchContext::new(stats_input, options.cost_options.clone(), control);
         context.optimize_group(&memo, root_group, &root_required)?;
@@ -458,8 +535,9 @@ fn optimize_with_root_property(
             &root_required,
             &context.winners,
             control,
-        )?
-    };
+        )
+    })?;
+    cost_based_search.finish();
 
     // Optimizer output contract: the physical tree produced here carries no
     // runtime-filter annotations. CSE and pure physical/scalar rewrites may
@@ -470,12 +548,18 @@ fn optimize_with_root_property(
 
     // 12. Common-subexpression elimination (materializes repeats as Project columns).
     control.checkpoint(CompilePhase::Validate, 0)?;
-    cse_pass::rewrite(
-        &mut optimized_tree,
-        &mut memo.scalars,
-        &mut memo.factory,
-        &options,
-        control,
+    recorder.step(
+        cse_pass::CSE_RULE,
+        options.is_enabled(cse_pass::CSE_RULE),
+        || {
+            cse_pass::rewrite(
+                &mut optimized_tree,
+                &mut memo.scalars,
+                &mut memo.factory,
+                &options,
+                control,
+            )
+        },
     )?;
     optimized_tree::attach_scalar_arena(&mut optimized_tree, Arc::new(memo.scalars.clone()));
 
@@ -572,6 +656,30 @@ pub fn is_known_rule_name(name: &str) -> bool {
         || name == cascades_rules::mv_rewrite::RULE_NAME
 }
 
+/// Name of every rule that planning may record, each once: logical rewrites,
+/// memo rules, join reordering, and the rewrites for reading and refreshing
+/// materialized views. Whole-plan steps are not rules.
+pub fn optimizer_rule_names() -> Vec<String> {
+    let mut names: BTreeSet<String> = rewrite::registry::query_rewrite_pipeline()
+        .rule_names()
+        .into_iter()
+        .chain(rewrite::registry::inlined_project_pipeline().rule_names())
+        .chain(crate::planner::imv_rewrite::entrypoint::imv_rule_names())
+        .chain([
+            cascades_rules::mv_rewrite::RULE_NAME,
+            join_reorder::REORDER_JOINS,
+        ])
+        .map(str::to_string)
+        .collect();
+    for rules in [
+        cascades_rules::all_transformation_rules(),
+        cascades_rules::all_implementation_rules(),
+    ] {
+        names.extend(rules.iter().map(|rule| rule.name().to_string()));
+    }
+    names.into_iter().collect()
+}
+
 /// The existing optimizer time allowance can only shorten the admitted request.
 /// Work accounting remains with the caller; this wrapper creates no work budget.
 struct OptimizerControl<'a> {
@@ -608,6 +716,7 @@ fn explore(
     rules: &[Box<dyn Rule>],
     options: &options::OptimizerOptions,
     control: &dyn PureCompileControl,
+    recorder: &RuleRecorder,
 ) -> Result<(), SqlCompileError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     for _round in 0..EXPLORE_MAX_ITERATIONS {
@@ -629,31 +738,16 @@ fn explore(
                         continue;
                     }
                     if rule.matches(&expr.op) {
-                        let pattern = rule.pattern();
-                        // Root the binder on the SAME expr legacy used. The
-                        // snapshot's positional index equals its index in the
-                        // live `logical_exprs`: rules only ever APPEND to the
-                        // tail during explore (`add_expr_to_group`), never
-                        // reorder/remove, so existing indices are stable.
-                        let bindings = crate::optimizer::binder::bind(
-                            &pattern, memo, group_id, expr_index, control,
+                        // The snapshot's index is also the index in the live
+                        // `logical_exprs`: rules only append to it.
+                        changed |= check_memo_rule(
+                            rule.as_ref(),
+                            memo,
+                            (group_id, expr_index),
+                            control,
+                            &mut work,
+                            recorder,
                         )?;
-                        let bindings_slice: &[_] = if rule.first_match_only() {
-                            &bindings[..bindings.len().min(1)]
-                        } else {
-                            &bindings
-                        };
-                        for binding in bindings_slice {
-                            work.step()?;
-                            work.flush()?;
-                            let new_exprs = rule.apply_bound(binding, memo, control)?;
-                            for new_expr in new_exprs {
-                                work.step()?;
-                                // Dedup on operator AND children avoids infinite
-                                // JoinCommutativity A<->B oscillation.
-                                changed |= memo.add_expr_to_group(group_id, new_expr, &mut work)?;
-                            }
-                        }
                     }
                 }
             }
@@ -679,6 +773,7 @@ fn implement(
     rules: &[Box<dyn Rule>],
     options: &options::OptimizerOptions,
     control: &dyn PureCompileControl,
+    recorder: &RuleRecorder,
 ) -> Result<(), SqlCompileError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
     let mut implemented_logical_rules = HashSet::new();
@@ -715,30 +810,14 @@ fn implement(
                         if !implemented_logical_rules.insert((group_id, expr_index, rule_index)) {
                             continue;
                         }
-                        let pattern = rule.pattern();
-                        // Root the binder on the SAME expr legacy used. The
-                        // snapshot's positional index equals its index in the
-                        // live `logical_exprs`: implement only appends (physical
-                        // alternatives and any newly-allocated groups go
-                        // elsewhere/at the tail), so existing logical indices are
-                        // stable.
-                        let bindings = crate::optimizer::binder::bind(
-                            &pattern, memo, group_id, expr_index, control,
+                        changed |= check_memo_rule(
+                            rule.as_ref(),
+                            memo,
+                            (group_id, expr_index),
+                            control,
+                            &mut work,
+                            recorder,
                         )?;
-                        let bindings_slice: &[_] = if rule.first_match_only() {
-                            &bindings[..bindings.len().min(1)]
-                        } else {
-                            &bindings
-                        };
-                        for binding in bindings_slice {
-                            work.step()?;
-                            work.flush()?;
-                            let new_exprs = rule.apply_bound(binding, memo, control)?;
-                            for new_expr in new_exprs {
-                                work.step()?;
-                                changed |= memo.add_expr_to_group(group_id, new_expr, &mut work)?;
-                            }
-                        }
                     }
                 }
             }
@@ -746,6 +825,64 @@ fn implement(
     }
     work.finish()?;
     Ok(())
+}
+
+/// Apply a rule that accepts the operator of this expression to each of its
+/// bindings. Returns whether the group got a new expression.
+fn check_memo_rule(
+    rule: &dyn Rule,
+    memo: &mut Memo,
+    expr: (memo::GroupId, usize),
+    control: &dyn PureCompileControl,
+    work: &mut CompileCheckpoints<'_>,
+    recorder: &RuleRecorder,
+) -> Result<bool, SqlCompileError> {
+    let mut check = RuleCheck::default();
+    let result = apply_to_bindings(rule, memo, expr, control, work, &mut check);
+    recorder.finish(rule.name(), check, &result);
+    result
+}
+
+/// Adding the results to the memo is not part of the time of the check.
+fn apply_to_bindings(
+    rule: &dyn Rule,
+    memo: &mut Memo,
+    (group_id, expr_index): (memo::GroupId, usize),
+    control: &dyn PureCompileControl,
+    work: &mut CompileCheckpoints<'_>,
+    check: &mut RuleCheck,
+) -> Result<bool, SqlCompileError> {
+    let started = Instant::now();
+    let bindings = binder::bind(&rule.pattern(), memo, group_id, expr_index, control);
+    check.add_time(started.elapsed());
+    let bindings = bindings?;
+    let bindings = if rule.first_match_only() {
+        &bindings[..bindings.len().min(1)]
+    } else {
+        &bindings[..]
+    };
+    let mut changed = false;
+    for binding in bindings {
+        work.step()?;
+        work.flush()?;
+        let started = Instant::now();
+        let new_exprs = rule.apply_bound(binding, memo, control);
+        let time = started.elapsed();
+        check.add_time(time);
+        check.executed(time);
+        let mut added = false;
+        for new_expr in new_exprs? {
+            work.step()?;
+            // Dedup on operator AND children avoids infinite
+            // JoinCommutativity A<->B oscillation.
+            added |= memo.add_expr_to_group(group_id, new_expr, work)?;
+        }
+        if added {
+            check.changed();
+            changed = true;
+        }
+    }
+    Ok(changed)
 }
 
 fn should_skip_single_dedup_implementation(

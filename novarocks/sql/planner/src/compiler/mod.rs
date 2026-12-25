@@ -33,16 +33,20 @@ pub use crate::analyzer::access_columns::{
     AccessRecord, AccessTarget, CheckContext, CheckSubject, RelationRead,
 };
 pub use crate::explain::ExplainLevel;
-pub use crate::optimizer::is_known_rule_name;
 pub use crate::optimizer::options::{
     JoinDistributionType, JoinReorderingStrategy, OptimizerWorkerCount, SessionOptimizerSettings,
 };
+pub use crate::optimizer::{is_known_rule_name, optimizer_rule_names};
 mod prepared_description;
 pub(crate) use prepared_description::DescriptionAnalysis;
 pub use prepared_description::{SqlDescribedColumn, SqlPreparedDescription};
 mod prepared_parameters;
 pub use prepared_parameters::{PreparedContextNeed, PreparedParameterError, SqlPreparedParameters};
 mod required_constant;
+pub(crate) mod rule_statistics;
+pub use rule_statistics::{
+    SqlOptimizerTimeout, SqlRuleRecord, SqlRuleStatistics, SqlRuleStatisticsObserver, SqlRuleTimes,
+};
 pub(crate) mod table_changes;
 pub(crate) mod table_sequence;
 pub use required_constant::{
@@ -1190,6 +1194,7 @@ pub struct SqlCompileControl {
     fold_dependency_observer: Option<Arc<dyn SqlFoldDependencyObserver>>,
     json_path_fold_allocator: Option<Arc<SqlJsonPathFoldAllocator>>,
     final_plan_observer: Option<Arc<SqlFinalPlanObserver>>,
+    rule_statistics_observer: Option<Arc<SqlRuleStatisticsObserver>>,
 }
 
 struct SqlNeverCancelled;
@@ -1211,6 +1216,7 @@ impl SqlCompileControl {
             fold_dependency_observer: None,
             json_path_fold_allocator: None,
             final_plan_observer: None,
+            rule_statistics_observer: None,
         }
     }
 
@@ -1224,6 +1230,7 @@ impl SqlCompileControl {
             fold_dependency_observer: None,
             json_path_fold_allocator: None,
             final_plan_observer: None,
+            rule_statistics_observer: None,
         }
     }
 
@@ -1252,6 +1259,20 @@ impl SqlCompileControl {
 
     pub(crate) fn json_path_fold_allocator(&self) -> Option<&Arc<SqlJsonPathFoldAllocator>> {
         self.json_path_fold_allocator.as_ref()
+    }
+
+    /// Receive what each planning call recorded about its rules and steps. One
+    /// statement may hand over several times, also after a failure.
+    pub fn with_rule_statistics_observer(
+        mut self,
+        observer: Arc<SqlRuleStatisticsObserver>,
+    ) -> Self {
+        self.rule_statistics_observer = Some(observer);
+        self
+    }
+
+    pub(crate) fn rule_statistics_observer(&self) -> Option<&Arc<SqlRuleStatisticsObserver>> {
+        self.rule_statistics_observer.as_ref()
     }
 
     fn observe_final_plan(&self, event: SqlFinalPlanEvent) {
@@ -2588,6 +2609,7 @@ impl SqlCompiler {
                         })?
                         .snapshot(),
                 },
+                request.control.rule_statistics_observer().map(Arc::as_ref),
             )?;
             validate_imv_rewrite_outcome(input, &outcome)?;
             logical_plan = outcome.plan;
@@ -2755,7 +2777,7 @@ impl SqlCompiler {
                     decimal_overflow_policy,
                     &control,
                 )
-                .with_fold_services(&control),
+                .with_statement_services(&control),
             ),
             None => crate::optimizer::optimize(
                 optimizer_expr,
@@ -2771,7 +2793,7 @@ impl SqlCompiler {
                     decimal_overflow_policy,
                     &control,
                 )
-                .with_fold_services(&control),
+                .with_statement_services(&control),
             ),
         }?;
         control.check()?;

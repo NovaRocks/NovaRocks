@@ -45,6 +45,7 @@ mod prepared_binding;
 mod prepared_description;
 mod public_contract;
 mod root_render_type;
+mod rule_statistics;
 mod set_operations;
 mod system_relation_visibility;
 mod table_changes;

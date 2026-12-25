@@ -94,11 +94,8 @@ pub(crate) fn op_kind(op: &Operator) -> Option<OpKind> {
     }
 }
 
-/// Cheap root gate used by explore/implement before constructing a Binder:
-/// equivalent to today's `rule.matches(&op)` on the root variant.
-///
-/// Used by tests and retained as a utility for future callers.
-#[allow(dead_code)]
+/// Whether the operator itself has the kind that the pattern asks for. The
+/// inputs of the operator are not looked at.
 pub(crate) fn pattern_root_matches(p: &Pattern, op: &Operator) -> bool {
     match p {
         Pattern::Leaf | Pattern::MultiLeaf => true,

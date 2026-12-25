@@ -106,6 +106,7 @@ fn reorder(memo: &mut Memo, root: GroupId, max_joins: usize) -> Vec<RegionReport
         max_joins,
         &no_statistics(),
         test_optimizer_control(),
+        &RuleRecorder::default(),
     )
     .unwrap()
 }
@@ -753,6 +754,7 @@ fn exploration_adds_the_mirror_of_every_split_of_a_wide_star() {
         &crate::optimizer::cascades_rules::all_transformation_rules(),
         &crate::optimizer::options::OptimizerOptions::default_settings(),
         test_optimizer_control(),
+        &RuleRecorder::default(),
     )
     .unwrap();
     let mut pending = vec![root];

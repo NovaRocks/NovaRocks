@@ -47,7 +47,15 @@ fn run(
         at,
         error,
     };
-    let result = reorder_joins(&mut memo, root, 8, &no_statistics(), &control).map(|_| ());
+    let result = reorder_joins(
+        &mut memo,
+        root,
+        8,
+        &no_statistics(),
+        &control,
+        &RuleRecorder::default(),
+    )
+    .map(|_| ());
     (result, control.calls.into_inner(), memo)
 }
 
