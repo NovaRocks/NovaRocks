@@ -83,7 +83,7 @@ fn background_host_context(
 ) -> crate::admitted_query_context::QueryExecutionContext {
     crate::admitted_query_context::QueryExecutionContext::new(
         novarocks_cluster_types::ClusterRole::Coordinator,
-        crate::api::WorkerTopologySnapshot::try_new(1, Vec::new()).unwrap(),
+        crate::statement_workers::testkit::statement_workers(0),
         None,
         crate::cancellation::QueryCancellationView::governed(scope.cancellation().unwrap(), None),
         novarocks_sql::compiler::SessionOptimizerSettings::default(),

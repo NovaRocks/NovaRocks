@@ -425,6 +425,9 @@ pub(crate) async fn compile_routed_mutation_write(
         )
         .await
         .map_err(DmlError::from_compile)?;
+    let workers = crate::query_execution::planning::wait_for_workers(execution)
+        .await
+        .map_err(DmlError::from)?;
     execution
         .cancellation()
         .within_planning_limit(
@@ -439,7 +442,7 @@ pub(crate) async fn compile_routed_mutation_write(
     let optimize_request = novarocks_sql::compiler::SqlOptimizeRequest::new(
         analyzed,
         &statistics,
-        crate::query_execution::planning::optimizer_worker_count(execution),
+        workers,
         control.clone(),
     );
     let decimal_overflow_policy = optimize_request.decimal_overflow_policy();

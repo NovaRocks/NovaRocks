@@ -198,6 +198,7 @@ impl AggregatePhase {
                         MvPhase::new(
                             execution.root.clone(),
                             initial,
+                            std::sync::Arc::clone(port.input.execution.workers()),
                             port.input.services.launcher.clone(),
                             assembly,
                             #[cfg(novarocks_dev_controls)]

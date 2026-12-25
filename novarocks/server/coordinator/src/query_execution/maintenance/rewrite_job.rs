@@ -293,6 +293,7 @@ impl RewriteDomain {
                 self.computation = Some(RewriteCohortComputation::empty(
                     self.root.clone(),
                     initial,
+                    Arc::clone(self.engine.execution.workers()),
                     runtime.launcher.clone(),
                     write.clone(),
                     #[cfg(novarocks_dev_controls)]

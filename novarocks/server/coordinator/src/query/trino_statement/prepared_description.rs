@@ -62,7 +62,6 @@ impl CoordinatorQuerySession {
         let result = match self
             .enter_command(
                 source.sql(),
-                plan,
                 statement_started_at,
                 statement_time,
                 None,

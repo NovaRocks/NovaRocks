@@ -209,6 +209,20 @@ impl CtasFailure {
         }
     }
 
+    fn from_application(error: novarocks_query::session_error::QueryServiceError) -> Self {
+        use novarocks_query::session_error::QueryServiceErrorKind;
+        Self {
+            kind: match error.kind() {
+                QueryServiceErrorKind::Interrupted => CtasFailureKind::Cancelled,
+                QueryServiceErrorKind::Timeout => CtasFailureKind::DeadlineExceeded,
+                QueryServiceErrorKind::Unavailable => CtasFailureKind::Unavailable,
+                _ => CtasFailureKind::Internal,
+            },
+            message: error.to_string(),
+            user_error: Some(CtasUserError::Application(error)),
+        }
+    }
+
     fn from_compile(error: novarocks_sql::compiler::SqlCompileError) -> Self {
         use novarocks_scalar_types::CompileControlError;
         use novarocks_sql::compiler::SqlCompileError;
@@ -1146,6 +1160,9 @@ async fn plan_query_for_ctas_source_async(
         )
         .await
         .map_err(CtasFailure::from_compile)?;
+    let workers = crate::query_execution::planning::wait_for_workers(execution)
+        .await
+        .map_err(CtasFailure::from_application)?;
     execution
         .cancellation()
         .within_planning_limit(
@@ -1158,7 +1175,6 @@ async fn plan_query_for_ctas_source_async(
             connector_context,
         ).await
         .map_err(internal_failure)?;
-    let workers = crate::query_execution::planning::optimizer_worker_count(execution);
     let optimize_request = novarocks_sql::compiler::SqlOptimizeRequest::new(
         analyzed,
         &statistics,
@@ -2187,12 +2203,12 @@ mod typed_compile_source_tests {
     #[test]
     fn a_failed_ctas_source_gate_forwards_one_input_and_never_reexecutes() {
         use novarocks_execution_types::SafeDetail;
-        use novarocks_query::{api::WorkerTopologySnapshot, cancellation::QueryCancellationSource};
+        use novarocks_query::cancellation::QueryCancellationSource;
         use std::sync::atomic::AtomicUsize;
         let cancellation = QueryCancellationSource::new();
         let execution = QueryExecutionContext::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(101),
+            novarocks_query::statement_workers::testkit::statement_workers(0),
             None,
             cancellation.view(),
             novarocks_sql::compiler::SessionOptimizerSettings::default(),

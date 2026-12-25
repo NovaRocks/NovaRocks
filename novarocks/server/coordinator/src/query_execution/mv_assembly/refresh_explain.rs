@@ -53,7 +53,6 @@ fn empty_refresh_explain_lines(
 pub(crate) struct MvExplainPreparationInput {
     pub(crate) query_memory_budget_bytes: u64,
     pub(crate) optimizer_settings: novarocks_sql::compiler::SessionOptimizerSettings,
-    pub(crate) workers: novarocks_sql::compiler::OptimizerWorkerCount,
     pub(crate) session_properties:
         Option<Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>>,
     pub(crate) ports: IcebergMvCorePorts,
@@ -343,7 +342,7 @@ async fn explain_original_inner(
                 can_incrementally_refresh,
                 input.query_memory_budget_bytes,
                 &input.optimizer_settings,
-                input.workers,
+                super::refresh_preparation::pure_reader::ComparisonWorkers::Current,
             )
             .await?;
         for (candidate, cost) in &decision.costs {

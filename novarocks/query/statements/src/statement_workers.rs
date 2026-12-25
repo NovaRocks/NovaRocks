@@ -17,14 +17,14 @@
 //! One statement's wait for active workers.
 
 use std::{
+    fmt,
     num::NonZeroU32,
     sync::{Arc, Once, OnceLock},
     time::Duration,
 };
 
 use novarocks_config_value::{DurationValue, ValueParseFailure, parse_duration};
-use novarocks_execution_types::SafeDetail;
-use novarocks_failure_types::FailureProjection;
+use novarocks_failure_types::{FailureFact, FailureProjection, SharedFailureCause};
 use novarocks_observation_markers::STATEMENT_WORKER_WAIT_STARTED;
 use novarocks_workload_control::CancellationReason as WorkCancellationReason;
 use tokio::{
@@ -35,7 +35,7 @@ use tokio::{
 use crate::{
     api::{WorkerTopologyError, WorkerTopologyService},
     cancellation::{QueryCancellationReason, QueryCancellationView},
-    execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
+    execution_error::QueryFailureReason,
     session_error::{QueryServiceError, QueryServiceErrorKind},
     session_outcome::{cancellation_error, governed_cancellation_error},
 };
@@ -113,6 +113,50 @@ pub enum WorkerWaitError {
     TopologyChangesClosed,
 }
 
+impl fmt::Display for WorkerWaitError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Cancelled(reason) => {
+                write!(
+                    f,
+                    "query cancelled while waiting for active workers: {reason:?}"
+                )
+            }
+            Self::StatementDeadline => {
+                f.write_str("query deadline exceeded while waiting for active workers")
+            }
+            Self::Insufficient {
+                max_wait,
+                required,
+                active,
+            } => write!(
+                f,
+                "Insufficient active worker nodes. Waited {max_wait} for at least {required} workers, but only {active} workers are active"
+            ),
+            Self::Topology(error) => error.fmt(f),
+            Self::TopologyChangesClosed => f.write_str(
+                "backend topology change stream closed while waiting for active workers",
+            ),
+        }
+    }
+}
+
+impl std::error::Error for WorkerWaitError {}
+
+impl FailureProjection for WorkerWaitError {
+    fn failure_fact(&self) -> FailureFact {
+        match self {
+            Self::Cancelled(_) => QueryFailureReason::Cancelled,
+            Self::StatementDeadline => QueryFailureReason::DeadlineExceeded,
+            Self::Insufficient { .. } => QueryFailureReason::InsufficientWorkers,
+            Self::Topology(_) | Self::TopologyChangesClosed => {
+                QueryFailureReason::PreparationFailed
+            }
+        }
+        .failure_fact()
+    }
+}
+
 impl From<WorkerWaitError> for QueryServiceError {
     fn from(error: WorkerWaitError) -> Self {
         match error {
@@ -120,24 +164,15 @@ impl From<WorkerWaitError> for QueryServiceError {
             WorkerWaitError::StatementDeadline => {
                 governed_cancellation_error(WorkCancellationReason::DeadlineExceeded)
             }
-            WorkerWaitError::Insufficient {
-                max_wait,
-                required,
-                active,
-            } => Self::from_execution_failure(ExecutionFailureInput::new(
-                QueryFailureReason::InsufficientWorkers.failure_fact(),
-                SafeDetail::truncating(&format!(
-                    "Insufficient active worker nodes. Waited {max_wait} for at least {required} workers, but only {active} workers are active"
-                )),
-                ExecutionFailureSite::Coordinator,
-            )),
+            error @ WorkerWaitError::Insufficient { .. } => {
+                Self::from_failure_cause(SharedFailureCause::new(error))
+            }
             WorkerWaitError::Topology(error) => {
                 Self::new(QueryServiceErrorKind::Internal, error.to_string())
             }
-            WorkerWaitError::TopologyChangesClosed => Self::new(
-                QueryServiceErrorKind::Unavailable,
-                "backend topology change stream closed while waiting for active workers",
-            ),
+            error @ WorkerWaitError::TopologyChangesClosed => {
+                Self::new(QueryServiceErrorKind::Unavailable, error.to_string())
+            }
         }
     }
 }

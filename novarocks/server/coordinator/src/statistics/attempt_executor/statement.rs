@@ -412,6 +412,7 @@ impl StatementStatisticsAction {
             computation: StatementComputation::new(
                 owner.scope().clone(),
                 initial,
+                Arc::clone(input.execution.workers()),
                 input.ports.launcher.clone(),
                 #[cfg(novarocks_dev_controls)]
                 observation,

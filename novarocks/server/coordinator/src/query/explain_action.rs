@@ -304,23 +304,6 @@ async fn make_explain_preparation(
                 "typed statement was cancelled before query compilation began",
             ));
         }
-        let topology = input
-            .topology
-            .snapshot()
-            .map_err(|e| internal_error(e.to_string()))?;
-        let topology = if topology.targets().is_empty() {
-            wait_for_eligible_query_topology_after(
-                &input.topology,
-                &input.cancellation,
-                topology.revision(),
-                input
-                    .deadline
-                    .unwrap_or_else(|| Instant::now() + Duration::from_secs(30)),
-            )
-            .await?
-        } else {
-            topology
-        };
         let presentation = input.state.presentation().copied();
         let statement_time = input.state.statement_time(input.statement_time);
         let (catalog, database, execution, mut optimizer, semantics, property_inputs) =
@@ -336,7 +319,6 @@ async fn make_explain_preparation(
                 catalog,
                 database,
                 input.role,
-                topology,
                 Arc::new(StatementWorkers::new(
                     Arc::clone(&input.topology),
                     execution.worker_wait().clone(),
@@ -1005,33 +987,13 @@ async fn make_delete_explain_preparation(
                 Ok(value) => value,
                 Err(error) => return Ok(Err(error)),
             };
-            let mut context = input.context;
-            if context.execution().topology().targets().is_empty() {
-                let execution = context.execution();
-                let topology = wait_for_initial_query_topology(
-                    &input.environment.topology,
-                    execution.cancellation(),
-                    execution.deadline(),
-                )
-                .await;
-                let execution = match topology.and_then(|topology| {
-                    execution
-                        .clone()
-                        .with_first_compute_topology(topology)
-                        .map_err(|error| internal_error(error.to_string()))
-                }) {
-                    Ok(execution) => execution,
-                    Err(error) => return Ok(Err(error)),
-                };
-                context = RequestContext::new(context.session().clone(), execution);
-            }
             let matching = input
                 .environment
                 .compiler
                 .prepare_explain_async(
                     ExplainInput::plan(Box::new(query)),
                     input.detail,
-                    &context,
+                    &input.context,
                     Some(input.query_options),
                     input.command.scope(),
                     ExplainPreparationPorts {

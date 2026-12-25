@@ -173,6 +173,23 @@ impl MvApplicationError {
         Self::new(kind, message).with_original_failure(original)
     }
 
+    /// Preserve why the statement's worker wait ended.
+    pub(crate) fn from_worker_wait(
+        error: novarocks_query::statement_workers::WorkerWaitError,
+    ) -> Self {
+        use novarocks_query::statement_workers::WorkerWaitError as E;
+        match error {
+            E::Cancelled(_) => {
+                Self::from_compile(novarocks_sql::compiler::SqlCompileError::Cancelled)
+            }
+            E::StatementDeadline => {
+                Self::from_compile(novarocks_sql::compiler::SqlCompileError::DeadlineExceeded)
+            }
+            error => Self::new(MvApplicationErrorKind::Unavailable, error.to_string())
+                .with_original_failure(novarocks_failure_types::SharedFailureCause::new(error)),
+        }
+    }
+
     pub(crate) fn from_compile(error: novarocks_sql::compiler::SqlCompileError) -> Self {
         let control = match &error {
             novarocks_sql::compiler::SqlCompileError::Cancelled => {

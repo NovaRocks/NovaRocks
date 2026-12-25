@@ -336,6 +336,7 @@ async fn run(case: Shortage) {
                             rpc::MvPhase::new(
                                 scope.clone(),
                                 initial,
+                                novarocks_query::statement_workers::testkit::statement_workers(1),
                                 launcher.clone(),
                                 original_mv_assembly(writes.session.clone()),
                                 None,

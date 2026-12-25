@@ -775,6 +775,7 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         self.execution.distributed_phase = Some(MvPhase::new(
                             self.execution.root.clone(),
                             initial,
+                            Arc::clone(self.input.execution.workers()),
                             self.input.services.launcher.clone(),
                             assembly,
                             #[cfg(novarocks_dev_controls)]

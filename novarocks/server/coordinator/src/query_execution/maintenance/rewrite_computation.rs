@@ -84,6 +84,7 @@ impl RewriteCohortComputation {
     pub(crate) fn empty(
         root: WorkScope,
         initial: InitialComputationReservation,
+        workers: Arc<novarocks_query::statement_workers::StatementWorkers>,
         launcher: Arc<dyn LogicalExecutionLauncher>,
         expected_session: Arc<ConnectorWriteSession>,
         #[cfg(novarocks_dev_controls)] observation: Option<
@@ -94,6 +95,7 @@ impl RewriteCohortComputation {
             computation: StatementComputation::new(
                 root.clone(),
                 initial,
+                workers,
                 launcher,
                 #[cfg(novarocks_dev_controls)]
                 observation,

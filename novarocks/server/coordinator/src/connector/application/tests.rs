@@ -21,7 +21,6 @@ use std::time::{Duration, Instant};
 use super::connector_request_context_for_execution;
 use novarocks_cluster_types::ClusterRole;
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
-use novarocks_query::api::WorkerTopologySnapshot;
 use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationSource};
 use novarocks_sql::compiler::SessionOptimizerSettings;
 
@@ -97,7 +96,6 @@ async fn connector_context_preserves_admitted_deadline_and_cancellation() {
         None,
         "db".to_string(),
         ClusterRole::Coordinator,
-        WorkerTopologySnapshot::empty(41),
         novarocks_query::statement_workers::testkit::statement_workers(0),
         Some(deadline),
         cancellation.view(),
@@ -155,7 +153,6 @@ async fn connector_context_without_admitted_deadline_uses_bounded_fallback() {
         None,
         "db".to_string(),
         ClusterRole::Coordinator,
-        WorkerTopologySnapshot::empty(43),
         novarocks_query::statement_workers::testkit::statement_workers(0),
         None,
         QueryCancellationSource::new().view(),

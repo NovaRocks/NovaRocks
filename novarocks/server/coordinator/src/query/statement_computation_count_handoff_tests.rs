@@ -178,6 +178,8 @@ mod count_handoff_tests {
             local_exit_observed: true,
             tail_taken: false,
             busy: false,
+            workers: novarocks_query::statement_workers::testkit::statement_workers(1),
+            worker_wait: None,
             launcher: Arc::new(NoLaunch),
             #[cfg(novarocks_dev_controls)]
             observation: None,

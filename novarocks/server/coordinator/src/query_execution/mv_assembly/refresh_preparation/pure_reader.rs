@@ -39,7 +39,6 @@ use novarocks_sql::column_value_type::ColumnValueType;
 pub(crate) struct MvRefreshPreparationInput {
     pub(crate) query_memory_budget_bytes: u64,
     pub(crate) optimizer_settings: novarocks_sql::compiler::SessionOptimizerSettings,
-    pub(crate) workers: novarocks_sql::compiler::OptimizerWorkerCount,
     pub(crate) source: IcebergMvCorePorts,
     pub(crate) session_properties:
         Option<Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>>,
@@ -1782,6 +1781,15 @@ fn project_occurrence_window_facts(
     Ok(facts)
 }
 
+/// Which worker count the candidate strategies are compared for.
+#[derive(Clone, Copy)]
+pub(crate) enum ComparisonWorkers {
+    /// A refresh runs its choice, so it waits for the statement's workers.
+    Wait,
+    /// EXPLAIN only describes the choice and never waits.
+    Current,
+}
+
 /// Compute the same non-aggregate decision for execution and read-only EXPLAIN.
 // Design: ADR-0278 (docs/adr/ADR-0278-mv-maintains-visible-tuples-and-replays-verification.md)
 pub(crate) async fn choose_content_strategy(
@@ -1793,7 +1801,7 @@ pub(crate) async fn choose_content_strategy(
     can_incrementally_refresh: bool,
     budget: u64,
     optimizer_settings: &novarocks_sql::compiler::SessionOptimizerSettings,
-    workers: novarocks_sql::compiler::OptimizerWorkerCount,
+    workers: ComparisonWorkers,
 ) -> Result<
     (
         RefreshStrategyDecision,
@@ -1860,6 +1868,11 @@ pub(crate) async fn choose_content_strategy(
     if candidates.len() == 1 {
         return Ok((decision, None));
     }
+    // The wait comes before the comparison, so it never spends planning time.
+    let workers = match workers {
+        ComparisonWorkers::Wait => io.wait_for_workers().await?,
+        ComparisonWorkers::Current => io.current_workers()?,
+    };
     let mut pending = Vec::with_capacity(candidates.len());
     for (strategy, scoped) in candidates {
         pending.push((strategy.clone(), async move {
@@ -2098,7 +2111,6 @@ async fn prepare_coordinator_incremental_write(
         can_incrementally_refresh,
         input.query_memory_budget_bytes,
         &input.optimizer_settings,
-        input.workers,
     );
     let target = IcebergMvTarget {
         catalog: contract.target.catalog.clone().ok_or_else(|| {
@@ -2253,7 +2265,7 @@ async fn prepare_coordinator_incremental_write(
             nonaggregate_admission.0,
             nonaggregate_admission.1,
             nonaggregate_admission.2,
-            nonaggregate_admission.3,
+            ComparisonWorkers::Wait,
         )
         .await?;
         let strategy = decision.strategy.clone();

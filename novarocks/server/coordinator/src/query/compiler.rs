@@ -197,6 +197,26 @@ async fn plan_within_limit<T>(
     }
 }
 
+/// Wait for the workers of a query that is about to be planned and run. A query
+/// that reads no ordinary table needs one worker, whatever the session requires.
+async fn wait_for_workers(
+    execution: &QueryExecutionContext,
+    query: &novarocks_query::preparation::AuthorizedCompletion,
+) -> Result<novarocks_sql::compiler::OptimizerWorkerCount, CoordinatorQueryCompilerError> {
+    use novarocks_query::statement_workers::WorkerRequirement;
+    let need = if query.reads_ordinary_table() {
+        WorkerRequirement::Configured
+    } else {
+        WorkerRequirement::One
+    };
+    match execution.workers().ready(need).await {
+        Ok(workers) => Ok(novarocks_sql::compiler::OptimizerWorkerCount::new(Some(
+            workers,
+        ))),
+        Err(error) => Err(CoordinatorQueryCompilerError::Application(error.into())),
+    }
+}
+
 fn bind_error(
     connector_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
 ) -> CoordinatorQueryCompilerError {

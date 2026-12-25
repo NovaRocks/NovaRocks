@@ -104,7 +104,7 @@ fn root_owner_binding_is_retention_only_and_preserves_same_root_budget() {
     assert_eq!(control.snapshot().result_windows.held_positions, [0; 4]);
     let execution = QueryExecutionContext::new(
         novarocks_cluster_types::ClusterRole::Coordinator,
-        crate::api::WorkerTopologySnapshot::try_new(1, Vec::new()).unwrap(),
+        crate::statement_workers::testkit::statement_workers(0),
         Some(std::time::Instant::now() + std::time::Duration::from_secs(30)),
         crate::cancellation::QueryCancellationSource::new().view(),
         novarocks_sql::compiler::SessionOptimizerSettings::default(),

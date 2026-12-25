@@ -20,7 +20,6 @@
 
 use std::{sync::Arc, time::Instant};
 
-use crate::api::WorkerTopologySnapshot;
 use crate::cancellation::QueryCancellationView;
 use crate::request_session::RequestSessionContext;
 use crate::sql::session::registry::SessionPropertyInputs;
@@ -37,7 +36,6 @@ pub struct RequestAdmission {
     current_catalog: Option<String>,
     current_database: String,
     role: ClusterRole,
-    topology: WorkerTopologySnapshot,
     workers: Arc<StatementWorkers>,
     deadline: Option<Instant>,
     cancellation: QueryCancellationView,
@@ -53,7 +51,6 @@ impl RequestAdmission {
         current_catalog: Option<String>,
         current_database: String,
         role: ClusterRole,
-        topology: WorkerTopologySnapshot,
         workers: Arc<StatementWorkers>,
         deadline: Option<Instant>,
         cancellation: QueryCancellationView,
@@ -65,7 +62,6 @@ impl RequestAdmission {
             current_catalog,
             current_database,
             role,
-            topology,
             workers,
             deadline,
             cancellation,
@@ -92,14 +88,9 @@ impl RequestAdmission {
     }
 }
 
-/// Statement-stable inputs retained while a distributed statement may need a
-/// new topology round.  It deliberately owns no backend snapshot: every
-/// round derives a fresh [`QueryExecutionContext`] from this immutable
-/// admission boundary.
-///
-/// The existing [`RequestContext`] remains the narrow projection consumed by
-/// compiler and coordinator code.  It is therefore impossible for a caller
-/// to manufacture a later round by modifying an already prepared request.
+/// Statement-stable inputs. Every [`RequestContext`] of the statement derives
+/// from this immutable admission boundary and remains the narrow projection
+/// consumed by compiler and coordinator code.
 #[derive(Clone)]
 pub struct StatementAdmissionContext {
     #[cfg(novarocks_dev_controls)]
@@ -173,7 +164,7 @@ impl StatementAdmissionContext {
         self.fold_dependency_observer.as_ref()
     }
 
-    /// Retain an already admitted observer across a topology/retry projection.
+    /// Retain an already admitted observer across a context projection.
     pub fn with_optional_fold_dependency_observer(
         mut self,
         observer: Option<Arc<dyn SqlFoldDependencyObserver>>,
@@ -182,20 +173,19 @@ impl StatementAdmissionContext {
         self
     }
 
-    /// Derive the compiler/coordinator projection for exactly one frozen
-    /// topology round.  Semantic session state, deadline, and cancellation
-    /// identity remain those admitted for the original statement.
-    pub fn for_topology(&self, topology: WorkerTopologySnapshot) -> RequestContext {
+    /// Derive the compiler/coordinator projection of the admitted statement.
+    /// Semantic session state, deadline, cancellation identity and the worker
+    /// wait remain those of the original statement.
+    pub fn request(&self) -> RequestContext {
         let mut execution = QueryExecutionContext::new(
             self.role,
-            topology,
+            Arc::clone(&self.workers),
             self.deadline,
             self.cancellation.clone(),
             self.session.optimizer_settings().clone(),
             self.session.sql_semantics().clone(),
         );
         execution.session_properties = Arc::clone(self.session.property_inputs());
-        execution.workers = Some(Arc::clone(&self.workers));
         let execution = match &self.fold_dependency_observer {
             Some(observer) => execution.with_fold_dependency_observer(Arc::clone(observer)),
             None => execution,
@@ -599,8 +589,7 @@ pub struct QueryExecutionContext {
         Option<Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>>,
     result_capacity: Option<QueryResultCapacityBinding>,
     role: ClusterRole,
-    topology: WorkerTopologySnapshot,
-    workers: Option<Arc<StatementWorkers>>,
+    workers: Arc<StatementWorkers>,
     deadline: Option<Instant>,
     cancellation: QueryCancellationView,
     optimizer_settings: SessionOptimizerSettings,
@@ -661,7 +650,7 @@ impl QueryExecutionContext {
 
     pub fn new(
         role: ClusterRole,
-        topology: WorkerTopologySnapshot,
+        workers: Arc<StatementWorkers>,
         deadline: Option<Instant>,
         cancellation: QueryCancellationView,
         optimizer_settings: SessionOptimizerSettings,
@@ -676,8 +665,7 @@ impl QueryExecutionContext {
             query_memory_limit_per_node_bytes: None,
             prepared_parameters: None,
             role,
-            topology,
-            workers: None,
+            workers,
             deadline,
             cancellation,
             optimizer_settings,
@@ -786,37 +774,10 @@ impl QueryExecutionContext {
         self.role
     }
 
-    /// Select the first eligible compute topology after an FE-only
-    /// predicate decision, preserving the original statement's capacity.
-    pub fn with_first_compute_topology(
-        mut self,
-        topology: WorkerTopologySnapshot,
-    ) -> Result<Self, WorkError> {
-        if !self.topology.targets().is_empty() || topology.targets().is_empty() {
-            return Err(WorkError::Conflict);
-        }
-        if let Some(capacity) = &self.result_capacity {
-            capacity.scope().check()?;
-        }
-        self.topology = topology;
-        Ok(self)
-    }
-
-    pub fn topology(&self) -> &WorkerTopologySnapshot {
-        &self.topology
-    }
-
     /// The worker wait of the admitted statement. Clones and contexts derived
-    /// from it share one object. Only a context assembled without admission
-    /// has none.
-    pub fn workers(&self) -> Option<&Arc<StatementWorkers>> {
-        self.workers.as_ref()
-    }
-
-    /// Retain the original statement's wait across a context projection.
-    pub fn with_workers_from(mut self, original: &Self) -> Self {
-        self.workers = original.workers.clone();
-        self
+    /// from it share one object.
+    pub fn workers(&self) -> &Arc<StatementWorkers> {
+        &self.workers
     }
 
     pub const fn deadline(&self) -> Option<Instant> {
@@ -926,7 +887,7 @@ impl RequestContext {
         statement.session = statement
             .session
             .with_property_inputs(admission.property_inputs);
-        let mut request = statement.for_topology(admission.topology);
+        let mut request = statement.request();
         request.execution.query_memory_limit_per_node_bytes =
             admission.query_memory_limit_per_node_bytes;
         request
@@ -983,10 +944,8 @@ impl<'a> QueryPreparationContext<'a> {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
 
     use super::*;
-    use crate::api::LiveWorkerTarget;
     use crate::cancellation::QueryCancellationSource;
     use crate::statement_workers::testkit::statement_workers;
 
@@ -1025,7 +984,6 @@ mod tests {
                 None,
                 "db1".to_owned(),
                 ClusterRole::Coordinator,
-                topology(7, 3),
                 statement_workers(3),
                 None,
                 QueryCancellationSource::new().view(),
@@ -1062,7 +1020,6 @@ mod tests {
             None,
             "db1".to_string(),
             ClusterRole::Coordinator,
-            topology(7, 3),
             statement_workers(3),
             None,
             QueryCancellationSource::new().view(),
@@ -1109,7 +1066,7 @@ mod tests {
                 },
             )),
         )
-        .for_topology(topology(8, 1));
+        .request();
         assert!(replacement.execution().result_capacity().is_none());
         assert_eq!(
             execution.result_capacity().unwrap().class(),
@@ -1170,59 +1127,10 @@ mod tests {
         other.business.release();
     }
 
-    fn topology(revision: u64, backend_count: usize) -> WorkerTopologySnapshot {
-        let targets = (0..backend_count)
-            .map(|worker_index| {
-                LiveWorkerTarget::new(
-                    worker_index,
-                    WorkerProcessDescriptor::try_new(
-                        novarocks_cluster_types::testkit::worker_process_id(),
-                        RuntimeEndpoint::new(
-                            "127.0.0.1",
-                            9030 + i32::try_from(worker_index).expect("fixture backend index"),
-                        )
-                        .expect("valid loopback endpoint"),
-                        RuntimeEndpoint::new(format!("control-{worker_index}.test.invalid"), 19061)
-                            .expect("valid control endpoint"),
-                        "test-deployment",
-                        "test-build",
-                        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-                        Some(
-                            novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
-                                .unwrap(),
-                        ),
-                    )
-                    .expect("valid test descriptor"),
-                )
-            })
-            .collect();
-        WorkerTopologySnapshot::try_new(revision, targets).expect("valid topology")
-    }
-
     #[test]
-    fn projections_share_one_cancellation_and_topology_identity() {
+    fn projections_share_one_cancellation_and_worker_wait() {
         let cancellation = QueryCancellationSource::new();
-        let snapshot = WorkerTopologySnapshot::try_new(
-            9,
-            vec![LiveWorkerTarget::new(
-                7,
-                WorkerProcessDescriptor::try_new(
-                    novarocks_cluster_types::testkit::worker_process_id(),
-                    RuntimeEndpoint::new("127.0.0.1", 9030).expect("valid loopback endpoint"),
-                    RuntimeEndpoint::new("control.test.invalid", 19061)
-                        .expect("valid control endpoint"),
-                    "test-deployment",
-                    "test-build",
-                    novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-                    Some(
-                        novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
-                            .unwrap(),
-                    ),
-                )
-                .expect("valid test descriptor"),
-            )],
-        )
-        .expect("valid snapshot");
+        let workers = statement_workers(1);
         let context = RequestContext::new(
             RequestSessionContext::new(
                 Some("iceberg".to_string()),
@@ -1241,7 +1149,7 @@ mod tests {
             ),
             QueryExecutionContext::new(
                 ClusterRole::Coordinator,
-                snapshot,
+                Arc::clone(&workers),
                 None,
                 cancellation.view(),
                 SessionOptimizerSettings::default(),
@@ -1249,7 +1157,7 @@ mod tests {
             ),
         );
 
-        assert_eq!(context.execution().topology().revision(), 9);
+        assert!(Arc::ptr_eq(context.execution().workers(), &workers));
         assert_eq!(context.session().current_catalog(), Some("iceberg"));
         assert!(!context.execution().cancellation().is_cancelled());
         cancellation.request(crate::cancellation::QueryCancellationReason::ClientDisconnected);
@@ -1282,7 +1190,7 @@ mod tests {
             ),
             QueryExecutionContext::new(
                 ClusterRole::Coordinator,
-                WorkerTopologySnapshot::empty(4),
+                statement_workers(0),
                 Some(deadline),
                 QueryCancellationSource::new().view(),
                 admitted_settings.clone(),
@@ -1302,66 +1210,6 @@ mod tests {
             Some(3)
         );
         assert_eq!(context.execution().deadline(), Some(deadline));
-        assert!(context.execution().topology().targets().is_empty());
-    }
-
-    #[test]
-    fn delete_first_compute_topology_keeps_the_original_capacity() {
-        use novarocks_workload_control::{WorkClass, WorkRequest};
-
-        let (control, _) = capacity_control();
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Internal,
-            )
-            .unwrap();
-        let binding =
-            QueryResultCapacityBinding::try_new(&root.owner.scope(), window.retain_alias())
-                .unwrap();
-        let initial = QueryExecutionContext::new(
-            ClusterRole::Coordinator,
-            topology(7, 0),
-            None,
-            QueryCancellationSource::new().view(),
-            SessionOptimizerSettings {
-                cost_estimation_worker_count: Some(16),
-                ..Default::default()
-            },
-            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-        )
-        .with_result_capacity(binding)
-        .unwrap();
-        let admitted = initial
-            .clone()
-            .with_first_compute_topology(topology(8, 3))
-            .unwrap();
-        assert_eq!(admitted.topology().targets().len(), 3);
-        assert_eq!(
-            admitted.optimizer_settings().cost_estimation_worker_count,
-            Some(16)
-        );
-        assert!(
-            admitted
-                .result_capacity()
-                .unwrap()
-                .window_alias()
-                .is_for_scope(&root.owner.scope())
-        );
-        assert!(Arc::ptr_eq(
-            initial.session_property_inputs(),
-            admitted.session_property_inputs()
-        ));
-        assert!(
-            admitted
-                .with_first_compute_topology(topology(9, 1))
-                .is_err()
-        );
-        drop(initial);
-        root.owner.complete();
-        root.business.release();
-        drop(window);
     }
 
     #[test]
@@ -1370,7 +1218,6 @@ mod tests {
             None,
             "db1".to_string(),
             ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(7),
             statement_workers(3),
             None,
             QueryCancellationSource::new().view(),
@@ -1405,7 +1252,6 @@ mod tests {
             None,
             "db1".to_string(),
             ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(7),
             statement_workers(3),
             None,
             QueryCancellationSource::new().view(),
@@ -1432,7 +1278,7 @@ mod tests {
     }
 
     #[test]
-    fn sql_mode_is_frozen_in_both_request_projections_and_topology_retries() {
+    fn sql_mode_is_frozen_in_every_request_projection() {
         let mode = novarocks_sql::sql_mode::SqlSemanticSettings::default().with_sql_mode(
             novarocks_sql::sql_mode::SqlMode::from_assignment(
                 "ALLOW_THROW_EXCEPTION,ERROR_IF_OVERFLOW",
@@ -1442,7 +1288,6 @@ mod tests {
             None,
             "db1".to_owned(),
             ClusterRole::Coordinator,
-            topology(7, 3),
             statement_workers(3),
             None,
             QueryCancellationSource::new().view(),
@@ -1479,7 +1324,7 @@ mod tests {
                 },
             )),
         );
-        let replacement = statement.for_topology(topology(8, 1));
+        let replacement = statement.request();
         assert_eq!(replacement.session().sql_semantics(), &mode);
         assert_eq!(replacement.execution().sql_semantics(), &mode);
     }

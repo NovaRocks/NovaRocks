@@ -2741,6 +2741,7 @@ mod original_stage_tests {
             let cancellation = QueryCancellationView::governed(scope.cancellation().unwrap(), None);
             let gate = Arc::new(MvRefreshPreparationIo::new(
                 MvRefreshPreparationServices {
+                    workers: novarocks_query::statement_workers::testkit::statement_workers(1),
                     view_owners: Default::default(),
                     cpu: cpu.runtime(),
                     scope: scope.clone(),

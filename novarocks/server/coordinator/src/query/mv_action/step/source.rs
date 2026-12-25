@@ -219,6 +219,7 @@ impl StepSource {
         let runtime = input.services.blocking.runtime().clone();
         let context = context.with_io_admission(io.clone());
         let services = MvRefreshPreparationServices {
+            workers: Arc::clone(execution.workers()),
             view_owners: execution.view_owners().clone(),
             cpu: cpu.clone(),
             scope: root.clone(),
@@ -257,7 +258,6 @@ impl StepSource {
         let preparation_input = Arc::new(MvRefreshPreparationInput {
             query_memory_budget_bytes: input.services.query_memory_budget_bytes,
             optimizer_settings: execution.optimizer_settings().clone(),
-            workers: crate::query_execution::planning::optimizer_worker_count(&execution),
             source: input.ports.clone(),
             session_properties,
             current_catalog: target_catalog,

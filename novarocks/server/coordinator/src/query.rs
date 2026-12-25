@@ -21,7 +21,7 @@ use std::{
     future::Future,
     pin::Pin,
     sync::{Arc, Mutex},
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use crate::catalog_application::command::CatalogCommandExecutor;
@@ -47,11 +47,11 @@ use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifi
 use novarocks_cluster_types::ClusterRole;
 use novarocks_proto::novarocks;
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
+use novarocks_query::api::WorkerTopologyService;
 use novarocks_query::api::{
     CatalogCommandConsumer, CommandContext, CommandError, CommandErrorKind, CommandFuture,
     QueryExecutionError, StatisticsCommandConsumer,
 };
-use novarocks_query::api::{WorkerTopologyService, WorkerTopologySnapshot};
 use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationView};
 use novarocks_query::cpu::{DispatchExecutor, ElasticPublishRefusal};
 use novarocks_query::protocol_delivery::{
@@ -1807,106 +1807,6 @@ fn internal_error(message: impl Into<String>) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, message)
 }
 
-/// Work classification selects statement admission; the output purpose
-/// independently selects its result capacity. Foreground MV refresh and
-/// repartition and foreground distributed maintenance rewrites are management
-/// commands whose writes produce InternalFacts.
-async fn wait_for_initial_query_topology(
-    topology: &WorkerTopologyService,
-    cancellation: &QueryCancellationView,
-    statement_deadline: Option<Instant>,
-) -> Result<WorkerTopologySnapshot, QueryServiceError> {
-    const INITIAL_TOPOLOGY_WAIT: Duration = Duration::from_secs(30);
-
-    // Subscribe before the first read. A revision published between the read
-    // and `changed` remains pending on this receiver, so an eligible backend
-    // cannot be lost behind the planning-stage wait boundary.
-    let mut changes = topology.subscribe_changes();
-    let now = Instant::now();
-    let stage_limit = now.checked_add(INITIAL_TOPOLOGY_WAIT).ok_or_else(|| {
-        internal_error("initial backend topology deadline exceeds monotonic clock range")
-    })?;
-    let stage_deadline = statement_deadline
-        .map(|deadline| deadline.min(stage_limit))
-        .unwrap_or(stage_limit);
-    loop {
-        if let Some(reason) = cancellation.reason() {
-            return Err(cancellation_error(reason));
-        }
-        if Instant::now() >= stage_deadline {
-            return Err(QueryServiceError::new(
-                QueryServiceErrorKind::Timeout,
-                "timed out waiting for an eligible backend before query planning",
-            ));
-        }
-        let snapshot = topology
-            .snapshot()
-            .map_err(|error| internal_error(error.to_string()))?;
-        if !snapshot.targets().is_empty() {
-            return Ok(snapshot);
-        }
-        let stage_sleep = tokio::time::sleep_until(tokio::time::Instant::from_std(stage_deadline));
-        tokio::pin!(stage_sleep);
-        tokio::select! {
-            biased;
-            reason = cancellation.cancelled() => return Err(cancellation_error(reason)),
-            _ = &mut stage_sleep => {
-                return Err(QueryServiceError::new(
-                    QueryServiceErrorKind::Timeout,
-                    "timed out waiting for an eligible backend before query planning",
-                ));
-            }
-            changed = changes.changed() => {
-                changed.map_err(|_| QueryServiceError::new(
-                    QueryServiceErrorKind::Unavailable,
-                    "backend topology change stream closed while waiting for query planning",
-                ))?;
-            }
-        }
-    }
-}
-
-/// Wait for initial placement using the topology watch and the original deadline.
-async fn wait_for_eligible_query_topology_after(
-    topology: &WorkerTopologyService,
-    cancellation: &QueryCancellationView,
-    revision: u64,
-    deadline: Instant,
-) -> Result<WorkerTopologySnapshot, QueryServiceError> {
-    let mut changes = topology.subscribe_changes();
-    loop {
-        if let Some(reason) = cancellation.reason() {
-            return Err(cancellation_error(reason));
-        }
-        if Instant::now() >= deadline {
-            return Err(internal_error(format!(
-                "timed out waiting for an eligible backend topology revision after {revision}"
-            )));
-        }
-        let snapshot = topology
-            .snapshot()
-            .map_err(|error| internal_error(error.to_string()))?;
-        if snapshot.revision() > revision && !snapshot.targets().is_empty() {
-            return Ok(snapshot);
-        }
-        let sleep = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline));
-        tokio::pin!(sleep);
-        tokio::select! {
-            biased;
-            reason = cancellation.cancelled() => return Err(cancellation_error(reason)),
-            _ = &mut sleep => return Err(internal_error(format!(
-                "timed out waiting for an eligible backend topology revision after {revision}"
-            ))),
-            changed = changes.changed() => {
-                changed.map_err(|_| QueryServiceError::new(
-                    QueryServiceErrorKind::Unavailable,
-                    "backend topology change stream closed while waiting for initial placement",
-                ))?;
-            }
-        }
-    }
-}
-
 /// Coordinator's one-way projection from Query Application session state into
 /// the query-options DTO consumed at the execution boundary.
 fn query_options_from_session_settings(settings: &SessionExecutionSettings) -> QueryOptions {
@@ -2078,14 +1978,11 @@ mod tests {
         );
     }
 
-    use std::sync::Mutex;
+    use std::{sync::Mutex, time::Duration};
 
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-    use novarocks_query::api::WorkerTopologySnapshot;
     use novarocks_query::cancellation::QueryCancellationSource;
-    use novarocks_workload_control::{
-        CancellationReason as WorkCancellationReason, ResourceConfig,
-    };
+    use novarocks_workload_control::ResourceConfig;
 
     #[test]
     fn coordinator_projects_query_application_session_settings_to_options() {
@@ -2146,79 +2043,7 @@ mod tests {
     }
 
     pub(super) fn ready_statement_topology() -> WorkerTopologyService {
-        let topology = Arc::new(ChangingTopology::empty());
-        topology.publish(eligible_topology(1));
-        topology
-    }
-
-    struct ChangingTopology {
-        snapshot: Mutex<WorkerTopologySnapshot>,
-        changes: tokio::sync::watch::Sender<u64>,
-    }
-
-    impl ChangingTopology {
-        fn empty() -> Self {
-            let (changes, _) = tokio::sync::watch::channel(0);
-            Self {
-                snapshot: Mutex::new(WorkerTopologySnapshot::empty(0)),
-                changes,
-            }
-        }
-
-        fn publish(&self, snapshot: WorkerTopologySnapshot) {
-            let revision = snapshot.revision();
-            *self.snapshot.lock().expect("test topology lock") = snapshot;
-            self.changes.send_replace(revision);
-        }
-    }
-
-    impl novarocks_query::api::WorkerTopologyPort for ChangingTopology {
-        fn snapshot(
-            &self,
-        ) -> Result<WorkerTopologySnapshot, novarocks_query::api::WorkerTopologyError> {
-            Ok(self.snapshot.lock().expect("test topology lock").clone())
-        }
-
-        fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<u64> {
-            self.changes.subscribe()
-        }
-
-        fn validate_snapshot(
-            &self,
-            expected: &WorkerTopologySnapshot,
-        ) -> Result<(), novarocks_query::api::WorkerTopologyValidationError> {
-            if &self
-                .snapshot()
-                .map_err(novarocks_query::api::WorkerTopologyValidationError::Unavailable)?
-                == expected
-            {
-                Ok(())
-            } else {
-                Err(novarocks_query::api::WorkerTopologyValidationError::ContentChangedWithoutRevision {
-                    revision: expected.revision(),
-                })
-            }
-        }
-    }
-
-    fn eligible_topology(revision: u64) -> WorkerTopologySnapshot {
-        use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
-
-        let descriptor = WorkerProcessDescriptor::try_new(
-            novarocks_cluster_types::testkit::worker_process_id(),
-            RuntimeEndpoint::new("127.0.0.1", 9030).expect("test endpoint"),
-            RuntimeEndpoint::new("control-0.test.invalid", 19061).expect("test control endpoint"),
-            "test-deployment",
-            "test-build",
-            novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-            Some(novarocks_cluster_types::InstallationNodeId::try_new("worker-test").unwrap()),
-        )
-        .expect("test descriptor");
-        WorkerTopologySnapshot::try_new(
-            revision,
-            vec![novarocks_query::api::LiveWorkerTarget::new(0, descriptor)],
-        )
-        .expect("test eligible topology")
+        novarocks_query::statement_workers::testkit::TestWorkerTopology::new(1)
     }
 
     #[test]
@@ -2615,7 +2440,6 @@ mod tests {
             None,
             "default".to_owned(),
             ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(0),
             novarocks_query::statement_workers::testkit::statement_workers(0),
             None,
             cancellation.clone(),
@@ -3000,74 +2824,6 @@ mod tests {
     #[tokio::test]
     async fn cancelled_cpu_work_keeps_local_window_until_worker_exit() {
         assert_cancelled_cpu_window_until_worker_exit(ResultWindowClass::Local).await;
-    }
-
-    #[tokio::test]
-    async fn initial_query_topology_wait_reloads_after_revision_event() {
-        let topology = Arc::new(ChangingTopology::empty());
-        let service: WorkerTopologyService = topology.clone();
-        let (_workload, root, cancellation) = test_governed_cancellation();
-        let published = eligible_topology(1);
-        let publish = async {
-            tokio::task::yield_now().await;
-            topology.publish(published);
-        };
-
-        let (observed, ()) = tokio::join!(
-            wait_for_initial_query_topology(&service, &cancellation, None),
-            publish
-        );
-        assert_eq!(observed.expect("topology becomes eligible").revision(), 1);
-        root.owner.complete();
-        root.business.release();
-    }
-
-    #[tokio::test]
-    async fn initial_query_topology_wait_observes_statement_cancellation() {
-        let topology = Arc::new(ChangingTopology::empty());
-        topology.publish(eligible_topology(1));
-        let service: WorkerTopologyService = topology;
-        let (_workload, root, cancellation) = test_governed_cancellation();
-        root.owner.cancel(WorkCancellationReason::ExplicitKill {
-            requester_session: 91,
-        });
-
-        let error = wait_for_initial_query_topology(&service, &cancellation, None)
-            .await
-            .expect_err("cancelled statement cannot keep waiting for topology");
-        assert_eq!(error.kind(), QueryServiceErrorKind::Interrupted);
-        root.owner.complete();
-        root.business.release();
-    }
-
-    #[tokio::test]
-    async fn initial_topology_wait_requires_a_new_eligible_revision() {
-        let topology = Arc::new(ChangingTopology::empty());
-        topology.publish(eligible_topology(1));
-        let service: WorkerTopologyService = topology.clone();
-        let (_workload, root, cancellation) = test_governed_cancellation();
-        let publish = async {
-            tokio::task::yield_now().await;
-            topology.publish(eligible_topology(2));
-        };
-
-        let (observed, ()) = tokio::join!(
-            wait_for_eligible_query_topology_after(
-                &service,
-                &cancellation,
-                1,
-                Instant::now() + Duration::from_secs(1),
-            ),
-            publish
-        );
-        assert_eq!(
-            observed
-                .expect("initial placement becomes eligible")
-                .revision(),
-            2
-        );
-        root.owner.complete();
-        root.business.release();
     }
 
     #[test]

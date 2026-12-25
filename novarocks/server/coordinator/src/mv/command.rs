@@ -86,8 +86,6 @@ impl MvCommandExecutor {
             crate::query_execution::mv_assembly::refresh_explain::MvExplainPreparationInput {
                 query_memory_budget_bytes: services.query_memory_budget_bytes,
                 optimizer_settings: context.session().optimizer_settings().clone(),
-                // EXPLAIN compares the candidates for the default worker count.
-                workers: novarocks_sql::compiler::OptimizerWorkerCount::UNKNOWN,
                 session_properties: Some(Arc::clone(context.session().property_inputs())),
                 ports: self.ports.clone(),
                 current_catalog: catalog.map(str::to_owned),

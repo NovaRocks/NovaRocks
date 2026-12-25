@@ -91,9 +91,6 @@ pub(super) async fn prepare_read(
                 },
             )),
         };
-        let topology =
-            wait_for_initial_query_topology(&input.topology, &input.cancellation, input.deadline)
-                .await?;
         let presentation = input.state.presentation().copied();
         let statement_time = input.state.statement_time(input.statement_time);
         let (catalog, database, execution, mut optimizer, semantics, property_inputs) =
@@ -109,7 +106,6 @@ pub(super) async fn prepare_read(
                 catalog,
                 database,
                 input.role,
-                topology,
                 Arc::new(StatementWorkers::new(
                     Arc::clone(&input.topology),
                     execution.worker_wait().clone(),

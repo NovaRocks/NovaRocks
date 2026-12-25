@@ -132,7 +132,6 @@ impl Fixture {
             };
             Box::new(MvExplainPreparationInput {
                 optimizer_settings: Default::default(),
-                workers: novarocks_sql::compiler::OptimizerWorkerCount::UNKNOWN,
                 query_memory_budget_bytes: 2 * 1024 * 1024 * 1024,
                 session_properties: None,
                 ports,
@@ -159,6 +158,7 @@ impl Fixture {
         let explain_ports = input.ports.clone();
         let mut state = State {
             view_owners: Default::default(),
+            workers: novarocks_query::statement_workers::testkit::statement_workers(1),
             family: novarocks_result_types::ClientPresentationFamily::TrinoJson(
                 novarocks_result_types::TrinoJsonFacts {
                     parametric_datetime: true,
