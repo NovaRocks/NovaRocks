@@ -131,13 +131,6 @@ pub(crate) struct RootEncoding {
     deletion_receipts: u8,
 }
 impl RootEncoding {
-    pub(crate) fn has_client_types(&self) -> bool {
-        self.client_types.is_some()
-    }
-    pub(crate) fn take_client_types(&mut self) -> Option<ValidatedClientInput> {
-        self.client_types.take()
-    }
-
     /// One cursor for one batch, chosen by the frozen Root contract.
     pub(crate) fn begin(
         &mut self,
@@ -313,8 +306,8 @@ pub struct RootSegmentWriter {
     rows: u64,
     pool_wait: Option<TaskInputWait>,
     finishing: bool,
-    /// The driver has used this writer, so its end is a Task result terminal.
-    entered: bool,
+    /// The driver ran, so its end is a Task result terminal.
+    started: bool,
     terminated: bool,
     #[cfg(novarocks_dev_controls)]
     completion_observer: Option<Arc<dyn TestEventObserver>>,
@@ -332,7 +325,7 @@ impl RootSegmentWriter {
             rows: 0,
             pool_wait: None,
             finishing: false,
-            entered: false,
+            started: false,
             terminated: false,
             #[cfg(novarocks_dev_controls)]
             completion_observer: None,
@@ -434,8 +427,11 @@ impl RootSegmentWriter {
 }
 
 impl RootResultWriter for RootSegmentWriter {
+    fn start(&mut self) {
+        self.started = true;
+    }
+
     fn gate(&mut self) -> ExecutionResult<RootInputGate> {
-        self.entered = true;
         let generation = self.channel.writable_observable().generation();
         if self.channel.is_closed() {
             return Ok(RootInputGate::Closed);
@@ -464,7 +460,6 @@ impl RootResultWriter for RootSegmentWriter {
     }
 
     fn advance(&mut self) -> ExecutionResult<RootWriterStep> {
-        self.entered = true;
         if self.channel.is_closed() {
             return Ok(RootWriterStep::Closed);
         }
@@ -515,7 +510,7 @@ impl RootResultWriter for RootSegmentWriter {
 
     fn stop(&mut self) {
         self.channel.stop_production();
-        if self.entered && !self.terminated {
+        if self.started && !self.terminated {
             crate::execution_metrics::record_task_result_terminal("aborted");
         }
         self.terminated = true;

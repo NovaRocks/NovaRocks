@@ -63,12 +63,8 @@ pub mod query_options;
 pub mod query_resources;
 #[cfg(test)]
 mod query_resources_tests;
-mod root_producer_pool;
-pub mod root_result_session;
 pub mod root_result_writer;
 pub mod root_statistics_codec;
-#[cfg(test)]
-mod root_unknown_test;
 pub mod root_write_commit_codec;
 pub mod runtime_filter_connector_scan;
 pub mod runtime_filter_feedback;

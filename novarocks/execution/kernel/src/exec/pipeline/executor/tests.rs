@@ -792,9 +792,7 @@ fn stopped_dormant_scan_joins_unclaimed_data_through_its_original_driver() {
     );
     let submission = CompiledTaskSubmission::try_new(program, sources, instance).unwrap();
     let context = LocalTaskPrepareContext::default()
-        .with_root_result_session(crate::runtime::task::handle::scan_root_session_for_test(
-            identity,
-        ))
+        .with_root_result_writer(crate::runtime::task::handle::root_writer_for_test(identity))
         .with_execution_runtime(test_execution_runtime())
         .with_task_control(control.clone())
         .with_result_identity(identity);

@@ -217,9 +217,6 @@ fn worker_config_with_ports(
         announce: super::WorkerAnnounceConfig::prepare(&[]).expect("no announcement destinations"),
         termination_timeout:
             novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
-        root_producer_limits: super::RootProducerLimits::try_new(1, 64, 1024 * 1024)
-            .expect("finite root producer limits"),
-
         preparation_limits: novarocks_worker::TaskPreparationLimits::default(),
         execution_runtime_config: execution_runtime_config(),
         exchange_flow_limits: super::ExchangeFlowLimits::default(),
@@ -301,8 +298,6 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
         novarocks_execution_types::OperationWaitCaps::DEFAULT,
         Duration::from_secs(30),
         Duration::from_secs(60),
-        super::RootProducerLimits::try_new(1, 64, 1024 * 1024)
-            .expect("finite root producer limits"),
         novarocks_worker::TaskPreparationLimits::default(),
         novarocks_worker::ScanStreamHost::new(
             novarocks_worker::ScanPreparationConfig::try_new(
@@ -416,35 +411,6 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
         "the envelope must be decided by the participant the node execution \
          installed, not refused for having no owner: {reason}"
     );
-}
-
-#[test]
-fn unallocatable_root_producer_pool_refuses_before_listener_binds() {
-    let _live_host = LIVE_HOST_TEST.lock().expect("live host test lock");
-    let reservations: [TcpListener; 3] =
-        std::array::from_fn(|_| TcpListener::bind("127.0.0.1:0").unwrap());
-    let [data_port, control_port, metrics_port] = reservations
-        .each_ref()
-        .map(|listener| listener.local_addr().unwrap().port());
-    drop(reservations);
-    let mut config = worker_config(data_port, data_port);
-    config.control_grpc_port = control_port;
-    config.advertise_control_endpoint.port = control_port;
-    config.primary_http.http_port = Some(metrics_port);
-    // The Rust layouts fit. The slot backing is still larger than the
-    // usable address space of the supported worker platforms.
-    config.root_producer_limits =
-        super::RootProducerLimits::try_new(1, usize::MAX / 1024, 1024 * 1024).unwrap();
-    let error = WorkerApplicationHost::prepare(config, test_data_runtime(), None).unwrap_err();
-    assert_eq!(error.kind(), WorkerApplicationErrorKind::Configuration);
-    assert!(
-        error
-            .to_string()
-            .contains("root producer slot allocation failed")
-    );
-    let _data = TcpListener::bind(("127.0.0.1", data_port)).unwrap();
-    let _control = TcpListener::bind(("127.0.0.1", control_port)).unwrap();
-    let _metrics = TcpListener::bind(("127.0.0.1", metrics_port)).unwrap();
 }
 
 #[test]
@@ -941,8 +907,6 @@ fn a_compiled_package_backend_gates_creates_with_its_receiver_admission() {
         novarocks_execution_types::OperationWaitCaps::DEFAULT,
         Duration::from_secs(30),
         Duration::from_secs(60),
-        super::RootProducerLimits::try_new(1, 64, 1024 * 1024)
-            .expect("finite root producer limits"),
         novarocks_worker::TaskPreparationLimits::default(),
         novarocks_worker::ScanStreamHost::new(
             novarocks_worker::ScanPreparationConfig::try_new(

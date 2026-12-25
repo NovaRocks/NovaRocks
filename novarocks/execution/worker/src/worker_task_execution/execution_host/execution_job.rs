@@ -97,8 +97,8 @@ impl TaskEndpoints for Endpoints {
     }
 }
 
-/// Preparation owns the child before the first Root can be born. On failure
-/// the execution job receives the same child and any installed receiver.
+/// On failure the execution job receives the same child and any installed
+/// receiver.
 struct Preparation {
     endpoints: Arc<Endpoints>,
     child: Option<Arc<PreparedResources>>,
@@ -120,6 +120,7 @@ impl Preparation {
             statistics,
             dynamic_filters,
             final_statistics,
+            #[cfg(novarocks_dev_controls)]
             exit_wake,
             ..
         } = work;
@@ -131,8 +132,8 @@ impl Preparation {
                 view,
                 control: control.clone(),
                 scan_sources,
+                #[cfg(novarocks_dev_controls)]
                 readiness: exit_wake,
-
                 statistics,
                 dynamic_filters,
                 final_statistics,
@@ -318,12 +319,10 @@ impl Prepared {
         fact: &LocalTaskTerminalFact,
     ) -> TaskTerminalIntent {
         let output_ready = runtime.sink_kind != FragmentSinkKind::Result
-            || runtime.root_channel.as_ref().is_some_and(|channel| {
-                matches!(
-                    channel.producer_state(),
-                    novarocks_execution::runtime::task::io::RootProducerState::NodeExecutionHeld
-                )
-            });
+            || runtime
+                .root_channel
+                .as_ref()
+                .is_some_and(|channel| channel.snapshot().end_sequence.is_some());
         let produced = matches!(fact.outcome(), LocalTaskOutcome::Succeeded) && output_ready;
         if let Some(decision) = self.control.accepted()
             && let TaskConclusion::Terminated(reason) = decision.neutral().conclusion()
@@ -412,11 +411,6 @@ impl PreparedTask for Prepared {
 
     fn notify_stop(&self, cause: TerminationDetail) {
         let runtime = self.endpoints.runtime();
-        let reason = match &cause {
-            TerminationDetail::Canceled(reason) => reason.as_str(),
-            TerminationDetail::Aborted(abort) => abort.as_str(),
-            TerminationDetail::Failed(failure) => failure.detail().as_str(),
-        };
         let source = match &cause {
             TerminationDetail::Aborted(abort) => Some(ExecutionFailure::from_domain(
                 ReceiverConstructionAborted(*abort),
@@ -438,7 +432,6 @@ impl PreparedTask for Prepared {
         }
         runtime.stop.request_stop();
         self.control.stop_observable().notify_observers();
-        self.with_kernel(|kernel| kernel.interrupt(reason));
     }
 
     fn retire_execution(&self, stopped: StoppedExecution) -> ExecutionOutcome {

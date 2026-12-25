@@ -83,8 +83,7 @@ pub(crate) enum ExecutionReason {
     ReceiverMissingRootGrant = 50,
     ReceiverForeignRootTask = 51,
     RootInvalidDop = 52,
-    RootInputAfterFinish = 53,
-    RootNotActivated = 55,
+    // 53 and 55 retired with the Root encoder pool and must not be reused.
     FragmentIoUnavailable = 70,
     FragmentIoTimeout = 71,
     FragmentIoRemoteRejected = 72,

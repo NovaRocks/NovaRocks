@@ -57,6 +57,9 @@ impl RawInput {
     pub(super) fn into_edge_parts(self) -> (Chunk, Option<RootInputPermit>) {
         (self.chunk, self.permit)
     }
+    pub(crate) fn into_chunk(self) -> Chunk {
+        self.chunk
+    }
     /// Only the receiver's acceptance path can transfer this responsibility.
     pub(super) fn accept(self) -> AcceptedInput {
         AcceptedInput { raw: self }

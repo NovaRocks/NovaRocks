@@ -171,7 +171,6 @@ fn validate_runtime_configuration(runtime: &RuntimeConfig) -> Result<()> {
     }
     validate_query_control_config(runtime)?;
     validate_task_execution_config(runtime)?;
-    validate_root_producer_config(runtime)?;
     validate_scan_io_config(runtime)?;
     #[cfg(not(debug_assertions))]
     reject_fault_injection_environment()?;
@@ -684,17 +683,6 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
             "query.remote-task.max-error-duration plus the longest operation wait exceeds the local monotonic clock range"
         );
     }
-    Ok(())
-}
-
-fn validate_root_producer_config(runtime: &RuntimeConfig) -> Result<()> {
-    novarocks_worker_execution::root_result_session::RootProducerLimits::try_new(
-        runtime.root_result_producer_threads,
-        runtime.root_result_producer_positions,
-        runtime.root_result_producer_stack_bytes,
-    )
-    .map_err(anyhow::Error::msg)
-    .context("validate runtime root result producer limits")?;
     Ok(())
 }
 

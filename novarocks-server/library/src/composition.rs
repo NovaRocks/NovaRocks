@@ -515,13 +515,6 @@ pub(crate) fn compose_worker_server_config(
         wait_caps: OperationWaitCaps::DEFAULT,
         task_client_timeout: Duration::from_millis(runtime_config.task_client_timeout_ms),
         task_info_max_age: Duration::from_millis(runtime_config.task_info_max_age_ms),
-        root_producer_limits:
-            novarocks_worker_execution::root_result_session::RootProducerLimits::try_new(
-                runtime_config.root_result_producer_threads,
-                runtime_config.root_result_producer_positions,
-                runtime_config.root_result_producer_stack_bytes,
-            )
-            .map_err(|error| anyhow::anyhow!("resolve root result producer limits: {error}"))?,
         preparation_limits: novarocks_worker::TaskPreparationLimits::try_new(
             config.runtime.task_preparation_max_workers,
         )

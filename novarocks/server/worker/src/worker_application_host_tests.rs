@@ -78,14 +78,6 @@ fn worker_config(
             .expect("no announcement destinations"),
         termination_timeout:
             novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
-        root_producer_limits:
-            novarocks_worker_execution::root_result_session::RootProducerLimits::try_new(
-                1,
-                64,
-                1024 * 1024,
-            )
-            .expect("finite test root producer limits"),
-
         preparation_limits: novarocks_worker::TaskPreparationLimits::default(),
         execution_runtime_config: ExecutionRuntimeConfig {
             driver_threads: 1,

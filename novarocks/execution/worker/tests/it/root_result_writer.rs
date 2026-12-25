@@ -919,7 +919,7 @@ fn closed_reads_end_the_gate_and_the_held_batch() {
 }
 
 #[test]
-fn a_root_reports_one_result_terminal_only_after_the_driver_used_it() {
+fn a_root_reports_one_result_terminal_once_its_driver_ran() {
     let terminals = || {
         let registry = prometheus::Registry::new();
         novarocks_worker_execution::execution_metrics::register(&registry).unwrap();
@@ -949,8 +949,9 @@ fn a_root_reports_one_result_terminal_only_after_the_driver_used_it() {
     drop(root);
     assert_eq!(terminals(), [finished + 1, aborted]);
 
+    // The upstream may never become ready before the Task stops.
     let mut root = Root::new(client(1), WIDE);
-    root.writer.gate().unwrap();
+    root.writer.start();
     root.writer.stop();
     drop(root);
     assert_eq!(terminals(), [finished + 1, aborted + 1]);

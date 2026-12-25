@@ -567,6 +567,18 @@ impl Observable {
     pub fn num_observers(&self) -> usize {
         self.observers.lock().expect("observable lock").len()
     }
+
+    /// Everything a notification would still reach.
+    #[cfg(test)]
+    pub(crate) fn live_registrations(&self) -> usize {
+        let scoped = match &*self.subscriptions.lock().unwrap() {
+            Subscriptions::Unbounded(entries) => {
+                entries.iter().filter(|e| e.strong_count() != 0).count()
+            }
+            Subscriptions::Bounded(slots) => occupied_slots(slots),
+        };
+        self.num_observers() + scoped
+    }
 }
 
 struct ObserverRegistration {

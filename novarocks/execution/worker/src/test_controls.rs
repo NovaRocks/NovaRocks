@@ -862,7 +862,6 @@ impl RpcTestControls {
                 QueryLifecycleFaultKind::TaskExecutionFailureHoldFinalCounters
                     | QueryLifecycleFaultKind::SplitConsumptionHold
                     | QueryLifecycleFaultKind::ConnectorReadReaderCloseHold
-                    | QueryLifecycleFaultKind::RootStagePending
             ) {
                 let Some(task) = task else {
                     continue;
