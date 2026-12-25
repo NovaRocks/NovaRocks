@@ -869,7 +869,7 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
         Ok(match self.parent_admission()? {
             Some(AdmissionNext::Wait(wait)) => UpstreamPull::Wait(wait),
             Some(AdmissionNext::ResumeExisting) => UpstreamPull::Busy,
-            None => UpstreamPull::Uncovered,
+            None => UpstreamPull::Pull,
         })
     }
     fn try_push(&mut self, ctx: &mut DriverStep<'_>, input: RawInput) -> InputResult {

@@ -241,7 +241,7 @@ fn original_be_work(snapshot: &Value, python: bool) -> bool {
                     .is_some_and(|amount| amount > 0)
             };
             if python {
-                occupied("root_producers_running") && occupied("root_data_positions")
+                occupied("active_tasks") && occupied("root_data_positions")
             } else {
                 occupied("active_tasks")
             }

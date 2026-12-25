@@ -146,9 +146,12 @@ pub(super) fn loads() -> Vec<Load> {
     // At 24 and 25 MiB the initial Root refunds can end the growth wait
     // before the remote Unit arrives. Hold 26 MiB across the directory resize.
     let held_rows = 52;
+    // JSON writes each padding character in six bytes, so one batch spans
+    // several Root segments. The Root then still holds accepted rows when the
+    // pool restricts its next input, and must keep publishing them.
     let sql = |first: &str, second: &str| {
         format!(
-            "WITH SESSION novarocks_pipeline_dop = 1 SELECT row_no AS k, rpad('x',64,'x') AS payload FROM {first}.ns.input UNION ALL (SELECT row_no+{KEYS}, rpad('x',64,'x') FROM {second}.ns.input LIMIT 262145) UNION ALL (SELECT row_no+{}, rpad('x',64,'x') FROM memory_c.ns.input LIMIT 262145)",
+            "WITH SESSION novarocks_pipeline_dop = 1 SELECT row_no AS k, rpad('x',64,chr(1)) AS payload FROM {first}.ns.input UNION ALL (SELECT row_no+{KEYS}, rpad('x',64,chr(1)) FROM {second}.ns.input LIMIT 262145) UNION ALL (SELECT row_no+{}, rpad('x',64,chr(1)) FROM memory_c.ns.input LIMIT 262145)",
             2 * KEYS
         )
     };
@@ -190,7 +193,7 @@ pub(super) fn loads() -> Vec<Load> {
 pub(super) fn check_rows(result: &StatementResult) -> Result<()> {
     let count = KEYS * 3;
     let width = 64;
-    let payload = TrinoValue::Text("x".repeat(width));
+    let payload = TrinoValue::Text(format!("x{}", "\u{1}".repeat(width - 1)));
     let mut seen = vec![false; count as usize];
     ensure!(
         result.is_result_set() && result.pages > 1 && result.rows.len() == seen.len(),
@@ -320,7 +323,7 @@ pub(super) fn verify(h: &History) -> Result<()> {
     // acknowledgement need not retire the newly published payload.
     let root = events.iter().any(|publish| {
         publish["marker"] == ROOT_QUEUE_PROGRESS
-            && publish["event"] == "published"
+            && (publish["event"] == "published" || publish["event"] == "extended")
             && publish["backend"] == process
             && events.iter().any(|ack| {
                 ack["marker"] == ROOT_QUEUE_PROGRESS
@@ -442,6 +445,9 @@ mod tests {
         again["at_ns"] = json!("11");
         h.events.insert(1, again);
         h.timeline[2]["observed"] = json!(2);
+        verify(&h).unwrap();
+        // Rows added to an unread tail are new output as well.
+        h.events[4]["event"] = json!("extended");
         verify(&h).unwrap();
         for event in ["growth_allowed", "growth_abandoned"] {
             h.events[6]["event"] = json!(event);

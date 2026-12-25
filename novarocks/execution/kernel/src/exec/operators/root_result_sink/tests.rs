@@ -360,10 +360,7 @@ fn one_batch_is_encoded_before_the_next_pull_and_reports_its_rows_once() {
     let host = Host::with_turns(1, Duration::ZERO);
     let state = RuntimeState::default();
     let mut sink = host.sink();
-    assert!(matches!(
-        reserve(&mut sink, &state),
-        UpstreamPull::Uncovered
-    ));
+    assert!(matches!(reserve(&mut sink, &state), UpstreamPull::Pull));
     accept(&mut sink, &state, chunk(3));
     assert!(matches!(reserve(&mut sink, &state), UpstreamPull::Busy));
     let InputResult::Deferred { input, next } = push(&mut sink, &state, chunk(5)) else {
@@ -378,10 +375,7 @@ fn one_batch_is_encoded_before_the_next_pull_and_reports_its_rows_once() {
     let done = drive(&mut sink, &state).unwrap();
     assert!(matches!(done.next, NextStep::NeedInput));
     assert_eq!(done.committed_rows, 3);
-    assert!(matches!(
-        reserve(&mut sink, &state),
-        UpstreamPull::Uncovered
-    ));
+    assert!(matches!(reserve(&mut sink, &state), UpstreamPull::Pull));
 
     accept(&mut sink, &state, chunk(0));
     with_step(&state, |ctx| sink.finish(ctx)).unwrap();
@@ -424,10 +418,7 @@ fn waits_name_what_is_missing_and_see_room_that_arrives_before_they_park() {
             assert_eq!(wait.is_ready(), before_park);
             host.make_room();
             assert!(wait.is_ready());
-            assert!(matches!(
-                reserve(&mut sink, &state),
-                UpstreamPull::Uncovered
-            ));
+            assert!(matches!(reserve(&mut sink, &state), UpstreamPull::Pull));
         }
     }
     accept(&mut sink, &state, chunk(3));

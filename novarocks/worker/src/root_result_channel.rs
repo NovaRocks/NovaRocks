@@ -106,7 +106,6 @@ impl RootOwnershipSnapshot {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RootChannelError {
     Identity,
-    UnknownRoot,
     Closed,
     Capacity(RootCapacityRefusal),
     Backing(novarocks_execution_types::failure::SharedFailureCause),
@@ -181,7 +180,6 @@ impl novarocks_execution_types::failure::FailureProjection for RootChannelError 
             Self::Record(cause) => return cause.failure_fact(),
             Self::Closed => return FailureFact::stop_observation(R::RootChannelClosed.reason()),
             Self::Identity => (FailureClass::Data, R::RootReadIdentity),
-            Self::UnknownRoot => (FailureClass::Data, R::RootReadUnknown),
             Self::Payload => (FailureClass::Invariant, R::RootPayloadContract),
         };
         FailureFact::new(class, reason.reason())

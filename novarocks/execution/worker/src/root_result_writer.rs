@@ -404,6 +404,8 @@ impl RootSegmentWriter {
         if !observer.is_active() {
             return;
         }
+        // This turn's own allocations may still be pending on this thread.
+        novarocks_memory::attribution::binding::flush_current();
         let (stream, queued) = self.channel.queue_snapshot();
         let query = memory.query();
         let task = self.channel.spec().task;

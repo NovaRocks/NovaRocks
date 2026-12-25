@@ -517,7 +517,7 @@ fn write_root_read_fault(
     request: &RootResultRead,
     reply: &mut RootResultReply,
 ) -> Result<Option<RootReadRefusal>, String> {
-    use novarocks_execution_types::root_result::RootReadOutcome;
+    use novarocks_execution_types::root_result::{RootReadOutcome, RootResultData};
     use novarocks_result_types::{InternalResultDomain, RootOutputKind};
     if request.kind() != RootOutputKind::InternalFacts(InternalResultDomain::PreparedWriteCommitV1)
         || !matches!(request.wanted().map(|sequence| sequence.get()), Some(1 | 2))
@@ -538,9 +538,9 @@ fn write_root_read_fault(
         )?
     {
         if let RootReadOutcome::Data(data) = &reply.outcome
-            && (data.sequence().get() != 1 || data.end_after_data().is_some())
+            && data.sequence().get() != 1
         {
-            return Err("write before-data action requires a nonterminal first Data".into());
+            return Err("write before-data action requires the first Data".into());
         }
         claim.record_hit()?;
         return Ok(Some(RootReadRefusal::for_request(
@@ -559,10 +559,16 @@ fn write_root_read_fault(
         return Ok(None);
     };
     if request.wanted().unwrap().get() == 1 {
+        // The whole result can fit the first segment with its End. Withhold only
+        // the End from this answer: the channel keeps it, so the coordinator
+        // must return for sequence 2, where the action fails the read.
         if let RootReadOutcome::Data(data) = &reply.outcome
             && data.end_after_data().is_some()
         {
-            return Err("write prefix action requires a nonterminal first Data".into());
+            reply.outcome = RootReadOutcome::Data(
+                RootResultData::try_new(data.kind(), data.sequence(), data.body().clone(), None)
+                    .map_err(|error| error.to_string())?,
+            );
         }
         return Ok(None);
     }
@@ -767,7 +773,7 @@ mod write_prefix_tests {
     }
 
     #[test]
-    fn fused_first_end_cannot_masquerade_as_an_incomplete_prefix() {
+    fn a_first_segment_with_its_end_still_leads_to_the_failing_second_read() {
         let kind =
             novarocks_dev_controls::QueryLifecycleFaultKind::ConnectorWriteRootReadAfterPrefixFailure;
         let fixture = controlled(kind.as_str());
@@ -786,9 +792,31 @@ mod write_prefix_tests {
             }),
         )
         .unwrap();
-        assert!(write_root_read_fault(Some(&fixture.controls), &request, &mut original).is_err());
+        assert!(
+            write_root_read_fault(Some(&fixture.controls), &request, &mut original)
+                .unwrap()
+                .is_none()
+        );
+        let RootReadOutcome::Data(data) = &original.outcome else {
+            panic!("the first segment was replaced: {:?}", original.outcome);
+        };
+        assert_eq!(data.sequence().get(), 1);
+        assert_eq!(data.body().as_ref(), b"original body");
+        assert!(data.end_after_data().is_none());
         assert_eq!(event_count(&fixture, "claimed"), 1);
         assert_eq!(event_count(&fixture, "hit"), 0);
+
+        let (second, mut end) = reply(&fixture, 2, 1);
+        end.outcome = RootReadOutcome::End(RootResultEnd {
+            sequence: NonZeroU64::new(2).unwrap(),
+            output_rows: 1,
+        });
+        assert!(
+            write_root_read_fault(Some(&fixture.controls), &second, &mut end)
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(event_count(&fixture, "hit"), 1);
     }
 }
 

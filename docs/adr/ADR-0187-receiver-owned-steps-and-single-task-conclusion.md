@@ -8,10 +8,11 @@ partially-supersedes: [ADR-0095]
 partially-supersedes-scope:
   ADR-0095: "Only the permission to erase known non-analyze execution facts into an opaque engine failure; Analyze code/span and the separate historical MV lineage facade remain unchanged; absence of SQL source/span does not authorize erasing known execution facts."
 superseded-by: null
-partially-superseded-by: [ADR-0193, ADR-0313]
+partially-superseded-by: [ADR-0193, ADR-0313, ADR-0390]
 partially-superseded-by-scope:
   ADR-0193: "Only rule 5's implicit synchronous receipt contract in runtime/completion caching and notification; the single Task acceptance owner, refinement rules and every other rule remain effective."
   ADR-0313: "Shared driver turn allowance in the execution facts, rule 3 and the scheduling compromise."
+  ADR-0390: "The Root input permit carried by RawInput. Receiver custody of refused and accepted input remains."
 date: 2026-10-20
 provenance:
   - "discussion: 2026-10 receiver-owned preparation, domain failure projection and single Task conclusion"

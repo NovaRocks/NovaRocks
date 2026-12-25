@@ -2320,7 +2320,7 @@ impl Driver {
                     .map(crate::runtime::query_memory::QueryMemoryBinding::memory_context),
             );
         let admission = downstream.reserve_upstream(&mut context)?;
-        let admitted = matches!(admission, UpstreamPull::Uncovered);
+        let admitted = matches!(admission, UpstreamPull::Pull);
         if e == 0 {
             self.source_output_refused = has_output && !admitted;
         }

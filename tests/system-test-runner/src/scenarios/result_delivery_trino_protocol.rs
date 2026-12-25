@@ -214,8 +214,6 @@ pub(super) fn installed_root_protocol(
         ensure!(
             census["channels"] == 1
                 && census["terminal_task_records"] == 1
-                && census["producers_exited"] == 1
-                && census["producers_running"] == 0
                 && census["ends_published"] == 1
                 && census["sealed"] == 0
                 && census["ends_acknowledged"] == u64::from(retired)

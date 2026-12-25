@@ -205,7 +205,7 @@ impl StepOperator for RootResultSinkOperator {
         }
         let gate = self.writer()?.gate();
         Ok(match unless_stopped(gate, RootInputGate::Closed)? {
-            RootInputGate::Open => UpstreamPull::Uncovered,
+            RootInputGate::Open => UpstreamPull::Pull,
             RootInputGate::Full(seen) => {
                 UpstreamPull::Wait(self.writable(WaitReason::Output, seen)?)
             }

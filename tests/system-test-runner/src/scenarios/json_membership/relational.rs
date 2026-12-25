@@ -44,7 +44,7 @@ use novarocks_functions::{
 };
 use novarocks_observation_markers::{
     EXCHANGE_SNAPSHOT, EXCHANGE_SOURCE_HANDOFF, ObservationAction, QUERY_MEMORY_RELEASED,
-    ROOT_ASYNC_MEMORY_COMPLETED, TASK_CREATE_APPLIED, WRITER_DIAGNOSTIC,
+    ROOT_OUTPUT_COMPLETED, TASK_CREATE_APPLIED, WRITER_DIAGNOSTIC,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -627,16 +627,14 @@ struct Work {
     limit_bytes: u64,
 }
 
-/// The exact ClientRows Task and query_generation observed when the result input sealed.
+/// The exact ClientRows Task and query_generation observed when the Root published End.
 #[derive(Debug, Serialize)]
 struct RootWork {
     task: Task,
     query_generation: u64,
     limit_bytes: u64,
-    before_queued: u64,
-    after_queued: u64,
-    before_accounted_bytes: u64,
-    after_accounted_bytes: u64,
+    queued_bytes: u64,
+    accounted_bytes: u64,
     end_sequence: u64,
 }
 
@@ -730,24 +728,20 @@ impl Observed {
                         task.backend == *process && observed.tasks.insert(task),
                         "original Task creation did not identify one unique live BE and Task: {line}"
                     );
-                } else if line.contains(ROOT_ASYNC_MEMORY_COMPLETED) {
+                } else if line.contains(ROOT_OUTPUT_COMPLETED) {
                     let task = Task::read(line, "backend", "stage", "task")?;
                     let end_sequence = number(line, "end_sequence")?;
                     ensure!(
-                        task.backend == *process
-                            && value(line, "input_sealed") == Some("true")
-                            && number(line, "after_produced")? == end_sequence,
-                        "client result owner did not seal the original Task stream: {line}"
+                        task.backend == *process && number(line, "produced")? == end_sequence,
+                        "client result owner did not end the original Task stream: {line}"
                     );
                     observed.client_roots.push(RootWork {
                         task,
                         end_sequence,
                         query_generation: number(line, "query_generation")?,
                         limit_bytes: number(line, "limit")?,
-                        before_queued: number(line, "before_queued")?,
-                        after_queued: number(line, "after_queued")?,
-                        before_accounted_bytes: number(line, "before_accounted")?,
-                        after_accounted_bytes: number(line, "after_accounted")?,
+                        queued_bytes: number(line, "queued")?,
+                        accounted_bytes: number(line, "accounted")?,
                     });
                 } else if line.contains(EXCHANGE_SNAPSHOT)
                     && value(line, "event") == Some(EXCHANGE_SOURCE_HANDOFF)
@@ -928,10 +922,8 @@ impl Observed {
             ensure!(
                 root.query_generation == original.query_generation
                     && root.limit_bytes == original.limit_bytes
-                    && root.before_queued <= root.before_accounted_bytes
-                    && root.after_queued <= root.after_accounted_bytes
-                    && root.before_accounted_bytes.max(root.after_accounted_bytes)
-                        <= original.peak_bytes,
+                    && root.queued_bytes <= root.accounted_bytes
+                    && root.accounted_bytes <= original.peak_bytes,
                 "ClientRows completion and Work retirement disagree: {root:?}, {original:?}"
             );
         }
@@ -1146,10 +1138,8 @@ mod tests {
             task: task.clone(),
             query_generation: 3,
             limit_bytes: 100_000_000,
-            before_queued: 100,
-            after_queued: 200,
-            before_accounted_bytes: 11_000,
-            after_accounted_bytes: 22_000,
+            queued_bytes: 200,
+            accounted_bytes: 22_000,
             end_sequence: 4,
         });
         assert_eq!(

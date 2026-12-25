@@ -18,7 +18,7 @@
 use crate::scenario::ScenarioContext;
 use anyhow::{Context, Result, ensure};
 use novarocks_execution_types::TaskIdentity;
-use novarocks_observation_markers::{QUERY_MEMORY_RELEASED, ROOT_ASYNC_MEMORY_COMPLETED, lookup};
+use novarocks_observation_markers::{QUERY_MEMORY_RELEASED, ROOT_OUTPUT_COMPLETED, lookup};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -36,19 +36,11 @@ pub(super) struct Completion {
     backend: String,
     query_generation: u64,
     limit: u64,
-    before_accounted: u64,
-    after_accounted: u64,
-    before_produced: u64,
-    before_offered: u64,
-    before_consumed: u64,
-    before_queued: u64,
-    after_queued: u64,
-    before_positions: u64,
-    after_produced: u64,
-    after_consumed: u64,
-    after_positions: u64,
+    accounted: u64,
+    queued: u64,
+    produced: u64,
+    consumed: u64,
     end_sequence: u64,
-    input_sealed: bool,
 }
 
 fn execution_key(root: TaskIdentity) -> String {
@@ -69,7 +61,7 @@ fn parse_completion(log: impl BufRead, root: TaskIdentity) -> Result<Completion>
     for line in log.lines() {
         let line = line?;
         let mut words = line.split_ascii_whitespace();
-        if words.next() != Some(ROOT_ASYNC_MEMORY_COMPLETED) {
+        if words.next() != Some(ROOT_OUTPUT_COMPLETED) {
             continue;
         }
         let mut fields = BTreeMap::new();
@@ -82,7 +74,7 @@ fn parse_completion(log: impl BufRead, root: TaskIdentity) -> Result<Completion>
                 "duplicate Root completion field"
             );
         }
-        let keys = lookup(ROOT_ASYNC_MEMORY_COMPLETED).unwrap().keys;
+        let keys = lookup(ROOT_OUTPUT_COMPLETED).unwrap().keys;
         ensure!(
             fields.len() == keys.len() && keys.iter().all(|key| fields.contains_key(key)),
             "Root completion differs from registered marker"
@@ -103,10 +95,6 @@ fn parse_completion(log: impl BufRead, root: TaskIdentity) -> Result<Completion>
                 && fields["backend"] == expected_backend,
             "Root completion target differs from the independently installed original"
         );
-        ensure!(
-            fields["input_sealed"] == "true",
-            "Root producer did not observe the last driver's input seal"
-        );
         let value = Completion {
             execution_id: execution.clone(),
             stage,
@@ -114,43 +102,28 @@ fn parse_completion(log: impl BufRead, root: TaskIdentity) -> Result<Completion>
             backend: expected_backend.clone(),
             query_generation: number("query_generation")?,
             limit: number("limit")?,
-            before_accounted: number("before_accounted")?,
-            after_accounted: number("after_accounted")?,
-            before_produced: number("before_produced")?,
-            before_offered: number("before_offered")?,
-            before_consumed: number("before_consumed")?,
-            before_queued: number("before_queued")?,
-            after_queued: number("after_queued")?,
-            before_positions: number("before_positions")?,
-            after_produced: number("after_produced")?,
-            after_consumed: number("after_consumed")?,
-            after_positions: number("after_positions")?,
+            accounted: number("accounted")?,
+            queued: number("queued")?,
+            produced: number("produced")?,
+            consumed: number("consumed")?,
             end_sequence: number("end_sequence")?,
-            input_sealed: true,
         };
         ensure!(
             value.query_generation > 0
                 && value.limit > 0
-                && matches!(value.before_positions, 1 | 2)
-                && value.before_produced == value.before_positions
-                && value.before_offered <= value.before_produced
-                && value.before_consumed == 0
-                && value.after_consumed == 0
-                && value.after_positions == 2
-                && value.after_produced == 3
+                && value.consumed == 0
                 && value.end_sequence == 3
-                && value.before_queued > 0
-                && value.after_queued >= value.before_queued
-                && (value.before_queued..=value.limit).contains(&value.before_accounted)
-                && (value.after_queued..=value.limit).contains(&value.after_accounted),
+                && value.produced == value.end_sequence
+                && value.queued > 0
+                && (value.queued..=value.limit).contains(&value.accounted),
             "Root completion lost its original retained backing or stream frontier: {value:?}"
         );
         ensure!(
             completion.replace(value).is_none(),
-            "original Root published duplicate async completion evidence"
+            "original Root published duplicate completion evidence"
         );
     }
-    completion.context("original BE log has no sealed async Root completion")
+    completion.context("original BE log has no Root completion")
 }
 
 pub(super) fn observe_completion(
@@ -215,8 +188,8 @@ fn parse_retirement(
                 && actual.query_generation == completion.query_generation
                 && actual.limit_bytes == completion.limit
                 && actual.accounted_bytes <= actual.peak_bytes
-                && actual.peak_bytes >= completion.before_accounted.max(completion.after_accounted),
-            "retirement differs from the original async Root Work: {actual:?}"
+                && actual.peak_bytes >= completion.accounted,
+            "retirement differs from the original Root Work: {actual:?}"
         );
         ensure!(
             retirement.replace(actual).is_none(),
@@ -258,17 +231,15 @@ mod tests {
 
     fn completion(root: TaskIdentity) -> String {
         format!(
-            "{ROOT_ASYNC_MEMORY_COMPLETED} execution_id={} stage=2 task=3 backend={} query_generation=9 \
-            input_sealed=true limit=4194304 before_accounted=2000000 after_accounted=3000000 \
-            before_produced=1 after_produced=3 before_offered=1 before_consumed=0 after_consumed=0 \
-            before_positions=1 after_positions=2 end_sequence=3 before_queued=1048576 after_queued=1114112\n",
+            "{ROOT_OUTPUT_COMPLETED} execution_id={} stage=2 task=3 backend={} query_generation=9 \
+            limit=4194304 accounted=3000000 queued=1114112 produced=3 consumed=0 end_sequence=3\n",
             execution_key(root),
             root.worker_process_id()
         )
     }
 
     #[test]
-    fn completion_requires_original_identity_seal_backing_and_frontier() {
+    fn completion_requires_original_identity_backing_and_frontier() {
         let root = root();
         let valid = completion(root);
         assert_eq!(
@@ -279,10 +250,10 @@ mod tests {
         );
         for (from, to) in [
             ("task=3", "task=4"),
-            ("input_sealed=true", "input_sealed=false"),
-            ("before_accounted=2000000", "before_accounted=1"),
-            ("after_queued=1114112", "after_queued=3000001"),
-            ("before_consumed=0", "before_consumed=1"),
+            ("accounted=3000000", "accounted=1"),
+            ("queued=1114112", "queued=3000001"),
+            ("consumed=0", "consumed=1"),
+            ("produced=3", "produced=2"),
             ("end_sequence=3", "end_sequence=2"),
         ] {
             let invalid = valid.replace(from, to);

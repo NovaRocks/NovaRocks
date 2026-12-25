@@ -580,6 +580,7 @@ Applying already-published delete records during scans belongs to iceberg.delete
 - `sql-case:iceberg-dml/dv_delete_distributed`
 - `sql-case:iceberg-dml/equality_delete_schema_evolution`
 - `sql-case:iceberg-dml/iceberg_rest_distributed_delete`
+- `sql-case:iceberg-dml/metadata_delete_writer_partitions`
 - `sql-case:iceberg-dml/partition_evolution_delete`
 - `sql-case:iceberg-dml/partition_evolution_v3_delete`
 - `sql-case:iceberg-dml/rwm18_delete_without_where`
@@ -2239,7 +2240,6 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:task-lifecycle/distributed-baseline` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:task-status/data-outage-recovers` · [definition](../system-test-runner/src/scenarios/query_lifecycle/data_outage.rs)
 - `system-scenario:task-status/foreign-process` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
-- `system-scenario:work-termination/root-stage-pending` · [definition](../system-test-runner/src/scenarios/root_stage_pending.rs)
 
 **System secondary**
 

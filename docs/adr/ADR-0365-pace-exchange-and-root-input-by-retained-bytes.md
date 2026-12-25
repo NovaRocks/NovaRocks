@@ -5,6 +5,9 @@ domain: [pipeline-execution, memory-governance]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0390]
+partially-superseded-by-scope:
+  ADR-0390: "Rule 3 for Root: the driver encodes and publishes, and a tail segment nobody has read can still grow."
 partially-supersedes:
   - {id: ADR-0159, link: "ADR-0159-driver-polled-connector-scan-streams.md", scope: "Scan handoff queue capacity. Preserve consumer closure and split ownership."}
   - {id: ADR-0162, link: "ADR-0162-in-memory-query-execution-boundary.md", scope: "Buffered and handoff exchange thresholds. Preserve the in-memory execution boundary."}
@@ -21,8 +24,8 @@ code-anchors:
   - "novarocks/execution/kernel/src/exec/operators/local_exchange.rs (LocalExchange::need_input)"
   - "novarocks/execution/kernel/src/exec/operators/data_stream_sink.rs (input_admissible)"
   - "novarocks/execution/kernel/src/exec/pipeline/shape/fanout.rs (parent_admission)"
-  - "novarocks/worker/src/root_result_channel.rs (acknowledge_and_retire, publish_owned_segment)"
-  - "novarocks/execution/worker/src/root_result_session.rs (try_acquire_input)"
+  - "novarocks/worker/src/root_result_channel.rs (RootResultChannel::publish, RootResultChannel::begin_read)"
+  - "novarocks/execution/worker/src/root_result_writer.rs (RootSegmentWriter)"
   - "novarocks/query/statements/src/coordination/executor/relay.rs (ReadRetry, pump_data)"
 ---
 

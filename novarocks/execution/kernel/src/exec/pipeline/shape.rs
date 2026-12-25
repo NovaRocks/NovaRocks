@@ -109,7 +109,7 @@ pub trait StepOperator: Send {
         use super::step::UpstreamPull;
         Ok(match self.upstream_wait()? {
             Some(wait) => UpstreamPull::Wait(wait),
-            None => UpstreamPull::Uncovered,
+            None => UpstreamPull::Pull,
         })
     }
     /// Explicit initial dataflow state, before the first work call.

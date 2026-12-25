@@ -99,6 +99,31 @@ fn node_execution_count_follows_start_detachment_and_exit() {
     assert_eq!(role.active_node_executions(), 0);
 }
 
+#[tokio::test]
+async fn a_waiter_for_local_exit_resumes_when_the_only_blocking_child_detaches() {
+    let (clock, role, id, task) = fixture();
+    let node_execution = role.node_execution(id);
+    let child = role.task(task);
+    node_execution.begin_cleanup();
+    node_execution.set_own_activity(false, false);
+    child.begin_cleanup();
+    let drained = role.wait_for_local_work_exit();
+    tokio::pin!(drained);
+    assert!(futures::poll!(drained.as_mut()).is_pending());
+    clock.advance(TIMEOUT);
+    assert!(futures::poll!(drained.as_mut()).is_pending());
+
+    role.observe_deadline();
+    drained.await;
+    assert_eq!(role.detached_count(WorkKind::Task), 1);
+    assert_eq!(role.detached_count(WorkKind::NodeExecution), 0);
+    child.exited();
+    assert_eq!(role.detached_count(WorkKind::Task), 0);
+    node_execution.set_own_activity(true, false);
+    node_execution.exited();
+    assert!(!role.has_active_local_work());
+}
+
 #[test]
 fn only_a_new_stall_after_a_late_task_can_charge_the_node_execution() {
     for stalled in [false, true] {

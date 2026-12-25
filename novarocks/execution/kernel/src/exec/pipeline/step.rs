@@ -96,7 +96,7 @@ pub enum NextStep {
 /// receiver work; Wait names the exact capacity event.
 pub enum UpstreamPull {
     Busy,
-    Uncovered,
+    Pull,
     Wait(WaitFact),
 }
 

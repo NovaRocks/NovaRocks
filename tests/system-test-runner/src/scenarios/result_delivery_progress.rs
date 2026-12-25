@@ -643,7 +643,7 @@ fn await_saturated_root(
             .filter_map(Option::as_ref)
             .filter(|root| root["channels"] != 0)
             .collect::<Vec<_>>();
-        // The original producer has stopped for queue capacity before End.
+        // The Root Sink waits for queue capacity and has not published End.
         let saturated = roots.iter().all(Option::is_some)
             && occupied.len() == 1
             && occupied[0]["channels"] == 1
@@ -654,8 +654,6 @@ fn await_saturated_root(
             && occupied[0]["payload_bytes"] > 0
             && occupied[0]["payload_bytes"] <= occupied[0]["queued_bytes"]
             && occupied[0]["output_blocked"] == 1
-            && occupied[0]["producers_running"] == 1
-            && occupied[0]["producers_exited"] == 0
             && occupied[0]["ends_published"] == 0
             && occupied[0]["ends_acknowledged"] == 0
             && occupied[0]["sealed"] == 0;

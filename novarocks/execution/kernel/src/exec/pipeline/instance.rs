@@ -210,7 +210,7 @@ impl OperatorInstance {
                 self.next = NextStep::Runnable;
                 Some(AdmissionNext::ResumeExisting)
             }
-            UpstreamPull::Uncovered => None,
+            UpstreamPull::Pull => None,
         };
         Ok(result)
     }
