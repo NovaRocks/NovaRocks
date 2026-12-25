@@ -337,6 +337,7 @@ fn reorder_as(
         kinds,
         &no_statistics(),
         test_optimizer_control(),
+        &mut RegionClock::start(&RuleRecorder::default()),
     )
     .unwrap()
 }

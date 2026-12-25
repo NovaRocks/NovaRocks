@@ -53,7 +53,17 @@ pub(crate) struct Winner {
     pub(crate) expr_index: usize,
     pub(crate) cost_estimate: CostEstimate,
     pub(crate) operator_cost_estimate: CostEstimate,
+    /// The operator and everything below it, without the enforcers that the
+    /// parent's requirement adds on top.
+    pub(crate) operator_cumulative_cost: CostEstimate,
     pub(crate) enforcer_cost_estimate: Option<CostEstimate>,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "States in search tests why a broadcast was allowed"
+        )
+    )]
     pub(crate) operator_broadcast_decision: Option<super::cost::BroadcastDecision>,
     pub(crate) total_cost: TotalCost,
     /// If present, the winner needs an enforcer on top of the physical expr.
@@ -75,6 +85,7 @@ impl Winner {
         expr_index: usize,
         cost_estimate: CostEstimate,
         operator_cost_estimate: CostEstimate,
+        operator_cumulative_cost: CostEstimate,
         enforcer_cost_estimate: Option<CostEstimate>,
         operator_broadcast_decision: Option<super::cost::BroadcastDecision>,
         cost_options: &CostOptions,
@@ -90,6 +101,7 @@ impl Winner {
             expr_index,
             cost_estimate,
             operator_cost_estimate,
+            operator_cumulative_cost,
             enforcer_cost_estimate,
             operator_broadcast_decision,
             total_cost,
@@ -125,6 +137,7 @@ impl Winner {
             group_id,
             expr_index,
             operator_cost_estimate: cost_estimate.clone(),
+            operator_cumulative_cost: cost_estimate.clone(),
             cost_estimate,
             enforcer_cost_estimate: None,
             operator_broadcast_decision: None,
@@ -143,6 +156,7 @@ impl Winner {
             expr_index: 0,
             cost_estimate: CostEstimate::default(),
             operator_cost_estimate: CostEstimate::default(),
+            operator_cumulative_cost: CostEstimate::default(),
             enforcer_cost_estimate: None,
             operator_broadcast_decision: None,
             total_cost: f64::INFINITY,
@@ -292,6 +306,7 @@ impl<'a> SearchContext<'a> {
         let mut best_cost = f64::INFINITY;
         let mut best_cost_estimate = CostEstimate::default();
         let mut best_operator_cost_estimate = CostEstimate::default();
+        let mut best_operator_cumulative_cost = CostEstimate::default();
         let mut best_enforcer_cost_estimate = None;
         let mut best_operator_broadcast_decision = None;
         let mut best_index: usize = 0;
@@ -388,7 +403,9 @@ impl<'a> SearchContext<'a> {
                     options: &self.cost_options,
                 };
                 let operator_estimate = compute_cost_estimate(&cost_input).sanitized();
-                let mut candidate_estimate = child_cost_estimate.add_sanitized(&operator_estimate);
+                let operator_cumulative_cost =
+                    child_cost_estimate.add_sanitized(&operator_estimate);
+                let mut candidate_estimate = operator_cumulative_cost.clone();
                 let provided = super::derive::derive_output_for_alternative(
                     &expr.op,
                     &memo.scalars,
@@ -452,6 +469,7 @@ impl<'a> SearchContext<'a> {
                     best_cost = candidate_cost;
                     best_cost_estimate = candidate_estimate;
                     best_operator_cost_estimate = operator_estimate.clone();
+                    best_operator_cumulative_cost = operator_cumulative_cost;
                     best_enforcer_cost_estimate = candidate_materialized_enforcer_estimate;
                     best_operator_broadcast_decision = operator_broadcast_decision;
                     best_index = expr_idx;
@@ -474,6 +492,7 @@ impl<'a> SearchContext<'a> {
                 best_index,
                 best_cost_estimate,
                 best_operator_cost_estimate,
+                best_operator_cumulative_cost,
                 best_enforcer_cost_estimate,
                 best_operator_broadcast_decision,
                 &self.cost_options,
@@ -530,16 +549,19 @@ pub(crate) fn cost_estimate_for_total(
                     cpu_cost: dimension_cost,
                     memory_cost: 0.0,
                     network_cost: 0.0,
+                    ..Default::default()
                 },
                 1 => CostEstimate {
                     cpu_cost: 0.0,
                     memory_cost: dimension_cost,
                     network_cost: 0.0,
+                    ..Default::default()
                 },
                 2 => CostEstimate {
                     cpu_cost: 0.0,
                     memory_cost: 0.0,
                     network_cost: dimension_cost,
+                    ..Default::default()
                 },
                 _ => unreachable!("fixed cost dimension list has three entries"),
             };
@@ -563,6 +585,7 @@ pub(crate) fn cost_estimate_for_total(
             cpu_cost: MAX_FINITE_COST,
             memory_cost: 0.0,
             network_cost: 0.0,
+            ..Default::default()
         })
 }
 

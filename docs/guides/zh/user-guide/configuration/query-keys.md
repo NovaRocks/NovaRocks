@@ -107,6 +107,14 @@ FE 已完成查询的历史目标数量。和最小寿命一起生效，不能�
 
 `config.properties` · FE · 非负时长 · 默认值为 `15m`。示例为 `query.min-expire-age=15m`。
 
+### `query.reported-rule-stats-limit`
+
+<!-- doc:config config.properties -->
+
+[查询详情](../administration/observations.md#规划时间花在哪里)的 `optimizerRulesSummaries` 最多返回多少条，按耗时从大到小取。它只影响返回的条数，不影响累计统计。
+
+`config.properties` · FE · 至少 1 条 · 默认值为 `10`。示例为 `query.reported-rule-stats-limit=20`。
+
 ### `max-recursion-depth`
 
 <!-- doc:config config.properties -->

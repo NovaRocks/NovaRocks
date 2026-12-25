@@ -663,8 +663,13 @@ fn completed_renderer_exposes_final_runtime_filter_bindings() {
     let control = crate::compiler::SqlCompileControl::unbounded();
     let mut lines =
         ExplainRenderOutput::new_observed(ExplainRenderBudget::default(), &control).unwrap();
-    let analyze =
-        RenderContext::new(completed.plan(), ExplainLevel::Analyze, None, &mut lines).unwrap();
+    let analyze = RenderContext::new(
+        completed.plan(),
+        ExplainLevel::Analyze { verbose: false },
+        None,
+        &mut lines,
+    )
+    .unwrap();
     render_runtime_filter(&analyze, &filter, &mut lines).expect("runtime filter");
     let analyzed = lines.finish().join("\n");
     assert!(
@@ -1081,7 +1086,7 @@ fn connector_diagnostics_render_binding_category_and_payload_facts() {
 fn analyze_profile_is_bound_to_plan_version_and_exact_node_key() {
     let completed = completed(
         SqlCompileIntent::Explain {
-            level: ExplainLevel::Analyze,
+            level: ExplainLevel::Analyze { verbose: false },
             analyze: true,
         },
         33,
@@ -1122,7 +1127,7 @@ fn analyze_profile_is_bound_to_plan_version_and_exact_node_key() {
 fn analyze_profile_requires_exact_fragment_and_operator_coverage() {
     let completed = completed(
         SqlCompileIntent::Explain {
-            level: ExplainLevel::Analyze,
+            level: ExplainLevel::Analyze { verbose: false },
             analyze: true,
         },
         43,

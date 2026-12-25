@@ -1082,6 +1082,7 @@ async fn head_and_replay_do_not_delay_original_deadline_or_require_live_history(
         ClientQueryHistoryConfig {
             max_history: 0,
             min_expire_age: Duration::from_secs(1),
+            ..Default::default()
         },
         1,
     );

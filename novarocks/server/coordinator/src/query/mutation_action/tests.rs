@@ -129,3 +129,15 @@ fn actual_preparation_refusal_keeps_original_source_through_client_projection() 
 }
 
 mod empty_write;
+
+#[test]
+fn mutation_failure_keeps_the_complete_text_of_an_optimizer_timeout() {
+    let (cause, text) = crate::fixtures::facts::optimizer_timeout();
+    let error = DmlExecutionError::from_compile(
+        novarocks_sql::compiler::SqlCompileError::CompilationSource(cause),
+    );
+    assert_eq!(
+        novarocks_query::execution_error::optimizer_timeout_message(&project_failure(&error, "")),
+        Some(text)
+    );
+}

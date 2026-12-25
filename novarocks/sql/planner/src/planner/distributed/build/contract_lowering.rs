@@ -123,6 +123,7 @@ use crate::compiler::{
     FinalizedConnectorRead, FinalizedConnectorReadSet, ProjectedReadDistribution,
     ProjectedReadProperties,
 };
+use crate::explain::estimates;
 use crate::planner::distributed::write::auxiliary::WriterAuxiliaryPlan;
 use crate::planner::distributed::write::change_stream::ChangeStreamWriteDagSpec;
 use crate::planner::distributed::write::contract::{
@@ -2205,28 +2206,26 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
         let subject =
             novarocks_physical_plan::AnnotationSubject::Node(lowered.fragment, lowered.node);
-        let value = match &plan.stats.cost_estimate {
-            Some(cost) => format!(
-                "rows={}, cpu={}, memory={}, network={}",
-                plan.stats.output_row_count, cost.cpu_cost, cost.memory_cost, cost.network_cost
-            ),
-            None => format!("rows={}", plan.stats.output_row_count),
+        // A CTE read is charged for reading its producer. The node lowered from
+        // it receives an exchange, which only a redistribution above estimates.
+        let cost = match &plan.kind {
+            PhysicalPlanKind::CTEConsume(_) => None,
+            _ => plan.stats.cost_estimate.as_ref(),
         };
-        self.plan_builder.add_annotation(PlanAnnotation {
-            subject,
-            key: "optimizer.statistics".into(),
-            value: value.into_boxed_str(),
-        });
-        if let Some(decision) = &plan.stats.broadcast_decision {
+        if let Some(estimates) = estimates::node_estimates(&plan.stats, cost) {
             self.plan_builder.add_annotation(PlanAnnotation {
                 subject,
-                key: "optimizer.broadcast".into(),
-                value: format!(
-                    "verdict={}, policy={}, build_side={}, build_bytes={}, grounded_bytes={}, limit_bytes={}, costing_workers={}",
-                    decision.verdict,decision.policy,decision.build_side,decision.build_bytes,
-                    decision.grounded_bytes.map_or_else(||"none".to_owned(),|n|n.to_string()),decision.limit_bytes,decision.costing_workers
-                )
-                .into_boxed_str(),
+                key: estimates::ESTIMATES_KEY.into(),
+                value: estimates.into_boxed_str(),
+            });
+        }
+        if let Some(cost) = &plan.stats.reorder_cost
+            && let Some(estimates) = estimates::node_estimates(&plan.stats, Some(cost))
+        {
+            self.plan_builder.add_annotation(PlanAnnotation {
+                subject,
+                key: estimates::REORDER_COST_KEY.into(),
+                value: estimates.into_boxed_str(),
             });
         }
         if let PhysicalPlanKind::SystemTable(table) = &plan.kind {
@@ -5123,10 +5122,12 @@ impl<'a> ContractLoweringVisitor<'a> {
     ) -> Result<LoweredNode, ContractLoweringError> {
         // The CTE import is the receiver of the original redistribution.
         // It keeps the child's probes and display names when the hop is fused.
+        // The caller annotates it as that redistribution, whose estimate
+        // describes the transfer this node receives.
         self.work.step()?;
         let lowered = self.lower_cte_consume(plan, consume, layout)?;
         self.record_runtime_filter_probes(plan, &lowered)?;
-        self.annotate_node(plan, &lowered)?;
+        self.annotate_output_display_names(&lowered);
         Ok(lowered)
     }
 
@@ -6480,6 +6481,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 {
                     let layout = self.redistribute_layout(redistribute, Some(scheme))?;
                     let fused = self.lower_fused_cte_consume(input, consume, layout)?;
+                    self.annotate_node(child, &fused)?;
                     return self.require_aligned_set_exchange(fused, columns, published);
                 }
                 (
@@ -6510,6 +6512,9 @@ impl<'a> ContractLoweringVisitor<'a> {
             ExchangeLayout::Hash { keys, scheme }
         });
         let input = self.append_exchange(source, &aligned_columns, layout)?;
+        if matches!(child.kind, PhysicalPlanKind::Redistribute(_)) {
+            self.annotate_node(child, &input)?;
+        }
         self.require_aligned_set_exchange(input, columns, published)
     }
 

@@ -361,7 +361,6 @@ pub(crate) struct SqlConnectorReadCompletionState {
     common: FinalPlanCommon,
     root_semantics: super::root_output::RootOutputSemantics,
     physical: PhysicalPlanNode,
-    query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
     needs: Box<[ConnectorReadNeed]>,
     system_needs: Box<[super::completion::SystemTableSnapshotNeed]>,
 }
@@ -995,7 +994,6 @@ struct OptimizedPhysicalPlan {
     functions: Arc<dyn SqlFunctionCatalog>,
     physical: PhysicalPlanNode,
     root_semantics: super::root_output::RootOutputSemantics,
-    query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
 }
 
 fn optimize_to_physical(
@@ -1062,7 +1060,7 @@ fn optimize_to_physical(
         decimal_overflow_policy,
         control,
     )
-    .with_fold_services(control);
+    .with_statement_services(control);
     let optimized = match root_distribution {
         Some(distribution) => crate::optimizer::optimize_with_root_distribution(
             optimizer_expr,
@@ -1090,7 +1088,6 @@ fn optimize_to_physical(
         functions: function_catalog,
         root_semantics,
         physical,
-        query_statistics: statistics.snapshot,
     })
 }
 
@@ -1104,7 +1101,6 @@ fn connector_or_ready_step(
         functions,
         mut physical,
         root_semantics,
-        query_statistics,
     } = optimized;
     // Retain the exact catalogue snapshot that authored optimizer bindings,
     // rather than the earlier request snapshot whose outer owner may differ.
@@ -1117,6 +1113,7 @@ fn connector_or_ready_step(
         &mut physical,
         &common.session.optimizer_settings,
         &effects,
+        control,
     )?;
     let offer_predicates = common
         .session
@@ -1146,26 +1143,23 @@ fn connector_or_ready_step(
                 common,
                 physical,
                 root_semantics,
-                query_statistics,
                 needs,
                 system_needs,
             }),
         ));
     }
-    let mut draft =
-        crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
-            &physical,
-            common.version,
-            common.dop_domain,
-            None,
-            root_semantics,
-            common.functions,
-            Arc::clone(&common.sealed_functions),
-            common.constant_policy,
-            control,
-        )
-        .map_err(SqlCompileError::from)?;
-    query_statistics.annotate_final_plan(&mut draft);
+    let draft = crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
+        &physical,
+        common.version,
+        common.dop_domain,
+        None,
+        root_semantics,
+        common.functions,
+        Arc::clone(&common.sealed_functions),
+        common.constant_policy,
+        control,
+    )
+    .map_err(SqlCompileError::from)?;
     Ok(CompilerStep::ready(
         common.version,
         draft,
@@ -1576,20 +1570,18 @@ pub(super) fn resume_connector_read(
         Vec::new()
     };
     let reads = FinalizedConnectorReadSet::try_from_facts(facts.into_vec())?;
-    let mut draft =
-        crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
-            &state.physical,
-            state.common.version,
-            state.common.dop_domain,
-            Some(reads),
-            state.root_semantics,
-            state.common.functions,
-            Arc::clone(&state.common.sealed_functions),
-            state.common.constant_policy,
-            control,
-        )
-        .map_err(SqlCompileError::from)?;
-    state.query_statistics.annotate_final_plan(&mut draft);
+    let draft = crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
+        &state.physical,
+        state.common.version,
+        state.common.dop_domain,
+        Some(reads),
+        state.root_semantics,
+        state.common.functions,
+        Arc::clone(&state.common.sealed_functions),
+        state.common.constant_policy,
+        control,
+    )
+    .map_err(SqlCompileError::from)?;
     Ok(CompilerStep::ready(
         state.common.version,
         draft,

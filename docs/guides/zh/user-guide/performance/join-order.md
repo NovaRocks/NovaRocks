@@ -57,7 +57,7 @@ DROP TABLE sales;
 
 1. 运行 Q 并核对 [280 行预期](../../../../../tests/sql/correctness/ssb/result/q2.1.result)。首行收入 667692830，年份 1992，品牌 MFGR#121。首行只能用于辨认结果集。
 2. 运行 `EXPLAIN WITH SESSION novarocks_explain_detail = 'CONTRACT' Q`，顺着 `lineorder` 往上找每层的 `PORT 1`、对应 `SCAN` 和 Exchange。
-3. 运行 `EXPLAIN ANALYZE Q`。按键和树的位置匹配 `stats={rows=…}` 和 `act={rows=…}`。保留查询 ID，不能把两个请求的计划 ID 当成一个。
+3. 运行 `EXPLAIN ANALYZE Q`。按键和树的位置匹配 `Estimates` 的 `rows` 和 `act={rows=…}`。保留查询 ID，不能把两个请求的计划 ID 当成一个。
 
 ```sql
 SHOW SESSION LIKE 'join_reordering_strategy';
@@ -69,7 +69,7 @@ RESET SESSION join_reordering_strategy;
 SHOW SESSION LIKE 'join_reordering_strategy';
 ```
 
-本次 `SHOW SESSION` 当前值依次为 `AUTOMATIC`、`NONE`、`AUTOMATIC`，默认值始终为 `AUTOMATIC`。[`NONE`](../configuration/session-usage.md#join_reordering_strategy) 保留 SQL 写出的连接次序。未做新的统计收集，`TABLE STATS` 指出行数来自 `IcebergManifest`，置信度为 `Exact`。表总行数精确不代表 WHERE 选择率精确。用 `SHOW STATS FOR part` 核对列的不同值数、空值率和上下界，缺项记未知。即使知道不同值数，也推不出单个分类出现的频率和跨表相关性。
+本次 `SHOW SESSION` 当前值依次为 `AUTOMATIC`、`NONE`、`AUTOMATIC`，默认值始终为 `AUTOMATIC`。[`NONE`](../configuration/session-usage.md#join_reordering_strategy) 保留 SQL 写出的连接次序。未做新的统计收集，表行数取自 Iceberg 清单，可用 `SHOW STATS FOR` 的 `row_count` 核对。表总行数精确不代表 WHERE 选择率精确。用 `SHOW STATS FOR part` 核对列的不同值数、空值率和上下界，缺项记未知。即使知道不同值数，也推不出单个分类出现的频率和跨表相关性。
 
 | 表 | 总行数 | 扫描估计 → 实际 | 接收侧合计 |
 | --- | ---: | ---: | ---: |

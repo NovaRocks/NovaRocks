@@ -254,6 +254,7 @@ struct PreparedProfileFormatter {
 
 enum ProfilePlan {
     Completed {
+        level: novarocks_sql::compiler::ExplainLevel,
         plan: std::sync::Arc<novarocks_physical_plan::PhysicalPlan>,
         annotations: std::sync::Arc<[novarocks_sql::compiler::SqlDisplayAnnotation]>,
     },
@@ -261,6 +262,7 @@ enum ProfilePlan {
 
 impl PreparedQueryCompletion {
     pub(crate) fn completed_profile(
+        level: novarocks_sql::compiler::ExplainLevel,
         plan: std::sync::Arc<novarocks_physical_plan::PhysicalPlan>,
         annotations: std::sync::Arc<[novarocks_sql::compiler::SqlDisplayAnnotation]>,
         planning_elapsed: std::time::Duration,
@@ -269,7 +271,11 @@ impl PreparedQueryCompletion {
     ) -> Self {
         Self {
             formatter: PreparedQueryFormatter::Profile(PreparedProfileFormatter {
-                plan: ProfilePlan::Completed { plan, annotations },
+                plan: ProfilePlan::Completed {
+                    level,
+                    plan,
+                    annotations,
+                },
                 control,
                 planning_elapsed,
                 execution_started_at,
@@ -356,7 +362,12 @@ fn render_profile_result(
         ),
     );
     lines.extend(match formatter.plan {
-        ProfilePlan::Completed { plan, annotations } => render_completed_profile(
+        ProfilePlan::Completed {
+            level,
+            plan,
+            annotations,
+        } => render_completed_profile(
+            level,
             &plan,
             &annotations,
             &actuals,
@@ -480,6 +491,7 @@ fn apply_profile_task(
 }
 
 fn render_completed_profile(
+    level: novarocks_sql::compiler::ExplainLevel,
     plan: &novarocks_physical_plan::PhysicalPlan,
     annotations: &[novarocks_sql::compiler::SqlDisplayAnnotation],
     actuals: &std::collections::HashMap<
@@ -576,7 +588,7 @@ fn render_completed_profile(
     novarocks_sql::compiler::render_completed_plan(
         plan,
         annotations,
-        novarocks_sql::compiler::ExplainLevel::Analyze,
+        level,
         Some(&profile),
         novarocks_sql::compiler::ExplainRenderBudget::default(),
         control,
@@ -695,6 +707,7 @@ mod tests {
         }
         let formatter = PreparedProfileFormatter {
             plan: ProfilePlan::Completed {
+                level: novarocks_sql::compiler::ExplainLevel::Analyze { verbose: false },
                 plan: Arc::new(plan),
                 annotations: Arc::from([]),
             },

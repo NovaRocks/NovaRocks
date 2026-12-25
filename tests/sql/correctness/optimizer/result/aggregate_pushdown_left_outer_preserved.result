@@ -6,11 +6,15 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:PROJECT [a.k, sum(sum(a.v))] stats={rows=100}
-  1:PROJECT [a.k, sum(sum(a.v))] stats={rows=100}
-    2:HASH AGGREGATE (SINGLE, group by: [a.k]) stats={rows=100}
+0:PROJECT [a.k, sum(sum(a.v))]
+    Estimates: {rows: 100 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:PROJECT [a.k, sum(sum(a.v))]
+      Estimates: {rows: 100 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    2:HASH AGGREGATE (SINGLE, group by: [a.k])
+        Estimates: {rows: 100 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
       aggregations: sum(sum(a.v))
-      3:GATHER stats={rows=100}
+      3:GATHER
+          Estimates: {rows: 100 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2,3])
@@ -19,11 +23,15 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 3
     PARTITION: UNPARTITIONED
-4:HASH JOIN (PARTITIONED, LEFT OUTER, eq: [a.k = b.k]) stats={rows=100}
-  5:HASH AGGREGATE (GLOBAL, group by: [a.k]) stats={rows=100}
+4:HASH JOIN (PARTITIONED, LEFT OUTER, eq: [a.k = b.k])
+    Estimates: {rows: 100 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  5:HASH AGGREGATE (GLOBAL, group by: [a.k])
+      Estimates: {rows: 100 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     aggregations: sum(a.v)
-    6:HASH EXCHANGE stats={rows=100}
-  7:HASH EXCHANGE stats={rows=50}
+    6:HASH EXCHANGE
+        Estimates: {rows: 100 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  7:HASH EXCHANGE
+      Estimates: {rows: 50 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -32,9 +40,11 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: HASH_PARTITIONED (a.k)
-8:HASH AGGREGATE (LOCAL, group by: [a.k]) stats={rows=100}
+8:HASH AGGREGATE (LOCAL, group by: [a.k])
+    Estimates: {rows: 100 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   aggregations: sum(a.v)
-  9:SCAN ${case_db}.t_agg_pd_lo_a (alias=a) stats={rows=20000}
+  9:SCAN ${case_db}.t_agg_pd_lo_a (alias=a)
+      Estimates: {rows: 20000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
        TABLE: ${case_db}.t_agg_pd_lo_a
        connector-filter scan=cr0 disposition=not-offered
        columns: k, v
@@ -47,7 +57,8 @@ PLAN FRAGMENT 3
   STREAM DATA SINK
     EXCHANGE ID: 7
     PARTITION: HASH_PARTITIONED (b.k)
-10:SCAN ${case_db}.t_agg_pd_lo_b (alias=b) stats={rows=50}
+10:SCAN ${case_db}.t_agg_pd_lo_b (alias=b)
+    Estimates: {rows: 50 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.t_agg_pd_lo_b
      connector-filter scan=cr1 disposition=not-offered
      columns: k

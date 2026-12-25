@@ -39,8 +39,8 @@ use novarocks_physical_plan::{
 };
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
-    SqlFactBatch, SqlFinalPlanCompileRequest, SqlNeedBatch, SqlPlanningEnvironment,
-    SqlSessionContext, SqlStatementInput,
+    SqlCompiler, SqlFactBatch, SqlFinalPlanCompileRequest, SqlNeedBatch, SqlPlanningEnvironment,
+    SqlRuleStatisticsObserver, SqlSessionContext, SqlStatementInput,
 };
 use novarocks_workload_control::{
     ResourceConfig, RootWork, WorkClass, WorkRequest, WorkScope, WorkloadConfig, WorkloadControl,
@@ -88,9 +88,20 @@ pub(crate) async fn completed_literal_query(
 ) -> CompletedPlanWithAccess<()> {
     let (_root, scope) = query_scope();
     FinalPlanCompletionDriver::new(Arc::new(NoFacts))
-        .complete_for_test(literal_query_request(version, sql, functions), &scope)
+        .complete_for_test(
+            literal_query_request(version, sql, functions, SqlCompileControl::unbounded()),
+            &scope,
+        )
         .await
         .unwrap_or_else(|error| panic!("VALUES completes without facts: {error}"))
+}
+
+/// Plans a statement over literal rows and reports its rules to `observer`.
+pub(crate) fn plan_observed(sql: &str, observer: Arc<SqlRuleStatisticsObserver>) {
+    let control = SqlCompileControl::unbounded().with_rule_statistics_observer(observer);
+    let request = literal_query_request([29; 16], sql, identity_only(), control.clone());
+    SqlCompiler::start(request.try_into_completion().unwrap(), &control)
+        .expect("VALUES completes without facts");
 }
 
 /// A validated internal program with no client rows or connector reads.
@@ -250,6 +261,7 @@ fn literal_query_request(
     version: [u8; 16],
     sql: &str,
     functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    control: SqlCompileControl,
 ) -> SqlFinalPlanCompileRequest {
     SqlFinalPlanCompileRequest::new(
         PlanVersionId::try_new(version).expect("plan version"),
@@ -265,7 +277,7 @@ fn literal_query_request(
         novarocks_sql::compiler::SqlFunctionCatalog::snapshot(functions.metadata()),
         functions,
         test_constant_policy(),
-        SqlCompileControl::unbounded(),
+        control,
         PipelineDopDomain {
             min: 1,
             max: 8,

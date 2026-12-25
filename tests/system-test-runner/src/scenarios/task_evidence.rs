@@ -41,6 +41,15 @@ pub const RELEASE_APPLIED: &str = novarocks_observation_markers::NODE_EXECUTION_
 /// snapshot that proves it happened.
 const MARKER_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
+/// Whether a retained Task state is a normal end for a successful statement.
+///
+/// A consumer that has read everything ends the demand for its producer. The
+/// producer then retires as `CANCELED` when it had delivered every row but its
+/// sender had not left yet, so `FINISHED` alone is not guaranteed.
+pub fn ended_normally(state: &str) -> bool {
+    matches!(state, "FINISHED" | "CANCELED")
+}
+
 /// Which backends' own logs carry `marker` for exactly this execution.
 ///
 /// The execution identity is matched with a trailing space because every

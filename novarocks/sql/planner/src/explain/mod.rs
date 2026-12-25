@@ -19,6 +19,7 @@
 
 pub(crate) mod completed;
 pub(crate) mod completed_tree;
+pub(crate) mod estimates;
 mod logical;
 
 use crate::planner::logical::LogicalPlanNode;
@@ -28,9 +29,11 @@ use crate::planner::logical::LogicalPlanNode;
 pub enum ExplainLevel {
     Normal,
     Verbose,
-    Costs,
     /// Node-level Verbose output with an application-owned runtime header.
-    Analyze,
+    /// `verbose` adds the cost that ordered each reordered inner join.
+    Analyze {
+        verbose: bool,
+    },
     /// The frozen plan contract rather than its operators.
     Contract,
 }

@@ -34,7 +34,7 @@ use novarocks_scalar_types::{
 };
 
 use super::super::SqlCompileIntent;
-use super::{complete_with_exact_statistics, frozen_table_statistics};
+use super::{complete_with_exact_statistics, node_estimates};
 use crate::compiler::SqlAuthoredPhysicalPlan;
 use crate::planner::distributed::build::{
     AggregateRuntimeDemand, CheckedAggregateLogicalSourceEntry, SqlSourceJournalError,
@@ -95,7 +95,7 @@ fn loan<'a>(
 fn completed_query_parts_move_original_plan_and_logical_journal_together() {
     let completed = completed_min();
     let original_address = completed.plan() as *const _;
-    let original_annotations = frozen_table_statistics(completed.plan())
+    let original_annotations = node_estimates(completed.plan(), |_| true)
         .into_iter()
         .map(str::to_owned)
         .collect::<Vec<_>>();
@@ -104,7 +104,7 @@ fn completed_query_parts_move_original_plan_and_logical_journal_together() {
     assert!(matches!(intent, super::super::SqlDisplayIntent::Execute));
     assert!(annotations.is_empty());
     assert_eq!(owner.plan() as *const _, original_address);
-    assert_eq!(frozen_table_statistics(owner.plan()), original_annotations);
+    assert_eq!(node_estimates(owner.plan(), |_| true), original_annotations);
 
     let cloned = owner.clone();
     assert!(Arc::ptr_eq(owner.plan_arc(), cloned.plan_arc()));

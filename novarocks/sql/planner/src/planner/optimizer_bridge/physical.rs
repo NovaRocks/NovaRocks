@@ -26,12 +26,11 @@ use crate::optimizer::operator::{Operator, PhysicalDistributionOp};
 use crate::optimizer::optimized_tree::{JoinExecutionDistribution, OptimizedOperatorNode};
 use crate::optimizer::property::DistributionSpec;
 use crate::optimizer::scalar::ScalarArena;
-use crate::optimizer::statistics::{ColumnStatistic, Confidence};
+use crate::optimizer::statistics::{ColumnStatistic, Confidence, CostEstimate};
 use crate::planner::payload::*;
 use crate::planner::physical::{
     AggMode, AggregateOutputLayout, HashSource, JoinDistribution, JoinExecutionMode,
-    PhysicalPlanStats, PlannerBroadcastDecision, PlannerColumnStatistic, PlannerConfidence,
-    PlannerCostEstimate, TopNPhase,
+    PhysicalPlanStats, PlannerColumnStatistic, PlannerConfidence, PlannerCostEstimate, TopNPhase,
 };
 use crate::planner::physical::{
     DistributedChangeEventExpandNode, DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
@@ -1005,10 +1004,21 @@ fn planner_column_statistic(stat: &ColumnStatistic) -> PlannerColumnStatistic {
     }
 }
 
+fn planner_cost(cost: &CostEstimate) -> PlannerCostEstimate {
+    PlannerCostEstimate {
+        cpu_cost: cost.cpu_cost,
+        memory_cost: cost.memory_cost,
+        network_cost: cost.network_cost,
+        known: cost.known,
+    }
+}
+
 fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
     PhysicalPlanStats {
         row_layout: node.stats.row_layout.clone(),
         output_row_count: node.stats.output_row_count,
+        output_size_bytes: node.stats.compute_size(),
+        rows_known: node.stats.rows_known(),
         row_count_confidence: planner_confidence(node.stats.row_count_confidence),
         column_statistics: node
             .stats
@@ -1016,35 +1026,8 @@ fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
             .iter()
             .map(|(column, stat)| (*column, planner_column_statistic(stat)))
             .collect(),
-        cost_estimate: node
-            .explain_stats
-            .cost_estimate
-            .as_ref()
-            .map(|cost| PlannerCostEstimate {
-                cpu_cost: cost.cpu_cost,
-                memory_cost: cost.memory_cost,
-                network_cost: cost.network_cost,
-            }),
-        broadcast_decision: node
-            .explain_stats
-            .broadcast_decision
-            .as_ref()
-            .map(|decision| PlannerBroadcastDecision {
-                verdict: match decision.basis {
-                    crate::optimizer::cost::BroadcastBasis::Eligible => "feasible",
-                    crate::optimizer::cost::BroadcastBasis::Forced => "forced",
-                    crate::optimizer::cost::BroadcastBasis::Required => "required",
-                },
-                policy: decision.policy.as_str(),
-                build_side: match decision.build_side {
-                    crate::optimizer::operator::HashJoinBuildSide::Left => "left",
-                    crate::optimizer::operator::HashJoinBuildSide::Right => "right",
-                },
-                build_bytes: decision.build_bytes,
-                grounded_bytes: decision.grounded_bytes,
-                limit_bytes: decision.limit_bytes,
-                costing_workers: decision.costing_workers,
-            }),
+        cost_estimate: node.explain_stats.cost_estimate.as_ref().map(planner_cost),
+        reorder_cost: node.explain_stats.reorder_cost.as_ref().map(planner_cost),
     }
 }
 
@@ -2331,8 +2314,8 @@ mod tests {
             cpu_cost: 11.0,
             memory_cost: 12.0,
             network_cost: 13.0,
+            ..Default::default()
         });
-        node.explain_stats.broadcast_decision = None;
 
         let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
             .expect("bridge should convert");
@@ -2343,7 +2326,6 @@ mod tests {
         assert_eq!(cost.cpu_cost, 11.0);
         assert_eq!(cost.memory_cost, 12.0);
         assert_eq!(cost.network_cost, 13.0);
-        assert!(physical.stats.broadcast_decision.is_none());
     }
 
     #[test]

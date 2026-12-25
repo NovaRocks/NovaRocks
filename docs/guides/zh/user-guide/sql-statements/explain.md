@@ -41,6 +41,37 @@ EXPLAIN (TYPE LOGICAL, FORMAT TEXT) SELECT sum(id) FROM lake.demo_shop.sales;
 
 寻找 SCAN、聚合和数据汇合。不要把行号当作时间或把扫描节点当成真实读取量。
 
+## 估算行
+
+物理计划在每个节点下面用一行 `Estimates` 给出优化器的估算。`TYPE LOGICAL` 还没有选出物理计划，没有这一行。下面的数字用来说明格式。
+
+```text
+GATHER
+    Estimates: {rows: 1000 (9.77kB), cpu: 16M, memory: 500B, network: 9.77kB}
+```
+
+| 字段 | 含义 |
+|---|---|
+| `rows` | 估算的输出行数，括号里是输出字节数 |
+| `cpu` | 这个节点自己要处理的工作量。按 1024 进位，不带单位 `B`，不是时间 |
+| `memory`、`network` | 这个节点自己占用的内存和传输的字节数 |
+
+四项都不包含下面的节点。连接很便宜而扫描很贵时，成本写在扫描那一行。
+
+`?` 表示这一项没有统计依据，每一项分别判断。例如对一张没有行数的表做 `count(*)`，聚合总是输出一行，输出行数已知，要处理多少输入却不知道：
+
+```text
+Estimates: {rows: 1 (9B), cpu: ?, memory: 9B, network: 0B}
+```
+
+看到扫描的 `rows` 是 `?`，先用 [SHOW STATS](show-stats.md) 核对行数。有行数但缺某一列的不同值数时，仍会显示估算的行数。
+
+格式与 Trino 相同，成本的算法不同。同一条查询在两个系统上的 `cpu`、`memory`、`network` 不能直接比较，只适合比较 NovaRocks 自己的不同计划。
+
+## 看哪条规则耗时
+
+规划慢时，查[查询详情](../administration/observations.md#规划时间花在哪里)里的 `optimizerRulesSummaries`。跨查询的累计用 [system.runtime.optimizer_rule_stats](system-tables.md#systemruntimeoptimizer_rule_stats)。
+
 ## 相关操作
 
 [执行并测量](explain-analyze.md)

@@ -953,6 +953,7 @@ async fn independent_query_requests_recheck_the_owner_after_authorization_waits(
             ClientQueryHistoryConfig {
                 max_history: 0,
                 min_expire_age: Duration::from_secs(60),
+                ..Default::default()
             },
         ),
     ));

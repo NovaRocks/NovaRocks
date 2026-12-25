@@ -59,7 +59,7 @@ JOIN ${case_db}.d d ON a.d_id = d.id
 JOIN ${case_db}.c c ON a.k = c.k
 ORDER BY a.k, b.v;
 
--- @explain_contains=HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id]) bcast_verdict=feasible
+-- @explain_contains=HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id])
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k])
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k])
 SELECT a.k, b.v, d.name, c.v
@@ -76,7 +76,7 @@ JOIN ${case_db}.d d ON a.d_id = d.id
 JOIN ${case_db}.c c ON b.k = c.k
 ORDER BY a.k, b.v;
 
--- @explain_contains=HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id]) bcast_verdict=feasible
+-- @explain_contains=HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id])
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k])
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k])
 SELECT a.k, b.v, d.name, c.v
@@ -100,7 +100,7 @@ ORDER BY a.k, b.v;
 -- @explain_not_contains=PLAN FRAGMENT 7
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER, eq: [a.k = e.k, a.d_id = e.d_id])
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k])
--- @explain_contains=HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id]) bcast_verdict=feasible
+-- @explain_contains=HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id])
 -- @explain_contains=PARTITION: HASH_PARTITIONED (a.k, a.d_id)
 -- @explain_contains=WINDOW [row_number()]
 SELECT w.k, w.d_id, w.rn

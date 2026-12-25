@@ -88,6 +88,7 @@ fn history_adopts_open_diagnostics_then_prunes_the_finalized_output_stage() {
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
         max_history: 0,
         min_expire_age: Duration::from_millis(10),
+        ..Default::default()
     }));
     let registration = fixture.post(None);
     let session = fixture.session(&registration);
@@ -301,6 +302,7 @@ fn local_memory_history_retains_only_the_authorized_original_public_message() {
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
         max_history: 0,
         min_expire_age: Duration::from_millis(5),
+        ..Default::default()
     }));
     let failure = ClientQueryFailure {
         code: 131079,
@@ -375,6 +377,7 @@ fn query_memory_uses_accepted_task_versions_across_attempts_and_history() {
     let fixture = Fixture::new(Some(ClientQueryHistoryConfig {
         max_history: 0,
         min_expire_age: Duration::from_millis(20),
+        ..Default::default()
     }));
     let registration = fixture.post(None);
     let session = fixture.session(&registration);

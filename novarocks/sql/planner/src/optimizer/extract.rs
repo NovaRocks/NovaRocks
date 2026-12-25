@@ -35,6 +35,7 @@ use super::search::{EnforcerKind, Winner};
 use crate::common::OutputColumn;
 use crate::compiler::SqlCompileError;
 use crate::optimizer::scalar::{ScalarArena, ScalarNode, SortKey};
+use crate::optimizer::statistics::KnownCosts;
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 
 /// Extract the best optimizer physical operator tree from the Memo.
@@ -199,13 +200,25 @@ fn extract_group(
         .map(|enforcer| enforcer.child_props.clone())
         .unwrap_or_else(|| winner.output.clone());
 
+    let is_inner_join = match &op {
+        Operator::PhysicalHashJoin(join) => join.join_type == crate::analysis::JoinKind::Inner,
+        Operator::PhysicalNestLoopJoin(join) => join.join_type == crate::analysis::JoinKind::Inner,
+        _ => false,
+    };
+    // The root of a region can also hold a projection or a filter.
+    let reorder_cost = (is_inner_join
+        && memo.reordered_joins.contains(&root_group)
+        && group_stats.rows_known()
+        && winner.operator_cumulative_cost.known == KnownCosts::ALL)
+        .then(|| winner.operator_cumulative_cost.clone());
+
     let inner_node = OptimizedOperatorNode {
         op,
         children,
         stats: group_stats.clone(),
         explain_stats: OptimizerExplainStats {
             cost_estimate: Some(winner.operator_cost_estimate.clone()),
-            broadcast_decision: winner.operator_broadcast_decision,
+            reorder_cost,
         },
         output_columns: output_columns.clone(),
         execution_props: PlanExecutionProps {
@@ -248,7 +261,7 @@ fn extract_group(
             stats: group_stats,
             explain_stats: OptimizerExplainStats {
                 cost_estimate: winner.enforcer_cost_estimate.clone(),
-                broadcast_decision: None,
+                reorder_cost: None,
             },
             output_columns,
             execution_props: PlanExecutionProps {

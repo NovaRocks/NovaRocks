@@ -6,7 +6,8 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:GATHER stats={rows=63}
+0:GATHER
+    Estimates: {rows: 63 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2])
@@ -15,10 +16,13 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:PROJECT [a, b, sum(v)] stats={rows=63}
-  2:HASH AGGREGATE (GLOBAL, group by: [a, b]) stats={rows=63}
+1:PROJECT [a, b, sum(v)]
+    Estimates: {rows: 63 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  2:HASH AGGREGATE (GLOBAL, group by: [a, b])
+      Estimates: {rows: 63 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     aggregations: sum(v)
-    3:HASH EXCHANGE stats={rows=63}
+    3:HASH EXCHANGE
+        Estimates: {rows: 63 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -27,9 +31,11 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 3
     PARTITION: HASH_PARTITIONED (a, b)
-4:HASH AGGREGATE (LOCAL, group by: [a, b]) stats={rows=63}
+4:HASH AGGREGATE (LOCAL, group by: [a, b])
+    Estimates: {rows: 63 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   aggregations: sum(v)
-  5:SCAN ${case_db}.oq12_stats_group stats={rows=1000}
+  5:SCAN ${case_db}.oq12_stats_group
+      Estimates: {rows: 1000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
        TABLE: ${case_db}.oq12_stats_group
        connector-filter scan=cr0 disposition=not-offered
        columns: a, b, v

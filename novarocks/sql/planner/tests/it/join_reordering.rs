@@ -18,6 +18,7 @@
 
 use std::collections::BTreeSet;
 
+use arrow::datatypes::{DataType, Field};
 use novarocks_physical_plan::{AnnotationSubject, FragmentId, NodeId, NodeKind, PhysicalPlan};
 use novarocks_sql::compiler::{JoinReorderingStrategy, SessionOptimizerSettings};
 use novarocks_sql_testkit::try_sql_source_with_optimizer_in;
@@ -25,6 +26,8 @@ use novarocks_sql_testkit::try_sql_source_with_optimizer_in;
 struct Joins {
     /// Inputs below each join, one letter per input.
     covered: BTreeSet<String>,
+    /// Those that record the cost of the join with everything below it.
+    costed: BTreeSet<String>,
     products: usize,
 }
 
@@ -32,7 +35,7 @@ fn planned(sql: &str, strategy: Option<JoinReorderingStrategy>, max_joins: Optio
     let compiled = try_sql_source_with_optimizer_in(
         installed![Numeric, Value, Aggregate],
         sql,
-        &[],
+        &[Field::new("x", DataType::Int64, false)],
         Default::default(),
         SessionOptimizerSettings {
             join_reordering_strategy: strategy,
@@ -45,9 +48,19 @@ fn planned(sql: &str, strategy: Option<JoinReorderingStrategy>, max_joins: Optio
     .unwrap_or_else(|err| panic!("{sql}: {err:?}"));
     let mut joins = Joins {
         covered: BTreeSet::new(),
+        costed: BTreeSet::new(),
         products: 0,
     };
     let plan = compiled.plan();
+    let mut costed: BTreeSet<_> = plan
+        .annotations()
+        .iter()
+        .filter(|annotation| annotation.key.as_ref() == "optimizer.reorder_cost")
+        .map(|annotation| match annotation.subject {
+            AnnotationSubject::Node(fragment, node) => (fragment, node),
+            other => panic!("{sql}: a cost of {other:?}"),
+        })
+        .collect();
     for fragment in plan.fragments().values() {
         for node in fragment.nodes().values() {
             match node.kind {
@@ -56,13 +69,19 @@ fn planned(sql: &str, strategy: Option<JoinReorderingStrategy>, max_joins: Optio
                 _ => continue,
             }
             let inputs = inputs_below(plan, fragment.id(), node.id);
-            joins.covered.insert(inputs.into_iter().collect());
+            let inputs: String = inputs.into_iter().collect();
+            if costed.remove(&(fragment.id(), node.id)) {
+                joins.costed.insert(inputs.clone());
+            }
+            joins.covered.insert(inputs);
         }
     }
+    assert!(costed.is_empty(), "{sql}: {costed:?} are no joins");
     joins
 }
 
-/// Each input is a sequence whose column name starts with the input's letter.
+/// Each input is a sequence whose column name starts with the input's letter,
+/// or the table `t`.
 fn inputs_below(plan: &PhysicalPlan, fragment: FragmentId, node: NodeId) -> BTreeSet<char> {
     let current = &plan.fragments()[&fragment].nodes()[&node];
     match &current.kind {
@@ -81,6 +100,7 @@ fn inputs_below(plan: &PhysicalPlan, fragment: FragmentId, node: NodeId) -> BTre
             let name = name.rsplit('.').next().unwrap();
             BTreeSet::from([name.chars().next().unwrap()])
         }
+        NodeKind::Scan { .. } => BTreeSet::from(['t']),
         NodeKind::ExchangeSource { edge, .. } => {
             let source = plan.edges()[edge].source.fragment;
             inputs_below(plan, source, plan.fragments()[&source].root())
@@ -259,5 +279,120 @@ fn a_product_in_a_derived_table_is_avoided() {
         let joins = planned(sql, Some(strategy), None);
         assert!(!joins.covered.contains("ab"), "{:?}", joins.covered);
         assert_eq!(joins.products, 0, "{strategy:?}");
+    }
+}
+
+fn sequence(name: char, rows: u32) -> String {
+    format!("TABLE(sequence(1, {rows})) AS {name}({name}k)")
+}
+
+fn costed(joins: &Joins) -> Vec<&str> {
+    joins.costed.iter().map(String::as_str).collect()
+}
+
+/// Every join of a region records its cumulative cost, no matter whether the
+/// written order or another one wins, or how many inputs there are.
+#[test]
+fn the_joins_of_a_region_record_their_cumulative_cost() {
+    let [a, b, c] = [('a', 1_000_000), ('b', 900_000), ('c', 10)].map(|(n, r)| sequence(n, r));
+    let pair = format!("SELECT a.ak FROM {a} JOIN {b} ON a.ak = b.bk");
+    let best_first =
+        format!("SELECT a.ak FROM {b} JOIN {c} ON b.bk = c.ck JOIN {a} ON a.ak = b.bk");
+    let view = LARGE_PAIRS_IN_DERIVED_TABLES;
+    for sql in [
+        &pair,
+        LARGE_PAIR_FIRST,
+        &best_first,
+        view[0],
+        view[1],
+        view[2],
+    ] {
+        let joins = planned(sql, None, None);
+        assert!(!joins.covered.is_empty());
+        assert_eq!(joins.costed, joins.covered, "{sql}");
+    }
+    for strategy in [
+        JoinReorderingStrategy::None,
+        JoinReorderingStrategy::EliminateCrossJoins,
+    ] {
+        let joins = planned(LARGE_PAIR_FIRST, Some(strategy), None);
+        assert_eq!(costed(&joins), [""; 0], "{strategy:?}");
+    }
+}
+
+/// The key of `a` and `c` is computed from both sides of the view, so only the
+/// partition that keeps the view as an input has an edge there.
+#[test]
+fn a_region_that_keeps_its_view_records_costs_on_both_sides_of_it() {
+    let [a, b, c] = [('a', 1000), ('b', 900), ('c', 10)].map(|(n, r)| sequence(n, r));
+    let sql = format!(
+        "SELECT v.k, c.ck
+         FROM (SELECT coalesce(a.ak, b.bk) AS k FROM {a} JOIN {b} ON a.ak = b.bk) v
+         JOIN {c} ON v.k = c.ck"
+    );
+    let joins = planned(&sql, None, None);
+    assert_eq!(covered(&joins), ["ab", "abc"]);
+    assert_eq!(costed(&joins), ["ab", "abc"]);
+}
+
+#[test]
+fn joins_outside_a_region_record_no_cumulative_cost() {
+    let [a, b, c, d, e] =
+        [('a', 1000), ('b', 900), ('c', 800), ('d', 700), ('e', 600)].map(|(n, r)| sequence(n, r));
+    for from in [
+        format!("{a} LEFT JOIN {b} ON a.ak = b.bk"),
+        format!("{a} CROSS JOIN {b}"),
+        format!("{a} JOIN {b} ON a.ak < b.bk"),
+        format!("{a} WHERE a.ak IN (SELECT bk FROM {b})"),
+    ] {
+        let joins = planned(&format!("SELECT a.ak FROM {from}"), None, None);
+        assert_eq!(covered(&joins), ["ab"], "{from}");
+        assert_eq!(costed(&joins), [""; 0], "{from}");
+    }
+    // No equality connects the two sides of the topmost join. Each of them is
+    // a region of its own.
+    let sql = format!(
+        "SELECT a.ak
+         FROM ({a} JOIN {b} ON a.ak = b.bk JOIN {c} ON b.bk = c.ck)
+         JOIN ({d} JOIN {e} ON d.dk = e.ek) ON a.ak < d.dk"
+    );
+    let joins = planned(&sql, None, None);
+    let mut expected = joins.covered.clone();
+    assert!(expected.remove("abcde"), "{:?}", joins.covered);
+    assert!(expected.contains("abc") && expected.contains("de"));
+    assert_eq!(joins.costed, expected);
+}
+
+/// `t` has no row count. Its scan makes the cost of every join above it
+/// unknown, even if the join's direct inputs all have a row count.
+#[test]
+fn a_cumulative_cost_needs_every_cost_below_it() {
+    let [a, b] = [('a', 1_000_000), ('b', 10)].map(|(n, r)| sequence(n, r));
+    // The key of `m` needs both other inputs, so they are joined first.
+    for one_row in [
+        "(SELECT max(x) AS mk FROM t) AS m",
+        "(SELECT x AS mk FROM t LIMIT 1) AS m",
+        "(SELECT (SELECT x FROM t) AS mk FROM (VALUES 1) AS o(z)) AS m",
+    ] {
+        let sql = format!(
+            "SELECT a.ak FROM {a} JOIN {b} ON a.ak = b.bk JOIN {one_row} ON m.mk = a.ak + b.bk"
+        );
+        let joins = planned(&sql, None, None);
+        assert!(joins.covered.contains("abt"), "{:?}", joins.covered);
+        assert_eq!(costed(&joins), ["ab"], "{one_row}");
+    }
+    // Without the rows of `t` the written order stays.
+    for (from, expected) in [
+        (
+            format!("{a} JOIN {b} ON a.ak = b.bk JOIN t ON t.x = a.ak"),
+            (vec!["ab", "abt"], vec!["ab"]),
+        ),
+        (
+            format!("{a} JOIN t ON t.x = a.ak JOIN {b} ON a.ak = b.bk"),
+            (vec!["abt", "at"], vec![]),
+        ),
+    ] {
+        let joins = planned(&format!("SELECT a.ak FROM {from}"), None, None);
+        assert_eq!((covered(&joins), costed(&joins)), expected, "{from}");
     }
 }

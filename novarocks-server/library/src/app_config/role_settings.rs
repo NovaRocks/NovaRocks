@@ -1076,6 +1076,21 @@ fn apply_query_history(
     } else {
         public_default(input, key, "15m", description);
     }
+
+    let key = "query.reported-rule-stats-limit";
+    let description = public_declaration(key).description;
+    let limit = &mut history.reported_rule_stats_limit;
+    if let Some(value) = input.take_public(public_declaration(key))? {
+        let reason = "Expected a rule count between 1 and 2147483647";
+        let signed: i32 = scalar(input, &value, reason)?;
+        *limit = usize::try_from(signed)
+            .ok()
+            .filter(|limit| *limit > 0)
+            .ok_or_else(|| invalid(input, &value, reason))?;
+        public_record(input, key, &value, *limit, description);
+    } else {
+        public_default(input, key, *limit, description);
+    }
     Ok(())
 }
 

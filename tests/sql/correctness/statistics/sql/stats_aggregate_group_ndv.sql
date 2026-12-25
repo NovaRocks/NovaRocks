@@ -27,7 +27,7 @@ ANALYZE ${case_db}.oq12_stats_group;
 -- @explain_contains=HASH AGGREGATE
 -- @explain_contains=group by: [a, b]
 -- @explain_contains=oq12_stats_group
--- @explain_not_contains=stats={rows=1}
+-- @explain_not_contains=Estimates: {rows: 1 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT a, b, SUM(v) AS total_v
 FROM ${case_db}.oq12_stats_group
 GROUP BY a, b;

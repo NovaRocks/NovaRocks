@@ -565,6 +565,13 @@ impl QueryControlService {
             .ok_or(QueryControlError::ClientQueryLifecycleUnavailable)
     }
 
+    /// What the optimizer rules of this process cost since startup.
+    pub fn optimizer_rule_totals(
+        &self,
+    ) -> Result<&crate::optimizer_rules::OptimizerRuleTotals, QueryControlError> {
+        Ok(self.client_query_lifecycle()?.optimizer_rule_totals())
+    }
+
     pub fn statement_execution_writer(
         &self,
         statement: StatementToken,

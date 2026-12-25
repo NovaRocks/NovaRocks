@@ -1129,6 +1129,7 @@ fn cost_options_weights_drive_total_cost() {
         cpu_cost: 1.0,
         memory_cost: 2.0,
         network_cost: 3.0,
+        ..Default::default()
     };
 
     assert_eq!(estimate.total_with_options(&options), 321.0);
@@ -1146,6 +1147,7 @@ fn cost_options_clamp_invalid_weights() {
         cpu_cost: 1.0,
         memory_cost: 2.0,
         network_cost: 3.0,
+        ..Default::default()
     };
 
     let total = estimate.total_with_options(&options);
@@ -1160,11 +1162,13 @@ fn weighted_total_is_linear_over_sanitized_cost_addition() {
         cpu_cost: 10.0,
         memory_cost: f64::NAN,
         network_cost: 4.0,
+        ..Default::default()
     };
     let b = CostEstimate {
         cpu_cost: 3.0,
         memory_cost: 7.0,
         network_cost: -1.0,
+        ..Default::default()
     };
 
     let sum_total = a.add_sanitized(&b).total_with_options(&options);
@@ -1616,4 +1620,212 @@ fn build_sizes_keep_filter_cost_separate_from_grounded_rows() {
         assert!((safe_compute_size(&build) - cost_bytes).abs() < 1e-6);
         assert!((grounded_bytes(&build).unwrap() - expected).abs() < 1e-6);
     }
+}
+
+/// Every dedicated formula, plus operators that share the generic one.
+fn costed_operators() -> Vec<(&'static str, Operator, usize, bool)> {
+    let predicate = ScalarArena::new().intern(
+        ScalarNode::ColumnRef(ColumnId::new_for_test(1)),
+        novarocks_scalar_types::FunctionValueType::new(arrow::datatypes::DataType::Boolean, false),
+    );
+    let mut filtered_scan = scan_op();
+    let Operator::PhysicalScan(scan) = &mut filtered_scan else {
+        unreachable!()
+    };
+    scan.predicates = vec![predicate];
+    let aggregate = |mode| {
+        Operator::PhysicalHashAggregate(PhysicalHashAggregateOp {
+            mode,
+            group_by: vec![],
+            aggregates: vec![],
+            output_layout: AggregateOutputLayout::new(vec![], vec![]),
+            output_columns: vec![],
+            state_inputs: vec![],
+        })
+    };
+    let distribution = |spec| Operator::PhysicalDistribution(PhysicalDistributionOp { spec });
+    let limit = LimitOp {
+        limit: Some(5),
+        offset: None,
+    };
+    let topn = |limit| {
+        Operator::PhysicalTopN(TopNOp {
+            items: vec![],
+            limit,
+            offset: None,
+            phase: TopNPhase::Final,
+            is_split: false,
+        })
+    };
+    let dedicated = [
+        ("scan", scan_op(), 0),
+        ("filtered scan", filtered_scan, 0),
+        (
+            "filter",
+            Operator::PhysicalFilter(FilterOp { predicate }),
+            1,
+        ),
+        (
+            "project",
+            Operator::PhysicalProject(ProjectOp {
+                items: vec![],
+                output_qualifier: None,
+            }),
+            1,
+        ),
+        (
+            "sort",
+            Operator::PhysicalSort(SortOp {
+                items: vec![],
+                analytic_partition_exprs: vec![],
+                partition_limit: None,
+                topn_type: None,
+            }),
+            1,
+        ),
+        ("topn", topn(Some(5)), 1),
+        ("unlimited topn", topn(None), 1),
+        ("limit", Operator::PhysicalLimit(limit), 1),
+        ("hash join", hash_cost_op(false), 2),
+        ("hash join with residual", hash_cost_op(true), 2),
+        (
+            "nested loop join",
+            Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
+                join_type: JoinKind::Inner,
+                condition: None,
+            }),
+            2,
+        ),
+        ("single aggregate", aggregate(AggMode::Single), 1),
+        ("local aggregate", aggregate(AggMode::Local), 1),
+        ("global aggregate", aggregate(AggMode::Global), 1),
+        ("gather", distribution(DistributionSpec::Gather), 1),
+        ("broadcast", distribution(DistributionSpec::Broadcast), 1),
+    ];
+    let generic = [
+        (
+            "values",
+            Operator::PhysicalValues(ValuesOp {
+                rows: vec![],
+                columns: vec![],
+            }),
+            0,
+        ),
+        (
+            "window",
+            Operator::PhysicalWindow(WindowOp {
+                window_exprs: vec![],
+                output_columns: vec![],
+            }),
+            1,
+        ),
+        (
+            "union",
+            Operator::PhysicalUnion(UnionOp {
+                all: true,
+                output_columns: vec![],
+                child_output_columns: vec![],
+            }),
+            2,
+        ),
+        (
+            "cte anchor",
+            Operator::PhysicalCTEAnchor(CTEAnchorOp { cte_id: 1 }),
+            2,
+        ),
+    ];
+    dedicated
+        .into_iter()
+        .map(|(name, op, inputs)| (name, op, inputs, true))
+        .chain(
+            generic
+                .into_iter()
+                .map(|(name, op, inputs)| (name, op, inputs, false)),
+        )
+        .collect()
+}
+
+/// A formula that starts to read another row count, without declaring it,
+/// would print a placeholder as if it were an estimate.
+#[test]
+fn a_cost_is_unknown_exactly_when_a_row_count_it_reads_has_no_base() {
+    let options = CostOptions::default();
+    let dimensions = |cost: &CostEstimate| {
+        [
+            (cost.cpu_cost, cost.known.cpu),
+            (cost.memory_cost, cost.known.memory),
+            (cost.network_cost, cost.known.network),
+        ]
+    };
+    for (name, op, inputs, exact) in costed_operators() {
+        for alternative in [
+            PropertyAlternativeKind::ShuffleJoin,
+            PropertyAlternativeKind::BroadcastJoin,
+        ] {
+            let evaluate = |statistics: &[Statistics]| {
+                let inputs = statistics[1..].iter().collect::<Vec<_>>();
+                dimensions(&compute_cost_estimate(&join_input(
+                    &op,
+                    &statistics[0],
+                    &inputs,
+                    &alternative,
+                    &options,
+                )))
+            };
+            // The operator's own output first, then its inputs.
+            let base = [1_000.0, 2_000.0, 3_000.0][..=inputs]
+                .iter()
+                .map(|rows| stats(*rows, 9.0))
+                .collect::<Vec<_>>();
+            let expected = evaluate(&base);
+            assert!(expected.iter().all(|(_, known)| *known), "{name}");
+            for changed in 0..base.len() {
+                let mut grown = base.clone();
+                grown[changed] = stats(base[changed].output_row_count * 7.0, 9.0);
+                let grown = evaluate(&grown);
+                let mut missing = base.clone();
+                missing[changed].grounded_rows =
+                    crate::optimizer::statistics::GroundedRows::MissingBase;
+                let missing = evaluate(&missing);
+                for (dimension, (before, _)) in expected.iter().enumerate() {
+                    let read = grown[dimension].0 != *before;
+                    assert_eq!(missing[dimension].0, *before, "{name} keeps its numbers");
+                    assert!(
+                        !(read && missing[dimension].1),
+                        "{name}: dimension {dimension} reads row count {changed}"
+                    );
+                    assert!(
+                        !exact || read || missing[dimension].1,
+                        "{name}: dimension {dimension} does not read row count {changed}"
+                    );
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn frozen_file_bytes_ground_a_scan_without_a_row_count() {
+    use crate::optimizer::stats_input::{OptimizerStatsInput, QueryStatsSnapshot, StatsRef};
+    let mut op = two_column_scan_op(None);
+    let Operator::PhysicalScan(scan) = &mut op else {
+        unreachable!()
+    };
+    scan.stats_ref = Some(StatsRef::new(3));
+    let mut query_stats = QueryStatsSnapshot::empty();
+    query_stats.set_file_bytes(StatsRef::new(3), 4_096);
+    let input = OptimizerStatsInput::from_query_stats(&query_stats);
+    let mut own = stats(10.0, 8.0);
+    own.grounded_rows = crate::optimizer::statistics::GroundedRows::MissingBase;
+    let estimate = compute_cost_estimate(&CostInput {
+        op: &op,
+        own_stats: &own,
+        child_stats: &[],
+        alt_kind: &PropertyAlternativeKind::Default,
+        scalars: None,
+        stats_input: Some(&input),
+        options: &CostOptions::default(),
+    });
+    assert_eq!(estimate.cpu_cost, 4_096.0);
+    assert!(estimate.known.cpu);
 }

@@ -677,6 +677,7 @@ fn explore_finds_join_pushdown_after_project_pushdown() {
             request: crate::optimizer::test_optimizer_control(),
             deadline: Instant::now() + Duration::from_secs(5),
         },
+        &crate::compiler::rule_statistics::RuleRecorder::default(),
     )
     .expect("explore should finish");
 
@@ -738,6 +739,7 @@ fn project_then_join_pushdown_stays_hash_join_implementable() {
             request: crate::optimizer::test_optimizer_control(),
             deadline: Instant::now() + Duration::from_secs(5),
         },
+        &crate::compiler::rule_statistics::RuleRecorder::default(),
     )
     .expect("explore should finish");
     crate::optimizer::implement(
@@ -745,6 +747,7 @@ fn project_then_join_pushdown_stays_hash_join_implementable() {
         &crate::optimizer::cascades_rules::all_implementation_rules(),
         &options,
         crate::optimizer::test_optimizer_control(),
+        &crate::compiler::rule_statistics::RuleRecorder::default(),
     )
     .expect("implementation should finish");
     assert!(

@@ -181,11 +181,9 @@ pub fn execution_golden(step: &SqlStep, execution: &QueryExecution) -> Result<Go
     } else {
         crate::golden::execution::blocks_from_results(&execution.typed_results)?
     };
-    if step.meta.normalize_explain_timing {
-        for block in &mut blocks {
-            if let crate::golden::Block::Typed { rows, .. } = block {
-                *rows = normalize_explain_timing_rows(rows);
-            }
+    for block in &mut blocks {
+        if let crate::golden::Block::Typed { rows, .. } = block {
+            *rows = normalize_explain_output_rows(step, rows);
         }
     }
     let section = crate::golden::Section {
@@ -286,11 +284,6 @@ pub fn verify_text_assertions(step: &SqlStep, execution: &QueryExecution) -> (bo
     }
     if let Err(reason) = verify_result_rows(&step.meta, &execution.header, &execution.rows) {
         return (false, reason);
-    }
-    if let Some(contract) = &step.meta.query_stats_contract
-        && let Err(error) = contract.verify(&step.sql, haystack)
-    {
-        return (false, format!("query stats contract failed: {error:#}"));
     }
     (true, String::new())
 }
@@ -642,10 +635,61 @@ pub fn normalize_explain_timing_rows(rows: &[Vec<String>]) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// Replace the sizes and costs of one plan estimate line with `<SIZE>` and
+/// `<COST>`, keeping the row count and every `?`.
+///
+/// Row widths come from the data files a table was written with, and exchange
+/// costs also depend on the number of nodes the plan is priced for, so these
+/// numbers change with the environment while the plan stays the same. A line
+/// that departs from the format in any way passes through verbatim, which
+/// makes the comparison fail instead of hiding the change.
+pub fn normalize_explain_estimates_cell(cell: &str) -> String {
+    use std::sync::OnceLock;
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        let number = r"\d+(?:\.\d{2})?[kMGTPE]?";
+        Regex::new(&format!(
+            r"^(\s*(?:Estimates|Reorder joins cost ): \{{rows: (?:\?|\d+)) \((\?|{number}B)\), cpu: (\?|{number}), memory: (\?|{number}B), network: (\?|{number}B)\}}$"
+        ))
+        .expect("static regex compiles")
+    });
+    let Some(caps) = re.captures(cell) else {
+        return cell.to_string();
+    };
+    let mask = |index: usize, token: &'static str| match &caps[index] {
+        "?" => "?",
+        _ => token,
+    };
+    format!(
+        "{} ({}), cpu: {}, memory: {}, network: {}}}",
+        &caps[1],
+        mask(2, "<SIZE>"),
+        mask(3, "<COST>"),
+        mask(4, "<COST>"),
+        mask(5, "<COST>"),
+    )
+}
+
+/// The form of a step's own output that is recorded and compared.
+///
+/// Only actual output takes this path. A recorded result that still holds a
+/// size or a cost must fail to compare.
+pub fn normalize_explain_output_rows(step: &SqlStep, rows: &[Vec<String>]) -> Vec<Vec<String>> {
+    let mut rows = rows.to_vec();
+    if step.meta.normalize_explain_timing {
+        rows = normalize_explain_timing_rows(&rows);
+    }
+    if !step.meta.exact_explain_estimates {
+        for cell in rows.iter_mut().flatten() {
+            *cell = normalize_explain_estimates_cell(cell);
+        }
+    }
+    rows
+}
+
 pub fn step_allows_missing_expected_result(step: &SqlStep) -> bool {
     step.meta.has_error_expectation()
         || step.meta.skip_result_check
-        || step.meta.query_stats_contract.is_some()
         || !step.meta.result_contains.is_empty()
         || !step.meta.result_contains_any.is_empty()
         || !step.meta.result_not_contains.is_empty()
@@ -879,6 +923,41 @@ mod normalize_explain_tests {
             "Planning: <MS> ms / Execution: <MS> ms / Rows: 42"
         );
     }
+
+    #[test]
+    fn estimates_keep_rows_and_unknown_values() {
+        for (actual, recorded) in [
+            (
+                "    Estimates: {rows: 1000 (9.77kB), cpu: 16M, memory: 500B, network: 9.77kB}",
+                "    Estimates: {rows: 1000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}",
+            ),
+            (
+                "Estimates: {rows: ? (?), cpu: ?, memory: 0B, network: 0B}",
+                "Estimates: {rows: ? (?), cpu: ?, memory: <COST>, network: <COST>}",
+            ),
+            (
+                "  Reorder joins cost : {rows: 2 (18B), cpu: 1.50k, memory: 9B, network: ?}",
+                "  Reorder joins cost : {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: ?}",
+            ),
+        ] {
+            assert_eq!(normalize_explain_estimates_cell(actual), recorded);
+        }
+    }
+
+    #[test]
+    fn estimates_of_another_format_stay_verbatim() {
+        for cell in [
+            "Estimates: {rows: 1000 (9.77kB), cpu: 16MB, memory: 500B, network: 9.77kB}",
+            "Estimates: {rows: 1,000 (9.77kB), cpu: 16M, memory: 500B, network: 9.77kB}",
+            "Estimates: {rows: 1000 (9.8kB), cpu: 16M, memory: 500B, network: 9.77kB}",
+            "Estimates: {rows: 1000 (9.77kB), cpu: 16M, memory: 500B, network: 9.77kB} x",
+            "SCAN Estimates: {rows: 1 (9B), cpu: 9, memory: 0B, network: 0B}",
+            "Estimates : {rows: 1 (9B), cpu: 9, memory: 0B, network: 0B}",
+            "Reorder joins cost: {rows: 1 (9B), cpu: 9, memory: 0B, network: 0B}",
+        ] {
+            assert_eq!(normalize_explain_estimates_cell(cell), cell);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1008,37 +1087,6 @@ mod expected_error_code_result_classification_tests {
             assert!(!step_allows_missing_expected_result(&step));
             assert!(step_requires_recorded_result(&step));
         }
-    }
-
-    #[test]
-    fn typed_query_stats_assertion_is_enforced_before_skipped_record_comparison() {
-        let json = r#"{"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","policy":"AUTOMATIC","build_side":"right","build_bytes":90,"grounded_bytes":90,"limit_bytes":104857600,"costing_workers":3}}"#;
-        let step = SqlStep {
-            query_number: 1,
-            sql: "EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'  SELECT 1".to_string(),
-            meta: crate::types::QueryMeta {
-                skip_result_check: true,
-                query_stats_contract: Some(
-                    crate::query_stats_contract::QueryStatsContract::parse(json).unwrap(),
-                ),
-                ..Default::default()
-            },
-        };
-        let mut execution = QueryExecution {
-            shell_result: None,
-            result_statements: Vec::new(),
-            typed_results: Vec::new(),
-            header: vec!["EXPLAIN".to_string()],
-            rows: vec![],
-            text_output: "7:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible bcast[verdict=feasible, policy=AUTOMATIC, build_side=right, build_bytes=90, grounded_bytes=90, limit_bytes=104857600, costing_workers=3]".to_string(),
-            elapsed: std::time::Duration::ZERO,
-        };
-        assert!(verify_text_assertions(&step, &execution).0);
-        execution.text_output = execution
-            .text_output
-            .replace("grounded_bytes=90", "grounded_bytes=89");
-        assert!(!verify_text_assertions(&step, &execution).0);
-        assert!(step_allows_missing_expected_result(&step));
     }
 
     fn analyze_jobs(rows: &[[&str; 4]]) -> QueryExecution {

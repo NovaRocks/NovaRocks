@@ -132,6 +132,7 @@ enum ReadPreparedKind {
         options: Arc<crate::query_execution::contract::ResolvedQueryOptions>,
     },
     Profile {
+        level: ExplainLevel,
         parts: crate::query_execution::internal_consumer::profile::PreparedProfileComputationParts,
         plan: Arc<novarocks_physical_plan::PhysicalPlan>,
         annotations: Arc<[novarocks_sql::compiler::SqlDisplayAnnotation]>,
@@ -677,7 +678,13 @@ impl PlanningCpuOriginal {
             .freeze_root_output(root_output)
             .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?;
         let profile = matches!(input.purpose, ReadEncodingPurpose::Profile(_)).then(|| {
+            let novarocks_sql::compiler::SqlDisplayIntent::Explain { level, .. } =
+                candidate.display_intent()
+            else {
+                unreachable!("a profiled plan was compiled for EXPLAIN ANALYZE")
+            };
             (
+                level,
                 Arc::clone(candidate.plan()),
                 candidate.display_annotations().to_vec().into(),
             )
@@ -763,8 +770,9 @@ impl PlanningCpuOriginal {
                 let parts = crate::query_execution::internal_consumer::profile::prepare_profile_computation_parts(
                     description, novarocks_query::api::PlanSeal::Version(input.version), options,
                 ).map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?;
-                let (plan, annotations) = profile.expect("original Profile snapshot");
+                let (level, plan, annotations) = profile.expect("original Profile snapshot");
                 ReadPreparedKind::Profile {
+                    level,
                     parts,
                     plan,
                     annotations,
@@ -1186,6 +1194,7 @@ impl CoordinatorPlanningCpuSource {
             Err(error) => Err(error),
             Ok(parts) => {
                 let ReadPreparedKind::Profile {
+                    level,
                     parts: profile_parts,
                     plan,
                     annotations,
@@ -1215,7 +1224,7 @@ impl CoordinatorPlanningCpuSource {
                     Err(error) => Err(CoordinatorQueryCompilerError::Engine(error.to_string())),
                     Ok(()) => {
                         let (computation, output) = body.profile_received.take().unwrap();
-                        let completion = crate::query_execution::completion::PreparedQueryCompletion::completed_profile(plan, annotations, planning_started_at.elapsed(), std::time::Instant::now(), control);
+                        let completion = crate::query_execution::completion::PreparedQueryCompletion::completed_profile(level, plan, annotations, planning_started_at.elapsed(), std::time::Instant::now(), control);
                         body.ready_profile = Some(Box::new(crate::query::compiler::PreparedAsyncProfile { computation: Some(computation), output, completion }));
                         Ok(())
                     }

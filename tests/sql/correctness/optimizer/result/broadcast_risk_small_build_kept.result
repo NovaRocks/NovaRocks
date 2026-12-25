@@ -15,10 +15,13 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:PROJECT [count(*)] stats={rows=1}
-  1:HASH AGGREGATE (GLOBAL) stats={rows=1}
+0:PROJECT [count(*)]
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:HASH AGGREGATE (GLOBAL)
+      Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     aggregations: count(*)
-    2:GATHER stats={rows=1}
+    2:GATHER
+        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -27,17 +30,21 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-3:HASH AGGREGATE (LOCAL) stats={rows=1}
+3:HASH AGGREGATE (LOCAL)
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   aggregations: count()
-  4:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible stats={rows=1015}
-    5:SCAN ${case_db}.probe_1m (alias=p) stats={rows=1000000}
+  4:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k])
+      Estimates: {rows: 1015 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    5:SCAN ${case_db}.probe_1m (alias=p)
+        Estimates: {rows: 1000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
          TABLE: ${case_db}.probe_1m
          connector-filter scan=cr0 disposition=pruning-only
            connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
          columns: k
          min-max stats
          predicates: p.k IS NOT NULL
-    6:BROADCAST EXCHANGE stats={rows=1000}
+    6:BROADCAST EXCHANGE
+        Estimates: {rows: 1000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -46,7 +53,8 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: BROADCAST
-7:SCAN ${case_db}.build_1000 (alias=b) stats={rows=1000}
+7:SCAN ${case_db}.build_1000 (alias=b)
+    Estimates: {rows: 1000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.build_1000
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true

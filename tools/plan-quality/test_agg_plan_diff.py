@@ -28,9 +28,11 @@ from agg_plan_diff import agg_counts  # noqa: E402
 
 NR_EXPLAIN = """
 PLAN FRAGMENT 0
-  HASH AGGREGATE (GLOBAL) stats={rows=3}
+  HASH AGGREGATE (GLOBAL)
+      Estimates: {rows: 3 (27B), cpu: 27, memory: 27B, network: 0B}
     HASH EXCHANGE (source: ShuffleAgg)
-      HASH AGGREGATE (LOCAL) stats={rows=3}
+      HASH AGGREGATE (LOCAL)
+          Estimates: {rows: 3 (27B), cpu: 27, memory: 27B, network: 0B}
         OLAP SCAN (t)
 """
 

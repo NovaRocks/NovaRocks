@@ -1268,6 +1268,7 @@ fn rewrite_filter_factors_repeated_predicate_subexpr() {
         cpu_cost: 1.0,
         memory_cost: 2.0,
         network_cost: 3.0,
+        ..Default::default()
     };
     let child = OptimizedOperatorNode {
         op: Operator::PhysicalValues(ValuesOp {
@@ -1292,7 +1293,7 @@ fn rewrite_filter_factors_repeated_predicate_subexpr() {
         },
         explain_stats: OptimizerExplainStats {
             cost_estimate: Some(stale_filter_estimate.clone()),
-            broadcast_decision: None,
+            reorder_cost: Some(stale_filter_estimate.clone()),
         },
         output_columns: vec![output_column(101, "a"), output_column(102, "b")],
         execution_props: PlanExecutionProps::default(),
@@ -1353,6 +1354,9 @@ fn rewrite_filter_factors_repeated_predicate_subexpr() {
         estimate.cpu_cost > 0.0 || estimate.memory_cost > 0.0,
         "rewritten filter explain cost should be non-zero, got {estimate:?}"
     );
+    // The cumulative cost is a fact of the search and is not computed again.
+    let cumulative = node.explain_stats.reorder_cost.as_ref().unwrap();
+    assert_eq!(cumulative.cpu_cost, stale_filter_estimate.cpu_cost);
 }
 
 #[test]
@@ -2187,8 +2191,6 @@ fn rewrite_join_factors_right_only_hash_join_condition_expr_to_right_child() {
         execution_props: PlanExecutionProps::default(),
     };
 
-    use crate::optimizer::cost::{BroadcastBasis, BroadcastDecision, CostOptions};
-    let options = CostOptions::default();
     let build = &mut node.children[1].stats;
     build.output_row_count = 10.;
     build.grounded_rows = crate::optimizer::statistics::GroundedRows::known(10.);
@@ -2199,14 +2201,6 @@ fn rewrite_join_factors_right_only_hash_join_condition_expr_to_right_child() {
             crate::optimizer::statistics::ColumnStatistic::for_type(&DataType::Int64),
         );
     }
-    let decision = BroadcastDecision::new(
-        BroadcastBasis::Eligible,
-        crate::optimizer::operator::HashJoinBuildSide::Right,
-        build,
-        &options,
-    );
-    assert_eq!(decision.grounded_bytes, Some(180.));
-    node.explain_stats.broadcast_decision = Some(decision);
     super::rewrite_node(
         &mut node,
         &mut arena,
@@ -2226,7 +2220,6 @@ fn rewrite_join_factors_right_only_hash_join_condition_expr_to_right_child() {
         .find(|item| item.output_name == "__cse_0")
         .expect("right CSE item")
         .output_column_id;
-    assert_eq!(node.explain_stats.broadcast_decision, Some(decision));
     let stats = &node.children[1].stats;
     assert_eq!(stats.row_layout.last(), Some(&cse_column));
     assert_eq!(stats.column_statistics[&cse_column].row_size(), 9.);

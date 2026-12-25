@@ -91,7 +91,9 @@ fn check(constraint: Constraint, value: &SessionPropertyValue) -> Result<(), Str
             Constraint::JoinReordering => "Expected NONE, ELIMINATE_CROSS_JOINS, or AUTOMATIC",
             Constraint::ReorderedJoins => "Expected an integer from 2 to 62",
             Constraint::OptimizerRules => "Expected a comma-separated list of optimizer rules",
-            Constraint::ExplainDetail => "Expected NORMAL, VERBOSE, COSTS, CONTRACT, LOGICAL, LOGICAL_VERBOSE, or LOGICAL_COSTS",
+            Constraint::ExplainDetail => {
+                "Expected NORMAL, VERBOSE, CONTRACT, LOGICAL, or LOGICAL_VERBOSE"
+            }
             _ => "Value must be non-negative",
         }
         .into())

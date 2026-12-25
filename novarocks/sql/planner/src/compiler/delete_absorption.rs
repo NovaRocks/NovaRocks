@@ -30,6 +30,7 @@ use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use super::completion::connector_relation_need_from_sql_scan;
 use super::completion_driver::connector_columns;
 use super::completion_predicate::lower_delete_connector_predicates;
+use super::rule_statistics::RuleRecorder;
 use super::{
     CompileNeedId, ConnectorReadNeed, ConnectorReadRelationNeed, ConnectorReadVersionNeed,
     SqlAnalyzedQuery, SqlCompileControl, SqlCompileError,
@@ -91,8 +92,12 @@ impl SqlAnalyzedQuery {
         rewrite.set_sealed_functions(Arc::clone(&self.sealed_functions));
         rewrite.set_scalar_arena(Rc::clone(&arena));
         rewrite.set_column_ref_factory(Rc::new(RefCell::new(self.factory.clone())));
+        let recorder = RuleRecorder::default();
+        rewrite.set_rule_recorder(&recorder);
         let folded = RewritePipeline::from_stages(vec![query_constant_fold_stage()])
-            .rewrite(plan, &mut rewrite)?;
+            .rewrite(plan, &mut rewrite);
+        recorder.hand_over(control.rule_statistics_observer().map(Arc::as_ref));
+        let folded = folded?;
         let arena = arena.borrow();
         let Some(predicate) = selection(&folded) else {
             return Ok(DeleteAbsorption::RowLevel);

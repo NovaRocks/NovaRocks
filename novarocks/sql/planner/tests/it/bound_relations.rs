@@ -257,7 +257,7 @@ fn broadcast_join(cost_estimation_worker_count: Option<i32>) -> SqlCompilation {
         ..Default::default()
     };
     bind(
-        "SELECT a.x FROM orders a JOIN orders b ON a.x = b.x",
+        "SELECT a.x FROM orders a JOIN TABLE(sequence(1, 10)) AS b(x) ON a.x = b.x",
         settings,
     )
     .unwrap()
@@ -265,27 +265,26 @@ fn broadcast_join(cost_estimation_worker_count: Option<i32>) -> SqlCompilation {
 
 #[test]
 fn the_worker_count_stated_after_binding_is_the_one_joins_are_costed_for() {
+    // Ten rows of nine bytes reach every worker.
     for (session, stated, expected) in [
-        (None, NonZeroU32::new(7), 7),
-        (Some(5), NonZeroU32::new(7), 5),
-        (None, None, 3),
+        (None, NonZeroU32::new(7), "network: 630B}"),
+        (Some(5), NonZeroU32::new(7), "network: 450B}"),
+        (None, None, "network: 270B}"),
     ] {
         let compilation = broadcast_join(session)
             .with_worker_count(OptimizerWorkerCount::new(stated))
             .unwrap();
         let completed = plan(compilation);
-        let decision = completed
+        let estimates: Vec<_> = completed
             .plan()
             .annotations()
             .iter()
-            .find(|annotation| annotation.key.as_ref() == "optimizer.broadcast")
-            .expect("a broadcast join records what it was costed for");
+            .filter(|annotation| annotation.key.as_ref() == "optimizer.estimates")
+            .map(|annotation| annotation.value.as_ref())
+            .collect();
         assert!(
-            decision
-                .value
-                .ends_with(&format!("costing_workers={expected}")),
-            "{}",
-            decision.value
+            estimates.iter().any(|text| text.ends_with(expected)),
+            "{estimates:?}"
         );
     }
 }

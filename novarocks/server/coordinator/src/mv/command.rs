@@ -666,11 +666,14 @@ mod tests {
             registry
                 .prepare_sql(
                     "novarocks_explain_detail",
-                    SessionPropertyValue::Varchar("LOGICAL_COSTS".into()),
+                    SessionPropertyValue::Varchar("LOGICAL_VERBOSE".into()),
                 )
                 .unwrap(),
         );
-        assert_eq!(refresh_explain_level(&inputs).unwrap(), ExplainLevel::Costs);
+        assert_eq!(
+            refresh_explain_level(&inputs).unwrap(),
+            ExplainLevel::Verbose
+        );
         inputs.insert(
             registry
                 .prepare_sql(

@@ -38,7 +38,13 @@ SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- PushTopNThroughJoin caps the preserved-side input before the LEFT JOIN, so
 -- the join cardinality estimate is bounded by the pushed TopN limit.
--- @explain_contains=HASH JOIN (BROADCAST, LEFT OUTER, eq: [l.id = r.id]) bcast_verdict=feasible stats={rows=4}
+EXPLAIN
+SELECT l.id, l.score, r.payload
+FROM ${case_db}.topn_outer_result_left l
+LEFT JOIN ${case_db}.topn_outer_result_right r ON l.id = r.id
+ORDER BY l.score ASC, l.id ASC
+LIMIT 4;
+
 SELECT l.id, l.score, r.payload
 FROM ${case_db}.topn_outer_result_left l
 LEFT JOIN ${case_db}.topn_outer_result_right r ON l.id = r.id

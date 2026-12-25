@@ -1139,6 +1139,19 @@ mod product_failure_tests {
     }
 
     #[test]
+    fn product_failure_keeps_the_complete_text_of_an_optimizer_timeout() {
+        let (cause, text) = crate::fixtures::facts::optimizer_timeout();
+        let selected = product_error(
+            MvProductError::new(MvProductErrorKind::Unavailable, "domain failed")
+                .with_original_failure(cause),
+        );
+        assert_eq!(
+            novarocks_query::execution_error::optimizer_timeout_message(&selected),
+            Some(text)
+        );
+    }
+
+    #[test]
     fn product_failure_keeps_original_domain_and_real_compile_sidecar() {
         let cause = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
             "original MV Root budget",

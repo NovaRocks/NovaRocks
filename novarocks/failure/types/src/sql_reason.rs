@@ -27,6 +27,9 @@ pub const MERGE_TARGET_ROW_MULTIPLE_MATCHES: FailureReason =
     FailureReason::new(domain::SQL, NonZeroU16::new(15).unwrap());
 pub const UPDATE_TARGET_ROW_MULTIPLE_MATCHES: FailureReason =
     FailureReason::new(domain::SQL, NonZeroU16::new(16).unwrap());
+/// The optimizer used up its own time limit, not the one of the statement.
+pub const OPTIMIZER_TIMEOUT: FailureReason =
+    FailureReason::new(domain::SQL, NonZeroU16::new(17).unwrap());
 
 /// Closed vocabulary permitted on a planner-declared keyed row assertion.
 pub const fn row_match_violation_from_code(code: u32) -> Option<FailureReason> {

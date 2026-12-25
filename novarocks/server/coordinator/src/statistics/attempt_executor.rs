@@ -390,6 +390,7 @@ impl StatisticsState {
                         self.execution.optimizer_settings().clone(),
                         self.execution.sql_semantics().clone(),
                     )
+                    .with_rule_statistics_of(&self.execution)
                     .with_result_capacity(capacity)
                     .map_err(service_error)?;
                     #[cfg(novarocks_dev_controls)]

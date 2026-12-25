@@ -16,10 +16,13 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:PROJECT [count(*)] stats={rows=1}
-  1:HASH AGGREGATE (GLOBAL) stats={rows=1}
+0:PROJECT [count(*)]
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:HASH AGGREGATE (GLOBAL)
+      Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     aggregations: count(*)
-    2:GATHER stats={rows=1}
+    2:GATHER
+        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -28,13 +31,19 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-3:HASH AGGREGATE (LOCAL) stats={rows=1}
+3:HASH AGGREGATE (LOCAL)
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   aggregations: count()
-  4:HASH JOIN (BROADCAST, INNER, eq: [a.v = c.v]) bcast_verdict=feasible stats={rows=3}
-    5:PROJECT [a.v] stats={rows=3}
-      6:PROJECT [a.v] stats={rows=3}
-        7:HASH JOIN (BROADCAST, INNER, eq: [a.k = b.k]) bcast_verdict=feasible stats={rows=3}
-          8:SCAN ${case_db}.ra (alias=a) stats={rows=3}
+  4:HASH JOIN (BROADCAST, INNER, eq: [a.v = c.v])
+      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    5:PROJECT [a.v]
+        Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      6:PROJECT [a.v]
+          Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        7:HASH JOIN (BROADCAST, INNER, eq: [a.k = b.k])
+            Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+          8:SCAN ${case_db}.ra (alias=a)
+              Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
                TABLE: ${case_db}.ra
                connector-filter scan=cr0 disposition=pruning-only
                  connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
@@ -42,8 +51,10 @@ PLAN FRAGMENT 1
                columns: k, v
                min-max stats
                predicates: a.k IS NOT NULL AND a.v IS NOT NULL
-          9:BROADCAST EXCHANGE stats={rows=3}
-    10:BROADCAST EXCHANGE stats={rows=3}
+          9:BROADCAST EXCHANGE
+              Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    10:BROADCAST EXCHANGE
+        Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -52,7 +63,8 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 9
     PARTITION: BROADCAST
-11:SCAN ${case_db}.customer_demographics (alias=b) stats={rows=3}
+11:SCAN ${case_db}.customer_demographics (alias=b)
+    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.customer_demographics
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
@@ -67,10 +79,14 @@ PLAN FRAGMENT 3
   STREAM DATA SINK
     EXCHANGE ID: 10
     PARTITION: BROADCAST
-12:PROJECT [c.v] stats={rows=3}
-  13:PROJECT [c.v] stats={rows=3}
-    14:HASH JOIN (BROADCAST, INNER, eq: [c.k = d.k]) bcast_verdict=feasible stats={rows=3}
-      15:SCAN ${case_db}.ra (alias=c) stats={rows=3}
+12:PROJECT [c.v]
+    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  13:PROJECT [c.v]
+      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    14:HASH JOIN (BROADCAST, INNER, eq: [c.k = d.k])
+        Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      15:SCAN ${case_db}.ra (alias=c)
+          Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
            TABLE: ${case_db}.ra
            connector-filter scan=cr2 disposition=pruning-only
              connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
@@ -78,7 +94,8 @@ PLAN FRAGMENT 3
            columns: k, v
            min-max stats
            predicates: c.k IS NOT NULL AND c.v IS NOT NULL
-      16:BROADCAST EXCHANGE stats={rows=3}
+      16:BROADCAST EXCHANGE
+          Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 4
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -87,7 +104,8 @@ PLAN FRAGMENT 4
   STREAM DATA SINK
     EXCHANGE ID: 16
     PARTITION: BROADCAST
-17:SCAN ${case_db}.customer_demographics (alias=d) stats={rows=3}
+17:SCAN ${case_db}.customer_demographics (alias=d)
+    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.customer_demographics
      connector-filter scan=cr3 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
@@ -107,10 +125,13 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:PROJECT [count(*)] stats={rows=1}
-  1:HASH AGGREGATE (GLOBAL) stats={rows=1}
+0:PROJECT [count(*)]
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:HASH AGGREGATE (GLOBAL)
+      Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     aggregations: count(*)
-    2:GATHER stats={rows=1}
+    2:GATHER
+        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -119,17 +140,21 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-3:HASH AGGREGATE (LOCAL) stats={rows=1}
+3:HASH AGGREGATE (LOCAL)
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   aggregations: count()
-  4:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible stats={rows=3}
-    5:SCAN ${case_db}.rf_x_probe (alias=p) stats={rows=100000}
+  4:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k])
+      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    5:SCAN ${case_db}.rf_x_probe (alias=p)
+        Estimates: {rows: 100000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
          TABLE: ${case_db}.rf_x_probe
          connector-filter scan=cr0 disposition=pruning-only
            connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
          columns: k
          min-max stats
          predicates: p.k IS NOT NULL
-    6:BROADCAST EXCHANGE stats={rows=3}
+    6:BROADCAST EXCHANGE
+        Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -138,7 +163,8 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: BROADCAST
-7:SCAN ${case_db}.rf_x_build (alias=b) stats={rows=3}
+7:SCAN ${case_db}.rf_x_build (alias=b)
+    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.rf_x_build
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true

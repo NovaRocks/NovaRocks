@@ -323,29 +323,9 @@ impl CatalogSymbols {
                 *catalog = mapped.into();
             }
         }
-        // Expected errors and these metadata/plan displays own qualified object
-        // identities. Ordinary query result literals never enter this adapter.
+        // Expected errors own qualified object identities. Ordinary query result literals never enter this adapter.
         if let Some(error) = &mut meta.expect_error {
             *error = self.display(error, Display::Error)?;
-        }
-        let upper = sql.trim_start().to_ascii_uppercase();
-        let display = upper.starts_with("EXPLAIN ").then_some(Display::Explain);
-        if let Some(display) = display {
-            for value in meta
-                .result_contains
-                .iter_mut()
-                .chain(meta.result_contains_any.iter_mut())
-                .chain(meta.result_not_contains.iter_mut())
-            {
-                *value = self.display(value, display)?;
-            }
-        }
-        for value in meta
-            .explain_contains
-            .iter_mut()
-            .chain(meta.explain_not_contains.iter_mut())
-        {
-            *value = self.display(value, Display::Explain)?;
         }
         Ok(())
     }
@@ -356,7 +336,6 @@ impl CatalogSymbols {
             Display::Error => {
                 r"(?i)(\b(?:table|view)(?:\s+already\s+exists:)?\s+'?|\bdrop\s+materialized\s+view\s+)"
             }
-            Display::Explain => r"(?m)^(\s*TABLE STATS ref=[0-9]+ table=)",
             Display::MvIdentity => r"^((?:mv:)?)",
         };
         let tail = if matches!(kind, Display::MvIdentity) {
@@ -409,8 +388,6 @@ impl CatalogSymbols {
                         if header.to_ascii_lowercase().starts_with("create ") {
                             *cell = self.rewrite_source(cell)?;
                         }
-                    } else if upper.starts_with("EXPLAIN ") {
-                        *cell = self.display(cell, Display::Explain)?;
                     }
                 }
             }
@@ -421,7 +398,6 @@ impl CatalogSymbols {
 #[derive(Clone, Copy)]
 enum Display {
     Error,
-    Explain,
     MvIdentity,
 }
 pub(crate) fn quoted(sql: &str, span: Span, value: &str) -> String {
@@ -1507,23 +1483,6 @@ SET SESSION external.owned = 'owned';"#
             s.display("mv:owned.ns.target", Display::MvIdentity)
                 .unwrap(),
             format!("mv:{name}.ns.target")
-        );
-        assert_eq!(
-            s.display(
-                "TABLE STATS ref=0 table=owned.ns.t rows=10",
-                Display::Explain
-            )
-            .unwrap(),
-            format!("TABLE STATS ref=0 table={name}.ns.t rows=10")
-        );
-        assert_eq!(
-            s.display("literal 'owned.ns.t'", Display::Explain).unwrap(),
-            "literal 'owned.ns.t'"
-        );
-        assert_eq!(
-            s.display("Scalar expression: 'table=owned.ns.t'", Display::Explain)
-                .unwrap(),
-            "Scalar expression: 'table=owned.ns.t'"
         );
         let mut result = crate::types::ResultSet {
             golden: None,

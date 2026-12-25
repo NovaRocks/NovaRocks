@@ -17,7 +17,7 @@
 
 //! Public column declarations for the catalog discovery relations.
 use super::{SystemTableRegistration, SystemTableScope};
-use arrow::datatypes::DataType;
+use arrow::datatypes::{DataType, Field};
 use novarocks_catalog_types::naming::INFORMATION_SCHEMA;
 use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql::system_table::SystemTableColumn;
@@ -41,6 +41,21 @@ fn hidden_text(name: &str) -> SystemTableColumn {
 
 fn bigint(name: &str) -> SystemTableColumn {
     column(name, DataType::Int64, false)
+}
+
+fn double(name: &str) -> SystemTableColumn {
+    column(name, DataType::Float64, false)
+}
+
+fn double_map() -> DataType {
+    let entries = DataType::Struct(
+        vec![
+            Field::new("key", DataType::Float64, false),
+            Field::new("value", DataType::Float64, true),
+        ]
+        .into(),
+    );
+    DataType::Map(Arc::new(Field::new("entries", entries, false)), false)
 }
 
 fn boolean(name: &str) -> SystemTableColumn {
@@ -357,8 +372,7 @@ fn runtime(table: &str, columns: impl Into<Arc<[SystemTableColumn]>>) -> SystemT
     }
 }
 
-pub(super) fn runtime_registrations() -> [SystemTableRegistration; 2] {
-    use arrow::datatypes::Field;
+pub(super) fn runtime_registrations() -> [SystemTableRegistration; 3] {
     [
         runtime(
             "nodes",
@@ -392,6 +406,17 @@ pub(super) fn runtime_registrations() -> [SystemTableRegistration; 2] {
                 query_time("end"),
                 text("error_type"),
                 text("error_code"),
+            ],
+        ),
+        runtime(
+            "optimizer_rule_stats",
+            [
+                text("rule_name"),
+                bigint("invocations"),
+                bigint("matches"),
+                bigint("failures"),
+                double("average_time"),
+                column("time_distribution_percentiles", double_map(), false),
             ],
         ),
     ]

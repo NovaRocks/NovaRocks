@@ -84,6 +84,7 @@ pub(super) fn validate_value(
             matches!(ty, DataType::Utf8 | DataType::Utf8View)
         }
         SystemValueRef::Int64(_) => *ty == DataType::Int64,
+        SystemValueRef::Float64(_) => *ty == DataType::Float64,
         SystemValueRef::Boolean(_) => *ty == DataType::Boolean,
         SystemValueRef::TimestampMillis(_) => {
             matches!(ty, DataType::Timestamp(TimeUnit::Millisecond, _))
@@ -91,6 +92,9 @@ pub(super) fn validate_value(
         SystemValueRef::ZonedTimestamp(_) => *ty == DataType::FixedSizeBinary(14),
         SystemValueRef::Utf8List(_) => {
             matches!(ty, DataType::List(child) if matches!(child.data_type(), DataType::Utf8 | DataType::Utf8View) && !child.is_nullable())
+        }
+        SystemValueRef::Float64Map(_) => {
+            matches!(ty, DataType::Map(entries, _) if matches!(entries.data_type(), DataType::Struct(fields) if fields.iter().all(|field| *field.data_type() == DataType::Float64)))
         }
     };
     if valid {
@@ -118,6 +122,11 @@ fn value_extent(value: SystemValueRef<'_>) -> Result<(usize, usize, usize), Syst
                 extent_add(array_layout::<String>(values.len())?.size(), payload)?,
             ))
         }
+        SystemValueRef::Float64Map(entries) => Ok((
+            0,
+            entries.len(),
+            array_layout::<(f64, f64)>(entries.len())?.size(),
+        )),
         _ => Ok((0, 0, 0)),
     }
 }
@@ -188,6 +197,7 @@ pub(super) fn copy_value(value: SystemValueRef<'_>) -> Result<SystemValue, Syste
         SystemValueRef::Utf8(value) => SystemValue::Utf8(copy_text(value)?),
         SystemValueRef::FormattedText(value) => SystemValue::Utf8(copy_formatted(value)?),
         SystemValueRef::Int64(value) => SystemValue::Int64(value),
+        SystemValueRef::Float64(value) => SystemValue::Float64(value),
         SystemValueRef::Boolean(value) => SystemValue::Boolean(value),
         SystemValueRef::TimestampMillis(value) => SystemValue::TimestampMillis(value),
         SystemValueRef::ZonedTimestamp(value) => SystemValue::ZonedTimestamp(value),
@@ -200,6 +210,14 @@ pub(super) fn copy_value(value: SystemValueRef<'_>) -> Result<SystemValue, Syste
                 copied.push(copy_text(value)?);
             }
             SystemValue::Utf8List(copied)
+        }
+        SystemValueRef::Float64Map(entries) => {
+            let mut copied = Vec::new();
+            copied
+                .try_reserve_exact(entries.len())
+                .map_err(|_| control_error(CompileControlError::ResourceExhausted))?;
+            copied.extend_from_slice(entries);
+            SystemValue::Float64Map(copied)
         }
     })
 }
@@ -630,6 +648,99 @@ mod tests {
         assert_eq!(window.retained_payload_bytes(), retained);
         drop(alias);
         assert_eq!(window.retained_payload_bytes(), 0);
+    }
+
+    #[test]
+    fn doubles_and_double_maps_are_funded_and_keep_every_value() {
+        use arrow::array::{Array, Float64Array, MapArray};
+        use arrow::datatypes::DataType;
+
+        let registry = SystemTableRegistry::try_new([]).unwrap();
+        let SystemTableLookup::Declared(declaration) = registry.declare(
+            &SystemTableBinding::System,
+            "runtime",
+            "optimizer_rule_stats",
+        ) else {
+            panic!("table declaration");
+        };
+        let (_control, root, capacity, _positions) =
+            crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+        let window = capacity.try_window_alias().unwrap();
+        let mut staging = SystemTableCpuStaging::new(
+            declaration.clone(),
+            &[4, 5],
+            root.owner.scope(),
+            window.clone(),
+            SqlCompileControl::unbounded(),
+        )
+        .unwrap();
+        let entries = [(0.0, 1.5), (0.5, f64::NAN), (0.99, f64::INFINITY)];
+        let rows = [
+            (
+                SystemValueRef::Float64(57.7),
+                SystemValueRef::Float64Map(&entries),
+            ),
+            (SystemValueRef::Null, SystemValueRef::Null),
+            (
+                SystemValueRef::Float64(f64::NAN),
+                SystemValueRef::Float64Map(&[]),
+            ),
+            (
+                SystemValueRef::Float64(-0.0),
+                SystemValueRef::Float64Map(&entries[1..]),
+            ),
+        ];
+        let null = SystemValueRef::Null;
+        for (double, map) in rows {
+            staging
+                .stage_row(&[null, null, null, null, double, map])
+                .unwrap();
+        }
+        assert!(window.retained_payload_bytes() >= 5 * size_of::<(f64, f64)>() as u64);
+        let snapshot = staging.finish().unwrap();
+        let batch = &snapshot.batches[0];
+        for (field, column) in batch.schema().fields().iter().zip([4, 5]) {
+            let declared = &declaration.columns[column];
+            assert_eq!(field.data_type(), declared.value_type.data_type());
+        }
+        let bits = |array: &dyn Array| -> Vec<Option<u64>> {
+            let array = array.as_any().downcast_ref::<Float64Array>().unwrap();
+            array.iter().map(|value| value.map(f64::to_bits)).collect()
+        };
+        let doubles = [Some(57.7), None, Some(f64::NAN), Some(-0.0)];
+        assert_eq!(
+            bits(batch.column(0)),
+            doubles.map(|value| value.map(f64::to_bits))
+        );
+        let map = batch.column(1).as_any().downcast_ref::<MapArray>().unwrap();
+        for (row, (_, expected)) in rows.iter().enumerate() {
+            let SystemValueRef::Float64Map(expected) = expected else {
+                assert!(map.is_null(row));
+                continue;
+            };
+            let actual = map.value(row);
+            let side = |side: fn(&(f64, f64)) -> f64| -> Vec<Option<u64>> {
+                expected
+                    .iter()
+                    .map(|entry| Some(side(entry).to_bits()))
+                    .collect()
+            };
+            assert!(map.is_valid(row));
+            assert_eq!(bits(actual.column(0)), side(|entry| entry.0));
+            assert_eq!(bits(actual.column(1)), side(|entry| entry.1));
+        }
+        assert!(window.retained_payload_bytes() > 0);
+        drop(snapshot);
+        assert_eq!(window.retained_payload_bytes(), 0);
+
+        for mismatch in [SystemValueRef::Int64(1), SystemValueRef::Utf8List(&[])] {
+            for ty in [
+                DataType::Float64,
+                declaration.columns[5].value_type.data_type().clone(),
+            ] {
+                assert!(validate_value(mismatch, &ty, true).is_err());
+            }
+        }
     }
 
     #[test]

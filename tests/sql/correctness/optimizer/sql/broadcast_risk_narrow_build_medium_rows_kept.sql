@@ -30,7 +30,6 @@ ANALYZE build_500k_int;
 SET SESSION cost_estimation_worker_count = 3;
 SET SESSION join_max_broadcast_table_size = '100MB';
 -- @explain_contains=HASH JOIN (BROADCAST
--- @explain_contains=bcast_verdict=feasible
 -- @explain_not_contains=PARTITIONED, INNER
 SELECT COUNT(p.pad1) AS c1, COUNT(p.pad2) AS c2
 FROM probe_5m p JOIN build_500k_int b ON p.k = b.k;

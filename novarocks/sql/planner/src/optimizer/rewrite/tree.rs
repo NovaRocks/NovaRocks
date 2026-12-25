@@ -18,9 +18,11 @@
 use std::time::Instant;
 
 use crate::compiler::SqlCompileError;
+use crate::compiler::rule_statistics::RuleCheck;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 
 use crate::optimizer::opt_expr::OptExpr;
+use crate::optimizer::pattern::{Pattern, pattern_root_matches};
 use crate::optimizer::rewrite::context::{RewriteContext, RewriteFailurePolicy};
 use crate::optimizer::rewrite::result::RewriteResult;
 use crate::optimizer::rewrite::rule::{LogicalRewriteRule, RewriteTraversal};
@@ -81,7 +83,31 @@ fn apply_rule_to_node(
     ctx: &mut RewriteContext,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(OptExpr, bool), SqlCompileError> {
-    if super::tree_binder::bind_tree_observed(&rule.pattern(), &plan, work)?.is_none() {
+    let pattern = rule.pattern();
+    if !pattern_root_matches(&pattern, &plan.op) {
+        work.step()?;
+        return Ok((plan, false));
+    }
+    let started = Instant::now();
+    let mut check = RuleCheck::default();
+    let result = check_rule_on_node(plan, rule, &pattern, ctx, work, &mut check);
+    if let Some(recorder) = ctx.rule_recorder() {
+        check.add_time(started.elapsed());
+        recorder.finish(rule.name(), check, &result);
+    }
+    result
+}
+
+/// The operator has the kind that the rule asks for.
+fn check_rule_on_node(
+    plan: OptExpr,
+    rule: &dyn LogicalRewriteRule,
+    pattern: &Pattern,
+    ctx: &mut RewriteContext,
+    work: &mut CompileCheckpoints<'_>,
+    check: &mut RuleCheck,
+) -> Result<(OptExpr, bool), SqlCompileError> {
+    if super::tree_binder::bind_tree_observed(pattern, &plan, work)?.is_none() {
         return Ok((plan, false));
     }
 
@@ -100,6 +126,7 @@ fn apply_rule_to_node(
 
     let start = Instant::now();
     let applied = rule.apply(plan, ctx);
+    check.executed(start.elapsed());
     // A request stop is never a rule diagnostic or a rejected candidate.
     if applied.is_ok() {
         ctx.check_deadline(rule_name)?;
@@ -109,6 +136,7 @@ fn apply_rule_to_node(
         Ok(RewriteResult::Changed(next)) => {
             ctx.trace_mut()
                 .rule_changed(phase, rule_name, start.elapsed().as_micros());
+            check.changed();
             Ok((next, true))
         }
         Ok(RewriteResult::Rejected(diagnostic)) => {

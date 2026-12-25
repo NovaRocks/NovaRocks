@@ -121,7 +121,7 @@ impl CoordinatorQuerySession {
                         TrinoQueryAction::Read(_) | TrinoQueryAction::Show(_) => {
                             StatementKind::Query
                         }
-                        TrinoQueryAction::Explain(_) | TrinoQueryAction::ExplainAnalyze(_) => {
+                        TrinoQueryAction::Explain(_) | TrinoQueryAction::ExplainAnalyze { .. } => {
                             StatementKind::Explain
                         }
                     };

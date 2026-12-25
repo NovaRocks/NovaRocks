@@ -453,20 +453,20 @@ fn node_prepass_rejects_a_back_edge_and_preserves_shared_node_numbering() {
 }
 
 #[test]
-fn borrowed_stats_and_name_indexes_keep_first_node_and_last_value_semantics() {
+fn borrowed_estimates_and_name_indexes_keep_first_node_and_last_value_semantics() {
     let (builder, root, value, ty) = base();
     let node_subject = AnnotationSubject::Node(FragmentId::new(0), root);
     let value_subject = AnnotationSubject::Value(FragmentId::new(0), value);
     let annotations = vec![
         PlanAnnotation {
             subject: node_subject,
-            key: "optimizer.statistics".into(),
-            value: "rows=1.6, conf=high, cpu=42, memory=16, network=0".into(),
+            key: "optimizer.estimates".into(),
+            value: "{rows: 2 (18B), cpu: 42, memory: 16B, network: 0B}".into(),
         },
         PlanAnnotation {
             subject: node_subject,
-            key: "optimizer.statistics".into(),
-            value: "rows=9".into(),
+            key: "optimizer.estimates".into(),
+            value: "{rows: 9 (81B), cpu: ?, memory: ?, network: ?}".into(),
         },
         PlanAnnotation {
             subject: value_subject,
@@ -480,7 +480,7 @@ fn borrowed_stats_and_name_indexes_keep_first_node_and_last_value_semantics() {
         },
     ];
     let plan = finish(builder, root, value, ty, annotations);
-    let context = TreeContext::new(&plan, ExplainLevel::Costs).unwrap();
+    let context = TreeContext::new(&plan, ExplainLevel::Normal).unwrap();
     assert_eq!(
         context.value_name(FragmentId::new(0), value).to_string(),
         "ice.sales.final"
@@ -495,23 +495,15 @@ fn borrowed_stats_and_name_indexes_keep_first_node_and_last_value_semantics() {
     assert_eq!(
         render_completed_plan_tree(
             &plan,
-            ExplainLevel::Costs,
+            ExplainLevel::Normal,
             &crate::compiler::SqlCompileControl::unbounded()
         )
-        .unwrap()
-        .last()
         .unwrap(),
-        "0:VALUES (1 rows) stats={rows=2 conf=high cpu=42 memory=16 network=0}"
+        [
+            "0:VALUES (1 rows)",
+            "    Estimates: {rows: 2 (18B), cpu: 42, memory: 16B, network: 0B}"
+        ]
     );
-    for (input, expected) in [
-        ("-1", "?"),
-        ("NaN", "?"),
-        ("inf", ">=1e15"),
-        ("1e15", ">=1e15"),
-        ("not-a-count", "not-a-count"),
-    ] {
-        assert_eq!(RowCount(input).to_string(), expected);
-    }
 }
 
 #[test]

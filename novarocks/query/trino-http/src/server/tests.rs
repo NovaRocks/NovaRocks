@@ -266,6 +266,7 @@ fn client_timer_and_history_expiry_run_without_a_listener() {
             ClientQueryHistoryConfig {
                 max_history: 0,
                 min_expire_age: Duration::from_millis(250),
+                ..Default::default()
             },
         ),
     ));

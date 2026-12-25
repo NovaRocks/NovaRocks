@@ -614,6 +614,8 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Number of completed queries retained before age-based expiration";
     Server, "query.min-expire-age", Fe, Supported(Duration), Trino("15m"),
         "Minimum age of a completed query eligible for expiration";
+    Server, "query.reported-rule-stats-limit", Fe, Supported(Text), Trino("10"),
+        "Optimizer rules listed in the details of a query, the slowest first";
     Server, "max-recursion-depth", Fe, Supported(Text), Trino("10"),
         "Maximum permitted recursive query depth";
     Server, "join-distribution-type", Fe, Supported(Enum(&["BROADCAST", "PARTITIONED", "AUTOMATIC"])), Trino("AUTOMATIC"),

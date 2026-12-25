@@ -14,7 +14,8 @@ use crate::analysis::walk::{Visit, walk_expression};
 use crate::analysis::{ExprKind, OutputColumn, TypedExpr};
 use crate::column_id::ColumnId;
 use crate::common::JoinKind;
-use crate::compiler::SqlCompileError;
+use crate::compiler::rule_statistics::RuleRecorder;
+use crate::compiler::{SqlCompileControl, SqlCompileError};
 use crate::optimizer::options::SessionOptimizerSettings;
 use crate::planner::physical::runtime_filter::{
     RuntimeFilterBuildIntent, RuntimeFilterProbeIntent,
@@ -30,6 +31,7 @@ use crate::planner::physical::{
 use crate::planner::runtime_filter::contract::NullSemantics;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 /// Rule name recognized by `SET disable_optimizer_rules='RuntimeFilterPushDown'`.
 /// Kept identical to the retired optimizer constant so the session knob is
@@ -814,21 +816,38 @@ pub(crate) fn place_runtime_filters_for_compiled_test(
     root: &mut PhysicalPlanNode,
     settings: &SessionOptimizerSettings,
 ) {
-    place_runtime_filters_for_compiled(root, settings, &test_effect_query()).unwrap()
-}
-
-/// Place filters for the sole compiled execution path, including direct UTF-8 Partial groups.
-pub(crate) fn place_runtime_filters_for_compiled(
-    root: &mut PhysicalPlanNode,
-    settings: &SessionOptimizerSettings,
-    effects: &ScalarEffectQuery<'_>,
-) -> Result<(), SqlCompileError> {
     place_runtime_filters_with_policy(
         root,
         settings,
         AggregateTopNPlacementPolicy::GlobalAndDirectPartialUtf8,
-        effects,
+        &test_effect_query(),
     )
+    .unwrap()
+}
+
+/// Place filters for the sole compiled execution path, including direct UTF-8
+/// Partial groups, and hand the record of this step to the statement.
+pub(crate) fn place_runtime_filters_for_compiled(
+    root: &mut PhysicalPlanNode,
+    settings: &SessionOptimizerSettings,
+    effects: &ScalarEffectQuery<'_>,
+    control: &SqlCompileControl,
+) -> Result<(), SqlCompileError> {
+    let recorder = RuleRecorder::default();
+    let placed = recorder.step(
+        RUNTIME_FILTER_RULE,
+        RuntimeFilterPlacementConfig::from_session(settings).enabled,
+        || {
+            place_runtime_filters_with_policy(
+                root,
+                settings,
+                AggregateTopNPlacementPolicy::GlobalAndDirectPartialUtf8,
+                effects,
+            )
+        },
+    );
+    recorder.hand_over(control.rule_statistics_observer().map(Arc::as_ref));
+    placed
 }
 
 fn place_runtime_filters_with_policy(

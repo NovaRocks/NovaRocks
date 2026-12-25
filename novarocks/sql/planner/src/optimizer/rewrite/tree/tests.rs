@@ -192,6 +192,126 @@ fn pattern_pre_gate_skips_matches_on_structural_miss() {
     assert_eq!(matches_count.load(Ordering::SeqCst), 0);
 }
 
+/// Accepts a limit over a limit. The upper one says what happens:
+/// 1 changes the plan, 2 runs without a change, 3 fails, others do not match.
+struct LimitOverLimitRule;
+
+impl LogicalRewriteRule for LimitOverLimitRule {
+    fn name(&self) -> &'static str {
+        "LimitOverLimitRule"
+    }
+
+    fn phase(&self) -> RewritePhase {
+        RewritePhase::StructuralRewrite
+    }
+
+    fn pattern(&self) -> Pattern {
+        Pattern::Op {
+            kind: OpKind::Limit,
+            children: vec![Pattern::Op {
+                kind: OpKind::Limit,
+                children: vec![Pattern::Leaf],
+            }],
+        }
+    }
+
+    fn matches(&self, expr: &OptExpr, _: &RewriteContext) -> bool {
+        matches!(limit_of(expr), Some(1..=3))
+    }
+
+    fn apply(
+        &self,
+        mut expr: OptExpr,
+        _: &mut RewriteContext,
+    ) -> Result<RewriteResult, SqlCompileError> {
+        match limit_of(&expr) {
+            Some(1) => Ok(RewriteResult::Changed(expr.children.remove(0))),
+            Some(2) => Ok(RewriteResult::Unchanged),
+            _ => Err(SqlCompileError::Compilation("the rule failed".into())),
+        }
+    }
+}
+
+fn limit_of(expr: &OptExpr) -> Option<i64> {
+    match &expr.op {
+        Operator::LogicalLimit(op) => op.limit,
+        _ => None,
+    }
+}
+
+fn values_leaf() -> OptExpr {
+    OptExpr::leaf(Operator::LogicalValues(ValuesOp {
+        rows: vec![],
+        columns: vec![],
+    }))
+}
+
+fn limit_over(limit: i64, input: OptExpr) -> OptExpr {
+    let op = crate::optimizer::operator::LimitOp {
+        limit: Some(limit),
+        offset: None,
+    };
+    OptExpr::new(Operator::LogicalLimit(op), vec![input])
+}
+
+fn union_of(inputs: Vec<OptExpr>) -> OptExpr {
+    let op = crate::optimizer::operator::UnionOp {
+        all: true,
+        output_columns: vec![],
+        child_output_columns: vec![vec![]; inputs.len()],
+    };
+    OptExpr::new(Operator::LogicalUnion(op), inputs)
+}
+
+fn recorded(
+    plan: OptExpr,
+) -> (
+    Result<bool, SqlCompileError>,
+    crate::compiler::SqlRuleRecord,
+) {
+    let recorder = crate::compiler::rule_statistics::RuleRecorder::default();
+    let mut ctx = RewriteContext::for_query(Vec::<String>::new());
+    ctx.set_rule_recorder(&recorder);
+    let result = rewrite_with_rule(plan, &LimitOverLimitRule, &mut ctx);
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let sink = std::sync::Arc::clone(&seen);
+    recorder.hand_over(Some(&move |statistics| {
+        *sink.lock().unwrap() = statistics.get("LimitOverLimitRule").cloned();
+    }));
+    let record = seen.lock().unwrap().take().unwrap();
+    (result.map(|(_, changed)| changed), record)
+}
+
+/// Six operators have the kind of the pattern's root. The lowest one has no
+/// limit below it, so five have the whole shape. Two of them match.
+#[test]
+fn a_check_needs_the_root_kind_and_an_execution_the_whole_rule() {
+    let plan = [9, 9, 9, 2, 9, 1]
+        .into_iter()
+        .fold(values_leaf(), |input, limit| limit_over(limit, input));
+    let (changed, record) = recorded(union_of(vec![plan]));
+    assert!(changed.unwrap());
+    assert_eq!((record.checks, record.applied), (6, 1));
+    assert_eq!((record.executions, record.matches), (2, 1));
+    assert_eq!(record.failures, 0);
+    assert!(record.execution_nanos <= record.check_nanos);
+}
+
+#[test]
+fn a_failing_rule_counts_only_the_failure() {
+    let good = limit_over(2, limit_over(9, values_leaf()));
+    let bad = limit_over(3, limit_over(9, values_leaf()));
+    let (result, record) = recorded(union_of(vec![good, bad]));
+    assert_eq!(
+        result,
+        Err(SqlCompileError::Compilation("the rule failed".into()))
+    );
+    // Both inner limits and the good outer one returned before the failure.
+    assert_eq!((record.checks, record.applied), (3, 0));
+    assert_eq!((record.executions, record.matches), (1, 0));
+    assert_eq!(record.failures, 1);
+}
+
 fn project_over_scan(table_name: &str) -> OptExpr {
     use crate::analysis::{ExprKind, TypedExpr};
     use crate::optimizer::scalar::ScalarArena;

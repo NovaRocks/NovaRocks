@@ -161,6 +161,15 @@ impl QueryCancellationView {
         self.decision.as_ref()
     }
 
+    /// Internal work without a registered statement reports to nobody.
+    pub fn rule_statistics_observer(
+        &self,
+    ) -> Option<Arc<novarocks_sql::compiler::SqlRuleStatisticsObserver>> {
+        self.decision
+            .as_ref()
+            .map(StatementDecision::rule_statistics_observer)
+    }
+
     /// Only registered SQL contexts carry an original publication authority.
     /// A replacement stop source cannot create one.
     pub fn publication(&self) -> Option<crate::api::StatementPublication> {

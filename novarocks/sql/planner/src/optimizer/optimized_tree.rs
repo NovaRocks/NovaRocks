@@ -20,7 +20,6 @@
 use std::sync::Arc;
 
 use crate::common::OutputColumn;
-use crate::optimizer::cost::BroadcastDecision;
 use crate::optimizer::operator::Operator;
 use crate::optimizer::property::PhysicalPropertySet;
 use crate::optimizer::scalar::ScalarArena;
@@ -67,7 +66,9 @@ impl Default for PlanExecutionProps {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OptimizerExplainStats {
     pub cost_estimate: Option<CostEstimate>,
-    pub broadcast_decision: Option<BroadcastDecision>,
+    /// Cost of an inner join in a reordered region with everything below it,
+    /// if every part of it is known.
+    pub reorder_cost: Option<CostEstimate>,
 }
 
 /// A node in the optimized physical operator tree produced by `extract_best`.

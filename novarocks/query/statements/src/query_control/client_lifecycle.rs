@@ -20,6 +20,7 @@
 use super::{ActiveStatementCancellation, QueryApplicationControl};
 use crate::cancellation::QueryCancellationReason;
 use crate::cancellation::StatementDecision;
+use crate::optimizer_rules::OptimizerRuleSummary;
 use crate::session_control::{
     ClientQueryId, QueryCancelOutcome, QueryControlError, SessionIdentity, SessionToken,
     StatementToken,
@@ -528,6 +529,8 @@ pub struct ClientQueryDetail {
     pub attempts: Box<[StatementDetailAttempt]>,
     /// Root-stage facts kept when per-attempt backing was discarded.
     pub pruned_output_stage: Option<StatementDetailStage>,
+    /// The slowest optimizer rules and steps first. Empty when pruned.
+    pub optimizer_rules: Vec<OptimizerRuleSummary>,
     pub pruned: bool,
     pub storage_unavailable: bool,
 }
@@ -557,6 +560,8 @@ pub enum ClientQueryEvent {
 pub struct ClientQueryHistoryConfig {
     pub max_history: usize,
     pub min_expire_age: Duration,
+    /// How many optimizer rules a query detail lists. History keeps them all.
+    pub reported_rule_stats_limit: usize,
 }
 
 impl Default for ClientQueryHistoryConfig {
@@ -564,6 +569,7 @@ impl Default for ClientQueryHistoryConfig {
         Self {
             max_history: 100,
             min_expire_age: Duration::from_secs(15 * 60),
+            reported_rule_stats_limit: 10,
         }
     }
 }
@@ -589,6 +595,7 @@ pub enum KillClientQueryError {
 
 #[doc(hidden)]
 pub trait ClientQueryLifecyclePort: Send + Sync {
+    fn optimizer_rule_totals(&self) -> &crate::optimizer_rules::OptimizerRuleTotals;
     fn register_client_query(
         &self,
         id: ClientQueryId,
@@ -977,6 +984,10 @@ impl ClientQueries {
 }
 
 impl ClientQueryLifecyclePort for QueryApplicationControl {
+    fn optimizer_rule_totals(&self) -> &crate::optimizer_rules::OptimizerRuleTotals {
+        &self.rule_totals
+    }
+
     fn register_client_query(
         &self,
         id: ClientQueryId,
@@ -1171,9 +1182,13 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             .conclusion
             .set(conclusion.clone())
             .expect("single protocol conclusion");
+        let rules = decision
+            .as_ref()
+            .map(|decision| decision.rule_summaries())
+            .unwrap_or_default();
         let released = queries
             .history
-            .retain(live, conclusion.failure(), time, execution);
+            .retain(live, conclusion.failure(), time, execution, rules);
         drop(state);
         if let Some(decision) = decision {
             decision.publish_settlement();
@@ -1430,6 +1445,14 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 execution: snapshot,
                 attempts,
                 pruned_output_stage: None,
+                optimizer_rules: match &live.decision {
+                    Some(decision) if !pruned => {
+                        let mut rules = decision.rule_summaries();
+                        rules.truncate(queries.history.reported_rule_stats_limit());
+                        rules
+                    }
+                    _ => Vec::new(),
+                },
                 pruned,
                 storage_unavailable,
             });
@@ -1440,7 +1463,11 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         if !Arc::ptr_eq(&expected.0, &row.id.0) {
             return ClientQueryDetailLookup::Missing;
         }
-        ClientQueryDetailLookup::Found(row.detail(COLUMNS, pruned))
+        ClientQueryDetailLookup::Found(row.detail(
+            COLUMNS,
+            pruned,
+            queries.history.reported_rule_stats_limit(),
+        ))
     }
 
     fn subscribe_client_query_history(&self) -> tokio::sync::watch::Receiver<Option<Instant>> {

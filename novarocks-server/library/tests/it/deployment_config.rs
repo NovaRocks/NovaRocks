@@ -729,6 +729,19 @@ fn coordinator_prepares_shared_query_settings() {
 }
 
 #[test]
+fn query_detail_settings_belong_to_the_coordinator() {
+    let fixture = Directory::role("be");
+    for key in ["query.max-history", "query.reported-rule-stats-limit"] {
+        fixture.config("be", &format!("{key}=10\n"));
+        fixture.refuses(
+            "be",
+            DiagnosticKind::Unsupported(Impact::Unclassified),
+            Some(key),
+        );
+    }
+}
+
+#[test]
 fn listener_preflight_checks_each_role_before_query_availability() {
     let insecure = "http-server.authentication.allow-insecure-over-http";
     for role in ["fe", "be"] {

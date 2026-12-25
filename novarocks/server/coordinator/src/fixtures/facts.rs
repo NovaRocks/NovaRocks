@@ -51,3 +51,28 @@ pub(crate) fn fixture_runtime_filter_contribution()
     )
     .expect("the fixture contribution satisfies the terminal contract")
 }
+
+/// Stands in for the optimizer's own timeout, which only the optimizer can
+/// author. The text is longer than any bounded diagnostic keeps.
+pub(crate) fn optimizer_timeout() -> (novarocks_failure_types::SharedFailureCause, String) {
+    use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection, sql_reason};
+    #[derive(Debug)]
+    struct Timeout(String);
+    impl std::fmt::Display for Timeout {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+    impl std::error::Error for Timeout {}
+    impl FailureProjection for Timeout {
+        fn failure_fact(&self) -> FailureFact {
+            FailureFact::new(FailureClass::Unexpected, sql_reason::OPTIMIZER_TIMEOUT)
+        }
+    }
+    let text = format!(
+        "The optimizer exhausted the time limit of 180000 ms: Top rules: {{\n\t\t{}: 9 ms}}",
+        "R".repeat(novarocks_failure_types::DIAGNOSTIC_MAX_BYTES)
+    );
+    let cause = novarocks_failure_types::SharedFailureCause::new(Timeout(text.clone()));
+    (cause, text)
+}

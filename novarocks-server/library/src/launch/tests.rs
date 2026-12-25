@@ -236,6 +236,11 @@ fn query_history_properties_use_trino_bounds_and_duration_rounding() {
     let defaults = settings(prepare("").unwrap());
     assert_eq!(defaults.max_history, 100);
     assert_eq!(defaults.min_expire_age, std::time::Duration::from_secs(900));
+    assert_eq!(defaults.reported_rule_stats_limit, 10);
+    for limit in [1, 2_147_483_647] {
+        let role = prepare(&format!("query.reported-rule-stats-limit={limit}\n")).unwrap();
+        assert_eq!(settings(role).reported_rule_stats_limit, limit);
+    }
 
     let maxima =
         settings(prepare("query.max-history=2147483647\nquery.min-expire-age=500us\n").unwrap());
@@ -253,6 +258,8 @@ fn query_history_properties_use_trino_bounds_and_duration_rounding() {
     for (property, assigned) in [
         ("query.max-history", "-1"),
         ("query.max-history", "2147483648"),
+        ("query.reported-rule-stats-limit", "0"),
+        ("query.reported-rule-stats-limit", "2147483648"),
         ("query.min-expire-age", "-1ms"),
         ("query.min-expire-age", "10000000000000000d"),
     ] {
