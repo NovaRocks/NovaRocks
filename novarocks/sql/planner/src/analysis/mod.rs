@@ -25,7 +25,9 @@ pub(crate) mod expr_display;
 pub(crate) mod expr_identity;
 pub(crate) mod scalar_effects;
 pub(crate) mod schema;
+pub(crate) mod walk;
 pub(crate) use schema::{AnalyzedOutputField, AnalyzedProjectItem};
+pub(crate) use walk::any_expression;
 
 use arrow::datatypes::DataType;
 use novarocks_sql_parser::ast::{AstBox, AstVec, Expr as SqlExpr, Query as SqlQuery};
@@ -45,12 +47,44 @@ use crate::planner::table::TableDef;
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedQuery {
     pub body: QueryBody,
-    pub order_by: Vec<SortItem>,
+    pub order_by: Vec<QuerySortItem>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
     pub output_columns: Vec<AnalyzedOutputField>,
     /// CTE ids declared by this query block's WITH clause, in declaration order.
     pub local_cte_ids: Vec<cte::CteId>,
+}
+
+/// One key of a query-level ORDER BY.
+#[derive(Clone, Debug)]
+pub(crate) struct QuerySortItem {
+    pub key: QuerySortKey,
+    pub asc: bool,
+    pub nulls_first: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum QuerySortKey {
+    /// The query output at this zero-based position.
+    Output(usize),
+    /// A value computed after the SELECT list. A column reference reads either
+    /// a query output by its id or a column that the SELECT list could read.
+    Computed(TypedExpr),
+}
+
+impl ResolvedQuery {
+    /// The key as an expression over the query outputs and their input.
+    pub(crate) fn sort_key_expr<'a>(
+        &'a self,
+        item: &'a QuerySortItem,
+    ) -> std::borrow::Cow<'a, TypedExpr> {
+        match &item.key {
+            QuerySortKey::Output(ordinal) => {
+                std::borrow::Cow::Owned(self.output_columns[*ordinal].column_ref())
+            }
+            QuerySortKey::Computed(expr) => std::borrow::Cow::Borrowed(expr),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -267,6 +301,26 @@ pub(crate) struct JoinRelation {
     pub join_type: JoinKind,
     /// `None` for CROSS JOIN.
     pub condition: Option<TypedExpr>,
+    /// The merged columns of a USING clause.
+    pub using: Vec<UsingColumn>,
+}
+
+/// A column that both join inputs share through USING.
+#[derive(Clone, Debug)]
+pub(crate) struct UsingColumn {
+    pub name: String,
+    pub left: ColumnId,
+    pub right: ColumnId,
+    /// The column that the unqualified name reads above the join.
+    pub column_id: ColumnId,
+    pub value: TypedExpr,
+}
+
+impl UsingColumn {
+    /// Whether the join has to compute this column above its inputs.
+    pub(crate) fn is_computed(&self) -> bool {
+        !matches!(&self.value.kind, ExprKind::ColumnRef { column_id, .. } if *column_id == self.column_id)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -416,65 +470,6 @@ pub(crate) fn window_group_inputs<'a>(
             .chain(order_by)
             .map(|sort| &sort.expr),
     )
-}
-
-#[recursive::recursive]
-pub(crate) fn any_expression(expr: &TypedExpr, matches_expr: &dyn Fn(&TypedExpr) -> bool) -> bool {
-    if matches_expr(expr) {
-        return true;
-    }
-    let contains = |child: &TypedExpr| any_expression(child, matches_expr);
-    match &expr.kind {
-        ExprKind::AggregateCall {
-            args,
-            order_by,
-            filter,
-            ..
-        } => args
-            .iter()
-            .chain(order_by.iter().map(|item| &item.expr))
-            .chain(filter.as_deref())
-            .any(contains),
-        ExprKind::BooleanConnective { left, right, .. }
-        | ExprKind::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => contains(left) || contains(right),
-        ExprKind::Cast { expr, .. }
-        | ExprKind::IsNull { expr, .. }
-        | ExprKind::Nested(expr)
-        | ExprKind::LambdaFunction { body: expr, .. }
-        | ExprKind::Lambda { body: expr, .. } => contains(expr),
-        ExprKind::FunctionCall { args, .. } => args.iter().any(contains),
-        ExprKind::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            operand.as_deref().is_some_and(contains)
-                || when_then
-                    .iter()
-                    .any(|(when, then)| contains(when) || contains(then))
-                || else_expr.as_deref().is_some_and(contains)
-        }
-        ExprKind::WindowCall {
-            args,
-            function_order_by,
-            partition_by,
-            order_by,
-            ..
-        } => crate::analysis::window_group_inputs(args, function_order_by, partition_by, order_by)
-            .any(contains),
-        ExprKind::ColumnRef { .. }
-        | ExprKind::StaticMark
-        | ExprKind::LocalValue(_)
-        | ExprKind::LambdaParamRef { .. }
-        | ExprKind::Literal(_)
-        | ExprKind::Constant(_)
-        | ExprKind::SubqueryPlaceholder { .. } => false,
-    }
 }
 
 fn converse_window_bound(bound: &WindowBound) -> WindowBound {

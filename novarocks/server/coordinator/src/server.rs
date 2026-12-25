@@ -1490,7 +1490,9 @@ where
 }
 
 #[cfg(test)]
-pub(crate) use tests::{with_statement_service, with_statement_service_and_control};
+pub(crate) use tests::{
+    with_development_catalogs, with_statement_service, with_statement_service_and_control,
+};
 
 #[cfg(test)]
 mod tests {
@@ -1757,7 +1759,7 @@ mod tests {
             ) -> StatementSessionRequest,
         ),
     ) {
-        let mut host = CoordinatorApplicationHost::prepare_with_connector_control_host(
+        run_statement_service(
             CoordinatorExecutionConfig::new_for_test(
                 std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
                 identity_function_catalog(),
@@ -1765,6 +1767,62 @@ mod tests {
             )
             .with_termination_timeout(termination_timeout)
             .with_statement_limits(limits),
+            connector_control,
+            run,
+        )
+        .await;
+    }
+
+    /// Run statements against Iceberg catalogs that CREATE CATALOG adds.
+    pub(crate) async fn with_development_catalogs(
+        connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+        run: impl AsyncFnOnce(
+            crate::query::CoordinatorQueryService,
+            novarocks_workload_control::WorkloadObservationHandle,
+            fn(
+                &novarocks_query::session_control::QueryControlService,
+                &str,
+            ) -> StatementSessionRequest,
+        ),
+    ) {
+        use novarocks_query::sql::session::registry::{
+            EmptyCatalogPropertyDeclarationFactory, SessionPropertyRegistry,
+        };
+        run_statement_service(
+            CoordinatorExecutionConfig::new_for_test(
+                std::num::NonZeroUsize::MIN,
+                identity_function_catalog(),
+                crate::application::test_constant_policy(),
+            )
+            .with_catalog_desired_state_source(CatalogDesiredStateSourceInput::DevMemory)
+            .with_session_property_registry_for_test(Arc::new(
+                SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(
+                    EmptyCatalogPropertyDeclarationFactory::new(
+                        novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+                    ),
+                )])
+                .unwrap(),
+            )),
+            connector_control,
+            run,
+        )
+        .await;
+    }
+
+    async fn run_statement_service(
+        config: CoordinatorExecutionConfig,
+        connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+        run: impl AsyncFnOnce(
+            crate::query::CoordinatorQueryService,
+            novarocks_workload_control::WorkloadObservationHandle,
+            fn(
+                &novarocks_query::session_control::QueryControlService,
+                &str,
+            ) -> StatementSessionRequest,
+        ),
+    ) {
+        let mut host = CoordinatorApplicationHost::prepare_with_connector_control_host(
+            config,
             coordinator_backend_open_config(),
             connector_control,
             tokio::runtime::Handle::current(),

@@ -202,8 +202,7 @@ owner_error!(
     novarocks_scalar_types::ExpressionControlFlowError,
     novarocks_scalar_types::EffectContractError,
     novarocks_scalar_types::ValueTypeError,
-    novarocks_function_types::FunctionBindingError,
-    crate::TemporalSourceProjectionError
+    novarocks_function_types::FunctionBindingError
 );
 
 /// Allocation-only failures cannot contain a semantic diagnosis or an owned
@@ -287,13 +286,6 @@ impl<'a, H> UnitValidationCreation<'a, H> {
             observer(request).map_err(UnitAllocationFailure::Observer)?;
         }
         Ok(())
-    }
-    pub(crate) fn request(
-        &mut self,
-        layout: Layout,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), UnitAllocationFailure<H>> {
-        self.request_for(UnitConstructionStorage::Temporary, layout, work)
     }
     pub(crate) fn request_retained(
         &mut self,
@@ -504,19 +496,6 @@ impl<'a, H> UnitValidationCreation<'a, H> {
         work.flush()?;
         Ok(out)
     }
-    pub(crate) fn before_boxed_trim<T>(
-        &mut self,
-        out: &Vec<T>,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), UnitAllocationFailure<H>> {
-        if out.capacity() != out.len() && !out.is_empty() && std::mem::size_of::<T>() != 0 {
-            self.request(
-                Layout::array::<T>(out.len()).map_err(|_| LayoutResourceError::Arithmetic)?,
-                work,
-            )?;
-        }
-        Ok(())
-    }
     fn before_tree<K, V>(
         &mut self,
         storage: UnitConstructionStorage,
@@ -586,20 +565,6 @@ impl<'a, H> UnitValidationCreation<'a, H> {
         work.step()?;
         if !existing {
             self.before_tree::<K, V>(UnitConstructionStorage::Temporary, out.len(), work)?;
-        }
-        Ok(out.insert(key, value))
-    }
-    pub(crate) fn map_insert_retained<K: Ord + Copy, V>(
-        &mut self,
-        out: &mut BTreeMap<K, V>,
-        key: K,
-        value: V,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Option<V>, UnitAllocationFailure<H>> {
-        let existing = out.contains_key(&key);
-        work.step()?;
-        if !existing {
-            self.before_tree::<K, V>(UnitConstructionStorage::Retained, out.len(), work)?;
         }
         Ok(out.insert(key, value))
     }

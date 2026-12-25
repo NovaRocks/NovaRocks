@@ -21,7 +21,7 @@ use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_scalar_types::*;
 fn roots(count: usize) -> BoundExprSetBuilder {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let definition = builder
         .add(None, boolean(false), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -41,33 +41,22 @@ fn ports() -> Vec<ExprPort> {
     }]
 }
 #[test]
-fn root_only_occurrences_keep_original_shared_near_exact_and_over_bound() {
-    for count in [MAX_CONTROL_USE_REFERENCES - 1, MAX_CONTROL_USE_REFERENCES] {
-        let unit = no_calls(roots(count), ports(), &Control::good()).unwrap();
-        assert_eq!(unit.definitions().len(), 1);
-        assert_eq!(unit.roots().len(), count);
-        assert_eq!(unit.control_flow().uses().len(), count);
-        assert_eq!(unit.control_flow().use_reference_count(), count);
-        assert!(
-            unit.root_use_ids()
-                .windows(2)
-                .all(|pair| pair[0] != pair[1])
-        );
-    }
-    let error = no_calls(
-        roots(MAX_CONTROL_USE_REFERENCES + 1),
-        ports(),
-        &Control::good(),
-    )
-    .unwrap_err();
-    assert!(matches!(
-        error,
-        UnitError::Flow(ExpressionControlFlowError::TooManyItems)
-    ));
-    assert_eq!(error.failure_fact().class(), FailureClass::Resource);
+fn root_only_occurrences_share_one_definition_with_distinct_uses() {
+    // More roots than a 16-bit ordinal can address.
+    let count = 65_537;
+    let unit = no_calls(roots(count), ports(), &Control::good()).unwrap();
+    assert_eq!(unit.definitions().len(), 1);
+    assert_eq!(unit.roots().len(), count);
+    assert_eq!(unit.control_flow().uses().len(), count);
+    assert_eq!(unit.control_flow().use_reference_count(), count);
+    assert!(
+        unit.root_use_ids()
+            .windows(2)
+            .all(|pair| pair[0] != pair[1])
+    );
 }
 fn repeated() -> BoundExprSet {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let leaf = builder
         .add(None, boolean(false), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -90,7 +79,7 @@ fn repeated() -> BoundExprSet {
 fn reject(parts: UnitParts, message: &str) {
     let control = Control::good();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
-    let error = BoundExprSet::try_from_parts_in(parts, limits(), &mut work).unwrap_err();
+    let error = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap_err();
     assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
     assert!(error.to_string().contains(message), "{error}");
     work.finish().unwrap();

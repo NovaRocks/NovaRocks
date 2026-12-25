@@ -21,6 +21,7 @@
 //! base table's current Iceberg schema, produce the field-id-based
 //! lineage that A11's contract persists.
 
+use crate::analysis::walk::{Visit, try_walk_expression, walk_expression};
 use crate::analysis::{
     BinOp, ExprKind, JoinKind, JoinRelation, QueryBody, Relation, ResolvedQuery, ResolvedSelect,
     TypedExpr,
@@ -299,35 +300,32 @@ impl<'a> QualifiedLineageCollector<'a> {
         out: &mut Vec<SqlMvQualifiedFieldLineage>,
         kind: &mut ExpressionKindHint,
     ) -> Result<(), AnalyzeError> {
-        match &expr.kind {
-            ExprKind::ColumnRef {
-                qualifier, column, ..
-            } => {
-                kind.saw_column();
-                let qualifier = qualifier.as_ref().ok_or_else(|| {
-                    lineage_internal(format!("join MV column `{column}` must be qualified"))
-                })?;
-                out.push(self.resolve_field(qualifier, column)?);
-            }
-            ExprKind::Literal(_) | ExprKind::Constant(_) => kind.saw_literal(),
-            ExprKind::Cast { .. } => {
-                kind.saw_cast();
-                for child in typed_expr_children(expr) {
-                    self.collect_qualified_refs(child, out, kind)?;
+        try_walk_expression(expr, &mut |expr| {
+            match &expr.kind {
+                ExprKind::ColumnRef {
+                    qualifier, column, ..
+                } => {
+                    kind.saw_column();
+                    let qualifier = qualifier.as_ref().ok_or_else(|| {
+                        lineage_internal(format!("join MV column `{column}` must be qualified"))
+                    })?;
+                    out.push(self.resolve_field(qualifier, column)?);
                 }
-            }
-            ExprKind::Nested(_) => {
-                for child in typed_expr_children(expr) {
-                    self.collect_qualified_refs(child, out, kind)?;
+                ExprKind::Literal(_) | ExprKind::Constant(_) => kind.saw_literal(),
+                ExprKind::Cast { .. } => kind.saw_cast(),
+                ExprKind::Nested(_) => {}
+                ExprKind::AggregateCall { args, .. } | ExprKind::WindowCall { args, .. } => {
+                    // Persisted lineage names argument columns only.
+                    kind.saw_func();
+                    for arg in args {
+                        self.collect_qualified_refs(arg, out, kind)?;
+                    }
+                    return Ok(Visit::SkipChildren);
                 }
+                _ => kind.saw_func(),
             }
-            _ => {
-                kind.saw_func();
-                for child in typed_expr_children(expr) {
-                    self.collect_qualified_refs(child, out, kind)?;
-                }
-            }
-        }
+            Ok(Visit::Continue)
+        })?;
         out.sort_by(|a, b| {
             (a.table_fqn.as_str(), a.field_id).cmp(&(b.table_fqn.as_str(), b.field_id))
         });
@@ -388,6 +386,7 @@ impl<'a> QualifiedLineageCollector<'a> {
         })
     }
 
+    #[recursive::recursive]
     fn collect_join_predicates(
         &mut self,
         expr: &TypedExpr,
@@ -531,51 +530,6 @@ fn unwrap_nested_expr(mut expr: &TypedExpr) -> &TypedExpr {
     expr
 }
 
-fn typed_expr_children(expr: &TypedExpr) -> Vec<&TypedExpr> {
-    match &expr.kind {
-        ExprKind::BooleanConnective { left, right, .. }
-        | ExprKind::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => vec![left.as_ref(), right.as_ref()],
-        ExprKind::Cast { expr, .. }
-        | ExprKind::IsNull { expr, .. }
-        | ExprKind::Nested(expr)
-        | ExprKind::Lambda { body: expr, .. } => vec![expr.as_ref()],
-        ExprKind::FunctionCall { args, .. }
-        | ExprKind::AggregateCall { args, .. }
-        | ExprKind::WindowCall { args, .. } => args.iter().collect(),
-        ExprKind::LambdaFunction { body, .. } => vec![body.as_ref()],
-        ExprKind::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            let mut out = Vec::new();
-            if let Some(operand) = operand {
-                out.push(operand.as_ref());
-            }
-            for (when, then) in when_then {
-                out.push(when);
-                out.push(then);
-            }
-            if let Some(else_expr) = else_expr {
-                out.push(else_expr.as_ref());
-            }
-            out
-        }
-        ExprKind::ColumnRef { .. }
-        | ExprKind::StaticMark
-        | ExprKind::LocalValue(_)
-        | ExprKind::LambdaParamRef { .. }
-        | ExprKind::Literal(_)
-        | ExprKind::Constant(_)
-        | ExprKind::SubqueryPlaceholder { .. } => Vec::new(),
-    }
-}
-
 fn single_scan_or_err(select: &ResolvedSelect) -> Result<(), AnalyzeError> {
     match select.from.as_ref() {
         Some(Relation::Scan(_)) => Ok(()),
@@ -610,71 +564,40 @@ fn collect_column_refs(
     out: &mut Vec<(Option<String>, String)>,
     kind: &mut ExpressionKindHint,
 ) {
-    match &expr.kind {
-        ExprKind::ColumnRef {
-            qualifier, column, ..
-        } => {
-            out.push((qualifier.clone(), column.clone()));
-            kind.saw_column();
-        }
-        ExprKind::Literal(_) | ExprKind::Constant(_) => {
-            kind.saw_literal();
-        }
-        ExprKind::Cast { expr, .. } => {
+    walk_expression(expr, &mut |expr| {
+        match &expr.kind {
+            ExprKind::ColumnRef {
+                qualifier, column, ..
+            } => {
+                out.push((qualifier.clone(), column.clone()));
+                kind.saw_column();
+            }
+            ExprKind::Literal(_) | ExprKind::Constant(_) => kind.saw_literal(),
             // A CAST over a plain column or literal (e.g. CAST(amount AS DOUBLE))
             // is a common projection; mark as cast so the kind can be classified
             // as ExpressionKind::Cast when no other operations are present.
-            kind.saw_cast();
-            collect_column_refs(expr, out, kind);
-        }
-        ExprKind::BooleanConnective { left, right, .. }
-        | ExprKind::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            kind.saw_func();
-            collect_column_refs(left, out, kind);
-            collect_column_refs(right, out, kind);
-        }
-        ExprKind::FunctionCall { args, .. } | ExprKind::AggregateCall { args, .. } => {
-            kind.saw_func();
-            for a in args {
-                collect_column_refs(a, out, kind);
+            ExprKind::Cast { .. } => kind.saw_cast(),
+            ExprKind::Nested(_) => {}
+            ExprKind::AggregateCall { args, .. } => {
+                kind.saw_func();
+                for arg in args {
+                    collect_column_refs(arg, out, kind);
+                }
+                return Visit::SkipChildren;
             }
-        }
-        ExprKind::IsNull { expr, .. } => {
-            kind.saw_func();
-            collect_column_refs(expr, out, kind);
-        }
-        ExprKind::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            kind.saw_func();
-            if let Some(op) = operand {
-                collect_column_refs(op, out, kind);
+            // Lambda, window, subquery placeholder, lambda param — not expected
+            // in A11 phase 1 projection/filter MVs. A9 shape classification
+            // rejects them before reaching here.
+            ExprKind::Lambda { .. }
+            | ExprKind::LambdaFunction { .. }
+            | ExprKind::WindowCall { .. } => {
+                kind.saw_func();
+                return Visit::SkipChildren;
             }
-            for (w, t) in when_then {
-                collect_column_refs(w, out, kind);
-                collect_column_refs(t, out, kind);
-            }
-            if let Some(e) = else_expr {
-                collect_column_refs(e, out, kind);
-            }
+            _ => kind.saw_func(),
         }
-        ExprKind::Nested(inner) => {
-            collect_column_refs(inner, out, kind);
-        }
-        // Lambda, window, subquery placeholder, lambda param — not expected
-        // in A11 phase 1 projection/filter MVs. A9 shape classification
-        // rejects them before reaching here.
-        _ => {
-            kind.saw_func();
-        }
-    }
+        Visit::Continue
+    });
 }
 
 #[derive(Default)]

@@ -4,6 +4,9 @@ real_backends = 3
 catalogs = ["ice_rest"]
 sequential_reason = { kind = "derived" }
 
+[case_conditions.planning-timeout]
+sequential_reason = { kind = "none" }
+
 [functional]
 primary = "task.lifecycle"
 
@@ -15,6 +18,9 @@ primary = "query.recovery"
 
 [case_functions.kill-be-during-query]
 primary = "query.recovery"
+
+[case_functions.planning-timeout]
+primary = "query.timeout"
 
 [case_functions.profile-timeout-cleanup]
 primary = "query.timeout"

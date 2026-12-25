@@ -127,7 +127,12 @@ fn top_level_and_is_split_but_or_stays_atomic() {
             .referenced_ids
             .contains(&ColumnId::new_for_test(2))
     );
-    let second_expr = materialize(&arena, groups[1].expr);
+    let second_expr = materialize(
+        &arena,
+        groups[1].expr,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     assert!(matches!(
         second_expr.kind,
         ExprKind::BooleanConnective {
@@ -262,7 +267,14 @@ fn combine_or_round_trips_to_left_to_right_or_branches() {
     scalar_expr::split_disjuncts(&arena, expr, &mut branches);
     let branch_debugs: Vec<String> = branches
         .into_iter()
-        .map(|branch| format!("{:?}", materialize(&arena, branch).kind))
+        .map(|branch| {
+            format!(
+                "{:?}",
+                materialize(&arena, branch, crate::optimizer::test_optimizer_control())
+                    .unwrap()
+                    .kind
+            )
+        })
         .collect();
 
     assert_eq!(branch_debugs.len(), 3);

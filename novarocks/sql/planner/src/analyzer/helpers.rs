@@ -18,9 +18,13 @@
 use crate::column_value_type::ColumnValueType;
 #[cfg(test)]
 use arrow::datatypes::DataType;
+use novarocks_scalar_types::PureCompileControl;
 use novarocks_sql_parser::ast;
 
+use crate::analysis::expr_display::{DisplayOutput, render};
+use crate::analysis::scalar_effects::as_analyze_error;
 use crate::analyze_error::AnalyzeError;
+use crate::compiler::SqlCompileError;
 
 /// Preserve the authored domain while changing a scope's null padding.
 pub(super) fn with_nullability(
@@ -195,70 +199,69 @@ pub(super) fn sql_type_to_arrow(sql_type: &ast::TypeName) -> Result<DataType, An
 // Expression display name
 // ---------------------------------------------------------------------------
 
-pub(super) fn expr_display_name(expr: &ast::Expr) -> String {
+pub(super) fn expr_display_name(
+    expr: &ast::Expr,
+    control: &dyn PureCompileControl,
+) -> Result<String, AnalyzeError> {
+    render(control, |out| write_name(expr, out)).map_err(as_analyze_error)
+}
+
+type Display = Result<(), SqlCompileError>;
+
+#[recursive::recursive]
+fn write_name(expr: &ast::Expr, out: &mut DisplayOutput<'_, '_>) -> Display {
+    out.step()?;
     match expr {
-        ast::Expr::Literal(literal) => format_literal_display_name(literal),
-        ast::Expr::Identifier(ident) => ident.value.clone(),
-        ast::Expr::Dereference(node) => format_dereference_display_name(node, expr),
-        ast::Expr::Subscript(node) => format!(
-            "{}[{}]",
-            expr_display_name_preserve_path(&node.base),
-            expr_display_name(&node.index),
-        ),
-        ast::Expr::ArrayWildcardSubscript(_) => crate::parser::expression_for_diagnostic(expr),
-        ast::Expr::Array(array) => format!(
-            "[{}]",
-            array
-                .values
-                .iter()
-                .map(expr_display_name)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        ast::Expr::Lambda(lambda) => {
-            let parameters = lambda
-                .arguments
-                .iter()
-                .map(|argument| argument.name.value.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let parameters = if lambda.arguments.len() == 1 {
-                parameters
-            } else {
-                format!("({parameters})")
-            };
-            format!(
-                "{parameters} -> {}",
-                expr_display_name_preserve_path(&lambda.body)
-            )
+        ast::Expr::Literal(literal) => out.append(&format_literal_display_name(literal)),
+        ast::Expr::Identifier(ident) => out.append(&ident.value),
+        ast::Expr::Dereference(node) => match &node.field {
+            Some(field) if pure_identifier_chain(&node.base).is_some() => out.append(&field.value),
+            _ => write_path(expr, out),
+        },
+        ast::Expr::Subscript(node) => write_subscript(&node.base, &node.index, out),
+        ast::Expr::Array(array) => {
+            out.append("[")?;
+            write_list(&array.values, write_name, out)?;
+            out.append("]")
         }
-        ast::Expr::GroupingOperation(node) => format_control_call_display(
-            "grouping",
-            &node.grouping_columns.iter().collect::<Vec<_>>(),
-        ),
+        ast::Expr::Lambda(lambda) => {
+            let single = lambda.arguments.len() == 1;
+            if !single {
+                out.append("(")?;
+            }
+            for (index, argument) in lambda.arguments.iter().enumerate() {
+                if index > 0 {
+                    out.append(", ")?;
+                }
+                out.append(&argument.name.value)?;
+            }
+            out.append(if single { " -> " } else { ") -> " })?;
+            write_path(&lambda.body, out)
+        }
+        ast::Expr::GroupingOperation(node) => {
+            write_control_call("grouping", &node.grouping_columns, out)
+        }
         ast::Expr::Trim(node) if node.trim_character.is_none() => {
             let name = match node.specification {
                 ast::TrimSpecification::Both => "trim",
                 ast::TrimSpecification::Leading => "ltrim",
                 ast::TrimSpecification::Trailing => "rtrim",
             };
-            format_control_call_display(name, &[&node.trim_source])
+            write_control_call(name, [&node.trim_source], out)
         }
-        ast::Expr::Extract(_) => crate::parser::expression_for_diagnostic(expr),
-        ast::Expr::If(node) => {
-            let mut arguments = vec![&node.condition, &node.true_value];
-            arguments.extend(node.false_value.iter());
-            format_control_call_display("if", &arguments)
-        }
-        ast::Expr::NullIf(node) => {
-            format_control_call_display("nullif", &[&node.first, &node.second])
-        }
-        ast::Expr::Coalesce(node) => {
-            format_control_call_display("coalesce", &node.operands.iter().collect::<Vec<_>>())
-        }
-        ast::Expr::Try(node) => format_control_call_display("try", &[&node.inner]),
-        ast::Expr::Format(node) => {
-            format_control_call_display("format", &node.arguments.iter().collect::<Vec<_>>())
+        ast::Expr::If(node) => write_control_call(
+            "if",
+            [&node.condition, &node.true_value]
+                .into_iter()
+                .chain(node.false_value.iter()),
+            out,
+        ),
+        ast::Expr::NullIf(node) => write_control_call("nullif", [&node.first, &node.second], out),
+        ast::Expr::Coalesce(node) => write_control_call("coalesce", &node.operands, out),
+        ast::Expr::Try(node) => write_control_call("try", [&node.inner], out),
+        ast::Expr::Format(node) => write_control_call("format", &node.arguments, out),
+        ast::Expr::ArrayWildcardSubscript(_) | ast::Expr::Extract(_) => {
+            out.append(&crate::parser::expression_for_diagnostic(expr))
         }
         ast::Expr::FunctionCall(function)
             if function.processing_mode.is_some()
@@ -267,68 +270,111 @@ pub(super) fn expr_display_name(expr: &ast::Expr) -> String {
                     .iter()
                     .any(|argument| argument.name.is_some()) =>
         {
-            crate::parser::expression_for_diagnostic(expr)
+            out.append(&crate::parser::expression_for_diagnostic(expr))
         }
-        ast::Expr::FunctionCall(function) => format_function_display_name(function),
-        ast::Expr::Predicated(node) => format_predicated_display_name(expr, node),
+        ast::Expr::FunctionCall(function) => write_function(function, out),
+        ast::Expr::Predicated(node) => write_predicated(expr, node, out),
         ast::Expr::Cast(cast) => {
             if type_name_is(&cast.data_type, "array")
                 && matches!(&cast.expression, ast::Expr::Array(_))
             {
-                return expr_display_name(&cast.expression);
+                return write_name(&cast.expression, out);
             }
-            format!(
-                "CAST({} AS {})",
-                expr_display_name_with_parens(&cast.expression),
-                format_cast_type_for_expression(&cast.data_type, &cast.expression)
-            )
+            out.append("CAST(")?;
+            write_operand(&cast.expression, out)?;
+            out.append(" AS ")?;
+            out.append(&format_cast_type_for_expression(
+                &cast.data_type,
+                &cast.expression,
+            ))?;
+            out.append(")")
         }
-        ast::Expr::Binary(binary) => format!(
-            "{} {} {}",
-            expr_display_name_with_parens(&binary.left),
-            binary_operator_display(binary.operator),
-            expr_display_name_with_parens(&binary.right)
-        ),
-        ast::Expr::Logical(logical) => {
-            let separator = match logical.operator {
-                ast::LogicalOperator::And => " AND ",
-                ast::LogicalOperator::Or => " OR ",
-            };
-            // Output names retain the existing adjacent-pair grouping. Only
-            // rendering strings are grouped; syntax and source terms stay flat.
-            let mut level = logical
-                .terms
-                .iter()
-                .map(expr_display_name_with_parens)
-                .collect::<Vec<_>>();
-            while level.len() > 2 {
-                let mut next = Vec::with_capacity(level.len().div_ceil(2));
-                let mut terms = level.into_iter();
-                while let Some(left) = terms.next() {
-                    next.push(match terms.next() {
-                        Some(right) => format!("({left}{separator}{right})"),
-                        None => left,
-                    });
-                }
-                level = next;
-            }
-            level.join(separator)
+        ast::Expr::Binary(binary) => {
+            write_operand(&binary.left, out)?;
+            out.append(" ")?;
+            out.append(binary_operator_display(binary.operator))?;
+            out.append(" ")?;
+            write_operand(&binary.right, out)
         }
-        ast::Expr::InList(list) => format!(
-            "({})",
-            list.values
-                .iter()
-                .map(expr_display_name_with_parens)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        other => lowercase_leading_keyword(&crate::parser::expression_for_diagnostic(other)),
+        ast::Expr::Logical(logical) => write_logical(logical, out),
+        ast::Expr::InList(list) => {
+            out.append("(")?;
+            write_list(&list.values, write_operand, out)?;
+            out.append(")")
+        }
+        other => write_diagnostic(other, out),
     }
 }
 
-fn format_subquery_display_name(query: &ast::Query) -> String {
-    // AliasedRelation prints the canonical AS form directly.
-    crate::parser::query_for_diagnostic(query)
+/// The printer's text for a shape that has no display spelling of its own.
+fn write_diagnostic(expr: &ast::Expr, out: &mut DisplayOutput<'_, '_>) -> Display {
+    out.append(&lowercase_leading_keyword(
+        &crate::parser::expression_for_diagnostic(expr),
+    ))
+}
+
+fn write_list<'a>(
+    items: impl IntoIterator<Item = &'a ast::Expr>,
+    write: fn(&ast::Expr, &mut DisplayOutput<'_, '_>) -> Display,
+    out: &mut DisplayOutput<'_, '_>,
+) -> Display {
+    for (index, item) in items.into_iter().enumerate() {
+        if index > 0 {
+            out.append(", ")?;
+        }
+        write(item, out)?;
+    }
+    Ok(())
+}
+
+fn write_subscript(
+    base: &ast::Expr,
+    index: &ast::Expr,
+    out: &mut DisplayOutput<'_, '_>,
+) -> Display {
+    write_path(base, out)?;
+    out.append("[")?;
+    write_name(index, out)?;
+    out.append("]")
+}
+
+/// Output names keep the existing adjacent-pair grouping: neighbours are
+/// paired level by level until at most two groups remain. A group at level
+/// `h` starts at a multiple of `2^h` and is parenthesized when it has a
+/// second half. Syntax and source terms stay flat.
+fn write_logical(logical: &ast::LogicalExpr, out: &mut DisplayOutput<'_, '_>) -> Display {
+    let separator = match logical.operator {
+        ast::LogicalOperator::And => " AND ",
+        ast::LogicalOperator::Or => " OR ",
+    };
+    let count = logical.terms.len();
+    let mut top = 1;
+    while count.div_ceil(top) > 2 {
+        top *= 2;
+    }
+    for (index, term) in logical.terms.iter().enumerate() {
+        if index > 0 {
+            out.append(separator)?;
+        }
+        let mut width = top;
+        while width > 1 {
+            if index % width == 0 && index + width / 2 < count {
+                out.append("(")?;
+            }
+            width /= 2;
+        }
+        write_operand(term, out)?;
+        let next = index + 1;
+        let mut width = 2;
+        while width <= top {
+            let start = index - index % width;
+            if (next % width == 0 || next == count) && start + width / 2 < count {
+                out.append(")")?;
+            }
+            width *= 2;
+        }
+    }
+    Ok(())
 }
 
 fn pure_identifier_chain(expr: &ast::Expr) -> Option<ast::IdentifierChain<'_>> {
@@ -336,46 +382,40 @@ fn pure_identifier_chain(expr: &ast::Expr) -> Option<ast::IdentifierChain<'_>> {
         .unwrap_or_else(|never| match never {})
 }
 
-fn format_dereference_display_name(node: &ast::DereferenceExpr, whole: &ast::Expr) -> String {
-    let Some(field) = &node.field else {
-        return crate::parser::expression_for_diagnostic(whole);
-    };
-    if pure_identifier_chain(&node.base).is_some() {
-        return field.value.clone();
-    }
-    format!(
-        "{}.{}",
-        expr_display_name_preserve_path(&node.base),
-        field.value
-    )
-}
-
-fn expr_display_name_preserve_path(expr: &ast::Expr) -> String {
+/// Like [`write_name`], but a qualified column keeps its whole path.
+#[recursive::recursive]
+fn write_path(expr: &ast::Expr, out: &mut DisplayOutput<'_, '_>) -> Display {
     if let Some(chain) = pure_identifier_chain(expr) {
-        let mut parts = chain
-            .iter_rev()
-            .map(|part| part.value.as_str())
-            .collect::<Vec<_>>();
+        let mut parts = chain.iter_rev().collect::<Vec<_>>();
         parts.reverse();
-        return parts.join(".");
+        for (index, part) in parts.into_iter().enumerate() {
+            if index > 0 {
+                out.append(".")?;
+            }
+            out.append(&part.value)?;
+        }
+        return Ok(());
     }
-    match expr {
-        ast::Expr::Dereference(node) => match &node.field {
-            Some(field) => format!(
-                "{}.{}",
-                expr_display_name_preserve_path(&node.base),
-                field.value
-            ),
-            None => crate::parser::expression_for_diagnostic(expr),
-        },
-        ast::Expr::Subscript(node) => format!(
-            "{}[{}]",
-            expr_display_name_preserve_path(&node.base),
-            expr_display_name(&node.index)
-        ),
-        ast::Expr::ArrayWildcardSubscript(_) => crate::parser::expression_for_diagnostic(expr),
-        _ => expr_display_name(expr),
+    // The base of an impure chain is impure as well, so the fields are peeled
+    // once instead of testing every prefix again.
+    let mut fields = Vec::new();
+    let mut base = expr;
+    while let ast::Expr::Dereference(node) = base
+        && let Some(field) = &node.field
+    {
+        out.step()?;
+        fields.push(field);
+        base = &node.base;
     }
+    match base {
+        ast::Expr::Dereference(_) => out.append(&crate::parser::expression_for_diagnostic(base))?,
+        _ => write_name(base, out)?,
+    }
+    for field in fields.into_iter().rev() {
+        out.append(".")?;
+        out.append(&field.value)?;
+    }
+    Ok(())
 }
 fn format_literal_display_name(literal: &ast::Literal) -> String {
     match &literal.kind {
@@ -394,90 +434,88 @@ fn format_literal_display_name(literal: &ast::Literal) -> String {
     }
 }
 
-fn expr_display_name_with_parens(expr: &ast::Expr) -> String {
-    if pure_identifier_chain(expr).is_some() {
-        return expr_display_name(expr);
-    }
-    match expr {
-        ast::Expr::Identifier(_) | ast::Expr::Literal(_) => expr_display_name(expr),
-        ast::Expr::Unary(unary)
-            if unary.operator == ast::UnaryOperator::Minus
-                && matches!(unary.expression.as_ref(), ast::Expr::Literal(_)) =>
-        {
-            expr_display_name(expr)
+fn write_operand(expr: &ast::Expr, out: &mut DisplayOutput<'_, '_>) -> Display {
+    let bare = match expr {
+        ast::Expr::Identifier(_) | ast::Expr::Literal(_) => true,
+        ast::Expr::Unary(unary) => {
+            unary.operator == ast::UnaryOperator::Minus
+                && matches!(unary.expression.as_ref(), ast::Expr::Literal(_))
         }
-        _ => format!("({})", expr_display_name(expr)),
+        _ => pure_identifier_chain(expr).is_some(),
+    };
+    if bare {
+        return write_name(expr, out);
     }
+    out.append("(")?;
+    write_name(expr, out)?;
+    out.append(")")
 }
 
-fn format_predicated_display_name(expression: &ast::Expr, node: &ast::PredicatedExpr) -> String {
-    let value = || expr_display_name_with_parens(&node.value);
+fn write_predicated(
+    expression: &ast::Expr,
+    node: &ast::PredicatedExpr,
+    out: &mut DisplayOutput<'_, '_>,
+) -> Display {
+    let infix = |operator: &str, right: &ast::Expr, out: &mut DisplayOutput<'_, '_>| {
+        write_operand(&node.value, out)?;
+        out.append(operator)?;
+        write_operand(right, out)
+    };
     match &node.predicate {
         ast::Predicate::Comparison(p) => {
             let operator = match p.operator {
-                ast::ComparisonOperator::Equal => "=",
-                ast::ComparisonOperator::NotEqual => "!=",
-                ast::ComparisonOperator::LessThan => "<",
-                ast::ComparisonOperator::LessThanOrEqual => "<=",
-                ast::ComparisonOperator::GreaterThan => ">",
-                ast::ComparisonOperator::GreaterThanOrEqual => ">=",
+                ast::ComparisonOperator::Equal => " = ",
+                ast::ComparisonOperator::NotEqual => " != ",
+                ast::ComparisonOperator::LessThan => " < ",
+                ast::ComparisonOperator::LessThanOrEqual => " <= ",
+                ast::ComparisonOperator::GreaterThan => " > ",
+                ast::ComparisonOperator::GreaterThanOrEqual => " >= ",
             };
-            format!(
-                "{} {operator} {}",
-                value(),
-                expr_display_name_with_parens(&p.right)
-            )
+            infix(operator, &p.right, out)
         }
+        ast::Predicate::DistinctFrom(p) if p.negated => infix(" <=> ", &p.right, out),
         ast::Predicate::DistinctFrom(p) => {
-            let equal = format!(
-                "{} <=> {}",
-                value(),
-                expr_display_name_with_parens(&p.right)
-            );
-            if p.negated {
-                equal
-            } else {
-                format!("NOT ({equal})")
-            }
+            out.append("NOT (")?;
+            infix(" <=> ", &p.right, out)?;
+            out.append(")")
         }
         ast::Predicate::IsNull(p) => {
-            format!("{} IS {}NULL", value(), if p.negated { "NOT " } else { "" })
+            write_operand(&node.value, out)?;
+            out.append(if p.negated {
+                " IS NOT NULL"
+            } else {
+                " IS NULL"
+            })
         }
         ast::Predicate::BooleanTest(p) => {
-            let truth = match p.truth_value {
+            write_operand(&node.value, out)?;
+            out.append(if p.negated { " IS NOT " } else { " IS " })?;
+            out.append(match p.truth_value {
                 ast::TruthValue::True => "TRUE",
                 ast::TruthValue::False => "FALSE",
                 ast::TruthValue::Unknown => "UNKNOWN",
-            };
-            format!(
-                "{} IS {}{truth}",
-                value(),
-                if p.negated { "NOT " } else { "" }
-            )
+            })
         }
         ast::Predicate::In(p) => {
-            let not = if p.negated { " NOT" } else { "" };
+            let operator = if p.negated { " NOT IN (" } else { " IN (" };
             match &p.value_list {
-                ast::Expr::InList(list) => format!(
-                    "{}{not} IN ({})",
-                    value(),
-                    list.values
-                        .iter()
-                        .map(expr_display_name_with_parens)
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                ),
-                ast::Expr::Subquery(subquery) => format!(
-                    "{}{not} IN ((({})))",
-                    value(),
-                    format_subquery_display_name(&subquery.query)
-                ),
-                _ => {
-                    lowercase_leading_keyword(&crate::parser::expression_for_diagnostic(expression))
+                ast::Expr::InList(list) => {
+                    write_operand(&node.value, out)?;
+                    out.append(operator)?;
+                    write_list(&list.values, write_operand, out)?;
+                    out.append(")")
                 }
+                ast::Expr::Subquery(subquery) => {
+                    write_operand(&node.value, out)?;
+                    out.append(operator)?;
+                    out.append("((")?;
+                    out.append(&crate::parser::query_for_diagnostic(&subquery.query))?;
+                    out.append(")))")
+                }
+                _ => write_diagnostic(expression, out),
             }
         }
-        _ => lowercase_leading_keyword(&crate::parser::expression_for_diagnostic(expression)),
+        _ => write_diagnostic(expression, out),
     }
 }
 
@@ -625,18 +663,19 @@ fn canonical_display_function_name(name: &str) -> String {
     }
 }
 
-fn format_control_call_display(name: &str, arguments: &[&ast::Expr]) -> String {
-    format!(
-        "{name}({})",
-        arguments
-            .iter()
-            .map(|argument| expr_display_name_preserve_path(argument))
-            .collect::<Vec<_>>()
-            .join(", ")
-    )
+fn write_control_call<'a>(
+    name: &str,
+    arguments: impl IntoIterator<Item = &'a ast::Expr>,
+    out: &mut DisplayOutput<'_, '_>,
+) -> Display {
+    out.append(name)?;
+    out.append("(")?;
+    write_list(arguments, write_path, out)?;
+    out.append(")")
 }
 
-fn format_function_display_name(function: &ast::FunctionCall) -> String {
+fn write_function(function: &ast::FunctionCall, out: &mut DisplayOutput<'_, '_>) -> Display {
+    let start = out.len();
     let original_name = function
         .name
         .parts
@@ -645,63 +684,82 @@ fn format_function_display_name(function: &ast::FunctionCall) -> String {
         .unwrap_or_default();
     let canonical_name = canonical_display_function_name(&original_name);
     if canonical_name == "map" {
-        return format_map_display_name(function);
+        return write_map(function, out);
     }
-    if canonical_name == "element_at" && function.arguments.len() == 2 {
-        return format!(
-            "{}[{}]",
-            expr_display_name_preserve_path(&function.arguments[0].value),
-            expr_display_name(&function.arguments[1].value)
-        );
+    if canonical_name == "element_at"
+        && let [base, index] = &function.arguments[..]
+    {
+        return write_subscript(&base.value, &index.value, out);
     }
 
-    let distinct = function.distinct || original_name == "array_agg_distinct";
-    let arguments = format_function_arguments(function, &canonical_name);
-    let mut out = format!("{canonical_name}(");
-    if distinct {
-        out.push_str("DISTINCT ");
+    out.append(&canonical_name)?;
+    out.append("(")?;
+    if function.distinct || original_name == "array_agg_distinct" {
+        out.append("DISTINCT ")?;
     }
-    out.push_str(&arguments);
-    if let Some(order_by) = &function.order_by {
-        let visible = order_by
-            .items
-            .iter()
-            .filter(|item| !is_constant_function_order_by(item, &function.arguments))
-            .map(|item| format_function_order_by(item, &function.arguments))
-            .collect::<Vec<_>>();
-        if !visible.is_empty() {
-            if !arguments.is_empty() {
-                out.push(' ');
-            }
-            out.push_str("ORDER BY ");
-            out.push_str(&visible.join(", "));
+    let null_treatment = function.null_treatment.map(|treatment| match treatment {
+        ast::NullTreatment::IgnoreNulls => " ignore nulls",
+        ast::NullTreatment::RespectNulls => " respect nulls",
+    });
+    let treatment_is_argument =
+        function_null_treatment_is_argument(&canonical_name, function.arguments.len());
+    let arguments_start = out.len();
+    for (index, argument) in function.arguments.iter().enumerate() {
+        if index > 0 {
+            out.append(", ")?;
+        }
+        write_path(&argument.value, out)?;
+        if index == 0
+            && treatment_is_argument
+            && let Some(treatment) = null_treatment
+        {
+            out.append(treatment)?;
         }
     }
-    out.push(')');
+    if let Some(order_by) = &function.order_by {
+        let has_arguments = out.len() > arguments_start;
+        let mut first = true;
+        for item in &order_by.items {
+            if is_constant_function_order_by(item, &function.arguments) {
+                continue;
+            }
+            out.append(match (first, has_arguments) {
+                (true, true) => " ORDER BY ",
+                (true, false) => "ORDER BY ",
+                (false, _) => ", ",
+            })?;
+            first = false;
+            match ordinal_function_argument(&item.sort_key, &function.arguments) {
+                Some(argument) => write_path(argument, out)?,
+                None => write_name(&item.sort_key, out)?,
+            }
+            write_ordering(item, out)?;
+        }
+    }
+    out.append(")")?;
 
     if let Some(filter) = &function.filter {
-        out.push_str(" FILTER (WHERE ");
-        out.push_str(&expr_display_name(filter));
-        out.push(')');
+        out.append(" FILTER (WHERE ")?;
+        write_name(filter, out)?;
+        out.append(")")?;
     }
-    if let Some(null_treatment) = function.null_treatment
-        && !function_null_treatment_is_argument(&canonical_name, function.arguments.len())
+    if let Some(treatment) = null_treatment
+        && !treatment_is_argument
     {
-        out.push(' ');
-        out.push_str(match null_treatment {
-            ast::NullTreatment::IgnoreNulls => "ignore nulls",
-            ast::NullTreatment::RespectNulls => "respect nulls",
-        });
+        out.append(treatment)?;
     }
-    if let Some(over) = &function.window {
-        out.push_str(" OVER ");
-        out.push_str(&format_window_display_name(over));
+    if let Some(window) = &function.window {
+        out.append(" OVER ")?;
+        match window {
+            ast::Window::Reference(reference) => out.append(&reference.name.value)?,
+            ast::Window::Specification(specification) => write_window(specification, out)?,
+        }
     }
     if canonical_name == "typeof" {
-        restore_typeof_cast_spelling(out, function)
-    } else {
-        out
+        let display = out.split_off(start);
+        out.append(&restore_typeof_cast_spelling(display, function))?;
     }
+    Ok(())
 }
 
 fn restore_typeof_cast_spelling(display: String, function: &ast::FunctionCall) -> String {
@@ -760,42 +818,20 @@ fn restore_typeof_cast_spelling(display: String, function: &ast::FunctionCall) -
     restored
 }
 
-fn format_function_arguments(function: &ast::FunctionCall, canonical_name: &str) -> String {
-    let mut arguments = function
-        .arguments
-        .iter()
-        .map(|argument| expr_display_name_preserve_path(&argument.value))
-        .collect::<Vec<_>>();
-    if function_null_treatment_is_argument(canonical_name, arguments.len())
-        && let Some(null_treatment) = function.null_treatment
-    {
-        let modifier = match null_treatment {
-            ast::NullTreatment::IgnoreNulls => "ignore nulls",
-            ast::NullTreatment::RespectNulls => "respect nulls",
-        };
-        arguments[0].push(' ');
-        arguments[0].push_str(modifier);
-    }
-    arguments.join(", ")
-}
-
 fn function_null_treatment_is_argument(canonical_name: &str, argument_count: usize) -> bool {
     (matches!(canonical_name, "first_value" | "last_value") && argument_count >= 1)
         || (matches!(canonical_name, "lead" | "lag" | "nth_value") && argument_count >= 2)
 }
 
-fn format_map_display_name(function: &ast::FunctionCall) -> String {
-    let mut pairs = Vec::new();
-    let mut arguments = function.arguments.iter().map(|argument| &argument.value);
-    while let Some(key) = arguments.next() {
-        let key = expr_display_name_preserve_path(key);
-        if let Some(value) = arguments.next() {
-            pairs.push(format!("{key}:{}", expr_display_name_preserve_path(value)));
-        } else {
-            pairs.push(key);
+fn write_map(function: &ast::FunctionCall, out: &mut DisplayOutput<'_, '_>) -> Display {
+    out.append("map{")?;
+    for (index, argument) in function.arguments.iter().enumerate() {
+        if index > 0 {
+            out.append(if index % 2 == 1 { ":" } else { "," })?;
         }
+        write_path(&argument.value, out)?;
     }
-    format!("map{{{}}}", pairs.join(","))
+    out.append("}")
 }
 
 fn is_constant_function_order_by(
@@ -831,17 +867,6 @@ fn is_constant_expr(expr: &ast::Expr) -> bool {
     matches!(expr, ast::Expr::Literal(_))
 }
 
-fn format_function_order_by(order_by: &ast::SortItem, arguments: &[ast::CallArgument]) -> String {
-    let expression = ordinal_function_argument(&order_by.sort_key, arguments)
-        .map(expr_display_name_preserve_path)
-        .unwrap_or_else(|| expr_display_name(&order_by.sort_key));
-    format_order_by_display_name(
-        expression,
-        Some(matches!(order_by.ordering, ast::SortOrdering::Ascending)),
-        sort_item_explicit_nulls(order_by),
-    )
-}
-
 /// Freeze execution flags using the original NULL placement rule. Undefined
 /// remains an AST fact; this conversion does not rewrite it to a default enum.
 pub(super) fn sort_item_flags(item: &ast::SortItem) -> (bool, bool) {
@@ -864,108 +889,77 @@ fn sort_item_explicit_nulls(item: &ast::SortItem) -> Option<bool> {
     }
 }
 
-fn format_order_by_display_name(
-    expression: String,
-    ascending: Option<bool>,
-    nulls_first: Option<bool>,
-) -> String {
-    let ascending = ascending.unwrap_or(true);
-    let mut out = format!("{expression} {}", if ascending { "ASC" } else { "DESC" });
-    if let Some(nulls_first) = nulls_first
-        && nulls_first != ascending
-    {
-        out.push_str(if nulls_first {
-            " NULLS FIRST"
-        } else {
-            " NULLS LAST"
-        });
-    }
-    out
-}
-
-fn format_window_display_name(window: &ast::Window) -> String {
-    match window {
-        ast::Window::Reference(reference) => reference.name.value.clone(),
-        ast::Window::Specification(specification) => {
-            format_window_specification_display_name(specification)
-        }
+fn write_ordering(item: &ast::SortItem, out: &mut DisplayOutput<'_, '_>) -> Display {
+    let ascending = matches!(item.ordering, ast::SortOrdering::Ascending);
+    out.append(if ascending { " ASC" } else { " DESC" })?;
+    match sort_item_explicit_nulls(item) {
+        Some(true) if !ascending => out.append(" NULLS FIRST"),
+        Some(false) if ascending => out.append(" NULLS LAST"),
+        _ => Ok(()),
     }
 }
 
-fn format_window_specification_display_name(over: &ast::WindowSpecification) -> String {
+fn write_window(over: &ast::WindowSpecification, out: &mut DisplayOutput<'_, '_>) -> Display {
     if let Some(name) = &over.existing_window_name {
-        return name.value.clone();
+        return out.append(&name.value);
     }
-
-    let mut parts = Vec::new();
+    let start = out.len();
+    out.append("(")?;
+    let mut separator = "";
     if !over.partition_by.is_empty() {
-        parts.push(format!(
-            "PARTITION BY {}",
-            over.partition_by
-                .iter()
-                .map(expr_display_name)
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+        out.append("PARTITION BY ")?;
+        write_list(&over.partition_by, write_name, out)?;
+        separator = " ";
     }
     if let Some(order_by) = &over.order_by {
-        parts.push(format!(
-            "ORDER BY {}",
-            order_by
-                .items
-                .iter()
-                .map(|order_by| {
-                    format_order_by_display_name(
-                        expr_display_name(&order_by.sort_key),
-                        Some(matches!(order_by.ordering, ast::SortOrdering::Ascending)),
-                        sort_item_explicit_nulls(order_by),
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ")
-        ));
+        out.append(separator)?;
+        out.append("ORDER BY ")?;
+        for (index, item) in order_by.items.iter().enumerate() {
+            if index > 0 {
+                out.append(", ")?;
+            }
+            write_name(&item.sort_key, out)?;
+            write_ordering(item, out)?;
+        }
+        separator = " ";
     }
-    if let Some(frame) = &over.window_frame {
-        parts.push(format_window_frame_display_name(frame));
-    }
-
-    if parts.is_empty() {
-        "()".to_string()
-    } else if over.window_frame.is_some() {
-        format!("({})", parts.join(" "))
-    } else {
-        format!("({} )", parts.join(" "))
+    match &over.window_frame {
+        Some(frame) => {
+            out.append(separator)?;
+            write_window_frame(frame, out)?;
+            out.append(")")
+        }
+        None if out.len() == start + 1 => out.append(")"),
+        None => out.append(" )"),
     }
 }
 
-fn format_window_frame_display_name(frame: &ast::WindowFrame) -> String {
-    let units = match frame.units {
-        ast::WindowFrameUnits::Rows => "ROWS",
-        ast::WindowFrameUnits::Range => "RANGE",
-        ast::WindowFrameUnits::Groups => "GROUPS",
+fn write_window_frame(frame: &ast::WindowFrame, out: &mut DisplayOutput<'_, '_>) -> Display {
+    out.append(match frame.units {
+        ast::WindowFrameUnits::Rows => "ROWS ",
+        ast::WindowFrameUnits::Range => "RANGE ",
+        ast::WindowFrameUnits::Groups => "GROUPS ",
+    })?;
+    let Some(end) = &frame.end_bound else {
+        return write_window_bound(&frame.start_bound, out);
     };
-    let start = format_window_bound_display_name(&frame.start_bound);
-    match &frame.end_bound {
-        Some(end) => format!(
-            "{units} BETWEEN {start} AND {}",
-            format_window_bound_display_name(end)
-        ),
-        None => format!("{units} {start}"),
-    }
+    out.append("BETWEEN ")?;
+    write_window_bound(&frame.start_bound, out)?;
+    out.append(" AND ")?;
+    write_window_bound(end, out)
 }
 
-fn format_window_bound_display_name(bound: &ast::WindowFrameBound) -> String {
-    match bound {
-        ast::WindowFrameBound::CurrentRow(_) => "CURRENT ROW".to_string(),
-        ast::WindowFrameBound::Preceding(None, _) => "UNBOUNDED PRECEDING".to_string(),
-        ast::WindowFrameBound::Preceding(Some(expr), _) => {
-            format!("{} PRECEDING", expr_display_name(expr))
-        }
-        ast::WindowFrameBound::Following(None, _) => "UNBOUNDED FOLLOWING".to_string(),
-        ast::WindowFrameBound::Following(Some(expr), _) => {
-            format!("{} FOLLOWING", expr_display_name(expr))
-        }
+fn write_window_bound(bound: &ast::WindowFrameBound, out: &mut DisplayOutput<'_, '_>) -> Display {
+    let (offset, direction) = match bound {
+        ast::WindowFrameBound::CurrentRow(_) => return out.append("CURRENT ROW"),
+        ast::WindowFrameBound::Preceding(offset, _) => (offset, " PRECEDING"),
+        ast::WindowFrameBound::Following(offset, _) => (offset, " FOLLOWING"),
+    };
+    match offset {
+        Some(offset) => write_name(offset, out)?,
+        None => out.append("UNBOUNDED")?,
     }
+    out.append(direction)
 }
 
 fn lowercase_leading_keyword(display: &str) -> String {

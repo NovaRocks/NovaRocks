@@ -537,8 +537,9 @@ fn required_scalar_unit_errors_keep_original_resource_fact_and_control_source() 
     use crate::planner::distributed::build::ContractLoweringError;
     use novarocks_failure_types::{FailureClass, FailureProjection};
     use novarocks_scalar_types::CompileControlError;
-    let original =
-        novarocks_expression_types::UnitError::Resource("original unit resource refusal");
+    let original = novarocks_expression_types::UnitError::Flow(
+        novarocks_scalar_types::ExpressionControlFlowError::TooManyItems,
+    );
     let expected = original.failure_fact();
     assert_eq!(expected.class(), FailureClass::Resource);
     let error = required_lowering_error(ContractLoweringError::from(original));
@@ -548,8 +549,8 @@ fn required_scalar_unit_errors_keep_original_resource_fact_and_control_source() 
     assert_eq!(actual.failure_fact(), expected);
     assert!(matches!(
         actual.downcast_ref::<novarocks_expression_types::UnitError>(),
-        Some(novarocks_expression_types::UnitError::Resource(
-            "original unit resource refusal"
+        Some(novarocks_expression_types::UnitError::Flow(
+            novarocks_scalar_types::ExpressionControlFlowError::TooManyItems
         ))
     ));
     let source = novarocks_failure_types::SharedFailureCause::new(

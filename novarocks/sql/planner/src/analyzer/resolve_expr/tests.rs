@@ -563,7 +563,7 @@ fn explicit_boolean_casts_keep_types_and_original_bound_children() {
             );
         }
         assert_eq!(
-            select.projection[0].field_name.as_deref(),
+            resolved.output_columns[0].field_name.as_deref(),
             Some("boolean_result")
         );
         let expected = FunctionValueType::new(
@@ -875,7 +875,10 @@ fn computed_arithmetic_operands_keep_complete_types_source_bindings_and_effects(
                 let expected = FunctionValueType::new(expected_type, nullable);
                 assert_eq!(actual.value_type, expected, "{mode}: {sql}");
                 assert_eq!(resolved.output_columns[0].value_type, expected);
-                assert_eq!(select.projection[0].field_name.as_deref(), Some("result"));
+                assert_eq!(
+                    resolved.output_columns[0].field_name.as_deref(),
+                    Some("result")
+                );
                 let (operator, [left, right]) =
                     crate::common::binary_operator::typed_operands(actual)
                         .expect("original outer arithmetic");
@@ -949,8 +952,12 @@ fn computed_arithmetic_operands_keep_complete_types_source_bindings_and_effects(
                 .unwrap();
                 assert_eq!(arena.value_type(scalar), &expected);
                 assert!(arena.effects(scalar).may_raise_data());
-                let rebuilt =
-                    crate::planner::optimizer_bridge::scalar::materialize_exprs(&arena, &[scalar]);
+                let rebuilt = crate::planner::optimizer_bridge::scalar::materialize_exprs(
+                    &arena,
+                    &[scalar],
+                    crate::optimizer::test_optimizer_control(),
+                )
+                .unwrap();
                 assert!(
                     crate::analysis::expr_identity::typed_expr_semantically_eq(
                         actual,
@@ -1026,7 +1033,12 @@ fn computed_arithmetic_keeps_the_actual_constant_field_ordinal_and_compiler_sour
         crate::planner::optimizer_bridge::scalar::intern_typed(&mut arena, &actual, &control)
             .unwrap();
     assert!(arena.effects(scalar).may_raise_data());
-    let rebuilt = crate::planner::optimizer_bridge::scalar::materialize_exprs(&arena, &[scalar]);
+    let rebuilt = crate::planner::optimizer_bridge::scalar::materialize_exprs(
+        &arena,
+        &[scalar],
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     for expression in [&actual, &rebuilt[0]] {
         let operands = crate::common::binary_operator::typed_operands;
         let (operator, [left, _]) = operands(expression).expect("original product");
@@ -1698,11 +1710,11 @@ fn json_array_literal_and_concat_keep_complete_exact_owner_bindings() {
         "select concat([JSON_OBJECT('k' VALUE 1 RETURNING JSON), JSON_OBJECT('k' VALUE 2 RETURNING JSON)], CAST(ARRAY[] AS ARRAY(JSON)))",
         "select concat(cast(['not JSON', '123'] as array<json>), CAST(ARRAY[] AS ARRAY(JSON)))",
         "with q as (select cast(['not JSON', '123'] as array<json>) as j) select concat(j, CAST(ARRAY[] AS ARRAY(JSON))) from q",
-        "select concat(j2, CAST(ARRAY[] AS ARRAY(JSON))) from (select cast(['not JSON','123'] as array<json>) as j, j as j2) q",
+        "select concat(j2, CAST(ARRAY[] AS ARRAY(JSON))) from (select j as j2 from (select cast(['not JSON','123'] as array<json>) as j) p) q",
         "select concat(CAST([JSON_OBJECT('k' VALUE 1 RETURNING JSON), JSON_OBJECT('k' VALUE 2 RETURNING JSON)] AS ARRAY<json>), CAST(ARRAY[] AS ARRAY(JSON)))",
         "select concat(cast([JSON_OBJECT('k' VALUE 1 RETURNING JSON), JSON_OBJECT('k' VALUE 2 RETURNING JSON)] as array<json>), CAST(ARRAY[] AS ARRAY(JSON)))",
         "with q as (select [JSON_OBJECT('k' VALUE 1 RETURNING JSON), JSON_OBJECT('k' VALUE 2 RETURNING JSON)] as j) select concat(j, CAST(ARRAY[] AS ARRAY(JSON))) from q",
-        "select concat(j2, CAST(ARRAY[] AS ARRAY(JSON))) from (select [JSON_OBJECT('k' VALUE 1 RETURNING JSON),JSON_OBJECT('k' VALUE 2 RETURNING JSON)] as j, j as j2) q",
+        "select concat(j2, CAST(ARRAY[] AS ARRAY(JSON))) from (select j as j2 from (select [JSON_OBJECT('k' VALUE 1 RETURNING JSON),JSON_OBJECT('k' VALUE 2 RETURNING JSON)] as j) p) q",
         "select concat(j, CAST(ARRAY[] AS ARRAY(JSON))) from (values ([JSON_OBJECT('k' VALUE 1 RETURNING JSON),JSON_OBJECT('k' VALUE 2 RETURNING JSON)]), (null)) q(j)",
         "select concat(j, CAST(ARRAY[] AS ARRAY(JSON))) from (select [JSON_OBJECT('k' VALUE 1 RETURNING JSON),JSON_OBJECT('k' VALUE 2 RETURNING JSON)] as j union all select null) q",
         "select concat(case when true then [JSON_OBJECT('k' VALUE 1 RETURNING JSON),JSON_OBJECT('k' VALUE 2 RETURNING JSON)] else null end, CAST(ARRAY[] AS ARRAY(JSON)))",
@@ -1954,7 +1966,7 @@ fn array_agg_freezes_json_output_separately_from_physical_binding() {
     for sql in [
         "select array_agg(JSON_OBJECT('2' VALUE 3 RETURNING JSON))",
         "select array_agg(json_parse('[1]'))",
-        "select array_agg(j2) from (select cast(JSON_OBJECT('k' VALUE 1 RETURNING JSON) as json) as j, j as j2) s",
+        "select array_agg(j2) from (select j as j2 from (select cast(JSON_OBJECT('k' VALUE 1 RETURNING JSON) as json) as j) p) s",
         "select array_agg(j) from (values (cast(JSON_OBJECT('k' VALUE 1 RETURNING JSON) as json)), (null)) q(j)",
         "select array_agg(j) from (select cast(JSON_OBJECT('k' VALUE 1 RETURNING JSON) as json) as j union all select null) q",
         "select array_agg(case when true then JSON_OBJECT('k' VALUE 1 RETURNING JSON) else null end)",
@@ -1989,7 +2001,7 @@ fn array_agg_string_values_do_not_gain_json_semantics() {
         "select array_agg('{\"k\":1}')",
         "select array_agg(cast(cast('not JSON' as json) as varchar))",
         "with q as (select cast(cast('not JSON' as json) as varchar) as j) select array_agg(j) from q",
-        "select array_agg(j2) from (select cast(cast('not JSON' as json) as varchar) as j, j as j2) q",
+        "select array_agg(j2) from (select j as j2 from (select cast(cast('not JSON' as json) as varchar) as j) p) q",
         "select array_agg(j) from (values (cast('{\"k\":1}' as varchar)), (null)) q(j)",
         "select array_agg(cast(JSON_OBJECT('k' VALUE 1) as varchar))",
         "select array_agg(case when true then cast(JSON_OBJECT('k' VALUE 1) as varchar) else cast(JSON_OBJECT('k' VALUE 2) as varchar) end)",
@@ -4781,7 +4793,14 @@ fn full_outer_using_freezes_the_common_decimal_type_and_operand_conversions() {
     use novarocks_scalar_types::TrinoCastMode;
 
     let sql = "SELECT k AS merged FROM (SELECT CAST(1 AS DECIMAL(3,0)) k) l FULL OUTER JOIN (SELECT CAST(1000 AS BIGINT) k) r USING(k)";
-    let typed = analyze_projection_expr(sql_catalog![Value], sql).unwrap();
+    let resolved = resolve_call_policy_query(sql);
+    let QueryBody::Select(select) = resolved.body else {
+        panic!("expected a SELECT");
+    };
+    let Some(crate::analysis::Relation::Join(join)) = &select.from else {
+        panic!("expected a join");
+    };
+    let typed = join.using[0].value.clone();
     let common_type = DataType::Decimal128(19, 0);
     assert_eq!(typed.value_type.data_type(), &common_type);
     let ExprKind::FunctionCall {

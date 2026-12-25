@@ -233,8 +233,9 @@ impl TreeDriver<'_, '_> {
         } else {
             Arc::clone(&parent.domain)
         };
-        // Only these re-entries nest; the compiled use graph already bounds
-        // call depth. The same driver holds the exact input and instance state.
+        // This re-entry nests once per enclosing late argument and has no depth
+        // bound; drive_with_lexical grows the stack when it runs low. The same
+        // driver holds the exact input and instance state.
         let body_memory = parent
             ._body_memory
             .as_ref()

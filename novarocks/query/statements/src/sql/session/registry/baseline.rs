@@ -29,6 +29,8 @@ pub struct SessionPropertyBaseline {
     pub(super) total_memory_visibility: SessionPropertyDefaultVisibility,
     pub(super) query_max_run_time: Duration,
     pub(super) query_max_run_time_display: String,
+    pub(super) query_max_planning_time: PlanningTimeLimit,
+    pub(super) query_max_planning_time_visibility: SessionPropertyDefaultVisibility,
     pub(super) max_recursion_depth: i32,
     pub(super) enable_dynamic_filtering: bool,
     pub(super) join_distribution_type: JoinDistributionType,
@@ -79,6 +81,8 @@ impl SessionPropertyBaseline {
             total_memory_visibility: SessionPropertyDefaultVisibility::Public,
             query_max_run_time: Duration::from_millis(millis),
             query_max_run_time_display: query_max_run_time.canonical_text(),
+            query_max_planning_time: PlanningTimeLimit::new(Duration::from_secs(600), "10.00m"),
+            query_max_planning_time_visibility: SessionPropertyDefaultVisibility::Public,
             max_recursion_depth,
             enable_dynamic_filtering,
             join_distribution_type: JoinDistributionType::default(),
@@ -95,6 +99,19 @@ impl SessionPropertyBaseline {
             max_recursion_depth_visibility: SessionPropertyDefaultVisibility::Public,
             enable_dynamic_filtering_visibility: SessionPropertyDefaultVisibility::Public,
         })
+    }
+
+    pub fn with_query_max_planning_time(
+        mut self,
+        limit: DurationValue,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Result<Self, novarocks_config_value::ValueParseFailure> {
+        self.query_max_planning_time = PlanningTimeLimit::new(
+            Duration::from_millis(limit.round_millis()?),
+            limit.canonical_text(),
+        );
+        self.query_max_planning_time_visibility = visibility;
+        Ok(self)
     }
 
     pub fn with_join_distribution_type(
@@ -172,6 +189,9 @@ impl SessionPropertyBaseline {
         state
             .execution_settings
             .set_query_max_run_time(self.query_max_run_time);
+        state
+            .execution_settings
+            .set_query_max_planning_time(self.query_max_planning_time.clone());
         state.optimizer_settings.enable_global_runtime_filter = Some(self.enable_dynamic_filtering);
         state.optimizer_settings.join_distribution_type = Some(self.join_distribution_type);
         state.optimizer_settings.join_reordering_strategy = Some(self.join_reordering_strategy);

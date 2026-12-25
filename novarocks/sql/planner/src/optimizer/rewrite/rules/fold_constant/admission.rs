@@ -130,7 +130,7 @@ pub(super) fn compiled_unit_can_fold(
             | ArgumentControl::NoArguments
             | ArgumentControl::CandidateGroup => {}
             ArgumentControl::JsonPath if allow_path => {}
-            ArgumentControl::TemporalSource(_) | ArgumentControl::JsonPath => return Ok(false),
+            ArgumentControl::JsonPath => return Ok(false),
             _ => return Err(invalid_program("unsupported frozen constant call control")),
         }
     }

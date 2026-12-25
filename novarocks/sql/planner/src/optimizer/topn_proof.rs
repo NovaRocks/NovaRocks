@@ -18,6 +18,7 @@
 use crate::column_id::ColumnId;
 use crate::optimizer::operator::ScalarProjectItem;
 use crate::optimizer::property::{ColumnIdSet, EquivalenceClasses, SortKey};
+use crate::optimizer::scalar::walk::{Visit, walk_scalar};
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode, SortKey as ScalarSortKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,73 +67,13 @@ pub(crate) fn scalar_expr_to_column_id(
 
 pub(crate) fn collect_column_ids(arena: &ScalarArena, expr: ScalarId) -> ColumnIdSet {
     let mut columns = Vec::new();
-    collect_column_ids_inner(arena, expr, &mut columns);
+    walk_scalar(arena, expr, &mut |_, node| {
+        if let ScalarNode::ColumnRef(column_id) = node {
+            columns.push(*column_id);
+        }
+        Visit::Continue
+    });
     ColumnIdSet::from_columns(columns)
-}
-
-fn collect_column_ids_inner(arena: &ScalarArena, expr: ScalarId, out: &mut Vec<ColumnId>) {
-    match arena.node(expr) {
-        ScalarNode::ColumnRef(column_id) => out.push(*column_id),
-        ScalarNode::StaticMark
-        | ScalarNode::LocalValue(_)
-        | ScalarNode::LambdaParamRef { .. }
-        | ScalarNode::Literal(_)
-        | ScalarNode::Constant(_) => {}
-        ScalarNode::BooleanConnective { left, right, .. }
-        | ScalarNode::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            collect_column_ids_inner(arena, *left, out);
-            collect_column_ids_inner(arena, *right, out);
-        }
-        ScalarNode::LambdaFunction { body: child, .. }
-        | ScalarNode::Cast { child, .. }
-        | ScalarNode::IsNull { child, .. }
-        | ScalarNode::Nested(child)
-        | ScalarNode::Lambda { body: child, .. } => {
-            collect_column_ids_inner(arena, *child, out);
-        }
-        ScalarNode::FunctionCall { args, .. } | ScalarNode::AggregateCall { args, .. } => {
-            for arg in args {
-                collect_column_ids_inner(arena, *arg, out);
-            }
-        }
-        ScalarNode::WindowCall {
-            args,
-            partition_by,
-            order_by,
-            ..
-        } => {
-            for arg in args {
-                collect_column_ids_inner(arena, *arg, out);
-            }
-            for partition_expr in partition_by {
-                collect_column_ids_inner(arena, *partition_expr, out);
-            }
-            for key in order_by {
-                collect_column_ids_inner(arena, key.expr, out);
-            }
-        }
-        ScalarNode::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            if let Some(operand) = operand {
-                collect_column_ids_inner(arena, *operand, out);
-            }
-            for (when, then_expr) in when_then {
-                collect_column_ids_inner(arena, *when, out);
-                collect_column_ids_inner(arena, *then_expr, out);
-            }
-            if let Some(else_expr) = else_expr {
-                collect_column_ids_inner(arena, *else_expr, out);
-            }
-        }
-    }
 }
 
 pub(crate) fn sort_keys_to_keys(

@@ -27,7 +27,7 @@ use crate::{
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
 use novarocks_constant_types::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression_types::{
-    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_functions::{
     FunctionArgument, KernelDiagnostic, KernelEvaluationControl, KernelFailure,
@@ -67,10 +67,7 @@ impl Fixture {
 }
 
 pub fn unit_draft() -> BoundExprSetBuilder {
-    // Keep the frozen depth used to author the former physical fixture unit.
-    BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    })
+    BoundExprSetBuilder::new()
 }
 
 #[derive(Clone, Copy)]

@@ -318,7 +318,7 @@ fn line_bound_is_enforced_by_the_production_tree_traversal() {
 }
 
 #[test]
-fn deep_node_paths_render_and_the_expression_budget_still_applies() {
+fn deep_node_paths_render_every_level() {
     let (mut builder, mut root, value, ty) = base();
     let limits = 191;
     for _ in 0..limits {
@@ -346,10 +346,15 @@ fn deep_node_paths_render_and_the_expression_budget_still_applies() {
         assert!(line.starts_with(&format!("{}{depth}:LIMIT", "  ".repeat(depth))));
     }
     assert!(lines[limits].starts_with(&format!("{}{limits}:VALUES", "  ".repeat(limits))));
+}
+
+#[test]
+fn deep_scalars_render_in_full_within_the_byte_budget() {
+    const DEPTH: usize = 200;
     let plan = project(
         |builder, node, ty| {
             let mut expression = builder.constant(node, ty.clone(), checked::boolean(true));
-            for _ in 0..ExprText::MAX_DEPTH + 1 {
+            for _ in 0..DEPTH {
                 expression = builder
                     .unit(node)
                     .unwrap()
@@ -368,13 +373,20 @@ fn deep_node_paths_render_and_the_expression_budget_still_applies() {
         ValueType::new(DataType::Boolean, false),
         Some("deep"),
     );
+    let lines = render_completed_plan_tree(
+        &plan,
+        ExplainLevel::Normal,
+        &crate::compiler::SqlCompileControl::unbounded(),
+    )
+    .unwrap();
+    let expected = format!(
+        "{}true{} IS NOT NULL",
+        "(".repeat(DEPTH - 1),
+        " IS NOT NULL)".repeat(DEPTH - 1),
+    );
+    assert!(lines[0].contains(&expected), "{}", lines[0]);
     assert_budget(
-        render_completed_plan_tree(
-            &plan,
-            ExplainLevel::Normal,
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap_err(),
+        render_tree_with_budget(&plan, ExplainLevel::Normal, small_budget()).unwrap_err(),
     );
 }
 

@@ -411,8 +411,8 @@ pub(crate) async fn compile_routed_mutation_write(
             .map_err(DmlError::from_compile)?;
     }
     bindings.seal_catalog_observations().await;
-    let analyzed = connector
-        .analyze_dml_source(
+    let bound = connector
+        .bind_dml_source(
             preparation,
             state.function_catalog().as_ref(),
             Arc::clone(state.sealed_functions()),
@@ -420,6 +420,11 @@ pub(crate) async fn compile_routed_mutation_write(
         )
         .await
         .map_err(DmlError::from_compile)?;
+    execution
+        .cancellation()
+        .within_planning_limit(
+            async {
+                let analyzed = bound.plan().map_err(DmlError::from_compile)?;
     let statistics = crate::query_execution::planning::statistics::QueryStatisticsContext::from_statistics_resolver_with_bindings_async(
         state, Arc::clone(bindings), context,
     ).await?;
@@ -461,6 +466,10 @@ pub(crate) async fn compile_routed_mutation_write(
         &control,
         crate::query_execution::physical_encoding::encoding_capacity(execution)?,
     )
+            },
+            DmlError::from_compile,
+        )
+        .await
 }
 
 fn install_dml_fact_source(

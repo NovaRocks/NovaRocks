@@ -351,6 +351,8 @@ SQL client
   `novarocks/server/coordinator/src/query/command_task.rs` 从开始就独立运行一次命令。
   `query_reaper.rs` 接手原任务的等待、原来源或退出未决的原件。结算释放原语句许可，
   物理资源仍按真实退出归还。见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
+  `cancellation/planning.rs::within_planning_limit` 为每段规划计时，新增规划流程要从原语句的取消视图进入。
+  表达式不设层数和数量上限，递归处用 `recursive` 按需增长栈，见 [ADR-0390](docs/adr/ADR-0390-guard-deep-expressions-by-stack-growth-and-planning-time.md)。
 
 - `novarocks/query/statements/src/cpu/bounded_worker.rs` 管理真实线程和队列。普通 Full 可取消等待。
   `novarocks/coordination/attempt/src/core/sends.rs` 将共享创建头随首次普通 Apply 发出。

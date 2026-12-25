@@ -79,7 +79,9 @@ impl LogicalRewriteRule for RewriteAggregateStateRule {
     }
 
     fn matches(&self, expr: &OptExpr, ctx: &RewriteContext) -> bool {
-        let plan = opt_expr_to_plan(expr.clone(), ctx);
+        let Ok(plan) = opt_expr_to_plan(expr.clone(), ctx) else {
+            return true;
+        };
         matches!(
             &plan.kind,
             LogicalPlanKind::ImvDelta(delta)
@@ -1952,6 +1954,7 @@ fn align_aggregate_call_inputs_to_child(
     Ok(call)
 }
 
+#[recursive::recursive]
 fn align_expr_column_refs_to_child(
     expr: &mut TypedExpr,
     input_columns: &[crate::analysis::OutputColumn],
@@ -2589,6 +2592,7 @@ mod tests {
     };
     use crate::optimizer::rewrite::context::RewriteContext;
     use crate::optimizer::scalar::ScalarArena;
+    use crate::planner::imv_rewrite::action_propagation::expr_contains_function;
     use crate::planner::imv_rewrite::annotation::{ImvExtension, ImvPlanAnnotation};
     use crate::planner::logical::{LogicalAggregateNode, LogicalImvDeltaNode, LogicalPlanKind};
     use crate::planner::optimizer_bridge::logical::{to_logical_plan, to_optimizer_expr};
@@ -3145,7 +3149,7 @@ mod tests {
         let RewriteResult::Changed(opt) = result else {
             panic!("expected Changed logical plan");
         };
-        to_logical_plan(opt, arena)
+        to_logical_plan(opt, arena, crate::optimizer::test_optimizer_control()).unwrap()
     }
 
     fn find_target_state_scan(plan: &LogicalPlanNode) -> &PlanScanNode {
@@ -3998,51 +4002,6 @@ mod tests {
             target, expected,
             "CASE arm for {output_name} must cast to the output column type"
         );
-    }
-
-    fn expr_contains_function(expr: &TypedExpr, target: &str) -> bool {
-        match &expr.kind {
-            ExprKind::FunctionCall { name, args, .. }
-            | ExprKind::AggregateCall { name, args, .. }
-            | ExprKind::WindowCall { name, args, .. } => {
-                name.eq_ignore_ascii_case(target)
-                    || args.iter().any(|arg| expr_contains_function(arg, target))
-            }
-            ExprKind::BooleanConnective { left, right, .. }
-            | ExprKind::Let {
-                initializer: left,
-                body: right,
-                ..
-            } => expr_contains_function(left, target) || expr_contains_function(right, target),
-            ExprKind::Cast { expr, .. }
-            | ExprKind::IsNull { expr, .. }
-            | ExprKind::Nested(expr)
-            | ExprKind::Lambda { body: expr, .. }
-            | ExprKind::LambdaFunction { body: expr, .. } => expr_contains_function(expr, target),
-            ExprKind::Case {
-                operand,
-                when_then,
-                else_expr,
-                ..
-            } => {
-                operand
-                    .as_deref()
-                    .is_some_and(|expr| expr_contains_function(expr, target))
-                    || when_then.iter().any(|(when, then)| {
-                        expr_contains_function(when, target) || expr_contains_function(then, target)
-                    })
-                    || else_expr
-                        .as_deref()
-                        .is_some_and(|expr| expr_contains_function(expr, target))
-            }
-            ExprKind::ColumnRef { .. }
-            | ExprKind::StaticMark
-            | ExprKind::LocalValue(_)
-            | ExprKind::LambdaParamRef { .. }
-            | ExprKind::Literal(_)
-            | ExprKind::Constant(_)
-            | ExprKind::SubqueryPlaceholder { .. } => false,
-        }
     }
 
     #[test]

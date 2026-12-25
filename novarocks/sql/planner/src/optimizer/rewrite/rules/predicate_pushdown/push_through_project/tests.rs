@@ -272,7 +272,9 @@ fn rewrites_qualified_alias_predicate_before_pushdown() {
             let pred_expr = crate::planner::optimizer_bridge::scalar::materialize(
                 &arena,
                 inner_filter.predicate,
-            );
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             let ExprKind::IsNull { expr, negated } = &pred_expr.kind else {
                 panic!("expected pushed IS NOT NULL predicate");
             };

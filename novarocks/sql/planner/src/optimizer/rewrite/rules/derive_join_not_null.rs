@@ -295,18 +295,8 @@ fn spine_not_null_inner(expr: &OptExpr, arena: &ScalarArena, ids: &mut HashSet<C
 }
 
 fn record_not_null_conjuncts(arena: &ScalarArena, expr: ScalarId, ids: &mut HashSet<ColumnId>) {
-    match arena.node(expr) {
-        ScalarNode::BooleanConnective {
-            left,
-            op: crate::common::BooleanOp::And,
-            right,
-            ..
-        } => {
-            record_not_null_conjuncts(arena, *left, ids);
-            record_not_null_conjuncts(arena, *right, ids);
-        }
-        ScalarNode::Nested(inner) => record_not_null_conjuncts(arena, *inner, ids),
-        _ => record_not_null_scalar(arena, expr, ids),
+    for conjunct in crate::optimizer::scalar_expr::conjuncts(arena, expr) {
+        record_not_null_scalar(arena, conjunct, ids);
     }
 }
 

@@ -19,9 +19,7 @@
 
 use super::error::CallAuthorError;
 use super::{CallAuthorInputs, scalar_binding_selection};
-use novarocks_expression_types::{
-    BoundExprSetBuilder, DefinitionControl, ExprId, ExprKind, TemporalSourceProjectionError,
-};
+use novarocks_expression_types::{BoundExprSetBuilder, DefinitionControl, ExprId, ExprKind};
 use novarocks_functions::PureKernelAbi;
 use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompileControlError, ControlShape,
@@ -80,59 +78,26 @@ pub fn author_call_controls(
             } else {
                 declaration.effects().argument_control
             };
-        let (shape, temporal_sources) =
-            if let ArgumentControl::TemporalSource(kind) = selected_control {
-                work.flush()?;
-                let temporal =
-                match novarocks_expression_types::temporal_source_definitions_from_lookup_observed(
-                    kind,
-                    |id| draft.definition(id),
-                    args,
-                    work,
-                ) {
-                    Ok(temporal) => temporal,
-                    Err(TemporalSourceProjectionError::Control(cause)) => {
-                        return Err(CallAuthorError::Control(cause));
-                    }
-                    Err(TemporalSourceProjectionError::Invalid(message)) => {
-                        return Err(CallAuthorError::occurrence(format!(
-                            "TemporalSource({message:?})"
-                        )));
-                    }
-                };
-                (
-                    ControlShape::TemporalSource(temporal.facts.shape()),
-                    Some(temporal),
-                )
-            } else if selected_control == ArgumentControl::JsonPath {
-                let path = draft
-                    .requests()
-                    .get(&id)
-                    .and_then(|request| request.json_path.as_ref())
-                    .ok_or_else(|| {
-                        CallAuthorError::occurrence(format!("MissingJsonPathRequest({id:?})"))
-                    })?;
-                (ControlShape::JsonPath(path.control()), None)
-            } else {
-                (
-                    installed_scalar_control_shape(selected_control, args.len()).ok_or_else(
-                        || CallAuthorError::occurrence(format!("InvalidFunctionControl({id:?})")),
-                    )?,
-                    None,
-                )
-            };
+        let shape = if selected_control == ArgumentControl::JsonPath {
+            let path = draft
+                .requests()
+                .get(&id)
+                .and_then(|request| request.json_path.as_ref())
+                .ok_or_else(|| {
+                    CallAuthorError::occurrence(format!("MissingJsonPathRequest({id:?})"))
+                })?;
+            ControlShape::JsonPath(path.control())
+        } else {
+            installed_scalar_control_shape(selected_control, args.len()).ok_or_else(|| {
+                CallAuthorError::occurrence(format!("InvalidFunctionControl({id:?})"))
+            })?
+        };
         work.step()?;
         work.flush()?;
         controls
             .try_reserve(1)
             .map_err(|_| CompileControlError::ResourceExhausted)?;
-        controls.push((
-            id,
-            DefinitionControl {
-                shape,
-                temporal_sources,
-            },
-        ));
+        controls.push((id, DefinitionControl { shape }));
         work.step()?;
     }
     Ok(controls)
@@ -165,8 +130,7 @@ pub fn installed_scalar_control_shape(
             }
         }
         ArgumentControl::HigherOrder { layout } => ControlShape::HigherOrder { layout },
-        ArgumentControl::TemporalSource(_)
-        | ArgumentControl::JsonPath
+        ArgumentControl::JsonPath
         | ArgumentControl::Aggregate
         | ArgumentControl::Window
         | ArgumentControl::Table => return None,

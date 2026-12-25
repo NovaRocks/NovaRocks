@@ -644,6 +644,74 @@ fn configured_baseline_preserves_explicit_zero_and_reset_restores_deployment() {
 }
 
 #[test]
+fn planning_time_limit_keeps_the_original_text_and_resets_to_the_deployment() {
+    use crate::session_effects::SessionEffects;
+
+    let baseline = SessionPropertyBaseline::trino_defaults()
+        .unwrap()
+        .with_query_max_planning_time(
+            parse_duration("90s").unwrap(),
+            SessionPropertyDefaultVisibility::Public,
+        )
+        .unwrap();
+    let registry = SessionPropertyRegistry::with_configured_baseline(Vec::new(), baseline).unwrap();
+    let catalogs = NoCatalog {
+        calls: AtomicUsize::new(0),
+    };
+    let mut state = registry.new_session_sql_state();
+    let limit = |state: &SessionSqlState| {
+        let limit = state
+            .execution_settings()
+            .query_max_planning_time()
+            .unwrap();
+        (limit.duration(), limit.to_string())
+    };
+    let deployment = (Duration::from_secs(90), "90.00s".to_owned());
+    assert_eq!(limit(&state), deployment);
+    let row = registry
+        .visible_metadata(state.property_inputs(), &[])
+        .unwrap()
+        .into_iter()
+        .find(|row| row.name == "query_max_planning_time")
+        .unwrap();
+    assert_eq!(row.default.as_deref(), Some("90.00s"));
+
+    state
+        .apply_session_property_text(&registry, "query_max_planning_time", "1500us")
+        .unwrap();
+    assert_eq!(
+        limit(&state),
+        (Duration::from_millis(2), "1500.00us".to_owned())
+    );
+    assert!(
+        state
+            .apply_session_property_text(&registry, "query_max_planning_time", "-1s")
+            .is_err()
+    );
+    let parsed = novarocks_sql_parser::parser::parse_query(
+        "WITH SESSION query_max_planning_time = 1 SELECT 1",
+    )
+    .unwrap();
+    let property = registry
+        .resolve_sql_property(&parsed.session_properties[0].name, &catalogs)
+        .unwrap();
+    state
+        .apply_effects(&SessionEffects::reset_property(property))
+        .unwrap();
+    assert_eq!(limit(&state), deployment);
+
+    let trino = SessionPropertyRegistry::with_configured_baseline(
+        Vec::new(),
+        SessionPropertyBaseline::trino_defaults().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        limit(&trino.new_session_sql_state()),
+        (Duration::from_secs(600), "10.00m".to_owned())
+    );
+}
+
+#[test]
 fn cluster_memory_overrides_are_independent_and_reset_to_the_original_deployment() {
     use super::super::ClusterMemoryLimits;
     use crate::session_effects::SessionEffects;

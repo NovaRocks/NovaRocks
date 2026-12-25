@@ -683,6 +683,7 @@ fn best_join_key_ndv_scalar(
     }
 }
 
+#[recursive::recursive]
 fn extract_column_id_scalar(arena: &ScalarArena, expr: ScalarId) -> Option<ColumnId> {
     match arena.node(expr) {
         ScalarNode::ColumnRef(column_id) if *column_id != ColumnId::UNSET => Some(*column_id),
@@ -861,10 +862,7 @@ fn flatten_and_scalar(
     while let Some(expr) = pending.pop() {
         match arena.node(expr) {
             ScalarNode::BooleanConnective {
-                op:
-                    crate::common::BooleanOp::And
-                    | crate::common::BooleanOp::ExpandedConjunction
-                    | crate::common::BooleanOp::ExpandedNegatedConjunction,
+                op: crate::common::BooleanOp::And | crate::common::BooleanOp::ExpandedConjunction,
                 left,
                 right,
                 ..

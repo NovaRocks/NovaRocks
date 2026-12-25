@@ -84,16 +84,14 @@ pub enum BinOp {
 pub enum BooleanOp {
     And,
     Or,
-    /// AND produced by expanding a single source predicate.
+    /// AND produced by BETWEEN, planned as one predicate.
     ExpandedConjunction,
-    /// The same expansion with its enclosing NOT in the source position.
-    ExpandedNegatedConjunction,
 }
 
 impl BooleanOp {
     pub(crate) const fn sql(self) -> &'static str {
         match self {
-            Self::And | Self::ExpandedConjunction | Self::ExpandedNegatedConjunction => "AND",
+            Self::And | Self::ExpandedConjunction => "AND",
             Self::Or => "OR",
         }
     }

@@ -41,10 +41,6 @@ pub enum CallArgumentUses<'a> {
         probe: novarocks_scalar_types::ExpressionUseId,
         candidates: &'a [novarocks_scalar_types::ExpressionUseId],
     },
-    TemporalSources {
-        facts: &'a novarocks_scalar_types::TemporalSourceFacts,
-        channels: &'a [crate::TemporalSourceChannel<'a>],
-    },
     MaterializedInput {
         context: novarocks_scalar_types::RelationEffectContext,
         input_type: &'a novarocks_scalar_types::FunctionValueType,
@@ -81,16 +77,6 @@ impl CallArgumentUses<'_> {
                     candidates: rc,
                 },
             ) => left == right && std::ptr::eq(lc, rc),
-            (
-                Self::TemporalSources {
-                    facts: left,
-                    channels: lc,
-                },
-                Self::TemporalSources {
-                    facts: right,
-                    channels: rc,
-                },
-            ) => std::ptr::eq(left, right) && std::ptr::eq(lc, rc),
             (
                 Self::AggregateMerge {
                     phase: left_phase,
@@ -299,11 +285,6 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                             if !members.is_empty() && members.len() == candidates.len()
                     )
             }
-            CallArgumentUses::TemporalSources { facts, channels } => {
-                input.kind == FunctionKind::Scalar
-                    && facts.validate().is_ok()
-                    && channels.len() == facts.shape().source_count()
-            }
             CallArgumentUses::MaterializedInput { context, .. } => {
                 input.kind == FunctionKind::Aggregate
                     && input
@@ -353,7 +334,6 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
             CallArgumentUses::SelectedChannels(_)
             | CallArgumentUses::JsonPath { .. }
             | CallArgumentUses::CandidateGroup { .. }
-            | CallArgumentUses::TemporalSources { .. }
             | CallArgumentUses::MaterializedInput { .. } => None,
             CallArgumentUses::AggregateMerge {
                 state_input_type, ..
@@ -454,8 +434,7 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
             CallArgumentUses::SelectedChannels(uses) => {
                 if matches!(
                     declaration.argument_control,
-                    novarocks_scalar_types::ArgumentControl::TemporalSource(_)
-                        | novarocks_scalar_types::ArgumentControl::CandidateGroup
+                    novarocks_scalar_types::ArgumentControl::CandidateGroup
                         | novarocks_scalar_types::ArgumentControl::JsonPath
                 ) {
                     return Err(CallEffectRefinementError::InvalidInput(
@@ -535,60 +514,6 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                     return Err(CallEffectRefinementError::InvalidInput(
                         "materialized input requires its exact aggregate call",
                     ));
-                }
-            }
-            CallArgumentUses::TemporalSources { facts, channels } => {
-                let context =
-                    input
-                        .context
-                        .expression()
-                        .ok_or(CallEffectRefinementError::InvalidInput(
-                            "temporal source requires an expression context",
-                        ))?;
-                if declaration.argument_control
-                    != novarocks_scalar_types::ArgumentControl::TemporalSource(facts.shape().kind())
-                {
-                    return Err(CallEffectRefinementError::InvalidInput(
-                        "temporal source channels require their exact owner control",
-                    ));
-                }
-                let roles = facts.shape().roles();
-                for (ordinal, channel) in channels.iter().enumerate() {
-                    if roles[ordinal] != Some(channel.role)
-                        || channel.context.use_id == context.use_id
-                        || channel.context.demand != novarocks_scalar_types::EvaluationDemand::Value
-                        || (ordinal == 0) != (channel.context.region == context.region)
-                        || channels[..ordinal]
-                            .iter()
-                            .any(|other| other.context.use_id == channel.context.use_id)
-                    {
-                        return Err(CallEffectRefinementError::InvalidInput(
-                            "invalid temporal source occurrence roles or domains",
-                        ));
-                    }
-                    crate::kernel_input::validate_type_observed(channel.value_type, &mut work)
-                        .map_err(|error| match error {
-                            crate::KernelFailure::CompileControl(cause) => {
-                                CallEffectRefinementError::Control(cause)
-                            }
-                            crate::KernelFailure::Cancelled => {
-                                CallEffectRefinementError::Control(CompileControlError::Cancelled)
-                            }
-                            crate::KernelFailure::DeadlineExceeded => {
-                                CallEffectRefinementError::Control(
-                                    CompileControlError::DeadlineExceeded,
-                                )
-                            }
-                            crate::KernelFailure::ResourceExhausted => {
-                                CallEffectRefinementError::Control(
-                                    CompileControlError::ResourceExhausted,
-                                )
-                            }
-                            _ => CallEffectRefinementError::InvalidInput(
-                                "invalid temporal source value type",
-                            ),
-                        })?;
-                    work.step().map_err(CallEffectRefinementError::Control)?;
                 }
             }
             CallArgumentUses::AggregateMerge { .. } => {

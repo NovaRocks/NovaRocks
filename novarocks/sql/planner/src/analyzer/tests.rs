@@ -143,10 +143,6 @@ fn dedicated_grouping_reuses_original_repeat_and_public_type_author() {
         actual.projection[0].expr.value_type,
         expected.projection[0].expr.value_type
     );
-    assert_eq!(
-        actual.projection[0].field_name,
-        expected.projection[0].field_name
-    );
     let actual = actual.repeat.unwrap();
     let expected = expected.repeat.unwrap();
     assert_eq!(actual.grouping_ids, vec![0, 1]);
@@ -462,8 +458,10 @@ fn parenthesized_query_retains_each_suffix_and_original_output_identity() {
     assert_eq!(passthrough.projection[0].output_column_id, field.column_id);
     assert_eq!(resolved.output_columns[0].field_name, field.field_name);
     assert_eq!(resolved.output_columns[0].value_type, field.value_type);
-    assert!(matches!(&resolved.order_by[0].expr.kind,
-            ExprKind::ColumnRef { column_id, .. } if *column_id == field.column_id));
+    assert!(matches!(
+        resolved.order_by[0].key,
+        crate::analysis::QuerySortKey::Output(0)
+    ));
     crate::planner::plan_query(
         resolved,
         ctes,
@@ -522,7 +520,7 @@ fn table_column_lists_remain_relation_local_in_order_by_rebuild() {
         panic!("right scan")
     };
     assert!(
-        matches!(resolved.order_by[0].expr.kind, ExprKind::ColumnRef {column_id, ..} if column_id == right.column_ids[0])
+        matches!(resolved.sort_key_expr(&resolved.order_by[0]).kind, ExprKind::ColumnRef {column_id, ..} if column_id == right.column_ids[0])
     );
 }
 
@@ -550,8 +548,12 @@ fn using_after_table_column_lists_uses_public_fields_and_correct_side() {
         panic!("SELECT")
     };
     assert_eq!(resolved.output_columns[0].field_name.as_deref(), Some("K"));
-    assert!(
-        matches!(&select.projection[0].expr.kind, ExprKind::FunctionCall {name, ..} if name == "coalesce")
+    let Some(Relation::Join(join)) = &select.from else {
+        panic!("JOIN")
+    };
+    assert_eq!(
+        select.projection[0].output_column_id,
+        join.using[0].column_id
     );
 }
 
@@ -787,17 +789,6 @@ fn assert_analysis_stops_at_cancel(sql: &str, cancel_at: usize) {
         cancel_at + 1,
         "typed cancellation must leave analysis without another observation"
     );
-}
-
-#[test]
-fn having_control_failure_does_not_retry_the_select_alias_scope() {
-    let prefix_checks = successful_analysis_checks("SELECT 1 AS total");
-    let sql = "SELECT 1 AS total HAVING total > 0";
-    assert!(successful_analysis_checks(sql) > prefix_checks);
-    // The prefix's final checkpoint is replaced by the first HAVING
-    // expression checkpoint. This reaches HAVING itself, before its
-    // legitimate name-resolution failure can trigger alias substitution.
-    assert_analysis_stops_at_cancel(sql, prefix_checks - 1);
 }
 
 #[test]
@@ -1901,10 +1892,6 @@ fn json_in_mark_admission_preserves_clause_and_json_evidence() {
             ApplyClause::Having,
         ),
         (
-            "select json_parse(cast(max(o_orderkey) as varchar)) as j from orders having false or j in (select json_parse('1'))",
-            ApplyClause::Having,
-        ),
-        (
             "select false or json_parse('{}') in (select json_parse('{}'))",
             ApplyClause::Projection,
         ),
@@ -1921,7 +1908,7 @@ fn json_in_mark_admission_preserves_clause_and_json_evidence() {
             ApplyClause::Where,
         ),
         (
-            "select json_parse(cast(max(o_orderkey) as varchar)) as j from orders having j in (select json_parse('1'))",
+            "select count(*) from orders having json_parse(cast(max(o_orderkey) as varchar)) in (select json_parse('1'))",
             ApplyClause::Having,
         ),
         (
@@ -2801,7 +2788,6 @@ fn table_query_body_reuses_original_scan_fields_full_types_and_column_ids() {
     };
     assert_eq!(actual.projection.len(), expected.projection.len());
     for (actual, expected) in actual.projection.iter().zip(&expected.projection) {
-        assert_eq!(actual.field_name, expected.field_name);
         assert_eq!(actual.output_column_id, expected.output_column_id);
         assert_eq!(actual.expr.value_type, expected.expr.value_type);
         assert!(
@@ -3355,81 +3341,61 @@ fn any_match_requires_the_actual_boolean_lambda_result() {
 }
 
 #[test]
-fn select_alias_is_visible_to_later_projection_expression() {
-    let resolved = parse_raw_and_analyze(sql_catalog![Numeric], "SELECT 1 AS l, l + 1")
-        .expect("later projection item should resolve earlier alias");
-    let QueryBody::Select(sel) = &resolved.body else {
-        panic!("expected Select body");
-    };
-    assert_eq!(sel.projection.len(), 2);
-    let Some((novarocks_scalar_types::OperatorFunction::Add, [left, _])) =
-        crate::common::binary_operator::typed_operands(&sel.projection[1].expr)
-    else {
-        panic!("expected bound addition in second projection");
-    };
-    let ExprKind::Literal(crate::analysis::LiteralValue::Int(value)) = &left.kind else {
-        panic!("expected alias to be substituted with original literal");
-    };
-    assert_eq!(*value, 1);
+fn select_aliases_are_not_columns_of_their_own_select() {
+    let catalog = sql_catalog![Numeric, Text, Collection, Value, Conversion, Aggregate];
+    for sql in [
+        "SELECT 1 AS l, l + 1",
+        "SELECT IF(1 > rand(), CAST(ARRAY[] AS ARRAY(VARCHAR)), ARRAY[CAST('' AS VARCHAR)]) l, \
+             concat(ARRAY['a'], l)",
+        "SELECT o_orderkey + 1 AS l, count(*) FROM orders GROUP BY l",
+        "SELECT sum(o_orderkey) AS l FROM orders HAVING l > 10",
+        "SELECT sum(o_orderkey) AS l FROM orders HAVING l IN (SELECT 1)",
+        "SELECT 1 WHERE 1 IN (SELECT o_orderkey + 1 AS l FROM orders GROUP BY l)",
+        "SELECT 1 WHERE 1 IN (SELECT sum(o_orderkey) AS l FROM orders HAVING l > 10)",
+    ] {
+        let error = analyze(catalog, &parse_query(sql).unwrap(), &TestCatalog, "default")
+            .err()
+            .unwrap_or_else(|| panic!("{sql} must not resolve the alias"));
+        assert_eq!(
+            error.kind(),
+            crate::analyze_error::AnalyzeErrorKind::UnknownColumn,
+            "{sql}"
+        );
+        assert!(
+            error.to_string().contains("'l' cannot be resolved"),
+            "{sql}: {error}"
+        );
+    }
 }
 
 #[test]
-fn select_alias_inside_an_array_call_is_fully_substituted() {
-    fn contains_unresolved_l(expr: &TypedExpr) -> bool {
-        match &expr.kind {
-            ExprKind::ColumnRef {
-                qualifier, column, ..
-            } => qualifier.is_none() && column.eq_ignore_ascii_case("l"),
-            ExprKind::BooleanConnective { left, right, .. }
-            | ExprKind::Let {
-                initializer: left,
-                body: right,
-                ..
-            } => contains_unresolved_l(left) || contains_unresolved_l(right),
-            ExprKind::Cast { expr, .. }
-            | ExprKind::Nested(expr)
-            | ExprKind::IsNull { expr, .. } => contains_unresolved_l(expr),
-            ExprKind::FunctionCall { args, .. } | ExprKind::AggregateCall { args, .. } => {
-                args.iter().any(contains_unresolved_l)
-            }
-            ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
-                contains_unresolved_l(body)
-            }
-            ExprKind::Case {
-                operand,
-                when_then,
-                else_expr,
-                ..
-            } => {
-                operand
-                    .as_ref()
-                    .is_some_and(|expr| contains_unresolved_l(expr))
-                    || when_then.iter().any(|(when, then)| {
-                        contains_unresolved_l(when) || contains_unresolved_l(then)
-                    })
-                    || else_expr
-                        .as_ref()
-                        .is_some_and(|expr| contains_unresolved_l(expr))
-            }
-            _ => false,
-        }
-    }
-
+fn a_from_column_answers_a_name_shared_with_an_alias() {
     let resolved = parse_raw_and_analyze(
-        sql_catalog![Numeric, Text, Collection, Value, Conversion],
-        "SELECT IF(1 > rand(), CAST(ARRAY[] AS ARRAY(VARCHAR)), ARRAY[CAST('' AS VARCHAR)]) l, \
-             concat(ARRAY['a'], l)",
+        sql_catalog![Numeric, Aggregate],
+        "SELECT -o_orderkey AS o_orderkey, o_orderkey + 1 AS n FROM orders \
+         GROUP BY o_orderkey HAVING o_orderkey IS NOT NULL",
     )
-    .expect("analysis should succeed");
-    let QueryBody::Select(sel) = &resolved.body else {
-        panic!("expected Select body");
+    .unwrap();
+    let select = select_body(&resolved);
+    let ExprKind::ColumnRef { column_id: key, .. } = &select.group_by[0].kind else {
+        panic!("GROUP BY reads the FROM column");
     };
-    assert_eq!(sel.projection.len(), 2);
-    assert!(
-        !contains_unresolved_l(&sel.projection[1].expr),
-        "projection still contains unresolved alias reference: {:?}",
-        sel.projection[1].expr
-    );
+    for expr in [&select.projection[1].expr, select.having.as_ref().unwrap()] {
+        assert!(crate::analysis::any_expression(expr, &|expr| matches!(
+            &expr.kind,
+            ExprKind::ColumnRef { column_id, .. } if column_id == key
+        )));
+    }
+}
+
+#[test]
+fn repeated_group_by_ordinals_name_one_key() {
+    let resolved = parse_raw_and_analyze(
+        sql_catalog![Numeric, Aggregate],
+        "SELECT o_orderkey % 2, count(*) FROM orders GROUP BY 1, 1, 1",
+    )
+    .unwrap();
+    assert_eq!(select_body(&resolved).group_by.len(), 1);
 }
 
 #[test]
@@ -3468,7 +3434,6 @@ fn empty_grouping_sets_keep_exact_repeat_multiplicity_and_count_binding() {
         let projection = &select.projection[0];
         let output = &query.output_columns[0];
         assert_eq!(projection.output_name, "cnt");
-        assert_eq!(projection.field_name.as_deref(), Some("cnt"));
         assert_eq!(output.field_name.as_deref(), Some("cnt"));
         assert_eq!(projection.output_column_id, output.column_id);
         assert_eq!(projection.expr.value_type, count_type);
@@ -4047,7 +4012,7 @@ fn same_location_selects_do_not_borrow_enclosing_grouping_keys() {
         collected_subqueries: Default::default(),
         cte_registry: std::cell::RefCell::new(crate::analysis::cte::CTERegistry::new()),
     };
-    ctx.with_grouping_scope(Some(outer_select), |ctx| {
+    ctx.with_grouping_scope(Some(outer_select), false, |ctx| {
         let enclosing = ctx.grouping_scope.borrow().clone().unwrap();
         let (body, columns) = ctx.analyze_set_expr(inner.body.as_ref())?;
         assert_eq!(columns.len(), 2);
@@ -4109,22 +4074,21 @@ fn grouping_arity_error_and_query_boundaries_are_original_and_local() {
         resolved.output_columns[0].value_type.data_type(),
         &DataType::Int32
     );
-    for sql in [
-        "SELECT a, grouping(a) FROM (VALUES (1)) t(a) GROUP BY 1",
-        "SELECT a AS x, grouping(a) FROM (VALUES (1)) t(a) GROUP BY x",
-    ] {
-        assert!(
-            parse_raw_and_analyze(sql_catalog![Value], sql).is_ok(),
-            "original GROUP BY author: {sql}"
-        );
-    }
+    assert!(
+        parse_raw_and_analyze(
+            sql_catalog![Value],
+            "SELECT a, grouping(a) FROM (VALUES (1)) t(a) GROUP BY 1",
+        )
+        .is_ok(),
+        "an ordinal names the grouping column"
+    );
 }
 
 #[test]
 fn grouping_order_by_late_call_keeps_distinct_default_mask_and_user_literal() {
     let resolved = parse_raw_and_analyze(
         sql_catalog![Numeric],
-        "SELECT -9000, a FROM (VALUES (1)) t(a) GROUP BY ROLLUP(a) ORDER BY grouping(a)",
+        "SELECT -9000, a FROM (VALUES (1)) t(a) GROUP BY ROLLUP(a) ORDER BY grouping(t.a)",
     )
     .unwrap();
     let QueryBody::Select(select) = &resolved.body else {
@@ -4134,7 +4098,13 @@ fn grouping_order_by_late_call_keeps_distinct_default_mask_and_user_literal() {
     assert_eq!(repeat.grouping_fn_ids.len(), 2);
     assert_ne!(repeat.grouping_fn_ids[0].0, repeat.grouping_fn_ids[1].0);
     assert_ne!(repeat.grouping_fn_ids[0].1, repeat.grouping_fn_ids[1].1);
-    assert!(find_grouping_ref_id(&resolved.order_by[0].expr, "__grouping_fn_1").is_some());
+    assert!(
+        find_grouping_ref_id(
+            &resolved.sort_key_expr(&resolved.order_by[0]),
+            "__grouping_fn_1"
+        )
+        .is_some()
+    );
     assert!(matches!(
         select.projection[0].expr.kind,
         ExprKind::Literal(crate::analysis::LiteralValue::Int(-9000))
@@ -5196,7 +5166,8 @@ fn metadata_order_by_hidden_column_reuses_scan_column_id() {
             .iter()
             .position(|column| column.name == "committed_at")
             .expect("committed_at metadata column");
-        let ExprKind::ColumnRef { column_id, .. } = &resolved.order_by[0].expr.kind else {
+        let key = resolved.sort_key_expr(&resolved.order_by[0]);
+        let ExprKind::ColumnRef { column_id, .. } = &key.kind else {
             panic!("expected ORDER BY column reference");
         };
         assert_eq!(
@@ -5243,6 +5214,7 @@ fn metadata_order_by_hidden_column_survives_optimizer_id_binding() {
         .expect("optimize metadata ORDER BY");
         crate::planner::optimizer_bridge::id_binding::verify_optimized_tree_id_binding(
             &optimized_tree,
+            crate::optimizer::test_optimizer_control(),
         )
         .unwrap_or_else(|error| panic!("metadata ORDER BY binding failed for {sql}: {error}"));
     }
@@ -5516,38 +5488,34 @@ fn p2_using_reference_keeps_analyzer_selected_id() {
 }
 
 #[test]
-fn p2_full_outer_using_coalesce_has_project_output_id() {
+fn every_reference_to_a_full_join_using_column_reads_one_merged_column() {
     let resolved = parse_and_analyze(
         sql_catalog![Value],
-        "SELECT k1 FROM t1 FULL OUTER JOIN t2 USING(k1)",
+        "SELECT k1, * FROM t1 FULL OUTER JOIN t2 USING(k1) WHERE k1 IS NOT NULL",
     )
     .expect("analysis succeeds");
-    let QueryBody::Select(select) = &resolved.body else {
-        panic!("expected Select body");
+    let select = select_body(&resolved);
+    let Some(crate::analysis::Relation::Join(join)) = &select.from else {
+        panic!("expected a join");
     };
-    let merged_item = &select.projection[0];
-    assert_ne!(
-        merged_item.output_column_id,
-        crate::column_id::ColumnId::UNSET,
-        "FULL OUTER USING merged projection must have a real output ColumnId"
-    );
-    assert_eq!(
-        merged_item.output_column_id, resolved.output_columns[0].column_id,
-        "FULL OUTER USING merged query output must expose the project output id"
-    );
-    let ExprKind::FunctionCall { name, args, .. } = &merged_item.expr.kind else {
-        panic!(
-            "expected FULL OUTER USING merged column to be COALESCE, got {:?}",
-            merged_item.expr.kind
-        );
+    let [merged] = join.using.as_slice() else {
+        panic!("expected one USING column");
+    };
+    let ExprKind::FunctionCall { name, args, .. } = &merged.value.kind else {
+        panic!("expected a coalesce, got {:?}", merged.value.kind);
     };
     assert_eq!(name, "coalesce");
-    assert_eq!(args.len(), 2);
-    assert!(
-        args.iter()
-            .all(|arg| matches!(arg.kind, ExprKind::ColumnRef { .. })),
-        "FULL OUTER USING merged expression should coalesce the two side ColumnRefs"
-    );
+    for (arg, side) in args.iter().zip([merged.left, merged.right]) {
+        assert!(matches!(arg.kind, ExprKind::ColumnRef { column_id, .. } if column_id == side));
+    }
+    for item in &select.projection[..2] {
+        assert_eq!(item.output_column_id, merged.column_id);
+        assert!(matches!(
+            item.expr.kind,
+            ExprKind::ColumnRef { column_id, .. } if column_id == merged.column_id
+        ));
+    }
+    assert!(resolved.output_columns[0].value_type.nullable());
 }
 
 #[test]

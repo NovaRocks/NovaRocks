@@ -22,7 +22,10 @@
 use super::*;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
-    preparation::{CompletedPlanWithAccess, FinalPlanCompletionDriver, FinalPlanCompletionFailure},
+    preparation::{
+        AuthorizedCompletion, CompletedPlanWithAccess, FinalPlanCompletionDriver,
+        FinalPlanCompletionFailure,
+    },
 };
 use std::sync::Mutex;
 
@@ -163,15 +166,15 @@ impl CoordinatorCompletionCustody {
         }
     }
 
-    /// Evaluate table arguments on the installed statement owner before the
-    /// original DML planner proceeds to statistics and optimization.
-    pub(crate) async fn analyze_dml_source(
+    /// Bind the source and check its access on the installed statement owner.
+    /// The caller plans the result inside its own planning segment.
+    pub(crate) async fn bind_dml_source(
         &self,
         preparation: novarocks_sql::compiler::SqlDmlCatalogPreparation,
         functions: &dyn novarocks_sql::compiler::SqlFunctionCatalog,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
         policy: novarocks_functions::ConstantValidation,
-    ) -> Result<novarocks_sql::compiler::SqlAnalyzedQuery, novarocks_sql::compiler::SqlCompileError>
+    ) -> Result<novarocks_sql::compiler::SqlBoundQuery, novarocks_sql::compiler::SqlCompileError>
     {
         use novarocks_sql::compiler::{
             SqlCompileError, SqlDmlAnalysisProgress, SqlFactBatch, SqlNeedBatch,
@@ -190,7 +193,7 @@ impl CoordinatorCompletionCustody {
         }?;
         self.check_relation_access(&analyzed.take_relation_access())
             .await?;
-        analyzed.plan()
+        Ok(analyzed)
     }
 
     pub(crate) async fn check_relation_access(
@@ -311,52 +314,100 @@ impl CoordinatorCompletionCustody {
         }
     }
 
-    /// Complete the same original driver, then close its original sources.
-    /// No caller cancellation can detach the borrowed close from its holder.
-    pub(crate) async fn complete_in(
+    /// Bind the statement and check its access. Planning continues from the
+    /// returned value. A business failure is settled here, closes the original
+    /// sources and is read through `completed_error`.
+    pub(crate) async fn bind_in(
         &self,
         request: novarocks_sql::compiler::SqlFinalPlanCompileRequest,
         scope: &novarocks_workload_control::WorkScope,
         cpu: &dyn novarocks_query::preparation::SqlCompletionCpuPort,
         bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
+    ) -> Result<Option<AuthorizedCompletion>, StatementBackendHealthFailure> {
+        let driver = FinalPlanCompletionDriver::new(self.installed_facts());
+        let mut loan = self.borrow_access();
+        let body = loan.body.as_mut().expect("original completion access body");
+        assert!(body.taken.is_none(), "one original completion invocation");
+        body.taken = Some(novarocks_query::preparation::ReadAccessSink::new());
+        let taken = body.taken.as_ref().unwrap();
+        match driver.bind(request, scope, taken, cpu).await {
+            Ok(Ok(authorized)) => Ok(Some(authorized)),
+            Ok(Err(error)) => {
+                drop(driver);
+                self.settle_completion(loan, Err(error), bindings).await?;
+                Ok(None)
+            }
+            Err(health) => Err(self.select_health(health)),
+        }
+    }
+
+    /// Plan the authorized statement, then close its original sources.
+    /// No caller cancellation can detach the borrowed close from its holder.
+    pub(crate) async fn plan_in(
+        &self,
+        authorized: AuthorizedCompletion,
+        scope: &novarocks_workload_control::WorkScope,
+        cpu: &dyn novarocks_query::preparation::SqlCompletionCpuPort,
+        bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
     ) -> Result<(), StatementBackendHealthFailure> {
-        let facts = {
-            let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            Arc::clone(state.facts.as_ref().expect("installed original facts"))
-        };
+        let driver = FinalPlanCompletionDriver::new(self.installed_facts());
+        let loan = self.borrow_access();
+        let taken = loan
+            .body
+            .as_ref()
+            .and_then(|body| body.taken.as_ref())
+            .expect("the bound completion retains its read access");
+        match driver.plan(authorized, scope, taken, cpu).await {
+            Ok(candidate) => {
+                drop(driver);
+                self.settle_completion(loan, candidate, bindings).await
+            }
+            Err(health) => Err(self.select_health(health)),
+        }
+    }
+
+    fn installed_facts(&self) -> Arc<Facts> {
+        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        Arc::clone(state.facts.as_ref().expect("installed original facts"))
+    }
+
+    fn borrow_access(&self) -> CompletionAccessLoan<'_> {
         let body = self
             .access
             .body
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take();
-        let mut loan = CompletionAccessLoan {
+        CompletionAccessLoan {
             original: &self.access,
             body,
-        };
-        let body = loan.body.as_mut().expect("original completion access body");
-        assert!(body.taken.is_none(), "one original completion invocation");
-        body.taken = Some(novarocks_query::preparation::ReadAccessSink::new());
-        let driver = FinalPlanCompletionDriver::new(facts);
-        let candidate = match driver
-            .complete(request, scope, body.taken.as_ref().unwrap(), cpu)
-            .await
-        {
-            Ok(candidate) => candidate,
-            Err(health) => {
-                let selected = {
-                    let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                    if state.health.is_none() {
-                        state.health = Some(health.clone());
-                    }
-                    state.health.as_ref().unwrap().clone()
-                };
-                return Err(selected);
-            }
-        };
+        }
+    }
+
+    fn select_health(
+        &self,
+        health: StatementBackendHealthFailure,
+    ) -> StatementBackendHealthFailure {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        state.health.get_or_insert(health).clone()
+    }
+
+    async fn settle_completion(
+        &self,
+        mut loan: CompletionAccessLoan<'_>,
+        candidate: Result<
+            novarocks_query::preparation::CompletedPhysicalPlanCandidate,
+            novarocks_query::preparation::FinalPlanCompletionError,
+        >,
+        bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
+    ) -> Result<(), StatementBackendHealthFailure> {
         bindings.seal_catalog_observations().await;
-        let outcome =
-            FinalPlanCompletionDriver::pair_completed(candidate, body.taken.take().unwrap());
+        let taken = loan
+            .body
+            .as_mut()
+            .and_then(|body| body.taken.take())
+            .expect("the same completion retains its read access");
+        let outcome = FinalPlanCompletionDriver::pair_completed(candidate, taken);
         {
             let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
             assert!(state.outcome.is_none() && !state.joined);
@@ -364,7 +415,6 @@ impl CoordinatorCompletionCustody {
         }
         // The original outcome and all capabilities are stable before cleanup.
         drop(loan);
-        drop(driver);
         self.close().await
     }
     /// Observe the original verdict without moving its unpaired capabilities.

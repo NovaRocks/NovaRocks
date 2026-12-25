@@ -43,7 +43,7 @@ fn arithmetic_and_cast_interning_do_not_merge_different_error_policies() {
     assert_ne!(ids[0], ids[2]);
     assert_ne!(ids[1], ids[3]);
     for id in ids {
-        let typed = materialize(&arena, id);
+        let typed = materialize(&arena, id, crate::optimizer::test_optimizer_control()).unwrap();
         assert_eq!(
             intern_typed(
                 &mut arena,

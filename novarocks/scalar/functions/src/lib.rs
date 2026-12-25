@@ -161,7 +161,6 @@ pub use selected_strings::SelectedStrings;
 mod specialization;
 mod table_call;
 mod table_kernel;
-mod temporal_call;
 pub mod temporal_carrier;
 mod trino_hash;
 pub mod unicode_decimal;
@@ -218,7 +217,6 @@ pub use scalar_resources::{
 pub use specialization::FunctionSpecializationFailure;
 pub use table_call::*;
 pub use table_kernel::*;
-pub use temporal_call::{PreparedTemporalSource, TemporalCallContract, TemporalSourceChannel};
 pub use window_call::*;
 pub use window_kernel::*;
 
@@ -3082,10 +3080,6 @@ pub use source_custody_resources::{
 
 pub mod string_repeat_pad_core;
 
-mod calendar_input;
-pub mod calendar_time_text_shared;
-#[cfg(test)]
-mod calendar_time_text_shared_tests;
 pub mod map_lookup_core;
 mod scalar_invocation;
 pub mod scalar_invocation_data;

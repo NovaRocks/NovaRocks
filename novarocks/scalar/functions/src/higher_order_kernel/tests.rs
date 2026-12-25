@@ -23,7 +23,9 @@ use crate::{
 use crate::{FunctionKind, FunctionResultType};
 use arrow_array::{Array, ArrayRef, BooleanArray, Int32Array, Int64Array};
 use arrow_schema::DataType;
-use novarocks_scalar_types::{ArgumentControl, EvaluationDemand, ExpressionUseId};
+use novarocks_scalar_types::{
+    ArgumentControl, EvaluationDemand, ExpressionUseId, FunctionValueType,
+};
 use novarocks_scalar_types::{
     CallEffects, CallProofScope, CompileControlError, DecimalOverflowPolicy, EvaluationRegionId,
     ExpressionEffects, FunctionEffectDeclaration, FunctionFailureBehavior, FunctionInstanceState,
@@ -203,7 +205,6 @@ impl Owner {
                         observable_effects: ObservableEffects::NONE,
                     },
                 ),
-                capture_types: Box::from([i32_type(false), i64_type(false)]),
             }],
         }
     }
@@ -321,7 +322,7 @@ enum BodyMode {
     Drift(Option<KernelFailure>),
     Failure(KernelFailure),
 }
-type Sample = (usize, usize, Vec<i64>, Vec<i64>);
+type Sample = (usize, usize, Vec<i64>);
 
 struct BodyEvaluator {
     contract: Arc<LambdaBodyContract>,
@@ -392,22 +393,16 @@ impl BoundLambdaBodyEvaluator for BodyEvaluator {
                 .iter()
                 .map(|argument| number(*argument, ordinal, row))
                 .collect::<Vec<_>>();
-            let captures = input
-                .captures()
-                .iter()
-                .map(|argument| number(*argument, ordinal, row))
-                .collect::<Vec<_>>();
             self.samples.push((
                 row,
                 input.row_map().parent_row(row).unwrap(),
                 parameters.clone(),
-                captures.clone(),
             ));
             if parameters[0] < 0 {
                 values.push(None);
                 errors.push(RowDataError::new(ordinal, "negative lambda element"));
             } else {
-                values.push(Some(parameters.iter().chain(&captures).sum::<i64>()));
+                values.push(Some(parameters.iter().sum::<i64>()));
             }
             work.step()?;
         }
@@ -632,31 +627,21 @@ impl HigherOrderKernelInstance for Instance {
         let mut parents = vec![];
         let mut p0 = vec![];
         let mut p1 = vec![];
-        let mut c0 = vec![];
-        let mut c1 = vec![];
         for ordinal in 0..input.selection().len() {
             let row = input.selection().row(ordinal).unwrap();
             for offset in 0..2 {
                 parents.push(ordinal);
                 p0.push(number(input.arguments()[0], ordinal, row) + offset);
                 p1.push(number(input.arguments()[1], ordinal, row) as i32);
-                c0.push(number(input.captures()[0], ordinal, row) as i32);
-                c1.push(number(input.captures()[1], ordinal, row));
             }
         }
-        let columns: [ArrayRef; 4] = [
+        let columns: [ArrayRef; 2] = [
             Arc::new(Int64Array::from(p0)),
             Arc::new(Int32Array::from(p1)),
-            Arc::new(Int32Array::from(c0)),
-            Arc::new(Int64Array::from(c1)),
         ];
         let parameters = [
             EvaluatedArgument::Column(&columns[0]),
             EvaluatedArgument::Column(&columns[1]),
-        ];
-        let captures = [
-            EvaluatedArgument::Column(&columns[2]),
-            EvaluatedArgument::Column(&columns[3]),
         ];
         let map = LambdaElementRowMap::try_new(local_outer, &parents, control)?;
         let elements = Selection::all(parents.len());
@@ -669,17 +654,10 @@ impl HigherOrderKernelInstance for Instance {
                 self.body.clone()
             };
             let mut wrong = BodyEvaluator::new(contract.clone());
-            let input = LambdaBodyInput::try_new(
-                &contract,
-                map,
-                elements,
-                &parameters,
-                &captures,
-                control,
-            )?;
+            let input = LambdaBodyInput::try_new(&contract, map, elements, &parameters, control)?;
             LambdaBodyInvocation::try_bind(&mut wrong, input)?.run(control)?
         } else {
-            match executor.evaluate(map, elements, &parameters, &captures, control) {
+            match executor.evaluate(map, elements, &parameters, control) {
                 Ok(child) => child,
                 Err(error) => {
                     if matches!(self.config.mode, Mode::Swallow(_)) {
@@ -687,13 +665,7 @@ impl HigherOrderKernelInstance for Instance {
                         // private body code a second time in this invocation.
                         assert_eq!(
                             executor
-                                .evaluate(
-                                    map,
-                                    elements,
-                                    &parameters,
-                                    &captures,
-                                    &RuntimeControl::default()
-                                )
+                                .evaluate(map, elements, &parameters, &RuntimeControl::default())
                                 .unwrap_err(),
                             KernelFailure::InstanceFailed
                         );
@@ -942,6 +914,60 @@ fn staged_high_order_uses_one_body_and_preserves_the_required_nominal_error() {
 }
 
 #[test]
+fn staged_higher_order_body_reads_outer_values_from_its_host() {
+    let control = RuntimeControl::default();
+    let columns = columns(false);
+    let arguments = values_args(&columns);
+    // Only the host holds these. The request names the parent row of each element.
+    let outer_column = Int32Array::from(vec![0, 100, 0, 200, 0]);
+    let outer_scalar = 7;
+    let owner = Owner::new(EvaluationDemand::Value);
+    let (mut instance, body) = instantiate(&owner);
+    let outer = Selection::try_sparse(5, &[1, 3]).unwrap();
+    let heap = heap_host();
+    let mut invocation = instance.begin(outer, &arguments, &heap, &control).unwrap();
+    let HigherOrderEvaluationStep::Request(request) = invocation.advance(&control).unwrap() else {
+        panic!("expected a body batch");
+    };
+    request
+        .run_with::<KernelFailure>(&control, |demand| {
+            let batch = demand.batch();
+            let values = (0..batch.parent_ordinals().len())
+                .map(|element| {
+                    let parameters = (0..2)
+                        .map(|parameter| {
+                            number(
+                                EvaluatedArgument::Column(&batch.parameter_sources()[parameter]),
+                                element,
+                                batch.parameter_position(parameter, element).unwrap(),
+                            )
+                        })
+                        .sum::<i64>();
+                    let parent = demand.row_map().parent_row(element).unwrap();
+                    parameters + i64::from(outer_column.value(parent)) + outer_scalar
+                })
+                .collect::<Vec<_>>();
+            let output = SelectedValues::try_new(
+                demand.row_map().all_elements(),
+                &DataType::Int64,
+                Arc::new(Int64Array::from(values)),
+                Box::new([]),
+            )?;
+            demand.complete(body.contract(), output)
+        })
+        .unwrap();
+    let HigherOrderEvaluationStep::Complete(output) = invocation.advance(&control).unwrap() else {
+        panic!("expected one final kernel result");
+    };
+    assert_eq!(output.selection(), outer);
+    assert!(output.errors().is_empty());
+    assert_eq!(
+        output.values().as_ref(),
+        &Int64Array::from(vec![119, 231]) as &dyn Array
+    );
+}
+
+#[test]
 fn staged_higher_order_never_resumes_after_body_refusal_or_a_foreign_body() {
     let control = RuntimeControl::default();
     let columns = columns(false);
@@ -1020,7 +1046,7 @@ fn staged_higher_order_dropped_request_closes_without_any_body_or_resumption() {
     assert_eq!(owner.config.evaluations.load(Ordering::Relaxed), 1);
     assert_eq!(body.entered.load(Ordering::Relaxed), 0);
 }
-fn columns(negative: bool) -> [ArrayRef; 4] {
+fn columns(negative: bool) -> [ArrayRef; 2] {
     [
         Arc::new(Int64Array::from(vec![
             99,
@@ -1030,25 +1056,16 @@ fn columns(negative: bool) -> [ArrayRef; 4] {
             88,
         ])),
         Arc::new(Int32Array::from(vec![0, 10, 0, 20, 0])),
-        Arc::new(Int32Array::from(vec![0, 100, 0, 200, 0])),
-        Arc::new(Int64Array::from(vec![7])),
     ]
 }
-fn values_args(columns: &[ArrayRef; 4]) -> [EvaluatedArgument<'_>; 2] {
+fn values_args(columns: &[ArrayRef; 2]) -> [EvaluatedArgument<'_>; 2] {
     [
         EvaluatedArgument::Column(&columns[0]),
         EvaluatedArgument::Column(&columns[1]),
     ]
 }
-fn values_captures(columns: &[ArrayRef; 4]) -> [EvaluatedArgument<'_>; 2] {
-    [
-        EvaluatedArgument::Column(&columns[2]),
-        EvaluatedArgument::Scalar(&columns[3]),
-    ]
-}
 #[test]
-fn real_sparse_collection_expansion_preserves_ordinary_order_capture_samples_and_independent_state()
-{
+fn real_sparse_collection_expansion_preserves_ordinary_order_and_independent_state() {
     let owner = Owner::new(EvaluationDemand::Value);
     let specialization = owner.fresh();
     assert!(
@@ -1076,23 +1093,16 @@ fn real_sparse_collection_expansion_preserves_ordinary_order_capture_samples_and
     let mut body2 = BodyEvaluator::new(prepared.body_contracts()[0].clone());
     let columns = columns(false);
     let args = values_args(&columns);
-    let captures = values_captures(&columns);
     let rows = [1, 3];
     let selection = Selection::try_sparse(5, &rows).unwrap();
-    for (use_second, expected) in [(false, [239, 463]), (false, [240, 464]), (true, [239, 463])] {
+    for (use_second, expected) in [(false, [25, 49]), (false, [26, 50]), (true, [25, 49])] {
         let (instance, body) = if use_second {
             (&mut second, &mut body2)
         } else {
             (&mut first, &mut body1)
         };
         let output = instance
-            .evaluate(
-                selection,
-                &args,
-                &captures,
-                body,
-                &RuntimeControl::default(),
-            )
+            .evaluate(selection, &args, body, &RuntimeControl::default())
             .unwrap();
         assert_eq!(
             output
@@ -1108,10 +1118,10 @@ fn real_sparse_collection_expansion_preserves_ordinary_order_capture_samples_and
     assert_eq!(
         body2.samples,
         [
-            (0, 1, vec![2, 10], vec![100, 7]),
-            (1, 1, vec![3, 10], vec![100, 7]),
-            (2, 3, vec![4, 20], vec![200, 7]),
-            (3, 3, vec![5, 20], vec![200, 7])
+            (0, 1, vec![2, 10]),
+            (1, 1, vec![3, 10]),
+            (2, 3, vec![4, 20]),
+            (3, 3, vec![5, 20])
         ]
     );
     assert_eq!(owner.refines.load(Ordering::Relaxed), 1);
@@ -1230,17 +1240,10 @@ fn empty_outer_skips_owner_and_body_and_exact_input_shape_is_required() {
     let (mut instance, mut body) = instantiate(&owner);
     let columns = columns(false);
     let args = values_args(&columns);
-    let captures = values_captures(&columns);
     let empty = Selection::try_sparse(5, &[]).unwrap();
     assert!(
         instance
-            .evaluate(
-                empty,
-                &args,
-                &captures,
-                &mut body,
-                &RuntimeControl::default()
-            )
+            .evaluate(empty, &args, &mut body, &RuntimeControl::default())
             .unwrap()
             .values()
             .is_empty()
@@ -1249,38 +1252,23 @@ fn empty_outer_skips_owner_and_body_and_exact_input_shape_is_required() {
     assert_eq!(owner.config.evaluations.load(Ordering::Relaxed), 0);
     let rows = [1, 3];
     let selection = Selection::try_sparse(5, &rows).unwrap();
-    for shape in 0..4 {
+    for shape in 0..2 {
         let owner = Owner::new(EvaluationDemand::Value);
         let (mut instance, mut body) = instantiate(&owner);
         let reversed = [args[1], args[0]];
-        let reversed_captures = [captures[1], captures[0]];
-        let (arguments, captures) = match shape {
-            0 => (&args[..1], &captures[..]),
-            1 => (&args[..], &captures[..1]),
-            2 => (&reversed[..], &captures[..]),
-            _ => (&args[..], &reversed_captures[..]),
+        let arguments = match shape {
+            0 => &args[..1],
+            _ => &reversed[..],
         };
         assert!(matches!(
-            instance.evaluate(
-                selection,
-                arguments,
-                captures,
-                &mut body,
-                &RuntimeControl::default()
-            ),
+            instance.evaluate(selection, arguments, &mut body, &RuntimeControl::default()),
             Err(KernelFailure::InvalidProgram(_))
         ));
         assert_eq!(owner.config.evaluations.load(Ordering::Relaxed), 0);
         assert_eq!(body.calls, 0);
         assert_eq!(
             instance
-                .evaluate(
-                    selection,
-                    &args,
-                    &values_captures(&columns),
-                    &mut body,
-                    &RuntimeControl::default()
-                )
+                .evaluate(selection, &args, &mut body, &RuntimeControl::default())
                 .unwrap_err(),
             KernelFailure::InstanceFailed
         );
@@ -1289,13 +1277,7 @@ fn empty_outer_skips_owner_and_body_and_exact_input_shape_is_required() {
     let (mut instance, mut body) = instantiate(&owner);
     body.contract = Arc::new((*body.contract).clone());
     assert!(matches!(
-        instance.evaluate(
-            selection,
-            &args,
-            &captures,
-            &mut body,
-            &RuntimeControl::default()
-        ),
+        instance.evaluate(selection, &args, &mut body, &RuntimeControl::default()),
         Err(KernelFailure::InvalidProgram(_))
     ));
     assert_eq!(owner.config.evaluations.load(Ordering::Relaxed), 0);
@@ -1307,19 +1289,12 @@ fn required_body_error_survives_expansion_locals_and_never_failing_parent_nonnul
     let (mut instance, mut body) = instantiate(&owner);
     let columns = columns(true);
     let args = values_args(&columns);
-    let captures = values_captures(&columns);
     let rows = [1, 3];
     let selection = Selection::try_sparse(5, &rows).unwrap();
     // Instance.evaluate has dropped every expanded column/map/frame before
     // its parent result is checked and returned with the enclosing row borrow.
     let output = instance
-        .evaluate(
-            selection,
-            &args,
-            &captures,
-            &mut body,
-            &RuntimeControl::default(),
-        )
+        .evaluate(selection, &args, &mut body, &RuntimeControl::default())
         .unwrap();
     assert_eq!(output.selection(), selection);
     assert_eq!(output.errors().len(), 1);
@@ -1333,7 +1308,7 @@ fn required_body_error_survives_expansion_locals_and_never_failing_parent_nonnul
             .downcast_ref::<Int64Array>()
             .unwrap()
             .value(1),
-        463
+        49
     );
     assert_eq!(body.calls, 1);
     assert_eq!(body.samples[1].1, 1);
@@ -1362,29 +1337,16 @@ fn forged_own_errors_and_unrelated_duplicate_or_unused_child_evidence_are_intern
         let (mut instance, mut body) = instantiate(&owner);
         let columns = columns(negative);
         let args = values_args(&columns);
-        let captures = values_captures(&columns);
         let rows = [1, 3];
         let selection = Selection::try_sparse(5, &rows).unwrap();
         assert!(matches!(
-            instance.evaluate(
-                selection,
-                &args,
-                &captures,
-                &mut body,
-                &RuntimeControl::default()
-            ),
+            instance.evaluate(selection, &args, &mut body, &RuntimeControl::default()),
             Err(KernelFailure::Internal(_))
         ));
         let calls = body.calls;
         assert_eq!(
             instance
-                .evaluate(
-                    selection,
-                    &args,
-                    &captures,
-                    &mut body,
-                    &RuntimeControl::default()
-                )
+                .evaluate(selection, &args, &mut body, &RuntimeControl::default())
                 .unwrap_err(),
             KernelFailure::InstanceFailed
         );
@@ -1407,30 +1369,17 @@ fn private_owner_cannot_swallow_body_originating_failures_or_replace_them_with_u
             body.mode = BodyMode::Failure(failure.clone());
             let columns = columns(false);
             let args = values_args(&columns);
-            let captures = values_captures(&columns);
             let rows = [1, 3];
             let selection = Selection::try_sparse(5, &rows).unwrap();
             assert_eq!(
                 instance
-                    .evaluate(
-                        selection,
-                        &args,
-                        &captures,
-                        &mut body,
-                        &RuntimeControl::default()
-                    )
+                    .evaluate(selection, &args, &mut body, &RuntimeControl::default())
                     .unwrap_err(),
                 failure
             );
             assert_eq!(
                 instance
-                    .evaluate(
-                        selection,
-                        &args,
-                        &captures,
-                        &mut body,
-                        &RuntimeControl::default()
-                    )
+                    .evaluate(selection, &args, &mut body, &RuntimeControl::default())
                     .unwrap_err(),
                 KernelFailure::InstanceFailed
             );
@@ -1453,17 +1402,10 @@ fn body_output_and_immutable_identity_failure_latch_entire_owner_instance() {
         body.mode = mode;
         let columns = columns(false);
         let args = values_args(&columns);
-        let captures = values_captures(&columns);
         let rows = [1, 3];
         let selection = Selection::try_sparse(5, &rows).unwrap();
         let error = instance
-            .evaluate(
-                selection,
-                &args,
-                &captures,
-                &mut body,
-                &RuntimeControl::default(),
-            )
+            .evaluate(selection, &args, &mut body, &RuntimeControl::default())
             .unwrap_err();
         if matches!(body.mode, BodyMode::Drift(Some(_))) {
             assert_eq!(error, KernelFailure::Cancelled);
@@ -1472,13 +1414,7 @@ fn body_output_and_immutable_identity_failure_latch_entire_owner_instance() {
         }
         assert_eq!(
             instance
-                .evaluate(
-                    selection,
-                    &args,
-                    &captures,
-                    &mut body,
-                    &RuntimeControl::default()
-                )
+                .evaluate(selection, &args, &mut body, &RuntimeControl::default())
                 .unwrap_err(),
             KernelFailure::InstanceFailed
         );
@@ -1534,17 +1470,10 @@ fn retained_success_error_growth_and_immutable_bound_drift_preserve_primary_cont
         let (mut instance, mut body) = instantiate(&owner);
         let columns = columns(false);
         let args = values_args(&columns);
-        let captures = values_captures(&columns);
         let rows = [1, 3];
         let selection = Selection::try_sparse(5, &rows).unwrap();
         let error = instance
-            .evaluate(
-                selection,
-                &args,
-                &captures,
-                &mut body,
-                &RuntimeControl::default(),
-            )
+            .evaluate(selection, &args, &mut body, &RuntimeControl::default())
             .unwrap_err();
         match &mode {
             Mode::Failure(original) | Mode::Grow(Some(original)) | Mode::Drift(Some(original)) => {
@@ -1554,13 +1483,7 @@ fn retained_success_error_growth_and_immutable_bound_drift_preserve_primary_cont
         }
         assert_eq!(
             instance
-                .evaluate(
-                    selection,
-                    &args,
-                    &captures,
-                    &mut body,
-                    &RuntimeControl::default()
-                )
+                .evaluate(selection, &args, &mut body, &RuntimeControl::default())
                 .unwrap_err(),
             KernelFailure::InstanceFailed
         );
@@ -1580,18 +1503,11 @@ fn retained_success_error_growth_and_immutable_bound_drift_preserve_primary_cont
             let (mut instance, mut body) = instantiate(&owner);
             let columns = columns(false);
             let args = values_args(&columns);
-            let captures = values_captures(&columns);
             let rows = [1, 3];
             let selection = Selection::try_sparse(5, &rows).unwrap();
             assert_eq!(
                 instance
-                    .evaluate(
-                        selection,
-                        &args,
-                        &captures,
-                        &mut body,
-                        &RuntimeControl::default()
-                    )
+                    .evaluate(selection, &args, &mut body, &RuntimeControl::default())
                     .unwrap_err(),
                 failure
             );
@@ -1636,38 +1552,13 @@ impl KernelEvaluationControl for BodyQuantumControl {
         panic!("no wait")
     }
 }
-struct CompileQuantumControl(CompileControlError);
-impl PureCompileControl for CompileQuantumControl {
-    fn checkpoint(&self, phase: CompilePhase, work: u32) -> Result<(), CompileControlError> {
-        assert_eq!(phase, CompilePhase::FunctionSpecialization);
-        assert!(work <= 256);
-        if work == 256 {
-            Err(self.0.clone())
-        } else {
-            Ok(())
-        }
-    }
-}
 #[test]
-fn compile_capture_quantum_and_initialization_entry_postcreate_controls_preserve_categories() {
-    for (compile_failure, runtime_failure) in [
-        (CompileControlError::Cancelled, KernelFailure::Cancelled),
-        (
-            CompileControlError::DeadlineExceeded,
-            KernelFailure::DeadlineExceeded,
-        ),
-        (
-            CompileControlError::ResourceExhausted,
-            KernelFailure::ResourceExhausted,
-        ),
+fn initialization_entry_and_postcreate_controls_preserve_categories() {
+    for runtime_failure in [
+        KernelFailure::Cancelled,
+        KernelFailure::DeadlineExceeded,
+        KernelFailure::ResourceExhausted,
     ] {
-        let owner = Owner::new(EvaluationDemand::Value);
-        let mut options = owner.options();
-        options.bodies[0].capture_types = vec![i32_type(false); 300].into_boxed_slice();
-        assert!(
-            matches!(specialize_higher_order(&owner,owner.input(),owner.selected.clone(),options,&CompileQuantumControl(compile_failure.clone())),Err(FunctionSpecializationFailure::Control(error)) if error==compile_failure)
-        );
-        assert_eq!(owner.prepares.load(Ordering::Relaxed), 0);
         let owner = Owner::new(EvaluationDemand::Value);
         let prepared = owner.fresh().into_prepared();
         let control = RuntimeControl {
@@ -1697,14 +1588,11 @@ fn compile_capture_quantum_and_initialization_entry_postcreate_controls_preserve
 }
 #[test]
 fn positive_private_body_quantum_control_survives_owner_swallow_and_latches_whole_instance() {
-    let columns: [ArrayRef; 4] = [
+    let columns: [ArrayRef; 2] = [
         Arc::new(Int64Array::from(vec![1; 300])),
         Arc::new(Int32Array::from(vec![2; 300])),
-        Arc::new(Int32Array::from(vec![3; 300])),
-        Arc::new(Int64Array::from(vec![4])),
     ];
     let args = values_args(&columns);
-    let captures = values_captures(&columns);
     let rows = (0..150).map(|row| row * 2).collect::<Vec<_>>();
     let selection = Selection::try_sparse(300, &rows).unwrap();
     for failure in [
@@ -1721,7 +1609,7 @@ fn positive_private_body_quantum_control_survives_owner_swallow_and_latches_whol
         };
         assert_eq!(
             instance
-                .evaluate(selection, &args, &captures, &mut body, &control)
+                .evaluate(selection, &args, &mut body, &control)
                 .unwrap_err(),
             failure
         );
@@ -1730,13 +1618,7 @@ fn positive_private_body_quantum_control_survives_owner_swallow_and_latches_whol
         assert!(control.work.lock().unwrap().contains(&256));
         assert_eq!(
             instance
-                .evaluate(
-                    selection,
-                    &args,
-                    &captures,
-                    &mut body,
-                    &RuntimeControl::default()
-                )
+                .evaluate(selection, &args, &mut body, &RuntimeControl::default())
                 .unwrap_err(),
             KernelFailure::InstanceFailed
         );
@@ -1745,9 +1627,8 @@ fn positive_private_body_quantum_control_survives_owner_swallow_and_latches_whol
     }
 }
 #[test]
-fn selected_capture_null_and_full_argument_quantum_fail_before_owner_private_work() {
+fn selected_argument_null_and_full_argument_quantum_fail_before_owner_private_work() {
     let columns = columns(false);
-    let args = values_args(&columns);
     let null: ArrayRef = Arc::new(Int32Array::from(vec![
         Some(0),
         None,
@@ -1755,34 +1636,25 @@ fn selected_capture_null_and_full_argument_quantum_fail_before_owner_private_wor
         Some(20),
         Some(0),
     ]));
-    let captures = [
+    let args = [
+        EvaluatedArgument::Column(&columns[0]),
         EvaluatedArgument::Column(&null),
-        EvaluatedArgument::Scalar(&columns[3]),
     ];
     let rows = [1, 3];
     let selection = Selection::try_sparse(5, &rows).unwrap();
     let owner = Owner::new(EvaluationDemand::Value);
     let (mut instance, mut body) = instantiate(&owner);
     assert!(matches!(
-        instance.evaluate(
-            selection,
-            &args,
-            &captures,
-            &mut body,
-            &RuntimeControl::default()
-        ),
+        instance.evaluate(selection, &args, &mut body, &RuntimeControl::default()),
         Err(KernelFailure::InvalidProgram(_))
     ));
     assert_eq!(owner.config.evaluations.load(Ordering::Relaxed), 0);
     assert_eq!(body.calls, 0);
-    let large: [ArrayRef; 4] = [
+    let large: [ArrayRef; 2] = [
         Arc::new(Int64Array::from(vec![1; 300])),
         Arc::new(Int32Array::from(vec![2; 300])),
-        Arc::new(Int32Array::from(vec![3; 300])),
-        Arc::new(Int64Array::from(vec![4])),
     ];
     let args = values_args(&large);
-    let captures = values_captures(&large);
     for failure in [
         KernelFailure::Cancelled,
         KernelFailure::DeadlineExceeded,
@@ -1798,7 +1670,7 @@ fn selected_capture_null_and_full_argument_quantum_fail_before_owner_private_wor
             };
             assert_eq!(
                 instance
-                    .evaluate(Selection::all(300), &args, &captures, &mut body, &control)
+                    .evaluate(Selection::all(300), &args, &mut body, &control)
                     .unwrap_err(),
                 failure
             );
@@ -1854,7 +1726,6 @@ fn actual_source_higher_order_error_has_no_late_cancel_callback_or_replay() {
     let (mut instance, mut body) = instantiate(&owner);
     let columns = columns(false);
     let arguments = values_args(&columns);
-    let captures = values_captures(&columns);
     let selection = Selection::try_sparse(5, &[1, 3]).unwrap();
     let late = LaterCancel {
         config: &owner.config,
@@ -1862,14 +1733,14 @@ fn actual_source_higher_order_error_has_no_late_cancel_callback_or_replay() {
     };
     assert_eq!(
         instance
-            .evaluate(selection, &arguments, &captures, &mut body, &late)
+            .evaluate(selection, &arguments, &mut body, &late)
             .unwrap_err(),
         original
     );
     assert_eq!(late.after.load(Ordering::Relaxed), 0);
     assert_eq!(
         instance
-            .evaluate(selection, &arguments, &captures, &mut body, &late)
+            .evaluate(selection, &arguments, &mut body, &late)
             .unwrap_err(),
         KernelFailure::InstanceFailed
     );

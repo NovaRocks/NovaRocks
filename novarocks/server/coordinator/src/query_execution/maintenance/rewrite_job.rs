@@ -1021,18 +1021,25 @@ async fn execute_original_cohort(
             .completion
             .clone();
         let capacity = engine.execution.result_capacity().unwrap().clone();
-        let result = super::rewrite_preparation::prepare_original_cohort_in(
-            &mut original.preparation,
-            &engine,
-            &session,
-            id,
-            &rewrite,
-            cpu.as_ref(),
-            &connector,
-            completion,
-            capacity,
-        )
-        .await;
+        // Each file group plans under its own limit.
+        let result = engine
+            .execution
+            .cancellation()
+            .within_planning_limit(
+                super::rewrite_preparation::prepare_original_cohort_in(
+                    &mut original.preparation,
+                    &engine,
+                    &session,
+                    id,
+                    &rewrite,
+                    cpu.as_ref(),
+                    &connector,
+                    completion,
+                    capacity,
+                ),
+                |error| error.to_string(),
+            )
+            .await;
         match result {
             Err(error) => {
                 original.cohort.as_mut().unwrap().result =

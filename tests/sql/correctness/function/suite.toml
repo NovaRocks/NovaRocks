@@ -24,6 +24,9 @@ catalogs = ["ice_rest"]
 [case_conditions.concat_array_family]
 catalogs = ["ice_rest"]
 
+[case_conditions.deep_reentry_results]
+catalogs = ["ice_rest"]
+
 [case_conditions.function_binary_functions]
 catalogs = ["ice_rest"]
 

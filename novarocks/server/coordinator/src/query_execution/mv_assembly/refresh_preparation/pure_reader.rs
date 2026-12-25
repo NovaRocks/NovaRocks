@@ -1858,27 +1858,60 @@ pub(crate) async fn choose_content_strategy(
     if candidates.len() == 1 {
         return Ok((decision, None));
     }
-    let mut best = None;
+    let mut pending = Vec::with_capacity(candidates.len());
     for (strategy, scoped) in candidates {
-        let cost = super::super::refresh_cost::cost_candidate(
-            io,
-            source,
-            rewrite,
-            target,
-            context,
-            optimizer_settings,
-            &strategy,
-            scoped,
-        )
-        .await?;
-        if best.is_none_or(|best| cost < best) {
+        pending.push((strategy.clone(), async move {
+            super::super::refresh_cost::cost_candidate(
+                io,
+                source,
+                rewrite,
+                target,
+                context,
+                optimizer_settings,
+                &strategy,
+                scoped,
+            )
+            .await
+        }));
+    }
+    decision.costs = cost_candidates(io.cancellation(), pending).await?;
+    let mut best = None;
+    for (strategy, cost) in &decision.costs {
+        if best.is_none_or(|best| *cost < best) {
             decision.strategy = strategy.clone();
-            best = Some(cost);
+            best = Some(*cost);
         }
-        decision.costs.push((strategy, cost));
     }
     let partition = partition.filter(|_| decision.strategy == RefreshStrategy::PartitionReplace);
     Ok((decision, partition))
+}
+
+/// Cost the candidates in order. All of them share one planning limit.
+async fn cost_candidates(
+    cancellation: &novarocks_query::cancellation::QueryCancellationView,
+    candidates: impl IntoIterator<
+        Item = (
+            RefreshStrategy,
+            impl Future<Output = Result<f64, PreparationError>>,
+        ),
+    >,
+) -> Result<Vec<(RefreshStrategy, f64)>, PreparationError> {
+    cancellation
+        .within_planning_limit(
+            async {
+                let mut costs = Vec::new();
+                for (strategy, cost) in candidates {
+                    costs.push((strategy, cost.await?));
+                }
+                Ok(costs)
+            },
+            |error| {
+                PreparationError(
+                    crate::mv::domain::application::MvApplicationError::from_compile(error),
+                )
+            },
+        )
+        .await
 }
 
 async fn estimate_content_admission(
@@ -2765,6 +2798,67 @@ mod tests {
         ConnectorManagedPartitionTransform, ConnectorOperationControl,
     };
     use novarocks_connector_types::ConnectorError;
+
+    /// Each candidate alone fits the limit. The second one still expires.
+    #[tokio::test(start_paused = true)]
+    async fn the_second_candidate_stops_at_the_limit_shared_with_the_first() {
+        use novarocks_query::{
+            query_control::QueryApplicationControl,
+            session_control::{QueryControlService, SessionIdentity},
+        };
+        use novarocks_workload_control::{
+            CancellationReason, PlanningTimeLimit, ResultWindowClass, WorkloadConfig,
+            WorkloadControl,
+        };
+        use std::time::Duration;
+
+        let service = QueryControlService::new(Arc::new(QueryApplicationControl::default()));
+        let session = service
+            .register_session(SessionIdentity::client_statement(
+                service.mint_client_query_id(),
+                novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
+            ))
+            .unwrap();
+        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
+            .unwrap()
+            .owner;
+        let deadlines = workload.deadline_expiry_handle();
+        workload.mark_ready().unwrap();
+        let owner = service
+            .begin_queued_governed_query_statement_with_result(
+                session.token(),
+                &workload.root_admission(),
+                None,
+                None,
+                None,
+                ResultWindowClass::Local,
+            )
+            .await
+            .unwrap();
+        let limit = PlanningTimeLimit::new(Duration::from_millis(200), "200.00ms");
+        owner.decision().freeze_planning_limit(limit.clone());
+        let cancellation = owner.query_cancellation();
+        let stopped = cancellation.clone();
+        let cost = |cost| {
+            let (deadlines, stopped) = (&deadlines, &stopped);
+            async move {
+                tokio::time::sleep(Duration::from_millis(150)).await;
+                deadlines.expire_deadlines();
+                assert_eq!(stopped.stop_token().is_stopped(), cost == 2.0);
+                Ok(cost)
+            }
+        };
+        let costs = [
+            (RefreshStrategy::AppendOnly, cost(1.0)),
+            (RefreshStrategy::FullReplace, cost(2.0)),
+        ];
+        assert!(cost_candidates(&cancellation, costs).await.is_err());
+        assert_eq!(
+            owner.scope().cancellation().unwrap().reason(),
+            Some(CancellationReason::PlanningTimeExceeded { limit })
+        );
+        let _ = owner.protocol_fail();
+    }
 
     struct Active;
     impl ConnectorOperationControl for Active {

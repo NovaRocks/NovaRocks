@@ -181,7 +181,6 @@ impl PureKernelAbi {
                             | ArgumentControl::Try
                             | ArgumentControl::SimpleCase
                             | ArgumentControl::SearchedCase
-                            | ArgumentControl::TemporalSource(_)
                             | ArgumentControl::OrderedRegexp
                             | ArgumentControl::JsonPath
                             | ArgumentControl::CandidateGroup
@@ -193,11 +192,6 @@ impl PureKernelAbi {
                         | ArgumentControl::CandidateGroup => {
                             base.own_row_error == FunctionIntrinsicRowError::MayRaise
                         }
-                        ArgumentControl::TemporalSource(_) => matches!(
-                            base.own_row_error,
-                            FunctionIntrinsicRowError::NoRowError
-                                | FunctionIntrinsicRowError::MayRaise
-                        ),
                         _ => base.own_row_error == FunctionIntrinsicRowError::NoRowError,
                     }
                     && base.instance_state == FunctionInstanceState::None

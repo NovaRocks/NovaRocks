@@ -831,7 +831,8 @@ fn column_mapping_reorders_and_fills_only_omitted_columns() {
 #[test]
 fn source_filters_aliases_distinct_and_general_query_controls_are_retained() {
     let columns = [column("d", decimal_type())];
-    let source = parse_query("SELECT DISTINCT 123456789.123456789 AS d WHERE false HAVING d > 0");
+    let source =
+        parse_query("SELECT DISTINCT 123456789.123456789 AS d WHERE false HAVING count(*) > 0");
     let shaped = shape_insert_source(&source, &[], &columns, &columns)
         .unwrap()
         .unwrap();

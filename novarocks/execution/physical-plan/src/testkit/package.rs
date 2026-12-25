@@ -289,7 +289,6 @@ pub fn parameter_fragment_with_claims(
             definition,
             DefinitionControl {
                 shape: ControlShape::Eager,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -365,7 +364,6 @@ pub fn parameter_fragment_with_claims(
                     context: invocation.context,
                     effects: parameter_fixture_effects(spec.reference),
                     decimal_overflow_policy: spec.decimal_overflow_policy,
-                    temporal_source: None,
                 },
             )
         })
@@ -402,7 +400,7 @@ pub fn candidate_fixture_unit(
     node: NodeId,
     change: impl FnOnce(&mut novarocks_expression_types::UnitParts),
 ) -> Result<novarocks_expression_types::BoundExprSet, novarocks_expression_types::UnitError> {
-    use novarocks_expression_types::{BoundExprSet, UnitLimits, UnitParts};
+    use novarocks_expression_types::{BoundExprSet, UnitParts};
     use novarocks_scalar_types::{CompileCheckpoints, ValueTypeStorageLifetime};
     let source = fragment.nodes()[&node]
         .expressions
@@ -423,13 +421,7 @@ pub fn candidate_fixture_unit(
     )))?;
     change(&mut parts);
     let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate)?;
-    let unit = BoundExprSet::try_from_parts_in(
-        parts,
-        UnitLimits {
-            expression_semantic_depth: crate::PlanLimits::FROZEN.expression_semantic_depth,
-        },
-        &mut work,
-    )?;
+    let unit = BoundExprSet::try_from_parts_in(parts, &mut work)?;
     work.finish()?;
     Ok(unit)
 }

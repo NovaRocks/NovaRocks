@@ -88,7 +88,6 @@ fn seal_leaf_units(builder: &mut FragmentBuilder) {
                     definition,
                     novarocks_expression_types::DefinitionControl {
                         shape: ControlShape::Eager,
-                        temporal_sources: None,
                     },
                 )
                 .unwrap();

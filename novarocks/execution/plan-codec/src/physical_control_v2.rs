@@ -25,7 +25,7 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, ControlShape, EvaluationDemand,
     EvaluationRegionId, ExpressionControlFlow, ExpressionControlFlowError, ExpressionEffectContext,
     ExpressionEvaluationRegion, ExpressionInvocation, ExpressionUseId, GuardKind,
-    MAX_CONTROL_DEFINITIONS, MAX_CONTROL_USE_REFERENCES, PureCompileControl, RegionGuard,
+    PureCompileControl, RegionGuard,
 };
 use std::{alloc::Layout, fmt};
 mod resources;
@@ -106,27 +106,12 @@ fn reserve<T>(
     }
     Ok(())
 }
-struct UnitDefinitions<'a>(
-    &'a [ExprNode],
-    Option<&'a novarocks_expression_types::ControlExpansions>,
-);
+struct UnitDefinitions<'a>(&'a [ExprNode]);
 impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId> for UnitDefinitions<'_> {
-    fn definition_count(&self) -> usize {
-        self.0.len()
-    }
     fn contains_definition(&self, id: ExprId) -> bool {
         self.0
             .get(id.get() as usize)
             .is_some_and(|node| node.id == id)
-    }
-    fn control_source_position(&self, id: ExprId) -> Option<u32> {
-        self.1
-            .and_then(|expansions| expansions.source_position(id))
-            .map(ExprId::get)
-    }
-    fn has_control_expansions(&self) -> bool {
-        self.1
-            .is_some_and(|expansions| !expansions.records().is_empty())
     }
 }
 
@@ -167,7 +152,6 @@ fn encode_shape(shape: ControlShape) -> wire::ControlShape {
         ControlShape::NullIf
         | ControlShape::Case { .. }
         | ControlShape::HigherOrder { .. }
-        | ControlShape::TemporalSource(_)
         | ControlShape::JsonPath(_) => None,
     };
     let kind = match (simple, shape) {
@@ -192,9 +176,6 @@ fn encode_shape(shape: ControlShape) -> wire::ControlShape {
                 .function_id_text()
                 .into(),
         }),
-        (None, ControlShape::TemporalSource(shape)) => {
-            Kind::TemporalSource(encode_temporal_shape(shape))
-        }
         (None, ControlShape::JsonPath(shape)) => Kind::JsonPath(wire::JsonPathControl {
             inputs: shape.inputs(),
             has_empty_default: shape.has_empty_default(),
@@ -238,9 +219,6 @@ fn decode_shape(shape: &wire::ControlShape) -> Result<ControlShape, ControlCodec
                 ));
             }
             Ok(ControlShape::NullIf)
-        }
-        Kind::TemporalSource(value) => {
-            decode_temporal_shape(*value).map(ControlShape::TemporalSource)
         }
         Kind::JsonPath(path) => novarocks_scalar_types::JsonPathControl::try_new(
             path.inputs,
@@ -316,10 +294,6 @@ fn encode_guard(guard: RegionGuard) -> wire::RegionGuard {
         GuardKind::JsonPathErrorDefault => {
             Kind::Simple(wire::SimpleGuard::JsonPathErrorDefault as i32)
         }
-        GuardKind::TemporalAfterSource { ordinal } => Kind::TemporalAfterSourceOrdinal(ordinal),
-        GuardKind::TemporalInvocationNull => {
-            Kind::Simple(wire::SimpleGuard::TemporalInvocationNull as i32)
-        }
     };
     wire::RegionGuard {
         owner_use_id: Some(guard.owner.get()),
@@ -344,7 +318,6 @@ fn decode_guard(guard: &wire::RegionGuard) -> Result<RegionGuard, ControlCodecEr
             Ok(wire::SimpleGuard::JsonPathErrorDefault) => GuardKind::JsonPathErrorDefault,
             Ok(wire::SimpleGuard::NullIfAfterLeft) => GuardKind::NullIfAfterLeft,
             Ok(wire::SimpleGuard::LambdaInvocation) => GuardKind::LambdaInvocation,
-            Ok(wire::SimpleGuard::TemporalInvocationNull) => GuardKind::TemporalInvocationNull,
             _ => {
                 return Err(ControlCodecError::InvalidShape(
                     "unknown or unspecified guard kind",
@@ -367,9 +340,6 @@ fn decode_guard(guard: &wire::RegionGuard) -> Result<RegionGuard, ControlCodecEr
         }
         Kind::JsonPathAfterInputOrdinal(ordinal) => {
             GuardKind::JsonPathAfterInput { ordinal: *ordinal }
-        }
-        Kind::TemporalAfterSourceOrdinal(ordinal) => {
-            GuardKind::TemporalAfterSource { ordinal: *ordinal }
         }
     };
     Ok(RegionGuard { owner, kind })
@@ -551,16 +521,9 @@ pub fn decode_expression_control(
     control: &dyn PureCompileControl,
 ) -> Result<ExpressionControlFlow<ExprId>, ControlCodecError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Decode)?;
-    let result = decode_expression_control_core(
-        definitions,
-        None,
-        input,
-        None,
-        None,
-        &mut |_| Ok(()),
-        &mut work,
-    )
-    .map(|(flow, _)| flow);
+    let result =
+        decode_expression_control_core(definitions, input, None, None, &mut |_| Ok(()), &mut work)
+            .map(|(flow, _)| flow);
     if matches!(result, Err(ControlCodecError::Control(_))) {
         return result;
     }
@@ -584,14 +547,6 @@ fn boxed<T>(
         w.flush()?;
     }
     Ok(v)
-}
-fn original_decode_header(input: &wire::ExpressionControl) -> Result<(), ControlCodecError> {
-    if input.regions.len() > MAX_CONTROL_DEFINITIONS
-        || input.uses.len() > MAX_CONTROL_USE_REFERENCES
-    {
-        return Err(ExpressionControlFlowError::TooManyItems.into());
-    }
-    Ok(())
 }
 fn decode_parts_model_core(
     input: &wire::ExpressionControl,
@@ -632,7 +587,6 @@ pub fn decode_expression_control_observed(
 ) -> Result<(ExpressionControlFlow<ExprId>, ControlProjectionFacts), ControlCodecError> {
     decode_expression_control_core(
         definitions,
-        None,
         input,
         Some(source_retained_bytes),
         limits.into(),
@@ -640,16 +594,14 @@ pub fn decode_expression_control_observed(
         work,
     )
 }
-pub(crate) fn decode_expanded_expression_control_observed(
+pub(crate) fn decode_unit_expression_control_observed(
     definitions: &[ExprNode],
-    expansions: &novarocks_expression_types::ControlExpansions,
     input: &wire::ExpressionControl,
     source: usize,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(ExpressionControlFlow<ExprId>, ControlProjectionFacts), ControlCodecError> {
     decode_expression_control_core(
         definitions,
-        Some(expansions),
         input,
         Some(source),
         None,
@@ -659,7 +611,6 @@ pub(crate) fn decode_expanded_expression_control_observed(
 }
 fn decode_expression_control_core(
     definitions: &[ExprNode],
-    expansions: Option<&novarocks_expression_types::ControlExpansions>,
     input: &wire::ExpressionControl,
     source: Option<usize>,
     limits: Option<ControlProjectionLimits>,
@@ -688,7 +639,7 @@ fn decode_expression_control_core(
     let flow = ExpressionControlFlow::try_new_in(
         regions,
         uses,
-        &UnitDefinitions(definitions, expansions),
+        &UnitDefinitions(definitions),
         &mut |facts| {
             child = *facts;
             match model.gate_with(*facts, admit) {
@@ -732,7 +683,6 @@ pub(crate) fn decode_expression_control_with_creator_observed_in<
     F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
     definitions: &[ExprNode],
-    expansions: &novarocks_expression_types::ControlExpansions,
     input: &wire::ExpressionControl,
     source: usize,
     limits: impl Into<Option<ControlProjectionLimits>>,
@@ -793,7 +743,7 @@ pub(crate) fn decode_expression_control_with_creator_observed_in<
         ExpressionControlFlow::try_new_with_creator_in(
             regions,
             uses,
-            &UnitDefinitions(definitions, Some(expansions)),
+            &UnitDefinitions(definitions),
             &mut temporary,
             &mut retained,
             work,
@@ -806,7 +756,7 @@ pub(crate) fn decode_expression_control_with_creator_observed_in<
         ExpressionControlFlow::try_new_with_single_creator_in(
             regions,
             uses,
-            &UnitDefinitions(definitions, Some(expansions)),
+            &UnitDefinitions(definitions),
             creation,
             work,
         )
@@ -1082,7 +1032,6 @@ fn project_decode_core<P: ControlPartsProjection>(
 ) -> Result<ControlProjectionParts, P::Error> {
     projection.gate(m)?;
     (|| {
-        original_decode_header(input)?;
         let mut references = input.uses.len();
         for invocation in &input.uses {
             references = references
@@ -1090,11 +1039,6 @@ fn project_decode_core<P: ControlPartsProjection>(
                 .ok_or(ControlCodecError::Flow(
                     ExpressionControlFlowError::TooManyItems,
                 ))?;
-            if references > MAX_CONTROL_USE_REFERENCES {
-                return Err(
-                    ControlCodecError::Flow(ExpressionControlFlowError::TooManyItems).into(),
-                );
-            }
             m.counts[1] = references;
             m.resources
                 .buffer::<ExpressionUseId>(invocation.argument_use_ids.len(), 2)
@@ -1185,35 +1129,3 @@ fn project_decode_core<P: ControlPartsProjection>(
 
 #[cfg(test)]
 mod tests;
-
-pub(crate) fn encode_temporal_shape(shape: novarocks_scalar_types::TemporalSourceShape) -> i32 {
-    use novarocks_scalar_types::TemporalSourceShape as S;
-    use wire::TemporalSourceShape as W;
-    (match shape {
-        S::FormatOrdinary => W::FormatOrdinary,
-        S::FormatUtf8Override => W::FormatUtf8Override,
-        S::SecondsDirect => W::SecondsDirect,
-        S::SecondsCastString => W::SecondsCastString,
-        S::SecondsCastOther => W::SecondsCastOther,
-        S::SecondsRoundtrip => W::SecondsRoundtrip,
-    }) as i32
-}
-pub(crate) fn decode_temporal_shape(
-    value: i32,
-) -> Result<novarocks_scalar_types::TemporalSourceShape, ControlCodecError> {
-    use novarocks_scalar_types::TemporalSourceShape as S;
-    use wire::TemporalSourceShape as W;
-    Ok(match W::try_from(value) {
-        Ok(W::FormatOrdinary) => S::FormatOrdinary,
-        Ok(W::FormatUtf8Override) => S::FormatUtf8Override,
-        Ok(W::SecondsDirect) => S::SecondsDirect,
-        Ok(W::SecondsCastString) => S::SecondsCastString,
-        Ok(W::SecondsCastOther) => S::SecondsCastOther,
-        Ok(W::SecondsRoundtrip) => S::SecondsRoundtrip,
-        _ => {
-            return Err(ControlCodecError::InvalidShape(
-                "unknown or missing temporal source shape",
-            ));
-        }
-    })
-}

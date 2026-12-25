@@ -1117,8 +1117,8 @@ async fn plan_query_for_ctas_source_async(
             .continue_catalog(facts.into_boxed_slice())
             .map_err(CtasFailure::from_compile)?;
     }
-    let analyzed = connector_source
-        .analyze_dml_source(
+    let bound = connector_source
+        .bind_dml_source(
             preparation,
             state.function_catalog().as_ref(),
             Arc::clone(state.sealed_functions()),
@@ -1126,6 +1126,11 @@ async fn plan_query_for_ctas_source_async(
         )
         .await
         .map_err(CtasFailure::from_compile)?;
+    execution
+        .cancellation()
+        .within_planning_limit(
+            async {
+                let analyzed = bound.plan().map_err(CtasFailure::from_compile)?;
     let statistics =
         crate::query_execution::planning::statistics::QueryStatisticsContext::from_statistics_resolver_with_bindings_async(
             state,
@@ -1144,6 +1149,10 @@ async fn plan_query_for_ctas_source_async(
         table_bindings,
         optimizer_settings: execution.optimizer_settings().clone(),
     })
+            },
+            CtasFailure::from_compile,
+        )
+        .await
 }
 
 async fn prepare_planned_ctas_connector_write_async(
@@ -1159,11 +1168,15 @@ async fn prepare_planned_ctas_connector_write_async(
     crate::query_execution::compiler::PreparedDmlWriteAssembly,
     crate::dml::error::DmlExecutionError,
 > {
-    let completion_control =
-        crate::query_execution::planning::sql_compile_control_from_execution(execution);
-    let write_target = session.sole_target()?;
-    let write_target_ordinal = write_target.ordinal();
-    let target_binding =
+    execution
+        .cancellation()
+        .within_planning_limit(
+            async {
+                let completion_control =
+                    crate::query_execution::planning::sql_compile_control_from_execution(execution);
+                let write_target = session.sole_target()?;
+                let write_target_ordinal = write_target.ordinal();
+                let target_binding =
         crate::query_execution::planning::write_sink::admit_session_connector_write_target(
             planned.table_bindings.as_ref(),
             novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity::new(
@@ -1174,7 +1187,7 @@ async fn prepare_planned_ctas_connector_write_async(
             write_target,
             target.planning_pin.clone(),
         )?;
-    let sink =
+                let sink =
         crate::query_execution::planning::write_sink::dml_write_plan_input_for_admitted_target(
             planned.table_bindings.as_ref(),
             target_binding,
@@ -1182,84 +1195,96 @@ async fn prepare_planned_ctas_connector_write_async(
             novarocks_sql::planning::dml::ConnectorWriteInputBinding::RootOutputByOrdinal,
         )?;
 
-    let (mut completion, needs) =
-        novarocks_sql::planning::dml::begin_final_ctas_connector_write_plan(
-            &planned.source,
-            sink,
-            write_target_ordinal,
-            session
-                .statistics_requirements(write_target_ordinal)
-                .map_err(|error| error.to_string())?,
-            &planned.optimizer_settings,
-            planned.decimal_overflow_policy,
-            &completion_control,
-        )?;
-    let access_sink = novarocks_query::preparation::ReadAccessSink::new();
-    let facts = connector_source
-        .resolve_connector_reads(&needs, &access_sink)
-        .await?;
-    let system_facts = connector_source
-        .resolve_write_snapshots(completion.system_table_needs())
-        .await
-        .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    completion
-        .install_system_tables(system_facts.into_boxed_slice(), &completion_control)
-        .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    connector_source
-        .close()
-        .await
-        .map_err(|error| format!("{}: {}", error.detail(), error.cause()))?;
-    let access = access_sink
-        .try_into_access()
-        .map_err(|(error, _returned)| error.to_string())?;
-    let reads = novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new(facts)?;
-    let targets = novarocks_sql::planning::dml::DmlFinalizedWriteTargetSet::try_new([
-        novarocks_sql::planning::dml::DmlFinalizedWriteTarget {
-            ordinal: write_target_ordinal,
-            handle: session
-                .writer_payload(write_target_ordinal)
-                .map_err(|error| error.to_string())?,
-        },
-    ])?;
-    let version = crate::query_execution::physical_encoding::mint_plan_version();
-    let plan = completion.finish(
-        version,
-        crate::query_execution::contract::completed_plan_dop_domain(query_options.as_ref())?,
-        reads,
-        targets,
-        &completion_control,
-    )?;
-    let candidate = novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(
-        plan,
-        &completion_control,
-    )
-    .and_then(|candidate| {
-        candidate.freeze_root_output(novarocks_result_types::FrozenRootOutput::InternalFacts(
-            novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
-        ))
-    })
-    .map_err(crate::dml::error::DmlExecutionError::from_completion)?;
-    let paired = novarocks_query::preparation::CompletedPlanWithAccess::try_pair(candidate, access)
-        .map_err(|(error, _returned)| error.to_string())?;
-    let encoded = crate::query_execution::physical_encoding::encode_completed_plan(
-        paired,
-        state.static_plan_carrier(),
-        Some(
-            &crate::query_execution::physical_encoding::WriteTargetFacts {
-                session: session.as_ref(),
+                let (mut completion, needs) =
+                    novarocks_sql::planning::dml::begin_final_ctas_connector_write_plan(
+                        &planned.source,
+                        sink,
+                        write_target_ordinal,
+                        session
+                            .statistics_requirements(write_target_ordinal)
+                            .map_err(|error| error.to_string())?,
+                        &planned.optimizer_settings,
+                        planned.decimal_overflow_policy,
+                        &completion_control,
+                    )?;
+                let access_sink = novarocks_query::preparation::ReadAccessSink::new();
+                let facts = connector_source
+                    .resolve_connector_reads(&needs, &access_sink)
+                    .await?;
+                let system_facts = connector_source
+                    .resolve_write_snapshots(completion.system_table_needs())
+                    .await
+                    .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
+                completion
+                    .install_system_tables(system_facts.into_boxed_slice(), &completion_control)
+                    .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
+                connector_source
+                    .close()
+                    .await
+                    .map_err(|error| format!("{}: {}", error.detail(), error.cause()))?;
+                let access = access_sink
+                    .try_into_access()
+                    .map_err(|(error, _returned)| error.to_string())?;
+                let reads =
+                    novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new(facts)?;
+                let targets = novarocks_sql::planning::dml::DmlFinalizedWriteTargetSet::try_new([
+                    novarocks_sql::planning::dml::DmlFinalizedWriteTarget {
+                        ordinal: write_target_ordinal,
+                        handle: session
+                            .writer_payload(write_target_ordinal)
+                            .map_err(|error| error.to_string())?,
+                    },
+                ])?;
+                let version = crate::query_execution::physical_encoding::mint_plan_version();
+                let plan = completion.finish(
+                    version,
+                    crate::query_execution::contract::completed_plan_dop_domain(
+                        query_options.as_ref(),
+                    )?,
+                    reads,
+                    targets,
+                    &completion_control,
+                )?;
+                let candidate =
+                    novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(
+                        plan,
+                        &completion_control,
+                    )
+                    .and_then(|candidate| {
+                        candidate.freeze_root_output(
+                            novarocks_result_types::FrozenRootOutput::InternalFacts(
+                                novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
+                            ),
+                        )
+                    })
+                    .map_err(crate::dml::error::DmlExecutionError::from_completion)?;
+                let paired = novarocks_query::preparation::CompletedPlanWithAccess::try_pair(
+                    candidate, access,
+                )
+                .map_err(|(error, _returned)| error.to_string())?;
+                let encoded = crate::query_execution::physical_encoding::encode_completed_plan(
+                    paired,
+                    state.static_plan_carrier(),
+                    Some(
+                        &crate::query_execution::physical_encoding::WriteTargetFacts {
+                            session: session.as_ref(),
+                        },
+                    ),
+                    &completion_control,
+                    crate::query_execution::physical_encoding::encoding_capacity(execution)?,
+                )?;
+                Ok(
+                    crate::query_execution::compiler::PreparedDmlWriteAssembly::new(
+                        encoded,
+                        version,
+                        query_options,
+                        session,
+                    )?,
+                )
             },
-        ),
-        &completion_control,
-        crate::query_execution::physical_encoding::encoding_capacity(execution)?,
-    )?;
-    Ok(
-        crate::query_execution::compiler::PreparedDmlWriteAssembly::new(
-            encoded,
-            version,
-            query_options,
-            session,
-        )?,
-    )
+            crate::dml::error::DmlExecutionError::from_compile,
+        )
+        .await
 }
 
 impl CoreStandardCtasTargetSession {

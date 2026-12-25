@@ -23,11 +23,11 @@ use crate::api::{PublicationFacts, StatementExternalEffectDisposition as Effect}
 use crate::session_control::{GovernedStatementCancellation, StatementToken};
 use crate::session_error::QueryServiceError;
 use novarocks_workload_control::{
-    CancellationReason, CancellationView, StatementPlace, WorkCancellationRequestOutcome,
-    WorkCancellationRequester,
+    CancellationReason, CancellationView, PlanningTimeLimit, StatementPlace,
+    WorkCancellationRequestOutcome, WorkCancellationRequester,
 };
 use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::Notify;
 use tokio::time::Instant;
@@ -112,7 +112,9 @@ pub struct StatementDecision {
     // Ordinary statements know this at registration. WITH SESSION binds
     // its duration on the same cancellation view after preparation.
     pub(crate) fixed_timeout_ms: Option<u64>,
-    requester: WorkCancellationRequester,
+    pub(super) requester: WorkCancellationRequester,
+    /// Fixed with the effective session of this statement.
+    pub(super) planning_limit: OnceLock<PlanningTimeLimit>,
     timeout: Duration,
     pub(crate) place: Arc<StatementPlace>,
     state: Mutex<State>,
@@ -140,6 +142,7 @@ impl StatementDecision {
             view: cancellation.view().clone(),
             fixed_timeout_ms,
             requester: cancellation.requester().clone(),
+            planning_limit: OnceLock::new(),
             timeout,
             place: Arc::default(),
             state: Mutex::default(),
@@ -154,6 +157,15 @@ impl StatementDecision {
     pub fn token(&self) -> StatementToken {
         self.token
     }
+
+    /// Fix the limit of every later planning segment of this statement.
+    pub fn freeze_planning_limit(&self, limit: PlanningTimeLimit) {
+        assert!(
+            self.planning_limit.set(limit).is_ok(),
+            "statement limits already frozen"
+        );
+    }
+
     pub fn cancellation(&self) -> &CancellationView {
         &self.view
     }

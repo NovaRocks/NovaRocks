@@ -182,7 +182,7 @@ impl LogicalRewriteRule for ActionColumnValidationRule {
         ctx: &mut RewriteContext,
     ) -> Result<RewriteResult, SqlCompileError> {
         self.fired.store(true, std::sync::atomic::Ordering::SeqCst);
-        let plan = opt_expr_to_plan(expr, ctx);
+        let plan = opt_expr_to_plan(expr, ctx)?;
         let change_stream = ctx
             .extension::<ImvExtension>()
             .map(|ext| ext.annotation.change_stream.clone())

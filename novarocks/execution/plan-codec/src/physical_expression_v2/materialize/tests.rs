@@ -966,9 +966,6 @@ fn owned_expression_unit_enters_actual_sparse_fragment_construction() {
     let definitions = owned(&f, &defs);
     struct Membership<'a>(&'a [novarocks_expression_types::ExprNode]);
     impl novarocks_scalar_types::ExpressionDefinitionMembership<p::ExprId> for Membership<'_> {
-        fn definition_count(&self) -> usize {
-            self.0.len()
-        }
         fn contains_definition(&self, id: p::ExprId) -> bool {
             self.0
                 .get(id.get() as usize)
@@ -1012,14 +1009,8 @@ fn owned_expression_unit_enters_actual_sparse_fragment_construction() {
         BTreeMap::new(),
     );
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let unit = novarocks_expression_types::BoundExprSet::try_from_parts_in(
-        parts,
-        novarocks_expression_types::UnitLimits {
-            expression_semantic_depth: p::PlanLimits::FROZEN.expression_semantic_depth,
-        },
-        &mut work,
-    )
-    .unwrap();
+    let unit =
+        novarocks_expression_types::BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     let node = p::NodeId::new(u32::MAX);
     let value = p::ValueId::new(u32::MAX);

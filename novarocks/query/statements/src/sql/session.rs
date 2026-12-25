@@ -24,6 +24,7 @@ use novarocks_result_types::ClientPresentationFamily;
 use novarocks_scalar_types::{StatementTimeEnvironment, TemporalLocale};
 use novarocks_sql::compiler::SessionOptimizerSettings;
 use novarocks_sql::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
+use novarocks_workload_control::PlanningTimeLimit;
 use std::{fmt, sync::Arc, time::Duration};
 mod property_error;
 pub mod registry;
@@ -333,6 +334,7 @@ impl Default for ClusterMemoryLimits {
 pub struct SessionExecutionSettings {
     explain_detail: ExplainDetail,
     query_max_run_time: Option<Duration>,
+    query_max_planning_time: Option<PlanningTimeLimit>,
     query_mem_limit_bytes: Option<i64>,
     cluster_memory: ClusterMemoryLimits,
 
@@ -348,6 +350,7 @@ impl Default for SessionExecutionSettings {
         Self {
             explain_detail: ExplainDetail::default(),
             query_max_run_time: None,
+            query_max_planning_time: None,
             query_mem_limit_bytes: None,
             cluster_memory: ClusterMemoryLimits::default(),
             pipeline_dop: None,
@@ -385,6 +388,14 @@ impl SessionExecutionSettings {
 
     pub fn set_query_max_run_time(&mut self, duration: Duration) {
         self.query_max_run_time = Some(duration);
+    }
+
+    pub const fn query_max_planning_time(&self) -> Option<&PlanningTimeLimit> {
+        self.query_max_planning_time.as_ref()
+    }
+
+    pub fn set_query_max_planning_time(&mut self, limit: PlanningTimeLimit) {
+        self.query_max_planning_time = Some(limit);
     }
 
     pub const fn pipeline_dop(&self) -> Option<i32> {

@@ -451,7 +451,6 @@ fn higher_options() -> PureCallPreparation {
             ordinal: 1,
             body_context,
             body_effects: ScopedExpressionEffects::pure_value(body_context),
-            capture_types: Box::new([]),
         }],
     })
 }

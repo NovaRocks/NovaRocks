@@ -67,8 +67,18 @@ fn binary(
 ) -> ScalarId {
     let expression = crate::common::binary_operator::test_operator(
         op,
-        crate::planner::optimizer_bridge::scalar::materialize(arena, left),
-        crate::planner::optimizer_bridge::scalar::materialize(arena, right),
+        crate::planner::optimizer_bridge::scalar::materialize(
+            arena,
+            left,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap(),
+        crate::planner::optimizer_bridge::scalar::materialize(
+            arena,
+            right,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap(),
         DecimalOverflowPolicy::OutputNull,
     );
     let original = crate::planner::optimizer_bridge::scalar::intern_typed(
@@ -458,28 +468,18 @@ fn malformed_literal_is_a_fatal_lowering_error() {
 }
 
 #[test]
-fn only_typed_lowering_capabilities_and_structure_limits_are_optional() {
-    // A prepared primitive capability refusal and unit construction limits
-    // reach these branches before the compiler can create a program.
+fn only_typed_lowering_capabilities_are_optional() {
+    // A prepared primitive capability refusal reaches this branch before the
+    // compiler can create a program.
     let refused = ContractLoweringError::Semantics(
         crate::planner::distributed::build::PackageSemanticsError::UnsupportedCapability(
             "no prepared primitive".to_owned(),
         ),
     );
     assert!(lower_for_fold(Err(refused)).unwrap().is_none());
-    for limit in [
-        ExpressionControlFlowError::TooDeep,
-        ExpressionControlFlowError::TooManyItems,
-    ] {
-        assert!(
-            lower_for_fold(Err(ContractLoweringError::Unit(UnitError::Flow(limit))))
-                .unwrap()
-                .is_none()
-        );
-    }
     assert!(matches!(
         lower_for_fold(Err(ContractLoweringError::Unit(UnitError::Flow(
-            ExpressionControlFlowError::InvalidControlShape,
+            novarocks_scalar_types::ExpressionControlFlowError::InvalidControlShape,
         )))),
         Err(SqlCompileError::CompilationSource(_))
     ));

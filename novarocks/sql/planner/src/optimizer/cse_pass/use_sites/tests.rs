@@ -122,7 +122,12 @@ fn call(arena: &mut ScalarArena, name: &str, args: Vec<ScalarId>) -> ScalarId {
     let arguments = args
         .iter()
         .map(|&id| {
-            let expr = crate::planner::optimizer_bridge::scalar::materialize(arena, id);
+            let expr = crate::planner::optimizer_bridge::scalar::materialize(
+                arena,
+                id,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             crate::analysis::function_argument(
                 &expr,
                 arena.constant_policy(),

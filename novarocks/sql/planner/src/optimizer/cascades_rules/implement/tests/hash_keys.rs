@@ -147,7 +147,12 @@ fn logical_join_expr(
 }
 
 fn mat(memo: &Memo, expr: ScalarId) -> TypedExpr {
-    materialize(&memo.scalars, expr)
+    materialize(
+        &memo.scalars,
+        expr,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap()
 }
 
 fn assert_col_id(expr: &TypedExpr, expected: ColumnId, message: &str) {

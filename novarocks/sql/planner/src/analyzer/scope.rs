@@ -22,7 +22,7 @@ use std::rc::Rc;
 use arrow::datatypes::DataType;
 use novarocks_sql_parser::{Span, ast};
 
-use crate::analysis::{ExprKind, LambdaParam, TypedExpr};
+use crate::analysis::{ExprKind, JoinKind, LambdaParam, TypedExpr, UsingColumn};
 use crate::analyze_error::AnalyzeError;
 use crate::column_id::{ColumnId, ColumnRefFactory};
 use novarocks_catalog_types::schema::ColumnDef;
@@ -52,18 +52,8 @@ pub(super) struct AnalyzerScope {
     /// Ordered columns for SELECT * expansion:
     /// (qualifier, internal label, value ID, complete type, optional SQL name)
     ordered: Vec<ScopedField>,
-    /// For column names that have a canonical qualifier — e.g. a USING-join
-    /// column whose unqualified reference must resolve to a specific side's
-    /// physical binding — this map records that qualifier. Callers can use
-    /// `resolve_qualifier` to rewrite an unqualified `ColumnRef` to a
-    /// qualified one before the codegen layer compiles it.
-    canonical_qualifier: HashMap<String, String>,
-    /// Synthetic expressions for column names that should evaluate to
-    /// something other than a single column ref. Used for FULL OUTER USING
-    /// columns, where unqualified `id` must evaluate to
-    /// `COALESCE(left.id, right.id)` so that null-padding on either side
-    /// still produces the correct merged value.
-    computed_columns: HashMap<String, crate::analysis::TypedExpr>,
+    /// Unqualified names that read a query output, in an ORDER BY scope.
+    output_names: HashSet<String>,
     lambda_frames: RefCell<Vec<Vec<LambdaParam>>>,
     next_lambda_slot: Rc<Cell<i32>>,
 }
@@ -75,8 +65,7 @@ impl AnalyzerScope {
             qualified: HashMap::new(),
             unqualified: HashMap::new(),
             ordered: Vec::new(),
-            canonical_qualifier: HashMap::new(),
-            computed_columns: HashMap::new(),
+            output_names: HashSet::new(),
             lambda_frames: RefCell::default(),
             next_lambda_slot: Rc::default(),
         }
@@ -155,18 +144,6 @@ impl AnalyzerScope {
         &self.factory
     }
 
-    /// Return the canonical qualifier for an unqualified column name, if any.
-    /// USING-clause joins record a canonical qualifier so that downstream
-    /// resolution against codegen scopes (which contain both sides' bindings)
-    /// picks the correct slot.
-    #[allow(
-        dead_code,
-        reason = "Retained for staged SQL planner migration consumers and test helpers."
-    )]
-    pub(super) fn canonical_qualifier_for(&self, name: &str) -> Option<String> {
-        self.canonical_qualifier.get(&name.to_lowercase()).cloned()
-    }
-
     /// Return the primary qualifier that exposes `name` with `column_id`.
     ///
     /// `ordered` keeps the relation's visible primary bindings in a stable
@@ -198,14 +175,6 @@ impl AnalyzerScope {
         } else {
             None
         }
-    }
-
-    /// Return a synthetic expression for an unqualified column name, if any.
-    /// FULL OUTER USING columns register a `COALESCE(left.col, right.col)`
-    /// expression here so the analyzer rewrites unqualified references to
-    /// the merged value.
-    pub(super) fn computed_column_for(&self, name: &str) -> Option<&crate::analysis::TypedExpr> {
-        self.computed_columns.get(&name.to_lowercase())
     }
 
     /// Register all columns from a table (or subquery output).
@@ -351,6 +320,19 @@ impl AnalyzerScope {
             field.column_id,
             field.value_type.clone(),
         );
+    }
+
+    /// Let one unqualified name read an output column instead of the input.
+    pub(super) fn add_output_name(
+        &mut self,
+        name: &str,
+        column_id: ColumnId,
+        value_type: FunctionValueType,
+    ) {
+        let name = name.to_lowercase();
+        self.unqualified
+            .insert(name.clone(), (column_id, value_type));
+        self.output_names.insert(name);
     }
 
     /// Bind a field for explicit lookup without contributing to star expansion.
@@ -504,6 +486,9 @@ impl AnalyzerScope {
             return Ok(());
         }
         let name_lower = name.to_lowercase();
+        if qualifier.is_none() && self.output_names.contains(&name_lower) {
+            return Ok(());
+        }
         let qualifier = qualifier.map(str::to_lowercase);
         let mut matches = self.ordered.iter().filter_map(|(owner, _, id, _, field)| {
             (marked.contains(id)
@@ -610,14 +595,6 @@ impl AnalyzerScope {
     }
 
     pub(super) fn merge(&mut self, other: &AnalyzerScope) {
-        for name in other.unqualified.keys() {
-            if self.unqualified.contains_key(name)
-                && !self.canonical_qualifier.contains_key(name)
-                && let Some(qualifier) = self.unique_qualifier_for_column(name)
-            {
-                self.canonical_qualifier.insert(name.clone(), qualifier);
-            }
-        }
         for ((qualifier, name), (id, dt)) in &other.qualified {
             // Preserve a qualified binding already selected by this scope.
             self.qualified
@@ -632,50 +609,6 @@ impl AnalyzerScope {
         for entry in &other.ordered {
             self.ordered.push(entry.clone());
         }
-        for (name, qual) in &other.canonical_qualifier {
-            // Do not let an outer USING canonical qualifier rewrite a
-            // subquery-local unqualified column with the same name.
-            if self.unqualified.contains_key(name) {
-                continue;
-            }
-            self.canonical_qualifier
-                .entry(name.clone())
-                .or_insert_with(|| qual.clone());
-        }
-        for (name, expr) in &other.computed_columns {
-            // Inner wins: when merging an outer scope into an inner subquery scope,
-            // the inner subquery's own bindings (or a chained-USING's later coalesce)
-            // must not be shadowed by an outer scope's computed column with the
-            // same name. Additionally, do NOT propagate an outer-scope computed
-            // column whose name collides with a regular column already bound in
-            // the inner scope: `computed_column_for` is consulted BEFORE the
-            // normal `resolve()` path, so a leaked outer COALESCE would shadow
-            // the inner's own real column (e.g. inner subquery `SELECT k1 FROM t1`
-            // must resolve `k1` to `t1.k1`, not to an outer FULL OUTER USING
-            // coalesce expression bound at the enclosing query).
-            if self.computed_columns.contains_key(name) {
-                continue;
-            }
-            if self.unqualified.contains_key(name) {
-                continue;
-            }
-            self.computed_columns.insert(name.clone(), expr.clone());
-        }
-    }
-
-    fn unique_qualifier_for_column(&self, name: &str) -> Option<String> {
-        let mut found: Option<String> = None;
-        for (qualifier, column) in self.qualified.keys() {
-            if column != name {
-                continue;
-            }
-            match &found {
-                Some(existing) if existing != qualifier => return None,
-                Some(_) => {}
-                None => found = Some(qualifier.clone()),
-            }
-        }
-        found
     }
 
     /// Iterate columns in declaration order (for SELECT * expansion).
@@ -712,155 +645,67 @@ impl AnalyzerScope {
             .filter(move |(q, _, _, _, _)| q.as_deref() == Some(q_lower.as_str()))
     }
 
-    /// Publish the common USING expression under its unqualified output name.
-    /// Qualified source columns used by the join remain available by their
-    /// original IDs in the join condition and merged expression.
-    pub(super) fn publish_using_columns(
-        &mut self,
-        outputs: Vec<(String, ColumnId, ColumnId, crate::analysis::TypedExpr)>,
-    ) {
-        for ((name, left_id, right_id, expr), entry) in outputs.into_iter().zip(&mut self.ordered) {
-            let key = name.to_lowercase();
-            self.canonical_qualifier.remove(&key);
-            self.qualified
-                .retain(|_, (id, _)| *id != left_id && *id != right_id);
-            entry.0 = None;
-            self.computed_columns.insert(key, expr);
+    /// The columns visible above a join of `left` and `right`.
+    pub(super) fn join(
+        mut left: AnalyzerScope,
+        mut right: AnalyzerScope,
+        join_type: JoinKind,
+        using: &[UsingColumn],
+    ) -> AnalyzerScope {
+        match join_type {
+            JoinKind::LeftSemi
+            | JoinKind::LeftAnti
+            | JoinKind::NullAwareLeftAnti
+            | JoinKind::LeftMark { .. } => return left,
+            JoinKind::RightSemi | JoinKind::RightAnti => return right,
+            JoinKind::LeftOuter => right.mark_all_nullable(),
+            JoinKind::RightOuter => left.mark_all_nullable(),
+            JoinKind::FullOuter => {
+                left.mark_all_nullable();
+                right.mark_all_nullable();
+            }
+            JoinKind::Inner | JoinKind::Cross => {}
         }
+        left.merge(&right);
+        left.merge_using_columns(using);
+        left
     }
 
-    /// Apply USING-clause column deduplication and reordering.
-    ///
-    /// After a `JOIN ... USING (col1, col2, ...)`, SQL semantics require that:
-    /// - each USING column appears exactly once in `SELECT *` output, and
-    /// - the USING columns appear before the remaining non-USING columns.
-    ///
-    /// `merge()` adds both sides' columns to `ordered` in left-then-right
-    /// order, which produces duplicates and the wrong column order for
-    /// USING joins. This helper rewrites `ordered` to keep one occurrence
-    /// of each USING name and to surface USING columns at the head of the
-    /// list (in their USING-clause order). Qualified / unqualified lookup
-    /// maps are left untouched so explicit `l.col` / `r.col` references
-    /// still resolve.
-    ///
-    /// `prefer_right` selects which side's entry survives the dedup:
-    /// false → keep the left (first) occurrence, used for INNER / LEFT /
-    /// FULL OUTER joins where the left side is the primary qualifier
-    /// true → keep the right
-    /// occurrence, used for RIGHT joins.
-    pub(super) fn apply_using_layout(
-        &mut self,
-        using_cols: &[(String, ColumnId, ColumnId, crate::analysis::TypedExpr)],
-        prefer_right: bool,
-    ) {
-        if using_cols.is_empty() {
+    /// Replace both sides of each USING column with the merged column. The
+    /// merged columns come first in SELECT *, in the order of the clause, and
+    /// answer only unqualified names.
+    fn merge_using_columns(&mut self, using: &[UsingColumn]) {
+        if using.is_empty() {
             return;
         }
-        let names_lower: Vec<String> = using_cols
+        let names: HashSet<_> = using
             .iter()
-            .map(|(name, ..)| name.to_lowercase())
+            .map(|column| column.name.to_lowercase())
             .collect();
-        if prefer_right {
-            // Reverse-scan dedup: keep the *last* occurrence of each USING name.
-            let mut keep_indices: std::collections::HashMap<String, usize> =
-                std::collections::HashMap::new();
-            for (idx, (_, _, _, _, field_name)) in self.ordered.iter().enumerate() {
-                let Some(name) = field_name else {
-                    continue;
-                };
-                let n = name.to_lowercase();
-                if names_lower.contains(&n) {
-                    keep_indices.insert(n, idx);
-                }
-            }
-            let mut i = 0;
-            self.ordered.retain(|(_, _, _, _, field_name)| {
-                let Some(name) = field_name else {
-                    i += 1;
-                    return true;
-                };
-                let n = name.to_lowercase();
-                let keep = if names_lower.contains(&n) {
-                    keep_indices.get(&n) == Some(&i)
-                } else {
-                    true
-                };
-                i += 1;
-                keep
+        self.ordered.retain(|(_, _, _, _, name)| {
+            !name
+                .as_ref()
+                .is_some_and(|name| names.contains(&name.to_lowercase()))
+        });
+        let mut ordered = Vec::with_capacity(using.len() + self.ordered.len());
+        for column in using {
+            let name = column.name.to_lowercase();
+            self.qualified.retain(|(_, qualified), (id, _)| {
+                *qualified != name || (*id != column.left && *id != column.right)
             });
-        } else {
-            // Forward-scan dedup: keep the first occurrence of each USING name.
-            let mut seen = std::collections::HashSet::new();
-            self.ordered.retain(|(_, _, _, _, field_name)| {
-                let Some(name) = field_name else {
-                    return true;
-                };
-                let n = name.to_lowercase();
-                if names_lower.contains(&n) {
-                    seen.insert(n)
-                } else {
-                    true
-                }
-            });
+            let value_type = &column.value.value_type;
+            self.unqualified
+                .insert(name, (column.column_id, value_type.clone()));
+            ordered.push((
+                None,
+                column.name.clone(),
+                column.column_id,
+                value_type.clone(),
+                Some(column.name.clone()),
+            ));
         }
-        // Move USING columns to the front in USING-clause order.
-        let mut front: Vec<ScopedField> = Vec::with_capacity(names_lower.len());
-        for (using_name, (name, left_id, right_id, expression)) in
-            names_lower.iter().zip(using_cols)
-        {
-            let mut entry = if let Some(pos) = self.ordered.iter().position(|(_, _, _, _, name)| {
-                name.as_ref()
-                    .is_some_and(|n| n.to_lowercase() == *using_name)
-            }) {
-                self.ordered.remove(pos)
-            } else {
-                // An explicit USING reference can resolve a hidden key. The
-                // named join output becomes visible at this occurrence.
-                let id = if prefer_right { *right_id } else { *left_id };
-                (None, name.clone(), id, expression.value_type.clone(), None)
-            };
-            entry.4 = Some(name.clone());
-            front.push(entry);
-        }
-        front.append(&mut self.ordered);
-        self.ordered = front;
-
-        // For `prefer_right`, also override the unqualified entry so that
-        // an unqualified `id1` in WHERE / SELECT / ORDER BY resolves to the
-        // right-side binding (matching the column that wins in `ordered`).
-        if prefer_right {
-            for (_, _, id, dt, field_name) in self
-                .ordered
-                .iter()
-                .take(names_lower.len())
-                .cloned()
-                .collect::<Vec<_>>()
-            {
-                if let Some(name) = field_name {
-                    self.unqualified.insert(name.to_lowercase(), (id, dt));
-                }
-            }
-        }
-
-        // Record a canonical qualifier for each USING column so that
-        // unqualified references in expressions can be normalized to that
-        // qualifier before codegen. Without this, codegen sees `id1`
-        // unqualified and looks it up in its own merged ExprScope, which
-        // picks left-first regardless of which side semantically owns the
-        // column for the join type.
-        let collected: Vec<(String, Option<String>)> = self
-            .ordered
-            .iter()
-            .take(names_lower.len())
-            .filter_map(|(q, _, _, _, name)| {
-                name.as_ref().map(|name| (name.to_lowercase(), q.clone()))
-            })
-            .collect();
-        for (name, qual) in collected {
-            if let Some(q) = qual {
-                self.canonical_qualifier.insert(name, q);
-            }
-        }
+        ordered.append(&mut self.ordered);
+        self.ordered = ordered;
     }
 }
 

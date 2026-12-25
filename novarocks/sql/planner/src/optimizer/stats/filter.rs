@@ -18,6 +18,7 @@
 use super::*;
 use crate::common::BooleanOp;
 use endpoint::{Endpoint, Key, Point};
+use novarocks_sql_parser::ast::{AstBox, AstVec};
 use std::collections::BTreeMap;
 
 mod endpoint;
@@ -122,9 +123,9 @@ enum Term {
     Column(Target, Rule),
     /// Two columns of one input compared with each other.
     Equal(Target, Target),
-    And(Vec<Term>),
-    Or(Box<Term>, Box<Term>),
-    Not(Box<Term>),
+    And(AstVec<Term>),
+    Or(AstBox<Term>, AstBox<Term>),
+    Not(AstBox<Term>),
     Empty,
     Unknown(f64),
 }
@@ -161,6 +162,7 @@ fn comparison(target: Target, op: BinOp, point: Point, negated: bool) -> Term {
     Term::Column(target, rule)
 }
 
+#[recursive::recursive]
 fn parse(
     arena: &ScalarArena,
     id: ScalarId,
@@ -247,7 +249,7 @@ fn parse(
         return Ok(Term::Column(t, Rule::Null(!(*inner ^ negated))));
     }
     if negated {
-        return Ok(Term::Not(Box::new(parse(arena, id, work)?)));
+        return Ok(Term::Not(AstBox::new(parse(arena, id, work)?)));
     }
     match arena.node(id) {
         ScalarNode::Nested(child) => parse(arena, *child, work),
@@ -271,7 +273,7 @@ fn parse(
                     }
                     Ok(Term::Column(t, Rule::Set(a)))
                 }
-                (a, b) => Ok(Term::Or(Box::new(a), Box::new(b))),
+                (a, b) => Ok(Term::Or(AstBox::new(a), AstBox::new(b))),
             }
         }
         ScalarNode::BooleanConnective { .. } => {
@@ -345,7 +347,7 @@ fn normalize(
     if terms.len() == 1 {
         Ok(terms.remove(0))
     } else {
-        Ok(Term::And(terms))
+        Ok(Term::And(terms.into()))
     }
 }
 
@@ -422,6 +424,7 @@ pub(super) fn projected(arena: &ScalarArena, expr: ScalarId, stat: &mut ColumnSt
 }
 
 /// Comparing columns of different join inputs is not a filter on either.
+#[recursive::recursive]
 fn drop_cross_input(term: &mut Term, left: &HashMap<ColumnId, ColumnStatistic>) {
     match term {
         Term::Equal(l, r) if left.contains_key(&l.column) != left.contains_key(&r.column) => {

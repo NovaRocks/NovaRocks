@@ -46,7 +46,8 @@ pub(crate) fn agg_call_display_name_from_parts(
     })
 }
 
-fn render(
+/// Run one label writer over a shared buffer that observes cancellation.
+pub(crate) fn render(
     control: &dyn PureCompileControl,
     body: impl FnOnce(&mut DisplayOutput<'_, '_>) -> Result<(), SqlCompileError>,
 ) -> Result<String, SqlCompileError> {
@@ -69,12 +70,25 @@ fn render(
     Ok(text)
 }
 
-struct DisplayOutput<'a, 'c> {
+pub(crate) struct DisplayOutput<'a, 'c> {
     text: &'a mut String,
     work: &'a mut CompileCheckpoints<'c>,
 }
 impl DisplayOutput<'_, '_> {
-    fn append(&mut self, source: &str) -> Result<(), SqlCompileError> {
+    pub(crate) fn step(&mut self) -> Result<(), SqlCompileError> {
+        Ok(self.work.step()?)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.text.len()
+    }
+
+    /// Take back everything written since `start`.
+    pub(crate) fn split_off(&mut self, start: usize) -> String {
+        self.text.split_off(start)
+    }
+
+    pub(crate) fn append(&mut self, source: &str) -> Result<(), SqlCompileError> {
         self.text
             .len()
             .checked_add(source.len())

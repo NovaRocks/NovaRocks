@@ -17,8 +17,7 @@
 
 use crate::*;
 use novarocks_failure_types::{
-    FailureClass, FailureFact, FailureProjection, FailureReason, ResourceDimension, ResourceFacts,
-    domain,
+    FailureClass, FailureFact, FailureProjection, FailureReason, domain,
 };
 fn fact(class: FailureClass, code: u16) -> FailureFact {
     FailureFact::new(
@@ -38,30 +37,11 @@ impl FailureProjection for StaticExpressionError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::RuntimeBoundArena => fact(FailureClass::Invariant, 1),
-            Self::TooManyNodes => limit(2, ResourceDimension::Items, crate::MAX_STATIC_EXPRESSIONS),
             Self::InvalidReference => fact(FailureClass::Invariant, 3),
-            Self::TooDeep => limit(
-                4,
-                ResourceDimension::Items,
-                crate::MAX_STATIC_EXPRESSION_DEPTH,
-            ),
             Self::InvalidMetadataArity => fact(FailureClass::Invariant, 7),
             Self::ConstantTypeMismatch => fact(FailureClass::Invariant, 9),
         }
     }
-}
-
-fn limit(code: u16, dimension: ResourceDimension, maximum: usize) -> FailureFact {
-    fact(FailureClass::Resource, code).with_resource(ResourceFacts {
-        request_scope: None,
-        constraint_scope: None,
-        dimension,
-        requested: None,
-        required_growth: None,
-        limit: u64::try_from(maximum).ok(),
-        live: None,
-        committed: None,
-    })
 }
 
 impl FailureProjection for PrimitiveError {

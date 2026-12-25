@@ -327,38 +327,25 @@ fn collect_qualified_output_names(plan: &OptExpr) -> Vec<(Option<String>, String
 }
 
 fn extract_equi_key_pairs(arena: &ScalarArena, cond: ScalarId) -> Vec<(ScalarId, ScalarId)> {
-    let mut out = Vec::new();
-    walk_and_collect_equi(arena, cond, &mut out);
-    out
-}
-
-fn walk_and_collect_equi(arena: &ScalarArena, expr: ScalarId, out: &mut Vec<(ScalarId, ScalarId)>) {
-    if let Some((BinOp::Eq, [left, right])) =
-        crate::common::binary_operator::scalar_comparison(arena, expr)
-    {
-        if [left, right].into_iter().all(|operand| {
-            matches!(arena.node(operand), ScalarNode::ColumnRef(_))
-                && crate::common::binary_operator::permits_equality_substitution(
-                    arena.value_type(operand),
-                )
-        }) {
-            out.push((left, right));
-        }
-        return;
-    }
-    match arena.node(expr) {
-        ScalarNode::Nested(inner) => walk_and_collect_equi(arena, *inner, out),
-        ScalarNode::BooleanConnective {
-            left,
-            op: crate::common::BooleanOp::And,
-            right,
-            ..
-        } => {
-            walk_and_collect_equi(arena, *left, out);
-            walk_and_collect_equi(arena, *right, out);
-        }
-        _ => {}
-    }
+    crate::optimizer::scalar_expr::conjuncts(arena, cond)
+        .into_iter()
+        .filter_map(|conjunct| {
+            let (BinOp::Eq, [left, right]) =
+                crate::common::binary_operator::scalar_comparison(arena, conjunct)?
+            else {
+                return None;
+            };
+            [left, right]
+                .into_iter()
+                .all(|operand| {
+                    matches!(arena.node(operand), ScalarNode::ColumnRef(_))
+                        && crate::common::binary_operator::permits_equality_substitution(
+                            arena.value_type(operand),
+                        )
+                })
+                .then_some((left, right))
+        })
+        .collect()
 }
 
 #[cfg(test)]

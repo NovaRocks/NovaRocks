@@ -208,6 +208,7 @@ pub(super) fn project_bindings(
     bindings
 }
 
+#[recursive::recursive]
 pub(super) fn remap_scalar(
     arena: &mut ScalarArena,
     expr: ScalarId,

@@ -19,8 +19,8 @@
 -- Keep a non-NULL logical-depth-64 value across derived input branches and
 -- explicit shuffle/broadcast joins under the real distributed topology.
 -- Storage holds only the shallow id seed; no deep Connector schema is used.
--- Construct 31 MAP layers before UNNEST and 32 after it so each expression
--- stays within the control depth limit. Each id is wrapped 63 times with key "k".
+-- Construct 31 MAP layers before UNNEST and 32 after it. Each id is wrapped 63
+-- times with key "k".
 
 -- query 1
 -- @skip_result_check=true

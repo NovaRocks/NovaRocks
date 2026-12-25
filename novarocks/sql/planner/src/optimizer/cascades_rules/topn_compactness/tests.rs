@@ -314,7 +314,12 @@ fn assert_single_branch_topn(
             assert_eq!(branch_topn.limit, Some(expected_limit));
             assert_eq!(branch_topn.offset, Some(expected_offset));
             assert_eq!(branch_topn.items.len(), 1);
-            let item = materialize_sort_key(&memo.scalars, &branch_topn.items[0]);
+            let item = materialize_sort_key(
+                &memo.scalars,
+                &branch_topn.items[0],
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             match &item.expr.kind {
                 ExprKind::ColumnRef { column_id, .. } => {
                     assert_eq!(*column_id, ColumnId(expected_sort_column_id));
@@ -720,7 +725,12 @@ fn project_pushdown_remaps_column_ref_sort_keys() {
             assert_eq!(pushed.phase, TopNPhase::Final);
             assert!(!pushed.is_split);
             assert_eq!(pushed.items.len(), 1);
-            let item = materialize_sort_key(&memo.scalars, &pushed.items[0]);
+            let item = materialize_sort_key(
+                &memo.scalars,
+                &pushed.items[0],
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             match &item.expr.kind {
                 ExprKind::ColumnRef { column_id, .. } => {
                     assert_eq!(*column_id, ColumnId(1));

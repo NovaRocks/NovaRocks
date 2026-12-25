@@ -160,9 +160,7 @@ pub(crate) fn large_static_unit(count: usize) -> Arc<novarocks_expression::Compi
     let FunctionResultType::Scalar(result) = &selected.result_type else {
         panic!("scalar")
     };
-    let mut b = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: MAX_CONTROL_DEPTH,
-    });
+    let mut b = BoundExprSetBuilder::new();
     let deciding = crate::fixtures::boolean(true);
     pools
         .insert(ConstantPoolId::new(13), deciding.pool().clone())
@@ -247,7 +245,6 @@ pub(crate) fn large_static_unit(count: usize) -> Arc<novarocks_expression::Compi
         call,
         DefinitionControl {
             shape: ControlShape::NoArguments,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -298,7 +295,6 @@ pub(crate) fn large_static_unit(count: usize) -> Arc<novarocks_expression::Compi
                     context,
                     effects: token.call_contract().effects().clone(),
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )]),
             &mut w,

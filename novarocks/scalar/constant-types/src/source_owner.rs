@@ -362,17 +362,6 @@ impl ConstantSourceOwner {
         metadata: &MaterializedFieldNamespace,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<(usize, Layout), ConstantCreationFailure<H>> {
-        let mut previous = None;
-        for loan in metadata.fields() {
-            work.step()?;
-            if previous.is_some_and(|address| address > loan.original_address()) {
-                return Err(ConstantError::Invalid(
-                    "constant source metadata namespace is not ordered",
-                )
-                .into());
-            }
-            previous = Some(loan.original_address());
-        }
         let mut count = 0usize;
         for field in roots {
             source_fields_in::<ConstantCreationFailure<H>>(field, work, &mut |actual, work| {

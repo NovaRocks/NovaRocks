@@ -1374,8 +1374,7 @@ fn admit_call_protocol(
             ControlShape::If
             | ControlShape::Coalesce
             | ControlShape::Try
-            | ControlShape::JsonPath(_)
-            | ControlShape::TemporalSource(_),
+            | ControlShape::JsonPath(_),
             PreparedPureKernel::ControlIntrinsic(_),
         ) => {
             call.call_contract().effects().null_behavior == FunctionNullBehavior::ControlDefined

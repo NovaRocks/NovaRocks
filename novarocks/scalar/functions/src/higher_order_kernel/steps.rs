@@ -467,8 +467,6 @@ impl HigherOrderEvaluationInstance {
                 contract: &self.contract,
                 selection,
                 arguments,
-                #[cfg(test)]
-                captures: &[],
             };
             let observed = crate::KernelControlObservation::new(control);
             let call = observed.finish(self.instance.begin(input, allocator, &observed))?;

@@ -39,6 +39,8 @@ mod bitnot;
 mod bitwise_inputs;
 mod constant_entry_parity;
 mod decimal_float_cast;
+mod deep_expressions;
+mod expression_scale;
 mod filter_conjunction;
 mod inlist;
 mod json_object;

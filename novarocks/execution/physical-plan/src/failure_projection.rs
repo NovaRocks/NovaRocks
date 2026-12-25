@@ -31,18 +31,6 @@ enum PhysicalReason {
     IdentityZeroPlanVersion = 1,
     IdentityEmptyStableIdentity = 2,
     IdentityStableIdentityTooLong = 3,
-    PredicateSourceTooDeep = 50,
-    PredicateSourceInvalidFragment = 51,
-    PredicateSourceInvalidSite = 52,
-    PredicateSourceNotSearchPredicate = 53,
-    PredicateSourceInvalidUse = 54,
-    PredicateSourceInvalidScope = 55,
-    PredicateSourceWrongDemand = 56,
-    PredicateSourceNotBoolean = 57,
-    PredicateSourceNotPositiveConjunction = 58,
-    PredicateSourceWrongControl = 59,
-    PredicateSourceWrongArguments = 60,
-    PredicateSourceInvalidArgument = 61,
     FrozenCallResourceSource = 100,
     FrozenCallTooManyItems = 101,
     FrozenCallWrongFragment = 102,
@@ -98,62 +86,6 @@ impl FailureProjection for IdentityError {
             Self::StableIdentityTooLong { .. } => fact(
                 FailureClass::Resource,
                 PhysicalReason::IdentityStableIdentityTooLong,
-            ),
-        }
-    }
-}
-
-impl FailureProjection for PredicateSourceError {
-    fn failure_fact(&self) -> FailureFact {
-        match self {
-            Self::Control(source) => source.failure_fact(),
-            Self::TooDeep => fact(
-                FailureClass::Resource,
-                PhysicalReason::PredicateSourceTooDeep,
-            ),
-            Self::InvalidFragment => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PredicateSourceInvalidFragment,
-            ),
-            Self::InvalidSite => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PredicateSourceInvalidSite,
-            ),
-            Self::NotSearchPredicate => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PredicateSourceNotSearchPredicate,
-            ),
-            Self::InvalidUse => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PredicateSourceInvalidUse,
-            ),
-            Self::InvalidScope => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PredicateSourceInvalidScope,
-            ),
-            Self::WrongDemand => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PredicateSourceWrongDemand,
-            ),
-            Self::NotBoolean => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PredicateSourceNotBoolean,
-            ),
-            Self::NotPositiveConjunction => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PredicateSourceNotPositiveConjunction,
-            ),
-            Self::WrongControl => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PredicateSourceWrongControl,
-            ),
-            Self::WrongArguments => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PredicateSourceWrongArguments,
-            ),
-            Self::InvalidArgument => fact(
-                FailureClass::Invariant,
-                PhysicalReason::PredicateSourceInvalidArgument,
             ),
         }
     }

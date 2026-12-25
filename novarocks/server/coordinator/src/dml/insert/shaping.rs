@@ -283,6 +283,7 @@ pub(crate) fn omitted_insert_expr(column: &ColumnDef) -> Result<ast::Expr, Strin
     }
 }
 
+#[recursive::recursive]
 fn constrain_literal(mut expr: ast::Expr, target: &FunctionValueType) -> Result<ast::Expr, String> {
     match &mut expr {
         ast::Expr::Literal(value) => {

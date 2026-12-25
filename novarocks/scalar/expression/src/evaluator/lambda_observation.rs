@@ -410,6 +410,50 @@ fn array_invocation_frames_reuse_actual_ancestor_rows_across_intermediate_calls(
     drop(output);
     drop(evaluator);
     assert_eq!(allocator.outstanding(), 0);
+
+    // Neither body reads a parameter. The outer one is evaluated once for its
+    // parent row, and the inner one inside that nested evaluation.
+    let (compiled, batch) = program(
+        "any_match(a, x -> any_match(a, y -> bias > INTEGER '7'))",
+        &inputs,
+    );
+    let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
+        compiled,
+        RootOrdinal::new(0),
+        &HarnessControl,
+        Some(allocator.clone()),
+    )
+    .unwrap();
+    let (output, events) = observe(|| {
+        evaluator
+            .evaluate(
+                EvaluationInput::Batch {
+                    batch: &batch,
+                    source: None,
+                },
+                ScalarInvocationScope::new(selection, selection),
+                novarocks_functions::ScalarInvocationActivation::Activated,
+                &HarnessControl,
+                &mut PassThroughCallHost,
+            )
+            .unwrap()
+    });
+    assert_eq!(
+        output.values().as_ref(),
+        &arrow::array::BooleanArray::from(vec![false, false])
+    );
+    let reused = events
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Reuse {
+                scope: LambdaReuseScope::TopLevel,
+                use_id,
+                rows,
+            } => Some((use_id, rows)),
+            _ => None,
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(reused.into_values().collect::<Vec<_>>(), [[0], [0]]);
 }
 
 #[test]
@@ -1064,8 +1108,7 @@ fn reduce_evaluates_nullable_seeds_only_on_demand_and_tracks_each_body() {
 }
 
 #[test]
-fn reduce_keeps_distinct_compiled_roots_and_captures_for_equal_return_types() {
-    use crate::compiler::lambda::LambdaCaptureSource;
+fn reduce_keeps_distinct_compiled_roots_and_results_for_equal_return_types() {
     use arrow::array::Int32Array;
     let columns: [(&str, ArrayRef, bool); 3] = [
         ("a", lists([Some(vec![Some(1), Some(2)])]), false),
@@ -1087,13 +1130,6 @@ fn reduce_keeps_distinct_compiled_roots_and_captures_for_equal_return_types() {
         update.contract.call().body_edge_use(2),
         finish.contract.call().body_edge_use(3)
     );
-    for (body, source) in [(update, 1), (finish, 2)] {
-        assert_eq!(body.captures.len(), 1);
-        assert_eq!(
-            body.captures[0].source,
-            LambdaCaptureSource::Input(ValueId::new(source))
-        );
-    }
     let allocator = Arc::new(CountingAllocator::new(usize::MAX));
     let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
         compiled,

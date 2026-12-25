@@ -28,9 +28,7 @@ use novarocks_expression::{
     CompiledExprSet, EvaluationEnvironment, ScopeColumn, ScopeLayout, ScopeLayouts,
     compile_expr_set_pure,
 };
-use novarocks_expression_types::{
-    BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
-};
+use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort, RootScope, ValueId};
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     BindingRequirement, BindingRequirements, ChangeEventOutputExpr, ChangeEventSpec,
@@ -128,9 +126,7 @@ fn events(
     output: &StaticLayout,
 ) -> (Arc<CompiledExprSet>, Vec<ChangeEventSpec>) {
     let scope = RootScope::Port(0);
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let content = ValueId::new(0);
     let position = ValueId::new(1);
     let visible = builder

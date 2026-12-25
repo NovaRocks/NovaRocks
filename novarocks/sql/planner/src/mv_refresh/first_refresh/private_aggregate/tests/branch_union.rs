@@ -98,7 +98,11 @@ fn private_aggregate_union_build_hashes_a_typed_branch_before_the_original_keys(
             ));
         }
         let optimized = optimize(analyzed);
-        crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+        crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized.optimized_tree,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
     }
 }
 
@@ -380,7 +384,11 @@ fn private_aggregate_signed_union_skips_a_net_zero_arm_without_renumbering() {
         .into_mv_content_change_stream(&target, &SqlCompileControl::unbounded())
         .unwrap();
     let optimized = optimize(analyzed);
-    crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+    crate::planner::optimizer_bridge::to_physical_plan(
+        &optimized.optimized_tree,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -445,5 +453,9 @@ fn private_aggregate_signed_join_union_keeps_every_original_occurrence() {
         .into_mv_content_change_stream(&target, &SqlCompileControl::unbounded())
         .unwrap();
     let optimized = optimize(analyzed);
-    crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+    crate::planner::optimizer_bridge::to_physical_plan(
+        &optimized.optimized_tree,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
 }

@@ -369,6 +369,7 @@ fn join_equality_pairs(
     }
 }
 
+#[recursive::recursive]
 fn collect_join_equality_pairs(
     arena: &ScalarArena,
     expr: ScalarId,
@@ -512,6 +513,7 @@ fn referenced_side(
     side
 }
 
+#[recursive::recursive]
 fn classify_column_ref(
     arena: &ScalarArena,
     expr: ScalarId,

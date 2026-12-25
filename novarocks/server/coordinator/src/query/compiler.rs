@@ -33,6 +33,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_physical_plan::PipelineDopDomain;
 use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
+use novarocks_query::api::StatementBackendHealthFailure;
 use novarocks_query::cpu::DispatchExecutor;
 use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql::analyze_error::AnalyzeError;
@@ -162,6 +163,47 @@ fn observe_plan_timing(
         };
         timing.record(event, ClientQueryTime::now());
     }))
+}
+
+/// Run one read planning segment under the statement's planning limit. The
+/// client timing closes with the segment, after encoding or rendering. A health
+/// failure keeps its own path and is never replaced by the planning limit.
+async fn plan_within_limit<T>(
+    cancellation: &novarocks_query::cancellation::QueryCancellationView,
+    control: &novarocks_sql::compiler::SqlCompileControl,
+    planning: impl Future<
+        Output = Result<Result<T, CoordinatorQueryCompilerError>, StatementBackendHealthFailure>,
+    >,
+) -> Result<Result<T, CoordinatorQueryCompilerError>, StatementBackendHealthFailure> {
+    let result = cancellation
+        .within_planning_limit(
+            async {
+                match planning.await {
+                    Ok(Ok(planned)) => {
+                        control.observe_planning_finished();
+                        Ok(planned)
+                    }
+                    Ok(Err(error)) => Err(Ok(error)),
+                    Err(health) => Err(Err(health)),
+                }
+            },
+            |error| Ok(CoordinatorQueryCompilerError::from_compile(error)),
+        )
+        .await;
+    match result {
+        Ok(planned) => Ok(Ok(planned)),
+        Err(Ok(error)) => Ok(Err(error)),
+        Err(Err(health)) => Err(health),
+    }
+}
+
+fn bind_error(
+    connector_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
+) -> CoordinatorQueryCompilerError {
+    let error = connector_source
+        .completed_error()
+        .expect("a refused binding settles its original error");
+    CoordinatorQueryCompilerError::from_completion(&error)
 }
 
 impl CoordinatorQueryCompiler {
@@ -451,6 +493,43 @@ impl ExplainInput {
 #[cfg(test)]
 mod compile_control_tests {
     use super::*;
+
+    #[tokio::test]
+    async fn client_planning_time_ends_after_the_last_planning_step_succeeds() {
+        use novarocks_sql::compiler::{SqlCompileControl, SqlFinalPlanEvent};
+        use std::sync::Mutex;
+
+        let cancellation = novarocks_query::cancellation::QueryCancellationSource::new().view();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let observed = Arc::clone(&events);
+        let control =
+            SqlCompileControl::unbounded().with_final_plan_observer(Arc::new(move |event| {
+                observed.lock().unwrap().push(event);
+            }));
+        let encoded = plan_within_limit(&cancellation, &control, async {
+            tokio::task::yield_now().await;
+            assert!(events.lock().unwrap().is_empty());
+            Ok(Ok("package"))
+        })
+        .await;
+        assert!(matches!(encoded, Ok(Ok("package"))));
+        assert_eq!(
+            *events.lock().unwrap(),
+            [SqlFinalPlanEvent::PlanningFinished]
+        );
+
+        events.lock().unwrap().clear();
+        let refused = plan_within_limit::<()>(&cancellation, &control, async {
+            Ok(Err(CoordinatorQueryCompilerError::Engine("refused".into())))
+        })
+        .await;
+        assert!(matches!(
+            refused,
+            Ok(Err(CoordinatorQueryCompilerError::Engine(_)))
+        ));
+        assert!(events.lock().unwrap().is_empty());
+    }
+
     use novarocks_query::api::ExecutionFailurePresentation;
     use novarocks_scalar_types::CompileControlError;
 

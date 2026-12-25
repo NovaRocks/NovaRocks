@@ -79,7 +79,7 @@ struct AuthoredInputRoot {
 /// Author an independent root for a Scan consumer over the original input facts.
 fn read_unit_like(program: &LocalProgram, like: ProgramRootRef) -> AuthoredInputRoot {
     use novarocks_expression::{EvaluationEnvironment, ScopeLayouts, compile_expr_set_pure};
-    use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort, UnitLimits};
+    use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort};
     use novarocks_scalar_types::{CompileCheckpoints, SemanticParameters};
     let source = program.unit(like.unit).unwrap();
     let root = source.root(like.root).unwrap();
@@ -107,9 +107,7 @@ fn read_unit_like(program: &LocalProgram, like: ProgramRootRef) -> AuthoredInput
         })
         .collect();
     let mut work = CompileCheckpoints::try_new(&NoControl, CompilePhase::Validate).unwrap();
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let definition = draft
         .add(None, column.ty.clone(), ExprKind::input(column.value))
         .unwrap();
@@ -158,9 +156,7 @@ fn read_join_output_unit(
     use novarocks_expression::{
         EvaluationEnvironment, ScopeColumn, ScopeLayout, ScopeLayouts, compile_expr_set_pure,
     };
-    use novarocks_expression_types::{
-        BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits,
-    };
+    use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort, RootScope};
     use novarocks_scalar_types::{
         CompileCheckpoints, SemanticParameters, ValueTypeStorageLifetime,
     };
@@ -183,9 +179,7 @@ fn read_join_output_unit(
         .collect::<Vec<_>>();
     let ty = types[ordinal].clone();
     let mut work = CompileCheckpoints::try_new(&NoControl, CompilePhase::Validate).unwrap();
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let definition = draft.add(None, ty.clone(), ExprKind::input(value)).unwrap();
     let root = draft
         .root(definition, EvaluationDemand::Value, RootScope::Port(0))

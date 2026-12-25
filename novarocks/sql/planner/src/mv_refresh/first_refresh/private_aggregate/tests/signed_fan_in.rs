@@ -105,7 +105,11 @@ fn private_aggregate_signed_fan_in_reduces_exact_windows_once() {
     assert_eq!(scans, [(0, 40, 41), (2, 80, 81)]);
     assert_eq!(sums, 1, "one aggregate combines all changed leaves");
     let optimized = optimize(analyzed);
-    crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+    crate::planner::optimizer_bridge::to_physical_plan(
+        &optimized.optimized_tree,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
 
     windows.swap(0, 1);
     let error = analyze(&windows)

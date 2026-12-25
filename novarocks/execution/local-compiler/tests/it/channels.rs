@@ -291,7 +291,6 @@ fn package_with_outputs(
             call_definition,
             novarocks_expression_types::DefinitionControl {
                 shape: novarocks_scalar_types::ControlShape::OrderedNull,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -426,7 +425,6 @@ fn package_with_outputs(
                         context,
                         effects: authored.call_contract().effects().clone(),
                         decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                        temporal_source: None,
                     },
                 );
             }

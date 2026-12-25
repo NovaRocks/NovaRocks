@@ -287,7 +287,11 @@ fn private_aggregate_fan_in_build_is_complete_over_both_original_inputs() {
     );
     assert_eq!(sources, ["fact_east", "fact_west"]);
     let optimized = optimize(analyzed);
-    crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+    crate::planner::optimizer_bridge::to_physical_plan(
+        &optimized.optimized_tree,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
 }
 
 #[test]
@@ -432,7 +436,11 @@ fn private_aggregate_build_emits_all_state_lanes_for_repeated_calls() {
         assert_eq!(actual.value_type, expected.value_type);
     }
     let optimized = optimize(analyzed);
-    crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+    crate::planner::optimizer_bridge::to_physical_plan(
+        &optimized.optimized_tree,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
 }
 
 #[test]

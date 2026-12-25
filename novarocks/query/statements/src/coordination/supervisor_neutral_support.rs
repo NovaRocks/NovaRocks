@@ -47,6 +47,7 @@ fn fixture_cancellation_input(
 ) -> ExecutionFailureInput {
     let reason = match reason {
         CancellationReason::DeadlineExceeded
+        | CancellationReason::PlanningTimeExceeded { .. }
         | CancellationReason::CoordinatorDrainDeadlineExceeded => {
             QueryFailureReason::DeadlineExceeded
         }

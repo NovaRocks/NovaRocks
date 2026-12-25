@@ -26,7 +26,7 @@ use crate::optimizer::operator::{
     ProjectOp, RepeatOp, ScalarAggregateSpec, ScalarProjectItem, ScalarWindowSpec, ScanOp, SortOp,
     TableFunctionOp, UnionOp, ValuesOp, WindowOp,
 };
-use crate::optimizer::scalar::{ScalarArena, SortKey};
+use crate::optimizer::scalar::{ScalarArena, ScalarNode, SortKey};
 use crate::planner::table::TableDef;
 use arrow::datatypes::DataType;
 use novarocks_catalog_types::schema::ColumnDef;
@@ -1737,7 +1737,7 @@ fn ordered_array_agg_window_retains_function_ordering_dependencies_and_error_eff
         ),
     );
     assert_eq!(
-        collect_scalar_column_id_refs(&arena, window),
+        collect_column_ids(&arena, window),
         needed_set(&[11, 12, 13, 14])
     );
     assert!(arena.effects(window).may_raise_data());

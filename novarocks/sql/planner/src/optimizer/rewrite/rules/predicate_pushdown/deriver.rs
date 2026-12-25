@@ -290,6 +290,7 @@ fn derive_column_equalities(
     Ok(derived)
 }
 
+#[recursive::recursive]
 fn extract_column_pair_equality(
     arena: &ScalarArena,
     expr: ScalarId,
@@ -313,6 +314,7 @@ fn extract_column_pair_equality(
         .then_some((left, right))
 }
 
+#[recursive::recursive]
 pub(super) fn extract_column_literal_constraint(
     arena: &ScalarArena,
     expr: ScalarId,

@@ -150,7 +150,7 @@ pub(super) const SYSTEM: &[StandardProperty] = &[
     property!("query_max_execution_time", Kind::Duration, false, Domain::Any, Effect::QueryLimit, "Maximum execution time of a query"),
     property!("query_max_memory", Kind::DataSize, true, Domain::Any, Effect::Applied, "Maximum amount of distributed memory a query can use"),
     property!("query_max_memory_per_node", Kind::DataSize, true, Domain::Any, Effect::Applied, "Maximum amount of memory a query can use per node"),
-    property!("query_max_planning_time", Kind::Duration, false, Domain::Any, Effect::QueryLimit, "Maximum planning time of a query"),
+    property!("query_max_planning_time", Kind::Duration, false, Domain::Any, Effect::Applied, "Maximum planning time of a query"),
     property!("query_max_run_time", Kind::Duration, false, Domain::Any, Effect::Applied, "Maximum run time of a query (includes the queueing time)"),
     property!("query_max_scan_physical_bytes", Kind::DataSize, false, Domain::Any, Effect::QueryLimit, "Maximum scan physical bytes of a query"),
     property!("query_max_stage_count", Kind::Integer, true, Domain::Any, Effect::QueryLimit, "Temporary: Maximum number of stages a query can have"),

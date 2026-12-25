@@ -16,7 +16,7 @@ fn compile_captured_refresh_explain(
     imv_rewrite: novarocks_sql::compiler::SqlImvPlanningInput,
     catalog: &dyn novarocks_sql::compiler::SqlCatalogSnapshot,
     level: novarocks_sql::compiler::ExplainLevel,
-    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    control: novarocks_sql::compiler::SqlCompileControl,
 ) -> Result<Vec<String>, novarocks_sql::compiler::SqlCompileError> {
     novarocks_sql::compiler::compile_imv_refresh_explain_lines(
         novarocks_sql::compiler::SqlImvRefreshExplainContext {
@@ -30,9 +30,7 @@ fn compile_captured_refresh_explain(
             functions: ports.function_catalog().as_ref(),
             sealed_functions: Arc::clone(ports.sealed_functions()),
             constant_policy: ports.constant_policy(),
-            control: crate::query_execution::planning::sql_compile_control_from_connector_request(
-                connector_context,
-            ),
+            control,
             level,
         },
     )
@@ -461,14 +459,32 @@ async fn explain_original_inner(
         Some(RefreshStrategy::ContentLocate(_)) => imv.for_content_location(),
         _ => imv,
     };
-    lines.extend(compile_captured_refresh_explain(
-        ports,
-        &rewrite,
-        imv,
-        &captured.catalog,
-        input.level,
-        context,
-    )?);
+    let from_compile = |error| {
+        super::refresh_preparation::async_facts::PreparationError(
+            crate::mv::domain::application::MvApplicationError::from_compile(error),
+        )
+    };
+    let explained = io
+        .cancellation()
+        .within_planning_limit(
+            async {
+                compile_captured_refresh_explain(
+                    ports,
+                    &rewrite,
+                    imv,
+                    &captured.catalog,
+                    input.level,
+                    crate::query_execution::planning::sql_compile_control_from_statement(
+                        context,
+                        io.cancellation(),
+                    ),
+                )
+                .map_err(from_compile)
+            },
+            from_compile,
+        )
+        .await?;
+    lines.extend(explained);
     Ok(lines)
 }
 

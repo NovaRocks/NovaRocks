@@ -127,6 +127,7 @@ impl<K> Frame<K> {
             }
             let body = self.children.pop().expect("the lexical body was checked");
             if body.ordinals.len() == selection.len() {
+                self.returns_child = true;
                 return Ok(body.value);
             }
             let mut rows = buffer(body.ordinals.len())?;

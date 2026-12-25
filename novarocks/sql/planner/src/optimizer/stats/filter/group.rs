@@ -55,6 +55,7 @@ impl Input<'_> {
         converted_facts(self.arena, t.expr, c)
     }
 
+    #[recursive::recursive]
     pub fn evaluate(
         &self,
         term: &Term,

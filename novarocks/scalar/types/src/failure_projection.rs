@@ -226,24 +226,9 @@ impl FailureProjection for crate::ExpressionControlFlowError {
             Self::InvalidDemand => (FailureClass::Invariant, 125),
             Self::SharedUse => (FailureClass::Invariant, 126),
             Self::Cycle => (FailureClass::Invariant, 127),
-            Self::TooDeep => (FailureClass::Resource, 128),
             Self::SourceModel(_) => (FailureClass::Invariant, 129),
         };
-        let projected = fact(class, code);
-        if matches!(self, Self::TooDeep) {
-            projected.with_resource(novarocks_failure_types::ResourceFacts {
-                request_scope: Some(novarocks_failure_types::ResourceScope::Request),
-                constraint_scope: Some(novarocks_failure_types::ResourceScope::Request),
-                dimension: novarocks_failure_types::ResourceDimension::Positions,
-                requested: None,
-                required_growth: None,
-                limit: Some(crate::control_flow::MAX_CONTROL_DEPTH as u64),
-                live: None,
-                committed: None,
-            })
-        } else {
-            projected
-        }
+        fact(class, code)
     }
 }
 impl FailureProjection for crate::SemanticParameterError {

@@ -19,12 +19,9 @@
 use crate::unit_creation::{UnitMessage, UnitValidationCreation, ValidationFailure};
 use crate::validation_types::{self, ExpressionParentReference, TypeChecks};
 use crate::{
-    ControlExpansions, ExprId, ExprKind, ExprNode, ExprPort, ExprRoot, RootOrdinal, RootScope,
-    UnitError, UnitLimits, ValueAddress,
+    ExprId, ExprKind, ExprNode, ExprPort, ExprRoot, RootOrdinal, RootScope, UnitError, ValueAddress,
 };
-use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, EvaluationDemand, MAX_CONTROL_DEFINITIONS,
-};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, EvaluationDemand};
 use std::collections::{BTreeMap, BTreeSet};
 
 fn filled<'a, H, T>(
@@ -54,14 +51,9 @@ pub(crate) fn validate_core<'a, H>(
     ports: &'a [ExprPort],
     definitions: &'a [ExprNode],
     roots: &'a [ExprRoot],
-    expansions: &ControlExpansions,
-    limits: UnitLimits,
     creation: &mut UnitValidationCreation<'_, H>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), ValidationFailure<'a, H>> {
-    if definitions.len() > MAX_CONTROL_DEFINITIONS {
-        return Err(novarocks_scalar_types::ExpressionControlFlowError::TooManyItems.into());
-    }
     let mut has_local_values = false;
     for (ordinal, expression) in definitions.iter().enumerate() {
         work.step()?;
@@ -83,7 +75,6 @@ pub(crate) fn validate_core<'a, H>(
         }
         has_local_values |= matches!(expression.kind, ExprKind::Value(ValueAddress::Local(_)));
     }
-    expansions.validate_definitions(definitions, work)?;
     for port in ports {
         let mut seen = BTreeSet::new();
         for (id, _) in &port.values {
@@ -177,7 +168,6 @@ pub(crate) fn validate_core<'a, H>(
         }
     }
     let mut remaining = filled(definitions.len(), || 0usize, creation, work)?;
-    let mut depths = filled(definitions.len(), || 1usize, creation, work)?;
     let mut dependents: Vec<Vec<ExprId>> = filled(definitions.len(), Vec::new, creation, work)?;
     let mut ready = Vec::new();
     creation.reserve(&mut ready, definitions.len(), work)?;
@@ -214,13 +204,7 @@ pub(crate) fn validate_core<'a, H>(
     while let Some(id) = ready.pop() {
         processed += 1;
         let index = id.get() as usize;
-        let depth = depths[index];
         work.step()?;
-        if depth > limits.expression_semantic_depth {
-            return Err(
-                UnitError::Resource("expression semantic depth exceeds the caller limit").into(),
-            );
-        }
         if let Some(needs) = &mut local_needs
             && let ExprKind::Value(ValueAddress::Local(binding)) = definitions[index].kind
         {
@@ -247,8 +231,6 @@ pub(crate) fn validate_core<'a, H>(
                     work.step()?;
                 }
             }
-            let advance = usize::from(!expansions.shares_source_position(user, id));
-            depths[ordinal] = depths[ordinal].max(depth.saturating_add(advance));
             remaining[ordinal] -= 1;
             if remaining[ordinal] == 0 {
                 ready.push(user);
@@ -276,16 +258,6 @@ pub(crate) fn validate_core<'a, H>(
         );
         let expression = node(definitions, root.definition)?;
         work.step()?;
-        if expansions
-            .source_position(root.definition)
-            .is_some_and(|source| source != root.definition)
-        {
-            return Err(ValidationFailure::invalid(
-                Some(root.definition),
-                Some(root_id),
-                "root enters an expanded control position through an internal definition",
-            ));
-        }
         if local_needs
             .as_ref()
             .is_some_and(|needs| !needs[root.definition.get() as usize].is_empty())
@@ -457,19 +429,9 @@ pub(crate) fn validate(
     ports: &[ExprPort],
     definitions: &[ExprNode],
     roots: &[ExprRoot],
-    expansions: &ControlExpansions,
-    limits: UnitLimits,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), UnitError> {
     let mut creation = UnitValidationCreation::<std::convert::Infallible>::pure();
-    validate_core(
-        ports,
-        definitions,
-        roots,
-        expansions,
-        limits,
-        &mut creation,
-        work,
-    )
-    .map_err(|error| crate::unit_creation::pure_error(creation.finish_error(error, work)))
+    validate_core(ports, definitions, roots, &mut creation, work)
+        .map_err(|error| crate::unit_creation::pure_error(creation.finish_error(error, work)))
 }

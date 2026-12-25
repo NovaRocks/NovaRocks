@@ -15,17 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Semantic bounds for expression and runtime-filter coverage trees.
+//! Semantic bounds for runtime-filter coverage trees.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct PlanLimits {
-    /// Nesting depth of one expression, counted in contract terms.
-    ///
-    /// This is not protobuf nesting, and it is not the number of conditions a
-    /// query states: boolean connectives are n-ary precisely so that a wide
-    /// predicate stays shallow here.
-    pub expression_semantic_depth: usize,
-
     /// Arena nodes in one runtime-filter coverage set.
     pub runtime_filter_coverage_nodes: usize,
     /// Nesting depth of one runtime-filter coverage set.
@@ -37,8 +30,6 @@ impl PlanLimits {
     /// `PlanLimits::FROZEN` sees that the numbers are a decision, not a
     /// property of the code.
     pub const FROZEN: Self = Self {
-        expression_semantic_depth: 256,
-
         runtime_filter_coverage_nodes: 16_384,
         runtime_filter_coverage_depth: 256,
     };

@@ -17,12 +17,14 @@
 // under the License.
 
 use std::collections::HashSet;
+use std::fmt;
 
 use arrow::datatypes::DataType;
 
 use crate::column_id::ColumnId;
 use crate::common::LiteralValue;
-use crate::common::negation::{render_negation, scalar_operand};
+use crate::common::negation::{NegatedOperand, scalar_operand, write_negation};
+use crate::optimizer::scalar::walk::{Visit, any_scalar, walk_scalar};
 use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode, SortKey};
 
 pub(crate) fn column_id(arena: &ScalarArena, expr: ScalarId) -> Option<ColumnId> {
@@ -58,109 +60,50 @@ fn visit_column_refs(
     expr: ScalarId,
     visit: &mut impl FnMut(ColumnId, &novarocks_scalar_types::FunctionValueType) -> Option<()>,
 ) -> Option<()> {
-    match arena.node(expr) {
-        ScalarNode::ColumnRef(id) => {
-            if *id == ColumnId::UNSET {
-                return None;
-            }
-            visit(*id, arena.value_type(expr))?;
+    walk_scalar(arena, expr, &mut |id, node| match node {
+        ScalarNode::ColumnRef(column)
+            if *column == ColumnId::UNSET || visit(*column, arena.value_type(id)).is_none() =>
+        {
+            Visit::Stop
         }
-        ScalarNode::LambdaParamRef { .. }
-        | ScalarNode::StaticMark
-        | ScalarNode::LocalValue(_)
-        | ScalarNode::Literal(_)
-        | ScalarNode::Constant(_) => {}
-        ScalarNode::BooleanConnective { left, right, .. }
-        | ScalarNode::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            visit_column_refs(arena, *left, visit)?;
-            visit_column_refs(arena, *right, visit)?;
+        _ => Visit::Continue,
+    })
+    .then_some(())
+}
+
+/// Every bound column an expression reads. Unresolved references are skipped.
+pub(crate) fn collect_column_ids(arena: &ScalarArena, expr: ScalarId) -> HashSet<ColumnId> {
+    let mut out = HashSet::new();
+    walk_scalar(arena, expr, &mut |_, node| {
+        if let ScalarNode::ColumnRef(column) = node
+            && *column != ColumnId::UNSET
+        {
+            out.insert(*column);
         }
-        ScalarNode::Cast { child, .. }
-        | ScalarNode::IsNull { child, .. }
-        | ScalarNode::Nested(child) => visit_column_refs(arena, *child, visit)?,
-        ScalarNode::FunctionCall { args, .. } => {
-            for arg in args {
-                visit_column_refs(arena, *arg, visit)?;
-            }
-        }
-        ScalarNode::LambdaFunction { body, .. } | ScalarNode::Lambda { body, .. } => {
-            visit_column_refs(arena, *body, visit)?;
-        }
-        ScalarNode::AggregateCall {
-            args,
-            order_by,
-            filter,
-            ..
-        } => {
-            if let Some(predicate) = filter {
-                visit_column_refs(arena, *predicate, visit)?;
-            }
-            for arg in args {
-                visit_column_refs(arena, *arg, visit)?;
-            }
-            for item in order_by {
-                visit_column_refs(arena, item.expr, visit)?;
-            }
-        }
-        ScalarNode::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            if let Some(operand) = operand {
-                visit_column_refs(arena, *operand, visit)?;
-            }
-            for (when, then) in when_then {
-                visit_column_refs(arena, *when, visit)?;
-                visit_column_refs(arena, *then, visit)?;
-            }
-            if let Some(else_expr) = else_expr {
-                visit_column_refs(arena, *else_expr, visit)?;
-            }
-        }
-        ScalarNode::WindowCall {
-            args,
-            function_order_by,
-            partition_by,
-            order_by,
-            ..
-        } => {
-            for arg in args {
-                visit_column_refs(arena, *arg, visit)?;
-            }
-            for item in function_order_by {
-                visit_column_refs(arena, item.expr, visit)?;
-            }
-            for expr in partition_by {
-                visit_column_refs(arena, *expr, visit)?;
-            }
-            for item in order_by {
-                visit_column_refs(arena, item.expr, visit)?;
-            }
-        }
-    }
-    Some(())
+        Visit::Continue
+    });
+    out
+}
+
+/// The leaf conjuncts of `expr`, with parentheses removed.
+pub(crate) fn conjuncts(arena: &ScalarArena, expr: ScalarId) -> Vec<ScalarId> {
+    let mut out = Vec::new();
+    split_conjuncts(arena, expr, &mut out);
+    out
 }
 
 pub(crate) fn split_conjuncts(arena: &ScalarArena, expr: ScalarId, out: &mut Vec<ScalarId>) {
-    match arena.node(expr) {
-        ScalarNode::Nested(inner) => split_conjuncts(arena, *inner, out),
-        ScalarNode::BooleanConnective {
+    walk_scalar(arena, expr, &mut |id, node| match node {
+        ScalarNode::Nested(_)
+        | ScalarNode::BooleanConnective {
             op: crate::common::BooleanOp::And,
-            left,
-            right,
             ..
-        } => {
-            split_conjuncts(arena, *left, out);
-            split_conjuncts(arena, *right, out);
+        } => Visit::Continue,
+        _ => {
+            out.push(id);
+            Visit::SkipChildren
         }
-        _ => out.push(expr),
-    }
+    });
 }
 
 pub(crate) fn combine_conjuncts(
@@ -172,19 +115,17 @@ pub(crate) fn combine_conjuncts(
 }
 
 pub(crate) fn split_disjuncts(arena: &ScalarArena, expr: ScalarId, out: &mut Vec<ScalarId>) {
-    match arena.node(expr) {
-        ScalarNode::Nested(inner) => split_disjuncts(arena, *inner, out),
-        ScalarNode::BooleanConnective {
+    walk_scalar(arena, expr, &mut |id, node| match node {
+        ScalarNode::Nested(_)
+        | ScalarNode::BooleanConnective {
             op: crate::common::BooleanOp::Or,
-            left,
-            right,
             ..
-        } => {
-            split_disjuncts(arena, *left, out);
-            split_disjuncts(arena, *right, out);
+        } => Visit::Continue,
+        _ => {
+            out.push(id);
+            Visit::SkipChildren
         }
-        _ => out.push(expr),
-    }
+    });
 }
 
 pub(crate) fn combine_disjuncts(
@@ -379,56 +320,9 @@ pub(crate) fn literal_count_value(
 }
 
 pub(crate) fn contains_aggregate(arena: &ScalarArena, expr: ScalarId) -> bool {
-    match arena.node(expr) {
-        ScalarNode::AggregateCall { .. } => true,
-        ScalarNode::BooleanConnective { left, right, .. }
-        | ScalarNode::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => contains_aggregate(arena, *left) || contains_aggregate(arena, *right),
-        ScalarNode::Cast { child, .. }
-        | ScalarNode::IsNull { child, .. }
-        | ScalarNode::Nested(child) => contains_aggregate(arena, *child),
-        ScalarNode::FunctionCall { args, .. } => {
-            args.iter().any(|arg| contains_aggregate(arena, *arg))
-        }
-        ScalarNode::LambdaFunction { body, .. } | ScalarNode::Lambda { body, .. } => {
-            contains_aggregate(arena, *body)
-        }
-        ScalarNode::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            operand.is_some_and(|expr| contains_aggregate(arena, expr))
-                || when_then.iter().any(|(when, then)| {
-                    contains_aggregate(arena, *when) || contains_aggregate(arena, *then)
-                })
-                || else_expr.is_some_and(|expr| contains_aggregate(arena, expr))
-        }
-        ScalarNode::WindowCall {
-            args,
-            partition_by,
-            order_by,
-            ..
-        } => {
-            args.iter().any(|arg| contains_aggregate(arena, *arg))
-                || partition_by
-                    .iter()
-                    .any(|expr| contains_aggregate(arena, *expr))
-                || order_by
-                    .iter()
-                    .any(|item| contains_aggregate(arena, item.expr))
-        }
-        ScalarNode::ColumnRef(_)
-        | ScalarNode::LambdaParamRef { .. }
-        | ScalarNode::StaticMark
-        | ScalarNode::LocalValue(_)
-        | ScalarNode::Literal(_)
-        | ScalarNode::Constant(_) => false,
-    }
+    any_scalar(arena, expr, &|_, node| {
+        matches!(node, ScalarNode::AggregateCall { .. })
+    })
 }
 
 pub(crate) fn sort_key_column_id(arena: &ScalarArena, key: &SortKey) -> Option<ColumnId> {
@@ -436,101 +330,103 @@ pub(crate) fn sort_key_column_id(arena: &ScalarArena, key: &SortKey) -> Option<C
 }
 
 pub(crate) fn scalar_display_name(arena: &ScalarArena, expr: ScalarId) -> String {
+    let mut out = String::new();
+    write_display_name(arena, expr, &mut out).expect("writing to a String never fails");
+    out
+}
+
+/// Every level appends to one buffer, so a name costs its own length.
+#[recursive::recursive]
+fn write_display_name(
+    arena: &ScalarArena,
+    expr: ScalarId,
+    out: &mut dyn fmt::Write,
+) -> fmt::Result {
     if let Some((operator, [left, right])) =
         crate::common::binary_operator::scalar_operands(arena, expr)
     {
-        return format!(
-            "{} {} {}",
-            scalar_display_name_with_parens(arena, left),
-            operator.sql(),
-            scalar_display_name_with_parens(arena, right)
-        );
+        write_grouped_name(arena, left, out)?;
+        write!(out, " {} ", operator.sql())?;
+        return write_grouped_name(arena, right, out);
     }
     if let Some(operand) = crate::common::negation::scalar_boolean_operand(arena, expr) {
-        return format!("NOT ({})", scalar_display_name(arena, operand));
+        out.write_str("NOT (")?;
+        write_display_name(arena, operand, out)?;
+        return out.write_str(")");
     }
     if let Some(operand) = scalar_operand(arena, expr) {
-        let needs_parentheses = crate::common::binary_operator::scalar_operands(arena, operand)
-            .is_some()
-            || !matches!(
-                arena.node(operand),
-                ScalarNode::ColumnRef(_)
-                    | ScalarNode::LambdaParamRef { .. }
-                    | ScalarNode::Literal(_)
-                    | ScalarNode::Constant(_)
-                    | ScalarNode::FunctionCall { .. }
-                    | ScalarNode::AggregateCall { .. }
-                    | ScalarNode::Cast { .. }
-            );
-        return render_negation(&scalar_display_name(arena, operand), needs_parentheses);
+        let position = match arena.node(operand) {
+            _ if crate::common::binary_operator::scalar_operands(arena, operand).is_some()
+                || scalar_operand(arena, operand).is_some() =>
+            {
+                NegatedOperand::Grouped
+            }
+            ScalarNode::ColumnRef(_)
+            | ScalarNode::LambdaParamRef { .. }
+            | ScalarNode::Literal(_)
+            | ScalarNode::Constant(_) => NegatedOperand::Leaf,
+            ScalarNode::FunctionCall { .. }
+            | ScalarNode::AggregateCall { .. }
+            | ScalarNode::Cast { .. } => NegatedOperand::Prefixed,
+            _ => NegatedOperand::Grouped,
+        };
+        return write_negation(out, position, |out| write_display_name(arena, operand, out));
     }
     match arena.node(expr) {
-        ScalarNode::ColumnRef(column_id) => {
-            if let Some(display) = arena.column_display(*column_id) {
-                return display
-                    .qualifier
-                    .as_ref()
-                    .map(|qualifier| format!("{qualifier}.{}", display.column))
-                    .unwrap_or_else(|| display.column.clone());
+        ScalarNode::ColumnRef(column_id) => match arena.column_display(*column_id) {
+            Some(display) => {
+                if let Some(qualifier) = &display.qualifier {
+                    write!(out, "{qualifier}.")?;
+                }
+                out.write_str(&display.column)
             }
-            format!("col{}", column_id.0)
-        }
+            None => write!(out, "col{}", column_id.0),
+        },
         ScalarNode::Let {
             binding,
             initializer,
             body,
-        } => format!(
-            "LET v{} = {} IN ({})",
-            binding.0,
-            scalar_display_name(arena, *initializer),
-            scalar_display_name(arena, *body),
-        ),
-        ScalarNode::StaticMark => "static-mark".into(),
-        ScalarNode::LocalValue(binding) => format!("v{}", binding.0),
-        ScalarNode::LambdaParamRef { name, .. } => name.clone(),
-        ScalarNode::Literal(HashableLiteral(value)) => literal_display_name(value),
+        } => {
+            write!(out, "LET v{} = ", binding.0)?;
+            write_display_name(arena, *initializer, out)?;
+            out.write_str(" IN (")?;
+            write_display_name(arena, *body, out)?;
+            out.write_str(")")
+        }
+        ScalarNode::StaticMark => out.write_str("static-mark"),
+        ScalarNode::LocalValue(binding) => write!(out, "v{}", binding.0),
+        ScalarNode::LambdaParamRef { name, .. } => out.write_str(name),
+        ScalarNode::Literal(HashableLiteral(value)) => out.write_str(&literal_display_name(value)),
         ScalarNode::FunctionCall { name, args, .. } if name == "__array_literal" => {
-            format!(
-                "[{}]",
-                args.iter()
-                    .map(|arg| scalar_display_name(arena, *arg))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
+            out.write_str("[")?;
+            write_display_names(arena, args, out)?;
+            out.write_str("]")
         }
         ScalarNode::FunctionCall { name, args, .. } if name == "map" => {
-            let mut parts = Vec::new();
-            let mut iter = args.iter();
-            while let Some(key) = iter.next() {
-                let key_display = scalar_display_name(arena, *key);
-                if let Some(value) = iter.next() {
-                    parts.push(format!(
-                        "{key_display}:{}",
-                        scalar_display_name(arena, *value)
-                    ));
-                } else {
-                    parts.push(key_display);
+            out.write_str("map{")?;
+            for (index, arg) in args.iter().enumerate() {
+                if index > 0 {
+                    out.write_str(if index % 2 == 1 { ":" } else { "," })?;
                 }
+                write_display_name(arena, *arg, out)?;
             }
-            format!("map{{{}}}", parts.join(","))
+            out.write_str("}")
         }
         ScalarNode::FunctionCall { name, args, .. } => {
-            format!(
-                "{}({})",
-                name.to_ascii_lowercase(),
-                args.iter()
-                    .map(|arg| scalar_display_name(arena, *arg))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
+            write!(out, "{}(", name.to_ascii_lowercase())?;
+            write_display_names(arena, args, out)?;
+            out.write_str(")")
         }
         ScalarNode::LambdaFunction { params, body } => {
-            let params = params
-                .iter()
-                .map(|param| param.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            format!("({params}) -> {}", scalar_display_name(arena, *body))
+            out.write_str("(")?;
+            for (index, param) in params.iter().enumerate() {
+                if index > 0 {
+                    out.write_str(", ")?;
+                }
+                out.write_str(&param.name)?;
+            }
+            out.write_str(") -> ")?;
+            write_display_name(arena, *body, out)
         }
         ScalarNode::AggregateCall {
             name,
@@ -538,45 +434,51 @@ pub(crate) fn scalar_display_name(arena: &ScalarArena, expr: ScalarId) -> String
             distinct,
             order_by,
             ..
-        } => aggregate_display_name(arena, name, args, *distinct, order_by),
+        } => write_aggregate_name(arena, name, args, *distinct, order_by, out),
         ScalarNode::Cast {
             child,
             target,
             cast_mode,
             ..
         } => {
-            let name = if *cast_mode == Some(novarocks_scalar_types::TrinoCastMode::Try) {
-                "try_cast"
-            } else {
-                "cast"
-            };
-            format!(
-                "{name}({} as {:?})",
-                scalar_display_name(arena, *child),
-                target
-            )
+            out.write_str(
+                if *cast_mode == Some(novarocks_scalar_types::TrinoCastMode::Try) {
+                    "try_cast("
+                } else {
+                    "cast("
+                },
+            )?;
+            write_display_name(arena, *child, out)?;
+            write!(out, " as {target:?})")
         }
         ScalarNode::IsNull { child, negated } => {
-            let child = scalar_display_name_with_parens(arena, *child);
-            if *negated {
-                format!("{child} IS NOT NULL")
-            } else {
-                format!("{child} IS NULL")
-            }
+            write_grouped_name(arena, *child, out)?;
+            out.write_str(if *negated { " IS NOT NULL" } else { " IS NULL" })
         }
         ScalarNode::BooleanConnective {
             left, op, right, ..
         } => {
-            format!(
-                "{} {} {}",
-                scalar_display_name_with_parens(arena, *left),
-                op.sql(),
-                scalar_display_name_with_parens(arena, *right)
-            )
+            write_grouped_name(arena, *left, out)?;
+            write!(out, " {} ", op.sql())?;
+            write_grouped_name(arena, *right, out)
         }
-        ScalarNode::Nested(child) => scalar_display_name(arena, *child),
-        other => format!("{:?}", other),
+        ScalarNode::Nested(child) => write_display_name(arena, *child, out),
+        other => write!(out, "{other:?}"),
     }
+}
+
+fn write_display_names(
+    arena: &ScalarArena,
+    exprs: &[ScalarId],
+    out: &mut dyn fmt::Write,
+) -> fmt::Result {
+    for (index, expr) in exprs.iter().enumerate() {
+        if index > 0 {
+            out.write_str(", ")?;
+        }
+        write_display_name(arena, *expr, out)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn aggregate_display_name(
@@ -586,57 +488,48 @@ pub(crate) fn aggregate_display_name(
     distinct: bool,
     order_by: &[SortKey],
 ) -> String {
-    let distinct = distinct || matches!(name, "array_agg_distinct");
-    let display_name = canonical_agg_display_name(name);
-    let args_display = if args.is_empty() {
-        "*".to_string()
-    } else {
-        args.iter()
-            .map(|arg| scalar_display_name(arena, *arg))
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-
-    let mut out = if distinct {
-        format!("{display_name}(DISTINCT {args_display}")
-    } else {
-        format!("{display_name}({args_display}")
-    };
-
-    let visible_order_by = order_by
-        .iter()
-        .filter(|item| {
-            !matches!(
-                arena.node(item.expr),
-                ScalarNode::Literal(_) | ScalarNode::Constant(_)
-            )
-        })
-        .collect::<Vec<_>>();
-    if !visible_order_by.is_empty() {
-        let order_by_display = visible_order_by
-            .iter()
-            .map(|item| sort_key_display_name(arena, item))
-            .collect::<Vec<_>>()
-            .join(", ");
-        out.push_str(" order by ");
-        out.push_str(&order_by_display);
-    }
-
-    out.push(')');
+    let mut out = String::new();
+    write_aggregate_name(arena, name, args, distinct, order_by, &mut out)
+        .expect("writing to a String never fails");
     out
 }
 
-fn sort_key_display_name(arena: &ScalarArena, key: &SortKey) -> String {
-    let mut out = scalar_display_name(arena, key.expr);
-    out.push_str(if key.asc { " asc" } else { " desc" });
-    if key.nulls_first != key.asc {
-        out.push_str(if key.nulls_first {
-            " nulls first"
-        } else {
-            " nulls last"
-        });
+fn write_aggregate_name(
+    arena: &ScalarArena,
+    name: &str,
+    args: &[ScalarId],
+    distinct: bool,
+    order_by: &[SortKey],
+    out: &mut dyn fmt::Write,
+) -> fmt::Result {
+    write!(out, "{}(", canonical_agg_display_name(name))?;
+    if distinct || matches!(name, "array_agg_distinct") {
+        out.write_str("DISTINCT ")?;
     }
-    out
+    if args.is_empty() {
+        out.write_str("*")?;
+    } else {
+        write_display_names(arena, args, out)?;
+    }
+    let visible_order_by = order_by.iter().filter(|item| {
+        !matches!(
+            arena.node(item.expr),
+            ScalarNode::Literal(_) | ScalarNode::Constant(_)
+        )
+    });
+    for (index, key) in visible_order_by.enumerate() {
+        out.write_str(if index == 0 { " order by " } else { ", " })?;
+        write_display_name(arena, key.expr, out)?;
+        out.write_str(if key.asc { " asc" } else { " desc" })?;
+        if key.nulls_first != key.asc {
+            out.write_str(if key.nulls_first {
+                " nulls first"
+            } else {
+                " nulls last"
+            })?;
+        }
+    }
+    out.write_str(")")
 }
 
 fn literal_display_name(value: &LiteralValue) -> String {
@@ -653,21 +546,29 @@ fn literal_display_name(value: &LiteralValue) -> String {
     }
 }
 
-fn scalar_display_name_with_parens(arena: &ScalarArena, expr: ScalarId) -> String {
-    if crate::common::binary_operator::scalar_operands(arena, expr).is_some() {
-        return format!("({})", scalar_display_name(arena, expr));
+fn write_grouped_name(
+    arena: &ScalarArena,
+    expr: ScalarId,
+    out: &mut dyn fmt::Write,
+) -> fmt::Result {
+    let plain = crate::common::binary_operator::scalar_operands(arena, expr).is_none()
+        && matches!(
+            arena.node(expr),
+            ScalarNode::ColumnRef(_)
+                | ScalarNode::LambdaParamRef { .. }
+                | ScalarNode::StaticMark
+                | ScalarNode::LocalValue(_)
+                | ScalarNode::Literal(_)
+                | ScalarNode::Constant(_)
+                | ScalarNode::FunctionCall { .. }
+                | ScalarNode::AggregateCall { .. }
+        );
+    if plain {
+        return write_display_name(arena, expr, out);
     }
-    match arena.node(expr) {
-        ScalarNode::ColumnRef(_)
-        | ScalarNode::LambdaParamRef { .. }
-        | ScalarNode::StaticMark
-        | ScalarNode::LocalValue(_)
-        | ScalarNode::Literal(_)
-        | ScalarNode::Constant(_)
-        | ScalarNode::FunctionCall { .. }
-        | ScalarNode::AggregateCall { .. } => scalar_display_name(arena, expr),
-        _ => format!("({})", scalar_display_name(arena, expr)),
-    }
+    out.write_str("(")?;
+    write_display_name(arena, expr, out)?;
+    out.write_str(")")
 }
 
 fn canonical_agg_display_name(name: &str) -> &str {

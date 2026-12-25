@@ -25,7 +25,7 @@ use std::collections::BTreeMap;
 #[test]
 fn value_must_be_declared_in_every_root_scope_with_its_exact_type() {
     for (port, ty) in [(1, boolean(true)), (0, boolean(false))] {
-        let mut builder = BoundExprSetBuilder::new(limits());
+        let mut builder = BoundExprSetBuilder::new();
         let id = builder
             .add(None, boolean(true), ExprKind::input(ValueId::new(9)))
             .unwrap();
@@ -50,7 +50,7 @@ fn value_must_be_declared_in_every_root_scope_with_its_exact_type() {
             matches!(error,UnitError::Invalid {root:Some(_),definition:Some(actual),..} if actual==id)
         );
     }
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let id = builder
         .add(None, boolean(true), ExprKind::input(ValueId::new(123)))
         .unwrap();
@@ -61,7 +61,7 @@ fn value_must_be_declared_in_every_root_scope_with_its_exact_type() {
 }
 #[test]
 fn same_definition_cannot_hide_a_second_narrower_root_scope() {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let id = builder
         .add(None, boolean(true), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -90,7 +90,7 @@ fn same_definition_cannot_hide_a_second_narrower_root_scope() {
 #[test]
 fn shared_children_keep_every_occurrence_and_respect_each_root_scope() {
     let build = |scope| {
-        let mut builder = BoundExprSetBuilder::new(limits());
+        let mut builder = BoundExprSetBuilder::new();
         let ports = [5, 7].map(|id| ExprPort {
             values: Box::new([(ValueId::new(id), boolean(true))]),
         });
@@ -159,7 +159,7 @@ fn let_body_dominates_every_incoming_local_use() {
         Placement::Sibling,
         Placement::Initializer,
     ] {
-        let mut builder = BoundExprSetBuilder::new(limits());
+        let mut builder = BoundExprSetBuilder::new();
         let binding = builder.reserve().unwrap();
         let input = ValueId::new(9);
         let value = builder
@@ -258,7 +258,7 @@ fn let_body_dominates_every_incoming_local_use() {
 
 #[test]
 fn same_carrier_local_value_cannot_change_its_initializer_nullability() {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let binder = builder.reserve().unwrap();
     let input = ValueId::new(9);
     let value = builder
@@ -292,85 +292,8 @@ fn same_carrier_local_value_cannot_change_its_initializer_nullability() {
 }
 
 #[test]
-fn control_expansion_requires_exact_wrappers_and_ownership() {
-    let id = ExprId::new;
-    let node = |ordinal, kind| ExprNode {
-        id: id(ordinal),
-        lambda_scope: None,
-        ty: boolean(false),
-        kind,
-    };
-    let comparison = OperatorFunction::LessThanOrEqual;
-    let branch = |left, right| ExprKind::FunctionCall {
-        function: BoundFunction::from_exact_signature(
-            comparison.function_id(),
-            comparison.comparison_overload().unwrap(),
-            FunctionKind::Scalar,
-            TypedFactSlice::from_pure_boxed(Box::from([
-                FunctionArgumentType::Value(boolean(false)),
-                FunctionArgumentType::Value(boolean(false)),
-            ])),
-            boolean(false),
-        ),
-        args: Box::from([id(left), id(right)]),
-    };
-    let mut definitions = vec![
-        node(0, ExprKind::input(ValueId::new(9))),
-        node(1, branch(0, 0)),
-        node(2, branch(0, 0)),
-        node(
-            3,
-            ExprKind::Conjunction {
-                args: Box::from([id(1), id(2)]),
-            },
-        ),
-        node(
-            4,
-            ExprKind::Let {
-                value: id(0),
-                body: id(3),
-            },
-        ),
-    ];
-    let expansion = ControlExpansion {
-        root: id(4),
-        positive: id(4),
-        conjunction: id(3),
-        branches: [id(1), id(2)],
-    };
-    let control = Control::good();
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let checked =
-        ControlExpansions::try_new_observed(Box::from([expansion]), &definitions, &mut work)
-            .unwrap();
-    assert_eq!(checked.records(), &[expansion]);
-    assert!(checked.shares_source_position(id(4), id(3)));
-    assert!(checked.shares_source_position(id(3), id(1)));
-    assert!(!checked.shares_source_position(id(4), id(0)));
-
-    definitions[2].kind = branch(1, 0);
-    assert!(
-        ControlExpansions::try_new_observed(Box::from([expansion]), &definitions, &mut work)
-            .is_err()
-    );
-    definitions[2].kind = branch(0, 0);
-    definitions.push(node(
-        5,
-        ExprKind::IsNull {
-            expr: id(2),
-            negated: false,
-        },
-    ));
-    assert!(
-        ControlExpansions::try_new_observed(Box::from([expansion]), &definitions, &mut work)
-            .is_err()
-    );
-    work.finish().unwrap();
-}
-
-#[test]
 fn reservation_refuses_duplicate_fill_and_seal_refuses_holes_cycles_and_unreachable_definitions() {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let id = builder.reserve().unwrap();
     builder
         .insert(id, None, boolean(true), ExprKind::input(ValueId::new(9)))
@@ -381,12 +304,12 @@ fn reservation_refuses_duplicate_fill_and_seal_refuses_holes_cycles_and_unreacha
             .is_err()
     );
     assert_eq!(builder.definition(id).unwrap().ty, boolean(true));
-    let mut hole = BoundExprSetBuilder::new(limits());
+    let mut hole = BoundExprSetBuilder::new();
     let id = hole.reserve().unwrap();
     hole.root(id, EvaluationDemand::Value, RootScope::AllPorts)
         .unwrap();
     assert!(no_calls(hole, vec![], &Control::good()).is_err());
-    let mut cycle = BoundExprSetBuilder::new(limits());
+    let mut cycle = BoundExprSetBuilder::new();
     let id = cycle.reserve().unwrap();
     cycle
         .insert(
@@ -403,7 +326,7 @@ fn reservation_refuses_duplicate_fill_and_seal_refuses_holes_cycles_and_unreacha
         .root(id, EvaluationDemand::Value, RootScope::AllPorts)
         .unwrap();
     assert!(no_calls(cycle, vec![], &Control::good()).is_err());
-    let mut dead = BoundExprSetBuilder::new(limits());
+    let mut dead = BoundExprSetBuilder::new();
     let first = dead
         .add(None, boolean(true), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -424,7 +347,7 @@ fn reservation_refuses_duplicate_fill_and_seal_refuses_holes_cycles_and_unreacha
 }
 #[test]
 fn lambda_parameter_requires_its_real_lexical_owner_and_root_cannot_enter_a_lambda() {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let lambda = builder.reserve().unwrap();
     let parameter = builder
         .add(
@@ -448,7 +371,7 @@ fn lambda_parameter_requires_its_real_lexical_owner_and_root_cannot_enter_a_lamb
         .root(lambda, EvaluationDemand::Value, RootScope::AllPorts)
         .unwrap();
     assert!(no_calls(builder, vec![], &Control::good()).is_err());
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let lambda = builder.reserve().unwrap();
     let parameter = builder
         .add(
@@ -474,10 +397,8 @@ fn lambda_parameter_requires_its_real_lexical_owner_and_root_cannot_enter_a_lamb
     assert!(no_calls(builder, vec![], &Control::good()).is_err());
 }
 #[test]
-fn semantic_depth_keeps_resource_class_and_truth_only_keeps_boolean_contract() {
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 3,
-    });
+fn nested_null_tests_revalidate_and_truth_only_keeps_boolean_contract() {
+    let mut builder = BoundExprSetBuilder::new();
     let (pools, reference) = null_source(&boolean(true));
     let mut id = builder
         .add(None, boolean(true), ExprKind::Constant(reference))
@@ -497,53 +418,13 @@ fn semantic_depth_keeps_resource_class_and_truth_only_keeps_boolean_contract() {
     builder
         .root(id, EvaluationDemand::Value, RootScope::AllPorts)
         .unwrap();
-    assert_eq!(
-        no_calls(builder, vec![], &Control::good())
-            .unwrap_err()
-            .failure_fact()
-            .class(),
-        FailureClass::Resource
-    );
-    drop(pools);
-    // A previously sealed unit must still obey the enclosing deployment's
-    // stricter semantic limit through the same unit validation author.
-    let mut fresh = BoundExprSetBuilder::new(limits());
-    let (source, reference) = null_source(&boolean(true));
-    let mut id = fresh
-        .add(None, boolean(true), ExprKind::Constant(reference))
-        .unwrap();
-    for _ in 0..2 {
-        id = fresh
-            .add(
-                None,
-                boolean(false),
-                ExprKind::IsNull {
-                    negated: true,
-                    expr: id,
-                },
-            )
-            .unwrap();
-    }
-    fresh
-        .root(id, EvaluationDemand::Value, RootScope::AllPorts)
-        .unwrap();
-    let unit = no_calls(fresh, vec![], &Control::good()).unwrap();
+    let unit = no_calls(builder, vec![], &Control::good()).unwrap();
     let control = Control::good();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    assert_eq!(
-        unit.validate_structure_in(
-            UnitLimits {
-                expression_semantic_depth: 2
-            },
-            &mut work
-        )
-        .unwrap_err()
-        .failure_fact()
-        .class(),
-        FailureClass::Resource
-    );
-    drop(source);
-    let mut builder = BoundExprSetBuilder::new(limits());
+    unit.validate_structure_in(&mut work).unwrap();
+    work.finish().unwrap();
+    drop(pools);
+    let mut builder = BoundExprSetBuilder::new();
     let (pools, reference) = i64_source(1);
     let id = builder
         .add(None, integer(false), ExprKind::Constant(reference))
@@ -561,7 +442,7 @@ fn semantic_depth_keeps_resource_class_and_truth_only_keeps_boolean_contract() {
     drop(pools);
 }
 fn call_builder(add_request: bool, add_control: bool) -> BoundExprSetBuilder {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let f = function("fixture/unit/call", vec![], integer(false));
     let request = request(&f);
     let id = b
@@ -582,7 +463,6 @@ fn call_builder(add_request: bool, add_control: bool) -> BoundExprSetBuilder {
             id,
             DefinitionControl {
                 shape: ControlShape::Eager,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -622,7 +502,7 @@ fn not_unit(
     output: ValueType,
 ) -> Result<(BoundExprSet, novarocks_constant_types::ConstantPools), UnitError> {
     let (pools, reference) = null_source(&input);
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let child = b.add(None, input, ExprKind::Constant(reference)).unwrap();
     let function = BoundFunction::from_exact_signature(
         OperatorFunction::BooleanNot.function_id(),
@@ -647,7 +527,6 @@ fn not_unit(
         id,
         DefinitionControl {
             shape: ControlShape::OrderedNull,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -689,7 +568,7 @@ fn boolean_not_requires_boolean_input_and_keeps_successful_nullability() {
 // A table binding is a relation call, even when its advertised result is scalar.
 #[test]
 fn table_function_binding_cannot_be_published_as_a_scalar_call() {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let mut binding = function("builtin/test_relation/v1", vec![], integer(false));
     binding.overload = FunctionOverloadId::try_new("disguised-scalar").unwrap();
     binding.kind = FunctionKind::Table;
@@ -747,7 +626,7 @@ fn deciding_boolean_source_uses_the_actual_pool_and_preserves_every_control_pref
     };
     let mut pools = ConstantPools::empty();
     pools.insert(reference.pool, value.pool().clone()).unwrap();
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let input = b
         .add(None, boolean(true), ExprKind::input(ValueId::new(9)))
         .unwrap();

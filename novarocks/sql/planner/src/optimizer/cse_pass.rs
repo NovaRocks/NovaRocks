@@ -33,6 +33,7 @@ use crate::optimizer::cost::{CostInput, CostOptions, compute_cost_estimate};
 use crate::optimizer::operator::{Operator, ScalarProjectItem};
 use crate::optimizer::optimized_tree::{OptimizedOperatorNode, OptimizerExplainStats};
 use crate::optimizer::options::OptimizerOptions;
+use crate::optimizer::scalar::walk::{Visit, walk_scalar};
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 use crate::optimizer::scalar_expr;
 use crate::optimizer::statistics::Statistics;
@@ -190,11 +191,24 @@ fn child_ids(scalars: &ScalarArena, id: ScalarId) -> Vec<ScalarId> {
     }
 }
 
+/// Descend into the children this pass may share. See [`child_ids`].
+fn into_shareable(node: &ScalarNode) -> Visit {
+    match node {
+        ScalarNode::Let { .. }
+        | ScalarNode::WindowCall { .. }
+        | ScalarNode::Lambda { .. }
+        | ScalarNode::LambdaFunction { .. } => Visit::SkipChildren,
+        _ => Visit::Continue,
+    }
+}
+
 fn subtree_size(scalars: &ScalarArena, id: ScalarId) -> usize {
-    1 + child_ids(scalars, id)
-        .into_iter()
-        .map(|child| subtree_size(scalars, child))
-        .sum::<usize>()
+    let mut size = 0;
+    walk_scalar(scalars, id, &mut |_, node| {
+        size += 1;
+        into_shareable(node)
+    });
+    size
 }
 
 fn eligible(scalars: &ScalarArena, id: ScalarId) -> bool {
@@ -225,11 +239,13 @@ fn is_complex_data_type(data_type: &DataType) -> bool {
 }
 
 fn guard_subtree(scalars: &ScalarArena, id: ScalarId, guards: &mut HashSet<ScalarId>) {
-    if guards.insert(id) {
-        for child in child_ids(scalars, id) {
-            guard_subtree(scalars, child, guards);
+    walk_scalar(scalars, id, &mut |id, node| {
+        if guards.insert(id) {
+            into_shareable(node)
+        } else {
+            Visit::SkipChildren
         }
-    }
+    });
 }
 
 fn collect_cse_semantic_guard_ids(
@@ -237,37 +253,34 @@ fn collect_cse_semantic_guard_ids(
     id: ScalarId,
     guards: &mut HashSet<ScalarId>,
 ) {
-    use crate::common::BooleanOp::{ExpandedConjunction, ExpandedNegatedConjunction};
+    use crate::common::BooleanOp::ExpandedConjunction;
 
-    if let ScalarNode::BooleanConnective {
-        op: ExpandedConjunction | ExpandedNegatedConjunction,
-        left,
-        right,
-    } = scalars.node(id)
-    {
-        // The generated comparison calls and their conjunction occupy one
-        // source control position. Keep that shape even when one comparison
-        // also appears independently in this operator.
-        guards.extend([id, *left, *right]);
-    }
-    if let Some((probe, _)) = crate::common::binary_operator::scalar_in_list(scalars, id)
-        && is_complex_data_type(scalars.data_type(probe))
-        && !scalar_contains_column_ref(scalars, probe)
-    {
-        guard_subtree(scalars, probe, guards);
-    }
-    for child in child_ids(scalars, id) {
-        collect_cse_semantic_guard_ids(scalars, child, guards);
-    }
+    walk_scalar(scalars, id, &mut |id, node| {
+        if let ScalarNode::BooleanConnective {
+            op: ExpandedConjunction,
+            left,
+            right,
+        } = node
+        {
+            // BETWEEN is planned as one predicate, so its two comparisons are
+            // not shared with an equal comparison elsewhere in this operator.
+            guards.extend([id, *left, *right]);
+        }
+        if let Some((probe, _)) = crate::common::binary_operator::scalar_in_list(scalars, id)
+            && is_complex_data_type(scalars.data_type(probe))
+            && !scalar_contains_column_ref(scalars, probe)
+        {
+            guard_subtree(scalars, probe, guards);
+        }
+        into_shareable(node)
+    });
 }
 
 fn scalar_contains_column_ref(scalars: &ScalarArena, id: ScalarId) -> bool {
-    match scalars.node(id) {
-        ScalarNode::ColumnRef(_) => true,
-        _ => child_ids(scalars, id)
-            .into_iter()
-            .any(|child| scalar_contains_column_ref(scalars, child)),
-    }
+    !walk_scalar(scalars, id, &mut |_, node| match node {
+        ScalarNode::ColumnRef(_) => Visit::Stop,
+        _ => into_shareable(node),
+    })
 }
 
 #[cfg(test)]
@@ -288,98 +301,16 @@ fn collect_column_refs(
     let mut seen = HashSet::new();
     let mut refs = Vec::new();
     for &root in roots {
-        collect_column_refs_inner(scalars, root, &mut seen, &mut refs);
-    }
-    refs
-}
-
-fn collect_column_refs_inner(
-    scalars: &ScalarArena,
-    id: ScalarId,
-    seen: &mut HashSet<ColumnId>,
-    refs: &mut Vec<(ColumnId, novarocks_scalar_types::FunctionValueType)>,
-) {
-    match scalars.node(id) {
-        ScalarNode::ColumnRef(column_id) => {
-            if seen.insert(*column_id) {
+        walk_scalar(scalars, root, &mut |id, node| {
+            if let ScalarNode::ColumnRef(column_id) = node
+                && seen.insert(*column_id)
+            {
                 refs.push((*column_id, scalars.value_type(id).clone()));
             }
-        }
-        ScalarNode::BooleanConnective { left, right, .. }
-        | ScalarNode::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            collect_column_refs_inner(scalars, *left, seen, refs);
-            collect_column_refs_inner(scalars, *right, seen, refs);
-        }
-        ScalarNode::Cast { child, .. }
-        | ScalarNode::IsNull { child, .. }
-        | ScalarNode::Nested(child) => collect_column_refs_inner(scalars, *child, seen, refs),
-        ScalarNode::FunctionCall { args, .. } => {
-            for &arg in args {
-                collect_column_refs_inner(scalars, arg, seen, refs);
-            }
-        }
-        ScalarNode::AggregateCall {
-            args,
-            order_by,
-            filter,
-            ..
-        } => {
-            if let Some(predicate) = filter {
-                collect_column_refs_inner(scalars, *predicate, seen, refs);
-            }
-            for &arg in args {
-                collect_column_refs_inner(scalars, arg, seen, refs);
-            }
-            for key in order_by {
-                collect_column_refs_inner(scalars, key.expr, seen, refs);
-            }
-        }
-        ScalarNode::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            if let Some(operand) = operand {
-                collect_column_refs_inner(scalars, *operand, seen, refs);
-            }
-            for (when, then) in when_then {
-                collect_column_refs_inner(scalars, *when, seen, refs);
-                collect_column_refs_inner(scalars, *then, seen, refs);
-            }
-            if let Some(else_expr) = else_expr {
-                collect_column_refs_inner(scalars, *else_expr, seen, refs);
-            }
-        }
-        ScalarNode::WindowCall {
-            args,
-            partition_by,
-            order_by,
-            ..
-        } => {
-            for &arg in args {
-                collect_column_refs_inner(scalars, arg, seen, refs);
-            }
-            for &partition in partition_by {
-                collect_column_refs_inner(scalars, partition, seen, refs);
-            }
-            for key in order_by {
-                collect_column_refs_inner(scalars, key.expr, seen, refs);
-            }
-        }
-        ScalarNode::LambdaFunction { body, .. } | ScalarNode::Lambda { body, .. } => {
-            collect_column_refs_inner(scalars, *body, seen, refs);
-        }
-        ScalarNode::Literal(_)
-        | ScalarNode::Constant(_)
-        | ScalarNode::LambdaParamRef { .. }
-        | ScalarNode::StaticMark
-        | ScalarNode::LocalValue(_) => {}
+            Visit::Continue
+        });
     }
+    refs
 }
 
 struct Substitution<'a> {
@@ -705,26 +636,7 @@ fn binds_to_input(
     visible: &HashSet<ColumnId>,
     passthrough: Option<&crate::optimizer::operator::ProjectOp>,
 ) -> bool {
-    fn all_columns(
-        scalars: &ScalarArena,
-        id: ScalarId,
-        visit: &impl Fn(ScalarId, ColumnId) -> bool,
-    ) -> bool {
-        let dependencies = match scalars.node(id) {
-            ScalarNode::ColumnRef(column) => return visit(id, *column),
-            ScalarNode::AggregateCall { .. }
-            | ScalarNode::WindowCall { .. }
-            | ScalarNode::LambdaParamRef { .. }
-            | ScalarNode::Lambda { .. }
-            | ScalarNode::LambdaFunction { .. } => return false,
-            _ => child_ids(scalars, id),
-        };
-        dependencies
-            .into_iter()
-            .all(|child| all_columns(scalars, child, visit))
-    }
-
-    all_columns(scalars, root, &|id, column| {
+    let reads_input = |id: ScalarId, column: ColumnId| {
         if column == ColumnId::UNSET || !visible.contains(&column) {
             return false;
         }
@@ -757,6 +669,16 @@ fn binds_to_input(
                     && scalars.value_type(item.expr) == input_type
             })
         })
+    };
+
+    walk_scalar(scalars, root, &mut |id, node| match node {
+        ScalarNode::ColumnRef(column) if !reads_input(id, *column) => Visit::Stop,
+        ScalarNode::AggregateCall { .. }
+        | ScalarNode::WindowCall { .. }
+        | ScalarNode::LambdaParamRef { .. }
+        | ScalarNode::Lambda { .. }
+        | ScalarNode::LambdaFunction { .. } => Visit::Stop,
+        _ => into_shareable(node),
     })
 }
 

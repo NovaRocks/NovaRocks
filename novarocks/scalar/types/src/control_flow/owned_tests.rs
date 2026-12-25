@@ -19,9 +19,6 @@ use super::*;
 use std::sync::Mutex;
 struct Definitions(Box<[u32]>);
 impl ExpressionDefinitionMembership<u32> for Definitions {
-    fn definition_count(&self) -> usize {
-        self.0.len()
-    }
     fn contains_definition(&self, id: u32) -> bool {
         self.0.contains(&id)
     }

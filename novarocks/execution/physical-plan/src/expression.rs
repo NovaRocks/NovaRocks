@@ -202,6 +202,7 @@ pub fn join_key_source_value(
     node: crate::NodeId,
     root: RootOrdinal,
 ) -> Option<crate::ValueId> {
+    #[recursive::recursive]
     fn read(unit: &crate::BoundExprSet, id: crate::ExprId) -> Option<crate::ValueId> {
         let definition = unit.definition(id)?;
         if let Some(value) = definition.kind.input_value() {

@@ -288,7 +288,6 @@ impl AnalyzerContext<'_> {
                 projection.push(AnalyzedProjectItem {
                     expr: expression,
                     output_name: field.name.clone(),
-                    field_name: Some(declared.name.to_string()),
                     output_column_id: id,
                 });
                 output_columns.push(AnalyzedOutputField {

@@ -513,6 +513,7 @@ fn validate_bound_where(
     validate_where_predicate(expr, columns, parameters)
 }
 
+#[recursive::recursive]
 fn validate_where_predicate(
     expr: &Expr,
     columns: &[ColumnDef],
@@ -930,6 +931,28 @@ mod tests {
             column("id", DataType::Int32),
             column("v", DataType::LargeBinary),
         ]
+    }
+
+    #[test]
+    fn deep_delete_predicates_validate_every_level_on_a_small_stack() {
+        const DEPTH: usize = 5_000;
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                // Alternating connectives keep one nested level per repetition.
+                let nested = |leaf: &str| {
+                    let open = "(id = 1 OR (id = 2 AND ".repeat(DEPTH / 2);
+                    format!("{open}{leaf}{}", "))".repeat(DEPTH / 2))
+                };
+                let columns = columns_with_variant();
+                let valid = where_expr(&nested("id = 3"));
+                super::validate_bound_where(&valid, &columns, None).unwrap();
+                let unknown = where_expr(&nested("missing = 3"));
+                assert!(super::validate_bound_where(&unknown, &columns, None).is_err());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

@@ -1071,8 +1071,11 @@ fn extracted_singleton_outer_expression_join_reaches_one_final_finish() {
             &mut extracted,
             Arc::new(memo.scalars.clone()),
         );
-        let physical = crate::planner::optimizer_bridge::to_physical_plan(&extracted)
-            .expect("materialize physical plan");
+        let physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &extracted,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .expect("materialize physical plan");
         let crate::planner::physical::PhysicalPlanKind::HashJoin(join) = &physical.kind else {
             panic!("expected hash join")
         };

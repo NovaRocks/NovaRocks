@@ -372,6 +372,7 @@ fn cpu_cancellation_failure(reason: QueryCancellationReason) -> ExecutionFailure
     }
     let reason = match reason {
         QueryCancellationReason::DeadlineExceeded { .. }
+        | QueryCancellationReason::PlanningTimeExceeded { .. }
         | QueryCancellationReason::CoordinatorDrainDeadlineExceeded { .. } => {
             QueryFailureReason::DeadlineExceeded
         }

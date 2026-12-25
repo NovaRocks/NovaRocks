@@ -69,8 +69,6 @@ pub enum ArgumentControl {
     /// Demand a probe and its ordered candidate group under the installed
     /// membership owner. The candidate group is not a scalar array argument.
     CandidateGroup,
-    /// The exact installed owner demands original emitted source occurrences.
-    TemporalSource(crate::TemporalSourceKind),
     SimpleCase,
     SearchedCase,
     /// The overload declares strict inputs and each callback demand.
@@ -107,22 +105,6 @@ impl ArgumentControl {
             (Self::HigherOrder { layout }, ControlShape::HigherOrder { layout: actual }) => {
                 layout == actual
             }
-            (
-                Self::TemporalSource(crate::TemporalSourceKind::TimeFormat),
-                ControlShape::TemporalSource(
-                    crate::TemporalSourceShape::FormatOrdinary
-                    | crate::TemporalSourceShape::FormatUtf8Override,
-                ),
-            )
-            | (
-                Self::TemporalSource(crate::TemporalSourceKind::TimeToSec),
-                ControlShape::TemporalSource(
-                    crate::TemporalSourceShape::SecondsDirect
-                    | crate::TemporalSourceShape::SecondsCastString
-                    | crate::TemporalSourceShape::SecondsCastOther
-                    | crate::TemporalSourceShape::SecondsRoundtrip,
-                ),
-            ) => true,
             _ => false,
         }
     }
@@ -311,7 +293,6 @@ fn validate_control(
                     | ArgumentControl::OrderedNull
                     | ArgumentControl::JsonPath
                     | ArgumentControl::CandidateGroup
-                    | ArgumentControl::TemporalSource(_)
                     | ArgumentControl::SimpleCase
                     | ArgumentControl::SearchedCase
                     | ArgumentControl::HigherOrder { .. }
@@ -345,7 +326,6 @@ fn validate_control(
             | ArgumentControl::OrderedRegexp
             | ArgumentControl::JsonPath
             | ArgumentControl::CandidateGroup
-            | ArgumentControl::TemporalSource(_)
             | ArgumentControl::SimpleCase
             | ArgumentControl::SearchedCase
             | ArgumentControl::HigherOrder { .. }

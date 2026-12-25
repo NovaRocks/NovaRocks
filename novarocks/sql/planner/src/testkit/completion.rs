@@ -78,6 +78,7 @@ pub fn display_request(
     sql: &str,
     intent: SqlCompileIntent,
     version_byte: u8,
+    control: SqlCompileControl,
 ) -> SqlFinalPlanCompileRequest {
     let optimizer_settings = SessionOptimizerSettings {
         enable_materialized_view_rewrite: Some(false),
@@ -89,7 +90,7 @@ pub fn display_request(
         intent,
         version_byte,
         optimizer_settings,
-        SqlCompileControl::unbounded(),
+        control,
         DEFAULT_COMPLETION_LIMITS,
     )
 }

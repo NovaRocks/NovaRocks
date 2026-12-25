@@ -26,9 +26,7 @@ use novarocks_expression::{
     CallAuthorInputs, EvaluationEnvironment, author_call_controls, author_unit_calls,
     testkit::{ClaimAuthor, HarnessControl, add_call, register_call_requests},
 };
-use novarocks_expression_types::{
-    BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
-};
+use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort, RootScope, ValueId};
 use novarocks_functions::FunctionArgument;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand,
@@ -59,9 +57,7 @@ fn upper_call_is_eager_and_carries_no_source_fact() {
     let functions = installed(&[&Text]);
     let parameters = SemanticParameters::try_new([]).unwrap();
     let mut constants = ConstantPools::empty();
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 64,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let input = ValueId::new(1);
     let ty = utf8();
     let argument = draft.add(None, ty.clone(), ExprKind::input(input)).unwrap();
@@ -95,7 +91,6 @@ fn upper_call_is_eager_and_carries_no_source_fact() {
     assert_eq!(controls.len(), 1);
     assert_eq!(controls[0].0, call);
     assert_eq!(controls[0].1.shape, ControlShape::OrderedNull);
-    assert!(controls[0].1.temporal_sources.is_none());
     for (id, control) in controls {
         draft.definition_control(id, control).unwrap();
     }
@@ -114,7 +109,6 @@ fn upper_call_is_eager_and_carries_no_source_fact() {
         claim.decimal_overflow_policy,
         DecimalOverflowPolicy::ReportError
     );
-    assert!(claim.temporal_source.is_none());
     assert_eq!(authored.summaries.len(), sealed.uses().len());
 }
 
@@ -123,9 +117,7 @@ fn missing_overflow_policy_is_an_invariant() {
     let functions = installed(&[&Text]);
     let parameters = SemanticParameters::try_new([]).unwrap();
     let mut constants = ConstantPools::empty();
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 64,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let ty = utf8();
     let argument = draft
         .add(None, ty.clone(), ExprKind::input(ValueId::new(1)))
@@ -189,9 +181,7 @@ struct AuthorFixture {
 impl AuthorFixture {
     fn new() -> Self {
         Self {
-            draft: BoundExprSetBuilder::new(UnitLimits {
-                expression_semantic_depth: 64,
-            }),
+            draft: BoundExprSetBuilder::new(),
             constants: ConstantPools::empty(),
             functions: installed(&[&Numeric, &Text, &Value]),
             authors: BTreeMap::new(),
@@ -270,12 +260,7 @@ impl AuthorFixture {
         for (definition, shape) in author_call_controls(&self.draft, &inputs, &mut work).unwrap() {
             self.draft.definition_control(definition, shape).unwrap();
         }
-        let draft = std::mem::replace(
-            &mut self.draft,
-            BoundExprSetBuilder::new(UnitLimits {
-                expression_semantic_depth: 64,
-            }),
-        );
+        let draft = std::mem::replace(&mut self.draft, BoundExprSetBuilder::new());
         let sealed = draft.seal(ports, &mut work).unwrap();
         work.finish().unwrap();
         sealed

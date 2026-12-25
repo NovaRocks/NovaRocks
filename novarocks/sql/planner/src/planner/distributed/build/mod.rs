@@ -45,7 +45,6 @@ mod physical_relational_effects;
 mod physical_scalar_requests;
 mod physical_table_occurrences;
 mod physical_table_requests;
-mod physical_temporal_sources;
 mod physical_window_occurrences;
 mod physical_window_requests;
 mod physical_writer_occurrences;

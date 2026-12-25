@@ -301,12 +301,6 @@ impl<'a> super::AnalyzerContext<'a> {
             _ => None,
         };
         if let Some(binding) = binding {
-            // An MV scope probe may know the type before its selected
-            // environment can be admitted. The chosen scope must consume the
-            // deferred refusal before the expression can leave analysis.
-            if self.effects.has_deferred_environment(binding.resolved()) {
-                return Ok(resolved);
-            }
             self.function_catalog
                 .admit_authored_environment_observed(binding, self.control)
                 .map_err(|error| {
@@ -396,12 +390,6 @@ impl<'a> super::AnalyzerContext<'a> {
             ast::Expr::Identifier(ident) => {
                 if let Some(parameter) = scope.lambda_parameter(&ident.value) {
                     return Ok(parameter);
-                }
-                // If the scope has a synthetic expression for this name
-                // (FULL OUTER USING column → COALESCE), return that
-                // expression directly so the merged value is computed.
-                if let Some(expr) = scope.computed_column_for(&ident.value) {
-                    return Ok(expr.clone());
                 }
                 let (column_id, value_type) = scope.resolve_at(None, &ident.value, ident.span)?;
                 Ok(TypedExpr {
@@ -1235,11 +1223,7 @@ impl<'a> super::AnalyzerContext<'a> {
             kind: ExprKind::BooleanConnective {
                 left: novarocks_sql_parser::ast::AstBox::new(left),
                 right: novarocks_sql_parser::ast::AstBox::new(right),
-                op: if predicate.negated {
-                    crate::common::BooleanOp::ExpandedNegatedConjunction
-                } else {
-                    crate::common::BooleanOp::ExpandedConjunction
-                },
+                op: crate::common::BooleanOp::ExpandedConjunction,
             },
             value_type: value_type.clone(),
         };
@@ -1915,18 +1899,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 func.span,
             ));
         }
-        let original_input = if func.filter.is_some()
-            && func.window.is_none()
-            && (is_aggregate_function(self.function_catalog, &original_name)
-                || analyzer_aggregate_alias(&original_name).is_some())
-        {
-            self.grouping_scope
-                .borrow()
-                .as_ref()
-                .and_then(|state| state.from_scope.borrow().clone())
-        } else {
-            None
-        };
         let mut call = if original_name == "grouping" {
             self.analyze_grouping_function(func, scope)?
         } else {
@@ -1941,7 +1913,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 },
                 original_name,
                 original_arguments,
-                original_input.as_ref().unwrap_or(scope),
+                scope,
             )?
         };
         if let Some(predicate) = &func.filter {
@@ -2029,12 +2001,7 @@ impl<'a> super::AnalyzerContext<'a> {
         if let Some(error) = check.error {
             return Err(error);
         }
-        let from_scope = self
-            .grouping_scope
-            .borrow()
-            .as_ref()
-            .and_then(|state| state.from_scope.borrow().clone());
-        let typed = self.analyze_expr(predicate, from_scope.as_ref().unwrap_or(scope))?;
+        let typed = self.analyze_expr(predicate, scope)?;
         self.require_boolean(
             typed,
             predicate.span(),
@@ -2328,7 +2295,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     json_semantic_group_by_type_name(arg)
                 }
             }) {
-                let arg_display = expr_display_name(arg_exprs[0]);
+                let arg_display = expr_display_name(arg_exprs[0], self.control)?;
                 return Err(AnalyzeError::invalid_argument(
                     format!(
                         "array_agg(DISTINCT {arg_display}) can't rewrite distinct to group by on ({semantic_type})."
@@ -3424,6 +3391,7 @@ fn data_type_is_complex(data_type: &DataType) -> bool {
     )
 }
 
+#[recursive::recursive]
 fn is_non_groupable_map_constructor(expr: &TypedExpr) -> bool {
     match &expr.kind {
         ExprKind::FunctionCall { name, .. } => name == "map",
@@ -3612,6 +3580,7 @@ pub(super) fn resolved_scalar_call_at(
     })
 }
 
+#[recursive::recursive]
 pub(super) fn signed_int_literal_value(expr: &TypedExpr) -> Option<i64> {
     if let ExprKind::Literal(LiteralValue::Int(value)) = &expr.kind {
         return Some(*value);

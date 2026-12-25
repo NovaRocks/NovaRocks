@@ -662,11 +662,11 @@ fn adds_side_bound_join_key_to_extra_partial_groupby() {
     let plan = collect_test_push_plan(&agg, &arena).expect("should push to catalog_sales");
     assert_eq!(plan.side, super::super::context::Side::Left);
     assert!(plan.partial_groupby.iter().any(|id| {
-        let expr = materialize(&arena, *id);
+        let expr = materialize(&arena, *id, crate::optimizer::test_optimizer_control()).unwrap();
         matches!(&expr.kind, ExprKind::ColumnRef { column, .. } if column == "cs_call_center_sk")
     }));
     assert!(plan.partial_extra_groupby.iter().any(|id| {
-        let expr = materialize(&arena, *id);
+        let expr = materialize(&arena, *id, crate::optimizer::test_optimizer_control()).unwrap();
         matches!(&expr.kind, ExprKind::ColumnRef { column, column_id, .. }
                 if column == "cs_sold_date_sk"
                     && *column_id == test_col_id(Some("cs"), "cs_sold_date_sk"))
@@ -695,11 +695,11 @@ fn orients_reversed_join_key_to_target_side() {
     let plan = collect_test_push_plan(&agg, &arena).expect("should push to left");
     // group columns should contain lk but not rk
     let has_lk = plan.partial_groupby.iter().any(|id| {
-        let e = materialize(&arena, *id);
+        let e = materialize(&arena, *id, crate::optimizer::test_optimizer_control()).unwrap();
         matches!(&e.kind, ExprKind::ColumnRef { column, .. } if column == "lk")
     });
     let has_rk = plan.partial_groupby.iter().any(|id| {
-        let e = materialize(&arena, *id);
+        let e = materialize(&arena, *id, crate::optimizer::test_optimizer_control()).unwrap();
         matches!(&e.kind, ExprKind::ColumnRef { column, .. } if column == "rk")
     });
     assert!(has_lk);

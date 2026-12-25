@@ -1301,8 +1301,12 @@ fn optimize_preserves_ranking_window_partition_topn_sort() {
     let rewritten_expr = crate::optimizer::rewrite::registry::query_rewrite_pipeline()
         .rewrite(opt_plan, &mut rewrite_ctx)
         .expect("rewrite pipeline");
-    let rewritten_logical =
-        crate::planner::optimizer_bridge::logical::to_logical_plan(rewritten_expr, &arena.borrow());
+    let rewritten_logical = crate::planner::optimizer_bridge::logical::to_logical_plan(
+        rewritten_expr,
+        &arena.borrow(),
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     assert!(
         logical_has_rank_partition_topn_sort(&rewritten_logical),
         "expected query rewrite pipeline to set ranking partition-topn, trace: {:#?}, got: {rewritten_logical:#?}",

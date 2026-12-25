@@ -25,15 +25,50 @@ use std::{
 };
 use tokio::{sync::Notify, time::Instant};
 
+/// The planning limit in effect for a statement, with the text its
+/// configuration shows. A reported timeout repeats that text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlanningTimeLimit {
+    duration: Duration,
+    text: Arc<str>,
+}
+
+impl PlanningTimeLimit {
+    pub fn new(duration: Duration, text: impl Into<Arc<str>>) -> Self {
+        Self {
+            duration,
+            text: text.into(),
+        }
+    }
+
+    pub const fn duration(&self) -> Duration {
+        self.duration
+    }
+}
+
+impl std::fmt::Display for PlanningTimeLimit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(&self.text)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum CancellationReason {
     ClusterMemory(novarocks_failure_types::ClusterMemoryFailure),
     Requested,
-    ExplicitKill { requester_session: u64 },
-    ExplicitKillConnection { requester_session: u64 },
+    ExplicitKill {
+        requester_session: u64,
+    },
+    ExplicitKillConnection {
+        requester_session: u64,
+    },
     ClientCancelRequested,
     ClientDisconnected,
     DeadlineExceeded,
+    /// One planning segment of the statement reached its own limit.
+    PlanningTimeExceeded {
+        limit: PlanningTimeLimit,
+    },
     CoordinatorDrainDeadlineExceeded,
     ServerShutdown,
     OwnerDropped,
@@ -44,7 +79,16 @@ struct State {
     reason: Option<CancellationReason>,
     decided_at: Option<Instant>,
     success_sealed: bool,
+    planning: Option<PlanningDeadline>,
     children: Children,
+}
+
+/// The limit of the planning segment that is running now. Only the original
+/// root holds one, and only between the start and the end of that segment.
+#[derive(Clone)]
+struct PlanningDeadline {
+    instant: Instant,
+    limit: PlanningTimeLimit,
 }
 
 struct ChildLink {
@@ -191,7 +235,7 @@ impl Cancellation {
             let mut initial = child.state.lock().unwrap();
             initial.decided_at = state
                 .decided_at
-                .or_else(|| Some(child.decision_time(&reason)));
+                .or_else(|| Some(child.decision_time(&reason, state.planning.as_ref())));
             initial.reason = Some(reason);
         }
         child
@@ -214,13 +258,38 @@ impl Cancellation {
         self.state.lock().unwrap().children.0.len()
     }
 
-    fn decision_time(&self, reason: &CancellationReason) -> Instant {
+    fn decision_time(
+        &self,
+        reason: &CancellationReason,
+        planning: Option<&PlanningDeadline>,
+    ) -> Instant {
         let now = Instant::now();
-        if matches!(reason, CancellationReason::DeadlineExceeded) {
-            self.deadline().map_or(now, |deadline| now.min(deadline))
-        } else {
-            now
+        match reason {
+            CancellationReason::DeadlineExceeded => self.deadline(),
+            CancellationReason::PlanningTimeExceeded { .. } => planning.map(|at| at.instant),
+            _ => None,
         }
+        .map_or(now, |deadline| now.min(deadline))
+    }
+
+    /// The statement deadline or planning deadline that elapsed first.
+    fn earliest_expired(
+        &self,
+        planning: Option<&PlanningDeadline>,
+    ) -> Option<(CancellationReason, Instant)> {
+        let now = Instant::now();
+        let deadline = self
+            .deadline()
+            .map(|at| (CancellationReason::DeadlineExceeded, at));
+        let planning = planning.map(|PlanningDeadline { instant, limit }| {
+            let limit = limit.clone();
+            (CancellationReason::PlanningTimeExceeded { limit }, *instant)
+        });
+        deadline
+            .into_iter()
+            .chain(planning)
+            .filter(|(_, at)| *at <= now)
+            .min_by_key(|(_, at)| *at)
     }
 
     /// Commit one local first-wins decision without walking or waking.
@@ -235,7 +304,7 @@ impl Cancellation {
         let outcome = match state.reason.as_ref() {
             Some(existing) => CancellationRequestOutcome::AlreadyRequested(existing.clone()),
             None => {
-                state.decided_at = Some(self.decision_time(&inherited));
+                state.decided_at = Some(self.decision_time(&inherited, state.planning.as_ref()));
                 state.reason = Some(inherited);
                 CancellationRequestOutcome::Requested
             }
@@ -271,7 +340,7 @@ impl Cancellation {
         reason: CancellationReason,
         guard: G,
     ) -> CancellationRequestOutcome {
-        let inherited = self.ancestor_reason().unwrap_or(reason);
+        let inherited = self.ancestors().reason.unwrap_or(reason);
         let (outcome, effective) = self.record_request(inherited);
         drop(guard);
         let Some(effective) = effective else {
@@ -342,7 +411,7 @@ impl Cancellation {
     }
 
     pub(crate) fn record_success(&self) -> CancellationSuccessSealOutcome {
-        let inherited = self.ancestor_reason();
+        let ancestors = self.ancestors();
         let mut state = self.state.lock().unwrap();
         if state.success_sealed {
             return CancellationSuccessSealOutcome::AlreadySealed;
@@ -350,12 +419,13 @@ impl Cancellation {
         if let Some(reason) = state.reason.clone() {
             return CancellationSuccessSealOutcome::Cancelled(reason);
         }
-        let deadline_reason = self
-            .deadline()
-            .filter(|deadline| Instant::now() >= *deadline)
-            .map(|_| CancellationReason::DeadlineExceeded);
-        if let Some(reason) = inherited.or(deadline_reason) {
-            state.decided_at = Some(self.decision_time(&reason));
+        let planning = state.planning.as_ref().or(ancestors.planning.as_ref());
+        if let Some(reason) = ancestors
+            .reason
+            .or_else(|| self.earliest_expired(planning).map(|(reason, _)| reason))
+        {
+            let decided_at = self.decision_time(&reason, planning);
+            state.decided_at = Some(decided_at);
             state.reason = Some(reason.clone());
             CancellationSuccessSealOutcome::Cancelled(reason)
         } else {
@@ -398,29 +468,83 @@ impl Cancellation {
 
     /// Inspect under a different owner's lock without invoking wake callbacks.
     pub(crate) fn check_reason(&self) -> Option<CancellationReason> {
-        let local = self.state.lock().unwrap().reason.clone();
-        local.or_else(|| self.ancestor_reason()).or_else(|| {
-            self.deadline()
-                .filter(|deadline| Instant::now() >= *deadline)
-                .map(|_| CancellationReason::DeadlineExceeded)
+        let planning = {
+            let state = self.state.lock().unwrap();
+            if state.reason.is_some() {
+                return state.reason.clone();
+            }
+            state.planning.clone()
+        };
+        let ancestors = self.ancestors();
+        ancestors.reason.or_else(|| {
+            self.earliest_expired(planning.or(ancestors.planning).as_ref())
+                .map(|(reason, _)| reason)
         })
     }
 
-    fn ancestor_reason(&self) -> Option<CancellationReason> {
+    /// A child fixes the statement deadline when it is created, but planning
+    /// can start later, so every read looks for the current planning deadline.
+    fn ancestors(&self) -> Ancestors {
         let mut ancestor = self.parent.as_ref().map(|link| Arc::clone(&link.parent));
         while let Some(node) = ancestor {
             {
                 let state = node.state.lock().unwrap();
                 if state.success_sealed {
-                    return None;
+                    break;
                 }
-                if let Some(reason) = &state.reason {
-                    return Some(reason.clone());
+                if state.reason.is_some() || state.planning.is_some() {
+                    return Ancestors {
+                        reason: state.reason.clone(),
+                        planning: state.planning.clone(),
+                    };
                 }
             }
             ancestor = node.parent.as_ref().map(|link| Arc::clone(&link.parent));
         }
-        None
+        Ancestors::default()
+    }
+
+    /// Start one planning segment on the original root. Segments never nest.
+    pub(crate) fn begin_planning(&self, limit: PlanningTimeLimit) -> Result<(), crate::WorkError> {
+        let mut state = self.state.lock().unwrap();
+        if self.parent.is_some() || state.success_sealed || state.planning.is_some() {
+            return Err(crate::WorkError::Conflict);
+        }
+        if let Some(reason) = &state.reason {
+            return Err(crate::WorkError::Cancelled(reason.clone()));
+        }
+        let instant = Instant::now()
+            .checked_add(limit.duration)
+            .ok_or(crate::WorkError::ArithmeticOverflow)?;
+        state.planning = Some(PlanningDeadline { instant, limit });
+        Ok(())
+    }
+
+    /// End the segment. A limit reached by now decides the statement even when
+    /// planning itself completed, so the caller must propagate the reason.
+    pub(crate) fn finish_planning(&self) -> Option<CancellationReason> {
+        let mut state = self.state.lock().unwrap();
+        if state.reason.is_none()
+            && !state.success_sealed
+            && let Some((reason, at)) = self.earliest_expired(state.planning.as_ref())
+        {
+            state.decided_at = Some(at);
+            state.reason = Some(reason);
+        }
+        state.planning = None;
+        state.reason.clone()
+    }
+
+    /// The next instant at which this cell must be inspected again.
+    pub(crate) fn next_deadline(&self) -> Option<Instant> {
+        let planning = self
+            .state
+            .lock()
+            .unwrap()
+            .planning
+            .as_ref()
+            .map(|at| at.instant);
+        self.deadline().into_iter().chain(planning).min()
     }
 
     pub(crate) fn deadline(&self) -> Option<Instant> {
@@ -472,6 +596,13 @@ impl Cancellation {
             reclaim: Weak::new(),
         }
     }
+}
+
+/// What the nearest ancestor with a decision or a running segment holds.
+#[derive(Default)]
+struct Ancestors {
+    reason: Option<CancellationReason>,
+    planning: Option<PlanningDeadline>,
 }
 
 impl Drop for Cancellation {
@@ -559,7 +690,7 @@ impl CancellationView {
         let state = cell.state.lock().unwrap();
         !state.success_sealed
             && state.reason.is_none()
-            && cell.deadline().is_none_or(|at| Instant::now() < at)
+            && cell.earliest_expired(state.planning.as_ref()).is_none()
     }
 
     /// The original decision and monotonic time, even when the observer did
@@ -576,9 +707,7 @@ impl CancellationView {
                 state.decided_at.expect("recorded cancellation time"),
             ));
         }
-        cell.deadline()
-            .filter(|at| *at <= Instant::now())
-            .map(|at| (CancellationReason::DeadlineExceeded, at))
+        cell.earliest_expired(state.planning.as_ref())
     }
 
     /// Inspects the original cancellation without propagating it or waking

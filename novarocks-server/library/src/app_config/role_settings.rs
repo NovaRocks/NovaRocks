@@ -1201,6 +1201,32 @@ pub(crate) fn apply_query_settings(
         parse_duration("100d").expect("Trino run time default")
     };
 
+    let planning_key = "query.max-planning-time";
+    let planning_time = input.take_public(public_declaration(planning_key))?;
+    let planning_description = "Maximum time of one query planning segment";
+    let max_planning_time = if let Some(value) = &planning_time {
+        let duration = parse_duration(value.as_str())
+            .and_then(|duration| duration.round_millis().map(|_| duration))
+            .map_err(|_| {
+                invalid(
+                    input,
+                    value,
+                    "Expected a nonnegative planning duration representable in milliseconds",
+                )
+            })?;
+        public_record(
+            input,
+            planning_key,
+            value,
+            duration.canonical_text(),
+            planning_description,
+        );
+        duration
+    } else {
+        public_default(input, planning_key, "10m", planning_description);
+        parse_duration("10m").expect("Trino planning time default")
+    };
+
     let depth_key = "max-recursion-depth";
     let recursion = input.take_public(public_declaration(depth_key))?;
     let depth_description = "Maximum permitted recursive query depth";
@@ -1236,7 +1262,12 @@ pub(crate) fn apply_query_settings(
                 take_visibility(timeout.as_ref()),
                 take_visibility(recursion.as_ref()),
                 take_visibility(dynamic_filtering.as_ref()),
-            );
+            )
+            .with_query_max_planning_time(
+                max_planning_time,
+                take_visibility(planning_time.as_ref()),
+            )
+            .expect("a prepared planning time is representable in milliseconds");
 
     if let Some(value) = configured_distribution {
         let mode = value

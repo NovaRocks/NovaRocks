@@ -313,6 +313,9 @@ impl CoordinatorQuerySession {
                 Some(self.service.optimizer_query_mem_limit_bytes as f64);
         }
         statement.freeze_memory_limits(settings.cluster_memory_limits());
+        if let Some(limit) = settings.query_max_planning_time() {
+            statement.decision().freeze_planning_limit(limit.clone());
+        }
         let options = query_options_from_session_settings(&settings);
         let entered = (|| {
             let window = statement

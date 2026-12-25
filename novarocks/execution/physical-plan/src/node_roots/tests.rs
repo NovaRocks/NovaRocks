@@ -579,7 +579,7 @@ impl novarocks_scalar_types::PureCompileControl for Control {
 }
 #[test]
 fn actual_scan_unit_checks_residual_occurrence_and_ordinal() {
-    use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort, UnitLimits};
+    use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort};
     use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
     let mut parts = scan().into_parts();
     let node = parts.nodes.get_mut(&id()).unwrap();
@@ -604,9 +604,7 @@ fn actual_scan_unit_checks_residual_occurrence_and_ordinal() {
         },
     );
     node.output.columns = Box::new([v(0)]);
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let definition = builder.add(None, ty(), ExprKind::input(v(0))).unwrap();
     assert_eq!(
         builder

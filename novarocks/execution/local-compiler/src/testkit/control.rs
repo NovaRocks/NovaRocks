@@ -206,13 +206,7 @@ pub fn package(
                 expected_result_type: None,
             },
         )?;
-        draft.definition_control(
-            id,
-            DefinitionControl {
-                shape,
-                temporal_sources: None,
-            },
-        )?;
+        draft.definition_control(id, DefinitionControl { shape })?;
     }
     let root = builder.unit(project_node).unwrap().root(
         definition,
@@ -331,7 +325,6 @@ pub fn package(
                     context: invocation.context,
                     effects: token.call_contract().effects().clone(),
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             );
             ScopedExpressionEffects::primitive(
