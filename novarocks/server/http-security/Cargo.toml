@@ -31,10 +31,10 @@ url.workspace = true
 lru = "0.18"
 novarocks-cluster-types.workspace = true
 novarocks-http-access.workspace = true
+novarocks-java-pattern.workspace = true
 novarocks-memory.workspace = true
 novarocks-secret.workspace = true
 rand.workspace = true
-regex.workspace = true
 ring.workspace = true
 rustls = { workspace = true, features = ["tls12", "ring"] }
 rustls-webpki = { version = "0.103", default-features = false, features = ["ring", "std"] }

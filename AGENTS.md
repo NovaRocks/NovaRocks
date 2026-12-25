@@ -257,6 +257,15 @@ SQL client
   见 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 和
   [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md) 的纯核心分工。
 
+- `novarocks/config/java-pattern/src/{compiler,replacement}.rs`
+  用户映射、授权规则和资源组选择器共用的 Java 正则子集与替换文本。使用方在加载时用 `check_capture`
+  核对每个引用，不直接依赖 `regex`。见 [ADR-0394](docs/adr/ADR-0394-match-java-patterns-within-a-checked-subset.md)。
+
+- `novarocks/resource/file-resource-groups/src/lib.rs::FileConfiguration::parse`
+  把 Trino 资源组 JSON 解释为不可变的组模板和有序选择器，不读文件、不排队。
+  `novarocks-server/library/src/deployment_config/resource_groups.rs` 选文件并标明错误来源。
+  内容正确的文件目前仍拒绝启动，见 [ADR-0395](docs/adr/ADR-0395-interpret-resource-group-files-as-trino-does.md)。
+
 ### 4.2 SQL Frontend: Parse, Plan, Admit
 
 - `novarocks/sql/planner/src/system_table.rs` 与 `novarocks/query/statements/src/system_tables/**`
@@ -443,7 +452,7 @@ SQL client
   `CreateTaskRequest` 分开携带共享物理包与逐 Task 部署。接管与安装分别观察。
   `novarocks/execution/worker/src/worker_task_execution/catalog_authority.rs` 在 Provider I/O 前核对实际编译出的目录子集。
   `novarocks/server/coordinator/src/coordination/writer/splits.rs` 持有分配状态，每个源同时最多一个作业。
-  `novarocks/server/coordinator/src/query_execution/split_assignment/source.rs` 在作业里取批、量长度，关好源再交末批，见 [ADR-0394](docs/adr/ADR-0394-let-the-execution-writer-own-split-assignment.md)。
+  `novarocks/server/coordinator/src/query_execution/split_assignment/source.rs` 在作业里取批、量长度，关好源再交末批，见 [ADR-0396](docs/adr/ADR-0396-let-the-execution-writer-own-split-assignment.md)。
   同目录 `scheduler.rs` 按未取走的权重选址，各目标独立投递与封口，见 [ADR-0390](docs/adr/ADR-0390-place-splits-by-outstanding-weight-and-seal-targets-independently.md)。
   `novarocks/execution/kernel/src/connector/scan_queue.rs` 以入队前缀、封口和需求回答重放。
   `novarocks/coordination/attempt/src/port_projection.rs` 的 `worker_closure` 核对节点关闭回执。

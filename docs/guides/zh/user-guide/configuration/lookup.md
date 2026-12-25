@@ -107,7 +107,7 @@ for role in fe be1 be2 be3; do
 done
 ```
 
-某个角色没有输出时，对它单独运行原命令，去掉 jq 过滤，检查 `diagnostics` 中的文件名、行号、属性和原因。预检通过后按[升级与回退](../administration/lifecycle.md)重启，确认预期节点全部符合调度条件，再用当前连接和实际表验证变化。
+某个角色没有输出时，对它单独运行原命令，去掉 jq 过滤，检查 `diagnostics` 中的文件名、行号、属性和原因。错误位于该属性选中的另一份文件时，`content` 给出文件内的位置：`path` 是 JSON 字段，如 `rules[1].pattern`，不能定位到字段时改用 `line` 和 `column`，`reason` 说明原因。资源组文件的错误另有 `file` 给出文件路径，路径来自敏感引用时省略。预检通过后按[升级与回退](../administration/lifecycle.md)重启，确认预期节点全部符合调度条件，再用当前连接和实际表验证变化。
 
 ## 从键名核对配置
 

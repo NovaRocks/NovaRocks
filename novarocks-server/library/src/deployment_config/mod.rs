@@ -32,6 +32,7 @@ mod impact;
 mod plugins;
 mod report;
 mod resource;
+mod resource_groups;
 pub(crate) use resource::protection_request;
 mod role_directory;
 mod value;
@@ -54,9 +55,9 @@ pub use declarations::{
 };
 pub(crate) use report::LauncherOverride;
 pub use report::{
-    DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose, Impact, PluginReport,
-    PluginState, PropertiesFailure, PropertyDefault, PropertyReport, PropertyStatus, ReferenceUse,
-    RuntimeState, Source,
+    ContentOrigin, DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose, Impact,
+    PluginReport, PluginState, PropertiesFailure, PropertyDefault, PropertyReport, PropertyStatus,
+    ReferenceUse, RuntimeState, Source,
 };
 pub use resource::{
     CapacityBasis, ConstraintKind, ProtectionConstraint, ProtectionKey, ProtectionMetric,

@@ -42,6 +42,7 @@ use super::report::{
     Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose, Impact, PluginReport, PluginState,
     RuntimeState, Source,
 };
+use super::resource_groups;
 use super::role_directory::RoleDirectory;
 
 fn path_source(path: &Path) -> Source {
@@ -203,6 +204,9 @@ fn inspect_selected_role_plugin(
         Ok(None) => PluginState::Absent,
         Ok(Some(_)) if matches!(rule.impact, Impact::Observability | Impact::Performance) => {
             PluginState::ActiveNoEffect
+        }
+        Ok(Some(file)) if rule.id == "resource-groups" => {
+            return resource_groups::inspect(directory, file, &source);
         }
         Ok(Some(_)) => {
             return Err(directory.error(

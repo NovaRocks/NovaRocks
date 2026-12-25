@@ -36,9 +36,9 @@ use super::references::{EnvNamespaces, ReferenceShape, References, WholeReferenc
 use super::report::property_report;
 use super::value::ResolvedText;
 use super::{
-    DeclarationRegistry, DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose,
-    Policy, PropertyDeclaration, PropertyStatus, ReferenceUse, Roles, RuntimeState, Source,
-    node_properties, public_declaration, roles_include,
+    ContentOrigin, DeclarationRegistry, DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport,
+    FilePurpose, Policy, PropertyDeclaration, PropertyStatus, ReferenceUse, Roles, RuntimeState,
+    Source, node_properties, public_declaration, roles_include,
 };
 
 pub(crate) const DEFAULT_COORDINATOR_HINT: &str =
@@ -221,6 +221,11 @@ impl RolePath {
         } else {
             RuntimeState::Effective(self.path.to_string_lossy().into_owned())
         }
+    }
+
+    /// The path for a message, unless it comes from a sensitive reference.
+    pub(super) fn public_path(&self) -> Option<PathBuf> {
+        (!self.sensitive).then(|| self.path.clone())
     }
 
     pub(crate) fn read_optional(
@@ -531,6 +536,20 @@ impl RoleDirectory {
         failure
     }
 
+    /// Report an error inside the file or expression that `source` selects.
+    pub(crate) fn content_error(
+        &self,
+        source: &Source,
+        kind: DiagnosticKind,
+        basis: Option<&'static str>,
+        content: ContentOrigin,
+    ) -> Diagnostic {
+        Diagnostic {
+            content: Some(content),
+            ..self.error(source, kind, basis)
+        }
+    }
+
     pub(crate) fn loader_path(&self, value: &str) -> PathBuf {
         let path = Path::new(value);
         let path = path.strip_prefix(".").unwrap_or(path);
@@ -636,15 +655,17 @@ impl RoleDirectory {
         source: Source,
         raw: RawProperty,
     ) -> Result<RoleValue, Diagnostic> {
-        self.resolve(
-            key,
-            RoleEntry {
-                source,
-                raw,
-                metadata: None,
-            },
-            false,
-        )
+        self.resolve(key, plugin_entry(source, raw), false)
+    }
+
+    /// Read a plugin property that Trino consumes before resolving references.
+    pub(super) fn resolve_plugin_literal(
+        &mut self,
+        key: &str,
+        source: Source,
+        raw: RawProperty,
+    ) -> Result<RoleValue, Diagnostic> {
+        self.resolve(key, plugin_entry(source, raw), true)
     }
 
     fn resolve(
@@ -1130,7 +1151,16 @@ fn diagnostic(
         source: source.clone(),
         kind,
         basis,
+        content: None,
         defaulted_coordinator: false,
+    }
+}
+
+fn plugin_entry(source: Source, raw: RawProperty) -> RoleEntry {
+    RoleEntry {
+        source,
+        raw,
+        metadata: None,
     }
 }
 

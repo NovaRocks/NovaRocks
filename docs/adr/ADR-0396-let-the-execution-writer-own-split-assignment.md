@@ -1,5 +1,5 @@
 ---
-id: ADR-0394
+id: ADR-0396
 title: "Let the execution writer own split assignment"
 domain: [distributed-query-lifecycle]
 status: active
