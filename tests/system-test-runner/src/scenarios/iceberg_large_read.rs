@@ -196,7 +196,7 @@ impl Scenario for LargeRead {
             .map_err(|_| anyhow::anyhow!("large read fixture lock poisoned"))?;
         ensure!(slot.is_none(), "large read fixture already launched");
         let fixture = slot.insert(Fixture {
-            rest: IsolatedIcebergRestFixture::start_until(root, deadline)?,
+            rest: IsolatedIcebergRestFixture::start_with_spark_until(root, deadline)?,
             input: None,
         });
         let rest = &fixture.rest;

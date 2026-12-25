@@ -307,7 +307,7 @@ impl Scenario for RangeFunctional {
             .lock()
             .map_err(|_| anyhow::anyhow!("range fixture lock poisoned"))?;
         ensure!(slot.is_none(), "range fixture initialized twice");
-        let rest = IsolatedIcebergRestFixture::start_until(scenario_root, deadline)
+        let rest = IsolatedIcebergRestFixture::start_with_spark_until(scenario_root, deadline)
             .context("start private range fixture")?;
         // The runner can settle the private owner even if Spark or proxy setup fails.
         let fixture = slot.insert(LiveFixture {

@@ -387,6 +387,10 @@ pub(crate) fn validate_features(scenarios: &[Box<dyn Scenario>]) -> Result<()> {
             artifact_directories.insert(artifact_directory(name)),
             "System scenario {name} uses a shared artifact directory",
         );
+        anyhow::ensure!(
+            scenario.is_explicit_stage() || !scenario.declaration().fixture.uses_spark(),
+            "default System scenario {name} depends on Spark; assert the stored objects directly or make it explicit",
+        );
     }
     Ok(())
 }

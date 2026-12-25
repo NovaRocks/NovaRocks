@@ -120,7 +120,7 @@ impl Scenario for IcebergDeleteWarmConcurrent {
             slot.is_none(),
             "warm delete fixture launched more than once"
         );
-        let rest = IsolatedIcebergRestFixture::start_until(root, deadline)?;
+        let rest = IsolatedIcebergRestFixture::start_with_spark_until(root, deadline)?;
         let fixture = slot.insert(WarmFixture { rest, input: None });
         let rest = &fixture.rest;
         fs::write(

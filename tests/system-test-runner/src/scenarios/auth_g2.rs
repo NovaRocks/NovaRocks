@@ -244,6 +244,13 @@ impl AuthorizationScenario {
     fn case(&self) -> &str {
         self.name.split_once('/').unwrap().1
     }
+
+    fn needs_spark(&self) -> bool {
+        matches!(
+            self.case(),
+            "actions" | "metadata" | "change-window" | "view-functions"
+        )
+    }
 }
 
 impl Scenario for AuthorizationScenario {
@@ -290,16 +297,11 @@ impl Scenario for AuthorizationScenario {
             .with_programs(&["python3", "openssl"])
             .with_heavy(EXPLICIT_DISTRIBUTED)
             .with_environment(DOCKER_ENVIRONMENT)
-            .with_fixture(
-                if matches!(
-                    self.case(),
-                    "actions" | "metadata" | "change-window" | "view-functions"
-                ) {
-                    ScenarioFixture::PrivateRestWithSpark
-                } else {
-                    ScenarioFixture::PrivateRest
-                },
-            );
+            .with_fixture(if self.needs_spark() {
+                ScenarioFixture::PrivateRestWithSpark
+            } else {
+                ScenarioFixture::PrivateRest
+            });
         // Every mv-transition phase uses only the candidate deployment.
         if self.case() != "mv-transition" {
             d = d.with_references(&[ReferenceInput::TrinoImage]);
@@ -371,19 +373,27 @@ impl Scenario for AuthorizationScenario {
             server: None,
         });
         fixture.files = Some(tempfile::tempdir()?);
-        fixture.rest = Some(ManagedMvRestFixture::start_unbound(root, deadline)?);
+        fixture.rest = Some(if self.needs_spark() {
+            ManagedMvRestFixture::start_with_spark_unbound(root, deadline)?
+        } else {
+            ManagedMvRestFixture::start_unbound(root, deadline)?
+        });
         let rest = fixture.rest.as_ref().unwrap();
         let private = fixture.files.as_ref().unwrap().path().canonicalize()?;
         let lake = rest.rest_fixture();
         let endpoints = lake.endpoints();
         let identity = lake.static_s3_identity();
+        let spark = self
+            .needs_spark()
+            .then(|| lake.runtime_env_file())
+            .transpose()?;
         fs::write(
             private.join("fixture.json"),
             serde_json::to_vec(&json!({
                 "network":format!("{}_iceberg_net",endpoints.compose_project),
                 "warehouse":endpoints.rest_mv_warehouse,"rest":rest.rest_uri(),
                 "s3":rest.object_store_endpoint(),"access":identity.access_key_id,
-                "secret":identity.secret_access_key,"spark":lake.runtime_env_file()?,
+                "secret":identity.secret_access_key,"spark":spark,
                 "case":self.case(),
             }))?,
         )?;

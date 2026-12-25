@@ -454,7 +454,7 @@ impl Scenario for IcebergManifestPruning {
             .lock()
             .map_err(|_| anyhow::anyhow!("manifest fixture lock poisoned"))?;
         ensure!(slot.is_none(), "manifest fixture launched twice");
-        let rest = IsolatedIcebergRestFixture::start_until(root, deadline)?;
+        let rest = IsolatedIcebergRestFixture::start_with_spark_until(root, deadline)?;
         let fixture = slot.insert(Fixture {
             rest,
             deadline,

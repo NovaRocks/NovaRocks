@@ -90,6 +90,20 @@ impl ManagedMvRestFixture {
         Self::start_unbound_for_storage(scenario_root, deadline, true)
     }
 
+    /// The private services together with their Spark client.
+    pub(super) fn start_with_spark_unbound(
+        scenario_root: &Path,
+        deadline: std::time::Instant,
+    ) -> Result<Self> {
+        let rest = IsolatedIcebergRestFixture::start_with_spark_until(scenario_root, deadline)
+            .context("start private Iceberg REST, MinIO and Spark for managed MV")?;
+        Ok(Self {
+            rest,
+            view_storage: true,
+            recording: None,
+        })
+    }
+
     pub(super) fn start_stock_unbound(
         scenario_root: &Path,
         deadline: std::time::Instant,
@@ -204,24 +218,25 @@ impl ManagedMvRestFixture {
         child_environment
     }
 
-    pub(super) fn start_recorded(
+    /// Put a request recorder in front of this fixture's catalog and launch
+    /// the roles against the recorder.
+    pub(super) fn launch_recorded(
+        mut self,
         scenario_root: &Path,
         catalog: &str,
-        deadline: std::time::Instant,
     ) -> Result<(Self, ScenarioLaunchConfig)> {
-        let mut fixture = Self::start_unbound(scenario_root, deadline)?;
-        fixture.recording = Some(
+        self.recording = Some(
             novarocks_cluster_harness::recording_rest_catalog::RecordingRestCatalog::start(
-                fixture.rest_uri(),
+                self.rest_uri(),
             )?,
         );
-        let rest_uri = fixture
+        let rest_uri = self
             .recording
             .as_ref()
             .context("request recorder missing")?
             .uri();
-        let launch = fixture.static_launch(scenario_root, catalog, rest_uri)?;
-        Ok((fixture, launch))
+        let launch = self.static_launch(scenario_root, catalog, rest_uri)?;
+        Ok((self, launch))
     }
 
     pub(super) fn recorded_requests(

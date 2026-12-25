@@ -129,7 +129,9 @@ impl Checks {
             if let Some(profile) = private_profile(declaration.fixture) {
                 if matches!(
                     profile,
-                    PrivateRestInputs::Compose | PrivateRestInputs::Publication
+                    PrivateRestInputs::Compose
+                        | PrivateRestInputs::ComposeWithSpark
+                        | PrivateRestInputs::Publication
                 ) && !self.compose
                 {
                     self.input = "docker compose".into();
@@ -278,7 +280,8 @@ fn executable(path: &Path) -> bool {
 fn private_profile(fixture: ScenarioFixture) -> Option<PrivateRestInputs> {
     use ScenarioFixture::*;
     match fixture {
-        PrivateRest | PrivateRestWithSpark => Some(PrivateRestInputs::Compose),
+        PrivateRest => Some(PrivateRestInputs::Compose),
+        PrivateRestWithSpark => Some(PrivateRestInputs::ComposeWithSpark),
         PrivateLocalWarehouseRest | PublishedDatasetWithPrivateLocalWarehouseRest => {
             Some(PrivateRestInputs::Local)
         }

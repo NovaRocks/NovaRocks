@@ -163,9 +163,12 @@ impl Scenario for Documents {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(match self.kind {
+                Kind::Expiry => ScenarioFixture::PrivateRestWithSpark,
+                Kind::Consistent | Kind::Keyed => ScenarioFixture::PrivateRest,
+            })
             .with_programs(if matches!(self.kind, Kind::Expiry) {
-                &["bash", "python3"]
+                &["python3"]
             } else {
                 &[]
             })
@@ -188,8 +191,11 @@ impl Scenario for Documents {
         true
     }
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) =
-            ManagedMvRestFixture::start_recorded(root, self.catalog(), deadline)?;
+        let start = match self.kind {
+            Kind::Expiry => ManagedMvRestFixture::start_with_spark_unbound,
+            Kind::Consistent | Kind::Keyed => ManagedMvRestFixture::start_unbound,
+        };
+        let (fixture, mut launch) = start(root, deadline)?.launch_recorded(root, self.catalog())?;
         if matches!(self.kind, Kind::Consistent) {
             install_document_diagnostics(root, &mut launch)?;
         }
