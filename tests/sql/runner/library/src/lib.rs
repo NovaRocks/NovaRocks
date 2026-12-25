@@ -44,7 +44,6 @@ mod parser;
 mod preconfigured_catalogs;
 mod publication_catalog;
 mod publication_service;
-mod query_stats_contract;
 #[cfg(test)]
 mod reference_binding;
 mod results;
@@ -11104,7 +11103,7 @@ mod tests {
         assert_eq!(crate::explain_contains_target_body("SELECT 1"), "SELECT 1");
         assert_eq!(
             crate::explain_contains_target_body(
-                "EXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 1"
+                "EXPLAIN WITH SESSION novarocks_explain_detail='NORMAL' SELECT 1"
             ),
             "WITH SESSION novarocks_explain_detail='VERBOSE' SELECT 1"
         );

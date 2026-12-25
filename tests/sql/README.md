@@ -111,6 +111,23 @@ CREATE TABLE ${case_db}.missing_name AS SELECT CAST(1 AS integer);
 
 verify、record 与 conversion 共用同一判定和 `expected_error` oracle。执行调用返回本次所有 attempt／statement 的实际提交、完成、typed result 与失败；后续查询不改写前次事实。普通多语句 conversion 仍保留成功 suffix 与全部失败，基础设施失败停止普通后继；多个错误不能被首个匹配错误变成通过。解析与 HTTP 边界回归属于原 runner 常规 Rust 测试，复用其本地独占 peer 与退出 owner，不需额外 fixture。
 
+## 计划中的估算行
+
+结果文件保存整段计划时，runner 把 `Estimates` 和 `Reorder joins cost` 两种行里的字节数和成本换成占位符，保留行数和 `?`。这些数字随数据文件的列宽和计价节点数变化，与计划是否正确无关。
+
+```text
+Estimates: {rows: 1000 (<SIZE>), cpu: <COST>, memory: <COST>, network: ?}
+```
+
+录制和比较都会替换本次输出，不会改动已有的结果文件。整行不符合格式时原样保留，比较因此失败。`@explain_contains` 和 `@result_contains` 检查替换前的文本，可以断言具体数字。
+
+```sql
+-- @exact_explain_estimates=true
+EXPLAIN SELECT k FROM ${case_db}.fixed_width;
+```
+
+`@exact_explain_estimates=true` 关闭替换，结果文件保存真实数字。只用于所有列都定长、并且固定了 `cost_estimation_worker_count` 的用例。目前由 `optimizer/cost_model_explain` 使用。
+
 ## Trino 更新计数断言
 
 ```sql
