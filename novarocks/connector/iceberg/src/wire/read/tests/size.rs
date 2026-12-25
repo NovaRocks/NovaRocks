@@ -109,11 +109,7 @@ fn read_split(split: IcebergReadSplit) -> (IcebergReadSplit, ConnectorDecodeLedg
     (decoded, ledger)
 }
 
-fn data(
-    schema: &TableSchema,
-    deletes: Vec<IcebergDeleteFile>,
-    partition_data_json: String,
-) -> IcebergReadSplit {
+fn data(deletes: Vec<IcebergDeleteFile>, partition_data_json: String) -> IcebergReadSplit {
     IcebergReadSplit::Data(
         IcebergSplit::try_new(IcebergSplitParams {
             path: "s3://warehouse/events/data.parquet".into(),
@@ -123,7 +119,6 @@ fn data(
             file_record_count: 1,
             file_format: IcebergFileFormat::Parquet,
             partition_spec_id: 0,
-            read_domain: crate::delete_semantics::test_read_domain(schema, &specs(1), 11),
             partition_data_json,
             deletes: deletes.into(),
             file_statistics_domain: TupleDomain::all(),
@@ -160,21 +155,10 @@ fn delete(index: i32, fields: i32, partition_data_json: String) -> IcebergDelete
 
 #[test]
 fn packed_equality_fields_exceed_one_million_items_and_preserve_each_id() {
-    let schema = TableSchema::builder()
-        .with_fields((1..=5001).map(|id| {
-            Arc::new(NestedField::required(
-                id,
-                format!("f{id}"),
-                Type::Primitive(PrimitiveType::Long),
-            ))
-        }))
-        .build()
-        .unwrap();
     let deletes = (0..200)
         .map(|id| delete(id, 5001, partition_json()))
         .collect();
-    let (IcebergReadSplit::Data(split), ledger) =
-        read_split(data(&schema, deletes, partition_json()))
+    let (IcebergReadSplit::Data(split), ledger) = read_split(data(deletes, partition_json()))
     else {
         panic!("data split")
     };
@@ -265,14 +249,12 @@ fn ordinary_split_and_manifest_preserve_large_schema_and_partition_json() {
     let schema = wide_schema();
     let partition = format!("{}{}", partition_json(), " ".repeat(9 << 20));
     let (IcebergReadSplit::Data(split), ledger) = read_split(data(
-        &schema,
         vec![delete(1, 1, partition.clone())],
         partition.clone(),
     )) else {
         panic!("data split")
     };
     assert!(ledger.raw_bytes() > 16 << 20);
-    assert_eq!(split.read_domain().endpoint().schema().unwrap(), schema);
     assert_eq!(split.partition_data_json(), partition);
     assert_eq!(
         split
@@ -364,10 +346,6 @@ fn change_window_both_domains_and_column_comment_keep_the_large_schema() {
 
 #[test]
 fn complete_window_preserves_long_delete_fields_and_rejects_conflicting_to() {
-    let schema = crate::typed_read::split::tests::read_domain()
-        .endpoint()
-        .schema()
-        .unwrap();
     let partition = format!("{}{}", partition_json(), " ".repeat(16_384));
     let target = format!("s3://warehouse/{}", "x".repeat(8192));
     let make_delete = |path: &str| {
@@ -392,7 +370,7 @@ fn complete_window_preserves_long_delete_fields_and_rejects_conflicting_to() {
     };
     let from = make_delete("from.parquet");
     let to = make_delete("next.parquet");
-    let IcebergReadSplit::Data(data) = data(&schema, vec![to.clone()], partition_json()) else {
+    let IcebergReadSplit::Data(data) = data(vec![to.clone()], partition_json()) else {
         unreachable!()
     };
     let mut raw = data.to_proto().unwrap();

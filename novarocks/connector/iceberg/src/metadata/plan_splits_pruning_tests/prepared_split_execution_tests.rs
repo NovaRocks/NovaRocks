@@ -106,11 +106,10 @@ fn change_window_entries_emit_every_expected_range_through_the_natural_final_bat
                     }
                 };
                 let data = split.data();
-                assert_eq!(data.read_domain(), domain, "{variant} endpoint domain");
                 (
                     variant,
                     data.path().rsplit('/').next().unwrap().to_owned(),
-                    data.read_domain().endpoint().snapshot_id(),
+                    domain.endpoint().snapshot_id(),
                     data.start(),
                     data.length(),
                 )

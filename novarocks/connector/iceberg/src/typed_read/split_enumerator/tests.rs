@@ -1271,7 +1271,7 @@ fn same_commit_added_data_keeps_its_dv_in_the_to_closure() {
 }
 
 #[test]
-fn removed_file_retains_its_complete_from_closure_and_domain() {
+fn removed_file_retains_its_complete_from_closure() {
     let plan = window_plan(
         vec![endpoint_file(
             "removed",
@@ -1284,7 +1284,6 @@ fn removed_file_retains_its_complete_from_closure_and_domain() {
         panic!("removed")
     };
     assert_eq!(rows.data().deletes().len(), 1);
-    assert_eq!(rows.data().read_domain().endpoint().snapshot_id(), 10);
 }
 #[test]
 fn overlapping_position_and_equality_deletes_have_one_complete_difference() {
@@ -1305,7 +1304,6 @@ fn overlapping_position_and_equality_deletes_have_one_complete_difference() {
     };
     assert!(rows.from_deletes().is_empty());
     assert_eq!(rows.to_deletes().len(), 2);
-    assert_eq!(rows.data().read_domain().endpoint().snapshot_id(), 20);
 }
 #[test]
 fn same_puffin_path_different_blobs_do_not_skip_endpoint_difference() {

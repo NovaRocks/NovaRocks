@@ -120,7 +120,7 @@ impl Fixture {
         self._runtime.block_on(self.manager.open_split(
             split,
             table_schema,
-            &DeleteDomainBindings::Single(split.read_domain().clone()),
+            &DeleteDomainBindings::Single(domain(1)),
             mode,
         ))
     }
@@ -407,7 +407,6 @@ fn split_range(
     deletes: Vec<IcebergDeleteFile>,
 ) -> IcebergSplit {
     IcebergSplit::try_new(IcebergSplitParams {
-        read_domain: domain(1),
         path: path.to_string(),
         start,
         length,
@@ -724,7 +723,7 @@ fn equality_keys_and_hidden_columns_follow_the_table_schema_order() {
     let preview = DeleteManager::preview_hidden_columns(
         &split,
         &schema,
-        &DeleteDomainBindings::Single(split.read_domain().clone()),
+        &DeleteDomainBindings::Single(domain(1)),
         &DeleteEvaluationMode::ExcludeDeleted,
     )
     .expect("preview equality columns");
@@ -822,7 +821,7 @@ fn a_page_whose_positions_do_not_match_its_rows_is_corrupt_data() {
 
 // --------------------------------------------------- change-window reverse
 #[test]
-fn forged_equal_sequence_equality_and_domain_mismatch_reject_without_io() {
+fn forged_equal_sequence_equality_and_endpoint_mismatch_reject_without_io() {
     let fixture = Fixture::new();
     let path = fixture.path("equality.parquet");
     write_equality_delete_parquet(&path, 1, "id", &[2]);
@@ -852,7 +851,10 @@ fn forged_equal_sequence_equality_and_domain_mismatch_reject_without_io() {
             .block_on(fixture.manager.open_split(
                 &split,
                 &table_schema(),
-                &DeleteDomainBindings::Single(domain(2)),
+                &DeleteDomainBindings::Window {
+                    from: domain(1),
+                    to: domain(2),
+                },
                 DeleteEvaluationMode::ExcludeDeleted
             ))
             .is_err()
@@ -960,10 +962,6 @@ fn endpoint_unions_are_isolated_and_actual_reappearance_is_rejected() {
         from: domain(1),
         to: domain(2),
     };
-    let closure = |snapshot, deletes: Vec<IcebergDeleteFile>| EndpointDeleteClosure {
-        read_domain: domain(snapshot),
-        deletes: deletes.into(),
-    };
     let removed = fixture
         ._runtime
         .block_on(fixture.manager.open_split(
@@ -971,8 +969,8 @@ fn endpoint_unions_are_isolated_and_actual_reappearance_is_rejected() {
             &table_schema(),
             &bindings,
             DeleteEvaluationMode::VisibleDifference {
-                from: closure(1, Vec::new()),
-                to: closure(2, vec![delete.clone()]),
+                from: [].into(),
+                to: [delete.clone()].into(),
             },
         ))
         .unwrap();
@@ -989,8 +987,8 @@ fn endpoint_unions_are_isolated_and_actual_reappearance_is_rejected() {
             &table_schema(),
             &bindings,
             DeleteEvaluationMode::VisibleDifference {
-                from: closure(1, vec![delete]),
-                to: closure(2, Vec::new()),
+                from: [delete].into(),
+                to: [].into(),
             },
         ))
         .unwrap();
@@ -1078,7 +1076,6 @@ fn split_prebinds_alias_projection_once_for_global_partition_and_both_endpoints(
     let mut dto = split_of(DATA_FILE, Some(1), vec![global.clone(), local.clone()])
         .to_proto()
         .unwrap();
-    dto.read_domain = Some(super::super::split::encode_read_domain(&to));
     dto.partition_spec_id = 1;
     dto.partition_data_json = partition;
     let split = IcebergSplit::from_proto(&dto, SplitWeight::STANDARD, None).unwrap();
@@ -1121,7 +1118,6 @@ fn split_prebinds_alias_projection_once_for_global_partition_and_both_endpoints(
         (2, 6, 1, 3)
     );
     let mut window_dto = dto.clone();
-    window_dto.read_domain = Some(super::super::split::encode_read_domain(&from));
     window_dto.deletes = vec![global.to_proto()];
     let window_split = IcebergSplit::from_proto(&window_dto, SplitWeight::STANDARD, None).unwrap();
     let difference = fixture
@@ -1129,19 +1125,10 @@ fn split_prebinds_alias_projection_once_for_global_partition_and_both_endpoints(
         .block_on(fixture.manager.open_split(
             &window_split,
             &schema,
-            &DeleteDomainBindings::Window {
-                from: from.clone(),
-                to: to.clone(),
-            },
+            &DeleteDomainBindings::Window { from, to },
             DeleteEvaluationMode::VisibleDifference {
-                from: EndpointDeleteClosure {
-                    read_domain: from,
-                    deletes: vec![global.clone()].into(),
-                },
-                to: EndpointDeleteClosure {
-                    read_domain: to,
-                    deletes: vec![global, local].into(),
-                },
+                from: [global.clone()].into(),
+                to: [global, local].into(),
             },
         ))
         .unwrap();
@@ -1219,32 +1206,18 @@ fn manager_and_endpoint_cost_matrix_retains_and_releases_exact_owners() {
                     };
                     let from = pinned(1);
                     let to = pinned(2);
-                    let mut dto = split_of(DATA_FILE, Some(1), vec![delete.clone()])
-                        .to_proto()
-                        .unwrap();
-                    dto.read_domain = Some(super::super::split::encode_read_domain(&from));
-                    let split =
-                        IcebergSplit::from_proto(&dto, SplitWeight::STANDARD, None).unwrap();
+                    let split = split_of(DATA_FILE, Some(1), vec![delete.clone()]);
                     let (bindings, mode) = if endpoints == 1 {
                         (
-                            DeleteDomainBindings::Single(from.clone()),
+                            DeleteDomainBindings::Single(from),
                             DeleteEvaluationMode::ExcludeDeleted,
                         )
                     } else {
                         (
-                            DeleteDomainBindings::Window {
-                                from: from.clone(),
-                                to: to.clone(),
-                            },
+                            DeleteDomainBindings::Window { from, to },
                             DeleteEvaluationMode::VisibleDifference {
-                                from: EndpointDeleteClosure {
-                                    read_domain: from,
-                                    deletes: vec![delete.clone()].into(),
-                                },
-                                to: EndpointDeleteClosure {
-                                    read_domain: to,
-                                    deletes: vec![delete.clone()].into(),
-                                },
+                                from: [delete.clone()].into(),
+                                to: [delete.clone()].into(),
                             },
                         )
                     };

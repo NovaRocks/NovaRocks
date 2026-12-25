@@ -54,7 +54,7 @@ fn ordinary_table_selects_files_in_one_manifest_before_range_expansion() {
         )
         .unwrap()
         .with_static_manifest_pruning();
-        let (request, filter) = selection.request(&adapter, session.clone(), &handle);
+        let (request, filter) = selection.request(&adapter, session.clone(), &handle, 77);
         let mut owner = None;
         let source = executor.block_on(adapter.get_splits(request, &mut owner));
         assert!(owner.is_none());
@@ -62,7 +62,7 @@ fn ordinary_table_selects_files_in_one_manifest_before_range_expansion() {
     };
     for selection in CASES {
         let (mut source, filter) = open(selection, None).unwrap();
-        selection.check(&adapter, source.as_mut(), &filter, metadata.location(), 77);
+        selection.check(&adapter, source.as_mut(), &filter, metadata.location());
         source.close().unwrap();
     }
     for paths in [vec![], vec!["memory:///table/data/M.parquet"]] {

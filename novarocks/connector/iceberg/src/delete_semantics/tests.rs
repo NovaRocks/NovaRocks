@@ -977,18 +977,12 @@ fn exact_set_identity_survives_hash_collisions_and_separates_applications() {
 }
 
 #[test]
-fn normalized_admission_rejects_wrong_domain_scope_sequence_and_mixed_position_shape() {
+fn normalized_admission_rejects_wrong_scope_sequence_and_mixed_position_shape() {
     let data = data("d", 2, 1, Some(1));
     let good = equality("e", 3, 1, Some(1));
-    assert_eq!(
-        validate_normalized_closure(&domain(20), domain(21), &data, [good.clone()])
-            .unwrap_err()
-            .kind,
-        DeleteSemanticsErrorKind::DomainMismatch
-    );
     for invalid in [equality("e", 2, 1, Some(1)), equality("e", 3, 1, Some(2))] {
         assert_eq!(
-            validate_normalized_closure(&domain(20), domain(20), &data, [invalid])
+            validate_normalized_closure(&domain(20), &data, [invalid])
                 .unwrap_err()
                 .kind,
             DeleteSemanticsErrorKind::InvalidClosure
@@ -1001,14 +995,14 @@ fn normalized_admission_rejects_wrong_domain_scope_sequence_and_mixed_position_s
         DeleteKind::Position { exact_target: None },
     );
     assert_eq!(
-        validate_normalized_closure(&domain(20), domain(20), &data, [dv("v", "d", 2), position])
+        validate_normalized_closure(&domain(20), &data, [dv("v", "d", 2), position])
             .unwrap_err()
             .kind,
         DeleteSemanticsErrorKind::InvalidClosure
     );
     let dv = dv("v", "d", 2);
     assert!(matches!(
-        validate_normalized_closure(&domain(20), domain(20), &data, [dv.clone(), dv, good])
+        validate_normalized_closure(&domain(20), &data, [dv.clone(), dv, good])
             .unwrap()
             .position,
         ValidatedPositionSource::OneDv(_)
@@ -1030,7 +1024,7 @@ fn pinned_domain_rejects_a_made_up_global_scope_spec() {
         DeleteSemanticsErrorKind::InvalidPartition
     );
     assert_eq!(
-        validate_normalized_closure(&domain(20), domain(20), &data("d", 2, 1, Some(1)), [delete])
+        validate_normalized_closure(&domain(20), &data("d", 2, 1, Some(1)), [delete])
             .unwrap_err()
             .kind,
         DeleteSemanticsErrorKind::InvalidPartition

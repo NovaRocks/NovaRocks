@@ -433,14 +433,7 @@ impl SplitOptions {
 }
 
 fn build_split(name: &str, options: SplitOptions) -> IcebergSplit {
-    build_split_of(&iceberg_schema(), name, options)
-}
-
-fn build_split_of(schema: &IcebergSchema, name: &str, options: SplitOptions) -> IcebergSplit {
-    let partitioned = options.partition_data_json != r#"{"version":1,"values":[]}"#;
-    let handle = table_handle(schema, partitioned);
     IcebergSplit::try_new(IcebergSplitParams {
-        read_domain: Arc::clone(handle.read_domain().expect("fixture domain")),
         path: name.to_owned(),
         start: options.start,
         length: options.length,

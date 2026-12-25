@@ -2437,7 +2437,6 @@ fn encode_split_deletes(
 
 fn encode_data_split(value: &IcebergSplit) -> Result<dto::IcebergSplit, ConnectorCodecError> {
     Ok(dto::IcebergSplit {
-        read_domain: Some(encode_read_domain(value.read_domain())),
         path: value.path().to_string(),
         start: value.start(),
         length: value.length(),
@@ -2465,17 +2464,6 @@ fn decode_data_split(
     let result = (|| {
         {
             let opaque_arguments = (IcebergSplitParams {
-                read_domain: decode_read_domain_observed(
-                    raw.read_domain.as_ref().ok_or_else(|| {
-                        codec_error(
-                            "iceberg_split.read_domain",
-                            ConnectorCodecErrorKind::MissingField,
-                            "Iceberg split requires its domain",
-                        )
-                    })?,
-                    context,
-                    "iceberg_split.read_domain",
-                )?,
                 path: copy_string(&raw.path, context)?,
                 start: raw.start,
                 length: raw.length,

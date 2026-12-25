@@ -368,7 +368,8 @@ message IcebergDeleteFile {
 }
 
 message IcebergSplit {
-  optional IcebergReadDomain read_domain = 14;
+  reserved 14;
+  reserved "read_domain";
   string path = 1;
   int64 start = 2;
   int64 length = 3;

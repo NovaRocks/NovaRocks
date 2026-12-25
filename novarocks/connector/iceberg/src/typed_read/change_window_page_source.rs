@@ -48,7 +48,7 @@ use super::change_window::{
     change_op_column_handle,
 };
 use super::column_handle::{IcebergColumnHandle, invalid, unsupported};
-use super::delete_manager::{DeleteEvaluationMode, DeleteManager, EndpointDeleteClosure};
+use super::delete_manager::{DeleteEvaluationMode, DeleteManager};
 use super::output::{OutputProjection, OutputSlot as ScanOutputSlot};
 use super::page_source::{
     IcebergDynamicFilter, IcebergPageSourceRequest, IcebergReadRelation, ParquetFooterCache,
@@ -122,7 +122,7 @@ impl ChangeWindowRead {
                     matches!(split, IcebergChangeSplit::DeletedDataFileRows(_)),
                 )?,
             },
-            delete_mode: delete_mode_of(split, request.handle)?,
+            delete_mode: delete_mode_of(split)?,
             output: {
                 let sign: ArrayRef = Arc::new(Int32Array::from(vec![i32::from(split.change_op())]));
                 OutputProjection(
@@ -175,10 +175,7 @@ fn data_request<'a>(
 /// removed. Leaving that out would emit rows that were invisible at both
 /// endpoints, which is exactly the double counting the set-difference contract
 /// exists to prevent.
-fn delete_mode_of(
-    split: &IcebergChangeSplit,
-    handle: &IcebergChangeWindowHandle,
-) -> Result<DeleteEvaluationMode, ConnectorError> {
+fn delete_mode_of(split: &IcebergChangeSplit) -> Result<DeleteEvaluationMode, ConnectorError> {
     match split {
         IcebergChangeSplit::AddedRows(rows) => {
             if !rows.restricted_row_ids().is_empty() {
@@ -197,14 +194,8 @@ fn delete_mode_of(
         }
         IcebergChangeSplit::VisibilityDifference(rows) => {
             Ok(DeleteEvaluationMode::VisibleDifference {
-                from: EndpointDeleteClosure {
-                    read_domain: handle.from_read_domain().clone(),
-                    deletes: rows.from_deletes().decoded_members()?,
-                },
-                to: EndpointDeleteClosure {
-                    read_domain: handle.to_read_domain().clone(),
-                    deletes: rows.to_deletes().decoded_members()?,
-                },
+                from: rows.from_deletes().decoded_members()?,
+                to: rows.to_deletes().decoded_members()?,
             })
         }
         IcebergChangeSplit::DeletedDataFileRows(_) => Ok(DeleteEvaluationMode::ExcludeDeleted),

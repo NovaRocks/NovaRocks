@@ -306,25 +306,10 @@ impl Fixture {
 
     fn data_split_in_format(
         &self,
-        deletes: Vec<IcebergDeleteFile>,
-        file_format: IcebergFileFormat,
-    ) -> IcebergSplit {
-        self.data_split_at(deletes, file_format, 12)
-    }
-
-    fn data_split_at(
-        &self,
         deletes: impl Into<crate::typed_read::split::IcebergSplitDeletes>,
         file_format: IcebergFileFormat,
-        snapshot: i64,
     ) -> IcebergSplit {
-        let schema = iceberg_schema();
         IcebergSplit::try_new(IcebergSplitParams {
-            read_domain: crate::delete_semantics::test_read_domain(
-                &schema,
-                &[PartitionSpec::unpartition_spec()],
-                snapshot,
-            ),
             path: self.data_file(),
             start: 0,
             length: self.data_file_size as i64,
@@ -759,12 +744,7 @@ fn difference(
 }
 fn removed(fixture: &Fixture, from: Vec<IcebergDeleteFile>) -> IcebergChangeSplit {
     IcebergChangeSplit::DeletedDataFileRows(
-        IcebergDeletedDataFileRows::try_new(fixture.data_split_at(
-            from,
-            IcebergFileFormat::Parquet,
-            11,
-        ))
-        .unwrap(),
+        IcebergDeletedDataFileRows::try_new(fixture.data_split(from)).unwrap(),
     )
 }
 #[test]

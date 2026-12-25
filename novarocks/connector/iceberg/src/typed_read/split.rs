@@ -751,7 +751,6 @@ impl<'a> IntoIterator for &'a IcebergSplitDeletes {
 /// The exact facts one Iceberg data split carries.
 #[derive(Clone, Debug)]
 pub struct IcebergSplitParams {
-    pub read_domain: Arc<ReadDomain>,
     pub path: String,
     pub start: i64,
     pub length: i64,
@@ -774,7 +773,6 @@ pub struct IcebergSplitParams {
 /// One byte range of one Iceberg data file.
 #[derive(Clone, Debug)]
 pub struct IcebergSplit {
-    read_domain: Arc<ReadDomain>,
     path: Arc<str>,
     start: i64,
     length: i64,
@@ -796,7 +794,6 @@ pub struct IcebergSplit {
 impl IcebergSplit {
     pub fn try_new(params: IcebergSplitParams) -> Result<Self, ConnectorError> {
         let IcebergSplitParams {
-            read_domain,
             path,
             start,
             length,
@@ -855,7 +852,6 @@ impl IcebergSplit {
         }
 
         let mut split = Self {
-            read_domain,
             path: Arc::from(path.as_str()),
             start,
             length,
@@ -875,10 +871,6 @@ impl IcebergSplit {
         };
         split.retained_size_in_bytes = split.compute_retained_size_in_bytes();
         Ok(split)
-    }
-
-    pub fn read_domain(&self) -> &Arc<ReadDomain> {
-        &self.read_domain
     }
 
     pub(super) fn path_arc(&self) -> Arc<str> {
@@ -944,7 +936,6 @@ impl IcebergSplit {
 
     fn compute_retained_size_in_bytes(&self) -> u64 {
         let mut retained = size_of::<Self>()
-            + self.read_domain.expanded_descriptor_bytes()
             + self.path.len()
             + self.partition_data_json.len()
             + self.affinity_key.as_ref().map_or(0, |key| key.len())
@@ -978,7 +969,6 @@ impl IcebergSplit {
 
     pub fn to_proto(&self) -> Result<dto::IcebergSplit, ConnectorError> {
         Ok(dto::IcebergSplit {
-            read_domain: Some(encode_read_domain(&self.read_domain)),
             path: self.path.to_string(),
             start: self.start,
             length: self.length,
@@ -1017,11 +1007,6 @@ impl IcebergSplit {
             .ok_or_else(|| invalid("iceberg split requires a file statistics domain"))?;
 
         Self::try_new(IcebergSplitParams {
-            read_domain: decode_read_domain(
-                raw.read_domain
-                    .as_ref()
-                    .ok_or_else(|| invalid("Iceberg split requires its read domain"))?,
-            )?,
             path: raw.path.clone(),
             start: raw.start,
             length: raw.length,
@@ -1214,7 +1199,6 @@ pub(crate) mod tests {
 
     fn split_params(path: &str, start: i64, length: i64, file_size: i64) -> IcebergSplitParams {
         IcebergSplitParams {
-            read_domain: read_domain(),
             path: path.to_string(),
             start,
             length,
@@ -1377,7 +1361,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn domain_charge_covers_full_private_binding_and_survives_planned_wire_roundtrip() {
+    fn a_split_costs_the_same_however_wide_its_table_is() {
         use crate::delete_semantics::*;
         use crate::iceberg::spec::{NestedField, PrimitiveType, Struct, Transform, Type};
         use prost::Message;
@@ -1449,49 +1433,34 @@ pub(crate) mod tests {
                 .unwrap()
                 .load_view(StatisticsPolicy::Disabled);
             let mut params = split_params("data.parquet", 0, 128, 128);
-            params.read_domain = domain;
             params.partition_data_json = data.partition().to_json_string();
             params.deletes = IcebergSplitDeletes::Planned(view);
             IcebergSplit::try_new(params).unwrap()
         }
         let short = split_with_binding("short");
         let long = split_with_binding(&"x".repeat(2048));
-        assert!(
-            long.retained_size_in_bytes() > short.retained_size_in_bytes() + 8_000,
-            "schema, spec, result-type and metadata strings all contribute to the expanded charge"
+        // The schema and its partition specs travel once, with the scan's handle.
+        assert_eq!(
+            short.to_proto().unwrap().encoded_len(),
+            long.to_proto().unwrap().encoded_len()
+        );
+        assert_eq!(
+            short.retained_size_in_bytes(),
+            long.retained_size_in_bytes()
         );
         for planned in [short, long] {
-            let encoded = planned.to_proto().unwrap();
-            assert_eq!(
-                encoded
-                    .read_domain
-                    .as_ref()
-                    .unwrap()
-                    .partition_type_jsons
-                    .len(),
-                2
-            );
-            let bytes = encoded.encode_to_vec();
-            let decoded_dto = dto::IcebergSplit::decode(bytes.as_slice()).unwrap();
+            let bytes = planned.to_proto().unwrap().encode_to_vec();
             let decoded = IcebergSplit::from_proto(
-                &decoded_dto,
+                &dto::IcebergSplit::decode(bytes.as_slice()).unwrap(),
                 planned.split_weight(),
                 planned.affinity_key().map(str::to_owned),
             )
             .unwrap();
             assert!(matches!(decoded.deletes(), IcebergSplitDeletes::Decoded(_)));
-            assert_eq!(planned.read_domain(), decoded.read_domain());
             assert_eq!(
                 planned.retained_size_in_bytes(),
                 decoded.retained_size_in_bytes()
             );
-            assert!(
-                planned.retained_size_in_bytes()
-                    >= encoded.read_domain.as_ref().unwrap().encoded_len() as u64
-            );
-            let charge = planned.retained_size_in_bytes();
-            let _shared = vec![planned.read_domain().clone(); 32];
-            assert_eq!(planned.clone().retained_size_in_bytes(), charge);
         }
     }
 

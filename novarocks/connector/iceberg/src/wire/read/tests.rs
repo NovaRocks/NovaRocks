@@ -234,7 +234,6 @@ fn split_round_trip_cross_checks_public_scheduling_facts() {
             file_record_count: 1,
             file_format: IcebergFileFormat::Parquet,
             partition_spec_id: 0,
-            read_domain: crate::typed_read::split::tests::read_domain(),
             partition_data_json: crate::typed_read::split::tests::partition_json(),
             deletes: vec![].into(),
             file_statistics_domain: TupleDomain::all(),
@@ -285,7 +284,7 @@ fn split_round_trip_cross_checks_public_scheduling_facts() {
 
 #[test]
 fn split_projection_preserves_long_identity_and_encodable_metric_sides() {
-    use crate::delete_semantics::{TypedPartition, test_read_domain};
+    use crate::delete_semantics::TypedPartition;
     use crate::iceberg::spec::{
         Literal, NestedField, PartitionSpec, PrimitiveType, Schema, Struct, Transform, Type,
     };
@@ -325,7 +324,6 @@ fn split_projection_preserves_long_identity_and_encodable_metric_sides() {
                 file_record_count: 1,
                 file_format: IcebergFileFormat::Parquet,
                 partition_spec_id: spec.spec_id(),
-                read_domain: test_read_domain(&schema, std::slice::from_ref(&spec), 11),
                 partition_data_json: json.clone(),
                 deletes: vec![].into(),
                 file_statistics_domain: file_statistics_domain.clone(),
@@ -671,7 +669,6 @@ fn planned_suffix_wire_expansion_preserves_public_descriptor_charge() {
             .load_view(StatisticsPolicy::Disabled);
         let split = IcebergReadSplit::Data(
             IcebergSplit::try_new(IcebergSplitParams {
-                read_domain: domain.clone(),
                 path: data_path.to_string(),
                 start: 0,
                 length: 64,
@@ -722,11 +719,6 @@ fn planned_suffix_wire_expansion_preserves_public_descriptor_charge() {
             after.deletes().to_vec().unwrap()
         );
         assert!(matches!(after.deletes(), IcebergSplitDeletes::Decoded(_)));
-        assert_eq!(after.read_domain(), decoded_table.read_domain().unwrap());
-        assert_eq!(
-            after.read_domain().endpoint().schema_json(),
-            decoded_table.table_schema_json()
-        );
     }
 }
 
