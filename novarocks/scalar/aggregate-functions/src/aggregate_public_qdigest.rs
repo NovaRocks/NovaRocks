@@ -477,7 +477,7 @@ impl PreparedAggregateKernel for Kernel {
             [tag, 1, payload @ ..] if *tag == self.state_tag() => {
                 let merge = match self.operation {
                     Operation::Build => PublicQDigest::merge_partial,
-                    Operation::Merge => PublicQDigest::merge_public,
+                    Operation::Merge => PublicQDigest::combine_public,
                 };
                 merge(&mut state.value, payload, Arc::clone(&state.owner), control)
             }

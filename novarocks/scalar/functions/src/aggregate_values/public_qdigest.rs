@@ -217,13 +217,45 @@ impl PublicQDigest {
         Ok(())
     }
 
+    // Only decoding an internal exchange payload changes the failure class.
+    // Compatibility checks between two independently valid inputs remain data errors.
+    fn from_partial(
+        bytes: &[u8],
+        host: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Self, KernelFailure> {
+        Self::from_bytes(bytes, host, control).map_err(|error| {
+            if error.failure_fact().reason()
+                == novarocks_failure_types::kernel_reason::INVALID_QDIGEST
+            {
+                internal("corrupt QDigest phase state")
+            } else {
+                error
+            }
+        })
+    }
+
+    pub fn combine_public(
+        slot: &mut Option<Self>,
+        bytes: &[u8],
+        host: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<(), KernelFailure> {
+        Self::merge_input(
+            slot,
+            Self::from_partial(bytes, host, control)?,
+            true,
+            control,
+        )
+    }
+
     pub fn merge_partial(
         slot: &mut Option<Self>,
         bytes: &[u8],
         host: Arc<dyn AggregateStateAllocator>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<(), KernelFailure> {
-        let source = Self::from_bytes(bytes, host, control)?;
+        let source = Self::from_partial(bytes, host, control)?;
         if source.alpha != 0.0 {
             return Err(internal("qdigest_agg cannot merge a decaying state"));
         }

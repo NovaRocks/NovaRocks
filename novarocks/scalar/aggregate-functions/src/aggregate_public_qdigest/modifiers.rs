@@ -19,15 +19,15 @@
 //! FrameFold already supplies deduplicated, ordered positions for windows.
 
 use super::*;
-use crate::aggregate_window_adapter::tracked::{WindowChannel, compare_order};
 use allocator_api2::{boxed::Box as HostBox, vec::Vec as HostVec};
 use hashbrown::{HashSet, hash_map::DefaultHashBuilder};
 use novarocks_functions::aggregate_scalar::{
-    ScalarWork, StateRows, TrackedAggScalarValue, build_tracked_scalar_array,
+    ExtremaDirection, ScalarWork, StateRows, TrackedAggScalarValue,
     tracked_scalar_from_typed_array, tracked_scalar_heap_capacity,
 };
 use novarocks_functions::position_order::stable_positions;
 use novarocks_functions::public_qdigest::{double_from_sortable, real_from_sortable};
+use std::cmp::Ordering;
 
 type Saved = Contribution<PublicQDigestBytes>;
 pub(super) type Owned = HostBox<Modifiers, Allocator>;
@@ -160,21 +160,6 @@ impl Modifiers {
         allocator: &Allocator,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<Option<PublicQDigest>, KernelFailure> {
-        let mut channels = scratch(kernel.ordering.len(), allocator)?;
-        for (index, ty) in kernel.contract.order_argument_types().enumerate() {
-            let mut column = Vec::with_capacity(self.rows.len());
-            for row in self.rows.iter() {
-                work.step()?;
-                column.push(row[index].as_ref());
-            }
-            let array = build_tracked_scalar_array(
-                ty.data_type(),
-                Some(ty.value_type()),
-                column,
-                &mut ScalarWork::new(Some(work)),
-            )?;
-            channels.push(WindowChannel::column(array));
-        }
         let mut positions = scratch(self.samples.len(), allocator)?;
         let mut temp = scratch(self.samples.len(), allocator)?;
         for i in 0..self.samples.len() {
@@ -182,8 +167,38 @@ impl Modifiers {
             positions.push(i);
             temp.push(0);
         }
+        // The group owns all order keys. Rebuilding Arrow columns here would
+        // duplicate every variable-length key during finalization.
         stable_positions(&mut positions, &mut temp, work, |l, r, w| {
-            compare_order(&kernel.ordering, &channels, l, r, w)
+            let (left, right) = (self.rows.row(l), self.rows.row(r));
+            for (index, (order, key)) in kernel.ordering.iter().enumerate() {
+                w.step()?;
+                let compared = match (left[index].as_ref(), right[index].as_ref()) {
+                    (None, None) => Ordering::Equal,
+                    (None, Some(_)) => {
+                        if key.nulls_first {
+                            Ordering::Less
+                        } else {
+                            Ordering::Greater
+                        }
+                    }
+                    (Some(_), None) => {
+                        if key.nulls_first {
+                            Ordering::Greater
+                        } else {
+                            Ordering::Less
+                        }
+                    }
+                    (a, b) => {
+                        let ord = order.compare_retained(a, b, ExtremaDirection::Minimum, w)?;
+                        if key.ascending { ord } else { ord.reverse() }
+                    }
+                };
+                if compared != Ordering::Equal {
+                    return Ok(compared);
+                }
+            }
+            Ok(l.cmp(&r))
         })?;
         work.flush()?;
         let mut value = None;

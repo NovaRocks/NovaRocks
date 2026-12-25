@@ -44,10 +44,20 @@ fn ordered(
     distinct: bool,
     window: bool,
 ) -> PreparedPureKernel {
+    ordered_by(name, types, distinct, window, numeric(DataType::Utf8))
+}
+
+fn ordered_by(
+    name: &str,
+    types: &[FunctionValueType],
+    distinct: bool,
+    window: bool,
+    order: FunctionValueType,
+) -> PreparedPureKernel {
     let args = types
         .iter()
         .cloned()
-        .chain([numeric(DataType::Utf8)])
+        .chain([order])
         .map(|value_type| FunctionArgument::Value {
             value_type,
             constant: None,
@@ -142,6 +152,15 @@ fn run(
     result
 }
 
+fn reject_truncated_phase(kernel: &PreparedAggregateHandle, partial: &ArrayRef) {
+    let truncated = &binary(partial).value(0)[..3];
+    let column = Arc::new(BinaryArray::from(vec![truncated])) as ArrayRef;
+    assert!(matches!(
+        run(kernel, &[vec![column]]),
+        Err(EvaluationFailure::Kernel(KernelFailure::Internal(_)))
+    ));
+}
+
 #[test]
 fn nine_builds_and_one_generic_merge_preserve_domain_and_reject_foreign_stage_tags() {
     let mut builds = std::collections::HashSet::new();
@@ -181,6 +200,7 @@ fn nine_builds_and_one_generic_merge_preserve_domain_and_reject_foreign_stage_ta
             if let Some(other) = previous.take() {
                 assert!(run(stages.final_stage(), &[vec![other]]).is_err());
             }
+            reject_truncated_phase(stages.final_stage(), &partial);
             previous = Some(partial.clone());
             let result = run(stages.final_stage(), &[vec![partial]]).unwrap();
             let direct = run(&build, &[columns[..arity].to_vec()]).unwrap();
@@ -193,6 +213,7 @@ fn nine_builds_and_one_generic_merge_preserve_domain_and_reject_foreign_stage_ta
             if arity == 1 {
                 assert!(tags.insert(binary(&part).value(0)[0]));
             }
+            reject_truncated_phase(stages.final_stage(), &part);
             let merged = run(stages.final_stage(), &[vec![part]]).unwrap();
             assert_eq!(binary(&merged), binary(&direct));
         }
@@ -348,4 +369,48 @@ fn ordered_decaying_window_reuses_measured_bytes_after_the_clock_advances() {
     partition.finish(&clock).unwrap();
     drop(partition);
     clean(&host);
+}
+
+#[test]
+fn qdigest_grouped_order_compares_retained_uuid_and_list_keys_in_their_sql_domains() {
+    use arrow_array::{FixedSizeBinaryArray, ListArray, types::Int64Type};
+    let types = [
+        numeric(DataType::Int64),
+        numeric(DataType::Int64),
+        numeric(DataType::Float64),
+    ];
+    let uuid = FixedSizeBinaryArray::try_from_iter([[0xff; 16], [0x00; 16]].into_iter()).unwrap();
+    let array = ListArray::from_iter_primitive::<Int64Type, _, _>([
+        Some(vec![Some(2), None]),
+        Some(vec![Some(2), Some(3)]),
+    ]);
+    let uuid_type = FunctionValueType::try_with_logical_type(
+        DataType::FixedSizeBinary(16),
+        true,
+        ValueLogicalType::Uuid,
+    )
+    .unwrap();
+    for (ty, column) in [
+        (uuid_type, Arc::new(uuid) as ArrayRef),
+        (
+            numeric(array.data_type().clone()),
+            Arc::new(array) as ArrayRef,
+        ),
+    ] {
+        let kernel = grouped(ordered_by("qdigest_agg", &types, false, false, ty));
+        let result = run(
+            &kernel,
+            &[vec![
+                Arc::new(Int64Array::from(vec![7, 8])),
+                Arc::new(Int64Array::from(vec![1, 1])),
+                Arc::new(Float64Array::from(vec![0.1, 0.2])),
+                column,
+            ]],
+        )
+        .unwrap();
+        assert_eq!(
+            f64::from_le_bytes(binary(&result).value(0)[1..9].try_into().unwrap()),
+            0.2
+        );
+    }
 }
