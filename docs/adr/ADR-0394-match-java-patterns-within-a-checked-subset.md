@@ -9,6 +9,7 @@ related: [ADR-0257, ADR-0282, ADR-0362]
 date: 2026-12-25
 provenance:
   - "discussion: 2026-12-25, Java patterns in Trino configuration files"
+  - "PR: https://github.com/NovaRocks/NovaRocks/pull/1601"
 code-anchors:
   - "novarocks/config/java-pattern/src/compiler.rs (translate)"
   - "novarocks/config/java-pattern/src/lib.rs (JavaPattern::check_capture)"

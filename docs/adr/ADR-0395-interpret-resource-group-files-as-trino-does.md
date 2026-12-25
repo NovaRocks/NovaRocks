@@ -9,6 +9,7 @@ related: [ADR-0282, ADR-0335, ADR-0394]
 date: 2026-12-25
 provenance:
   - "discussion: 2026-12-25, file resource group configuration"
+  - "PR: https://github.com/NovaRocks/NovaRocks/pull/1601"
 code-anchors:
   - "novarocks/resource/file-resource-groups/src/lib.rs (FileConfiguration::parse)"
   - "novarocks-server/library/src/deployment_config/resource_groups.rs (inspect)"
