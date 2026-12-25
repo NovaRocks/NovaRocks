@@ -10,11 +10,15 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:SORT BY [l.k ASC NULLS FIRST] stats={rows=3}
-  1:PROJECT [l.k, sum(r.v)] stats={rows=3}
-    2:HASH AGGREGATE (SINGLE, group by: [l.k]) stats={rows=3}
+0:SORT BY [l.k ASC NULLS FIRST]
+    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:PROJECT [l.k, sum(r.v)]
+      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    2:HASH AGGREGATE (SINGLE, group by: [l.k])
+        Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
       aggregations: sum(r.v)
-      3:GATHER stats={rows=3}
+      3:GATHER
+          Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -23,15 +27,18 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 3
     PARTITION: UNPARTITIONED
-4:HASH JOIN (BROADCAST, INNER, eq: [l.k = r.k]) bcast_verdict=feasible stats={rows=3}
-  5:SCAN ${case_db}.oq8_reuse_l (alias=l) stats={rows=3}
+4:HASH JOIN (BROADCAST, INNER, eq: [l.k = r.k])
+    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  5:SCAN ${case_db}.oq8_reuse_l (alias=l)
+      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
        TABLE: ${case_db}.oq8_reuse_l
        connector-filter scan=cr0 disposition=pruning-only
          connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
        columns: k
        min-max stats
        predicates: l.k IS NOT NULL
-  6:BROADCAST EXCHANGE stats={rows=3}
+  6:BROADCAST EXCHANGE
+      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -40,7 +47,8 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: BROADCAST
-7:SCAN ${case_db}.oq8_reuse_r (alias=r) stats={rows=3}
+7:SCAN ${case_db}.oq8_reuse_r (alias=r)
+    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.oq8_reuse_r
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true

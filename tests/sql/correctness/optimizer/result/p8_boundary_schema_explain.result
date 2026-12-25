@@ -6,10 +6,13 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:PROJECT [k, sum(v)] stats={rows=2}
-  1:HASH AGGREGATE (SINGLE, group by: [k]) stats={rows=2}
+0:PROJECT [k, sum(v)]
+    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:HASH AGGREGATE (SINGLE, group by: [k])
+      Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     aggregations: sum(v)
-    2:GATHER stats={rows=2}
+    2:GATHER
+        Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -18,12 +21,18 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-3:PROJECT [k, v] stats={rows=2}
-  4:UNION ALL stats={rows=2}
-    5:PROJECT [1 AS k, 10 AS v] stats={rows=1}
-      6:VALUES (1 rows) stats={rows=1}
-    7:PROJECT [1 AS k, 20 AS v] stats={rows=1}
-      8:VALUES (1 rows) stats={rows=1}
+3:PROJECT [k, v]
+    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  4:UNION ALL
+      Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    5:PROJECT [1 AS k, 10 AS v]
+        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      6:VALUES (1 rows)
+          Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    7:PROJECT [1 AS k, 20 AS v]
+        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      8:VALUES (1 rows)
+          Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 
 -- query 3
 -- types	integer	bigint

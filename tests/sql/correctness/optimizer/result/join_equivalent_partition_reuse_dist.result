@@ -17,8 +17,10 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:SORT BY [a.k ASC NULLS FIRST, b.v ASC NULLS FIRST] stats={rows=3003}
-  1:GATHER stats={rows=3003}
+0:SORT BY [a.k ASC NULLS FIRST, b.v ASC NULLS FIRST]
+    Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:GATHER
+      Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2,3,5])
@@ -27,14 +29,22 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 1
     PARTITION: UNPARTITIONED
-2:PROJECT [a.k, b.v, d.name, c.v] stats={rows=3003}
-  3:HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k]) stats={rows=3003}
-    4:HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id]) bcast_verdict=feasible stats={rows=3003}
-      5:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k]) stats={rows=3003}
-        6:HASH EXCHANGE stats={rows=3002}
-        7:HASH EXCHANGE stats={rows=3003}
-      8:BROADCAST EXCHANGE stats={rows=1}
-    9:HASH EXCHANGE stats={rows=3003}
+2:PROJECT [a.k, b.v, d.name, c.v]
+    Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  3:HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k])
+      Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    4:HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id])
+        Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      5:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k])
+          Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        6:HASH EXCHANGE
+            Estimates: {rows: 3002 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        7:HASH EXCHANGE
+            Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      8:BROADCAST EXCHANGE
+          Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    9:HASH EXCHANGE
+        Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -43,7 +53,8 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: HASH_PARTITIONED (a.k)
-10:SCAN ${case_db}.a (alias=a) stats={rows=3002}
+10:SCAN ${case_db}.a (alias=a)
+    Estimates: {rows: 3002 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.a
      connector-filter scan=cr0 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
@@ -59,7 +70,8 @@ PLAN FRAGMENT 3
   STREAM DATA SINK
     EXCHANGE ID: 7
     PARTITION: HASH_PARTITIONED (b.k)
-11:SCAN ${case_db}.b (alias=b) stats={rows=3003}
+11:SCAN ${case_db}.b (alias=b)
+    Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.b
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
@@ -74,7 +86,8 @@ PLAN FRAGMENT 4
   STREAM DATA SINK
     EXCHANGE ID: 8
     PARTITION: BROADCAST
-12:SCAN ${case_db}.d (alias=d) stats={rows=1}
+12:SCAN ${case_db}.d (alias=d)
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.d
      connector-filter scan=cr2 disposition=pruning-only
        connector-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
@@ -89,7 +102,8 @@ PLAN FRAGMENT 5
   STREAM DATA SINK
     EXCHANGE ID: 9
     PARTITION: HASH_PARTITIONED (c.k)
-13:SCAN ${case_db}.c (alias=c) stats={rows=3003}
+13:SCAN ${case_db}.c (alias=c)
+    Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.c
      connector-filter scan=cr3 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
@@ -123,8 +137,10 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:SORT BY [a.k ASC NULLS FIRST, b.v ASC NULLS FIRST] stats={rows=3003}
-  1:GATHER stats={rows=3003}
+0:SORT BY [a.k ASC NULLS FIRST, b.v ASC NULLS FIRST]
+    Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:GATHER
+      Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2,3,5])
@@ -133,14 +149,22 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 1
     PARTITION: UNPARTITIONED
-2:PROJECT [a.k, b.v, d.name, c.v] stats={rows=3003}
-  3:HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k]) stats={rows=3003}
-    4:HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id]) bcast_verdict=feasible stats={rows=3003}
-      5:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k]) stats={rows=3003}
-        6:HASH EXCHANGE stats={rows=3002}
-        7:HASH EXCHANGE stats={rows=3003}
-      8:BROADCAST EXCHANGE stats={rows=1}
-    9:HASH EXCHANGE stats={rows=3003}
+2:PROJECT [a.k, b.v, d.name, c.v]
+    Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  3:HASH JOIN (PARTITIONED, INNER, eq: [a.k = c.k])
+      Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    4:HASH JOIN (BROADCAST, INNER, eq: [a.d_id = d.id])
+        Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      5:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k])
+          Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        6:HASH EXCHANGE
+            Estimates: {rows: 3002 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        7:HASH EXCHANGE
+            Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      8:BROADCAST EXCHANGE
+          Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    9:HASH EXCHANGE
+        Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -149,7 +173,8 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: HASH_PARTITIONED (a.k)
-10:SCAN ${case_db}.a (alias=a) stats={rows=3002}
+10:SCAN ${case_db}.a (alias=a)
+    Estimates: {rows: 3002 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.a
      connector-filter scan=cr0 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
@@ -165,7 +190,8 @@ PLAN FRAGMENT 3
   STREAM DATA SINK
     EXCHANGE ID: 7
     PARTITION: HASH_PARTITIONED (b.k)
-11:SCAN ${case_db}.b (alias=b) stats={rows=3003}
+11:SCAN ${case_db}.b (alias=b)
+    Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.b
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
@@ -180,7 +206,8 @@ PLAN FRAGMENT 4
   STREAM DATA SINK
     EXCHANGE ID: 8
     PARTITION: BROADCAST
-12:SCAN ${case_db}.d (alias=d) stats={rows=1}
+12:SCAN ${case_db}.d (alias=d)
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.d
      connector-filter scan=cr2 disposition=pruning-only
        connector-constraint occurrence=0 column=id ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
@@ -195,7 +222,8 @@ PLAN FRAGMENT 5
   STREAM DATA SINK
     EXCHANGE ID: 9
     PARTITION: HASH_PARTITIONED (c.k)
-13:SCAN ${case_db}.c (alias=c) stats={rows=3003}
+13:SCAN ${case_db}.c (alias=c)
+    Estimates: {rows: 3003 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.c
      connector-filter scan=cr3 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true

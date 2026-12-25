@@ -13,7 +13,8 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:GATHER stats={rows=224}
+0:GATHER
+    Estimates: {rows: 224 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2])
@@ -22,10 +23,13 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:PROJECT [l.k1, l.k2, count(*)] stats={rows=224}
-  2:HASH AGGREGATE (GLOBAL, group by: [l.k1, l.k2]) stats={rows=224}
+1:PROJECT [l.k1, l.k2, count(*)]
+    Estimates: {rows: 224 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  2:HASH AGGREGATE (GLOBAL, group by: [l.k1, l.k2])
+      Estimates: {rows: 224 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     aggregations: count(*)
-    3:HASH EXCHANGE stats={rows=224}
+    3:HASH EXCHANGE
+        Estimates: {rows: 224 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -34,10 +38,13 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 3
     PARTITION: HASH_PARTITIONED (l.k1, l.k2)
-4:HASH AGGREGATE (LOCAL, group by: [l.k1, l.k2]) stats={rows=224}
+4:HASH AGGREGATE (LOCAL, group by: [l.k1, l.k2])
+    Estimates: {rows: 224 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   aggregations: count()
-  5:HASH JOIN (BROADCAST, INNER, eq: [l.k1 = r.k1, l.k2 = r.k2]) bcast_verdict=feasible stats={rows=946}
-    6:SCAN ${case_db}.oq12_stats_mj_l (alias=l) stats={rows=1000}
+  5:HASH JOIN (BROADCAST, INNER, eq: [l.k1 = r.k1, l.k2 = r.k2])
+      Estimates: {rows: 946 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    6:SCAN ${case_db}.oq12_stats_mj_l (alias=l)
+        Estimates: {rows: 1000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
          TABLE: ${case_db}.oq12_stats_mj_l
          connector-filter scan=cr0 disposition=pruning-only
            connector-constraint occurrence=0 column=k1 ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
@@ -45,7 +52,8 @@ PLAN FRAGMENT 2
          columns: k1, k2
          min-max stats
          predicates: l.k1 IS NOT NULL AND l.k2 IS NOT NULL
-    7:BROADCAST EXCHANGE stats={rows=100}
+    7:BROADCAST EXCHANGE
+        Estimates: {rows: 100 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 3
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -54,7 +62,8 @@ PLAN FRAGMENT 3
   STREAM DATA SINK
     EXCHANGE ID: 7
     PARTITION: BROADCAST
-8:SCAN ${case_db}.oq12_stats_mj_r (alias=r) stats={rows=100}
+8:SCAN ${case_db}.oq12_stats_mj_r (alias=r)
+    Estimates: {rows: 100 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.oq12_stats_mj_r
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=k1 ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true

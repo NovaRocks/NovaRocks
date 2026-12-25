@@ -13,7 +13,8 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:GATHER stats={rows=1}
+0:GATHER
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2,3,4])
@@ -22,16 +23,24 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:PROJECT [a.k, a.v, b.w, rn] stats={rows=1}
-  2:WINDOW [row_number()] stats={rows=1}
+1:PROJECT [a.k, a.v, b.w, rn]
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  2:WINDOW [row_number()]
+      Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     partition by: [a.k ASC NULLS FIRST]
     order by: [a.v ASC NULLS FIRST]
-    3:SORT BY [a.k ASC NULLS FIRST, a.v ASC NULLS FIRST] stats={rows=1}
-      4:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k]) stats={rows=1}
-        5:HASH EXCHANGE stats={rows=2}
-        6:HASH JOIN (PARTITIONED, INNER, eq: [b.k = s.s]) stats={rows=1}
-          7:HASH EXCHANGE stats={rows=2}
-          8:HASH EXCHANGE stats={rows=1}
+    3:SORT BY [a.k ASC NULLS FIRST, a.v ASC NULLS FIRST]
+        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      4:HASH JOIN (PARTITIONED, INNER, eq: [a.k = b.k])
+          Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        5:HASH EXCHANGE
+            Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        6:HASH JOIN (PARTITIONED, INNER, eq: [b.k = s.s])
+            Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+          7:HASH EXCHANGE
+              Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+          8:HASH EXCHANGE
+              Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -40,7 +49,8 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 7
     PARTITION: HASH_PARTITIONED (b.k)
-9:SCAN ${case_db}.g3_bj_right (alias=b) stats={rows=2}
+9:SCAN ${case_db}.g3_bj_right (alias=b)
+    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.g3_bj_right
      connector-filter scan=cr1 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
@@ -54,7 +64,8 @@ PLAN FRAGMENT 3
   STREAM DATA SINK
     EXCHANGE ID: 8
     PARTITION: HASH_PARTITIONED (s.s)
-10:SCAN ${case_db}.g3_bj_small (alias=s) stats={rows=1}
+10:SCAN ${case_db}.g3_bj_small (alias=s)
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.g3_bj_small
      connector-filter scan=cr2 disposition=pruning-only
        connector-constraint occurrence=0 column=s ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
@@ -68,7 +79,8 @@ PLAN FRAGMENT 4
   STREAM DATA SINK
     EXCHANGE ID: 5
     PARTITION: HASH_PARTITIONED (a.k)
-11:SCAN ${case_db}.g3_bj_left (alias=a) stats={rows=2}
+11:SCAN ${case_db}.g3_bj_left (alias=a)
+    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.g3_bj_left
      connector-filter scan=cr0 disposition=pruning-only
        connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true

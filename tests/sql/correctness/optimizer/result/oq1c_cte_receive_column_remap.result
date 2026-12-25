@@ -34,7 +34,8 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:GATHER stats={rows=2}
+0:GATHER
+    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -43,8 +44,10 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:SORT BY [k ASC NULLS FIRST] stats={rows=2}
-  2:GATHER stats={rows=2}
+1:SORT BY [k ASC NULLS FIRST]
+    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  2:GATHER
+      Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -56,8 +59,10 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 12
     PARTITION: RANDOM
-3:PROJECT [k, v, payload] stats={rows=3}
-  4:SCAN ${case_db}.oq1c_cte_src stats={rows=3}
+3:PROJECT [k, v, payload]
+    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  4:SCAN ${case_db}.oq1c_cte_src
+      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
        TABLE: ${case_db}.oq1c_cte_src
        connector-filter scan=cr0 disposition=not-offered
        columns: k, v, payload
@@ -70,12 +75,17 @@ PLAN FRAGMENT 3
   STREAM DATA SINK
     EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-5:PROJECT [k, payload] stats={rows=2}
-  6:HASH JOIN (BROADCAST, INNER, eq: [k = k]) bcast_verdict=feasible stats={rows=2}
-    7:FILTER stats={rows=3}
+5:PROJECT [k, payload]
+    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  6:HASH JOIN (BROADCAST, INNER, eq: [k = k])
+      Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    7:FILTER
+        Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
       predicate: k IS NOT NULL
-      8:RANDOM EXCHANGE stats={rows=3}
-    9:BROADCAST EXCHANGE stats={rows=2}
+      8:RANDOM EXCHANGE
+          Estimates: {rows: 3 (<SIZE>), cpu: ?, memory: ?, network: ?}
+    9:BROADCAST EXCHANGE
+        Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 4
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2])
@@ -84,8 +94,11 @@ PLAN FRAGMENT 4
   STREAM DATA SINK
     EXCHANGE ID: 9
     PARTITION: BROADCAST
-10:FILTER stats={rows=2}
+10:FILTER
+    Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   predicate: k IS NOT NULL
-  11:FILTER stats={rows=2}
+  11:FILTER
+      Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     predicate: 20 <= v
-    12:RANDOM EXCHANGE stats={rows=3}
+    12:RANDOM EXCHANGE
+        Estimates: {rows: 3 (<SIZE>), cpu: ?, memory: ?, network: ?}

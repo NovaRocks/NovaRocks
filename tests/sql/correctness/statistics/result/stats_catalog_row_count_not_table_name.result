@@ -6,7 +6,8 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:GATHER stats={rows=3}
+0:GATHER
+    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -15,8 +16,10 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:PROJECT [payload] stats={rows=3}
-  2:SCAN ${case_db}.misleading_sales_fact_dim_lineitem stats={rows=3}
+1:PROJECT [payload]
+    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  2:SCAN ${case_db}.misleading_sales_fact_dim_lineitem
+      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
        TABLE: ${case_db}.misleading_sales_fact_dim_lineitem
        connector-filter scan=cr0 disposition=not-offered
        columns: payload

@@ -6,12 +6,17 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:PROJECT [count(*)] stats={rows=1}
-  1:HASH AGGREGATE (SINGLE) stats={rows=1}
+0:PROJECT [count(*)]
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:HASH AGGREGATE (SINGLE)
+      Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     aggregations: count()
-    2:NEST LOOP JOIN (CROSS) stats={rows=10000}
-      3:GATHER stats={rows=100}
-      4:GATHER stats={rows=100}
+    2:NEST LOOP JOIN (CROSS)
+        Estimates: {rows: 10000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      3:GATHER
+          Estimates: {rows: 100 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      4:GATHER
+          Estimates: {rows: 100 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -20,7 +25,8 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 3
     PARTITION: UNPARTITIONED
-5:SCAN ${case_db}.oq12_stats_big_a (alias=a) stats={rows=100}
+5:SCAN ${case_db}.oq12_stats_big_a (alias=a)
+    Estimates: {rows: 100 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.oq12_stats_big_a
      connector-filter scan=cr0 disposition=not-offered
      columns: k
@@ -33,7 +39,8 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 4
     PARTITION: UNPARTITIONED
-6:SCAN ${case_db}.oq12_stats_big_b (alias=b) stats={rows=100}
+6:SCAN ${case_db}.oq12_stats_big_b (alias=b)
+    Estimates: {rows: 100 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.oq12_stats_big_b
      connector-filter scan=cr1 disposition=not-offered
      columns: k

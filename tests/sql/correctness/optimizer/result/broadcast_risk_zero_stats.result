@@ -6,10 +6,13 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:PROJECT [count(*)] stats={rows=1}
-  1:HASH AGGREGATE (GLOBAL) stats={rows=1}
+0:PROJECT [count(*)]
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:HASH AGGREGATE (GLOBAL)
+      Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     aggregations: count(*)
-    2:GATHER stats={rows=1}
+    2:GATHER
+        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: follow-sources([2,3])
@@ -18,11 +21,15 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-3:HASH AGGREGATE (LOCAL) stats={rows=1}
+3:HASH AGGREGATE (LOCAL)
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   aggregations: count()
-  4:HASH JOIN (PARTITIONED, INNER, eq: [generate_series = k]) stats={rows=50000000}
-    5:HASH EXCHANGE stats={rows=1000000}
-    6:HASH EXCHANGE stats={rows=50000000}
+  4:HASH JOIN (PARTITIONED, INNER, eq: [generate_series = k])
+      Estimates: {rows: 50000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    5:HASH EXCHANGE
+        Estimates: {rows: 1000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    6:HASH EXCHANGE
+        Estimates: {rows: 50000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -31,9 +38,12 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 5
     PARTITION: HASH_PARTITIONED (generate_series)
-7:PROJECT [generate_series] stats={rows=1000000}
-  8:PROJECT [generate_series] stats={rows=1000000}
-    9:GENERATE_SERIES(1, 1000000, 1) stats={rows=1000000}
+7:PROJECT [generate_series]
+    Estimates: {rows: 1000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  8:PROJECT [generate_series]
+      Estimates: {rows: 1000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    9:GENERATE_SERIES(1, 1000000, 1)
+        Estimates: {rows: 1000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 3
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -42,10 +52,16 @@ PLAN FRAGMENT 3
   STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: HASH_PARTITIONED (k)
-10:PROJECT [k] stats={rows=50000000}
-  11:PROJECT [k] stats={rows=50000000}
-    12:PROJECT [k] stats={rows=50000000}
-      13:FILTER stats={rows=50000000}
+10:PROJECT [k]
+    Estimates: {rows: 50000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  11:PROJECT [k]
+      Estimates: {rows: 50000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    12:PROJECT [k]
+        Estimates: {rows: 50000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      13:FILTER
+          Estimates: {rows: 50000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
         predicate: 0 < k
-        14:PROJECT [generate_series + 0 AS k] stats={rows=100000000}
-          15:GENERATE_SERIES(1, 100000000, 1) stats={rows=100000000}
+        14:PROJECT [generate_series + 0 AS k]
+            Estimates: {rows: 100000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+          15:GENERATE_SERIES(1, 100000000, 1)
+              Estimates: {rows: 100000000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
