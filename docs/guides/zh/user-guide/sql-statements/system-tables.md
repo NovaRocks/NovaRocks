@@ -76,6 +76,24 @@ Iceberg 的 `information_schema.columns` 和 `system.jdbc.columns` 逐表列举�
 
 `query_id varchar`、`state varchar`、`user varchar`、`source varchar`、`query varchar`、`resource_group_id array(varchar)`、`queued_time_ms bigint`、`analysis_time_ms bigint`、`planning_time_ms bigint`、`created timestamp(3) with time zone`、`started timestamp(3) with time zone`、`last_heartbeat timestamp(3) with time zone`、`end timestamp(3) with time zone`、`error_type varchar`、`error_code varchar`。
 
+### system.runtime.optimizer_rule_stats
+
+查本 FE 启动以来每条优化规则的执行次数和耗时，重启后清零。没有执行过的规则也有一行，次数为 0，耗时为 NaN。
+
+`rule_name varchar`、`invocations bigint`、`matches bigint`、`failures bigint`、`average_time double`、`time_distribution_percentiles map(double, double)`。
+
+- `invocations` 是规则真正执行的次数，`matches` 是其中改变了计划的次数。报错的执行只计入 `failures`。
+- `average_time` 的单位是微秒，`time_distribution_percentiles` 的值是纳秒，键从 0.0 到 0.99。两个单位与 Trino 相同，比较前先换算。
+- 从候选计划中选最优等整体步骤不在表里，见[查询详情](../administration/observations.md#规划时间花在哪里)。
+
+```sql
+SELECT rule_name, invocations, matches, average_time
+FROM system.runtime.optimizer_rule_stats
+WHERE invocations > 0
+ORDER BY invocations * average_time DESC
+LIMIT 5;
+```
+
 ## 每个 Catalog 的 information_schema
 
 ### information_schema.columns

@@ -42,6 +42,33 @@ under the License.
 
 `/v1/query/{id}` 在已认证情况下返回 410 时，先查历史保留和是否切换过 FE。旧 FE 的 ID 不会让新 FE 重建原内存记录。记录已裁剪时，保留客户端终页和对应进程日志。
 
+## 规划时间花在哪里
+
+`GET /v1/query/{id}` 的 `queryStats.optimizerRulesSummaries` 列出这条查询最耗时的优化步骤，默认前 10 条。条数由 [`query.reported-rule-stats-limit`](../configuration/query-keys.md#queryreported-rule-stats-limit) 决定，`?pruned=true` 时为空数组。规划阶段失败的查询也保留已有的记录。
+
+```bash
+curl -fsS -H 'X-Trino-User: root' "$FE/v1/query/$QID" |
+  jq '.queryStats.optimizerRulesSummaries'
+```
+
+| 字段 | 含义 |
+|---|---|
+| `rule` | 规则或整体步骤的名字 |
+| `invocations` | 规则检查了多少个可能适用的节点。整体步骤每执行一次计 1 |
+| `applied` | 其中有多少次改变了计划 |
+| `totalTime` | 合计耗时，纳秒 |
+| `failures` | 报错次数 |
+
+大多数名字是单条规则，可以用 [`novarocks_disable_optimizer_rules`](../configuration/session-usage.md#novarocks_disable_optimizer_rules) 关掉再比较。`ReorderJoins` 是枚举连接顺序，由 [`join_reordering_strategy`](../configuration/session-usage.md#join_reordering_strategy) 控制。另有三个整体步骤。
+
+| 名字 | 做什么 |
+|---|---|
+| `CostBasedSearch` | 从候选计划中选出成本最低的一个，包括推导所需的统计 |
+| `CommonSubexpressionReuse` | 提取公共子表达式 |
+| `RuntimeFilterPushDown` | 决定运行时过滤器放在哪里 |
+
+查询因优化器超时失败时，错误名为 `OPTIMIZER_TIMEOUT`，消息已列出最耗时的几项。要比较全部查询的累计耗时，查 [system.runtime.optimizer_rule_stats](../sql-statements/system-tables.md#systemruntimeoptimizer_rule_stats)。系统表里的 `invocations` 只数真正执行的次数，因此通常小于这里的数字。
+
 ## 每轮采样比较什么
 
 ```bash

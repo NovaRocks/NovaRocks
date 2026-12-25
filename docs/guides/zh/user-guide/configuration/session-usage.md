@@ -115,7 +115,7 @@ DROP TABLE sales;
 
 <!-- doc:session 系统 -->
 
-`varchar`，NORMAL、VERBOSE、COSTS、CONTRACT、LOGICAL、LOGICAL_VERBOSE、LOGICAL_COSTS。公开基准为 `NORMAL`，来源为内置。控制 EXPLAIN 的详细程度，分别用于默认、详细、估价、契约或相应逻辑计划展示。保留同一 SQL 的两次输出比较。
+`varchar`，NORMAL、VERBOSE、CONTRACT、LOGICAL、LOGICAL_VERBOSE。公开基准为 `NORMAL`，来源为内置。控制 EXPLAIN 的详细程度，分别用于默认、详细、契约或相应逻辑计划展示。前三种都显示每个节点的[估算行](../sql-statements/explain.md#估算行)。保留同一 SQL 的两次输出比较。
 
 `SET SESSION novarocks_explain_detail = 'VERBOSE'` · `RESET SESSION novarocks_explain_detail`
 
@@ -153,7 +153,7 @@ DROP TABLE sales;
 
 `SET SESSION join_distribution_type = 'PARTITIONED'` · `RESET SESSION join_distribution_type`
 
-要对照同一查询的分区与广播计划，参见[连接键热点示例](../performance/skew.md)。在 `VERBOSE` 计划中，`bcast_verdict` 的 `feasible` 表示自动选择了广播，`forced` 表示由设置指定，`required` 表示该连接必须广播。
+要对照同一查询的分区与广播计划，参见[连接键热点示例](../performance/skew.md)。计划中的 `HASH JOIN (BROADCAST` 和 `HASH JOIN (PARTITIONED` 就是选中的分布方式。
 
 ### `join_max_broadcast_table_size`
 
@@ -163,11 +163,11 @@ DROP TABLE sales;
 
 `SET SESSION join_max_broadcast_table_size = '32MB'` · `RESET SESSION join_max_broadcast_table_size`
 
-在 `COSTS` 计划中对照 `grounded_bytes` 和 `limit_bytes`。`none` 表示缺少统计依据。该上限不计副本数和哈希表开销，也不改变执行时的内存限制。压缩率很高的字符串列可能被低估，遇到这种情况可以对该查询指定 `PARTITIONED`。
+把构建侧交换节点 `Estimates` 括号里的输出字节数与上限对照。行数为 `?` 时不能自动广播。连接等节点的行数可能来自推测，这时即使显示的大小低于上限，也可能不满足统计要求。该上限不计副本数和哈希表开销，也不改变执行时的内存限制。压缩率很高的字符串列可能被低估，遇到这种情况可以对该查询指定 `PARTITIONED`。
 
 ### `cost_estimation_worker_count`
 
-`integer`，最小值为 1。这个隐藏属性不在 `SHOW SESSION` 中列出。未设置时，优化器按本次查询准入时的实际 BE 数量计价。要观察更多副本对计划的影响，可执行 `SET SESSION cost_estimation_worker_count = 16`，在广播连接的 `COSTS` 计划中核对 `costing_workers`，随后执行 `RESET SESSION cost_estimation_worker_count`。该设置只影响代价估算，不改变单份大小上限或实际调度的节点。
+`integer`，最小值为 1。这个隐藏属性不在 `SHOW SESSION` 中列出。未设置时，优化器按本次查询准入时的实际 BE 数量计价。要观察更多副本对计划的影响，可执行 `SET SESSION cost_estimation_worker_count = 16`，对照广播交换节点 `Estimates` 中的 `network`，它等于单份大小乘以这个数。随后执行 `RESET SESSION cost_estimation_worker_count`。该设置只影响代价估算，不改变单份大小上限或实际调度的节点。
 
 ### `join-distribution-type`
 

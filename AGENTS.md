@@ -1693,11 +1693,14 @@ the guide differ.
   `novarocks/rpc/{coordinator,worker,transport}/src/**`, `novarocks/execution/worker/src/**`, `novarocks/server/worker/src/**`, and the neutral contracts under `novarocks/connector/api/**`
   (Connector). Catalog generations belong to `novarocks/catalog/service/**`.
 - **Optimizer observability / plan-shape regression**: see
-  `novarocks/sql/planner/src/explain/**` for the EXPLAIN formatter (Normal/Verbose/Costs/
-  Analyze). `EXPLAIN ANALYZE` returns a query-level Planning/Execution/
-  Rows header above the Verbose plan; per-operator runtime stats are a
-  follow-up. Verbose/Costs/Analyze append a stable `stats={rows=N}`
-  trailer to each physical node. `SET SESSION disable_optimizer_rules = 'RuleA,RuleB'`
+  `novarocks/sql/planner/src/explain/**` for the EXPLAIN formatter. Every physical
+  level prints one Trino-format `Estimates` line below a node, written by
+  `explain/estimates.rs` when the plan freezes. `?` marks a value without a statistical base.
+  `EXPLAIN ANALYZE VERBOSE` adds `Reorder joins cost` to inner joins chosen by cost.
+  `compiler/rule_statistics.rs` records what each rule and step costs, for `optimizerRulesSummaries`
+  and `system.runtime.optimizer_rule_stats`.
+  See [ADR-0396](docs/adr/ADR-0396-report-planner-estimates-and-rule-costs-in-trino-form.md).
+  `SET SESSION disable_optimizer_rules = 'RuleA,RuleB'`
   bisects optimizer rules at session level;
   see `novarocks/sql/planner/src/optimizer/options.rs`. Use the `tests/sql/correctness/optimizer/` suite
   for plan-golden cases, and `-- @explain_contains=<substr>` /
