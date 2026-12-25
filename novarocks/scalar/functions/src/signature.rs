@@ -99,6 +99,7 @@ pub enum TypeSpec {
     QDigestBigint,
     QDigestReal,
     QDigestDouble,
+    TDigest,
     Variant,
     Uuid,
     Binary,
@@ -385,6 +386,7 @@ impl TypeSpec {
             Self::QDigestBigint => output.push_str("qdigest(bigint)"),
             Self::QDigestReal => output.push_str("qdigest(real)"),
             Self::QDigestDouble => output.push_str("qdigest(double)"),
+            Self::TDigest => output.push_str("tdigest"),
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
             Self::Binary | Self::JsonBinary => output.push_str("varbinary"),
@@ -504,6 +506,7 @@ impl TypeSpec {
             Self::QDigestBigint => output.push_str("qdigest(bigint)"),
             Self::QDigestReal => output.push_str("qdigest(real)"),
             Self::QDigestDouble => output.push_str("qdigest(double)"),
+            Self::TDigest => output.push_str("tdigest"),
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
             Self::Binary => output.push_str("binary"),
@@ -656,7 +659,8 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
             | TypeSpec::HyperLogLog
             | TypeSpec::QDigestBigint
             | TypeSpec::QDigestReal
-            | TypeSpec::QDigestDouble,
+            | TypeSpec::QDigestDouble
+            | TypeSpec::TDigest,
             DataType::Binary,
         ) => true,
         (TypeSpec::Binary, DataType::LargeBinary | DataType::BinaryView) => true,
@@ -775,7 +779,8 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings<'_>) -> Result<DataTy
         TypeSpec::HyperLogLog
         | TypeSpec::QDigestBigint
         | TypeSpec::QDigestReal
-        | TypeSpec::QDigestDouble => DataType::Binary,
+        | TypeSpec::QDigestDouble
+        | TypeSpec::TDigest => DataType::Binary,
         TypeSpec::JsonText
         | TypeSpec::JsonBinary
         | TypeSpec::JsonDocument
@@ -1657,7 +1662,10 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
             ty.logical_type() == ValueLogicalType::HyperLogLog
                 && ty.data_type() == &DataType::Binary
         }
-        TypeSpec::QDigestBigint | TypeSpec::QDigestReal | TypeSpec::QDigestDouble
+        TypeSpec::QDigestBigint
+        | TypeSpec::QDigestReal
+        | TypeSpec::QDigestDouble
+        | TypeSpec::TDigest
             if matches!(mode, BindMode::TrinoCoercion) && ty.data_type() == &DataType::Null =>
         {
             true
@@ -1673,6 +1681,9 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
         TypeSpec::QDigestDouble => {
             ty.logical_type() == ValueLogicalType::QDigestDouble
                 && ty.data_type() == &DataType::Binary
+        }
+        TypeSpec::TDigest => {
+            ty.logical_type() == ValueLogicalType::TDigest && ty.data_type() == &DataType::Binary
         }
         TypeSpec::JsonBinary => crate::json_sql::is_binary(ty) || ty.data_type() == &DataType::Null,
         TypeSpec::JsonDocument => crate::json_sql::is_json(ty) || ty.data_type() == &DataType::Null,

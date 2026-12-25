@@ -54,6 +54,7 @@ pub fn is_orderable_type<E>(
             | ValueLogicalType::QDigestBigint
             | ValueLogicalType::QDigestReal
             | ValueLogicalType::QDigestDouble
+            | ValueLogicalType::TDigest
             | ValueLogicalType::JsonPath,
         ) => Ok(false),
         ValueKind::List(item) => is_orderable_type(item, observe),

@@ -235,7 +235,8 @@ pub use values::{
 pub use bytes::{
     ByteRegion, ByteValue, ByteWriter, HyperLogLog, HyperLogLogWriter, JsonPathWriter, JsonWriter,
     QDigestBigint, QDigestBigintWriter, QDigestDouble, QDigestDoubleWriter, QDigestReal,
-    QDigestRealWriter, TextRegion, TextValue, TextWriter, Variant, VariantWriter,
+    QDigestRealWriter, TDigest, TDigestWriter, TextRegion, TextValue, TextWriter, Variant,
+    VariantWriter,
 };
 
 /// Text and binary results can check a row or measure a complete offset batch.

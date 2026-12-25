@@ -88,6 +88,7 @@ fn logical_bucket(logical: ValueLogicalType) -> u8 {
         ValueLogicalType::QDigestBigint => 12,
         ValueLogicalType::QDigestReal => 13,
         ValueLogicalType::QDigestDouble => 14,
+        ValueLogicalType::TDigest => 15,
     }
 }
 
