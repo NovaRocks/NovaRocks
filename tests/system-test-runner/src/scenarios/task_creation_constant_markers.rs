@@ -33,6 +33,7 @@ use serde::Serialize;
 
 use crate::scenario::ScenarioContext;
 use crate::scenarios::sql_execution_controls::SelectedStatement;
+use crate::scenarios::task_evidence::ended_normally;
 
 use super::{Case, GROUPED_ROWS, MIB};
 
@@ -80,7 +81,7 @@ struct ValuesSource {
 
 impl TaskEvidence {
     fn witness(&self, case: Case, require_layout: bool) -> Result<bool> {
-        if self.terminal.as_deref() != Some("FINISHED") {
+        if !self.terminal.as_deref().is_some_and(ended_normally) {
             return Ok(false);
         }
         // The preserved expression and the materialized optional-fold product
@@ -471,5 +472,19 @@ mod tests {
             1
         );
         assert!(read_tasks(&log, 0, "process", "2:3:11").unwrap().is_empty());
+        // The Task may lose its consumer after the last row. Its own failure or
+        // a failed peer still proves nothing.
+        for (state, accepted) in [("CANCELED", 1), ("FAILED", 0), ("ABORTED", 0)] {
+            let log = log.replace("task=2 state=FINISHED", &format!("task=2 state={state}"));
+            let tasks = read_tasks(&log, 0, "process", "2:3:1").unwrap();
+            assert_eq!(
+                tasks
+                    .iter()
+                    .filter(|task| task.witness(Case::Grid, true).unwrap())
+                    .count(),
+                accepted,
+                "{state}"
+            );
+        }
     }
 }
