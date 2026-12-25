@@ -333,22 +333,19 @@ impl ReadStageTail {
     pub(super) fn is_launched(&self) -> bool {
         self.launched
     }
-    /// Install the exact accepted observer before the caller notifies progress.
+    /// Install the exact observer of an accepted start.
     pub(super) fn observe_start_in(
         &mut self,
-        attempt: &novarocks_query::api::LogicalExecutionStartAttempt,
         original_exit: &mut Option<LogicalExecutionExitObserver>,
         health: &mut Option<StatementBackendHealthFailure>,
     ) {
-        if attempt.result().is_ok() {
-            self.launched = true;
-            self.exit = original_exit.take();
-            if self.exit.is_none() {
-                *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
-                    "accepted Read has no original backend observer",
-                    Arc::new(WorkError::Conflict),
-                ));
-            }
+        self.launched = true;
+        self.exit = original_exit.take();
+        if self.exit.is_none() {
+            *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
+                "accepted Read has no original backend observer",
+                Arc::new(WorkError::Conflict),
+            ));
         }
     }
     /// Observe only the original stage. This neither closes shared
@@ -589,16 +586,9 @@ impl ReadStatementAction {
                     self.observation.clone(),
                 ) {
                     Err(e) => self.error = Some(governed_query_execution_error(e)),
-                    Ok(notification) => {
-                        tail.read_stage.observe_start_in(
-                            &notification,
-                            &mut self.original.exit,
-                            &mut tail.health,
-                        );
-                        if let Err(error) = notification.finish() {
-                            self.error = Some(governed_query_execution_error(error));
-                        }
-                    }
+                    Ok(()) => tail
+                        .read_stage
+                        .observe_start_in(&mut self.original.exit, &mut tail.health),
                 }
             }
         }

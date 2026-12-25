@@ -15,7 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Installation reserves only the original execution identity. The registry authorizes startup.
+//! Acceptance registers the execution's own task. Installation builds the writer
+//! which that task runs. The registry authorizes startup.
 
 use super::{
     handle::Handle,
@@ -31,10 +32,11 @@ use crate::{
 };
 use novarocks_coordination_runtime::CoordinationExecutor;
 use novarocks_coordination_types::{AttemptActivationIdentity, MonotonicClock};
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_logical_execution::start::LogicalStart;
 use novarocks_query::{
     api::logical_runtime::{
-        InstalledLogicalExecution, LogicalInstallRefusal, LogicalRuntimeInstall,
+        AcceptedExecution, InstalledRun, LogicalInstallRefusal, LogicalRuntimeInstall,
     },
     coordination::executor::LogicalExecutors,
 };
@@ -68,12 +70,26 @@ pub(crate) struct Installer {
 }
 
 impl LogicalRuntimeInstall for Installer {
+    fn accept(
+        &self,
+        execution: QueryExecutionId,
+        accepted: AcceptedExecution,
+    ) -> Result<(), LogicalInstallRefusal> {
+        let process = self
+            .process
+            .upgrade()
+            .ok_or(LogicalInstallRefusal::RuntimeClosed)?;
+        process
+            .running
+            .accept(&process.coordination, execution, accepted)
+    }
+
     fn install(
         &self,
         start: LogicalStart,
         wait_caps: novarocks_execution_types::OperationWaitCaps,
         executors: LogicalExecutors,
-    ) -> Result<Arc<dyn InstalledLogicalExecution>, LogicalInstallRefusal> {
+    ) -> Result<InstalledRun, LogicalInstallRefusal> {
         start
             .validate()
             .map_err(LogicalInstallRefusal::InvalidStart)?;
@@ -126,13 +142,13 @@ impl LogicalRuntimeInstall for Installer {
             ready: false,
             close: None,
         };
-        process.running.install(
-            &process.coordination,
-            activation.execution(),
-            &handle,
-            supervision::run(Box::new(task), handle.clone(), process.reaper.clone()),
-        )?;
-        Ok(handle)
+        process.running.install(activation.execution(), &handle)?;
+        let run = Box::pin(supervision::run(
+            Box::new(task),
+            handle.clone(),
+            process.reaper.clone(),
+        ));
+        Ok(InstalledRun { handle, run })
     }
 }
 

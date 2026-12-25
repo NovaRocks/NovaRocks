@@ -27,7 +27,7 @@ mod count_handoff_tests {
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
     use novarocks_query::{
         api::{
-            AttemptPreparationFailure, AttemptPreparationFuture, AttemptPreparationPort,
+            AttemptPreparationError, AttemptPreparationFailure, AttemptPreparationPort,
             AttemptPreparationWork, LogicalBackendOpenRequest, LogicalBackendSession,
             LogicalExecutionBackendPort, QueryExecutionKind, QueryExecutionRequest,
         },
@@ -82,27 +82,22 @@ mod count_handoff_tests {
     #[derive(Debug)]
     struct HeldOriginalPreparation(Arc<PreparationGate>);
     impl AttemptPreparationPort for HeldOriginalPreparation {
-        fn prepare_in<'a>(
-            &'a mut self,
-            _: &'a mut AttemptPreparationWork,
-        ) -> AttemptPreparationFuture<'a> {
+        fn prepare_in(&mut self, _: &mut AttemptPreparationWork) -> Result<(), AttemptPreparationError> {
             let gate = Arc::clone(&self.0);
-            Box::pin(async move {
-                let _frame = OriginalPreparationFrame(Arc::clone(&gate));
-                gate.entered.store(true, Ordering::SeqCst);
-                gate.release.notified().await;
-                gate.returned.store(true, Ordering::SeqCst);
-                Err(
-                    AttemptPreparationFailure::from_input(ExecutionFailureInput::new(
-                        QueryFailureReason::PreparationFailed.failure_fact(),
-                        novarocks_execution_types::SafeDetail::truncating(
-                            "original held preparation refused after actual release",
-                        ),
-                        ExecutionFailureSite::Coordinator,
-                    ))
-                    .into(),
-                )
-            })
+            let _frame = OriginalPreparationFrame(Arc::clone(&gate));
+            gate.entered.store(true, Ordering::SeqCst);
+            futures::executor::block_on(gate.release.notified());
+            gate.returned.store(true, Ordering::SeqCst);
+            Err(
+                AttemptPreparationFailure::from_input(ExecutionFailureInput::new(
+                    QueryFailureReason::PreparationFailed.failure_fact(),
+                    novarocks_execution_types::SafeDetail::truncating(
+                        "original held preparation refused after actual release",
+                    ),
+                    ExecutionFailureSite::Coordinator,
+                ))
+                .into(),
+            )
         }
     }
     // The held original preparation cannot bind scheduling/owner operands.
@@ -149,6 +144,9 @@ mod count_handoff_tests {
         )
         .unwrap();
         QueryExecutionRequest::bind(description, HeldOriginalPreparation(gate))
+            .with_logical_runtime(
+                crate::query_execution::logical_execution_test_profile::uninstalled_runtime(),
+            )
     }
     async fn wait_entered(gate: &PreparationGate) {
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -225,8 +223,6 @@ mod count_handoff_tests {
                     &mut original.ready,
                     &mut original.exit,
                 )
-                .unwrap()
-                .finish()
                 .unwrap();
             wait_entered(&gate).await;
             replies.push(original.ready.take().unwrap());

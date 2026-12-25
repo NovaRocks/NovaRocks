@@ -18,14 +18,15 @@
 // Included only inside the original supervisor unit-test module. This is an
 // explicit neutral test policy, never a complete production profile.
 
-type TestRoleFactory<F> = fn(WorkOwner, LogicalRoleInput) -> F;
+type TestRoleFactory<F> = fn(WorkOwner, BackgroundRoleInput) -> F;
 type TestRoleBank<F> =
-    RolePollBank<LogicalRoleInput, F, TestRoleFactory<F>, Arc<OriginalLogicalExit>>;
+    RolePollBank<BackgroundRoleInput, F, TestRoleFactory<F>, Arc<OriginalLogicalExit>>;
 struct TestGovernance<F: Future> {
     control: Option<WorkloadControl>,
     // A metadata-only Option move transfers this SAME bank into the root.
     bank: std::sync::Mutex<Option<TestRoleBank<F>>>,
     progress: Option<TestProgressOwner>,
+    dispatcher: crate::cpu::DispatchExecutorOwner,
     finished: bool,
 }
 impl<F: Future> std::ops::Deref for TestGovernance<F> {
@@ -117,7 +118,7 @@ fn governance_with_query_limit(
     client: bool,
     query_limit: Option<usize>,
 ) -> TestGovernance<impl Future<Output = Result<(), QueryExecutionError>> + Send> {
-    let factory: TestRoleFactory<_> = make_logical_role;
+    let factory: TestRoleFactory<_> = make_background_role;
     let query_concurrency_limit = query_limit.unwrap_or(if client { 1 } else { 8 });
     let mut control = WorkloadControl::try_new(
         WorkloadConfig {
@@ -144,6 +145,7 @@ fn governance_with_query_limit(
         control: Some(control),
         bank: std::sync::Mutex::new(Some(bank)),
         progress: Some(progress),
+        dispatcher: crate::cpu::DispatchExecutorOwner::new(),
         finished: false,
     }
 }
@@ -179,6 +181,7 @@ where
         bank,
         NonZeroUsize::new(7).unwrap(),
         runtime,
+        control.dispatcher.executor(),
         backend,
         namespace,
         coordinator_process_id,
@@ -294,6 +297,7 @@ where
     let (shutdown, receiver) = watch::channel(false);
     let driver = QueryExecutionDriverHandle {
         ingress,
+        dispatch: control.dispatcher.executor(),
         shutdown: receiver,
         query_ids: Arc::new(ProcessQueryIdAllocator::new(QueryProcessNamespace::new(
             0x50,

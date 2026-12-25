@@ -58,7 +58,7 @@ use novarocks_proto::{
 use novarocks_query::{
     api::{
         ActivatedAttempt, AttemptActivationFuture, AttemptConvergenceFuture,
-        AttemptPreparationFuture, AttemptPreparationPort, AttemptPreparationWork,
+        AttemptPreparationError, AttemptPreparationPort, AttemptPreparationWork,
         DormantAttemptOwner, ExecutionSchedulingFacts, FragmentSchedulingFacts, PlanSeal,
     },
     coordination::{AttemptSchedule, RootRelayBinding, RootRelayFrontier},
@@ -629,7 +629,7 @@ impl RecipeRoot {
             _ => vec![self.fragment_id()],
         }
     }
-    fn scheduling(&self) -> ExecutionSchedulingFacts {
+    pub(crate) fn scheduling(&self) -> ExecutionSchedulingFacts {
         let order = self.protocol_order();
         ExecutionSchedulingFacts {
             topological_fragment_order: order.clone(),
@@ -683,14 +683,12 @@ impl ProtocolRecipe {
     }
 }
 impl AttemptPreparationPort for ProtocolRecipe {
-    fn prepare_in<'a>(
-        &'a mut self,
-        work: &'a mut AttemptPreparationWork,
-    ) -> AttemptPreparationFuture<'a> {
-        Box::pin(async move {
-            work.bind_in(&mut self.scheduling, &mut self.owner)
-                .map_err(Into::into)
-        })
+    fn prepare_in(
+        &mut self,
+        work: &mut AttemptPreparationWork,
+    ) -> Result<(), AttemptPreparationError> {
+        work.bind_in(&mut self.scheduling, &mut self.owner)
+            .map_err(Into::into)
     }
 }
 
@@ -725,6 +723,9 @@ impl std::fmt::Debug for RecipeDormant {
     }
 }
 impl DormantAttemptOwner for RecipeDormant {
+    fn bind_schedule(&mut self, _: &AttemptSchedule) -> Result<(), AttemptPreparationError> {
+        Ok(())
+    }
     fn eligible_backends(&self) -> &[WorkerProcessId] {
         &self.eligible
     }
@@ -1127,7 +1128,7 @@ pub(crate) fn count_description() -> (
     empty_description(false)
 }
 
-fn empty_description(
+pub(crate) fn empty_description(
     client: bool,
 ) -> (
     novarocks_query::preparation::FrozenExecutionDescription,
@@ -1402,6 +1403,7 @@ fn prepare_original_recipe_process_inner(
         0,
         NonZeroUsize::new(7).unwrap(),
         handle.clone(),
+        fixture.dispatcher.executor(),
         Arc::new(CoordinatorLogicalExecutionBackendPort),
         namespace,
         novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -1726,8 +1728,6 @@ impl ObservedLogicalRequest {
                 &mut case.ready,
                 &mut case.exit,
             )
-            .unwrap()
-            .finish()
             .unwrap();
         case
     }

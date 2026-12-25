@@ -58,6 +58,18 @@ impl QueryExecutionRequest {
         self
     }
 
+    /// The process table that accepts and installs this execution.
+    pub(crate) fn logical_installer(
+        &self,
+    ) -> Result<Arc<dyn crate::api::LogicalRuntimeInstall>, QueryExecutionError> {
+        self.seed.installer().ok_or_else(|| {
+            QueryExecutionError::new(
+                QueryExecutionErrorKind::InvalidRequest,
+                "the original request has no logical runtime composition",
+            )
+        })
+    }
+
     /// Preserve the statement decision across pre-install failure and original role exit.
     pub fn with_statement_decision(
         mut self,
@@ -275,8 +287,8 @@ impl ReservedExecutionIdentity {
         Self { execution, issuer }
     }
 
-    pub(crate) fn consume(
-        self,
+    pub(crate) fn issued_by(
+        &self,
         issuer: &Arc<()>,
     ) -> Result<novarocks_execution_types::QueryExecutionId, QueryExecutionError> {
         if !Arc::ptr_eq(&self.issuer, issuer) {
@@ -319,7 +331,7 @@ pub(crate) trait QueryExecutionDriver: Send + Sync + 'static {
         _owner: &mut Option<WorkOwner>,
         _ready: &mut Option<QueryExecutionFuture>,
         _exit: &mut Option<LogicalExecutionExitObserver>,
-    ) -> Result<LogicalExecutionStartAttempt, QueryExecutionError> {
+    ) -> Result<(), QueryExecutionError> {
         Err(QueryExecutionError::new(
             QueryExecutionErrorKind::InvalidRequest,
             "this driver has no original observed-start source",
@@ -400,15 +412,15 @@ impl QueryExecutionClient {
     > {
         self.driver.prepare_observed_start(request, reserved)
     }
-    /// Pass real Pending/LiveJob fields. Complete the returned sender tail only
-    /// after releasing every caller lock. Neither edge grants execution or IO.
+    /// Accepting the start registers its own task. A refusal leaves `input` and
+    /// `owner` with the caller unchanged.
     pub fn start_observed_in(
         &self,
         input: &mut Option<OriginalLogicalStartInput>,
         owner: &mut Option<WorkOwner>,
         ready: &mut Option<QueryExecutionFuture>,
         exit: &mut Option<LogicalExecutionExitObserver>,
-    ) -> Result<LogicalExecutionStartAttempt, QueryExecutionError> {
+    ) -> Result<(), QueryExecutionError> {
         self.driver.start_observed_in(input, owner, ready, exit)
     }
     /// Install exact already-admitted job inputs in their stable original Source.

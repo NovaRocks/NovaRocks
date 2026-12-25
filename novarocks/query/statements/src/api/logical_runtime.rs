@@ -20,13 +20,16 @@
 pub use crate::coordination::LogicalRegistryCommit;
 use crate::coordination::executor::ConsumerObservationPort;
 use crate::coordination::executor::LogicalExecutors;
+use futures::future::BoxFuture;
 use novarocks_coordination_types::{AttemptActivationIdentity, QueryExecutionError};
+use novarocks_execution_types::QueryExecutionId;
 use novarocks_logical_execution::{
     LogicalRequestToken, LogicalSourceId,
     cancel::LogicalCancellationReason,
     input::{InternalRequest, LogicalInput, RegistryClose, RelayRequest},
     start::{LogicalStart, StartRefusal},
 };
+use novarocks_workload_control::WorkCancellationRequester;
 use std::{
     future::Future,
     pin::Pin,
@@ -182,13 +185,34 @@ pub trait InstalledLogicalExecution: Send + Sync {
     fn poll_exit(&self, cx: &mut Context<'_>) -> Poll<LogicalExit>;
 }
 
+/// One accepted execution. Its task runs until the execution has ended.
+pub struct AcceptedExecution {
+    /// Shutdown uses this until the writer is installed.
+    pub cancel: WorkCancellationRequester,
+    pub task: BoxFuture<'static, LogicalExit>,
+}
+
+/// A built writer. The accepted task polls `run` after registration.
+pub struct InstalledRun {
+    pub handle: Arc<dyn InstalledLogicalExecution>,
+    pub run: BoxFuture<'static, LogicalExit>,
+}
+
 pub trait LogicalRuntimeInstall: Send + Sync {
+    /// Registers the execution and starts its task. A refusal drops the task
+    /// without polling it.
+    fn accept(
+        &self,
+        execution: QueryExecutionId,
+        accepted: AcceptedExecution,
+    ) -> Result<(), LogicalInstallRefusal>;
+    /// Builds the writer of an accepted execution. The caller runs it.
     fn install(
         &self,
         start: LogicalStart,
         wait_caps: novarocks_execution_types::OperationWaitCaps,
         executors: LogicalExecutors,
-    ) -> Result<Arc<dyn InstalledLogicalExecution>, LogicalInstallRefusal>;
+    ) -> Result<InstalledRun, LogicalInstallRefusal>;
 }
 
 /// Actual resource exit for the installed attempt. The execution writer
@@ -242,6 +266,10 @@ impl LogicalRuntimeComposition {
             observations,
             retain_diagnostics,
         }
+    }
+
+    pub(crate) fn installer(&self) -> Arc<dyn LogicalRuntimeInstall> {
+        Arc::clone(&self.installer)
     }
 
     pub(crate) fn into_parts(self) -> LogicalRuntimeCompositionParts {

@@ -34,7 +34,7 @@ use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{FailureProjection, ResourceDimension, ResourceFacts, ResourceScope};
 use novarocks_query::{
     api::{
-        AttemptPreparationFailure, AttemptPreparationFuture, AttemptPreparationPort,
+        AttemptPreparationError, AttemptPreparationFailure, AttemptPreparationPort,
         AttemptPreparationWork, QueryExecutionClient, QueryExecutionError,
         ReservedExecutionIdentity,
     },
@@ -56,23 +56,21 @@ struct Gate {
 #[derive(Debug)]
 struct Preparation(Arc<Gate>);
 impl AttemptPreparationPort for Preparation {
-    fn prepare_in<'a>(
-        &'a mut self,
-        _: &'a mut AttemptPreparationWork,
-    ) -> AttemptPreparationFuture<'a> {
-        Box::pin(async move {
-            self.0.entered.store(true, Ordering::SeqCst);
-            self.0.release.notified().await;
-            self.0.replied.store(true, Ordering::SeqCst);
-            Err(
-                AttemptPreparationFailure::from_input(ExecutionFailureInput::new(
-                    QueryFailureReason::PreparationFailed.failure_fact(),
-                    novarocks_execution_types::SafeDetail::truncating("late preparation failure"),
-                    ExecutionFailureSite::Coordinator,
-                ))
-                .into(),
-            )
-        })
+    fn prepare_in(
+        &mut self,
+        _: &mut AttemptPreparationWork,
+    ) -> Result<(), AttemptPreparationError> {
+        self.0.entered.store(true, Ordering::SeqCst);
+        futures::executor::block_on(self.0.release.notified());
+        self.0.replied.store(true, Ordering::SeqCst);
+        Err(
+            AttemptPreparationFailure::from_input(ExecutionFailureInput::new(
+                QueryFailureReason::PreparationFailed.failure_fact(),
+                novarocks_execution_types::SafeDetail::truncating("late preparation failure"),
+                ExecutionFailureSite::Coordinator,
+            ))
+            .into(),
+        )
     }
 }
 
@@ -101,7 +99,7 @@ impl LogicalExecutionLauncher for Launch {
         _: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
         _: &mut OriginalComputationStart,
         _: Option<crate::preparation_diagnostics::StatementObservationHandle>,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
+    ) -> Result<(), QueryExecutionError> {
         unreachable!()
     }
     fn start_computation_in(
@@ -112,7 +110,7 @@ impl LogicalExecutionLauncher for Launch {
         _: &Arc<MetadataIoAdmission>,
         original: &mut OriginalComputationStart,
         _: Option<crate::preparation_diagnostics::StatementObservationHandle>,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
+    ) -> Result<(), QueryExecutionError> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         let request = computation
             .take()

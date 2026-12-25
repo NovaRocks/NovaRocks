@@ -44,7 +44,7 @@ impl LogicalExecutionLauncher for NoLaunch {
         #[cfg(novarocks_dev_controls)] _: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
+    ) -> Result<(), QueryExecutionError> {
         panic!("Failed Read fixture cannot start ordinary Read")
     }
     fn start_computation_in(
@@ -57,7 +57,7 @@ impl LogicalExecutionLauncher for NoLaunch {
         #[cfg(novarocks_dev_controls)] _: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
+    ) -> Result<(), QueryExecutionError> {
         panic!("Failed Read cannot start Work")
     }
 }

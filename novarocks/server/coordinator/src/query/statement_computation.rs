@@ -507,8 +507,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
         if self.computation.is_some() {
             let capacity = self.admission.capacity().unwrap().clone();
             self.original.bind_statement_execution(owner);
-            let tail = self
-                .launcher
+            self.launcher
                 .start_computation_in(
                     &mut self.computation,
                     self.admission.owner_slot(),
@@ -519,7 +518,6 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
                     self.observation.clone(),
                 )
                 .map_err(governed_query_execution_error)?;
-            tail.finish().map_err(governed_query_execution_error)?;
         }
         if let Some(future) = self.original.ready.as_mut() {
             match future.as_mut().poll(cx) {
@@ -827,8 +825,7 @@ mod tests {
             #[cfg(novarocks_dev_controls)] _: Option<
                 crate::preparation_diagnostics::StatementObservationHandle,
             >,
-        ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>
-        {
+        ) -> Result<(), QueryExecutionError> {
             panic!("the CPU-exit fixture cannot start a distributed read")
         }
         fn reserve_identity(&self) -> Result<ReservedExecutionIdentity, QueryExecutionError> {
@@ -844,8 +841,7 @@ mod tests {
             #[cfg(novarocks_dev_controls)] _: Option<
                 crate::preparation_diagnostics::StatementObservationHandle,
             >,
-        ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>
-        {
+        ) -> Result<(), QueryExecutionError> {
             panic!("Local EXPLAIN cannot start backend work")
         }
     }

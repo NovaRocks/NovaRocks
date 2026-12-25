@@ -654,16 +654,9 @@ impl ExplainStatementAction {
                         self.observation.clone(),
                     ) {
                         Err(error) => self.error = Some(governed_query_execution_error(error)),
-                        Ok(notification) => {
-                            tail.read_stage.observe_start_in(
-                                &notification,
-                                &mut self.original.exit,
-                                &mut tail.health,
-                            );
-                            if let Err(error) = notification.finish() {
-                                self.error = Some(governed_query_execution_error(error));
-                            }
-                        }
+                        Ok(()) => tail
+                            .read_stage
+                            .observe_start_in(&mut self.original.exit, &mut tail.health),
                     }
                 }
             }
@@ -1223,8 +1216,7 @@ mod tests {
             #[cfg(novarocks_dev_controls)] _: Option<
                 crate::preparation_diagnostics::StatementObservationHandle,
             >,
-        ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>
-        {
+        ) -> Result<(), QueryExecutionError> {
             panic!("EXPLAIN fixture cannot start ordinary Read")
         }
         fn start_computation_in(
@@ -1237,8 +1229,7 @@ mod tests {
             #[cfg(novarocks_dev_controls)] _: Option<
                 crate::preparation_diagnostics::StatementObservationHandle,
             >,
-        ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>
-        {
+        ) -> Result<(), QueryExecutionError> {
             panic!("Local EXPLAIN cannot start backend work")
         }
     }
