@@ -19,6 +19,7 @@
 use std::collections::HashMap;
 
 use crate::column_id::ColumnId;
+use crate::optimizer::statistics::KnownCosts;
 
 /// Cost display weights (sunk from optimizer; EXPLAIN formats a scalar total
 /// from the planner-owned PlannerCostEstimate using these).
@@ -54,6 +55,7 @@ pub(crate) struct PlannerCostEstimate {
     pub cpu_cost: f64,
     pub memory_cost: f64,
     pub network_cost: f64,
+    pub known: KnownCosts,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,6 +73,11 @@ pub(crate) struct PlannerBroadcastDecision {
 pub(crate) struct PhysicalPlanStats {
     pub row_layout: Vec<ColumnId>,
     pub output_row_count: f64,
+    /// Rows times the estimated width of this node's output columns.
+    pub output_size_bytes: f64,
+    /// False when no base table reported the count behind these rows, or the
+    /// optimizer never estimated this node.
+    pub rows_known: bool,
     pub row_count_confidence: PlannerConfidence,
     pub column_statistics: HashMap<ColumnId, PlannerColumnStatistic>,
     pub cost_estimate: Option<PlannerCostEstimate>,

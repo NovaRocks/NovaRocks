@@ -1268,6 +1268,7 @@ fn rewrite_filter_factors_repeated_predicate_subexpr() {
         cpu_cost: 1.0,
         memory_cost: 2.0,
         network_cost: 3.0,
+        ..Default::default()
     };
     let child = OptimizedOperatorNode {
         op: Operator::PhysicalValues(ValuesOp {

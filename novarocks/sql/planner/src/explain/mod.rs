@@ -19,6 +19,7 @@
 
 pub(crate) mod completed;
 pub(crate) mod completed_tree;
+pub(crate) mod estimates;
 mod logical;
 
 use crate::planner::logical::LogicalPlanNode;

@@ -19,9 +19,9 @@ use super::super::super::fixtures::{column, literal_int, stats, values};
 use super::super::*;
 use super::fixtures::{
     assert_runtime_filter_attachments_match_endpoints, attach_singleton_join_runtime_filter,
-    finish_for_test, hash_join, literal_int32, redistribute,
+    finish_for_test, hash_join, literal_int32, receiver_estimates, redistribute, with_cost,
 };
-use novarocks_physical_plan::{NodeKind, ValueOrigin};
+use novarocks_physical_plan::{NodeKind, PhysicalPlan, ValueOrigin};
 
 use crate::planner::payload::{PlanCTEAnchorNode, PlanCTEConsumeNode, PlanCTEProduceNode};
 
@@ -700,5 +700,147 @@ fn cte_anchor_rejects_duplicate_active_definition() {
             .unwrap_err()
             .to_string()
             .contains("duplicate active CTE definition 10")
+    );
+}
+
+/// A receiver fused with a CTE read shows what the transfer costs, wherever
+/// the fusion happens. The read itself is charged to a different place.
+#[test]
+fn a_fused_receiver_records_the_estimate_of_its_exchange() {
+    const READ: [f64; 3] = [9.0, 0.0, 0.0];
+    const EXCHANGE: [f64; 3] = [1.0, 2.0, 4.0];
+    let cte_id = 30;
+    let source = column(1, "source", DataType::Int64, false);
+    let read = |id, name, cost: Option<[f64; 3]>| {
+        let read = cte_consume(
+            cte_id,
+            name,
+            vec![column(id, name, DataType::Int64, false)],
+            vec![source.column_id],
+        );
+        match cost {
+            Some(cost) => with_cost(read, cost),
+            None => read,
+        }
+    };
+    let partitioned_join = |left: PhysicalPlanNode, right: PhysicalPlanNode| {
+        let columns = [left.output_columns.clone(), right.output_columns.clone()].concat();
+        hash_join(
+            crate::common::JoinKind::Inner,
+            PhysicalHashJoinBuildSide::Right,
+            SqlJoinDistribution::Shuffle,
+            Some(JoinExecutionMode::Partitioned),
+            left,
+            right,
+            columns,
+        )
+    };
+    let limit = |child: PhysicalPlanNode| PhysicalPlanNode {
+        kind: PhysicalPlanKind::Limit(crate::planner::payload::PlanLimitNode {
+            limit: Some(1),
+            offset: None,
+        }),
+        output_columns: child.output_columns.clone(),
+        children: vec![child],
+        stats: stats(),
+        probe_runtime_filters: Vec::new(),
+    };
+    let except = |left: PhysicalPlanNode, right: PhysicalPlanNode| {
+        let output = column(50, "result", DataType::Int64, false);
+        PhysicalPlanNode {
+            kind: PhysicalPlanKind::SetOp(crate::planner::physical::PhysicalSetOpNode {
+                kind: PlanSetOpKind::Except,
+                output_columns: vec![output.clone()],
+                child_output_columns: vec![
+                    left.output_columns.clone(),
+                    right.output_columns.clone(),
+                ],
+            }),
+            children: vec![left, right],
+            output_columns: vec![output],
+            stats: stats(),
+            probe_runtime_filters: Vec::new(),
+        }
+    };
+    let gather = |child| redistribute(child, RedistributeMode::Gather);
+    let bodies = |read_cost, exchange_cost: Option<[f64; 3]>| {
+        let exchange = |plan| match exchange_cost {
+            Some(cost) => with_cost(plan, cost),
+            None => plan,
+        };
+        let left = || read(10, "left", read_cost);
+        let right = || read(20, "right", read_cost);
+        [
+            ("gather", exchange(gather(left()))),
+            (
+                "join",
+                partitioned_join(
+                    exchange(hash_distribution(left())),
+                    exchange(hash_distribution(right())),
+                ),
+            ),
+            ("limit", limit(exchange(gather(left())))),
+            (
+                "set operation",
+                except(
+                    exchange(hash_distribution(left())),
+                    exchange(hash_distribution(right())),
+                ),
+            ),
+        ]
+    };
+    let planned = |body| {
+        let producer = cte_produce(
+            cte_id,
+            vec![source.clone()],
+            values(vec![source.clone()], vec![vec![literal_int(3)]]),
+        );
+        finish_for_test(&cte_anchor(cte_id, producer, body)).unwrap()
+    };
+    let cte_receivers = |plan: &PhysicalPlan| {
+        let estimates = receiver_estimates(plan);
+        plan.edges()
+            .values()
+            .filter(|edge| edge.kind.cte_delivery_mode().is_some())
+            .map(|edge| estimates[&edge.id].clone().expect("receiver estimates"))
+            .collect::<Vec<_>>()
+    };
+
+    let unestimated = bodies(None, None).map(|(_, body)| planned(body));
+    for (((name, body), (_, without_exchange)), unestimated) in bodies(Some(READ), Some(EXCHANGE))
+        .into_iter()
+        .zip(bodies(Some(READ), None))
+        .zip(unestimated)
+    {
+        let plan = planned(body);
+        let receivers = cte_receivers(&plan);
+        assert!(!receivers.is_empty(), "{name}");
+        for estimates in receivers {
+            assert_eq!(
+                estimates, "{rows: 1 (8B), cpu: 1, memory: 2B, network: 4B}",
+                "{name}"
+            );
+        }
+        for estimates in cte_receivers(&planned(without_exchange)) {
+            assert_eq!(
+                estimates, "{rows: 1 (8B), cpu: ?, memory: ?, network: ?}",
+                "{name}"
+            );
+        }
+        // Estimates never take part in the plan itself.
+        assert_eq!(plan.fragments(), unestimated.fragments(), "{name}");
+        assert_eq!(plan.edges(), unestimated.edges(), "{name}");
+        assert_eq!(
+            plan.runtime_filters(),
+            unestimated.runtime_filters(),
+            "{name}"
+        );
+    }
+
+    // Nothing above this read redistributes it, so no transfer was estimated.
+    let alone = planned(read(10, "alone", Some(READ)));
+    assert_eq!(
+        cte_receivers(&alone),
+        ["{rows: 1 (8B), cpu: ?, memory: ?, network: ?}"]
     );
 }

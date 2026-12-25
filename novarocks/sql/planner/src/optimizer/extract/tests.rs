@@ -1151,11 +1151,13 @@ fn extract_freezes_inner_and_enforcer_explain_stats_from_winner() {
         cpu_cost: 11.0,
         memory_cost: 2.0,
         network_cost: 0.0,
+        ..Default::default()
     };
     winner.enforcer_cost_estimate = Some(crate::optimizer::statistics::CostEstimate {
         cpu_cost: 0.0,
         memory_cost: 0.0,
         network_cost: 7.0,
+        ..Default::default()
     });
 
     let plan = extract_best(

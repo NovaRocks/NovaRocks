@@ -568,3 +568,92 @@ fn verbose_explain_distinguishes_multibyte_aliases_with_a_shared_prefix() {
         Err(SqlCompileError::InvalidRequest(message)) if message.contains("exceeds budget")
     ));
 }
+
+/// Every node's kind and frozen `Estimates` text, inputs before the nodes that
+/// read them. The table `t` reports no row count, a sequence always has one.
+fn node_estimates(sql: &str) -> Vec<(&'static str, String)> {
+    use novarocks_physical_plan::AnnotationSubject;
+    let compiled = novarocks_sql_testkit::try_sql_source_with_optimizer_in(
+        installed![Numeric, Value, Aggregate],
+        sql,
+        &[arrow::datatypes::Field::new(
+            "x",
+            arrow::datatypes::DataType::Int64,
+            false,
+        )],
+        Default::default(),
+        novarocks_sql::compiler::SessionOptimizerSettings {
+            enable_materialized_view_rewrite: Some(false),
+            cost_estimation_worker_count: Some(3),
+            ..Default::default()
+        },
+    )
+    .unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+    let plan = compiled.plan();
+    let mut nodes = Vec::new();
+    for fragment in plan.fragments().values() {
+        for node in fragment.nodes().values() {
+            let name = match &node.kind {
+                NodeKind::Scan { .. } => "scan",
+                NodeKind::Filter { .. } => "filter",
+                NodeKind::Aggregate { .. } => "aggregate",
+                NodeKind::Limit { .. } => "limit",
+                NodeKind::HashJoin { .. } => "join",
+                NodeKind::ExchangeSource { .. } => "exchange",
+                NodeKind::GenerateSeries { .. } => "sequence",
+                NodeKind::Project { .. } => "project",
+                _ => "other",
+            };
+            let subject = AnnotationSubject::Node(fragment.id(), node.id);
+            let text = plan
+                .annotations()
+                .iter()
+                .find(|annotation| {
+                    annotation.subject == subject
+                        && annotation.key.as_ref() == "optimizer.estimates"
+                })
+                .map_or("none".to_owned(), |annotation| annotation.value.to_string());
+            nodes.push((name, text));
+        }
+    }
+    nodes
+}
+
+#[test]
+fn estimates_say_which_values_rest_on_a_missing_row_count() {
+    let unknown = "{rows: ? (?), cpu: ?, memory: 0B, network: 0B}";
+    for (sql, expected) in [
+        // The filter runs in the scan.
+        ("SELECT x FROM t WHERE x > 1", ("scan", unknown)),
+        (
+            "SELECT count(*) FROM t",
+            (
+                "aggregate",
+                "{rows: 1 (9B), cpu: ?, memory: 9B, network: 0B}",
+            ),
+        ),
+        (
+            "SELECT x FROM t LIMIT 5",
+            ("limit", "{rows: 5 (45B), cpu: 0, memory: 0B, network: 0B}"),
+        ),
+        // The small sequence is the build side.
+        (
+            "SELECT t.x FROM t JOIN TABLE(sequence(1, 10)) AS u(y) ON t.x = u.y",
+            ("join", "{rows: ? (?), cpu: ?, memory: 840B, network: 0B}"),
+        ),
+        // An outer join keeps its written build side.
+        (
+            "SELECT t.x FROM TABLE(sequence(1, 10)) AS u(y) LEFT JOIN t ON t.x = u.y",
+            ("join", "{rows: ? (?), cpu: ?, memory: ?, network: 0B}"),
+        ),
+    ] {
+        let nodes = node_estimates(sql);
+        let found = |name, text| {
+            nodes
+                .iter()
+                .any(|(kind, estimates)| *kind == name && estimates == text)
+        };
+        assert!(found("scan", unknown), "{sql}: {nodes:?}");
+        assert!(found(expected.0, expected.1), "{sql}: {nodes:?}");
+    }
+}

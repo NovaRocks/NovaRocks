@@ -3551,7 +3551,8 @@ fn annotation_visible(level: ExplainLevel, key: &str) -> bool {
 fn annotation_is_internal_display(key: &str) -> bool {
     matches!(
         key,
-        "sql.display_name"
+        super::estimates::ESTIMATES_KEY
+            | "sql.display_name"
             | "sql.relation"
             | "sql.mv_rewritten_from"
             | "sql.system.required_columns"

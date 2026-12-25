@@ -61,6 +61,7 @@ fn cost_estimate_total() {
         cpu_cost: 100.0,
         memory_cost: 50.0,
         network_cost: 0.0,
+        ..Default::default()
     };
     assert!((cost.total_cost() - 150.0).abs() < f64::EPSILON);
 }
@@ -71,11 +72,13 @@ fn cost_estimate_add() {
         cpu_cost: 10.0,
         memory_cost: 20.0,
         network_cost: 5.0,
+        ..Default::default()
     };
     let b = CostEstimate {
         cpu_cost: 30.0,
         memory_cost: 10.0,
         network_cost: 15.0,
+        ..Default::default()
     };
     let c = a.add(&b);
     assert!((c.cpu_cost - 40.0).abs() < f64::EPSILON);
@@ -89,6 +92,7 @@ fn cost_estimate_sanitized_caps_positive_infinity_and_drops_invalid_values() {
         cpu_cost: f64::INFINITY,
         memory_cost: f64::NAN,
         network_cost: -1.0,
+        ..Default::default()
     }
     .sanitized();
 
@@ -103,11 +107,13 @@ fn cost_estimate_add_sanitized_never_keeps_infinite_dimensions() {
         cpu_cost: f64::INFINITY,
         memory_cost: 10.0,
         network_cost: f64::NAN,
+        ..Default::default()
     };
     let b = CostEstimate {
         cpu_cost: 1.0,
         memory_cost: f64::INFINITY,
         network_cost: f64::NEG_INFINITY,
+        ..Default::default()
     };
 
     let sum = a.add_sanitized(&b);
@@ -126,6 +132,7 @@ fn weighted_total_keeps_positive_infinity_expensive_after_sanitize() {
         cpu_cost: f64::INFINITY,
         memory_cost: f64::NAN,
         network_cost: -1.0,
+        ..Default::default()
     };
 
     assert_eq!(cost.weighted_total(1.0, 1.0, 1.0), MAX_FINITE_COST);
@@ -321,6 +328,7 @@ fn cost_estimate_weighted_total_uses_explicit_weights() {
         cpu_cost: 100.0,
         memory_cost: 10.0,
         network_cost: 20.0,
+        ..Default::default()
     };
 
     assert_eq!(cost.weighted_total(0.5, 2.0, 1.5), 100.0);
@@ -1166,4 +1174,27 @@ fn symbol_width_normalizes_non_null_content_once() {
     let inferred = estimate(10, known(8.), absent(), known(4.));
     assert_eq!(inferred.nulls_fraction, 0.1);
     assert!(inferred.grounded.nulls.is_none());
+}
+
+#[test]
+fn a_sum_of_costs_is_known_only_where_every_part_is() {
+    use crate::optimizer::statistics::KnownCosts;
+    let known = CostEstimate {
+        cpu_cost: 1.0,
+        ..Default::default()
+    };
+    let partial = CostEstimate {
+        cpu_cost: 2.0,
+        known: KnownCosts {
+            cpu: false,
+            ..KnownCosts::ALL
+        },
+        ..Default::default()
+    };
+    for sum in [known.add(&partial), partial.add(&known)] {
+        assert_eq!(sum.cpu_cost, 3.0);
+        assert_eq!(sum.known, partial.known);
+        assert_eq!(sum.sanitized().known, partial.known);
+    }
+    assert_eq!(known.add(&known).known, KnownCosts::ALL);
 }

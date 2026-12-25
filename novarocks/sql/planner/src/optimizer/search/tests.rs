@@ -773,6 +773,7 @@ fn search_uses_cost_estimate_total_for_winner_cost() {
         cpu_cost: 10.0,
         memory_cost: 1000.0,
         network_cost: 1000.0,
+        ..Default::default()
     };
 
     assert_eq!(estimate.total_with_options(&options), 10.0);
@@ -790,6 +791,7 @@ fn winner_new_keeps_total_cost_in_sync_with_estimate() {
         cpu_cost: 10.0,
         memory_cost: 20.0,
         network_cost: 30.0,
+        ..Default::default()
     };
 
     let winner = Winner::new(

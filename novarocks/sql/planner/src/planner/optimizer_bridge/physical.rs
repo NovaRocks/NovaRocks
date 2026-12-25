@@ -1009,6 +1009,8 @@ fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
     PhysicalPlanStats {
         row_layout: node.stats.row_layout.clone(),
         output_row_count: node.stats.output_row_count,
+        output_size_bytes: node.stats.compute_size(),
+        rows_known: node.stats.rows_known(),
         row_count_confidence: planner_confidence(node.stats.row_count_confidence),
         column_statistics: node
             .stats
@@ -1024,6 +1026,7 @@ fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
                 cpu_cost: cost.cpu_cost,
                 memory_cost: cost.memory_cost,
                 network_cost: cost.network_cost,
+                known: cost.known,
             }),
         broadcast_decision: node
             .explain_stats
@@ -2331,6 +2334,7 @@ mod tests {
             cpu_cost: 11.0,
             memory_cost: 12.0,
             network_cost: 13.0,
+            ..Default::default()
         });
         node.explain_stats.broadcast_decision = None;
 

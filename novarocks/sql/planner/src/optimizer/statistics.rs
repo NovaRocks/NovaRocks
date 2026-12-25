@@ -366,6 +366,11 @@ pub struct Statistics {
 impl Statistics {
     const MAX_FINITE_SIZE: f64 = 1.0e300;
 
+    /// False when the row count stands in for a base table count nobody reported.
+    pub(crate) fn rows_known(&self) -> bool {
+        self.grounded_rows != GroundedRows::MissingBase
+    }
+
     pub fn avg_row_size(&self) -> f64 {
         self.width_for_columns(&self.row_layout)
     }
@@ -459,12 +464,48 @@ pub(crate) fn generate_series_row_count_f64(start: i64, end: i64, step: i64) -> 
     }
 }
 
-/// Three-dimensional cost estimate (aligned with StarRocks CostEstimate).
+/// Whether each cost dimension rests only on row counts that have a base.
+///
+/// The numbers alone cannot say this: a node without base row counts still
+/// carries a placeholder count, because the search has to compare something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KnownCosts {
+    pub cpu: bool,
+    pub memory: bool,
+    pub network: bool,
+}
+
+impl KnownCosts {
+    pub const ALL: Self = Self {
+        cpu: true,
+        memory: true,
+        network: true,
+    };
+
+    fn and(self, other: Self) -> Self {
+        Self {
+            cpu: self.cpu && other.cpu,
+            memory: self.memory && other.memory,
+            network: self.network && other.network,
+        }
+    }
+}
+
+/// A cost of zero is a fact, so the default is fully known.
+impl Default for KnownCosts {
+    fn default() -> Self {
+        Self::ALL
+    }
+}
+
+/// Cost of one or more operators. Plan choice reads the numbers; `known`
+/// decides which of them a user may see.
 #[derive(Clone, Debug, Default)]
 pub struct CostEstimate {
     pub cpu_cost: f64,
     pub memory_cost: f64,
     pub network_cost: f64,
+    pub known: KnownCosts,
 }
 
 impl CostEstimate {
@@ -482,6 +523,7 @@ impl CostEstimate {
             cpu_cost: finite_non_negative_dimension(self.cpu_cost),
             memory_cost: finite_non_negative_dimension(self.memory_cost),
             network_cost: finite_non_negative_dimension(self.network_cost),
+            known: self.known,
         }
     }
 
@@ -508,6 +550,7 @@ impl CostEstimate {
             cpu_cost: add_cost_dimensions(self.cpu_cost, other.cpu_cost),
             memory_cost: add_cost_dimensions(self.memory_cost, other.memory_cost),
             network_cost: add_cost_dimensions(self.network_cost, other.network_cost),
+            known: self.known.and(other.known),
         }
     }
 }

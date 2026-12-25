@@ -530,16 +530,19 @@ pub(crate) fn cost_estimate_for_total(
                     cpu_cost: dimension_cost,
                     memory_cost: 0.0,
                     network_cost: 0.0,
+                    ..Default::default()
                 },
                 1 => CostEstimate {
                     cpu_cost: 0.0,
                     memory_cost: dimension_cost,
                     network_cost: 0.0,
+                    ..Default::default()
                 },
                 2 => CostEstimate {
                     cpu_cost: 0.0,
                     memory_cost: 0.0,
                     network_cost: dimension_cost,
+                    ..Default::default()
                 },
                 _ => unreachable!("fixed cost dimension list has three entries"),
             };
@@ -563,6 +566,7 @@ pub(crate) fn cost_estimate_for_total(
             cpu_cost: MAX_FINITE_COST,
             memory_cost: 0.0,
             network_cost: 0.0,
+            ..Default::default()
         })
 }
 

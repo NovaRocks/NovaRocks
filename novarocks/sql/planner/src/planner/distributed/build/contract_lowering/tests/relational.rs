@@ -103,6 +103,7 @@ fn completed_plan_freezes_costs_as_node_annotations() {
         cpu_cost: 1.0,
         memory_cost: 2.0,
         network_cost: 4.0,
+        known: Default::default(),
     });
 
     let final_plan = finish_for_test(&plan).unwrap();

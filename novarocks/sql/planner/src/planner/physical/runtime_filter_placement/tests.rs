@@ -1601,6 +1601,8 @@ fn stats_with_columns(output_row_count: f64, columns: &[(u32, f64)]) -> Physical
             .map(|(id, _)| ColumnId::new_for_test(*id))
             .collect(),
         output_row_count,
+        output_size_bytes: output_row_count * columns.iter().map(|(_, width)| width).sum::<f64>(),
+        rows_known: true,
         row_count_confidence: PlannerConfidence::Estimated,
         column_statistics,
         cost_estimate: None,
@@ -1812,6 +1814,8 @@ fn values_node(marker: f64, children: Vec<PhysicalPlanNode>) -> PhysicalPlanNode
         stats: PhysicalPlanStats {
             row_layout: Vec::new(),
             output_row_count: marker,
+            output_size_bytes: marker * 8.0,
+            rows_known: true,
             row_count_confidence: PlannerConfidence::Exact,
             column_statistics: HashMap::new(),
             cost_estimate: None,

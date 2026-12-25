@@ -3061,6 +3061,8 @@ fn build_statistics_connector_physical(
         stats: crate::planner::physical::PhysicalPlanStats {
             row_layout: Vec::new(),
             output_row_count: 0.0,
+            output_size_bytes: 0.0,
+            rows_known: false,
             row_count_confidence: crate::planner::physical::PlannerConfidence::Fallback,
             column_statistics: std::collections::HashMap::new(),
             cost_estimate: None,
@@ -3191,6 +3193,8 @@ fn build_statistics_connector_physical(
     let stats = crate::planner::physical::PhysicalPlanStats {
         row_layout: Vec::new(),
         output_row_count: 1.0,
+        output_size_bytes: 0.0,
+        rows_known: false,
         row_count_confidence: crate::planner::physical::PlannerConfidence::Exact,
         column_statistics: std::collections::HashMap::new(),
         cost_estimate: None,

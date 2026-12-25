@@ -1687,6 +1687,8 @@ mod tests {
         PhysicalPlanStats {
             row_layout: Vec::new(),
             output_row_count: 1.0,
+            output_size_bytes: 8.0,
+            rows_known: true,
             row_count_confidence: crate::planner::physical::PlannerConfidence::Exact,
             column_statistics: Default::default(),
             cost_estimate: None,
