@@ -1,5 +1,5 @@
 ---
-id: ADR-0392
+id: ADR-0394
 title: "Match Java patterns within a checked subset"
 domain: [configuration]
 status: active

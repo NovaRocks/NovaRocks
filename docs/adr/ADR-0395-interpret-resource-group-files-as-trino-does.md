@@ -1,11 +1,11 @@
 ---
-id: ADR-0393
+id: ADR-0395
 title: "Interpret resource group files as Trino does"
 domain: [configuration]
 status: active
 supersedes: []
 superseded-by: null
-related: [ADR-0282, ADR-0335, ADR-0392]
+related: [ADR-0282, ADR-0335, ADR-0394]
 date: 2026-12-25
 provenance:
   - "discussion: 2026-12-25, file resource group configuration"
@@ -27,7 +27,7 @@ code-anchors:
 | `novarocks-file-resource-groups` | JSON 字段、缺省和有效值、组树、选择器、变量与目标 | 文件路径、排队和运行 |
 | 准入服务 | [语句排队与归还](ADR-0335-admit-statements-once-and-release-on-consumption.md) | 解析文件 |
 
-解释结果是不可变的组模板和有序选择器。组名里的变量在选组时才展开，因此模板里没有运行中的组。选择器的正则使用[共用编译器](ADR-0392-match-java-patterns-within-a-checked-subset.md)，它的命名分组是目标可以引用的变量。
+解释结果是不可变的组模板和有序选择器。组名里的变量在选组时才展开，因此模板里没有运行中的组。选择器的正则使用[共用编译器](ADR-0394-match-java-patterns-within-a-checked-subset.md)，它的命名分组是目标可以引用的变量。
 
 文件目前只检查、不执行。内容正确时 coordinator 仍以不支持的插件为由拒绝启动。
 

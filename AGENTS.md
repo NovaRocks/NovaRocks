@@ -259,12 +259,12 @@ SQL client
 
 - `novarocks/config/java-pattern/src/{compiler,replacement}.rs`
   用户映射、授权规则和资源组选择器共用的 Java 正则子集与替换文本。使用方在加载时用 `check_capture`
-  核对每个引用，不直接依赖 `regex`。见 [ADR-0392](docs/adr/ADR-0392-match-java-patterns-within-a-checked-subset.md)。
+  核对每个引用，不直接依赖 `regex`。见 [ADR-0394](docs/adr/ADR-0394-match-java-patterns-within-a-checked-subset.md)。
 
 - `novarocks/resource/file-resource-groups/src/lib.rs::FileConfiguration::parse`
   把 Trino 资源组 JSON 解释为不可变的组模板和有序选择器，不读文件、不排队。
   `novarocks-server/library/src/deployment_config/resource_groups.rs` 选文件并标明错误来源。
-  内容正确的文件目前仍拒绝启动，见 [ADR-0393](docs/adr/ADR-0393-interpret-resource-group-files-as-trino-does.md)。
+  内容正确的文件目前仍拒绝启动，见 [ADR-0395](docs/adr/ADR-0395-interpret-resource-group-files-as-trino-does.md)。
 
 ### 4.2 SQL Frontend: Parse, Plan, Admit
 
