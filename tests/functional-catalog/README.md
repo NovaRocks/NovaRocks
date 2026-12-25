@@ -1547,6 +1547,10 @@ Output expression binding, naming, and row projection
 
 Query concurrency, capacity, and Work admission
 
+**SQL primary**
+
+- `sql-case:session/required_workers`
+
 **System primary**
 
 - `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
@@ -1560,6 +1564,7 @@ Query concurrency, capacity, and Work admission
 **System secondary**
 
 - `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:membership/required-workers` · [definition](../system-test-runner/src/scenarios/worker_membership/required_workers.rs)
 
 ### `query.cancel`
 
@@ -2054,6 +2059,7 @@ SQL session configuration and property semantics
 **SQL secondary**
 
 - `sql-case:session/query_memory_per_node`
+- `sql-case:session/required_workers`
 - `sql-case:sql-reject/iceberg_object_lookup`
 
 **System primary**
@@ -2413,6 +2419,7 @@ Backend registration, placement eligibility, and process replacement
 - `system-scenario:membership/remote-shutdown` · [definition](../system-test-runner/src/scenarios/worker_membership/remote_shutdown.rs)
 - `system-scenario:membership/remote-shutdown-identity` · [definition](../system-test-runner/src/scenarios/worker_membership/remote_shutdown.rs)
 - `system-scenario:membership/remote-shutdown-signal` · [definition](../system-test-runner/src/scenarios/worker_membership/remote_shutdown.rs)
+- `system-scenario:membership/required-workers` · [definition](../system-test-runner/src/scenarios/worker_membership/required_workers.rs)
 - `system-scenario:membership/self-registration` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
 - `system-scenario:membership/worker-drain-shutdown` · [definition](../system-test-runner/src/scenarios/worker_membership/worker_drain.rs)
 - `system-scenario:work-termination/worker-shutdown-pending-cleanup` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
