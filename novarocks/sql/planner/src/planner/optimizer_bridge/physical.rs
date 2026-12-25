@@ -26,7 +26,7 @@ use crate::optimizer::operator::{Operator, PhysicalDistributionOp};
 use crate::optimizer::optimized_tree::{JoinExecutionDistribution, OptimizedOperatorNode};
 use crate::optimizer::property::DistributionSpec;
 use crate::optimizer::scalar::ScalarArena;
-use crate::optimizer::statistics::{ColumnStatistic, Confidence};
+use crate::optimizer::statistics::{ColumnStatistic, Confidence, CostEstimate};
 use crate::planner::payload::*;
 use crate::planner::physical::{
     AggMode, AggregateOutputLayout, HashSource, JoinDistribution, JoinExecutionMode,
@@ -1005,6 +1005,15 @@ fn planner_column_statistic(stat: &ColumnStatistic) -> PlannerColumnStatistic {
     }
 }
 
+fn planner_cost(cost: &CostEstimate) -> PlannerCostEstimate {
+    PlannerCostEstimate {
+        cpu_cost: cost.cpu_cost,
+        memory_cost: cost.memory_cost,
+        network_cost: cost.network_cost,
+        known: cost.known,
+    }
+}
+
 fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
     PhysicalPlanStats {
         row_layout: node.stats.row_layout.clone(),
@@ -1018,16 +1027,8 @@ fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
             .iter()
             .map(|(column, stat)| (*column, planner_column_statistic(stat)))
             .collect(),
-        cost_estimate: node
-            .explain_stats
-            .cost_estimate
-            .as_ref()
-            .map(|cost| PlannerCostEstimate {
-                cpu_cost: cost.cpu_cost,
-                memory_cost: cost.memory_cost,
-                network_cost: cost.network_cost,
-                known: cost.known,
-            }),
+        cost_estimate: node.explain_stats.cost_estimate.as_ref().map(planner_cost),
+        reorder_cost: node.explain_stats.reorder_cost.as_ref().map(planner_cost),
         broadcast_decision: node
             .explain_stats
             .broadcast_decision

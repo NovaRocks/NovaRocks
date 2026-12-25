@@ -67,6 +67,9 @@ impl Default for PlanExecutionProps {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct OptimizerExplainStats {
     pub cost_estimate: Option<CostEstimate>,
+    /// Cost of an inner join in a reordered region with everything below it,
+    /// if every part of it is known.
+    pub reorder_cost: Option<CostEstimate>,
     pub broadcast_decision: Option<BroadcastDecision>,
 }
 

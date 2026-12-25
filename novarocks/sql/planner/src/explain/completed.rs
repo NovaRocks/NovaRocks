@@ -3552,6 +3552,7 @@ fn annotation_is_internal_display(key: &str) -> bool {
     matches!(
         key,
         super::estimates::ESTIMATES_KEY
+            | super::estimates::REORDER_COST_KEY
             | "sql.display_name"
             | "sql.relation"
             | "sql.mv_rewritten_from"

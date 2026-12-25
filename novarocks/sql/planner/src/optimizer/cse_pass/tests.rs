@@ -1293,6 +1293,7 @@ fn rewrite_filter_factors_repeated_predicate_subexpr() {
         },
         explain_stats: OptimizerExplainStats {
             cost_estimate: Some(stale_filter_estimate.clone()),
+            reorder_cost: Some(stale_filter_estimate.clone()),
             broadcast_decision: None,
         },
         output_columns: vec![output_column(101, "a"), output_column(102, "b")],
@@ -1354,6 +1355,9 @@ fn rewrite_filter_factors_repeated_predicate_subexpr() {
         estimate.cpu_cost > 0.0 || estimate.memory_cost > 0.0,
         "rewritten filter explain cost should be non-zero, got {estimate:?}"
     );
+    // The cumulative cost is a fact of the search and is not computed again.
+    let cumulative = node.explain_stats.reorder_cost.as_ref().unwrap();
+    assert_eq!(cumulative.cpu_cost, stale_filter_estimate.cpu_cost);
 }
 
 #[test]

@@ -32,6 +32,7 @@ fn stats(rows: f64, bytes: f64, rows_known: bool) -> PhysicalPlanStats {
         row_count_confidence: PlannerConfidence::Estimated,
         column_statistics: Default::default(),
         cost_estimate: None,
+        reorder_cost: None,
         broadcast_decision: None,
     }
 }

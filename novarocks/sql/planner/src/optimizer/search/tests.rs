@@ -560,6 +560,50 @@ fn search_records_operator_and_enforcer_explain_costs_separately() {
     );
 }
 
+/// The build side is broadcast into the join, and the join is gathered for its
+/// parent. Only the first exchange belongs to the join.
+#[test]
+fn a_winner_keeps_the_cost_below_its_own_enforcer() {
+    use crate::optimizer::statistics::{Confidence, KnownCosts};
+    let (mut memo, root) = make_two_table_inner_join_memo_for_test();
+    let (probe, build) = inner_join_child_groups_for_test(&memo, root);
+    for (group, rows) in [(probe, 100.), (build, 20.), (root, 30.)] {
+        set_group_logical_stats_for_test(&mut memo, group, rows, 10., Confidence::Exact);
+    }
+    for required in [PhysicalPropertySet::any(), PhysicalPropertySet::gather()] {
+        let mut ctx = SearchContext::new_for_test(empty_stats_input());
+        ctx.cost_options.join_distribution_type =
+            crate::optimizer::options::JoinDistributionType::Broadcast;
+        ctx.optimize_group(&memo, root, &required).unwrap();
+        let winner = &ctx.winners[&(root, required.clone())];
+        let cumulative = &winner.operator_cumulative_cost;
+        // 100 probed rows, 20 built on each of three workers, and 300 bytes out.
+        assert_eq!(winner.operator_cost_estimate.cpu_cost, 460.);
+        assert_eq!(winner.operator_cost_estimate.network_cost, 0.);
+        // The scans read 1000 and 200 bytes.
+        assert_eq!(
+            cumulative.cpu_cost,
+            1000. + 200. + crate::optimizer::cost::DISTRIBUTION_STARTUP_COST + 460.
+        );
+        // 200 bytes for each of three workers.
+        assert_eq!(cumulative.network_cost, 600.);
+        let gathered = winner
+            .enforcer_cost_estimate
+            .as_ref()
+            .map_or(0., |gather| gather.network_cost);
+        assert_eq!(
+            gathered,
+            if required == PhysicalPropertySet::any() {
+                0.
+            } else {
+                300.
+            }
+        );
+        assert_eq!(winner.cost_estimate.network_cost, 600. + gathered);
+        assert_eq!(cumulative.known, KnownCosts::ALL);
+    }
+}
+
 #[test]
 fn search_returned_total_matches_winner_flattened_cost_for_finite_scan_path() {
     let (memo, gid) = single_scan_memo();
@@ -799,6 +843,7 @@ fn winner_new_keeps_total_cost_in_sync_with_estimate() {
         3,
         estimate.clone(),
         estimate.clone(),
+        estimate.clone(),
         None,
         None,
         &options,
@@ -824,6 +869,7 @@ fn cost_estimate_for_total_preserves_large_finite_total() {
     let winner = Winner::new(
         7,
         3,
+        estimate.clone(),
         estimate.clone(),
         estimate,
         None,

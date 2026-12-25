@@ -144,6 +144,7 @@ fn connector_type_scan(value_type: ValueType, count: usize) -> PhysicalPlanNode 
             row_count_confidence: PlannerConfidence::Fallback,
             column_statistics: Default::default(),
             cost_estimate: None,
+            reorder_cost: None,
             broadcast_decision: None,
         },
         probe_runtime_filters: vec![],

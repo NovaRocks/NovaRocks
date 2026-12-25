@@ -3066,6 +3066,7 @@ fn build_statistics_connector_physical(
             row_count_confidence: crate::planner::physical::PlannerConfidence::Fallback,
             column_statistics: std::collections::HashMap::new(),
             cost_estimate: None,
+            reorder_cost: None,
             broadcast_decision: None,
         },
         probe_runtime_filters: Vec::new(),
@@ -3198,6 +3199,7 @@ fn build_statistics_connector_physical(
         row_count_confidence: crate::planner::physical::PlannerConfidence::Exact,
         column_statistics: std::collections::HashMap::new(),
         cost_estimate: None,
+        reorder_cost: None,
         broadcast_decision: None,
     };
     let local = crate::planner::physical::PhysicalPlanNode {

@@ -61,6 +61,7 @@ fn stats() -> PhysicalPlanStats {
         row_count_confidence: PlannerConfidence::Exact,
         column_statistics: HashMap::new(),
         cost_estimate: None,
+        reorder_cost: None,
         broadcast_decision: None,
     }
 }

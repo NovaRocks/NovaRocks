@@ -75,6 +75,7 @@ fn values_draft() -> LoweredSqlPhysicalDraft {
             row_count_confidence: crate::planner::physical::PlannerConfidence::Exact,
             column_statistics: Default::default(),
             cost_estimate: None,
+            reorder_cost: None,
             broadcast_decision: None,
         },
         probe_runtime_filters: Vec::new(),

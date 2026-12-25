@@ -2231,6 +2231,15 @@ impl<'a> ContractLoweringVisitor<'a> {
                 value: estimates.into_boxed_str(),
             });
         }
+        if let Some(cost) = &plan.stats.reorder_cost
+            && let Some(estimates) = estimates::node_estimates(&plan.stats, Some(cost))
+        {
+            self.plan_builder.add_annotation(PlanAnnotation {
+                subject,
+                key: estimates::REORDER_COST_KEY.into(),
+                value: estimates.into_boxed_str(),
+            });
+        }
         if let Some(decision) = &plan.stats.broadcast_decision {
             self.plan_builder.add_annotation(PlanAnnotation {
                 subject,

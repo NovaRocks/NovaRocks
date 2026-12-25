@@ -127,7 +127,10 @@ pub(super) fn find_regions(
         work.step()?;
         let mut partitions: Vec<Partition> = Vec::new();
         for &kind in kinds {
-            if let Some(found) = partition(memo, group, max_reordered_joins, kind, control, work)? {
+            if let Some((found, joins)) =
+                partition(memo, group, max_reordered_joins, kind, control, work)?
+            {
+                memo.reordered_joins.extend(joins);
                 partitions.retain(|other| !other.same_inputs(&found));
                 partitions.push(found);
             }
@@ -166,6 +169,7 @@ fn next_groups(memo: &Memo, root: GroupId, partitions: &[Partition]) -> Vec<Grou
     inputs.map(|input| input.group).collect()
 }
 
+/// One way to take a region apart, with the groups of the joins it opened.
 fn partition(
     memo: &mut Memo,
     root: GroupId,
@@ -173,7 +177,7 @@ fn partition(
     kind: PartitionKind,
     control: &dyn PureCompileControl,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<Partition>, SqlCompileError> {
+) -> Result<Option<(Partition, Vec<GroupId>)>, SqlCompileError> {
     let mut finder = Finder {
         memo,
         kind,
@@ -182,6 +186,7 @@ fn partition(
         inputs: Vec::new(),
         terms: Vec::new(),
         renames: Renames::default(),
+        joins: Vec::new(),
     };
     if !finder.expand(root, &[], max_reordered_joins + 1, false)? {
         return Ok(None);
@@ -190,6 +195,7 @@ fn partition(
         mut inputs,
         mut terms,
         renames,
+        joins,
         ..
     } = finder;
     let layers = inputs.iter_mut().flat_map(|input| &mut input.layers);
@@ -202,12 +208,13 @@ fn partition(
         .iter()
         .map(|&column| (column, renames.base(&memo.scalars, column)))
         .collect();
-    Ok(Some(Partition {
+    let partition = Partition {
         kind,
         inputs,
         terms,
         outputs,
-    }))
+    };
+    Ok(Some((partition, joins)))
 }
 
 struct Finder<'a, 'c> {
@@ -218,6 +225,7 @@ struct Finder<'a, 'c> {
     inputs: Vec<Input>,
     terms: Vec<ScalarId>,
     renames: Renames,
+    joins: Vec<GroupId>,
 }
 
 impl Finder<'_, '_> {
@@ -245,11 +253,13 @@ impl Finder<'_, '_> {
         below_join: bool,
     ) -> Result<bool, SqlCompileError> {
         let (inputs, terms, renames) = (self.inputs.len(), self.terms.len(), self.renames.len());
+        let joins = self.joins.len();
         let expanded = self.try_expand(group, layers, limit, below_join)?;
         if !expanded {
             self.inputs.truncate(inputs);
             self.terms.truncate(terms);
             self.renames.truncate(renames);
+            self.joins.truncate(joins);
         }
         Ok(expanded)
     }
@@ -334,6 +344,7 @@ impl Finder<'_, '_> {
             return Ok(false);
         }
         self.terms.append(&mut own);
+        self.joins.push(group);
         Ok(true)
     }
 

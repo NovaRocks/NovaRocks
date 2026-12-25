@@ -27,6 +27,10 @@ use crate::planner::physical::{PhysicalPlanStats, PlannerCostEstimate};
 /// Annotation of a node's own rows, output size and cost.
 pub(crate) const ESTIMATES_KEY: &str = "optimizer.estimates";
 
+/// Annotation of a reordered inner join: its rows and output size with the cost
+/// of the join and everything below it.
+pub(crate) const REORDER_COST_KEY: &str = "optimizer.reorder_cost";
+
 /// `None` when nothing about the node is known, which prints no line at all.
 pub(crate) fn node_estimates(
     stats: &PhysicalPlanStats,

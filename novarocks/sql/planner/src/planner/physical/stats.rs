@@ -81,5 +81,7 @@ pub(crate) struct PhysicalPlanStats {
     pub row_count_confidence: PlannerConfidence,
     pub column_statistics: HashMap<ColumnId, PlannerColumnStatistic>,
     pub cost_estimate: Option<PlannerCostEstimate>,
+    /// Cost of a reordered inner join with everything below it.
+    pub reorder_cost: Option<PlannerCostEstimate>,
     pub broadcast_decision: Option<PlannerBroadcastDecision>,
 }

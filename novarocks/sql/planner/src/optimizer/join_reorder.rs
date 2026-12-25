@@ -331,6 +331,7 @@ impl Pass<'_, '_> {
             }
             subset_count += 1;
             let group = group.expect("a connected subset has a split");
+            self.memo.reordered_joins.insert(group);
             let stats = estimate.finish().expect("a connected subset has a split");
             if group == root {
                 result = Some(self.split_props(group, self.output_of(root), stats));

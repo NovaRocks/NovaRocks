@@ -21,7 +21,7 @@
 //! Each MExpr holds an Operator and references its children as GroupIds.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use super::operator::Operator;
 use super::property::{ColumnIdSet, EquivalenceClasses};
@@ -65,6 +65,9 @@ pub(crate) struct Memo {
     pub(crate) scalars: ScalarArena,
     pub(crate) hash_join_enabled: bool,
     pub(crate) function_catalog: Option<Arc<dyn crate::compiler::SqlFunctionCatalog>>,
+    /// Groups of inner joins that join reordering looked at: the written joins
+    /// of every region and the subsets it enumerated.
+    pub(crate) reordered_joins: HashSet<GroupId>,
     /// Next expression id. A `Cell` lets a caller take an id while it builds
     /// the expression it is about to hand to the memo.
     next_expr_id: Cell<MExprId>,
@@ -84,6 +87,7 @@ impl Memo {
             scalars,
             hash_join_enabled: true,
             function_catalog: None,
+            reordered_joins: HashSet::new(),
             next_expr_id: Cell::new(0),
         }
     }
