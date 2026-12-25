@@ -190,6 +190,12 @@ impl Writer {
                     return self
                         .completed(action, ActionResult::Consumer(ConsumerFact::EndWithheld));
                 }
+                #[cfg(test)]
+                if end.is_some() && self.slot.probe.take(Fault::EndRefused) {
+                    self.executors
+                        .consumer
+                        .begin_supervised_failure(infrastructure("the consumer failed before End"));
+                }
                 match self.executors.consumer.start(body) {
                     ExecutorStep::Done(fact) => {
                         self.completed(action, ActionResult::Consumer(fact))?

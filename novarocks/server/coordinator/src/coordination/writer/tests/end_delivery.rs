@@ -19,7 +19,7 @@
 //! cores and a real worker connection take part.
 
 use crate::coordination::supervision::{
-    probe::Step,
+    probe::{Fault, Step},
     tests::{Case, Rig},
 };
 use novarocks_attempt::input::{ObservationEvent, ObservationFact};
@@ -105,6 +105,22 @@ async fn a_cancellation_behind_the_ready_position_ends_without_end() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn a_failure_after_the_handoff_keeps_the_single_end() {
     assert_eq!(run_behind(Step::EndHandedOff, failed).await, Ok(1));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn an_end_refused_by_the_consumer_fails_the_query() {
+    let mut rig = Rig::new().await;
+    let mut case = rig.client_query().await;
+    let slot = case.slot().slot.clone();
+    slot.probe.arm(&[Fault::EndRefused]);
+    case.launch();
+    let error = read_to_the_end(&mut case).await.unwrap_err();
+    assert_eq!(error.kind(), QueryExecutionErrorKind::Failed);
+    assert_eq!(slot.probe.fired(), [Fault::EndRefused]);
+    // The nodes are aborted: a recorded success would release them.
+    rig.finish(case, false).await;
+    assert!(rig.peer.single_root_abort_observed());
+    rig.drain(false).await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]

@@ -31,6 +31,8 @@ pub(crate) enum Fault {
     BeforeRelease,
     BeforeStatement,
     BeforeEnd,
+    /// The consumer already failed when End reaches it.
+    EndRefused,
     AfterEnd,
     EndJob,
     RootAckClaimed,
