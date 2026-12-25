@@ -26,6 +26,7 @@ pub enum ValueLogicalType {
     Variant,
     Object,
     Percentile,
+    HyperLogLog,
     LargeInt,
     Uuid,
     Number,
@@ -43,6 +44,7 @@ impl ValueLogicalType {
             Self::Variant => Some("variant"),
             Self::Object => Some("object"),
             Self::Percentile => Some("percentile"),
+            Self::HyperLogLog => Some("hyperloglog"),
             Self::LargeInt => Some("largeint"),
             Self::Uuid => Some("uuid"),
             Self::Number => Some("number"),
@@ -56,6 +58,7 @@ impl ValueLogicalType {
             "variant" => Ok(Self::Variant),
             "object" => Ok(Self::Object),
             "percentile" => Ok(Self::Percentile),
+            "hyperloglog" => Ok(Self::HyperLogLog),
             "largeint" => Ok(Self::LargeInt),
             "uuid" => Ok(Self::Uuid),
             "number" => Ok(Self::Number),
@@ -70,6 +73,7 @@ impl ValueLogicalType {
             Self::Json | Self::Variant | Self::JsonPath | Self::Number => {
                 matches!(data_type, DataType::LargeBinary)
             }
+            Self::HyperLogLog => matches!(data_type, DataType::Binary),
             Self::Object | Self::Percentile => {
                 matches!(data_type, DataType::Binary | DataType::LargeBinary)
             }
@@ -616,6 +620,7 @@ mod tests {
             (ValueLogicalType::JsonPath, DataType::LargeBinary),
             (ValueLogicalType::Object, DataType::LargeBinary),
             (ValueLogicalType::Percentile, DataType::Binary),
+            (ValueLogicalType::HyperLogLog, DataType::Binary),
             (ValueLogicalType::LargeInt, DataType::FixedSizeBinary(16)),
             (ValueLogicalType::Uuid, DataType::FixedSizeBinary(16)),
         ] {

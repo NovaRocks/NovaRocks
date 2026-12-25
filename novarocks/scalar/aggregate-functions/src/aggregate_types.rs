@@ -644,6 +644,18 @@ fn aggregate_type_recipes_core<'a>(
             (scalar(DataType::Int64), scalar(DataType::Int64))
         }
         "checksum" => (binary(), scalar(DataType::Int64)),
+        "approx_set"
+            if argument_count == 1
+                && matches!(
+                    first,
+                    DataType::Int64 | DataType::Float64 | DataType::Utf8 | DataType::Utf8View
+                ) =>
+        {
+            (binary(), binary())
+        }
+        "merge_hyperloglog" if argument_count == 1 && first == &DataType::Binary => {
+            (binary(), binary())
+        }
         "skewness" | "kurtosis" | "geometric_mean" | "regr_slope" | "regr_intercept" => {
             let valid = match name {
                 "skewness" | "kurtosis" => {

@@ -169,6 +169,7 @@ fn encode_type(ty: &RenderType, nodes: &mut Vec<wire::RenderField>) -> wire::Ren
             }
         }
         RenderType::Binary => K::Binary,
+        RenderType::HyperLogLog => K::HyperLogLog,
         RenderType::Uuid => K::Uuid,
         RenderType::Date => K::Date,
         RenderType::Temporal(temporal) => {
@@ -515,6 +516,7 @@ fn decode_type(
             RenderType::BoundedCharacter(character)
         }
         K::Binary => RenderType::Binary,
+        K::HyperLogLog => RenderType::HyperLogLog,
         K::Uuid => RenderType::Uuid,
         K::Date => RenderType::Date,
         K::Temporal => RenderType::Temporal(

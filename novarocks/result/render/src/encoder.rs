@@ -1251,7 +1251,7 @@ fn validate_field(f: &RenderField, d: &DataType, nested: bool) -> Result<(), Ren
             DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View,
         )
         | (N::Binary, DataType::Binary | DataType::LargeBinary | DataType::BinaryView)
-        | (N::Opaque(_), DataType::Binary)
+        | (N::HyperLogLog | N::Opaque(_), DataType::Binary)
         | (N::Json | N::Variant | N::Number, DataType::LargeBinary)
         | (N::Date, DataType::Date32) => true,
         (

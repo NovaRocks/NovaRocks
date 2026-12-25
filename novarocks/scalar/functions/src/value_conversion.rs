@@ -249,6 +249,17 @@ fn relation(id: Conversion, source: &FunctionValueType, target: &FunctionValueTy
             && Conversion::temporal(source, target, safe) == Some(id);
     }
     match id {
+        Conversion::BinaryHyperLogLog
+        | Conversion::TryBinaryHyperLogLog
+        | Conversion::HyperLogLogBinary
+        | Conversion::TryHyperLogLogBinary => {
+            let safe = matches!(
+                id,
+                Conversion::TryBinaryHyperLogLog | Conversion::TryHyperLogLogBinary
+            );
+            (target.nullable() || (!safe && !source.nullable()))
+                && Conversion::hyperloglog(source, target, safe) == Some(id)
+        }
         Conversion::OpaqueBinary => typed::same_shape_pair(source, target, &mut || Ok(()))
             .ok()
             .flatten()

@@ -208,10 +208,11 @@ impl CellCursor {
                     self.literal(b"\"")?;
                 }
             }
-            N::String | N::Binary | N::BoundedCharacter(_) => {
+            N::String | N::Binary | N::HyperLogLog | N::BoundedCharacter(_) => {
+                let binary = matches!(field.render_type, N::Binary | N::HyperLogLog);
                 let mut stream = Stream::new(
                     Source::array(array, row),
-                    if matches!(field.render_type, N::Binary) {
+                    if binary {
                         Mode::Base64
                     } else if key {
                         Mode::RawUtf8
@@ -219,7 +220,7 @@ impl CellCursor {
                         Mode::Json
                     },
                 );
-                if !matches!(field.render_type, N::Binary) {
+                if !binary {
                     stream.utf8 = Some(Utf8::default());
                 }
                 // VARCHAR declarations constrain typed construction and map-key

@@ -66,6 +66,75 @@ fn source() -> TypedExpr {
     }
 }
 #[test]
+fn hyperloglog_crosses_the_binary_boundary_only_at_an_explicit_cast() {
+    use novarocks_functions::authoring::ExactPattern;
+    use novarocks_scalar_types::TrinoCastMode::{Explicit, Implicit, StoreAssignment, Try};
+
+    let control = control(None);
+    let finalizer = BindingFinalizer::ordinary(
+        sql_catalog![Conversion],
+        novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
+        &control,
+    );
+    let cast = |source, target, mode| {
+        cast_with_trino_mode(
+            source,
+            target,
+            mode,
+            novarocks_sql_parser::SYNTHETIC,
+            &finalizer,
+            crate::constant::test_constant_policy(),
+        )
+    };
+    let binary = TypedExpr {
+        kind: ExprKind::Literal(LiteralValue::Binary(vec![0xff])),
+        value_type: FunctionValueType::new(DataType::Binary, false),
+    };
+    let sketch = FunctionValueType::try_with_logical_type(
+        DataType::Binary,
+        true,
+        ValueLogicalType::HyperLogLog,
+    )
+    .unwrap();
+    for (mode, from_bytes, to_bytes) in [
+        (
+            Explicit,
+            Conversion::BinaryHyperLogLog,
+            Conversion::HyperLogLogBinary,
+        ),
+        (
+            Try,
+            Conversion::TryBinaryHyperLogLog,
+            Conversion::TryHyperLogLogBinary,
+        ),
+    ] {
+        let converted = cast(binary.clone(), sketch.clone(), mode).unwrap();
+        let restored = cast(converted.clone(), binary.value_type.clone(), mode).unwrap();
+        for (expr, op, target) in [
+            (&converted, from_bytes, &sketch),
+            (&restored, to_bytes, &binary.value_type),
+        ] {
+            let ExprKind::FunctionCall { binding, .. } = &expr.kind else {
+                panic!("expected selected byte conversion");
+            };
+            assert_eq!(
+                binding.result_constraint_origin(),
+                &Origin::ExplicitValueConversion
+            );
+            assert_eq!(
+                binding.resolved().selected.overload,
+                ExactPattern::Conversion(op).identity().unwrap()
+            );
+            assert_eq!(expr.value_type, target.with_nullable(mode == Try).unwrap());
+        }
+        for other in [Implicit, StoreAssignment] {
+            assert!(cast(binary.clone(), sketch.clone(), other).is_err());
+            assert!(cast(converted.clone(), binary.value_type.clone(), other).is_err());
+        }
+    }
+}
+
+#[test]
 fn materialized_conversion_binding_retains_original_pool_and_selected_ordinal() {
     let source = source();
     let ExprKind::Constant(original) = &source.kind else {

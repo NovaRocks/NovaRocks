@@ -940,6 +940,7 @@ fn encode_domain(domain: p::ResultValueDomain) -> i32 {
         P::Variant => W::Variant,
         P::Object => W::Object,
         P::Percentile => W::Percentile,
+        P::HyperLogLog => W::HyperLogLog,
     }) as i32
 }
 fn decode_domain(raw: i32, w: &mut CompileCheckpoints<'_>) -> Result<p::ResultValueDomain, Error> {
@@ -953,5 +954,6 @@ fn decode_domain(raw: i32, w: &mut CompileCheckpoints<'_>) -> Result<p::ResultVa
         W::Variant => P::Variant,
         W::Object => P::Object,
         W::Percentile => P::Percentile,
+        W::HyperLogLog => P::HyperLogLog,
     })
 }

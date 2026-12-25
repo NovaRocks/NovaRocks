@@ -23,6 +23,34 @@ use novarocks_scalar_types::{
 };
 
 #[test]
+fn hyperloglog_declaration_requires_its_nominal_type_and_binary_storage() {
+    let field = |render_type| RenderField {
+        render_type,
+        nullable: true,
+        presentation: RenderPresentation::TrinoValue,
+    };
+    let sketch = field(RenderType::HyperLogLog);
+    let ty = FunctionValueType::try_with_logical_type(
+        DataType::Binary,
+        true,
+        ValueLogicalType::HyperLogLog,
+    )
+    .unwrap();
+    assert!(render_field_matches_declaration(&sketch, &ty));
+    assert!(!render_field_matches_declaration(
+        &field(RenderType::Binary),
+        &ty
+    ));
+    assert!(!render_field_matches_declaration(
+        &sketch,
+        &FunctionValueType::new(DataType::Binary, true)
+    ));
+    for carrier in [DataType::BinaryView, DataType::LargeBinary] {
+        assert!(!render_field_matches_storage(&sketch, &carrier, true));
+    }
+}
+
+#[test]
 fn uuid_render_declaration_authenticates_the_nominal_type_and_width() {
     let render = RenderField {
         render_type: RenderType::Uuid,

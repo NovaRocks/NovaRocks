@@ -1073,6 +1073,8 @@ pub enum AggregateSemantics {
     Kurtosis,
     RegressionSlope,
     RegressionIntercept,
+    ApproxSet,
+    MergeHyperLogLog,
 }
 
 // Design: ADR-0364 (docs/adr/ADR-0364-preserve-grouping-before-pruning-aggregate-order.md)
@@ -1094,6 +1096,8 @@ impl AggregateSemantics {
                 | Self::Kurtosis
                 | Self::RegressionSlope
                 | Self::RegressionIntercept
+                | Self::ApproxSet
+                | Self::MergeHyperLogLog
         )
     }
 }

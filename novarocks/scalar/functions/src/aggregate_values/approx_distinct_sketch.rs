@@ -15,16 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#[path = "approx_distinct_bias.rs"]
-mod bias;
-
 use crate::aggregate_scalar::{ScalarStateAllocator, ScalarWork, aggregate_vec_with_capacity};
 use crate::{KernelFailure, kernel_control::invalid};
 use allocator_api2::vec::Vec as ScalarVec;
 
-const SPARSE_PRECISION: u32 = 26;
-const SPARSE_RANK_BITS: u32 = u32::BITS - SPARSE_PRECISION;
-const SPARSE_RANK_MASK: u32 = (1 << SPARSE_RANK_BITS) - 1;
+use super::super::hll_math::{
+    HllReadError, SPARSE_PRECISION, SPARSE_RANK_BITS, SPARSE_RANK_MASK, apply_sparse_entry,
+    estimate_dense, estimate_sparse, register_count, sparse_entry_from_hash,
+};
 const MAGIC: [u8; 3] = [b'N', b'H', 2];
 const HEADER_LEN: usize = MAGIC.len() + 3;
 
@@ -66,9 +64,7 @@ impl<A: ScalarStateAllocator> Sketch<A> {
         hash: u64,
         work: &mut ScalarWork<'_, '_>,
     ) -> Result<(), KernelFailure> {
-        let bucket = (hash >> (64 - SPARSE_PRECISION)) as u32;
-        let rank = ((hash << SPARSE_PRECISION) | (1 << (SPARSE_PRECISION - 1))).leading_zeros() + 1;
-        self.add_entry((bucket << SPARSE_RANK_BITS) | rank, work)
+        self.add_entry(sparse_entry_from_hash(hash), work)
     }
 
     fn add_entry(
@@ -126,7 +122,10 @@ impl<A: ScalarStateAllocator> Sketch<A> {
     pub(super) fn estimate(&self, work: &mut ScalarWork<'_, '_>) -> Result<i64, KernelFailure> {
         match &self.registers {
             Registers::Sparse(entries) => Ok(estimate_sparse(entries.len())),
-            Registers::Dense(values) => estimate_dense(self.precision, values, work),
+            Registers::Dense(values) => {
+                estimate_dense(self.precision, values.iter().copied(), || work.step())
+                    .map_err(HllReadError::into_state)
+            }
         }
     }
 
@@ -204,7 +203,10 @@ pub(super) fn estimate_encoded(
 ) -> Result<i64, KernelFailure> {
     match decode_registers(bytes, arity, precision, recipe, work)? {
         DecodedRegisters::Sparse(entries) => Ok(estimate_sparse(entries.len())),
-        DecodedRegisters::Dense(values) => estimate_dense(precision, values, work),
+        DecodedRegisters::Dense(values) => {
+            estimate_dense(precision, values.iter().copied(), || work.step())
+                .map_err(HllReadError::into_state)
+        }
     }
 }
 
@@ -278,48 +280,12 @@ fn decode_registers<'a>(
     }
 }
 
-fn estimate_sparse(entries: usize) -> i64 {
-    let count = 1 << SPARSE_PRECISION;
-    linear_count(count, count - entries)
-}
-
-fn estimate_dense(
-    precision: u8,
-    registers: &[u8],
-    work: &mut ScalarWork<'_, '_>,
-) -> Result<i64, KernelFailure> {
-    let mut zero_buckets = 0;
-    let mut harmonic = 0.0;
-    for register in registers {
-        work.step()?;
-        zero_buckets += usize::from(*register == 0);
-        harmonic += 1.0 / ((1_u64 << *register) as f64);
-    }
-    let buckets = register_count(precision);
-    let m = buckets as f64;
-    if zero_buckets as f64 > 0.4 * m {
-        return Ok(linear_count(buckets, zero_buckets));
-    }
-    let alpha = match precision {
-        4 => 0.673,
-        5 => 0.697,
-        6 => 0.709,
-        _ => 0.7213 / (1.0 + 1.079 / m),
-    };
-    let raw = alpha * m * m / harmonic;
-    Ok(correct_bias(precision, raw).round() as i64)
-}
-
 pub(super) fn maximum_encoded_bytes(precision: u8, recipe_len: usize) -> Option<usize> {
     if !(4..=16).contains(&precision) {
         return None;
     }
     let data_extent = register_count(precision).max(sparse_capacity(precision) * size_of::<u32>());
     HEADER_LEN.checked_add(recipe_len)?.checked_add(data_extent)
-}
-
-fn register_count(precision: u8) -> usize {
-    1 << precision
 }
 
 fn sparse_capacity(precision: u8) -> usize {
@@ -332,40 +298,4 @@ fn sparse_capacity(precision: u8) -> usize {
     let dense_reference_bytes = register_count(precision) / 2 + 16;
     let max_sparse_slots = dense_reference_bytes / size_of::<u32>();
     1 + ((max_sparse_slots - 1) / 10) * 10
-}
-
-fn linear_count(buckets: usize, zero_buckets: usize) -> i64 {
-    let m = buckets as f64;
-    (m * (m / zero_buckets as f64).ln()).round() as i64
-}
-
-fn correct_bias(precision: u8, estimate: f64) -> f64 {
-    let index = (precision - 4) as usize;
-    let estimates = bias::RAW_ESTIMATES[index];
-    let biases = bias::BIAS[index];
-    let bias = match estimates.binary_search_by(|value| value.total_cmp(&estimate)) {
-        Ok(index) => biases[index],
-        Err(index) if index == 0 || index == estimates.len() => return estimate,
-        Err(index) => {
-            let x0 = estimates[index - 1];
-            let x1 = estimates[index];
-            let y0 = biases[index - 1];
-            let y1 = biases[index];
-            (estimate - x0) * (y1 - y0) / (x1 - x0) + y0
-        }
-    };
-    estimate - bias
-}
-
-fn apply_sparse_entry(precision: u8, registers: &mut [u8], entry: u32) {
-    let extra_bits = SPARSE_PRECISION - u32::from(precision);
-    let bucket = entry >> (SPARSE_RANK_BITS + extra_bits);
-    let tail = (entry >> SPARSE_RANK_BITS) & ((1 << extra_bits) - 1);
-    let rank = if tail == 0 {
-        extra_bits + (entry & SPARSE_RANK_MASK)
-    } else {
-        (tail << (32 - extra_bits)).leading_zeros() + 1
-    };
-    let register = &mut registers[bucket as usize];
-    *register = (*register).max(rank as u8);
 }

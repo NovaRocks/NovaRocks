@@ -21,5 +21,7 @@ pub mod aggregate_extrema;
 pub mod aggregate_extrema_utf8;
 pub mod aggregate_sum;
 pub mod approx_distinct_kernel;
+mod hll_math;
+pub mod public_hll;
 mod typed_hash;
 pub use typed_hash::ChecksumHash;

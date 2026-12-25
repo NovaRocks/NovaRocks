@@ -46,11 +46,19 @@ pub enum Conversion {
     OperatorDecimalFloat,
     TextJsonPath,
     TryTextJsonPath,
+    BinaryHyperLogLog,
+    TryBinaryHyperLogLog,
+    HyperLogLogBinary,
+    TryHyperLogLogBinary,
 }
 
 impl Conversion {
     pub(crate) fn canonical(self) -> &'static str {
         match self {
+            Self::BinaryHyperLogLog => "cast(varbinary)->hyperloglog",
+            Self::TryBinaryHyperLogLog => "try_cast(varbinary)->hyperloglog",
+            Self::HyperLogLogBinary => "cast(hyperloglog)->varbinary",
+            Self::TryHyperLogLogBinary => "try_cast(hyperloglog)->varbinary",
             Self::TextJsonPath => "cast(character(x))->jsonpath",
             Self::TryTextJsonPath => "try_cast(character(x))->jsonpath",
             Self::OpaqueBinary => "erase(opaque_tree)->binary_tree",
@@ -83,6 +91,10 @@ impl Conversion {
         !matches!(
             self,
             Self::TryTextJsonPath
+                | Self::BinaryHyperLogLog
+                | Self::TryBinaryHyperLogLog
+                | Self::HyperLogLogBinary
+                | Self::TryHyperLogLogBinary
                 | Self::TryTemporal
                 | Self::TryTemporalZone
                 | Self::TryTemporalClock
@@ -94,6 +106,27 @@ impl Conversion {
 
     pub fn dependencies(self) -> &'static [SemanticParameterKey] {
         self.temporal_mode().map_or(&[], |(deps, _)| deps.keys())
+    }
+
+    /// Only an explicit SQL cast may cross this nominal boundary.
+    pub fn hyperloglog(
+        source: &FunctionValueType,
+        target: &FunctionValueType,
+        safe: bool,
+    ) -> Option<Self> {
+        use novarocks_scalar_types::{
+            ValueKind::{Binary, Nominal},
+            ValueLogicalType::HyperLogLog,
+        };
+        Some(
+            match (source.value_type().kind(), target.value_type().kind(), safe) {
+                (Binary, Nominal(HyperLogLog), false) => Self::BinaryHyperLogLog,
+                (Binary, Nominal(HyperLogLog), true) => Self::TryBinaryHyperLogLog,
+                (Nominal(HyperLogLog), Binary, false) => Self::HyperLogLogBinary,
+                (Nominal(HyperLogLog), Binary, true) => Self::TryHyperLogLogBinary,
+                _ => return None,
+            },
+        )
     }
 
     pub(crate) fn matches(

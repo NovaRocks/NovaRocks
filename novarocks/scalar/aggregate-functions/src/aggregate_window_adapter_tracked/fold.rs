@@ -21,16 +21,29 @@ use super::*;
 /// A frame receives only logical inputs after ordering and tuple DISTINCT.
 /// Each emitted Arrow array must be independent of the temporary frame states.
 pub(crate) trait FrameFold: PreparedAggregateKernel {
+    type Frame: Send + 'static;
+    type Prefix: Send;
+    fn prefix_bytes(&self, _: &Self::Prefix) -> usize {
+        0
+    }
+    /// Leave a running state in prefix to request only appended rows next time.
+    /// The returned frame must own an independent snapshot.
     fn frame(
         &self,
         logical: &[WindowChannel],
         rows: &[usize],
         allocator: &HostAggregateAllocator,
+        host: &Arc<dyn AggregateStateAllocator>,
+        prefix: &mut Option<Self::Prefix>,
         work: &mut EvaluationCheckpoints<'_>,
-    ) -> Result<Self::State, KernelFailure>;
+    ) -> Result<Self::Frame, KernelFailure>;
+    fn saved_bytes(&self, _: &Self::Frame) -> usize {
+        0
+    }
     fn output<'a>(
         &self,
-        states: impl ExactSizeIterator<Item = &'a Self::State>,
+        states: impl ExactSizeIterator<Item = &'a Self::Frame> + Clone,
+        host: &Arc<dyn AggregateStateAllocator>,
         work: &mut EvaluationCheckpoints<'_>,
     ) -> Result<ArrayRef, KernelFailure>;
 }
@@ -41,8 +54,39 @@ pub(crate) fn prepare_fold<K: FrameFold>(
 ) -> Result<Arc<dyn PreparedWindowKernel>, KernelFailure> {
     kernel.prepare_tracked(contract, control)
 }
+impl FrameRows<'_> {
+    fn fold<K: FrameFold>(
+        &mut self,
+        frame: WindowRowRange,
+        kernel: &K,
+        host: &Arc<dyn AggregateStateAllocator>,
+        prefix: &mut Option<K::Prefix>,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<K::Frame, KernelFailure> {
+        // fill preserves exactly the retained positions (including DISTINCT)
+        // only when it can append in the original encounter order.
+        let retained = self.fill(frame, work)?;
+        if retained == 0 {
+            *prefix = None;
+        }
+        let start = if prefix.is_some() { retained } else { 0 };
+        kernel.frame(
+            self.logical,
+            &self.state.rows[start..],
+            self.allocator,
+            host,
+            prefix,
+            work,
+        )
+    }
+}
+
 impl<K: FrameFold> Strategy for Arc<K> {
-    type Saved = K::State;
+    type Saved = K::Frame;
+    type Prefix = K::Prefix;
+    fn prefix_bytes(&self, state: &K::Prefix) -> usize {
+        self.as_ref().prefix_bytes(state)
+    }
     fn contract(&self) -> &Arc<AggregateCallContract> {
         self.as_ref().contract()
     }
@@ -68,17 +112,17 @@ impl<K: FrameFold> Strategy for Arc<K> {
             != kernel.contract().call().logical_argument_count();
         let mut extents = scratch(p.prepared.offsets, &p.allocator)?;
         extents.resize(p.prepared.offsets, 0usize);
+        let mut prefix = None;
         for &frame in &p.frames {
             work.step()?;
             if rows.state.last != Some(frame) {
-                rows.fill(frame, work)?;
-                let aggregate = kernel.frame(&p.logical, &rows.state.rows, &p.allocator, work)?;
-                let array = kernel.output(std::iter::once(&aggregate), work)?;
+                let aggregate = rows.fold(frame, kernel.as_ref(), &p.host, &mut prefix, work)?;
+                let array = kernel.output(std::iter::once(&aggregate), &p.host, work)?;
                 if save {
                     p.saved
                         .try_reserve(1)
                         .map_err(|_| p.allocator.take_failure())?;
-                    p.saved_bytes += kernel.retained_bytes(&aggregate);
+                    p.saved_bytes += kernel.saved_bytes(&aggregate);
                     p.saved.push(aggregate);
                 }
                 extents.fill(0);
@@ -117,9 +161,11 @@ impl<K: FrameFold> Strategy for Arc<K> {
     ) -> Result<ArrayRef, KernelFailure> {
         if !p.saved.is_empty() {
             return p.prepared.owner.output(
-                selection
-                    .iter()
-                    .map(|i| &p.saved[p.checked[i].expect("saved frame")]),
+                (0..selection.len()).map(|i| {
+                    &p.saved
+                        [p.checked[selection.row(i).expect("selected row")].expect("saved frame")]
+                }),
+                &p.host,
                 work,
             );
         }
@@ -139,11 +185,10 @@ impl<K: FrameFold> Strategy for Arc<K> {
             work.step()?;
             let frame = p.frames[i];
             if states.is_empty() || rows.state.last != Some(frame) {
-                rows.fill(frame, work)?;
-                states.push(kernel.frame(&p.logical, &rows.state.rows, &p.allocator, work)?);
+                states.push(rows.fold(frame, kernel.as_ref(), &p.host, &mut p.prefix, work)?);
             }
             indices.push(states.len() - 1);
         }
-        kernel.output(indices.iter().map(|&i| &states[i]), work)
+        kernel.output(indices.iter().map(|&i| &states[i]), &p.host, work)
     }
 }
