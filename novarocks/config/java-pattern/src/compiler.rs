@@ -263,6 +263,10 @@ pub(super) fn translate(raw: &str) -> Result<Translation, PatternError> {
                 if let Some(index) = element.dollar {
                     return Err(dollar(index));
                 }
+            }
+            // `{1}` repeats as well. After a failed branch Java clears the
+            // groups inside an optional part, but not those inside `{1}`.
+            if max != Some(0) && (min, max) != (0, Some(1)) {
                 for group in &mut groups[first_group..] {
                     group.repeated_at.get_or_insert(quantifier_at);
                 }

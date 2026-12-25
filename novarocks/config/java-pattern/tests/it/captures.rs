@@ -54,6 +54,10 @@ fn groups_inside_a_repetition_compile_but_cannot_be_used() {
         ("(,*(.){1,2}){2}", 2, 6),
         ("(?:x(a))*", 1, 8),
         ("(?:(a)b){0,2}", 1, 8),
+        ("(a){1}", 1, 3),
+        // Java keeps the "a" that the first branch captured before it failed.
+        ("(?:(.)){1}b|.*", 1, 7),
+        ("(?:(.)){1,1}?b|.*", 1, 7),
     ] {
         let pattern = JavaPattern::compile(raw).unwrap();
         let error = pattern.check_capture(group).unwrap_err();
@@ -66,11 +70,19 @@ fn groups_inside_a_repetition_compile_but_cannot_be_used() {
         "([a-z]*)",
         "((?:ab)+)",
         "(a)?",
-        "(a){1}",
+        "(a){0,1}",
         "(a){0}b",
         "(a)b*",
     ] {
         JavaPattern::compile(raw).unwrap().check_capture(1).unwrap();
+    }
+}
+
+#[test]
+fn a_failed_branch_leaves_no_capture_of_an_optional_part() {
+    for raw in ["(?:(.))?b|.*", "(?:(.)){0,1}b|.*", "((.))??b|.*"] {
+        let groups = groups(raw, "ac");
+        assert!(groups.iter().all(Option::is_none), "{raw}");
     }
 }
 
