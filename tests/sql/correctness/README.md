@@ -54,11 +54,11 @@ authoritative current list.
 | `filter` | `filter` | admission<br>catalogs: ice_rest |
 | `function` | `scalar-function` | admission<br>catalogs: ice_rest |
 | `iceberg` | `iceberg.metadata` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest_add_files, ice_rest_parquet_session, ice_rest_parquet_output |
-| `iceberg-compatibility` | `iceberg.interop` | admission<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest_mv |
+| `iceberg-compatibility` | `iceberg.interop` | admission / full<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest_mv<br>fixture: Spark or the Java SDK reads back what NovaRocks wrote<br>fixture: Spark writes the history that NovaRocks then changes<br>fixture: Spark writes the table that NovaRocks reads<br>fixture: The Java SDK writes the Variant or UUID files under test |
 | `iceberg-ddl` | `iceberg.ddl` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv |
-| `iceberg-dml` | `iceberg.dml` | admission<br>runner-owned cross-process<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_large_writer<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest |
+| `iceberg-dml` | `iceberg.dml` | admission / full<br>runner-owned cross-process<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_large_writer<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest<br>fixture: NovaRocks cannot create a year partition on a nanosecond timestamp, so the Iceberg Java writer publishes the table.<br>fixture: Only the Iceberg Java writer stores partition values that differ from the exact transform.<br>fixture: Spark and the Iceberg Java API register Parquet files that NovaRocks refuses to add. |
 | `iceberg-hms` | `iceberg.interop` | full<br>3 real BEs<br>catalogs: ice_hms<br>fixture: Requires docker/iceberg-hive and Spark-authored HMS inputs; Spark owns writes and cleanup. |
-| `iceberg-ivm` | `mv.refresh` | admission<br>runner-owned cross-process<br>catalogs: ice_rest, ice_rest_mv<br>catalogs: ice_rest_add_files, ice_rest_mv<br>private MV REST |
+| `iceberg-ivm` | `mv.refresh` | admission / full<br>runner-owned cross-process<br>catalogs: ice_rest, ice_rest_mv<br>catalogs: ice_rest_add_files, ice_rest_mv<br>private MV REST<br>fixture: Official Iceberg Java writers publish equality deletes, deletion vectors and file removal through the Spark container.<br>fixture: Spark writes the base table that NovaRocks refreshes from. |
 | `iceberg-publication` | `iceberg.publication` | full<br>3 real BEs<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_no_warehouse<br>fixture: Exercises publication decisions with controlled Catalog faults. |
 | `iceberg-rest` | `iceberg.dml` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv |
 | `iceberg-rest-object-store` | `object-storage` | full<br>3 real BEs<br>catalogs: ice_rest<br>fixture: Requires an explicitly prepared Iceberg REST object store fixture. |
@@ -67,7 +67,7 @@ authoritative current list.
 | `low-cardinality` | `dictionary` | admission<br>catalogs: ice_rest |
 | `materialized-view` | `mv.lifecycle` | admission<br>catalogs: ice_rest, ice_rest_mv, ice_rest_stock<br>catalogs: ice_rest, ice_rest_stock<br>private MV REST |
 | `mv-rewrite` | `mv.rewrite` | admission<br>private MV REST |
-| `mv-storage` | `mv.storage` | admission / full<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest, ice_rest_mv<br>catalogs: ice_rest_add_files, ice_rest_mv<br>private MV REST<br>fixture: Builds the checked-in REST publication-hook image on provisioned base inputs.<br>fixture: Coordinator crash after confirmed publication with a private REST Catalog and MinIO.<br>fixture: Coordinator restart with a private REST Catalog and MinIO.<br>fixture: Physical publication recovery after coordinator restart with a private REST Catalog and MinIO.<br>fixture: Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation.<br>fixture: Requires a private REST Catalog and MinIO with an external target writer. |
+| `mv-storage` | `mv.storage` | admission / full<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest, ice_rest_mv<br>catalogs: ice_rest_add_files, ice_rest_mv<br>private MV REST<br>fixture: Builds the checked-in REST publication-hook image on provisioned base inputs.<br>fixture: Coordinator crash after confirmed publication with a private REST Catalog and MinIO.<br>fixture: Coordinator restart with a private REST Catalog and MinIO.<br>fixture: Physical publication recovery after coordinator restart with a private REST Catalog and MinIO.<br>fixture: Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation.<br>fixture: Requires a private REST Catalog and MinIO with an external target writer.<br>fixture: Spark maintains the MV storage table from outside<br>fixture: Spark reads the MV storage table<br>fixture: Spark writes the Parquet encodings that the refresh compares |
 | `optimizer` | `optimizer.plan` | admission<br>3 real BEs<br>catalogs: ice_rest |
 | `paimon` | `paimon` | full<br>catalogs: ice_rest<br>fixture: Requires external Spark/Paimon-authored append-only and primary-key fixtures; connector suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14.<br>DISABLED: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14 |
 | `project` | `projection` | admission<br>catalogs: ice_rest |
@@ -78,7 +78,7 @@ authoritative current list.
 | `sort` | `sort` | admission<br>catalogs: ice_rest |
 | `sql-reject` | `sql.syntax` | admission<br>catalogs: ice_rest |
 | `ssb` | `workload-query` | full<br>3 real BEs<br>ssb scale 1 READY<br>dataset: Requires a READY scale 1 SSB dataset. |
-| `statistics` | `statistics` | admission / full<br>3 real BEs<br>catalogs: ice_rest<br>cost: Acceptance of runtime-state cut across an FE restart. |
+| `statistics` | `statistics` | admission / full<br>3 real BEs<br>catalogs: ice_rest<br>cost: Acceptance of runtime-state cut across an FE restart.<br>fixture: Spark publishes the parent statistics file.<br>fixture: Spark reads the statistics files that NovaRocks publishes. |
 | `subquery` | `subquery` | admission<br>catalogs: ice_rest |
 | `table-function` | `table-function` | admission<br>catalogs: ice_rest |
 | `tpc-ds` | `workload-query` | full<br>3 real BEs<br>tpc-ds scale 1GB READY<br>dataset: Requires a READY scale 1GB TPC-DS dataset. |
@@ -233,7 +233,7 @@ matches another case's row, fails instead of passing.
 
 `connector/iceberg-delete-applicability` 在场景私有 REST/MinIO/Spark 内生成 corpus 和异常输入。它核对独立 Java 行袋、原始 manifest 事实、Nova 适用性及实际退出。旧外部 FE/BE 输入清单和规模组合已退役。多 split/DOP 与退出仍由该分布式功能场景验证。
 
-`iceberg-ivm/iceberg_ivm_delete_applicability` 使用官方 Iceberg writer 构造五个端点阶段，检查 same-commit DV/equality、同一不可变 Puffin 的不同 blob、删除 artifact 等价替代与整个数据文件移除；每阶段比较增量 MV、独立 FULL MV 和关闭 MV rewrite 的基表行袋。该 suite 使用隔离 REST fixture，需单独运行。
+显式用例 `iceberg-ivm/iceberg_ivm_delete_applicability` 使用官方 Iceberg writer 构造五个端点阶段，检查 same-commit DV/equality、同一不可变 Puffin 的不同 blob、删除 artifact 等价替代与整个数据文件移除；每阶段比较增量 MV、独立 FULL MV 和关闭 MV rewrite 的基表行袋。该 suite 使用隔离 REST fixture，需单独运行。
 
 当前阶段不维护 delete 性能对照，旧performance场景和脚本已退出。有限 warm/concurrent 行袋与旧/latest snapshot读取由 `connector/iceberg-delete-warm-concurrent` 承担；cold多文件/split/page-source性质仍由显式 `connector/iceberg-delete-applicability` 承担，不能以warm结果替代。两者都要求真实输入和退出；供给与消费分离，见 [system指南](../../system-test-runner/README.md)。
 
@@ -255,7 +255,7 @@ matches another case's row, fails instead of passing.
 | 外部字段 | iceberg-ddl / schema_evolution_nested；schema_evolution_reorder | connector 字段身份与演进，不把来源属性当执行类型 |
 | 写入边界与往返 | iceberg-dml / variant_insert；variant_mutations；write_adaptation_types | Variant 明确拒绝；非 Variant target/source 事实及领域读回 |
 
-涉及冻结 wire、跨 BE exchange 或真实退出时使用现有 `--cluster-mode cross-process --cluster-size 3` 路径；需要 REST/MinIO/Spark 的用例消费原 fixture publication。纯语义或 creator/refusal 的问题优先在所属 crate 验证。实际 case 发现数以 runner 当前发现为准，零命中不算通过；上述示例不代替所属变更冻结的完整必跑集合。
+涉及冻结 wire、跨 BE exchange 或真实退出时使用现有 `--cluster-mode cross-process --cluster-size 3` 路径；需要 REST/MinIO 的用例消费原 fixture publication，依赖 Spark 的用例只能是显式成员。纯语义或 creator/refusal 的问题优先在所属 crate 验证。实际 case 发现数以 runner 当前发现为准，零命中不算通过；上述示例不代替所属变更冻结的完整必跑集合。
 
 ### IRU-9 Iceberg write boundaries
 

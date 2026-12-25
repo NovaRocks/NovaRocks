@@ -1,4 +1,4 @@
 -- query 3
--- shell
-0
-RWM13_WIDE=1:1:17825639
+-- types	bigint	bigint	bigint	boolean
+n_rows	max_id	max_length	same_content
+1	1	17825639	true

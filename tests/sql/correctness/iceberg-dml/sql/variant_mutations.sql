@@ -26,14 +26,9 @@ CREATE TABLE ${case_db}.s_v3_variant_mut (id BIGINT, new_id BIGINT) WITH (format
 INSERT INTO ${case_db}.s_v3_variant_mut VALUES ROW(3,30);
 
 -- query 2
--- @result_contains=IRU9_EMPTY_BIGINT_OK
-shell: set -eu
-receipt_parent="${XDG_STATE_HOME:-$HOME/.local/state}/novarocks/experiments/iceberg-variant"
-mkdir -p "$receipt_parent"
-receipt_dir="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-variant/run.sh" --mode empty-bigint --namespace ${case_db} --table t_v3_variant_mut --output "$receipt_dir" >"$receipt_dir/run.log"
-cat "$receipt_dir/run.log" >&2
-grep -E '^IRU9_(EMPTY_BIGINT_OK|FIXTURE_COMPLETE)' "$receipt_dir/run.log"
+-- @result_contains=ICEBERG_TABLE_CHANGED
+-- NovaRocks does not create Variant columns. The table has no snapshot.
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 't_v3_variant_mut' create id long v variant --property format-version=3 --property write.row-lineage=true
 
 -- query 3
 -- @expect_error=Iceberg Variant writes are not supported
@@ -74,14 +69,9 @@ CREATE TABLE ${case_db}.t_v3_variant_partition_bad (id BIGINT,v VARIANT) WITH (p
 ALTER TABLE ice_rest.${case_db}.t_v3_variant_mut SET PROPERTIES partitioning = ARRAY['v'];
 
 -- query 12
--- @result_contains=IRU9_EMPTY_REGION_OK
-shell: set -eu
-receipt_parent="${XDG_STATE_HOME:-$HOME/.local/state}/novarocks/experiments/iceberg-variant"
-mkdir -p "$receipt_parent"
-receipt_dir="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-variant/run.sh" --mode empty-region --namespace ${case_db} --table t_v3_variant_part_mut --output "$receipt_dir" >"$receipt_dir/run.log"
-cat "$receipt_dir/run.log" >&2
-grep -E '^IRU9_(EMPTY_REGION_OK|FIXTURE_COMPLETE)' "$receipt_dir/run.log"
+-- @result_contains=ICEBERG_TABLE_CHANGED
+-- NovaRocks does not create Variant columns. The table has no snapshot.
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 't_v3_variant_part_mut' create id long region string v variant --partition 'identity(region)' --property format-version=3
 
 -- query 13
 -- @expect_error=Iceberg Variant writes are not supported

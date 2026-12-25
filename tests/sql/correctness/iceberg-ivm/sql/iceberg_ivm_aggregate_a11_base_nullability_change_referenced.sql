@@ -18,7 +18,7 @@
 -- @sequential=true
 -- @order_sensitive=true
 -- Test Point: An aggregate MV rebuilds after a referenced input becomes nullable.
--- Method: Relax a required filter input through Spark and verify the rebuilt count excludes NULL.
+-- Method: Relax a required filter input through the REST catalog and verify the rebuilt count excludes NULL.
 -- Scope: Iceberg target MV, single-base aggregate, schema contract.
 
 -- query 1
@@ -41,15 +41,10 @@ GROUP BY region;
 REFRESH MATERIALIZED VIEW agg_mv_${uuid0};
 
 -- query 3
--- @result_contains=SPARK_SQL_OK
+-- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-a11-agg-null-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-ALTER TABLE ice_rest.ns_${uuid0}.orders ALTER COLUMN amount DROP NOT NULL;
-SPARK_SQL
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
-printf 'SPARK_SQL_OK\n'
+table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' 'orders' make-optional amount
 
 -- query 4
 -- @skip_result_check=true

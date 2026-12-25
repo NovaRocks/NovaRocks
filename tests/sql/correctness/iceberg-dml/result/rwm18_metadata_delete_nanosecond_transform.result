@@ -1,0 +1,20 @@
+-- query 5
+-- types	varchar	bigint	boolean	boolean
+operation	physical_rows	removed_data_files	no_new_delete_files
+delete	2	true	true
+
+-- query 8
+-- types	boolean
+added_positions
+true
+
+-- query 9
+-- types	boolean
+has_delete_file
+true
+
+-- query 10
+-- types	bigint
+id
+3
+5

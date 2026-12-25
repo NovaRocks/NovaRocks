@@ -52,7 +52,8 @@ SQL 结果旁的 `*.effective-config.json` 记录角色模板目录摘要，以�
 
 预检与正式运行共用选中成员的输入检查。用相同的 `--config`、选集和拓扑追加 `--check-run-inputs`，检查成功也不生成用例结果。只读列举不查询 Docker。
 
-- 直接或间接调用 Spark 的成员声明 `spark = true`。按该批次重载环境后检查 Compose 项目、网络、端点、defaults 和附加文件。HMS 另核对两份 defaults、回执的名称对、仓库和准备环境。主机的 `127.0.0.1:28005` 与容器的 `hms:9083` 可由同一项目映射。
+- 默认范围不使用 Spark。需要其他写入方才能产生的输入，先用 [`iceberg_table.py`](fixtures/iceberg_table.py) 经 REST 建表或改元数据，用 [`object_store.py`](fixtures/object_store.py) 放置已提交的文件。只有由 Spark 或 Iceberg Java 写出、读回本身就是被测性质时才调用 Spark，见 [ADR-0398](../../docs/adr/ADR-0398-keep-the-default-regression-free-of-spark.md)。
+- 直接或间接调用 Spark 的成员声明 `spark = true` 和 `explicit_only = true`，缺后者时 runner 拒绝该声明。按该批次重载环境后检查 Compose 项目、网络、端点、defaults 和附加文件。HMS 另核对两份 defaults、回执的名称对、仓库和准备环境。主机的 `127.0.0.1:28005` 与容器的 `hms:9083` 可由同一项目映射。
 - Trino 通过本机镜像检查取得不可变 ID，子进程按该 ID 启动并核对容器。缺镜像和 Docker 故障分列，不拉取。数据集沿用已有 READY 发布，按数据集及比例在每次调用中绑定一次。
 - 手动整轮只有 `--scope full --sql-config PATH` 明确指向本轮配置才授权使用 HMS 回执，按 `-j 1` 执行。最后的清理会删除该名称对下的测试表。预检拒绝或未完成清理时，由准备者核实原名称并收尾。仅在专用窗口允许用 `--reset-exclusive-fixture` 重置已核实归属的 MV 项目。
 - 对照原生记录的 `failure.source`、附加失败和收尾。服务故障阻断处置和续收。纠正输入后用原选集在新目录复验，HMS 重新准备并授权。历史比较保留实际绑定与稳定判据，原始错误行或更新行数差异仍可与先前通过对照。

@@ -85,9 +85,15 @@ ci_preflight_exclusive_reset() {
   ci_reset_exclusive_project "$root" "$compose_env"
 }
 
+# Services to start by name. The default scope has no Spark consumer and does
+# not provision its image; naming nothing starts the whole project.
+ci_fixture_services() {
+  [ "${CI_SCOPE:-}" != default ] || echo rest rest-mv
+}
+
 ci_reset_exclusive_project() {
   local fixture_dir="$1/docker/iceberg-rest"
   local -a compose=(docker compose --env-file "$2"
     -p nr-fixture-exclusive -f "$fixture_dir/compose-exclusive.yml")
-  "${compose[@]}" down -v && "${compose[@]}" up -d --wait
+  "${compose[@]}" down -v && "${compose[@]}" up -d --wait $(ci_fixture_services)
 }

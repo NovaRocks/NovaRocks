@@ -10,3 +10,9 @@ region	c_amount	s
 east	3	60
 north	1	7
 west	1	5
+
+-- query 10
+-- types	varchar	bigint	bigint
+region	c_amount	s
+east	2	30
+west	1	5

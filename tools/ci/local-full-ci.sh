@@ -504,9 +504,11 @@ require_runtime_var() {
 prepare_local_fixture() {
     local fixture_dir="$REPO_ROOT/docker/iceberg-rest"
     local local_fixture="$fixture_dir/runtime/local"
-    "$REPO_ROOT/docker/fixture-inputs/provision.sh" --consumer iceberg-rest --compose-env "$local_fixture/compose.env" &&
-    "$REPO_ROOT/docker/fixture-inputs/provision.sh" --consumer iceberg-rest-exclusive --compose-env "$local_fixture/compose-exclusive.env" &&
-    docker compose --env-file "$local_fixture/compose.env" -p nr-fixture-shared -f "$fixture_dir/compose.yml" up -d --wait --no-recreate &&
+    local without_spark=()
+    [ "$CI_SCOPE" != default ] || without_spark=(--without-spark)
+    "$REPO_ROOT/docker/fixture-inputs/provision.sh" --consumer iceberg-rest --compose-env "$local_fixture/compose.env" ${without_spark[@]+"${without_spark[@]}"} &&
+    "$REPO_ROOT/docker/fixture-inputs/provision.sh" --consumer iceberg-rest-exclusive --compose-env "$local_fixture/compose-exclusive.env" ${without_spark[@]+"${without_spark[@]}"} &&
+    docker compose --env-file "$local_fixture/compose.env" -p nr-fixture-shared -f "$fixture_dir/compose.yml" up -d --wait --no-recreate $(ci_fixture_services) &&
     python3 "$fixture_dir/generate-config.py" --with-exclusive &&
     . "$local_fixture/env.sh"
 }

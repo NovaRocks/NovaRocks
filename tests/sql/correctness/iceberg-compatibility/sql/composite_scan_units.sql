@@ -16,26 +16,25 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Spark creates several small Parquet files in one Iceberg snapshot. The
+-- Each INSERT writes one small Parquet file. The
 -- native BEs must open and close typed readers for the scheduled splits.
 
 -- query 1
--- @result_contains=SPARK_SQL_OK
-shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-composite-units-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-CREATE NAMESPACE IF NOT EXISTS ice_rest.${case_db};
-DROP TABLE IF EXISTS ice_rest.${case_db}.composite_units_${uuid0};
-CREATE TABLE ice_rest.${case_db}.composite_units_${uuid0} (id BIGINT, payload STRING)
-USING iceberg
-TBLPROPERTIES ('format-version' = '3', 'write.format.default' = 'parquet');
-SPARK_SQL
-for id in $(seq 1 12); do
-  printf "INSERT INTO ice_rest.${case_db}.composite_units_${uuid0} VALUES (%s, 'small-%s');\n" "$id" "$id" >> "$tmp_sql"
-done
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
-printf 'SPARK_SQL_OK\n'
+-- @skip_result_check=true
+CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
+CREATE TABLE ice_rest_add_files.${case_db}.composite_units_${uuid0} (id BIGINT, payload VARCHAR) WITH (format_version = 3);
+INSERT INTO ice_rest_add_files.${case_db}.composite_units_${uuid0} VALUES ROW(1, 'small-1');
+INSERT INTO ice_rest_add_files.${case_db}.composite_units_${uuid0} VALUES ROW(2, 'small-2');
+INSERT INTO ice_rest_add_files.${case_db}.composite_units_${uuid0} VALUES ROW(3, 'small-3');
+INSERT INTO ice_rest_add_files.${case_db}.composite_units_${uuid0} VALUES ROW(4, 'small-4');
+INSERT INTO ice_rest_add_files.${case_db}.composite_units_${uuid0} VALUES ROW(5, 'small-5');
+INSERT INTO ice_rest_add_files.${case_db}.composite_units_${uuid0} VALUES ROW(6, 'small-6');
+INSERT INTO ice_rest_add_files.${case_db}.composite_units_${uuid0} VALUES ROW(7, 'small-7');
+INSERT INTO ice_rest_add_files.${case_db}.composite_units_${uuid0} VALUES ROW(8, 'small-8');
+INSERT INTO ice_rest_add_files.${case_db}.composite_units_${uuid0} VALUES ROW(9, 'small-9');
+INSERT INTO ice_rest_add_files.${case_db}.composite_units_${uuid0} VALUES ROW(10, 'small-10');
+INSERT INTO ice_rest_add_files.${case_db}.composite_units_${uuid0} VALUES ROW(11, 'small-11');
+INSERT INTO ice_rest_add_files.${case_db}.composite_units_${uuid0} VALUES ROW(12, 'small-12');
 
 -- query 2
 SELECT count(*) AS n_data_files

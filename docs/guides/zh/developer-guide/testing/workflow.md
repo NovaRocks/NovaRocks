@@ -89,7 +89,7 @@ tools/ci/local-full-ci.sh --scope full --sql-config "$NOVAROCKS_SQL_TEST_CONFIG"
 
 全量命令会消费本轮 HMS 授权。先加载准备好的角色目录、服务环境和 [HMS 环境](../../../../../tests/sql/fixtures/iceberg-hms/README.md)，使用独有名称对和指向本轮回执的 TOML。显式传入 `--sql-config` 时跳过本地供给、启动和配置生成。SQL 按文件所在目录解析相对引用，System 保持原环境。省略该参数仍走常规准备路径，即使环境中有旧回执，整轮到达 HMS 时也会拒绝。
 
-省略 `--scope default` 也可发起默认回归。工程检查、常规 nextest 和 doctest 后，脚本用同一份 `rust/inputs` 核对 ignored 归属、选择器及 SQL 和 System 声明，结果在 `declarations.json`。默认回归接着跑默认 System 和 SQL。全量在声明检查后追加模型，再执行全部未暂停的 System 和 SQL。
+省略 `--scope default` 也可发起默认回归。工程检查、常规 nextest 和 doctest 后，脚本用同一份 `rust/inputs` 核对 ignored 归属、选择器及 SQL 和 System 声明，结果在 `declarations.json`。默认回归接着跑默认 System 和 SQL，不准备 Spark 镜像，也不启动 Spark 容器。依赖 Spark 的互操作用例只在全量或显式选择时运行。全量在声明检查后追加模型，再执行全部未暂停的 System 和 SQL。
 
 `--collect-all` 只改变遇到普通断言失败后是否继续收集。选集和通过条件不变。范围、拓扑与实际执行见 `summary.md`。例如：
 

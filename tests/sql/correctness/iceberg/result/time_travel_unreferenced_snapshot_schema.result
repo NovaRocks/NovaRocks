@@ -1,26 +1,26 @@
--- query 3
+-- query 5
 -- types	bigint	bigint	integer
 added	id	value
 8	1	10
 
--- query 5
+-- query 7
 -- types	bigint	integer
 id	value
 1	10
 
--- query 7
+-- query 9
 -- types	bigint	integer	bigint
 id	value	added
 3	10	9
 
--- query 8
+-- query 10
 -- types	varchar	varchar
 column_name	data_type
 id	bigint
 value	integer
 added	bigint
 
--- query 10
+-- query 12
 -- types	bigint	integer	bigint
 id	value	added
 1	10	NULL

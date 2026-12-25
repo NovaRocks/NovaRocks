@@ -23,22 +23,27 @@ explicit_only = false
 catalogs = ["ice_rest"]
 
 [case_conditions.collect_on_write_snapshot_truth]
-spark = true
 explicit_only = false
 catalogs = ["ice_rest"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
+[case_conditions.collect_on_write_spark_parent]
+spark = true
+explicit_only = true
+catalogs = ["ice_rest"]
+heavy = { reason = "fixture", detail = "Spark publishes the parent statistics file." }
+
 [case_conditions.iceberg_statistics_puffin_read_by_spark]
 spark = true
-explicit_only = false
+explicit_only = true
 catalogs = ["ice_rest"]
+heavy = { reason = "fixture", detail = "Spark reads the statistics files that NovaRocks publishes." }
 
 [case_conditions.insert_updates_only_columns_with_ndv]
 explicit_only = false
 catalogs = ["ice_rest"]
 
 [case_conditions.ndv_merges_from_separate_snapshots]
-spark = true
 explicit_only = false
 catalogs = ["ice_rest"]
 

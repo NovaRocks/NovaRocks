@@ -380,7 +380,7 @@ class InputBuilder:
         outputs[name] = {**receipt, "coordinator": str(destination / "fe"), "worker": str(destination / "be")}
         return outputs[name]
 
-    def prepare(self, consumer):
+    def prepare(self, consumer, without=frozenset()):
         roots = CONSUMER_INPUT_ROOTS.get(consumer)
         for prefix, kind in (("derived:", "derived_images"), ("image:", "images"),
                              ("artifact:", "artifacts"), ("python:", "python_environments"),
@@ -392,7 +392,7 @@ class InputBuilder:
             roots = [(kind, name) for kind in self.outputs for name in self.inputs.get(kind, {})]
         if roots is None:
             raise FixtureInputError(f"unknown fixture consumer: {consumer}")
-        for kind, name in roots:
+        for kind, name in (root for root in roots if root not in without):
             if kind == "python_environments": self.python(name)
             elif kind == "derived_directories": self.directory(name)
             elif kind == "artifacts": self.artifact(name)
@@ -403,7 +403,7 @@ class InputBuilder:
 
 def prepare_inputs(store, repo_root, *, consumer="iceberg-rest", platform=None, oss_sdk_python=None,
                    versions_path=None, image_source_specs=(), artifact_url_prefix_specs=(),
-                   pull_timeout_seconds=180):
+                   pull_timeout_seconds=180, without=frozenset()):
     if pull_timeout_seconds < 1:
         raise FixtureInputError("--docker-pull-timeout-seconds must be positive")
     source = read_recommendations(Path(versions_path or SCRIPT_DIR / "versions.json"))
@@ -416,7 +416,7 @@ def prepare_inputs(store, repo_root, *, consumer="iceberg-rest", platform=None, 
     with fixture_store_lock(store, exclusive=True, create=True):
         (store / "builds").mkdir(exist_ok=True)
         return InputBuilder(store, Path(repo_root), inputs, image_sources=sources,
-                            url_prefixes=prefixes, timeout=pull_timeout_seconds).prepare(consumer)
+                            url_prefixes=prefixes, timeout=pull_timeout_seconds).prepare(consumer, without)
 
 
 _COMPOSE_IMAGES = {
@@ -442,11 +442,12 @@ _COMPOSE_IMAGES = {
 }
 
 
-def write_compose_env(path: Path, result: dict, consumer: str) -> None:
+def write_compose_env(path: Path, result: dict, consumer: str, without=frozenset()) -> None:
     """Write aliases from the actual successful platform-specific build result."""
     entries = {
         key: result[kind][name]["alias"]
         for key, (kind, name) in _COMPOSE_IMAGES[consumer].items()
+        if (kind, name) not in without
     }
     if consumer == "iceberg-rest-oss":
         entries["NOVA_OSS_OPS_PYTHON"] = result["python_environments"]["oss-sdk"]["path"]
@@ -486,6 +487,8 @@ def main():
     parser.add_argument("--platform")
     parser.add_argument("--oss-sdk-python", help="host Python minor version selected by the OSS profile")
     parser.add_argument("--consumer", default="iceberg-rest")
+    parser.add_argument("--without-spark", action="store_true",
+                        help="skip the Spark image, which only explicit tests use")
     parser.add_argument("--image-source", action="append", default=[])
     parser.add_argument("--artifact-url-prefix", action="append", default=[])
     parser.add_argument("--docker-pull-timeout-seconds", type=int,
@@ -495,6 +498,11 @@ def main():
     parser.add_argument("--result", type=Path)
     parser.add_argument("--compose-env", type=Path)
     args = parser.parse_args()
+    without = frozenset()
+    if args.without_spark:
+        if args.context_only or args.consumer not in _COMPOSE_IMAGES:
+            parser.error("--without-spark requires an Iceberg REST Compose consumer")
+        without = frozenset({_COMPOSE_IMAGES[args.consumer]["SPARK_IMAGE"]})
     if args.compose_env is not None:
         if args.context_only or args.consumer not in _COMPOSE_IMAGES:
             parser.error("--compose-env requires an Iceberg REST Compose consumer")
@@ -525,9 +533,9 @@ def main():
                 consumer=args.consumer, platform=args.platform, oss_sdk_python=args.oss_sdk_python,
                 versions_path=args.versions,
                 image_source_specs=args.image_source, artifact_url_prefix_specs=args.artifact_url_prefix,
-                pull_timeout_seconds=args.docker_pull_timeout_seconds)
+                pull_timeout_seconds=args.docker_pull_timeout_seconds, without=without)
             if args.compose_env is not None:
-                write_compose_env(args.compose_env, result, args.consumer)
+                write_compose_env(args.compose_env, result, args.consumer, without)
             if args.result is not None:
                 write_result(args.result, result)
             else:

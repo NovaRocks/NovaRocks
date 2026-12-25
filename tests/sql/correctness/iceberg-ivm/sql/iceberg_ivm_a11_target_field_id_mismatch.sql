@@ -54,11 +54,9 @@ INSERT INTO ice_rest.ns_${uuid0}.base_${uuid0} VALUES ROW(3, 'AP', 300);
 REFRESH MATERIALIZED VIEW mv_${uuid0};
 
 -- query 6
--- Spark: externally drop `amount` from the target MV Iceberg table.
--- @result_contains=SPARK_SQL_OK
+-- Externally drop `amount` from the target MV Iceberg table.
+-- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-a11-tgt-fid-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 rest='${iceberg_rest_uri}'
 namespace='ns_${uuid0}'
@@ -69,10 +67,8 @@ storage="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" "$rest" "$
 s_name="${storage##*/}"
 curl --silent --show-error --fail "$rest/v1/namespaces/$namespace/views/$view" > "$evidence/before-view.json"
 curl --silent --show-error --fail "$storage" > "$evidence/before-storage.json"
-printf '%s\n' "ALTER TABLE ice_rest.$namespace.$s_name DROP COLUMN amount;" > "$tmp_sql"
-"$workspace/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" "$rest" "$namespace" "$s_name" drop-column amount
 curl --silent --show-error --fail "$storage" > "$evidence/after-drop-storage.json"
-printf 'SPARK_SQL_OK\n'
 
 -- query 7
 -- @skip_result_check=true

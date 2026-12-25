@@ -18,30 +18,17 @@
 -- The raw INT64 is 2^51 × 1000 microseconds. No optional min/max is present.
 
 -- query 1
--- @result_contains=TRC6C_WIDE_ZONED_SOURCE_READY
+-- @result_contains=OBJECTS_READY
 shell: set -eu
-workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
-receipt_dir="$workspace/tests/sql/.runtime/trc6c-wide-zoned/${uuid0}"
-mkdir -p "$receipt_dir"
-scala="$receipt_dir/prepare.scala"
-cat "$workspace/tests/sql/fixtures/iceberg-add-files/fixture.scala" > "$scala"
-raw="$(tr -d '\r\n' < "$workspace/tests/sql/fixtures/iceberg-add-files/trc6c-wide-zoned-micros.parquet.b64")"
-cat >> "$scala" <<SCALA
-try {
-  IcebergAddFilesFixture.publishReference(org.apache.spark.sql.SparkSession.active,
-    "${iceberg_test_warehouse}/trc6c-wide-zoned-${uuid0}", "source", "$raw",
-    "7b2862f55a4fed09a4cd6b809d242009ba051fce99474258936b7be8d5604e1f")
-  println("TRC6C_WIDE_ZONED_SOURCE_READY")
-} catch { case failure: Throwable => failure.printStackTrace(); System.exit(1) }
-SCALA
-if ! "$workspace/docker/iceberg-rest/spark-shell.sh" "$scala" > "$receipt_dir/prepare.log" 2>&1; then
-  tail -80 "$receipt_dir/prepare.log" >&2
-  exit 1
-fi
-tr -d '\r' < "$receipt_dir/prepare.log" | grep -x 'TRC6C_WIDE_ZONED_SOURCE_READY'
+fixtures="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures"
+python3 "$fixtures/object_store.py" put --base64 \
+  --sha256 7b2862f55a4fed09a4cd6b809d242009ba051fce99474258936b7be8d5604e1f \
+  "$fixtures/iceberg-add-files/trc6c-wide-zoned-micros.parquet.b64" \
+  '${iceberg_test_warehouse}/trc6c-wide-zoned-${uuid0}/source.parquet'
 
 -- query 2
 -- @skip_result_check=true
+CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
 CREATE TABLE ice_rest_add_files.${case_db}.trc6c_wide_zoned_${uuid0} (
     instant TIMESTAMP(6) WITH TIME ZONE
 ) WITH (format_version = 2);

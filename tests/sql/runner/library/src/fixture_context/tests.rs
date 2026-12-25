@@ -666,7 +666,7 @@ fn variant_command(mode: &str, namespace: &str, table: &str) -> String {
 }
 #[test]
 fn only_exact_variant_writer_invocations_declare_shell_namespace_ownership() {
-    let writer = variant_command("empty-int", "iru9_${uuid0}", "target");
+    let writer = variant_command("unshredded", "iru9_${uuid0}", "target");
     assert_eq!(
         namespace_declarations(&format!("-- query 1\nshell: set -eu\n{writer}\n")).unwrap(),
         BTreeSet::from(["iru9_${uuid0}".into()])
@@ -681,7 +681,7 @@ fn only_exact_variant_writer_invocations_declare_shell_namespace_ownership() {
         ),
         format!(
             "shell: {}\n",
-            writer.replace("--mode empty-int", "--mode unknown")
+            writer.replace("--mode unshredded", "--mode unknown")
         ),
         format!(
             "shell: {}\n",
@@ -705,7 +705,7 @@ fn variant_writer_and_readonly_arguments_share_mapping_without_changing_other_sh
         crate::config::case_placeholder_variables(&test_variables(&["case"]), "case").unwrap();
     let source = format!(
         "-- query 1\nshell: set -eu\n{}\n{}\n{}\necho original_namespace\nother-producer --namespace original_namespace\n-- query 2\nSELECT * FROM catalog.original_namespace.target;\nSELECT 'original_namespace' AS value;\n",
-        variant_command("empty-int", "original_namespace", "target"),
+        variant_command("unshredded", "original_namespace", "target"),
         variant_command("observe", "original_namespace", "target"),
         variant_command("unchanged", "original_namespace", "target"),
     );
@@ -716,7 +716,7 @@ fn variant_writer_and_readonly_arguments_share_mapping_without_changing_other_sh
         BTreeMap::from([("original_namespace".into(), expected.clone())])
     );
     let rewritten = rewrite_namespaces(&source, &vars).unwrap();
-    for mode in ["empty-int", "observe", "unchanged"] {
+    for mode in ["unshredded", "observe", "unchanged"] {
         assert!(rewritten.contains(&variant_command(mode, &expected, "target")));
     }
     assert!(rewritten.contains(&format!("catalog.{expected}.target")));
@@ -730,8 +730,8 @@ fn independent_variant_namespaces_receive_distinct_bounded_slots() {
         crate::config::case_placeholder_variables(&test_variables(&["case"]), "case").unwrap();
     let source = format!(
         "shell: set -eu\n{}\n{}\n",
-        variant_command("empty-int", "first", "t"),
-        variant_command("empty-bigint", "second", "t")
+        variant_command("unshredded", "first", "t"),
+        variant_command("shredded", "second", "t")
     );
     let map = namespace_mapping(&source, &vars).unwrap();
     assert_eq!(map.len(), 2);
@@ -742,7 +742,7 @@ fn independent_variant_namespaces_receive_distinct_bounded_slots() {
     );
 }
 #[test]
-fn existing_variant_dml_cases_bind_the_original_producer_namespace_before_writes() {
+fn variant_dml_cases_create_their_schema_before_the_rest_table() {
     for (case, source) in [
         (
             "variant_get",
@@ -773,8 +773,8 @@ fn existing_variant_dml_cases_bind_the_original_producer_namespace_before_writes
             ))
             .expect("the REST schema is established by the case");
         let produce = rewritten
-            .find(&format!("--namespace {namespace} --table"))
-            .expect("the original producer uses the case schema");
+            .find(&format!("'{namespace}' '"))
+            .expect("the REST table belongs to the case schema");
         assert!(create < produce, "{case} must own the schema before writes");
         assert!(rewritten.contains(&format!("ice_rest.{namespace}.")));
         assert!(rewritten.contains(&format!("DROP SCHEMA ice_rest.{namespace};")));

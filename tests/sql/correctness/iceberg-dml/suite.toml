@@ -19,11 +19,15 @@
 explicit_only = false
 
 [case_conditions.connector_data_mutation_add_files]
-spark = true
 catalogs = ["ice_rest_add_files", "ice_rest"]
 
-[case_conditions.connector_data_mutation_add_files_nested]
+[case_conditions.connector_data_mutation_add_files_legacy_layouts]
 spark = true
+explicit_only = true
+catalogs = ["ice_rest_add_files"]
+heavy = { reason = "fixture", detail = "Spark and the Iceberg Java API register Parquet files that NovaRocks refuses to add." }
+
+[case_conditions.connector_data_mutation_add_files_nested]
 catalogs = ["ice_rest_add_files"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
@@ -126,7 +130,9 @@ catalogs = ["ice_rest"]
 
 [case_conditions.metadata_delete_writer_partitions]
 spark = true
+explicit_only = true
 catalogs = ["ice_rest"]
+heavy = { reason = "fixture", detail = "Only the Iceberg Java writer stores partition values that differ from the exact transform." }
 
 [case_conditions.mor_lineage_sequence_inheritance]
 catalogs = ["ice_rest"]
@@ -162,6 +168,12 @@ catalogs = ["ice_rest"]
 catalogs = ["ice_rest"]
 sequential_reason = { kind = "derived" }
 
+[case_conditions.rwm18_metadata_delete_nanosecond_transform]
+spark = true
+explicit_only = true
+catalogs = ["ice_rest"]
+heavy = { reason = "fixture", detail = "NovaRocks cannot create a year partition on a nanosecond timestamp, so the Iceberg Java writer publishes the table." }
+
 [case_conditions.rwm18_metadata_delete_null_partition]
 catalogs = ["ice_rest"]
 
@@ -172,7 +184,6 @@ catalogs = ["ice_rest"]
 catalogs = ["ice_rest"]
 
 [case_conditions.rwm18_metadata_delete_transforms]
-spark = true
 catalogs = ["ice_rest"]
 
 [case_conditions.rwm18_read_absorption]
@@ -212,11 +223,9 @@ catalogs = ["ice_rest"]
 catalogs = ["ice_rest"]
 
 [case_conditions.variant_insert]
-spark = true
 catalogs = ["ice_rest"]
 
 [case_conditions.variant_mutations]
-spark = true
 catalogs = ["ice_rest"]
 
 [case_conditions.write_adaptation_types]
@@ -285,6 +294,9 @@ primary = "iceberg.delete"
 primary = "iceberg.delete"
 
 [case_functions.rwm18_metadata_delete_identity]
+primary = "iceberg.delete"
+
+[case_functions.rwm18_metadata_delete_nanosecond_transform]
 primary = "iceberg.delete"
 
 [case_functions.rwm18_metadata_delete_null_partition]

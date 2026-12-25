@@ -181,16 +181,10 @@ FROM ${case_db}.route_diamond;
 
 -- query 24
 -- Evolve the source through its external catalog, outside FE's dependency guard.
--- @result_contains=SPARK_SQL_OK
+-- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-diamond-rebind-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-ALTER TABLE ice_rest.${case_db}.route_source DROP COLUMN amount;
-ALTER TABLE ice_rest.${case_db}.route_source ADD COLUMN amount BIGINT;
-SPARK_SQL
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
-printf 'SPARK_SQL_OK\n'
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 'route_source' drop-column amount
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 'route_source' add-column amount long
 
 -- query 25
 -- @skip_result_check=true

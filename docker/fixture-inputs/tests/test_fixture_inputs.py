@@ -216,6 +216,26 @@ else: sys.exit(13)
     def test_owned_check_sigint_settles_custody(self):
         self.check_signal_settles_custody(signal.SIGINT)
 
+    def test_without_spark_prepares_and_publishes_every_other_image(self):
+        for consumer, images in provision._COMPOSE_IMAGES.items():
+            spark = images['SPARK_IMAGE']
+            prepared = []
+            builder = provision.InputBuilder.__new__(provision.InputBuilder)
+            builder.inputs, builder.outputs, builder.store = {'platform': 'p'}, {}, Path('store')
+            builder.image = lambda kind, name: prepared.append((kind, name))
+            builder.python = lambda name: prepared.append(('python_environments', name))
+            builder.prepare(consumer, frozenset({spark}))
+            self.assertEqual(prepared, [root for root in provision.CONSUMER_INPUT_ROOTS[consumer] if root != spark])
+            result = {'python_environments': {'oss-sdk': {'path': '/python'}}}
+            for kind, name in images.values():
+                if (kind, name) != spark:
+                    result.setdefault(kind, {})[name] = {'alias': name}
+            with tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary) / 'compose.env'
+                provision.write_compose_env(path, result, consumer, frozenset({spark}))
+                self.assertNotIn('SPARK_IMAGE', path.read_text())
+                self.assertIn('REST_MV_IMAGE', path.read_text())
+
     def test_result_file_is_complete_despite_cold_pull_diagnostics(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);recipe=root/'versions.json';recipe.write_text(json.dumps(self.trino_recipe()))

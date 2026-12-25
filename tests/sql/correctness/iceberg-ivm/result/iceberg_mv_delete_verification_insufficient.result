@@ -4,12 +4,17 @@ k
 20
 30
 
--- query 20
+-- query 7
 -- types	bigint
 k
 20
 
 -- query 21
+-- types	bigint
+k
+20
+
+-- query 22
 -- types	bigint
 k
 20

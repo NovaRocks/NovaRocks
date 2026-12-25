@@ -35,7 +35,7 @@ docker/fixture-inputs/provision.sh --consumer object-store --platform linux/amd6
 docker/fixture-inputs/provision.sh --consumer derived:hive-metastore --platform linux/amd64
 ```
 
-省略 platform 时按本机平台选择 recipe，不额外核对全机 daemon/platform 环境。Iceberg recipe 声明 `linux/amd64` 和 `linux/arm64`；Paimon writer 和 HMS 只声明 amd64，不自动仿真。Paimon 产品读取仍暂停，迁移工具接口不恢复测试能力。默认 consumer 不保证适合所有平台，应明确选择所需闭包。
+`--without-spark` 让 Iceberg REST 的 consumer 跳过 Spark 镜像，供默认回归使用。省略 platform 时按本机平台选择 recipe，不额外核对全机 daemon/platform 环境。Iceberg recipe 声明 `linux/amd64` 和 `linux/arm64`；Paimon writer 和 HMS 只声明 amd64，不自动仿真。Paimon 产品读取仍暂停，迁移工具接口不恢复测试能力。默认 consumer 不保证适合所有平台，应明确选择所需闭包。
 
 `--store` 指定构建缓存位置；本任务的临时脚本、构建日志和实验数据放在自己的 worktree，例如 `logs/experiments/<task>/`。
 
