@@ -139,6 +139,59 @@ fn grouped_and_window_calls_share_each_exact_public_hll_overload() {
 }
 
 #[test]
+fn public_hll_overloads_reject_time_on_the_bigint_carrier_during_replay() {
+    use novarocks_scalar_types::{
+        TemporalPrecision, TemporalType, ValueKind, ValueLayout, ValueTypeRef,
+        ValueTypeStorageLifetime,
+    };
+    let catalog = builtin_engine_function_catalog();
+    let storage = ValueTypeStorageLifetime::pure();
+    let clock = TemporalType::Time(TemporalPrecision::DEFAULT);
+    assert_eq!(clock.carrier(), DataType::Int64);
+    let time = FunctionValueType::try_from_value(
+        ValueTypeRef::try_new(ValueKind::Temporal(clock), true, storage.clone()).unwrap(),
+        ValueLayout::try_new(&DataType::Int64, storage).unwrap(),
+    )
+    .unwrap();
+    let valid = [FunctionArgument::Value {
+        value_type: FunctionValueType::new(DataType::Int64, true),
+        constant: None,
+    }];
+    let invalid = [FunctionArgument::Value {
+        value_type: time,
+        constant: None,
+    }];
+    let request = FunctionBindingRequest {
+        arguments: &valid,
+        logical_argument_count: 1,
+        expected_result_type: None,
+    };
+    let bound = catalog
+        .resolve_bound_user("approx_set", FunctionKind::Aggregate, request, &Compile)
+        .unwrap();
+    let bad = FunctionBindingRequest {
+        arguments: &invalid,
+        ..request
+    };
+    assert!(
+        catalog
+            .resolve_bound_user("approx_set", FunctionKind::Aggregate, bad, &Compile)
+            .is_err()
+    );
+    assert!(
+        catalog
+            .resolve_bound_trusted_at_overload(
+                &bound.function_id,
+                bound.kind,
+                &bound.selected.overload,
+                bad,
+                &Compile
+            )
+            .is_err()
+    );
+}
+
+#[test]
 fn merge_requires_a_digest_even_when_binary_has_the_same_carrier() {
     let arguments = [FunctionArgument::Value {
         value_type: FunctionValueType::new(DataType::Binary, true),

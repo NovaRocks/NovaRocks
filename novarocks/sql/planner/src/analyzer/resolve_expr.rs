@@ -4134,6 +4134,14 @@ fn approximate_aggregate_target(
     if input.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
         return None;
     }
+    if name == "approx_set"
+        && !matches!(
+            input.value_type().kind(),
+            novarocks_scalar_types::ValueKind::Scalar(_)
+        )
+    {
+        return None;
+    }
     let data_type = input.data_type();
     let small_integer = matches!(
         data_type,

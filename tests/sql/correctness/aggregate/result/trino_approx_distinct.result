@@ -148,3 +148,8 @@ day	estimate
 1	1
 2	2
 3	2
+
+-- query 58
+-- types	bigint	integer
+estimate	id
+1	2

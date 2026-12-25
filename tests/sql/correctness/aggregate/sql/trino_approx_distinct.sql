@@ -245,3 +245,47 @@ CREATE TABLE ${case_db}.invalid_hll (sketch HyperLogLog);
 -- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
 SELECT day, cardinality(approx_set(v) FILTER (WHERE i > 0)) AS estimate
 FROM ${case_db}.public_hll_samples GROUP BY day ORDER BY day;
+
+-- query 49
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+SELECT approx_set(TIME '12:34:56');
+
+-- query 50
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+SELECT approx_set(INTERVAL '1' DAY) OVER ();
+
+-- query 51
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+SELECT approx_set(INTERVAL '1' YEAR);
+
+-- query 52
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+SELECT max_by(d, CAST(sketch AS HyperLogLog)) FROM ${case_db}.daily_hll;
+
+-- query 53
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+SELECT min_by(d, CAST(sketch AS HyperLogLog)) OVER () FROM ${case_db}.daily_hll;
+
+-- query 54
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+SELECT max(empty_approx_set());
+
+-- query 55
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+SELECT min(empty_approx_set(), 1);
+
+-- query 56
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+SELECT approx_distinct(empty_approx_set());
+
+-- query 57
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
+SELECT map_agg(CAST(sketch AS HyperLogLog), d) FROM ${case_db}.daily_hll;
+
+-- query 58
+SELECT cardinality(max_by(h, i)) AS estimate, max_by(i, CAST(h AS VARBINARY)) AS id
+FROM (VALUES (1, empty_approx_set()), (2, CAST(X'020C01008129E130' AS HyperLogLog))) t(i,h);
+
+-- query 59
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+CREATE TABLE ${case_db}.invalid_nested_hll (sketch ARRAY(HyperLogLog));

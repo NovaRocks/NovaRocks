@@ -58,7 +58,7 @@ enum Operation {
 pub(super) const STATE_FORMAT: &str = "airlift-451-envelope-v1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum HllInput {
+pub(super) enum HllInput {
     Bigint,
     Double,
     Varchar,
@@ -66,6 +66,23 @@ enum HllInput {
 }
 
 impl HllInput {
+    pub(super) fn from_value(source: &FunctionValueType) -> Option<Self> {
+        use novarocks_scalar_types::ValueKind;
+        // Physical carriers are shared with TIME and INTERVAL. Only the SQL
+        // scalar declarations and the public digest have a defined hash here.
+        match source.value_type().kind() {
+            ValueKind::Scalar(DataType::Int64) => Some(Self::Bigint),
+            ValueKind::Scalar(DataType::Float64) => Some(Self::Double),
+            ValueKind::String | ValueKind::BoundedCharacter(_)
+                if matches!(source.data_type(), DataType::Utf8 | DataType::Utf8View) =>
+            {
+                Some(Self::Varchar)
+            }
+            ValueKind::Nominal(ValueLogicalType::HyperLogLog) => Some(Self::Digest),
+            _ => None,
+        }
+    }
+
     fn state_tag(self) -> u8 {
         match self {
             Self::Bigint => 1,
@@ -110,17 +127,8 @@ impl Fold for Operation {
         else {
             return Err(invalid("HyperLogLog aggregate requires one value input"));
         };
-        let input = match (source.logical_type(), source.data_type()) {
-            (ValueLogicalType::Physical, DataType::Int64) => HllInput::Bigint,
-            (ValueLogicalType::Physical, DataType::Float64) => HllInput::Double,
-            (ValueLogicalType::Physical, DataType::Utf8 | DataType::Utf8View) => HllInput::Varchar,
-            (ValueLogicalType::HyperLogLog, DataType::Binary) => HllInput::Digest,
-            _ => {
-                return Err(invalid(
-                    "HyperLogLog aggregate has a foreign argument declaration",
-                ));
-            }
-        };
+        let input = HllInput::from_value(source)
+            .ok_or_else(|| invalid("HyperLogLog aggregate has a foreign argument declaration"))?;
         let distinct = contract
             .state_interpretation()
             .map_or(contract.distinct(), |original| original.distinct);

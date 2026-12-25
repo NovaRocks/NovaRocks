@@ -744,6 +744,30 @@ impl AggregateResolver {
         {
             return Err(FunctionBindingError::NoMatchingOverload);
         }
+        if matches!(
+            declaration.semantics,
+            Some(AggregateSemantics::ApproxSet | AggregateSemantics::MergeHyperLogLog)
+        ) && arguments
+            .value_type(0)
+            .and_then(crate::aggregate_public_hll::HllInput::from_value)
+            .is_none()
+        {
+            return Err(FunctionBindingError::NoMatchingOverload);
+        }
+        // A digest may be selected as a payload, but has no key relation,
+        // even when nested inside an otherwise orderable row or array.
+        let key_index = match name {
+            "min" | "max" | "map_agg" => Some(0),
+            "min_by" | "max_by" => Some(1),
+            _ => None,
+        };
+        if key_index
+            .and_then(|i| arguments.value_type(i))
+            .and_then(|v| v.value_type().non_comparable_leaf())
+            .is_some()
+        {
+            return Err(FunctionBindingError::NoMatchingOverload);
+        }
         if matches!(name, "min" | "max")
             && arguments
                 .value_type(0)
