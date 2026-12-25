@@ -716,7 +716,6 @@ mod tests {
                 column_statistics: Default::default(),
                 cost_estimate: None,
                 reorder_cost: None,
-                broadcast_decision: None,
             },
             probe_runtime_filters: vec![],
         };

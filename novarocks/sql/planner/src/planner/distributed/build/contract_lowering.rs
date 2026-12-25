@@ -2206,18 +2206,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
         let subject =
             novarocks_physical_plan::AnnotationSubject::Node(lowered.fragment, lowered.node);
-        let value = match &plan.stats.cost_estimate {
-            Some(cost) => format!(
-                "rows={}, cpu={}, memory={}, network={}",
-                plan.stats.output_row_count, cost.cpu_cost, cost.memory_cost, cost.network_cost
-            ),
-            None => format!("rows={}", plan.stats.output_row_count),
-        };
-        self.plan_builder.add_annotation(PlanAnnotation {
-            subject,
-            key: "optimizer.statistics".into(),
-            value: value.into_boxed_str(),
-        });
         // A CTE read is charged for reading its producer. The node lowered from
         // it receives an exchange, which only a redistribution above estimates.
         let cost = match &plan.kind {
@@ -2238,18 +2226,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                 subject,
                 key: estimates::REORDER_COST_KEY.into(),
                 value: estimates.into_boxed_str(),
-            });
-        }
-        if let Some(decision) = &plan.stats.broadcast_decision {
-            self.plan_builder.add_annotation(PlanAnnotation {
-                subject,
-                key: "optimizer.broadcast".into(),
-                value: format!(
-                    "verdict={}, policy={}, build_side={}, build_bytes={}, grounded_bytes={}, limit_bytes={}, costing_workers={}",
-                    decision.verdict,decision.policy,decision.build_side,decision.build_bytes,
-                    decision.grounded_bytes.map_or_else(||"none".to_owned(),|n|n.to_string()),decision.limit_bytes,decision.costing_workers
-                )
-                .into_boxed_str(),
             });
         }
         if let PhysicalPlanKind::SystemTable(table) = &plan.kind {

@@ -96,8 +96,12 @@ fn automatic_limit_is_inclusive_and_independent_of_replication_and_query_memory(
     }
     let w = winner(&memo, root, Automatic, 900_000, 3);
     let decision = w.operator_broadcast_decision.unwrap();
+    assert_eq!(decision.policy, Automatic);
     assert_eq!(decision.basis, BroadcastBasis::Eligible);
+    assert_eq!(decision.build_side, HashJoinBuildSide::Right);
+    assert_eq!(decision.build_bytes, 900_000.);
     assert_eq!(decision.grounded_bytes, Some(900_000.));
+    assert_eq!(decision.limit_bytes, 900_000);
     assert_eq!(decision.costing_workers, 3);
     assert_eq!(w.cost_estimate.network_cost, 2_700_000.);
     for n in [3., 16.] {

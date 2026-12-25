@@ -403,7 +403,6 @@ fn finish_synthetic_scan_plan(
             column_statistics: HashMap::new(),
             cost_estimate: None,
             reorder_cost: None,
-            broadcast_decision: None,
         },
         probe_runtime_filters: Vec::new(),
     })

@@ -1918,7 +1918,7 @@ async fn explain_reports_public_view_for_catalog_and_full_analysis_failures() {
             "mv"
         );
         let mut fixture = Fixture::with_source_explain(
-            Some(novarocks_sql::compiler::ExplainLevel::Costs),
+            Some(novarocks_sql::compiler::ExplainLevel::Verbose),
             Some(source.clone()),
         )
         .await;
@@ -1968,7 +1968,7 @@ async fn original_explain_classifies_initial_definition_drift_without_preparing_
         let mut source = SourceFixture::new(false);
         Arc::get_mut(&mut source).unwrap().initial_schema = drift;
         let mut fixture = Fixture::with_source_explain(
-            Some(novarocks_sql::compiler::ExplainLevel::Costs),
+            Some(novarocks_sql::compiler::ExplainLevel::Verbose),
             Some(source.clone()),
         )
         .await;
@@ -2010,7 +2010,7 @@ async fn explain_counted_with_initial_schema(self_join: bool, initial_schema: In
     let mut source = SourceFixture::new(self_join);
     Arc::get_mut(&mut source).unwrap().initial_schema = initial_schema;
     let mut fixture = Fixture::with_source_explain(
-        Some(novarocks_sql::compiler::ExplainLevel::Costs),
+        Some(novarocks_sql::compiler::ExplainLevel::Verbose),
         Some(source.clone()),
     )
     .await;

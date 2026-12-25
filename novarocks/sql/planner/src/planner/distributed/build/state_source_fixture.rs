@@ -62,7 +62,6 @@ fn stats() -> PhysicalPlanStats {
         column_statistics: HashMap::new(),
         cost_estimate: None,
         reorder_cost: None,
-        broadcast_decision: None,
     }
 }
 

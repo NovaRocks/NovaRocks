@@ -21,15 +21,6 @@ use std::collections::HashMap;
 use crate::column_id::ColumnId;
 use crate::optimizer::statistics::KnownCosts;
 
-/// Cost display weights (sunk from optimizer; EXPLAIN formats a scalar total
-/// from the planner-owned PlannerCostEstimate using these).
-pub(crate) const DEFAULT_CPU_COST_WEIGHT: f64 = 0.5;
-pub(crate) const DEFAULT_MEMORY_COST_WEIGHT: f64 = 2.0;
-pub(crate) const DEFAULT_NETWORK_COST_WEIGHT: f64 = 1.5;
-
-/// Row-count sentinel ceiling for EXPLAIN stats trailer.
-pub(crate) const MAX_ROW_COUNT: f64 = 1e15;
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Default)]
 pub(crate) enum PlannerConfidence {
     #[default]
@@ -58,17 +49,6 @@ pub(crate) struct PlannerCostEstimate {
     pub known: KnownCosts,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PlannerBroadcastDecision {
-    pub verdict: &'static str,
-    pub policy: &'static str,
-    pub build_side: &'static str,
-    pub build_bytes: f64,
-    pub grounded_bytes: Option<f64>,
-    pub limit_bytes: u64,
-    pub costing_workers: u32,
-}
-
 #[derive(Clone, Debug)]
 pub(crate) struct PhysicalPlanStats {
     pub row_layout: Vec<ColumnId>,
@@ -83,5 +63,4 @@ pub(crate) struct PhysicalPlanStats {
     pub cost_estimate: Option<PlannerCostEstimate>,
     /// Cost of a reordered inner join with everything below it.
     pub reorder_cost: Option<PlannerCostEstimate>,
-    pub broadcast_decision: Option<PlannerBroadcastDecision>,
 }

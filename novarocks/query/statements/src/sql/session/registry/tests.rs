@@ -2192,21 +2192,24 @@ fn explain_detail_keeps_the_session_default_and_rejects_other_values() {
         None
     );
     let property = registry
-        .prepare_system_header("novarocks_explain_detail", "LOGICAL_COSTS")
+        .prepare_system_header("novarocks_explain_detail", "LOGICAL_VERBOSE")
         .unwrap();
     state
         .apply_effects(&SessionEffects::property(property))
         .unwrap();
     assert_eq!(
         state.execution_settings().explain_detail(),
-        ExplainDetail::LogicalCosts
+        ExplainDetail::LogicalVerbose
     );
     assert!(matches!(
         registry.prepare_sql(
             "novarocks_explain_detail",
             SessionPropertyValue::Varchar("ANALYZE".into())
         ),
-        Err(SessionPropertyError::InvalidValue { .. })
+        Err(SessionPropertyError::InvalidValue { detail, .. })
+            if detail.contains(
+                "Expected NORMAL, VERBOSE, CONTRACT, LOGICAL, or LOGICAL_VERBOSE"
+            )
     ));
 }
 

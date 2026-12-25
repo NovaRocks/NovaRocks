@@ -823,8 +823,10 @@ pub fn render_completed_plan(
     ))?;
     render_result_schema(plan, &mut lines)?;
     render_display_annotations(display_annotations, &mut lines)?;
-    if is_detailed(level) {
+    if shows_annotations(level) {
         render_annotations(&context, AnnotationSubject::Plan, "", &mut lines)?;
+    }
+    if is_detailed(level) {
         render_edges(&context, &mut lines)?;
         render_runtime_filters(&context, &mut lines)?;
     }
@@ -852,7 +854,7 @@ pub fn render_completed_plan(
         ))?;
         render_cut_attachments(&context, *fragment_id, &mut lines)?;
         render_sink(&context, *fragment_id, fragment, &mut lines)?;
-        if is_detailed(level) {
+        if shows_annotations(level) {
             render_annotations(
                 &context,
                 AnnotationSubject::Fragment(*fragment_id),
@@ -860,10 +862,10 @@ pub fn render_completed_plan(
                 &mut lines,
             )?;
             for (value, annotations) in context.annotations.values_for_fragment(*fragment_id) {
-                for annotation in annotations.iter().filter(|annotation| {
-                    !annotation_is_internal_display(&annotation.key)
-                        && annotation_visible(level, &annotation.key)
-                }) {
+                for annotation in annotations
+                    .iter()
+                    .filter(|annotation| !annotation_is_internal_display(&annotation.key))
+                {
                     lines.push(format_args!(
                         "  value {}: {}={}",
                         value.get(),
@@ -2066,7 +2068,7 @@ fn render_runtime_filter(
     filter: &novarocks_physical_plan::RuntimeFilter,
     lines: &mut ExplainRenderOutput,
 ) -> Result<(), SqlCompileError> {
-    if context.level == ExplainLevel::Analyze {
+    if matches!(context.level, ExplainLevel::Analyze { .. }) {
         lines.push(format_args!(
             "  {} channel {}",
             super::runtime_filter_purpose(filter),
@@ -2491,17 +2493,19 @@ fn render_nodes_iterative(
             fragment_id.get(),
             node.id.get()
         ))?;
+        let subject = AnnotationSubject::Node(fragment_id, node.id);
+        super::estimates::render_estimates(
+            context.level,
+            |key| context.annotations.value(subject, key),
+            &pad,
+            lines,
+        )?;
         let mut contract = NodeContractLines::new(lines);
         render_node_contract(context, fragment_id, fragment, node, &pad, &mut contract);
         contract.finish()?;
         render_expression_unit(context, fragment_id, node, &pad, lines)?;
-        if is_detailed(context.level) {
-            render_annotations(
-                context,
-                AnnotationSubject::Node(fragment_id, node.id),
-                &format!("{pad}  "),
-                lines,
-            )?;
+        if shows_annotations(context.level) {
+            render_annotations(context, subject, &format!("{pad}  "), lines)?;
         }
         if let Some(observation) = context.profile.and_then(|profile| {
             profile
@@ -2602,10 +2606,7 @@ fn render_node_contract(
 ) {
     let plan = context.plan;
     let level = context.level;
-    if matches!(
-        level,
-        ExplainLevel::Verbose | ExplainLevel::Costs | ExplainLevel::Analyze
-    ) {
+    if matches!(level, ExplainLevel::Verbose | ExplainLevel::Analyze { .. }) {
         lines.push(format_args!(
             "{pad}  output values: [{}]",
             joined(
@@ -3357,19 +3358,8 @@ fn render_annotations(
         .annotations
         .get(subject)
         .iter()
-        .filter(|annotation| {
-            !annotation_is_internal_display(&annotation.key)
-                && annotation_visible(context.level, &annotation.key)
-        })
+        .filter(|annotation| !annotation_is_internal_display(&annotation.key))
     {
-        if matches!(subject, AnnotationSubject::Node(_, _))
-            && matches!(
-                annotation.key.as_ref(),
-                "optimizer.statistics" | "optimizer.broadcast"
-            )
-        {
-            continue;
-        }
         lines.push(format_args!("{pad}{}={}", annotation.key, annotation.value))?;
     }
     Ok(())
@@ -3531,21 +3521,14 @@ fn render_display_annotations(
 const fn is_detailed(level: ExplainLevel) -> bool {
     matches!(
         level,
-        ExplainLevel::Verbose
-            | ExplainLevel::Costs
-            | ExplainLevel::Analyze
-            | ExplainLevel::Contract
+        ExplainLevel::Verbose | ExplainLevel::Analyze { .. } | ExplainLevel::Contract
     )
 }
 
-fn annotation_visible(level: ExplainLevel, key: &str) -> bool {
-    match level {
-        ExplainLevel::Normal => false,
-        ExplainLevel::Verbose => {
-            matches!(key, "optimizer.statistics" | "optimizer.broadcast")
-        }
-        ExplainLevel::Costs | ExplainLevel::Analyze | ExplainLevel::Contract => true,
-    }
+/// The operator tree of `VERBOSE` states what it needs from an annotation in its
+/// own words.
+const fn shows_annotations(level: ExplainLevel) -> bool {
+    matches!(level, ExplainLevel::Analyze { .. } | ExplainLevel::Contract)
 }
 
 fn annotation_is_internal_display(key: &str) -> bool {
@@ -3660,19 +3643,6 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
             }
             NodeKind::TableWriter { .. } => formatter.write_str("TABLE WRITER")?,
             NodeKind::TableFinish(_) => formatter.write_str("TABLE FINISH")?,
-        }
-        if is_detailed(context.level) {
-            let subject = AnnotationSubject::Node(self.fragment_id, node.id);
-            if let Some(verdict) = context
-                .annotations
-                .value(subject, "optimizer.broadcast")
-                .and_then(|value| value.split(',').next())
-            {
-                write!(formatter, " bcast_{verdict}")?;
-            }
-            if let Some(statistics) = context.annotations.value(subject, "optimizer.statistics") {
-                write!(formatter, " stats={{{statistics}}}")?;
-            }
         }
         Ok(())
     }

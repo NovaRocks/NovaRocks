@@ -245,9 +245,6 @@ pub(crate) struct QueryStatsSnapshot {
     file_bytes: HashMap<StatsRef, u128>,
 }
 
-/// Frozen base-table statistics used by the optimizer, displayed by the plan.
-pub(crate) const TABLE_STATISTICS_ANNOTATION_KEY: &str = "optimizer.table_statistics";
-
 impl QueryStatsSnapshot {
     pub(crate) fn empty() -> Self {
         Self::default()
@@ -282,50 +279,6 @@ impl QueryStatsSnapshot {
 
     pub(crate) fn len(&self) -> usize {
         self.entries.len()
-    }
-
-    /// Keep precisely the facts optimization consumed, without consulting a
-    /// catalog or converting derived operator estimates into base-table facts.
-    pub(crate) fn annotate_final_plan(
-        &self,
-        draft: &mut crate::planner::distributed::build::LoweredSqlPhysicalDraft,
-    ) {
-        for row in self.display_rows() {
-            draft.add_annotation(novarocks_physical_plan::PlanAnnotation {
-                subject: novarocks_physical_plan::AnnotationSubject::Plan,
-                key: TABLE_STATISTICS_ANNOTATION_KEY.into(),
-                value: row.into_boxed_str(),
-            });
-        }
-    }
-
-    pub(crate) fn display_rows(&self) -> Vec<String> {
-        let mut entries: Vec<_> = self.entries.iter().collect();
-        entries.sort_by_key(|(stats_ref, _)| stats_ref.as_u32());
-
-        entries
-            .into_iter()
-            .map(|(stats_ref, entry)| match &entry.stats.row_count {
-                StatValue::Known {
-                    value,
-                    confidence,
-                    source,
-                } => format!(
-                    "TABLE STATS ref={} table={} rows={} confidence={:?} source={:?}",
-                    stats_ref.as_u32(),
-                    entry.label,
-                    value,
-                    confidence,
-                    source
-                ),
-                StatValue::Missing { reason } => format!(
-                    "TABLE STATS ref={} table={} rows=missing reason={:?}",
-                    stats_ref.as_u32(),
-                    entry.label,
-                    reason
-                ),
-            })
-            .collect()
     }
 }
 

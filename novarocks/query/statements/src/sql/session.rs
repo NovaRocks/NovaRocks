@@ -275,22 +275,18 @@ pub enum ExplainDetail {
     #[default]
     Normal,
     Verbose,
-    Costs,
     Contract,
     Logical,
     LogicalVerbose,
-    LogicalCosts,
 }
 impl ExplainDetail {
     fn from_sql_value(value: &str) -> Option<Self> {
         [
             Self::Normal,
             Self::Verbose,
-            Self::Costs,
             Self::Contract,
             Self::Logical,
             Self::LogicalVerbose,
-            Self::LogicalCosts,
         ]
         .into_iter()
         .find(|detail| detail.sql_value() == value)
@@ -300,11 +296,9 @@ impl ExplainDetail {
         match self {
             Self::Normal => "NORMAL",
             Self::Verbose => "VERBOSE",
-            Self::Costs => "COSTS",
             Self::Contract => "CONTRACT",
             Self::Logical => "LOGICAL",
             Self::LogicalVerbose => "LOGICAL_VERBOSE",
-            Self::LogicalCosts => "LOGICAL_COSTS",
         }
     }
 }

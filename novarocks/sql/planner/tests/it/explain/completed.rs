@@ -117,7 +117,7 @@ fn ordinary_explain_renders_only_after_completion() {
     assert!(rendered.contains("multiplicity="), "{rendered}");
     assert!(rendered.contains("ordering=["), "{rendered}");
     assert!(rendered.contains("VALUES"), "{rendered}");
-    assert!(rendered.contains("stats={rows="), "{rendered}");
+    assert!(rendered.contains("Estimates: {rows: "), "{rendered}");
 }
 
 #[test]
@@ -201,7 +201,7 @@ fn completed_renderer_preserves_hash_join_shape_tokens() {
     assert!(rendered.contains("kind=INNER"), "{rendered}");
     assert!(rendered.contains("keys=["), "{rendered}");
     assert!(rendered.contains(" = "), "{rendered}");
-    assert!(rendered.contains("stats={rows="), "{rendered}");
+    assert!(rendered.contains("Estimates: {rows: "), "{rendered}");
 
     assert!(!completed.plan().edges().is_empty(), "{rendered}");
     assert!(rendered.contains("EDGE GRAPH"), "{rendered}");
@@ -465,28 +465,89 @@ fn execute_intent_cannot_enter_the_explain_renderer() {
 }
 
 #[test]
-fn costs_are_read_from_completed_plan_annotations() {
-    let completed = completed(
-        SqlCompileIntent::Explain {
-            level: ExplainLevel::Costs,
-            analyze: false,
-        },
-        35,
-    );
-
-    let rendered = completed
-        .render_explain_lines()
-        .expect("completed cost explain")
-        .join("\n");
-
-    assert!(rendered.contains("stats={rows="), "{rendered}");
+fn every_level_shows_estimates_and_only_analyze_verbose_the_reorder_cost() {
+    let sql = "SELECT a.x FROM TABLE(sequence(1, 10)) AS a(x) \
+               JOIN TABLE(sequence(1, 20)) AS b(y) ON a.x = b.y";
+    let mut plans = Vec::new();
+    for level in [
+        ExplainLevel::Normal,
+        ExplainLevel::Verbose,
+        ExplainLevel::Contract,
+        ExplainLevel::Analyze { verbose: false },
+        ExplainLevel::Analyze { verbose: true },
+    ] {
+        let analyze = matches!(level, ExplainLevel::Analyze { .. });
+        let completed = completed_sql(sql, SqlCompileIntent::Explain { level, analyze }, 35);
+        let lines = if analyze {
+            completed.render_explain_analyze_lines(&exact_profile(
+                &completed,
+                SqlExplainObservation::Unavailable(SqlExplainUnavailableReason::NotScheduled),
+                SqlExplainObservation::Unavailable(SqlExplainUnavailableReason::NotScheduled),
+            ))
+        } else if level == ExplainLevel::Contract {
+            completed.render_explain_lines()
+        } else {
+            novarocks_sql::compiler::render_completed_plan_tree(
+                completed.plan(),
+                level,
+                &SqlCompileControl::unbounded(),
+            )
+        }
+        .unwrap();
+        // One line directly below the join, and the reorder cost above it.
+        let join = lines
+            .iter()
+            .position(|line| line.contains("HASH JOIN ("))
+            .unwrap();
+        let reorder_cost = level == ExplainLevel::Analyze { verbose: true };
+        assert_eq!(
+            lines[join + 1]
+                .trim_start()
+                .starts_with("Reorder joins cost : {rows: 10 ("),
+            reorder_cost,
+            "{lines:?}"
+        );
+        assert!(
+            lines[join + 1 + usize::from(reorder_cost)]
+                .trim_start()
+                .starts_with("Estimates: {rows: 10 ("),
+            "{lines:?}"
+        );
+        let count = |text: &str| lines.iter().filter(|line| line.contains(text)).count();
+        assert_eq!(
+            count("Reorder joins cost"),
+            usize::from(reorder_cost),
+            "{lines:?}"
+        );
+        let nodes: usize = completed
+            .plan()
+            .fragments()
+            .values()
+            .map(|fragment| fragment.nodes().len())
+            .sum();
+        assert!(count("Estimates: ") <= nodes, "{lines:?}");
+        assert_eq!(count("optimizer."), 0, "{lines:?}");
+        plans.push(
+            novarocks_sql::compiler::render_completed_plan(
+                completed.plan(),
+                completed.display_annotations(),
+                ExplainLevel::Contract,
+                None,
+                ExplainRenderBudget::default(),
+                &SqlCompileControl::unbounded(),
+            )
+            .unwrap(),
+        );
+    }
+    // The level changes the text, never the plan.
+    assert!(plans.iter().all(|plan| plan == &plans[0]));
 }
 
 #[test]
 fn analyze_profile_preserves_unavailable_and_legacy_metric_dimensions() {
     let completed = completed(
         SqlCompileIntent::Explain {
-            level: ExplainLevel::Analyze,
+            level: ExplainLevel::Analyze { verbose: false },
             analyze: true,
         },
         44,

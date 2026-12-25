@@ -55,8 +55,8 @@ impl QueryFamily {
             TrinoQueryAction::Explain(query) => {
                 Self::Explain(compiler::ExplainInput::plan(Box::new(query)))
             }
-            TrinoQueryAction::ExplainAnalyze(query) => {
-                Self::Explain(compiler::ExplainInput::analyze(Box::new(query)))
+            TrinoQueryAction::ExplainAnalyze { query, verbose } => {
+                Self::Explain(compiler::ExplainInput::analyze(Box::new(query), verbose))
             }
         }
     }

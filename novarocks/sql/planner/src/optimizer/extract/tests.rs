@@ -1177,7 +1177,6 @@ fn extract_freezes_inner_and_enforcer_explain_stats_from_winner() {
             .network_cost,
         7.0
     );
-    assert!(plan.explain_stats.broadcast_decision.is_none());
     assert_eq!(
         plan.children[0]
             .explain_stats

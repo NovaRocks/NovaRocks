@@ -74,16 +74,6 @@ pub fn render_completed_plan_tree_with_display(
         .iter()
         .find_map(SqlDisplayAnnotation::connector_filters);
     let result: Result<(), SqlCompileError> = (|| {
-        if context.costs() {
-            for annotation in plan.annotations() {
-                if annotation.subject == AnnotationSubject::Plan
-                    && annotation.key.as_ref()
-                        == crate::optimizer::stats_input::TABLE_STATISTICS_ANNOTATION_KEY
-                {
-                    out.push(format_args!("{}", annotation.value))?;
-                }
-            }
-        }
         context.render_runtime_filters(&mut out)?;
         for (display_id, fragment_id) in context.fragment_order().enumerate() {
             let Some(fragment) = plan.fragments().get(&fragment_id) else {
@@ -561,15 +551,12 @@ impl<'a> TreeContext<'a> {
         !matches!(self.level, ExplainLevel::Normal)
     }
 
-    const fn costs(&self) -> bool {
-        matches!(self.level, ExplainLevel::Costs | ExplainLevel::Analyze)
-    }
-
-    /// Levels that describe how a node will be executed rather than what it
-    /// costs. `COSTS` deliberately is not one: it answers a narrower question
-    /// and says only what bears on the number it prints.
+    /// Levels that describe how a node will be executed.
     const fn verbose(&self) -> bool {
-        matches!(self.level, ExplainLevel::Verbose | ExplainLevel::Analyze)
+        matches!(
+            self.level,
+            ExplainLevel::Verbose | ExplainLevel::Analyze { .. }
+        )
     }
 
     /// The fragment that delivers the statement's rows first, then the rest.
@@ -762,83 +749,25 @@ impl<'a> TreeContext<'a> {
         )
     }
 
-    fn stats_suffix(&self, fragment: FragmentId, node: NodeId) -> impl Display + '_ {
-        let statistics = self
-            .detailed()
-            .then(|| self.node_annotation(fragment, node, "optimizer.statistics"))
-            .flatten();
-        text(move |f| {
-            let Some(statistics) = statistics else {
-                return Ok(());
-            };
-            let mut rows = "?";
-            let mut confidence = None;
-            for field in statistics.split(", ") {
-                if let Some(value) = field.strip_prefix("rows=") {
-                    rows = value;
-                } else if let Some(value) = field.strip_prefix("conf=")
-                    && self.costs()
-                {
-                    confidence = Some(value);
-                }
-            }
-            write!(f, " stats={{rows={}", RowCount(rows))?;
-            if let Some(confidence) = confidence {
-                write!(f, " conf={confidence}")?;
-            }
-            if matches!(self.level, ExplainLevel::Costs) {
-                for field in statistics.split(", ") {
-                    if field.starts_with("cpu=")
-                        || field.starts_with("memory=")
-                        || field.starts_with("network=")
-                    {
-                        write!(f, " {field}")?;
-                    }
-                }
-            }
-            f.write_str("}")
-        })
-    }
-
-    fn broadcast_suffix(&self, fragment: FragmentId, node: NodeId) -> impl Display + '_ {
-        let decision = self
-            .detailed()
-            .then(|| self.node_annotation(fragment, node, "optimizer.broadcast"))
-            .flatten();
-        broadcast_text(decision, self.costs())
-    }
-}
-
-fn broadcast_text(decision: Option<&str>, costs: bool) -> impl Display + '_ {
-    text(move |f| {
-        let Some(decision) = decision else {
-            return Ok(());
-        };
-        let verdict = decision
-            .split(", ")
-            .find_map(|field| field.strip_prefix("verdict="))
-            .unwrap_or("unknown");
-        write!(f, " bcast_verdict={verdict}")?;
-        if costs {
-            write!(f, " bcast[{decision}]")?;
-        }
-        Ok(())
-    })
-}
-/// One estimated row count, as a count.
-///
-/// The estimate is arithmetic over fractions and arrives as one; a reader
-/// counts rows. An estimate of none and an estimate too large to mean
-/// anything both say so rather than printing a number.
-struct RowCount<'a>(&'a str);
-impl Display for RowCount<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.0.parse::<f64>() {
-            Err(_) => f.write_str(self.0),
-            Ok(rows) if rows.is_nan() || rows <= 0.0 => f.write_str("?"),
-            Ok(rows) if rows.is_infinite() || rows >= 1e15 => f.write_str(">=1e15"),
-            Ok(rows) => write!(f, "{}", rows.round() as i64),
-        }
+    /// A node's own line, then what the optimizer estimated for it.
+    fn node_line(
+        &self,
+        fragment: &Fragment,
+        node: &PhysicalNode,
+        pad: Indent,
+        out: &mut ExplainRenderOutput,
+        text: fmt::Arguments<'_>,
+    ) -> Result<(), SqlCompileError> {
+        out.push(format_args!(
+            "{pad}{}:{text}",
+            self.display_id(fragment.id(), node.id)
+        ))?;
+        super::estimates::render_estimates(
+            self.level,
+            |key| self.node_annotation(fragment.id(), node.id, key),
+            pad,
+            out,
+        )
     }
 }
 
@@ -1291,8 +1220,10 @@ impl TreeContext<'_> {
     ) -> Result<(), SqlCompileError> {
         use novarocks_physical_plan::NodeKind;
 
-        let prefix = text(|f| write!(f, "{pad}{}:", self.display_id(fragment.id(), node.id)));
-        let stats = self.stats_suffix(fragment.id(), node.id);
+        // Every kind states its own line through here, before its details.
+        let line = |out: &mut ExplainRenderOutput, text: fmt::Arguments<'_>| {
+            self.node_line(fragment, node, pad, out, text)
+        };
         match &node.kind {
             NodeKind::Scan {
                 occurrence,
@@ -1303,7 +1234,7 @@ impl TreeContext<'_> {
                 let relation = self
                     .node_annotation(fragment.id(), node.id, "sql.relation")
                     .unwrap_or("relation");
-                out.push(format_args!("{prefix}SCAN {relation}{stats}"))?;
+                line(out, format_args!("SCAN {relation}"))?;
                 out.push(format_args!(
                     "{pad}     TABLE: {}",
                     relation_table(relation)
@@ -1347,7 +1278,7 @@ impl TreeContext<'_> {
                 }
             }
             NodeKind::Filter { predicates } => {
-                out.push(format_args!("{prefix}FILTER{stats}"))?;
+                line(out, format_args!("FILTER"))?;
                 out.push(format_args!(
                     "{pad}  predicate: {}",
                     self.expressions(fragment, node.id, predicates, " AND ")
@@ -1359,7 +1290,7 @@ impl TreeContext<'_> {
                     let name = self.value_name(fragment.id(), *value);
                     ProjectExpressionDisplay { expression, name }.fmt(f)
                 });
-                out.push(format_args!("{prefix}PROJECT [{items}]{stats}"))?;
+                line(out, format_args!("PROJECT [{items}]"))?;
             }
             NodeKind::Aggregate {
                 group_by,
@@ -1378,10 +1309,13 @@ impl TreeContext<'_> {
                     }
                     Ok(())
                 });
-                out.push(format_args!(
-                    "{prefix}HASH AGGREGATE ({}{groups}){stats}",
-                    super::completed::aggregate_phase_label(calls, *grouping)
-                ))?;
+                line(
+                    out,
+                    format_args!(
+                        "HASH AGGREGATE ({}{groups})",
+                        super::completed::aggregate_phase_label(calls, *grouping)
+                    ),
+                )?;
                 if !calls.is_empty() {
                     let aggregates = joined(calls, ", ", |call, f| {
                         if !call.binding.phase.consumes_logical_arguments() {
@@ -1423,13 +1357,15 @@ impl TreeContext<'_> {
                         self.expr(fragment, node.id, key.right)
                     )
                 });
-                out.push(format_args!(
-                    "{prefix}HASH JOIN ({}, {}, eq: [{}]){}{stats}",
-                    join_distribution_text(*distribution),
-                    join_kind_text(*kind),
-                    equalities,
-                    self.broadcast_suffix(fragment.id(), node.id)
-                ))?;
+                line(
+                    out,
+                    format_args!(
+                        "HASH JOIN ({}, {}, eq: [{}])",
+                        join_distribution_text(*distribution),
+                        join_kind_text(*kind),
+                        equalities
+                    ),
+                )?;
                 if let Some(residual) = residual {
                     out.push(format_args!(
                         "{pad}  other: {}",
@@ -1452,10 +1388,10 @@ impl TreeContext<'_> {
             NodeKind::NestLoopJoin {
                 kind, predicate, ..
             } => {
-                out.push(format_args!(
-                    "{prefix}NEST LOOP JOIN ({}){stats}",
-                    join_kind_text(*kind)
-                ))?;
+                line(
+                    out,
+                    format_args!("NEST LOOP JOIN ({})", join_kind_text(*kind)),
+                )?;
                 if let Some(predicate) = predicate {
                     out.push(format_args!(
                         "{pad}  on: {}",
@@ -1484,10 +1420,13 @@ impl TreeContext<'_> {
                     }
                     Ok(())
                 });
-                out.push(format_args!(
-                    "{prefix}SORT BY [{}]{suffix}{stats}",
-                    sort_items_pair(self, fragment, node.id, partitions, order_by)
-                ))?;
+                line(
+                    out,
+                    format_args!(
+                        "SORT BY [{}]{suffix}",
+                        sort_items_pair(self, fragment, node.id, partitions, order_by)
+                    ),
+                )?;
             }
             NodeKind::TopN {
                 order_by,
@@ -1502,10 +1441,13 @@ impl TreeContext<'_> {
                 };
                 // Both bounds, always: a top-N that skips nothing says so
                 // rather than leaving a reader to infer it.
-                out.push(format_args!(
-                    "{prefix}{label} (limit={limit}, offset={offset}) [{}]{stats}",
-                    sort_items_text(self, fragment, node.id, order_by)
-                ))?;
+                line(
+                    out,
+                    format_args!(
+                        "{label} (limit={limit}, offset={offset}) [{}]",
+                        sort_items_text(self, fragment, node.id, order_by)
+                    ),
+                )?;
             }
             NodeKind::Limit {
                 limit,
@@ -1528,7 +1470,7 @@ impl TreeContext<'_> {
                     }
                     Ok(())
                 });
-                out.push(format_args!("{prefix}{label} ({parts}){stats}"))?;
+                line(out, format_args!("{label} ({parts})"))?;
             }
             NodeKind::Window(spec) => {
                 let functions = joined(&spec.calls, "; ", |call, f| {
@@ -1548,7 +1490,7 @@ impl TreeContext<'_> {
                     .fmt(f)?;
                     f.write_str(")")
                 });
-                out.push(format_args!("{prefix}WINDOW [{functions}]{stats}"))?;
+                line(out, format_args!("WINDOW [{functions}]"))?;
                 if self.detailed() && !spec.partition_by.is_empty() {
                     out.push(format_args!(
                         "{pad}  partition by: [{}]",
@@ -1563,20 +1505,23 @@ impl TreeContext<'_> {
                 }
             }
             NodeKind::SetOp { kind, .. } => {
-                out.push(format_args!(
-                    "{prefix}{}{stats}",
-                    match kind {
-                        novarocks_physical_plan::SetOperationKind::UnionAll => "UNION ALL",
-                        novarocks_physical_plan::SetOperationKind::Intersect => "INTERSECT",
-                        novarocks_physical_plan::SetOperationKind::Except => "EXCEPT",
-                    }
-                ))?;
+                line(
+                    out,
+                    format_args!(
+                        "{}",
+                        match kind {
+                            novarocks_physical_plan::SetOperationKind::UnionAll => "UNION ALL",
+                            novarocks_physical_plan::SetOperationKind::Intersect => "INTERSECT",
+                            novarocks_physical_plan::SetOperationKind::Except => "EXCEPT",
+                        }
+                    ),
+                )?;
             }
             NodeKind::SystemRelation { data, .. } => {
                 let relation = self
                     .node_annotation(fragment.id(), node.id, "sql.relation")
                     .unwrap_or("system relation");
-                out.push(format_args!("{prefix}SYSTEM RELATION {relation}{stats}"))?;
+                line(out, format_args!("SYSTEM RELATION {relation}"))?;
                 for (key, label) in [
                     ("sql.system.required_columns", "required columns"),
                     ("sql.system.key_constraint", "key constraint"),
@@ -1597,13 +1542,13 @@ impl TreeContext<'_> {
                 }
             }
             NodeKind::Values { rows } => {
-                out.push(format_args!("{prefix}VALUES ({} rows){stats}", rows.len()))?;
+                line(out, format_args!("VALUES ({} rows)", rows.len()))?;
             }
             NodeKind::Repeat { grouping_sets, .. } => {
-                out.push(format_args!(
-                    "{prefix}REPEAT ({} grouping sets){stats}",
-                    grouping_sets.len()
-                ))?;
+                line(
+                    out,
+                    format_args!("REPEAT ({} grouping sets)", grouping_sets.len()),
+                )?;
             }
 
             NodeKind::GenerateSeries { start, stop, step } => {
@@ -1611,53 +1556,62 @@ impl TreeContext<'_> {
                     None => f.write_str("1"),
                     Some(expression) => self.expr(fragment, node.id, *expression).fmt(f),
                 });
-                out.push(format_args!(
-                    "{prefix}GENERATE_SERIES({}, {}, {step}){stats}",
-                    self.expr(fragment, node.id, *start),
-                    self.expr(fragment, node.id, *stop)
-                ))?;
+                line(
+                    out,
+                    format_args!(
+                        "GENERATE_SERIES({}, {}, {step})",
+                        self.expr(fragment, node.id, *start),
+                        self.expr(fragment, node.id, *stop)
+                    ),
+                )?;
             }
             NodeKind::TableFunction {
                 function,
                 left_outer,
                 ..
             } => {
-                out.push(format_args!(
-                    "{prefix}TABLE_FUNCTION [{} {}]{stats}",
-                    if *left_outer { "LEFT" } else { "CROSS" },
-                    Uppercase(function_text(&function.function_id))
-                ))?;
+                line(
+                    out,
+                    format_args!(
+                        "TABLE_FUNCTION [{} {}]",
+                        if *left_outer { "LEFT" } else { "CROSS" },
+                        Uppercase(function_text(&function.function_id))
+                    ),
+                )?;
             }
             NodeKind::AssertOneRow(_) => {
-                out.push(format_args!("{prefix}ASSERT ONE ROW{stats}"))?;
+                line(out, format_args!("ASSERT ONE ROW"))?;
             }
             NodeKind::WriteLayoutKey { .. } => {
-                out.push(format_args!("{prefix}WRITE_LAYOUT_KEY{stats}"))?;
+                line(out, format_args!("WRITE_LAYOUT_KEY"))?;
             }
             NodeKind::PersistentGroupingHash { algorithm, .. } => {
-                out.push(format_args!(
-                    "{prefix}PERSISTENT_GROUPING_HASH({}){stats}",
-                    algorithm.stable_name()
-                ))?;
+                line(
+                    out,
+                    format_args!("PERSISTENT_GROUPING_HASH({})", algorithm.stable_name()),
+                )?;
             }
             NodeKind::ContentApply(spec) => {
-                out.push(format_args!(
-                    "{prefix}CONTENT_APPLY(content={}, route-keys={}){stats}",
-                    spec.weighted_content.len(),
-                    spec.route_keys.len(),
-                ))?;
+                line(
+                    out,
+                    format_args!(
+                        "CONTENT_APPLY(content={}, route-keys={})",
+                        spec.weighted_content.len(),
+                        spec.route_keys.len(),
+                    ),
+                )?;
             }
             NodeKind::PositionShard(spec) => {
-                out.push(format_args!(
-                    "{prefix}POSITION_SHARD_AGGREGATION(routes={}){stats}",
-                    spec.inputs.len(),
-                ))?;
+                line(
+                    out,
+                    format_args!("POSITION_SHARD_AGGREGATION(routes={})", spec.inputs.len(),),
+                )?;
             }
             NodeKind::ChangeEventExpand { events, .. } => {
-                out.push(format_args!(
-                    "{prefix}CHANGE_EVENT_EXPAND(events={}){stats}",
-                    events.len()
-                ))?;
+                line(
+                    out,
+                    format_args!("CHANGE_EVENT_EXPAND(events={})", events.len()),
+                )?;
             }
             NodeKind::ExchangeSource { edge, .. } => {
                 // A gather that keeps an ordering is merging its senders
@@ -1678,13 +1632,13 @@ impl TreeContext<'_> {
                         Distribution::Singleton | Distribution::Unconstrained => "GATHER",
                     }
                 });
-                out.push(format_args!("{prefix}{label}{stats}"))?;
+                line(out, format_args!("{label}"))?;
             }
             NodeKind::TableWriter { .. } => {
-                out.push(format_args!("{prefix}TABLE WRITER{stats}"))?;
+                line(out, format_args!("TABLE WRITER"))?;
             }
             NodeKind::TableFinish(spec) => {
-                out.push(format_args!("{prefix}TABLE FINISH{stats}"))?;
+                line(out, format_args!("TABLE FINISH"))?;
                 out.push(format_args!(
                     "{pad}  count mode: {}",
                     super::completed::finish_count_mode_name(spec.count_mode)

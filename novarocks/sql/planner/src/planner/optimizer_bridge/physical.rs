@@ -30,8 +30,7 @@ use crate::optimizer::statistics::{ColumnStatistic, Confidence, CostEstimate};
 use crate::planner::payload::*;
 use crate::planner::physical::{
     AggMode, AggregateOutputLayout, HashSource, JoinDistribution, JoinExecutionMode,
-    PhysicalPlanStats, PlannerBroadcastDecision, PlannerColumnStatistic, PlannerConfidence,
-    PlannerCostEstimate, TopNPhase,
+    PhysicalPlanStats, PlannerColumnStatistic, PlannerConfidence, PlannerCostEstimate, TopNPhase,
 };
 use crate::planner::physical::{
     DistributedChangeEventExpandNode, DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
@@ -1029,26 +1028,6 @@ fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
             .collect(),
         cost_estimate: node.explain_stats.cost_estimate.as_ref().map(planner_cost),
         reorder_cost: node.explain_stats.reorder_cost.as_ref().map(planner_cost),
-        broadcast_decision: node
-            .explain_stats
-            .broadcast_decision
-            .as_ref()
-            .map(|decision| PlannerBroadcastDecision {
-                verdict: match decision.basis {
-                    crate::optimizer::cost::BroadcastBasis::Eligible => "feasible",
-                    crate::optimizer::cost::BroadcastBasis::Forced => "forced",
-                    crate::optimizer::cost::BroadcastBasis::Required => "required",
-                },
-                policy: decision.policy.as_str(),
-                build_side: match decision.build_side {
-                    crate::optimizer::operator::HashJoinBuildSide::Left => "left",
-                    crate::optimizer::operator::HashJoinBuildSide::Right => "right",
-                },
-                build_bytes: decision.build_bytes,
-                grounded_bytes: decision.grounded_bytes,
-                limit_bytes: decision.limit_bytes,
-                costing_workers: decision.costing_workers,
-            }),
     }
 }
 
@@ -2337,7 +2316,6 @@ mod tests {
             network_cost: 13.0,
             ..Default::default()
         });
-        node.explain_stats.broadcast_decision = None;
 
         let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
             .expect("bridge should convert");
@@ -2348,7 +2326,6 @@ mod tests {
         assert_eq!(cost.cpu_cost, 11.0);
         assert_eq!(cost.memory_cost, 12.0);
         assert_eq!(cost.network_cost, 13.0);
-        assert!(physical.stats.broadcast_decision.is_none());
     }
 
     #[test]

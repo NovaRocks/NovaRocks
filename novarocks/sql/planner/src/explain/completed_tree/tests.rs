@@ -84,26 +84,3 @@ fn raw_exact_can_retain_every_original_expression_including_an_empty_summary() {
             .ends_with("occurrence=12 summary=none exact_eligible=true sql_guarantee=pruning-only extraction_exact=true")
     );
 }
-
-#[test]
-fn broadcast_verdict_is_visible_and_costs_expand_the_frozen_decision() {
-    for (verdict, policy, grounded) in [
-        ("feasible", "AUTOMATIC", "90"),
-        ("forced", "BROADCAST", "none"),
-        ("required", "PARTITIONED", "none"),
-    ] {
-        let fields = format!(
-            "verdict={verdict}, policy={policy}, build_side=right, build_bytes=90, grounded_bytes={grounded}, limit_bytes=104857600, costing_workers=3"
-        );
-        let summary = format!(" bcast_verdict={verdict}");
-        assert_eq!(
-            super::broadcast_text(Some(&fields), false).to_string(),
-            summary
-        );
-        assert_eq!(
-            super::broadcast_text(Some(&fields), true).to_string(),
-            format!("{summary} bcast[{fields}]")
-        );
-    }
-    assert_eq!(super::broadcast_text(None, true).to_string(), "");
-}

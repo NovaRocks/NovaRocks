@@ -219,7 +219,6 @@ fn extract_group(
         explain_stats: OptimizerExplainStats {
             cost_estimate: Some(winner.operator_cost_estimate.clone()),
             reorder_cost,
-            broadcast_decision: winner.operator_broadcast_decision,
         },
         output_columns: output_columns.clone(),
         execution_props: PlanExecutionProps {
@@ -263,7 +262,6 @@ fn extract_group(
             explain_stats: OptimizerExplainStats {
                 cost_estimate: winner.enforcer_cost_estimate.clone(),
                 reorder_cost: None,
-                broadcast_decision: None,
             },
             output_columns,
             execution_props: PlanExecutionProps {

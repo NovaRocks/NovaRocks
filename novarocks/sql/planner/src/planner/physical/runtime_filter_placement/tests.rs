@@ -1614,7 +1614,6 @@ fn stats_with_columns(output_row_count: f64, columns: &[(u32, f64)]) -> Physical
         column_statistics,
         cost_estimate: None,
         reorder_cost: None,
-        broadcast_decision: None,
     }
 }
 
@@ -1828,7 +1827,6 @@ fn values_node(marker: f64, children: Vec<PhysicalPlanNode>) -> PhysicalPlanNode
             column_statistics: HashMap::new(),
             cost_estimate: None,
             reorder_cost: None,
-            broadcast_decision: None,
         },
         probe_runtime_filters: vec![],
     }

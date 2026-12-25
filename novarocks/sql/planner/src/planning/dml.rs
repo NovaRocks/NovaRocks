@@ -735,7 +735,6 @@ pub fn build_final_frozen_connector_write_plan(
     )?;
     complete_connector_write_plan(
         physical,
-        &crate::optimizer::stats_input::QueryStatsSnapshot::empty(),
         sink.0,
         write_target_ordinal,
         &auxiliary,
@@ -759,7 +758,6 @@ pub struct DmlWriteCompletion {
     constant_policy: novarocks_functions::ConstantValidation,
     functions: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
     physical: crate::planner::physical::PhysicalPlanNode,
     system_needs: Box<[crate::compiler::SystemTableSnapshotNeed]>,
     sink: DmlWritePlanInput,
@@ -832,7 +830,6 @@ pub fn begin_final_connector_write_plan(
             constant_policy,
             functions: compiled.function_catalog,
             sealed_functions: compiled.sealed_functions,
-            query_statistics: compiled.statistics.snapshot,
             physical,
             system_needs,
             sink,
@@ -871,7 +868,7 @@ impl DmlWriteCompletion {
         targets: DmlFinalizedWriteTargetSet,
         control: &crate::compiler::SqlCompileControl,
     ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
-        let mut draft = crate::planner::distributed::build::lower_final_physical_write_plan(
+        let draft = crate::planner::distributed::build::lower_final_physical_write_plan(
             &self.physical,
             version,
             dop_domain,
@@ -888,7 +885,6 @@ impl DmlWriteCompletion {
             control,
         )
         .map_err(final_lowering_error)?;
-        self.query_statistics.annotate_final_plan(&mut draft);
         draft
             .finish_with_dependency_observer_observed(control)
             .map_err(final_plan_publication_error)
@@ -932,7 +928,6 @@ pub fn compile_final_connector_write_plan(
     )?;
     complete_connector_write_plan(
         physical,
-        &compiled.statistics.snapshot,
         sink.0,
         write_target_ordinal,
         &auxiliary,
@@ -945,13 +940,8 @@ pub fn compile_final_connector_write_plan(
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "The lowering consumes independently owned plan, statistics, connector, and policy facts; keeping them explicit avoids a second aggregate with misleading ownership."
-)]
 fn complete_connector_write_plan(
     mut physical: crate::planner::physical::PhysicalPlanNode,
-    query_statistics: &crate::optimizer::stats_input::QueryStatsSnapshot,
     sink: crate::planner::distributed::write::contract::SqlWritePlanInput,
     write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
     auxiliary: &crate::planner::distributed::write::auxiliary::WriterAuxiliaryPlan,
@@ -973,7 +963,7 @@ fn complete_connector_write_plan(
     )?;
     let (final_context, finalized_targets) = final_write.into_parts();
     let (version, dop_domain, reads) = final_context.into_parts();
-    let mut draft = crate::planner::distributed::build::lower_final_physical_write_plan(
+    let draft = crate::planner::distributed::build::lower_final_physical_write_plan(
         &physical,
         version,
         dop_domain,
@@ -990,7 +980,6 @@ fn complete_connector_write_plan(
         control,
     )
     .map_err(final_lowering_error)?;
-    query_statistics.annotate_final_plan(&mut draft);
     draft
         .finish_with_dependency_observer_observed(control)
         .map_err(final_plan_publication_error)
@@ -1006,7 +995,6 @@ pub struct DmlCtasSourcePlan {
     private_output_domain: bool,
     output_domains: Box<[novarocks_physical_plan::ResultValueDomain]>,
     output_names: Box<[String]>,
-    query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
     optimized: crate::optimizer::OptimizedOperatorNode,
     function_catalog: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -1109,7 +1097,6 @@ pub fn compile_ctas_source(
         private_output_domain,
         output_domains,
         output_names,
-        query_statistics: compiled.statistics.snapshot,
         optimized: compiled.optimized_tree,
         function_catalog: compiled.function_catalog,
         sealed_functions: compiled.sealed_functions,
@@ -1176,7 +1163,6 @@ pub fn begin_final_ctas_connector_write_plan(
             constant_policy: source.constant_policy,
             functions: source.function_catalog.clone(),
             sealed_functions: source.sealed_functions.clone(),
-            query_statistics: source.query_statistics.clone(),
             physical,
             system_needs,
             sink,
@@ -1386,7 +1372,6 @@ pub struct DmlChangeStreamCompletion {
     constant_policy: novarocks_functions::ConstantValidation,
     functions: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
     physical: crate::planner::physical::PhysicalPlanNode,
     dag: crate::planner::distributed::write::change_stream::ChangeStreamWriteDagSpec,
     auxiliary: crate::planner::distributed::write::auxiliary::WriterAuxiliaryPlan,
@@ -1400,7 +1385,7 @@ impl DmlChangeStreamCompletion {
     ) -> Result<DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
         let (final_context, finalized_targets) = final_write.into_parts();
         let (version, dop_domain, reads) = final_context.into_parts();
-        let mut draft =
+        let draft =
             crate::planner::distributed::build::lower_final_change_stream_write_plan_with_scope(
                 &self.physical,
                 version,
@@ -1419,7 +1404,6 @@ impl DmlChangeStreamCompletion {
                 control,
             )
             .map_err(final_lowering_error)?;
-        self.query_statistics.annotate_final_plan(&mut draft);
         let physical_plan = draft
             .finish_with_dependency_observer_observed(control)
             .map_err(final_plan_publication_error)?;
@@ -1437,7 +1421,6 @@ impl DmlChangeStreamCompletion {
 )]
 pub(crate) fn begin_final_change_stream_producer_with_effect_ordinal(
     producer: crate::optimizer::OptimizedOperatorNode,
-    query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
     routes: Vec<DmlChangeStreamRoute>,
     statistics_targets: Vec<DmlChangeStreamStatisticsTarget>,
     effect_output_ordinal: usize,
@@ -1458,7 +1441,6 @@ pub(crate) fn begin_final_change_stream_producer_with_effect_ordinal(
 > {
     begin_final_change_stream_producer_with_scope(
         producer,
-        query_statistics,
         routes,
         statistics_targets,
         effect_output_ordinal,
@@ -1480,7 +1462,6 @@ pub(crate) fn begin_final_change_stream_producer_with_effect_ordinal(
 )]
 pub(crate) fn begin_final_change_stream_producer_with_scope(
     producer: crate::optimizer::OptimizedOperatorNode,
-    query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
     routes: Vec<DmlChangeStreamRoute>,
     statistics_targets: Vec<DmlChangeStreamStatisticsTarget>,
     effect_output_ordinal: usize,
@@ -1576,7 +1557,6 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
             constant_policy,
             functions,
             sealed_functions,
-            query_statistics,
             physical,
             dag,
             auxiliary,
@@ -1673,7 +1653,6 @@ pub fn begin_final_dml_change_stream(
         .ok_or_else(|| "change-stream producer has no effect output occurrence".to_string())?;
     begin_final_change_stream_producer_with_effect_ordinal(
         producer,
-        compiled.statistics.snapshot,
         request.routes,
         request.statistics_targets,
         effect_output_ordinal,
@@ -1740,7 +1719,6 @@ pub fn compile_final_dml_change_stream(
     };
     seal_final_change_stream_producer(
         producer,
-        compiled.statistics.snapshot,
         request.routes,
         request.statistics_targets,
         compiled.function_catalog,
@@ -1759,7 +1737,6 @@ pub fn compile_final_dml_change_stream(
 
 pub(crate) fn seal_final_change_stream_producer(
     mut producer: crate::optimizer::OptimizedOperatorNode,
-    query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
     routes: Vec<DmlChangeStreamRoute>,
     statistics_targets: Vec<DmlChangeStreamStatisticsTarget>,
     functions: std::sync::Arc<dyn crate::compiler::SqlFunctionCatalog>,
@@ -1790,7 +1767,6 @@ pub(crate) fn seal_final_change_stream_producer(
     }
     seal_final_change_stream_producer_with_effect_ordinal(
         producer,
-        query_statistics,
         routes,
         statistics_targets,
         effect_output_ordinal,
@@ -1803,13 +1779,8 @@ pub(crate) fn seal_final_change_stream_producer(
     )
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "This transition consumes separately frozen producer, route, statistics, and policy facts; a wrapper would hide their distinct owners."
-)]
 pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
     producer: crate::optimizer::OptimizedOperatorNode,
-    query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
     routes: Vec<DmlChangeStreamRoute>,
     statistics_targets: Vec<DmlChangeStreamStatisticsTarget>,
     effect_output_ordinal: usize,
@@ -1874,7 +1845,7 @@ pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
     )?;
     let (final_context, finalized_targets) = context.final_write.into_parts();
     let (version, dop_domain, reads) = final_context.into_parts();
-    let mut draft = crate::planner::distributed::build::lower_final_change_stream_write_plan(
+    let draft = crate::planner::distributed::build::lower_final_change_stream_write_plan(
         &physical,
         version,
         dop_domain,
@@ -1891,7 +1862,6 @@ pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
         control,
     )
     .map_err(final_lowering_error)?;
-    query_statistics.annotate_final_plan(&mut draft);
     let physical_plan = draft
         .finish_with_dependency_observer_observed(control)
         .map_err(final_plan_publication_error)?;
@@ -3073,7 +3043,6 @@ fn build_statistics_connector_physical(
             column_statistics: std::collections::HashMap::new(),
             cost_estimate: None,
             reorder_cost: None,
-            broadcast_decision: None,
         },
         probe_runtime_filters: Vec::new(),
     };
@@ -3206,7 +3175,6 @@ fn build_statistics_connector_physical(
         column_statistics: std::collections::HashMap::new(),
         cost_estimate: None,
         reorder_cost: None,
-        broadcast_decision: None,
     };
     let local = crate::planner::physical::PhysicalPlanNode {
         kind: crate::planner::physical::PhysicalPlanKind::HashAggregate(Box::new(

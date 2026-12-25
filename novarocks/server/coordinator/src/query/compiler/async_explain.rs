@@ -85,6 +85,7 @@ impl CoordinatorQueryCompiler {
             return self
                 .complete_async_profile(
                     &query,
+                    level,
                     context,
                     Some(query_options_for_explain_analyze(query_options)),
                     &connector_planning_context,
@@ -392,6 +393,7 @@ impl CoordinatorQueryCompiler {
     async fn complete_async_profile(
         &self,
         query: &Query,
+        level: ExplainLevel,
         context: &RequestContext,
         query_options: Option<QueryOptions>,
         connector_planning_context: &novarocks_connector_api::connector::ConnectorPlanningContext,
@@ -458,7 +460,7 @@ impl CoordinatorQueryCompiler {
                     version,
                     execution.sql_statement_input(Box::new(query.clone()), true),
                     SqlCompileIntent::Explain {
-                        level: ExplainLevel::Analyze,
+                        level,
                         analyze: true,
                     },
                     SqlSessionContext {

@@ -17,11 +17,14 @@
 
 //! The `Estimates` text of a completed plan node, in Trino's format.
 //!
-//! One function writes it when the plan freezes, so EXPLAIN prints the text
+//! `node_estimates` writes it when the plan freezes, so EXPLAIN prints the text
 //! without interpreting numbers again.
 
 use std::fmt;
 
+use super::ExplainLevel;
+use super::completed::ExplainRenderOutput;
+use crate::compiler::SqlCompileError;
 use crate::planner::physical::{PhysicalPlanStats, PlannerCostEstimate};
 
 /// Annotation of a node's own rows, output size and cost.
@@ -57,6 +60,25 @@ pub(crate) fn node_estimates(
         OrUnknown(memory.map(|bytes| DataSize(whole(bytes)))),
         OrUnknown(network.map(|bytes| DataSize(whole(bytes)))),
     ))
+}
+
+/// The lines below a node's own line. A node the optimizer never estimated has
+/// none.
+pub(super) fn render_estimates<'a>(
+    level: ExplainLevel,
+    annotation: impl Fn(&str) -> Option<&'a str>,
+    pad: impl fmt::Display,
+    out: &mut ExplainRenderOutput<'_>,
+) -> Result<(), SqlCompileError> {
+    if matches!(level, ExplainLevel::Analyze { verbose: true })
+        && let Some(cost) = annotation(REORDER_COST_KEY)
+    {
+        out.push(format_args!("{pad}    Reorder joins cost : {cost}"))?;
+    }
+    if let Some(estimates) = annotation(ESTIMATES_KEY) {
+        out.push(format_args!("{pad}    Estimates: {estimates}"))?;
+    }
+    Ok(())
 }
 
 struct OrUnknown<T>(Option<T>);

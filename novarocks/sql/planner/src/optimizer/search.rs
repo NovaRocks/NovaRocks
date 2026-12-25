@@ -57,6 +57,13 @@ pub(crate) struct Winner {
     /// parent's requirement adds on top.
     pub(crate) operator_cumulative_cost: CostEstimate,
     pub(crate) enforcer_cost_estimate: Option<CostEstimate>,
+    #[cfg_attr(
+        not(test),
+        expect(
+            dead_code,
+            reason = "States in search tests why a broadcast was allowed"
+        )
+    )]
     pub(crate) operator_broadcast_decision: Option<super::cost::BroadcastDecision>,
     pub(crate) total_cost: TotalCost,
     /// If present, the winner needs an enforcer on top of the physical expr.
