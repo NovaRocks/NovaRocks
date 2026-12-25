@@ -211,6 +211,12 @@ impl NodeTask {
                     Effect::Remove => self.removing = true,
                 }
             }
+            // Conclusions of the same decision are published by now, so a
+            // source woken by its endpoint finds why its Task ended.
+            let board = &self.route.published;
+            if let Some(&close) = board.closed.get() {
+                board.endpoints.seal(close.into());
+            }
         }
         Ok(())
     }
@@ -425,13 +431,13 @@ impl NodeTask {
         let host = self.shared.clone();
         let roots = self.route.published.roots.clone();
         let executor = self.services.execution.executor.clone();
-        let preparer = self.services.execution.preparer.clone();
+        let endpoints = self.route.published.endpoints.clone();
         let released = self.released.clone();
         self.local.set_own_activity(true, true);
         assert!(
             self.cleanup
                 .spawn(&self.services.coordinator, NodeJob::Release, async move {
-                    let _ = released.set(host.release(executor, roots, preparer).await);
+                    let _ = released.set(host.release(executor, roots, endpoints).await);
                 })
                 .is_ok()
         );
@@ -479,7 +485,7 @@ impl NodeTask {
             attempt=execution.attempt_id().get(),
             backend=%self.instance.node.worker_process_id(),
             node=?self.instance.node,
-            normal_close_retained=?self.released.get().and_then(|released| released.normal_close),
+            normal_close_retained=?self.released.get().map(|released| released.normal_close),
             "{}", novarocks_observation_markers::NODE_RESOURCES_RETIRED
         );
     }

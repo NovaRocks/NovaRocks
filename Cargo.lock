@@ -3704,8 +3704,10 @@ name = "novarocks-execution-testkit"
 version = "0.1.0"
 dependencies = [
  "novarocks-execution",
+ "novarocks-execution-types",
  "novarocks-functions",
  "novarocks-numeric-functions",
+ "novarocks-scalar-types",
 ]
 
 [[package]]
@@ -4992,6 +4994,7 @@ dependencies = [
  "novarocks-connector-types",
  "novarocks-coordination-runtime",
  "novarocks-execution",
+ "novarocks-execution-testkit",
  "novarocks-execution-types",
  "novarocks-functions",
  "novarocks-local-program",

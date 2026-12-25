@@ -83,8 +83,12 @@ impl NodeTask {
             NodeMessage::Installed {
                 task,
                 endpoints,
-                installation,
+                mut installation,
             } => {
+                self.route
+                    .published
+                    .endpoints
+                    .adopt(task, installation.take_exchange_endpoints());
                 let (_, root, withdrawable_edges) = installation.into_parts();
                 let entry = self.tasks.get_mut(&task).ok_or(CoreError::UnknownTask)?;
                 entry.endpoints = Some(endpoints);

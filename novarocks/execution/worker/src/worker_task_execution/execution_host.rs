@@ -1224,7 +1224,13 @@ impl WorkerTaskExecutionHost {
             PreparedTaskFacts::new(sink_kind),
             root_channel.clone(),
         )?
-        .with_withdrawable_edges(withdrawable_edges);
+        .with_withdrawable_edges(withdrawable_edges)
+        .with_exchange_endpoints(
+            exchange
+                .as_ref()
+                .map(|exchange| exchange.endpoints().into())
+                .unwrap_or_default(),
+        );
         if let Some(channel) = &root_channel {
             #[cfg(novarocks_dev_controls)]
             crate::task_execution_observation::emit_prepared_client_root(
@@ -4372,9 +4378,10 @@ pub(crate) mod tests {
         reached_retirement
             .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
             .expect("the original physical retirement callback");
-        assert!(
-            !endpoint.snapshot().canceled,
-            "actual runtime stop does not close the input"
+        assert_eq!(
+            endpoint.snapshot().canceled,
+            matches!(stop, ReceiverStop::Abort),
+            "only the node's abort stops an input before its job closes it"
         );
         if matches!(stop, ReceiverStop::Release)
             && let Some(payload) = &payload
@@ -4424,17 +4431,14 @@ pub(crate) mod tests {
             assert!(!host.node_execution_abort_returned.load(Ordering::Acquire));
         }
         let until = std::time::Instant::now() + Duration::from_secs(5);
-        while !endpoint.snapshot().canceled {
+        // Closing must not wait for TaskRuntime's last Arc.
+        while endpoint.is_open() || runtime_alias.exchange.lock().unwrap().is_some() {
             assert!(
                 std::time::Instant::now() < until,
                 "the job did not close its input"
             );
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert!(
-            runtime_alias.exchange.lock().unwrap().is_none(),
-            "closing must not wait for TaskRuntime's last Arc"
-        );
         let normal = matches!(
             stop,
             ReceiverStop::Success

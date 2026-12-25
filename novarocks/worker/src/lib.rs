@@ -48,6 +48,7 @@ pub mod connector_batch_transform;
 pub mod connector_write_runtime;
 mod convergence;
 mod coordination;
+pub use coordination::endpoints::{ExchangeEndpoints, ExchangeRetentionSnapshot};
 #[cfg(novarocks_dev_controls)]
 pub use coordination::ports::ThreadExitWake;
 pub use coordination::ports::{

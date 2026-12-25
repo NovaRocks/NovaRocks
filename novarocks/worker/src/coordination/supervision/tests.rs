@@ -20,7 +20,7 @@ use crate::{
     WorkerControlReplyBody,
     coordination::{
         message::Reply,
-        writer::tests::{Fixture, header, node, task},
+        writer::tests::{Fixture, exchange_input, header, node, task},
     },
 };
 use novarocks_execution_types::{OperationOutcome, testkit::task_operation_id};
@@ -80,7 +80,9 @@ async fn writer_failure_preserves_taken_and_committed_replies_but_fails_a_pendin
 #[tokio::test(start_paused = true)]
 async fn panic_fences_late_installation_before_stopping_an_installed_receiver() {
     let mut f = Fixture::active(false).await;
+    let input = exchange_input(&f.host, 1);
     f.running().await;
+    input.shut(novarocks_execution::runtime::exchange::EndpointClose::Normal);
     f.host.hold_next.store(true, Ordering::Release);
     let second = f.create(2, 120);
     f.writer.turn().unwrap();
@@ -99,6 +101,7 @@ async fn panic_fences_late_installation_before_stopping_an_installed_receiver() 
         f.host.second.release();
     });
     assert!(f.host.refused.load(Ordering::Acquire));
+    assert!(!input.is_open() && !input.is_normally_closed());
     assert_eq!(f.host.drops.load(Ordering::Acquire), 1);
     assert_eq!(f.host.releases.load(Ordering::Acquire), 1);
     for id in [1, 2] {

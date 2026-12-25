@@ -80,6 +80,9 @@ pub(crate) struct Host {
     pub(crate) aborted: AtomicUsize,
     pub(crate) releases: AtomicUsize,
     pub(crate) root: Option<Arc<crate::root_result_channel::RootResultChannel>>,
+    /// The inputs of the next installed Task.
+    pub(crate) exchange:
+        Mutex<Vec<Arc<novarocks_execution::runtime::exchange::ExchangeReceiveEndpoint>>>,
     pub(crate) panic: Option<Stage>,
     pub(crate) stops: Mutex<Option<oneshot::Sender<StoppedExecution>>>,
     pub(crate) history: Mutex<Vec<Stage>>,
@@ -264,6 +267,7 @@ impl PreparedTask for Fake {
         .with_withdrawable_edges(
             [novarocks_execution_types::ExchangeEdgeId::from_physical_ordinal(1).unwrap()].into(),
         )
+        .with_exchange_endpoints(std::mem::take(&mut *self.0.exchange.lock().unwrap()).into())
     }
     fn take_stopped(&self) -> oneshot::Receiver<StoppedExecution> {
         let (tx, rx) = oneshot::channel();
