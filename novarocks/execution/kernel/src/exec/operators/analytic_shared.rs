@@ -353,14 +353,14 @@ fn value_equal_or_both_null(array: &dyn Array, left: usize, right: usize) -> Exe
                 .as_any()
                 .downcast_ref::<arrow::array::Float32Array>()
                 .ok_or_else(|| analytic_contract("failed to downcast Float32Array"))?;
-            Ok(a.value(left).to_bits() == a.value(right).to_bits())
+            Ok(cmp_f64(a.value(left).into(), a.value(right).into()).is_eq())
         }
         DataType::Float64 => {
             let a = array
                 .as_any()
                 .downcast_ref::<arrow::array::Float64Array>()
                 .ok_or_else(|| analytic_contract("failed to downcast Float64Array"))?;
-            Ok(a.value(left).to_bits() == a.value(right).to_bits())
+            Ok(cmp_f64(a.value(left), a.value(right)).is_eq())
         }
         DataType::Utf8 => {
             let a = array
@@ -555,7 +555,7 @@ fn compare_at(array: &dyn Array, left: usize, right: usize) -> ExecutionResult<s
     }
 }
 
-fn cmp_f64(a: f64, b: f64) -> std::cmp::Ordering {
+pub(super) fn cmp_f64(a: f64, b: f64) -> std::cmp::Ordering {
     match (a.is_nan(), b.is_nan()) {
         (true, true) => std::cmp::Ordering::Equal,
         (true, false) => std::cmp::Ordering::Greater,

@@ -199,6 +199,27 @@ fn evaluate_partition(partition: &[Row], shape: &Shape) -> Vec<Vec<Option<String
                         (0..peer_end(row)).collect()
                     };
                 };
+                use novarocks_scalar_types::WindowFrameExclusion as Exclusion;
+                let retained = |r: usize| match frame.exclusion {
+                    Exclusion::NoOthers => true,
+                    Exclusion::CurrentRow => row != r,
+                    Exclusion::Group => !peers(r, row),
+                    Exclusion::Ties => r == row || !peers(r, row),
+                };
+                if frame.units == WindowFrameUnits::Groups {
+                    let group = |r: usize| (1..=r).filter(|&j| !peers(j, j - 1)).count() as i64;
+                    let endpoint = |b| match b {
+                        WindowBound::CurrentRow => group(row),
+                        WindowBound::Preceding(n) => group(row) - n as i64,
+                        WindowBound::Following(n) => group(row) + n as i64,
+                        WindowBound::UnboundedFollowing => i64::MAX,
+                        WindowBound::UnboundedPreceding => i64::MIN,
+                    };
+                    let groups = endpoint(frame.start)..=endpoint(frame.end);
+                    return (0..n)
+                        .filter(|&r| retained(r) && groups.contains(&group(r)))
+                        .collect();
+                }
                 let range = frame.units == WindowFrameUnits::Range;
                 let start = match frame.start {
                     WindowBound::UnboundedPreceding => 0,
@@ -218,6 +239,7 @@ fn evaluate_partition(partition: &[Row], shape: &Shape) -> Vec<Vec<Option<String
                 };
                 (start.max(0)..=last.min(n as i64 - 1))
                     .map(|row| row as usize)
+                    .filter(|&r| retained(r))
                     .collect()
             };
             let column = |arg: &Arg| match arg {
@@ -456,6 +478,36 @@ fn value_and_count_calls_each_keep_their_own_frame() {
             ],
         },
     );
+}
+
+#[test]
+fn compiled_window_groups_and_exclusions_share_peers_across_multiple_partitions() {
+    use WindowBound::{Following, Preceding};
+    use novarocks_scalar_types::WindowFrameExclusion::*;
+    let x = [Arg::Column(X)];
+    for exclusion in [NoOthers, CurrentRow, Ties, Group] {
+        let frame = |call: Call| {
+            call.framed(WindowFrameUnits::Groups, Preceding(1), Following(1))
+                .excluding(exclusion)
+        };
+        let calls = vec![
+            frame(Call::window("first_value", &x).ignoring_nulls()),
+            frame(Call::window("last_value", &x)),
+            frame(Call::aggregate("count", &[])),
+            frame(Call::aggregate("sum", &x)),
+            Call::aggregate("count", &x)
+                .framed(WindowFrameUnits::Rows, Preceding(2), Preceding(1))
+                .excluding(exclusion),
+        ];
+        check(
+            &rows(),
+            &Shape {
+                partition: vec![P],
+                order: vec![key(O, false, true)],
+                calls,
+            },
+        );
+    }
 }
 
 #[test]

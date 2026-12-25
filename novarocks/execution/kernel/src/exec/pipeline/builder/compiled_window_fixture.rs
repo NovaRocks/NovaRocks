@@ -26,9 +26,8 @@
 //!   owner with the same inputs the BE compiler later uses;
 //! - its frozen context, the actual relational window call slot.
 //!
-//! Scalar parameters and sort keys have explicit roots in their actual node
-//! units. Checked frame offsets retain constant addresses without scalar uses;
-//! the SDK owns every scalar occurrence and control region.
+//! Arguments, sort keys and frame inputs have separate expression roots.
+//! The SDK owns every scalar occurrence and control region.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -168,6 +167,7 @@ pub(super) enum Arg {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Frame {
     pub units: WindowFrameUnits,
+    pub exclusion: WindowFrameExclusion,
     pub start: WindowBound<u64>,
     pub end: WindowBound<u64>,
 }
@@ -209,7 +209,16 @@ impl Call {
         start: WindowBound<u64>,
         end: WindowBound<u64>,
     ) -> Self {
-        self.frame = Some(Frame { units, start, end });
+        self.frame = Some(Frame {
+            units,
+            start,
+            end,
+            exclusion: WindowFrameExclusion::NoOthers,
+        });
+        self
+    }
+    pub(super) fn excluding(mut self, exclusion: WindowFrameExclusion) -> Self {
+        self.frame.as_mut().unwrap().exclusion = exclusion;
         self
     }
     pub(super) fn ignoring_nulls(mut self) -> Self {
@@ -665,6 +674,16 @@ pub(super) fn package_typed(
                 }),
             })
         });
+        let arguments = arguments
+            .into_iter()
+            .map(|definition| {
+                builder
+                    .unit(WINDOW)
+                    .unwrap()
+                    .root(definition, EvaluationDemand::Value, RootScope::Port(0))
+                    .unwrap()
+            })
+            .collect::<Box<[_]>>();
         let frame = call.frame.map(|frame| {
             let mut bound = |bound: WindowBound<u64>| match bound {
                 WindowBound::UnboundedPreceding => WindowBound::UnboundedPreceding,
@@ -677,9 +696,12 @@ pub(super) fn package_typed(
                             i64::try_from(offset).unwrap(),
                         ),
                     );
-                    let ExprKind::Constant(literal) = literal else {
-                        unreachable!("checked frame offset is constant");
-                    };
+                    let unit = builder.unit(WINDOW).unwrap();
+                    let definition = unit.add(None, int64(false), literal).unwrap();
+                    let root = unit
+                        .root(definition, EvaluationDemand::Value, RootScope::Port(0))
+                        .unwrap();
+                    let literal = novarocks_scalar_types::WindowFrameOffset::Count(root);
                     if matches!(bound, WindowBound::Preceding(_)) {
                         WindowBound::Preceding(literal)
                     } else {
@@ -691,19 +713,9 @@ pub(super) fn package_typed(
                 units: frame.units,
                 start: bound(frame.start),
                 end: bound(frame.end),
-                exclusion: WindowFrameExclusion::NoOthers,
+                exclusion: frame.exclusion,
             }
         });
-        let arguments = arguments
-            .into_iter()
-            .map(|definition| {
-                builder
-                    .unit(WINDOW)
-                    .unwrap()
-                    .root(definition, EvaluationDemand::Value, RootScope::Port(0))
-                    .unwrap()
-            })
-            .collect::<Box<[_]>>();
         let value = builder
             .add_value(
                 result_type,
@@ -949,32 +961,7 @@ pub(super) fn package_typed(
                 },
             }
         } else {
-            let frame = source.frame.map(|frame| {
-                let offset = |reference: ConstantReference| {
-                    u64::try_from(
-                        pools.entries()[&reference.pool]
-                            .value(reference.ordinal)
-                            .unwrap()
-                            .try_i64()
-                            .unwrap()
-                            .unwrap(),
-                    )
-                    .unwrap()
-                };
-                let bound = |bound: WindowBound<ConstantReference>| match bound {
-                    WindowBound::UnboundedPreceding => WindowBound::UnboundedPreceding,
-                    WindowBound::Preceding(reference) => WindowBound::Preceding(offset(reference)),
-                    WindowBound::CurrentRow => WindowBound::CurrentRow,
-                    WindowBound::Following(reference) => WindowBound::Following(offset(reference)),
-                    WindowBound::UnboundedFollowing => WindowBound::UnboundedFollowing,
-                };
-                WindowFrame {
-                    units: frame.units,
-                    start: bound(frame.start),
-                    end: bound(frame.end),
-                    exclusion: frame.exclusion,
-                }
-            });
+            let frame = source.frame.map(|frame| frame.shape());
             PureCallPreparation::Window {
                 arguments,
                 options: WindowCallOptions::try_new(frame, source.ignore_nulls, &FixtureControl)

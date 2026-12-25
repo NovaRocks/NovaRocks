@@ -93,7 +93,6 @@ pub struct SortOperatorFactory {
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
     options: Vec<SortOptions>,
-    global_order: bool,
     retention: Option<RankRetention>,
     limit: Option<usize>,
     offset: usize,
@@ -124,7 +123,6 @@ impl SortOperatorFactory {
         let at = node.index();
         let partition_exprs = mode.partition_by();
         // The analytic sort contract also supplies partition/peer boundaries.
-        let global_order = matches!(mode, LocalSortMode::Full | LocalSortMode::RowsTopN { .. });
         let (limit, offset, retention) = match mode {
             LocalSortMode::Full | LocalSortMode::Partitioned { .. } => (None, 0, None),
             LocalSortMode::RowsTopN { limit, offset } => {
@@ -192,7 +190,6 @@ impl SortOperatorFactory {
             program,
             sites,
             options,
-            global_order,
             retention,
             limit,
             offset,
@@ -226,7 +223,6 @@ impl OperatorFactory for SortOperatorFactory {
             program: Arc::clone(&self.program),
             sites: self.sites.clone(),
             options: self.options.clone(),
-            global_order: self.global_order,
             retention: self.retention,
             limit: self.limit,
             offset: self.offset,
@@ -255,7 +251,6 @@ struct SortOperator {
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
     options: Vec<SortOptions>,
-    global_order: bool,
     retention: Option<RankRetention>,
     limit: Option<usize>,
     offset: usize,
@@ -679,7 +674,7 @@ impl TransformKernel for SortOperator {
             keys.push(creation.normalize_key(
                 &values,
                 declared.value_type(),
-                self.global_order.then_some(options.nulls_first),
+                Some(options.nulls_first),
                 owner.as_ref(),
                 types.as_ref(),
             )?);

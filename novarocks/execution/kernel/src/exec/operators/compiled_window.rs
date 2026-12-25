@@ -35,8 +35,7 @@
 //! keys are equal, and peers when their normalized order keys are equal.
 //! Equality is that of the sort's total order, through the Arrow row format of
 //! the same normalized key arrays the compiled Sort orders by: NULL equals
-//! NULL, a float equals only the same bits (one NaN equals itself, and `-0.0`
-//! and `+0.0` differ, exactly as the sort separates them).
+//! NULL, signed zeroes are peers, and NaN payloads are peers.
 //!
 //! Partitions: rows of the open partition are buffered with their evaluated
 //! keys and arguments. A partition closes when a row with different partition
@@ -82,7 +81,9 @@ use super::analytic_shared::{
 use super::compiled_expression::{
     RuntimeKernelControl, evaluate_all, instances, root_value_type_ref,
 };
-use super::compiled_window_geometry::{admit_frame, frame_table, frame_table_tracked, peer_groups};
+use super::compiled_window_geometry::{
+    FrameInputs, admit_frame, frame_table, frame_table_tracked, peer_groups,
+};
 use super::sort::creation::{CreatedSortConverter, CreatedSortRows, SortCreation};
 use crate::exec::chunk::{Chunk, ChunkSchemaRef};
 use crate::exec::pipeline::operator::{ConstructionFailure, InputConstructionOwner};
@@ -149,11 +150,22 @@ struct CallPlan {
     frame: WindowFrame,
     /// Offset of this call's argument roots in the operator's root list.
     first_root: usize,
+    temporal: [Option<novarocks_scalar_types::TemporalType>; 2],
     logical_roots: usize,
     order_roots: usize,
 }
 
 impl CallPlan {
+    fn inputs<'a>(&self, arrays: &'a [ArrayRef], base: usize) -> FrameInputs<'a> {
+        FrameInputs {
+            arrays: &arrays[self.roots()..self.total_roots()],
+            base,
+            temporal: self.temporal,
+        }
+    }
+    fn total_roots(&self) -> usize {
+        self.roots() + self.frame.roots().count()
+    }
     fn roots(&self) -> usize {
         self.logical_roots + self.order_roots
     }
@@ -274,7 +286,28 @@ impl WindowOperatorFactory {
             let first_root = sites.len();
             sites.extend_from_slice(&function.args);
             sites.extend_from_slice(&function.function_order_by);
+            sites.extend(frame.roots());
+            let mut temporal = [None; 2];
+            for (i, bound) in [frame.start, frame.end].into_iter().enumerate() {
+                use novarocks_local_program::{WindowBoundary, WindowOffset};
+                if let Some(
+                    WindowBoundary::Following(WindowOffset::Range { comparison_key, .. })
+                    | WindowBoundary::Preceding(WindowOffset::Range { comparison_key, .. }),
+                ) = bound
+                {
+                    temporal[i] = root_value_type_ref(&program, comparison_key)
+                        .ok_or_else(|| {
+                            program_binding_failure(
+                                PlanBindingKind::InvalidAssignment,
+                                "missing RANGE comparison type",
+                            )
+                        })?
+                        .value_type()
+                        .temporal();
+                }
+            }
             calls.push(CallPlan {
+                temporal,
                 callbacks: function.callbacks.clone(),
                 kernel,
                 frame,
@@ -850,7 +883,7 @@ impl WindowOperator {
             // Original function-major order: this call's full-input argument
             // uses precede THIS call's all-partition work, not later call roots.
             let mut arguments = WindowInvocationScratch::try_with_capacity(
-                call.roots(),
+                call.total_roots(),
                 host.clone(),
                 &self.control,
             )?;
@@ -858,7 +891,7 @@ impl WindowOperator {
                 .iter_mut()
                 .enumerate()
                 .skip(call.first_root)
-                .take(call.roots())
+                .take(call.total_roots())
             {
                 arguments.try_push(
                     evaluate_all(
@@ -894,6 +927,7 @@ impl WindowOperator {
                     let local_frames = frame_table_tracked(
                         &call.frame,
                         &local_peers,
+                        call.inputs(&arguments, part.start),
                         host.clone(),
                         &self.control,
                     )?;
@@ -912,7 +946,7 @@ impl WindowOperator {
                     host.clone(),
                     &self.control,
                 )?;
-                for argument in arguments.iter() {
+                for argument in &arguments[..call.roots()] {
                     logical.try_push(EvaluatedArgument::Column(argument), &self.control)?;
                 }
                 let full = FullWindowInvocationInput::try_new(
@@ -963,7 +997,7 @@ impl WindowOperator {
                         Arc::clone(&host),
                         &self.control,
                     )?;
-                    for argument in &arrays {
+                    for argument in &arrays[..call.roots()] {
                         inputs.try_push(EvaluatedArgument::Column(argument), &self.control)?;
                     }
                     let (logical, order) = inputs.split_at(call.logical_roots);
@@ -987,6 +1021,7 @@ impl WindowOperator {
                     let frames = frame_table_tracked(
                         &call.frame,
                         &local_peers,
+                        call.inputs(&arrays, 0),
                         Arc::clone(&host),
                         &self.control,
                     )?;
@@ -1018,7 +1053,7 @@ impl WindowOperator {
                 let mut outputs = Vec::with_capacity(partitions.len());
                 for (part_ordinal, part) in partitions.iter().enumerate() {
                     let arguments = slice(&arguments, part.start, part.end - part.start);
-                    let logical = arguments
+                    let logical = arguments[..call.roots()]
                         .iter()
                         .map(EvaluatedArgument::Column)
                         .collect::<Vec<_>>();
@@ -1039,8 +1074,12 @@ impl WindowOperator {
                             &self.control,
                         )?;
                     }
-                    let local_frames =
-                        frame_table(&call.frame, &local_peers).map_err(ExecutionFailure::from)?;
+                    let local_frames = frame_table(
+                        &call.frame,
+                        &local_peers,
+                        call.inputs(&arguments, 0),
+                        &self.control,
+                    )?;
                     outputs.push(
                         evaluate_call(
                             &call.kernel,
@@ -1239,7 +1278,7 @@ impl WindowOperator {
             *key = key_creation.normalize_key(
                 key,
                 declared.value_type(),
-                None,
+                Some(false),
                 key_arrays.as_ref(),
                 key_types.as_ref(),
             )?;
@@ -1475,8 +1514,13 @@ impl WindowOperator {
         let first_argument = self.partition_keys + self.order_keys;
         let mut results = Vec::with_capacity(self.calls.len());
         for (call_ordinal, call) in self.calls.iter().enumerate() {
-            let frames = frame_table(&call.frame, &peers).map_err(ExecutionFailure::from)?;
             let start = call.first_root - first_argument;
+            let frames = frame_table(
+                &call.frame,
+                &peers,
+                call.inputs(&arguments[start..], 0),
+                &self.control,
+            )?;
             let logical = arguments[start..start + call.roots()]
                 .iter()
                 .map(EvaluatedArgument::Column)
@@ -1552,9 +1596,14 @@ impl WindowOperator {
         let rows = batch.len();
         let first_argument = self.partition_keys + self.order_keys;
         for (call_ordinal, call) in self.calls.iter().enumerate() {
-            let frames =
-                frame_table_tracked(&call.frame, &peers, Arc::clone(&host), &self.control)?;
             let start = call.first_root - first_argument;
+            let frames = frame_table_tracked(
+                &call.frame,
+                &peers,
+                call.inputs(&arguments[start..], 0),
+                Arc::clone(&host),
+                &self.control,
+            )?;
             let mut args = WindowInvocationScratch::try_with_capacity(
                 call.roots(),
                 Arc::clone(&host),
@@ -2267,7 +2316,7 @@ mod tests {
             .normalize_key(
                 &keys,
                 binding.value_type(),
-                None,
+                Some(true),
                 arrays.as_ref(),
                 types.as_ref(),
             )
@@ -2305,11 +2354,10 @@ mod tests {
 
     #[test]
     fn key_equality_is_the_sort_total_order() {
-        // NULL equals NULL; one NaN equals itself; -0.0 and +0.0 are distinct
-        // adjacent runs, exactly as the sort separates them.
+        // NULLs, distinct NaNs and both zero encodings each form one run.
         let floats: ArrayRef = Arc::new(Float64Array::from(vec![
             Some(0.0),
-            Some(f64::NAN),
+            Some(-f64::NAN),
             None,
             Some(-0.0),
             Some(1.5),
@@ -2319,7 +2367,7 @@ mod tests {
         ]));
         assert_eq!(
             sorted_peers(floats, arrow::datatypes::DataType::Float64),
-            ranges(&[(0, 2), (2, 4), (4, 5), (5, 6), (6, 8)])
+            ranges(&[(0, 2), (2, 4), (4, 7), (7, 8)])
         );
         let integers: ArrayRef = Arc::new(Int64Array::from(vec![
             Some(2),
@@ -2440,9 +2488,17 @@ mod frame_source_properties {
     #[test]
     fn actual_frame_admission_refusal_preserves_geometry_source_and_local_site() {
         let frame = WindowFrame {
-            start: Some(novarocks_local_program::WindowBoundary::Preceding(-1)),
+            start: Some(novarocks_local_program::WindowBoundary::Preceding(
+                novarocks_local_program::WindowOffset::Count(
+                    novarocks_local_program::ProgramRootRef::new(
+                        novarocks_local_program::ProgramUnitId::new(0),
+                        novarocks_expression_types::RootOrdinal::new(0),
+                    ),
+                ),
+            )),
+            exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
             end: None,
-            window_type: novarocks_local_program::WindowType::Rows,
+            window_type: novarocks_local_program::WindowType::Range,
         };
         let original = admit_frame(&frame).unwrap_err();
         let error = admit_compiled_frame(7, 3, &frame).unwrap_err();

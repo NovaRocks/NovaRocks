@@ -118,26 +118,43 @@ fn frame_distance_validates_before_saturating_at_the_declared_precision() {
         (20, 0, i64::MAX),
         (38, 1, i64::MAX),
     ] {
-        let decimal = Decimal128Array::from(vec![Some(input), Some(-1), None])
+        let decimal = Decimal128Array::from(vec![Some(input), Some(-1), None, Some(input)])
             .with_precision_and_scale(precision, 0)
             .unwrap();
         check(
             DISTANCE,
             FunctionValueType::new(DataType::Decimal128(precision, 0), true),
             Arc::new(decimal),
-            Arc::new(Int64Array::from(vec![Some(output), None, None])),
-            &[Value, ERROR, ERROR],
+            Arc::new(Int64Array::from(vec![
+                Some(output),
+                None,
+                None,
+                Some(output),
+            ])),
+            &[Value, ERROR, ERROR, Value],
         );
     }
-    let wide = Decimal256Array::from(vec![i256::ZERO, i256::from_i128(-1), i256::ONE])
-        .with_precision_and_scale(54, 0)
-        .unwrap();
+    let wide = Decimal256Array::from(vec![
+        i256::ZERO,
+        i256::from_i128(-1),
+        i256::ONE,
+        i256::from_i128(-2),
+        i256::from_i128(2),
+    ])
+    .with_precision_and_scale(54, 0)
+    .unwrap();
     check(
         DISTANCE,
         FunctionValueType::new(DataType::Decimal256(54, 0), true),
         Arc::new(wide),
-        Arc::new(Int64Array::from(vec![Some(i64::MAX), None, Some(i64::MAX)])),
-        &[Value, ERROR, Value],
+        Arc::new(Int64Array::from(vec![
+            Some(i64::MAX),
+            None,
+            Some(i64::MAX),
+            None,
+            Some(i64::MAX),
+        ])),
+        &[Value, ERROR, Value, ERROR, Value],
     );
     check(
         DISTANCE,
@@ -165,7 +182,7 @@ fn range_offset_rejects_nan_and_preserves_float_and_decimal_values() {
         &[Value, ERROR, Value, ERROR, ERROR],
     );
     let decimals: ArrayRef = Arc::new(
-        Decimal128Array::from(vec![Some(1), None, Some(-1)])
+        Decimal128Array::from(vec![Some(1), None, Some(-1), Some(0)])
             .with_precision_and_scale(20, 2)
             .unwrap(),
     );
@@ -174,7 +191,7 @@ fn range_offset_rejects_nan_and_preserves_float_and_decimal_values() {
         FunctionValueType::new(DataType::Decimal128(20, 2), true),
         decimals.clone(),
         decimals,
-        &[Value, ERROR, ERROR],
+        &[Value, ERROR, ERROR, Value],
     );
 }
 
@@ -191,20 +208,20 @@ fn range_offset_retains_both_interval_families_and_checks_submicrosecond_sign() 
     let months = TemporalType::Interval(
         IntervalQualifier::new(Year, Month, 2, TemporalPrecision::WHOLE_SECONDS).unwrap(),
     );
-    let values: ArrayRef = Arc::new(Int32Array::from(vec![Some(-1), None, Some(18)]));
+    let values: ArrayRef = Arc::new(Int32Array::from(vec![Some(-1), None, Some(18), Some(0)]));
     check(
         OFFSET,
         interval(months),
         values.clone(),
         values,
-        &[ERROR, ERROR, Value],
+        &[ERROR, ERROR, Value, Value],
     );
 
     let time = TemporalType::Interval(
         IntervalQualifier::new(Day, Second, 2, TemporalPrecision::PICOSECONDS).unwrap(),
     );
     let mut values = FixedSizeBinaryBuilder::new(12);
-    for picos in [-1, 0, 1] {
+    for picos in [-1, 0, 1, -2] {
         let value = TemporalValue::IntervalDayTime(TemporalMicros::from_picos(picos).unwrap());
         let TemporalCarrier::Wide(raw) = value.to_carrier(time).unwrap() else {
             unreachable!()
@@ -217,6 +234,6 @@ fn range_offset_retains_both_interval_families_and_checks_submicrosecond_sign() 
         interval(time),
         values.clone(),
         values,
-        &[ERROR, Value, Value],
+        &[ERROR, Value, Value, ERROR],
     );
 }
