@@ -135,7 +135,7 @@ ORDER BY i;
 
 -- query 24
 SELECT i, nth_value(i+n, n) OVER w AS chosen, nth_value(IF(i = 1, NULL, i), n) IGNORE NULLS OVER w AS non_null
-FROM (SELECT i, IF(i=8193,8192,1) AS n FROM UNNEST(sequence(1,8193)) AS t(i)) t
+FROM (SELECT i, IF(i=8193,8192,1) AS n FROM TABLE(sequence(1,8193)) AS t(i)) t
 WINDOW w AS (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
 ORDER BY i DESC LIMIT 2;
 
