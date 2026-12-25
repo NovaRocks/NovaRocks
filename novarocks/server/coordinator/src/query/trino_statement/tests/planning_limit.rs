@@ -689,7 +689,7 @@ async fn with_lake(run: impl AsyncFnOnce(Lake<'_>)) {
     let host = Arc::new(
         ConnectorControlHost::with_role_factories(vec![Arc::new(GatedFactory::new(gates.clone()))])
             .unwrap()
-            .with_system_policies(vec![policy], false)
+            .with_system_policies(vec![policy])
             .unwrap(),
     );
     crate::server::with_development_catalogs(host.clone(), async |mut service, workload, _| {

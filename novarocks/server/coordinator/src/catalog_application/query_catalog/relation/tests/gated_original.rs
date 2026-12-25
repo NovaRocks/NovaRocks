@@ -564,16 +564,15 @@ async fn captured_numeric_overlay_keeps_the_original_binding_on_every_fact_path(
             let sql = "SELECT x FROM ice.db.orders FOR VERSION AS OF 10";
             let source = preparation(sql);
             let request = &source.needs()[0];
-            let sync = materializer.resolve_relation_fact(request).unwrap();
-            let CatalogRelationOutcome::Resolved(table) = sync.outcome() else {
+            let first = materializer
+                .resolve_relation_fact_async(request)
+                .await
+                .unwrap();
+            let CatalogRelationOutcome::Resolved(table) = first.outcome() else {
                 panic!("the first lookup must materialize the overlay");
             };
             let original_token = novarocks_sql::planning::catalog::table_binding_id(table);
             assert_eq!(factory_calls.load(Ordering::Relaxed), 1);
-            let asynchronous = materializer
-                .resolve_relation_fact_async(request)
-                .await
-                .unwrap();
             let original = drive(
                 gate,
                 materializer.resolve_original_relation_fact(
@@ -586,7 +585,7 @@ async fn captured_numeric_overlay_keeps_the_original_binding_on_every_fact_path(
             )
             .await
             .unwrap();
-            for fact in [sync, asynchronous, original] {
+            for fact in [first, original] {
                 assert_eq!(fact.id(), request.id());
                 let CatalogRelationOutcome::Resolved(table) = fact.outcome() else {
                     panic!("the admitted numeric snapshot must resolve");
@@ -615,21 +614,17 @@ async fn captured_numeric_overlay_keeps_the_original_binding_on_every_fact_path(
             ] {
                 let source = preparation(sql);
                 let request = &source.needs()[0];
-                for error in [
-                    materializer.resolve_relation_fact(request).unwrap_err(),
-                    materializer
-                        .resolve_relation_fact_async(request)
-                        .await
-                        .unwrap_err(),
-                ] {
-                    let SqlCompileError::Analyze(error) = error else {
-                        panic!("the original typed historical refusal must remain");
-                    };
-                    assert_eq!(
-                        error.kind(),
-                        novarocks_sql::analyze_error::AnalyzeErrorKind::UnsupportedQueryShape,
-                    );
-                }
+                let error = materializer
+                    .resolve_relation_fact_async(request)
+                    .await
+                    .unwrap_err();
+                let SqlCompileError::Analyze(error) = error else {
+                    panic!("the original typed historical refusal must remain");
+                };
+                assert_eq!(
+                    error.kind(),
+                    novarocks_sql::analyze_error::AnalyzeErrorKind::UnsupportedQueryShape,
+                );
                 let error = drive(
                     gate,
                     materializer.resolve_original_relation_fact(

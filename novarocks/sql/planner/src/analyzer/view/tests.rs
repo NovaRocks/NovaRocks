@@ -326,6 +326,7 @@ fn visible_mv_view_dependencies(
         &query,
         catalog,
         "db",
+        crate::compiler::CheckSubject::Statement,
         sql_catalog![Identity],
         crate::constant::test_constant_policy(),
         &crate::compiler::SqlCompileControl::unbounded(),

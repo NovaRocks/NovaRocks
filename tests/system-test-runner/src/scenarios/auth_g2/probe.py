@@ -31,7 +31,7 @@ import threading
 import traceback
 from urllib.request import urlopen
 
-from client import Client, check
+from client import Client, check, wait_for
 import stock
 
 HERE = Path(__file__).resolve().parent
@@ -48,6 +48,7 @@ def write(path, data):
 class Probe:
     def __init__(self, stage, files, root):
         self.stage, self.files, self.root = stage, Path(files), Path(root)
+        self.schema = "default"
         self.observations = []
         self.failures = []
         self.receipt_lock = threading.Lock()
@@ -75,6 +76,23 @@ class Probe:
         self.log(policies=policies)
         if wait:
             time.sleep(.15)
+
+    def groups(self, removed=None):
+        users = {"loaders": "etl", "analysts": "alice", "auditors": "bob"}
+        lines = [f"{group}:{user}\n" for group, user in users.items() if user != removed]
+        path = self.files / "groups"
+        tmp = path.with_suffix(".new")
+        tmp.write_text("".join(lines))
+        tmp.replace(path)
+        if hasattr(self, "stock"):
+            stock.install(self.stock, "groups", path)
+        self.log(groups=lines)
+        for c in self.clients:
+            for group, user in users.items():
+                expected = [] if user == removed else [group]
+                actor = c.as_user(user)
+                wait_for(lambda: actor.sql("SELECT current_groups()") == [[expected]],
+                         f"{c.engine} group refresh for {user}")
 
     def verify(self, client, case, *args):
         # Independent tables and fresh policy inputs let the other engine run
@@ -189,7 +207,8 @@ try {
         self.policy()
         try:
             only_nova = self.stage in ("seed", "mv-seed", "other-file", "other-read-only",
-                                       "mv-system", "sources", "view-restart")
+                                       "mv-system", "sources", "view-restart",
+                                       "view-mv-holds", "view-mv-held")
             self.clients = [self.nova] if only_nova else [self.nova, stock.start(self)]
             module.run(self)
             check(not self.failures, f"failed comparisons: {self.failures}")

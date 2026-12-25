@@ -394,6 +394,20 @@ fn only_mv_procedure_table_arguments_bind_the_fixture_namespace() {
     }
 }
 
+#[test]
+fn qualified_property_targets_bind_the_fixture_namespace() {
+    let mapping = BTreeMap::from([("owned".into(), "mapped".into())]);
+    for sql in [
+        "ALTER TABLE ice.owned.t SET PROPERTIES partitioning = ARRAY['owned'];",
+        "ALTER MATERIALIZED VIEW ice.owned.mv SET PROPERTIES partitioning = ARRAY['owned'];",
+    ] {
+        assert_eq!(
+            rewrite_sql_identifiers(sql, &mapping),
+            sql.replace("ice.owned.", "ice.mapped.")
+        );
+    }
+}
+
 /// Observes the private fixture namespace and mutation-oracle metadata before execution.
 #[test]
 fn lake_and_mv_cases_use_the_owned_namespace() {

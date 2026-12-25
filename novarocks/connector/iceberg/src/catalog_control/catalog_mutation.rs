@@ -362,6 +362,7 @@ fn catalog_admission_request(request: &ConnectorCatalogMutationRequest) -> Catal
                 }
                 ConnectorMaterializedViewMutation::Rename { .. } => CatalogOperation::RenameView,
                 ConnectorMaterializedViewMutation::Replace { .. }
+                | ConnectorMaterializedViewMutation::SetOwner { .. }
                 | ConnectorMaterializedViewMutation::PatchProperties { .. }
                 | ConnectorMaterializedViewMutation::SetColumnComment { .. } => {
                     CatalogOperation::ReplaceView
@@ -5843,7 +5844,9 @@ mod tests {
             .expect("document storage lease")
     }
 
-    fn document_control_planning_pin(connector: &IcebergMetadata) -> ConnectorControlPlanningPin {
+    pub(super) fn document_control_planning_pin(
+        connector: &IcebergMetadata,
+    ) -> ConnectorControlPlanningPin {
         let descriptor = connector.descriptor().clone();
         let incarnation = connector.incarnation();
         let storage = Arc::new(crate::document_storage::IcebergDocumentStorage::new(
@@ -11162,6 +11165,7 @@ mod tests {
                         catalog: None,
                     },
                     properties: vec![("comment".into(), "original".into())],
+                    owner: "Dana".into(),
                     policy: CreatePolicy::FailIfExists,
                 },
             );
@@ -11181,6 +11185,10 @@ mod tests {
                     serde_json::json!({
                         "namespace": ["db"], "name": "__novarocks_mv_storage_requested"
                     })
+                );
+                assert_eq!(
+                    wire["properties"],
+                    serde_json::json!({"comment": "original", "trino.run-as-owner": "Dana"})
                 );
                 assert!(
                     wire["view-version"]["summary"]
@@ -11234,6 +11242,101 @@ mod tests {
                 (true, 503, Some(Ok(ExternalMutationOutcome::CommitUnknown { .. }))) => {}
                 (_, _, other) => panic!("unexpected materialized view create outcome: {other:?}"),
             }
+        }
+    }
+
+    #[test]
+    fn async_materialized_view_replacement_publishes_its_owner_with_the_definition() {
+        use crate::rest_protocol::test_server::{Reply, Script, TestServer};
+        use novarocks_connector_api::connector::ConnectorCatalogMutationReceiving;
+        use novarocks_connector_types::ConnectorStorageTableIdentifier;
+        let path = "/v1/namespaces/db/views/v";
+        for previous in [None, Some("Bob")] {
+            let mut current = complete_view_response();
+            current["metadata"]["versions"][0]["storage-table"] =
+                serde_json::json!({"namespace":["db"],"name":"storage"});
+            current["metadata"]["properties"] = serde_json::json!({"comment":"old","other":"keep"});
+            if let Some(previous) = previous {
+                current["metadata"]["properties"]["trino.run-as-owner"] = previous.into();
+            }
+            let server = TestServer::start(
+                Script::new()
+                    .on("GET", "/v1/config", Reply::config(&[], &[], None))
+                    .on("GET", path, Reply::json(200, &current))
+                    .on("POST", path, Reply::json(200, &current)),
+            );
+            let (executor, connector) = rest_connector_observed(&server.url(), None, true);
+            let lease = document_control_planning_pin(&connector)
+                .derive_mutation_lease()
+                .unwrap();
+            let mut request = view_request(&connector, "replace");
+            let ConnectorCatalogMutationOperation::CreateView {
+                view,
+                mut definition,
+                ..
+            } = request.operation
+            else {
+                panic!("view fixture supplies replacement request facts")
+            };
+            definition.raw_sql = "select 2 as a".into();
+            request.operation = ConnectorCatalogMutationOperation::MaterializedView(
+                ConnectorMaterializedViewMutation::Replace {
+                    view,
+                    expected_uuid: uuid::Uuid::from_u128(1).into_bytes(),
+                    definition,
+                    storage_table: ConnectorStorageTableIdentifier {
+                        namespace: vec![Arc::from("db")].into(),
+                        name: "storage".into(),
+                        catalog: None,
+                    },
+                    properties: vec![("comment".into(), "new".into())],
+                    owner: "Dana".into(),
+                },
+            );
+            let receiving = ConnectorCatalogMutationReceiving::new();
+            executor
+                .block_on(lease.execute_async_in(request, &receiving))
+                .unwrap();
+            let observation = receiving.observation();
+            assert!(
+                matches!(
+                    observation.raw_outcome(),
+                    Some(Ok(ExternalMutationOutcome::KnownCommitted {
+                        effect: ExternalMutationEffect::Applied,
+                        ..
+                    }))
+                ),
+                "{:?}",
+                observation.raw_outcome()
+            );
+            let writes = server.requests_to("POST", path);
+            assert_eq!(writes.len(), 1);
+            let body: serde_json::Value = serde_json::from_slice(&writes[0].body).unwrap();
+            assert_eq!(
+                body["requirements"],
+                serde_json::json!([{"type":"assert-view-uuid","uuid":uuid::Uuid::from_u128(1)}])
+            );
+            let updates = body["updates"].as_array().unwrap();
+            assert_eq!(
+                updates[0],
+                serde_json::json!({
+                    "action":"set-properties",
+                    "updates":{"comment":"new","trino.run-as-owner":"Dana"}
+                })
+            );
+            assert!(
+                updates
+                    .iter()
+                    .all(|update| update["action"] != "remove-properties")
+            );
+            assert_eq!(
+                updates.last().unwrap(),
+                &serde_json::json!({"action":"set-current-view-version","view-version-id":-1})
+            );
+            assert_eq!(
+                updates[updates.len() - 2]["view-version"]["representations"][0]["sql"],
+                "select 2 as a"
+            );
         }
     }
 
@@ -11308,7 +11411,15 @@ mod tests {
             "../rest_protocol/tests/fixtures/views/mv-with-catalog.load-view.json"
         ))
         .unwrap();
-        for action in ["rename", "drop", "patch", "wrong-uuid"] {
+        for action in [
+            "rename",
+            "drop",
+            "patch",
+            "set-owner",
+            "wrong-uuid",
+            "set-owner-wrong-uuid",
+            "patch-owner",
+        ] {
             let mut updated = fixture.clone();
             updated["metadata"]["properties"]
                 .as_object_mut()
@@ -11368,11 +11479,30 @@ mod tests {
                         },
                     ],
                 },
-                _ => ConnectorMaterializedViewMutation::Drop {
+                "set-owner" => ConnectorMaterializedViewMutation::SetOwner {
+                    view,
+                    expected_uuid,
+                    owner: "Dana".into(),
+                },
+                "wrong-uuid" => ConnectorMaterializedViewMutation::Drop {
                     view,
                     expected_uuid: [1; 16],
                     policy: DropPolicy::FailIfMissing,
                 },
+                "set-owner-wrong-uuid" => ConnectorMaterializedViewMutation::SetOwner {
+                    view,
+                    expected_uuid: [1; 16],
+                    owner: "Dana".into(),
+                },
+                "patch-owner" => ConnectorMaterializedViewMutation::PatchProperties {
+                    view,
+                    expected_uuid,
+                    changes: vec![ConnectorPropertyChange::Set {
+                        key: "trino.run-as-owner".into(),
+                        value: "Dana".into(),
+                    }],
+                },
+                other => unreachable!("{other}"),
             };
             request.operation = ConnectorCatalogMutationOperation::MaterializedView(operation);
             let receiving = ConnectorCatalogMutationReceiving::new();
@@ -11382,12 +11512,20 @@ mod tests {
             let observation = receiving.observation();
             assert_eq!(observation.validation(), Some(&Ok(())));
             let outcome = observation.raw_outcome().unwrap().as_ref().unwrap();
-            if action == "wrong-uuid" {
+            let refusal = match action {
+                "wrong-uuid" | "set-owner-wrong-uuid" => {
+                    Some(ConnectorMutationFailureKind::Conflict)
+                }
+                "patch-owner" => Some(ConnectorMutationFailureKind::InvalidRequest),
+                _ => None,
+            };
+            if let Some(expected) = refusal {
                 let ExternalMutationOutcome::KnownUncommitted { failure, .. } = outcome else {
-                    panic!("a foreign UUID must refuse before send: {outcome:?}")
+                    panic!("{action} must refuse before send: {outcome:?}")
                 };
-                assert_eq!(failure.kind(), ConnectorMutationFailureKind::Conflict);
+                assert_eq!(failure.kind(), expected, "{action}");
                 assert_eq!(server.count("DELETE", source), 0);
+                assert_eq!(server.count("POST", source), 0);
                 continue;
             }
             let ExternalMutationOutcome::KnownCommitted {
@@ -11419,6 +11557,16 @@ mod tests {
                     assert!(writes[0].body.is_empty());
                 }
                 _ => {
+                    let updates = if action == "patch" {
+                        serde_json::json!([
+                            {"action":"set-properties","updates":{"owner":"new-owner"}},
+                            {"action":"remove-properties","removals":["comment"]},
+                        ])
+                    } else {
+                        serde_json::json!([
+                            {"action":"set-properties","updates":{"trino.run-as-owner":"Dana"}},
+                        ])
+                    };
                     let writes = server.requests_to("POST", source);
                     assert_eq!(writes.len(), 1);
                     let body: serde_json::Value = serde_json::from_slice(&writes[0].body).unwrap();
@@ -11427,10 +11575,7 @@ mod tests {
                         serde_json::json!({
                             "identifier":{"namespace":["db"],"name":"v"},
                             "requirements":[{"type":"assert-view-uuid","uuid":uuid::Uuid::from_bytes(expected_uuid)}],
-                            "updates":[
-                                {"action":"set-properties","updates":{"owner":"new-owner"}},
-                                {"action":"remove-properties","removals":["comment"]},
-                            ],
+                            "updates":updates,
                         })
                     );
                     assert_eq!(

@@ -244,7 +244,7 @@ def native(p, c):
     state = table("state_first")
     p.policy(access(SYSTEM, state, schemas=[]))
     c.expect(query, [[["lake.sales.state_base"], 2, uuid, None, []]])
-    c.sql("SELECT k FROM lake.sales.state_first", "NOT_SUPPORTED")
+    c.expect("SELECT k FROM lake.sales.state_first ORDER BY k", [[1], [2]])
     restricted = table("materialized_view_states", ["last_refresh_rows"], schema="runtime", catalog="system")
     p.policy(access(restricted, SYSTEM, state, schemas=[]))
     c.denied("SELECT last_refresh_rows" + states)

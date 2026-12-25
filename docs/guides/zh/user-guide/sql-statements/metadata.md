@@ -72,7 +72,7 @@ SHOW TABLES LIKE 'n%';
 | `START TRANSACTION`、`COMMIT`、`ROLLBACK` | 启动事务返回 `NOT_SUPPORTED`。无事务时后两条返回 `NOT_IN_TRANSACTION`。逐条核对写入是否已生效 |
 | `SET PATH`、`SET SESSION AUTHORIZATION`、`RESET SESSION AUTHORIZATION` | 不支持。核对连接身份、默认 Catalog 和 Schema |
 | `CREATE ROLE`、`DROP ROLE`、`SET ROLE`、`GRANT`、`REVOKE`、`DENY`、`SHOW GRANTS`、`SHOW ROLES`、`SHOW ROLE GRANTS` | 不提供这些 SQL 授权操作。先读[访问边界](../security/README.md) |
-| `ALTER … SET AUTHORIZATION` | 对 TABLE、SCHEMA、VIEW 和 MATERIALIZED VIEW 均返回 `NOT_SUPPORTED`。例如 `ALTER TABLE lake.demo_shop.sales SET AUTHORIZATION USER analyst` 不能转交表所有权。迁移前核实外部目录所用身份和[权限边界](../security/access.md) |
+| `ALTER … SET AUTHORIZATION` | [普通视图](alter-view.md)和[物化视图](alter-materialized-view.md#转让所有者)可以转给用户。对 TABLE、SCHEMA 返回 `NOT_SUPPORTED`，例如 `ALTER TABLE lake.demo_shop.sales SET AUTHORIZATION USER analyst` 不能转交表所有权。迁移前核实外部目录所用身份和[权限边界](../security/access.md) |
 | `CREATE FUNCTION`、`DROP FUNCTION`、`SHOW CREATE FUNCTION` | 不支持。用 SHOW FUNCTIONS 核对已安装的重载 |
 | `ALTER SCHEMA … RENAME TO`、`SHOW CREATE SCHEMA` | 不支持。分别列出源、目标下的对象并确认依赖后再安排迁移 |
 

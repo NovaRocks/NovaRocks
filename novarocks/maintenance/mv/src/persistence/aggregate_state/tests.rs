@@ -190,7 +190,7 @@ fn bound_sketch(arguments: &str, overload: &str, precision: u8) -> AggregateStat
     use novarocks_scalar_types::DecimalOverflowPolicy;
     use novarocks_sql::{
         compiler::{
-            SqlCompileControl, SqlMvRefreshAnalysisContext, SqlPlannerTableSnapshot,
+            CheckSubject, SqlCompileControl, SqlMvRefreshAnalysisContext, SqlPlannerTableSnapshot,
             analyze_mv_refresh_input,
         },
         planning::catalog::{PlannerMemoryCatalog, register_test_connector_read_table},
@@ -216,8 +216,10 @@ fn bound_sketch(arguments: &str, overload: &str, precision: u8) -> AggregateStat
         sealed_functions: functions.clone(),
         constant_policy: novarocks_sql_testkit::sql_fixture_constant_policy(),
         control: SqlCompileControl::unbounded(),
+        subject: CheckSubject::Statement,
     })
-    .unwrap();
+    .unwrap()
+    .refresh_input;
     let sql = input.create_persistence_facts().unwrap();
     let [fact] = sql.aggregates() else {
         panic!("one selected aggregate")

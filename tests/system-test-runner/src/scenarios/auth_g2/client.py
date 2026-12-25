@@ -46,6 +46,10 @@ class Client:
         target = urlsplit(url)
         path = target.path + (("?" + target.query) if target.query else "")
         fields = {} if anonymous else {"X-Trino-User": self.user}
+        if not anonymous and self.probe.stage.startswith("view-mv"):
+            # NovaRocks stores the session catalog in a materialized view and requires one.
+            fields["X-Trino-Catalog"] = "lake" if self.nova else "mv"
+            fields["X-Trino-Schema"] = self.probe.schema
         if self.auth == "http":
             conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=30)
         else:
@@ -130,8 +134,8 @@ class Client:
     def sql(self, sql, error=None, headers=None):
         return self.finish(self.submit(sql, headers), error)
 
-    def reject(self, sql, *objects, error="PERMISSION_DENIED"):
-        self.sql(sql, error)
+    def reject(self, sql, *objects, error="PERMISSION_DENIED", headers=None):
+        self.sql(sql, error, headers)
         for name in objects:
             check(name in self.last["error"]["message"],
                   f"{self.engine}: missing {name} in {error} for {sql}")
@@ -152,6 +156,7 @@ class Client:
 
 
 ALL = ["SELECT", "GRANT_SELECT", "INSERT", "DELETE", "UPDATE", "OWNERSHIP"]
+PROVIDE = ["SELECT", "GRANT_SELECT"]
 
 
 def table(name="orders", denied=(), rights=("SELECT",), user="alice", schema="sales", **other):

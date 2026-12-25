@@ -1009,8 +1009,8 @@ impl novarocks_query::view::ViewEngine for ViewEngine {
     }
     fn analyze_view_definition(
         &self,
-        _request: novarocks_query::view::ViewDefinitionAnalysisRequest<'_>,
-        _context: &ConnectorRequestContext,
+        _preparation: novarocks_sql::compiler::SqlCapturedCatalogPreparation,
+        _statement_session: Option<&novarocks_sql::sql_mode::StatementSessionEnvironment>,
     ) -> Result<novarocks_query::view::ViewAnalysis, novarocks_sql::compiler::SqlCompileError> {
         Ok((
             vec![novarocks_query::view::ViewColumnDefinition {
@@ -1040,16 +1040,24 @@ async fn default_catalog_reads_the_original_local_view_snapshot_without_table_li
             novarocks_query::view::ViewRequestContext {
                 current_catalog: None,
                 current_database: "db",
-                statement_session: None,
                 connector_context: Some(&context),
             },
         )
         .unwrap();
-    let novarocks_query::view::ViewStatementResult::PreparedCreate(prepared) = result else {
+    let novarocks_query::view::ViewStatementResult::PendingCreate(pending) = result else {
         panic!("CREATE VIEW preparation")
     };
+    let preparation = pending
+        .capture_definition(
+            novarocks_sql::compiler::SqlCompileControl::unbounded(),
+            Default::default(),
+        )
+        .unwrap();
+    let prepared = service
+        .analyze_create(&ViewEngine, *pending, preparation, None)
+        .unwrap();
     service
-        .publish_create(&ViewEngine, *prepared, sql, &context)
+        .publish_create(&ViewEngine, prepared, sql, &context)
         .unwrap();
     let mut source = Source::new();
     source.local = service.catalog_snapshot().unwrap();

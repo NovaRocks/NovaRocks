@@ -1252,33 +1252,6 @@ impl ConnectorMetadata for IcebergMetadata {
         Box::pin(self.prepare_source_table_original(request))
     }
 
-    fn prepare_complete_table_observation_sync(
-        &self,
-        request: ConnectorTableRequest,
-        original: Option<&ConnectorTableMetadata>,
-    ) -> Result<novarocks_connector_api::connector::ConnectorTablePreparation, ConnectorError> {
-        self.runtime
-            .resources()
-            .catalog_runtime()
-            .block_on(async move {
-                match original {
-                    Some(original)
-                        if original.identity == request.table
-                            && request.resolution == ConnectorTableResolution::StrictBaseTable =>
-                    {
-                        self.complete_statement_observation(original, request.context)
-                            .await
-                    }
-                    Some(_) => Err(ConnectorError::new(
-                        ConnectorErrorKind::InvalidRequest,
-                        "Iceberg complete observation names a different original table",
-                    )),
-                    None => self.prepare_source_table_original(request).await,
-                }
-            })
-            .map_err(unavailable)?
-    }
-
     fn observed_read_references(
         &self,
         original: &ConnectorTableMetadata,

@@ -779,7 +779,6 @@ pub(super) fn build_explain_action(
         observation,
         #[cfg(novarocks_dev_controls)]
             statement_token: _,
-        principal: _,
     } = inputs;
     let prepared_scope = scope.clone();
     #[cfg(novarocks_dev_controls)]

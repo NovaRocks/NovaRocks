@@ -37,25 +37,16 @@ fn local_view_fact(
 
 // The fixture supplies only immutable local relation facts. SQL remains the
 // sole dependency collector, declaration validator, and type author.
-pub(super) fn analyze_local_definition(
-    request: crate::view::ViewDefinitionAnalysisRequest<'_>,
-) -> Result<Vec<ViewColumnDefinition>, SqlCompileError> {
-    let mut preparation = SqlCapturedCatalogPreparation::try_new_definition(
-        request.query.clone(),
-        request.catalog,
-        request.database,
-        Some(TableIdentity::new(
-            &request.target.catalog,
-            &request.target.database,
-            &request.target.view,
-        )),
-        SqlCompileControl::unbounded(),
-    )?;
+pub(super) fn resolve_local_definition(
+    pending: &crate::view::PendingViewCreation,
+) -> Result<SqlCapturedCatalogPreparation, SqlCompileError> {
+    let mut preparation =
+        pending.capture_definition(SqlCompileControl::unbounded(), Default::default())?;
     while !preparation.needs().is_empty() {
         let facts = preparation
             .needs()
             .iter()
-            .map(|need| match request.local_views.get(need.relation()) {
+            .map(|need| match pending.local_views().get(need.relation()) {
                 Some(view) => local_view_fact(need, view),
                 None => CatalogRelationFact::missing(need, "absent local fixture relation"),
             })
@@ -63,6 +54,12 @@ pub(super) fn analyze_local_definition(
             .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
         preparation = preparation.continue_catalog(facts.into_boxed_slice())?;
     }
+    Ok(preparation)
+}
+
+pub(super) fn analyze_local_definition(
+    preparation: SqlCapturedCatalogPreparation,
+) -> Result<Vec<ViewColumnDefinition>, SqlCompileError> {
     let functions = crate::completed_plan_fixture::identity_only();
     preparation
         .analyze_view_definition(

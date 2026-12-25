@@ -416,13 +416,13 @@ async fn describe_explain_and_create_use_the_transferred_view_owner() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn create_view_on_the_command_thread_can_cancel_an_owner_lookup() {
+async fn create_view_can_cancel_an_owner_lookup_while_resolving_its_definition() {
     let policy = Arc::new(TestPolicy::default());
     let groups = Arc::new(novarocks_access_control_testkit::TestUserGroups::default());
     let host = Arc::new(
         novarocks_catalog::ConnectorControlHost::new()
             .with_user_groups(groups.clone())
-            .with_system_policies(vec![policy], false)
+            .with_system_policies(vec![policy])
             .unwrap(),
     );
     crate::server::with_statement_service_and_control(
@@ -464,4 +464,427 @@ async fn create_view_on_the_command_thread_can_cancel_an_owner_lookup() {
         },
     )
     .await;
+}
+
+mod materialized_view_transfer {
+    use super::*;
+    use futures::future::BoxFuture;
+    use novarocks_connector_api::connector::{
+        ConnectorCatalogMutation, ConnectorCatalogMutationOperation,
+        ConnectorCatalogMutationReceipt, ConnectorCatalogMutationReceiving,
+        ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
+        ConnectorControlBinding, ConnectorControlRoleBinding, ConnectorListTablesRequest,
+        ConnectorListViewsRequest, ConnectorMaterializedViewMutation, ConnectorMetadata,
+        ConnectorNamespaceRequest, ConnectorTableMetadata, ConnectorTableMetadataHeader,
+        ConnectorTablePreparation, ConnectorTablePreparationFuture, ConnectorTableRequest,
+        ConnectorViewMetadata, ConnectorViewRequest, ExternalMutationEffect,
+        ExternalMutationFinalization, ExternalMutationOutcome, NormalizedCatalogProperties,
+        read_stack::ConnectorReadSchemaCreation,
+    };
+    use novarocks_connector_types::{
+        CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogProperties, CatalogVersion,
+        ConnectorCurrentView, ConnectorError, ConnectorErrorKind, ConnectorIcebergViewVersion,
+        ConnectorName, ConnectorObjectKind, ConnectorStorageTableIdentifier, ConnectorTableHandle,
+        ConnectorTableIdentity, ConnectorViewIdentity, ConnectorViewMetadataValue,
+        LocalConnectorBindingEpoch, PureConnectorCompileError,
+    };
+    use novarocks_failure_types::{FailureProjection, connector_reason::DDL_RELATION_NOT_FOUND};
+    use std::sync::Mutex;
+
+    const VIEW_UUID: [u8; 16] = [7; 16];
+
+    fn unused() -> ConnectorError {
+        ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            "unused transfer test capability",
+        )
+    }
+
+    /// `lake.db` holds the materialized view `mv`, the view `v` and the table `t`.
+    struct Lake {
+        descriptor: CatalogConnectorBinding,
+        epoch: LocalConnectorBindingEpoch,
+        mutations: Mutex<Vec<ConnectorCatalogMutationOperation>>,
+        view_reads: Mutex<Vec<String>>,
+    }
+
+    impl Lake {
+        fn install(host: &novarocks_catalog::ConnectorControlHost) -> Arc<Self> {
+            let name = CatalogName::parse("lake").unwrap();
+            let connector_name = ConnectorName::parse("iceberg").unwrap();
+            let template =
+                novarocks_catalog::test_support::test_control_binding_for(name.clone(), 3);
+            let lake = Arc::new(Self {
+                descriptor: CatalogConnectorBinding {
+                    connector_name: connector_name.clone(),
+                    catalog_name: name.clone(),
+                },
+                epoch: LocalConnectorBindingEpoch::from_bytes([3; 16]),
+                mutations: Mutex::default(),
+                view_reads: Mutex::default(),
+            });
+            let properties = CatalogProperties::new(
+                CatalogHandle::new(name, CatalogVersion::from_bytes([3; 32])),
+                connector_name,
+                1,
+                vec![],
+                vec![],
+            )
+            .unwrap();
+            let binding = ConnectorControlBinding::try_new(
+                lake.descriptor.clone(),
+                lake.epoch,
+                novarocks_connector_types::testkit::connector_control_runtime_id(),
+                lake.clone(),
+                Arc::clone(template.planning()),
+                Arc::clone(template.execution_distribution()),
+                Some(lake.clone()),
+            )
+            .and_then(|binding| binding.with_catalog_properties(properties))
+            .and_then(|binding| binding.try_with_view_metadata(Some(lake.clone())))
+            .unwrap();
+            host.register_role_binding(
+                ConnectorControlRoleBinding::try_new(
+                    Arc::new(novarocks_access_control_rules::AllowAll),
+                    NormalizedCatalogProperties::try_new(
+                        binding.catalog_properties().unwrap().clone(),
+                    )
+                    .unwrap(),
+                    Arc::new(binding),
+                    None,
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+            lake
+        }
+
+        fn mutations(&self) -> Vec<ConnectorCatalogMutationOperation> {
+            self.mutations.lock().unwrap().clone()
+        }
+    }
+
+    impl ConnectorViewMetadata for Lake {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
+            &self.descriptor
+        }
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
+            self.epoch
+        }
+        fn current_view(
+            &self,
+            request: ConnectorViewRequest,
+        ) -> BoxFuture<'_, Result<Option<ConnectorCurrentView>, ConnectorError>> {
+            Box::pin(async move {
+                self.view_reads
+                    .lock()
+                    .unwrap()
+                    .push(request.view.view.to_string());
+                let kind = match request.view.view.as_ref() {
+                    "mv" => ConnectorObjectKind::MaterializedView {
+                        storage_table: ConnectorStorageTableIdentifier {
+                            namespace: Arc::from([Arc::from("db")]),
+                            name: "missing_storage".into(),
+                            catalog: None,
+                        },
+                    },
+                    "v" => ConnectorObjectKind::View,
+                    _ => return Ok(None),
+                };
+                Ok(Some(ConnectorCurrentView {
+                    identity: request.view,
+                    version: ConnectorIcebergViewVersion {
+                        uuid: VIEW_UUID,
+                        version_id: 8,
+                    },
+                    version_timestamp_ms: Some(1),
+                    kind,
+                    storage_catalog_present: false,
+                    // Another engine's definition does not affect a transfer.
+                    metadata: Err(unused()),
+                }))
+            })
+        }
+        fn view_exists(&self, _: ConnectorViewRequest) -> Result<bool, ConnectorError> {
+            Err(unused())
+        }
+        fn classify_view(
+            &self,
+            _: ConnectorViewRequest,
+        ) -> Result<Option<ConnectorObjectKind>, ConnectorError> {
+            Err(unused())
+        }
+        fn list_classified_views(
+            &self,
+            _: ConnectorListViewsRequest,
+        ) -> Result<Vec<(ConnectorViewIdentity, ConnectorObjectKind)>, ConnectorError> {
+            Err(unused())
+        }
+        fn list_views(
+            &self,
+            _: ConnectorListViewsRequest,
+        ) -> Result<Vec<ConnectorViewIdentity>, ConnectorError> {
+            Err(unused())
+        }
+        fn load_view(
+            &self,
+            _: ConnectorViewRequest,
+            _: &mut ConnectorReadSchemaCreation<'_>,
+        ) -> Result<ConnectorViewMetadataValue, PureConnectorCompileError<ConnectorError>> {
+            Err(unused().into())
+        }
+    }
+
+    impl ConnectorMetadata for Lake {
+        fn catalog_name(&self) -> &CatalogName {
+            &self.descriptor.catalog_name
+        }
+        fn namespace_exists(&self, _: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
+            Err(unused())
+        }
+        fn table_exists(&self, _: ConnectorTableRequest) -> Result<bool, ConnectorError> {
+            Err(unused())
+        }
+        fn list_tables(
+            &self,
+            _: ConnectorListTablesRequest,
+        ) -> Result<Vec<ConnectorTableIdentity>, ConnectorError> {
+            Err(unused())
+        }
+        fn load_table(
+            &self,
+            _: ConnectorTableRequest,
+            _: &mut ConnectorReadSchemaCreation<'_>,
+        ) -> Result<ConnectorTableMetadata, PureConnectorCompileError<ConnectorError>> {
+            Err(unused().into())
+        }
+        fn prepare_table(
+            &self,
+            request: ConnectorTableRequest,
+        ) -> ConnectorTablePreparationFuture<'_> {
+            Box::pin(async move {
+                if request.table.table.as_ref() != "t" {
+                    return Err(ConnectorError::new(
+                        ConnectorErrorKind::NotFound,
+                        "table does not exist",
+                    ));
+                }
+                Ok(ConnectorTablePreparation::new(
+                    self.descriptor.catalog_name.clone(),
+                    request.table,
+                ))
+            })
+        }
+        fn create_prepared_table(
+            &self,
+            prepared: ConnectorTablePreparation,
+            creation: &mut ConnectorReadSchemaCreation<'_>,
+        ) -> Result<ConnectorTableMetadata, PureConnectorCompileError<ConnectorError>> {
+            let identity =
+                prepared.into_facts::<ConnectorTableIdentity>(&self.descriptor.catalog_name)?;
+            crate::connector::schema_creation::declared_test_metadata_with_creation(
+                ConnectorTableMetadataHeader {
+                    identity,
+                    planning_facts: Default::default(),
+                    definition_facts: Default::default(),
+                    version: None,
+                    statistics_data_version: None,
+                    table: ConnectorTableHandle::try_new(
+                        self.descriptor.catalog_name.clone(),
+                        bytes::Bytes::from_static(b"base table"),
+                    )?,
+                },
+                Arc::new(arrow::datatypes::Schema::empty()),
+                vec![],
+                creation,
+            )
+        }
+    }
+
+    impl ConnectorCatalogMutation for Lake {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
+            &self.descriptor
+        }
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
+            self.epoch
+        }
+        fn execute(
+            &self,
+            _: ConnectorCatalogMutationRequest,
+        ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError>
+        {
+            Err(unused())
+        }
+        fn reconcile(
+            &self,
+            _: ConnectorCatalogMutationReconcileRequest,
+        ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError>
+        {
+            Err(unused())
+        }
+        fn execute_async<'a>(
+            &'a self,
+            request: ConnectorCatalogMutationRequest,
+            _: &'a ConnectorCatalogMutationReceiving,
+        ) -> BoxFuture<
+            'a,
+            Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError>,
+        > {
+            Box::pin(async move {
+                let receipt = ConnectorCatalogMutationReceipt::try_new(
+                    self.descriptor.clone(),
+                    self.epoch,
+                    request.operation_id,
+                    request.operation.kind(),
+                    None,
+                )?;
+                self.mutations.lock().unwrap().push(request.operation);
+                Ok(ExternalMutationOutcome::KnownCommitted {
+                    effect: ExternalMutationEffect::Applied,
+                    receipt,
+                    finalization: ExternalMutationFinalization::Complete,
+                    cleanup: ExternalMutationFinalization::Complete,
+                })
+            })
+        }
+    }
+
+    fn assert_missing(error: &QueryServiceError, expected: &str) {
+        let cause = error
+            .failure_cause()
+            .unwrap_or_else(|| panic!("missing relation keeps its cause: {error:?}"));
+        assert_eq!(cause.failure_fact().reason(), DDL_RELATION_NOT_FOUND);
+        assert_eq!(cause.detail(), expected);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn classifies_the_object_then_the_user_then_checks_before_publishing() {
+        let (policy, _) = policy();
+        let host = control(policy.clone());
+        let lake = Lake::install(&host);
+        crate::server::with_statement_service_and_control(
+            Default::default(),
+            novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+            host.clone(),
+            async |service, workload, _| {
+                let run = async |target: &str, principal: &str| {
+                    let sql =
+                        format!("ALTER MATERIALIZED VIEW {target} SET AUTHORIZATION {principal}");
+                    let session = service
+                        .open_coordinator_statement_session(request(&service, &host))
+                        .unwrap();
+                    let result = execute(&session, &sql).await;
+                    session.close();
+                    workload.wait_until_no_root_responsibilities().await;
+                    result
+                };
+                let transfers = || {
+                    policy
+                        .calls()
+                        .into_iter()
+                        .filter(|(_, call)| {
+                            matches!(
+                                call,
+                                Call::Catalog(_, Action::SetMaterializedViewAuthorization { .. })
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                };
+                // Every transfer is denied, so an earlier diagnosis proves the order.
+                policy.decide(|_, call| match call {
+                    Call::Catalog(_, Action::SetMaterializedViewAuthorization { .. }) => {
+                        Err(AccessError::Denied("transfer".into()))
+                    }
+                    _ => Ok(()),
+                });
+
+                for target in ["system.runtime.queries", "lake.information_schema.tables"] {
+                    let error = run(target, "ROLE r").await.unwrap_err();
+                    assert_missing(
+                        &error,
+                        &format!("Materialized view '{target}' does not exist"),
+                    );
+                }
+                assert!(lake.view_reads.lock().unwrap().is_empty());
+
+                for (target, suggestion) in [
+                    ("lake.db.absent", ""),
+                    ("lake.db.t", ", but a table with that name exists."),
+                    (
+                        "lake.db.v",
+                        ", but a view with that name exists. Did you mean \
+                         ALTER VIEW lake.db.v SET AUTHORIZATION ...?",
+                    ),
+                ] {
+                    let error = run(target, "ROLE r").await.unwrap_err();
+                    assert_missing(
+                        &error,
+                        &format!("Materialized view '{target}' does not exist{suggestion}"),
+                    );
+                }
+
+                for (principal, code, message) in [
+                    (
+                        "ROLE r",
+                        "sql.analyze.unsupported_query_shape",
+                        "Materialized view authorization cannot be set to a role",
+                    ),
+                    (
+                        "USER \" \"",
+                        "sql.analyze.invalid_argument",
+                        "Materialized view owner must not be blank",
+                    ),
+                ] {
+                    let error = run("lake.db.mv", principal).await.unwrap_err();
+                    let user = error.user_error().unwrap();
+                    assert_eq!(user.code().as_str(), code, "{principal}");
+                    assert_eq!(user.message(), message);
+                }
+                assert!(transfers().is_empty());
+
+                let error = run("lake.db.mv", "USER BoB").await.unwrap_err();
+                let user = error.user_error().unwrap();
+                assert_eq!(user.code().as_str(), "sql.analyze.permission_denied");
+                assert_eq!(user.message(), "Access Denied: transfer");
+                assert_eq!(transfers().len(), 1);
+                assert!(lake.mutations().is_empty());
+
+                policy.decide(|_, _| Ok(()));
+                run("lake.db.mv", "USER BoB").await.unwrap();
+                let checked = transfers();
+                assert_eq!(checked.len(), 2);
+                for (subject, call) in checked {
+                    assert_eq!(subject.user().as_ref(), "alice");
+                    assert_eq!(
+                        call,
+                        Call::Catalog(
+                            "lake".into(),
+                            Action::SetMaterializedViewAuthorization {
+                                view: TableName::new("db", "mv"),
+                                user: "BoB".into(),
+                            },
+                        )
+                    );
+                }
+                let mutations = lake.mutations();
+                let [
+                    ConnectorCatalogMutationOperation::MaterializedView(
+                        ConnectorMaterializedViewMutation::SetOwner {
+                            view,
+                            expected_uuid,
+                            owner,
+                        },
+                    ),
+                ] = mutations.as_slice()
+                else {
+                    panic!("one ownership change: {mutations:?}");
+                };
+                assert_eq!((&*view.namespace, &*view.view), ("db", "mv"));
+                assert_eq!(*expected_uuid, VIEW_UUID);
+                assert_eq!(owner.as_ref(), "BoB");
+            },
+        )
+        .await;
+    }
 }

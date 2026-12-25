@@ -1898,13 +1898,23 @@ pub struct SqlMvRefreshAnalysisContext<'a> {
     pub sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     pub constant_policy: novarocks_functions::ConstantValidation,
     pub control: SqlCompileControl,
+    /// Who reads the relations the definition names. It never supplies a value
+    /// to an expression: definitions reject session-dependent expressions.
+    pub subject: CheckSubject,
+}
+
+/// A checked MV definition and the reads its authorization must cover.
+#[derive(Debug)]
+pub struct SqlMvDefinitionAnalysis {
+    pub refresh_input: crate::planning::mv::SqlResolvedMvRefreshInput,
+    pub access: Box<[AccessRecord]>,
 }
 
 /// Analyze a prepared MV query without exposing analyzer nodes, CTE state, or
 /// the column-id factory to application code.
 pub fn analyze_mv_refresh_input(
     context: SqlMvRefreshAnalysisContext<'_>,
-) -> Result<crate::planning::mv::SqlResolvedMvRefreshInput, SqlCompileError> {
+) -> Result<SqlMvDefinitionAnalysis, SqlCompileError> {
     let SqlMvRefreshAnalysisContext {
         query,
         current_database,
@@ -1913,6 +1923,7 @@ pub fn analyze_mv_refresh_input(
         sealed_functions,
         constant_policy,
         control,
+        subject,
     } = context;
     control.check()?;
     // Keep typed analysis/control failures intact at the compiler boundary.
@@ -1923,18 +1934,24 @@ pub fn analyze_mv_refresh_input(
     .map_err(SqlCompileError::Compilation)?;
     let scoped_functions = functions.snapshot_with_execution(sealed_functions);
     let functions = scoped_functions.as_ref();
-    let admitted = crate::analyzer::analyze_mv_definition(
+    let mut admitted = crate::analyzer::analyze_mv_definition(
         &query,
         catalog.planner_table_provider(),
         &current_database,
+        subject,
         functions,
         constant_policy,
         &control,
     )
     .map_err(SqlCompileError::from)?;
-    crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(
+    let access = admitted.take_access().into();
+    let refresh_input = crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(
         functions, admitted, &query,
-    )
+    )?;
+    Ok(SqlMvDefinitionAnalysis {
+        refresh_input,
+        access,
+    })
 }
 
 /// Compile and render an IMV refresh EXPLAIN request without exposing its
@@ -3709,6 +3726,7 @@ mod tests {
             catalog: &catalog,
             functions: &functions,
             control: SqlCompileControl::unbounded(),
+            subject: CheckSubject::Statement,
         })
         .expect_err("unsupported persisted semantics");
         assert!(error.to_string().starts_with("Unsupported:"));
@@ -3756,17 +3774,17 @@ mod tests {
             catalog: &catalog,
             functions: &functions,
             control: SqlCompileControl::unbounded(),
+            subject: CheckSubject::Statement,
         })
-        .expect("analyze MV query through opaque terminal");
+        .expect("analyze MV query through opaque terminal")
+        .refresh_input;
 
         let facts = input.analysis_facts();
         assert_eq!(facts.output_columns.len(), 1);
         assert_eq!(facts.output_columns[0].name, "order_id");
         let _: fn(
             SqlMvRefreshAnalysisContext<'_>,
-        )
-            -> Result<crate::planning::mv::SqlResolvedMvRefreshInput, SqlCompileError> =
-            analyze_mv_refresh_input;
+        ) -> Result<SqlMvDefinitionAnalysis, SqlCompileError> = analyze_mv_refresh_input;
     }
 
     #[test]
@@ -3787,6 +3805,7 @@ mod tests {
             catalog: &catalog,
             functions: &functions,
             control: SqlCompileControl::unbounded(),
+            subject: CheckSubject::Statement,
         })
         .expect_err("unregistered MV table must not analyze");
         assert!(

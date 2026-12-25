@@ -79,7 +79,7 @@ optional	statement	28		2	ALTER TABLE lake.ns.t EXECUTE expire_snapshots(retain_l
 optional	statement	28		3	ALTER TABLE lake.ns.t EXECUTE optimize_manifests()	supported	accept	reviewed-grammar-path	none
 optional	statement	28		4	ALTER TABLE lake.ns.t EXECUTE optimize_manifests WHERE id > 0	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	statement	28	tableExecute	0	ALTER TABLE lake.ns.t EXECUTE optimize_manifests	supported	accept	reviewed-grammar-path	none
-alternative	statement	29	setAuthorization	0	ALTER MATERIALIZED VIEW cat.sch.v SET AUTHORIZATION ROLE reader	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	statement	29	setAuthorization	0	ALTER TABLE cat.sch.t SET AUTHORIZATION ROLE reader	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	statement	30		1	ANALYZE lake.ns.t WITH (columns = ARRAY['id'])	supported	accept	reviewed-grammar-path	none
 alternative	statement	30	analyze	0	ANALYZE lake.ns.t	supported	accept	reviewed-grammar-path	none
 optional	statement	31		1	CREATE OR REPLACE MATERIALIZED VIEW m AS SELECT 1 AS x	supported	accept	reviewed-grammar-path	none
@@ -878,7 +878,7 @@ alternative	grantObject	1		0	SHOW GRANTS ON BRANCH dev IN TABLE cat.sch.t	parsed
 alternative	ownedEntityKind	1		0	ALTER TABLE a.b SET AUTHORIZATION ROLE reader	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	ownedEntityKind	2		0	ALTER SCHEMA a.b SET AUTHORIZATION ROLE reader	parsed-not-supported	accept	reviewed-grammar-path	none
 alternative	ownedEntityKind	3		0	ALTER VIEW a.b SET AUTHORIZATION USER reader	supported	accept	reviewed-grammar-path	none
-alternative	ownedEntityKind	4		0	ALTER MATERIALIZED VIEW a.b SET AUTHORIZATION ROLE reader	parsed-not-supported	accept	reviewed-grammar-path	none
+alternative	ownedEntityKind	4		0	ALTER MATERIALIZED VIEW a.b SET AUTHORIZATION USER reader	supported	accept	reviewed-grammar-path	none
 alternative	ownedEntityKind	5		0	ALTER custom a.b SET AUTHORIZATION ROLE reader	parsed-not-supported	accept	reviewed-grammar-path	none
 optional	qualifiedName	1		1	SELECT * FROM x . x	supported	accept	reviewed-grammar-path	none
 alternative	qualifiedName	1		0	SELECT * FROM x	supported	accept	reviewed-grammar-path	none

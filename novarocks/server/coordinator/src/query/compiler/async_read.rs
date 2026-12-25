@@ -31,7 +31,6 @@ pub(crate) enum ReadCompilerInput {
 
 pub(crate) struct ReadStatementInput {
     pub(crate) query: ReadCompilerInput,
-    pub(crate) principal: Option<Arc<str>>,
     pub(crate) timing: Option<novarocks_query::session_control::ClientQueryTiming>,
 }
 
@@ -109,12 +108,7 @@ impl CoordinatorQueryCompiler {
             cpu: planning_cpu,
         } = ports;
         let ReadSqlInput {
-            statement:
-                ReadStatementInput {
-                    query,
-                    principal,
-                    timing,
-                },
+            statement: ReadStatementInput { query, timing },
             current_catalog,
             current_database,
             family,
@@ -164,8 +158,7 @@ impl CoordinatorQueryCompiler {
                     sql_compile_control_from_execution(execution),
                     execution.cancellation().clone(),
                     Arc::clone(planning_cpu),
-                )
-                .with_query_observer_principal(principal);
+                );
             #[cfg(novarocks_dev_controls)]
             let facts = facts.with_rewrite_observation(rewrite.clone());
             crate::query_execution::completion_facts::install_coordinator_fact_source(

@@ -30,6 +30,7 @@ pub struct SqlCapturedCatalogPreparation {
     catalog: CatalogCompletionState,
     control: SqlCompileControl,
     description: Option<Box<DescriptionCapture>>,
+    allow_fresh_mv_storage: bool,
 }
 
 struct DescriptionCapture {
@@ -166,6 +167,7 @@ impl SqlCapturedCatalogPreparation {
             catalog,
             control,
             description: None,
+            allow_fresh_mv_storage: false,
         })
     }
 
@@ -174,7 +176,19 @@ impl SqlCapturedCatalogPreparation {
         facts: Box<[CatalogRelationFact]>,
     ) -> Result<Self, SqlCompileError> {
         self.catalog.accept_facts(facts, &self.control)?;
+        if self.allow_fresh_mv_storage {
+            self.catalog.allow_fresh_mv_storage();
+        }
         Ok(self)
+    }
+
+    /// Let every current-table need, including needs found in later rounds,
+    /// be answered from a materialized view's fresh storage. Materialized view
+    /// preparation must read the definition and never sets this.
+    pub fn allow_fresh_mv_storage(mut self) -> Self {
+        self.allow_fresh_mv_storage = true;
+        self.catalog.allow_fresh_mv_storage();
+        self
     }
 
     pub fn prepare_description_table_changes(
@@ -481,6 +495,7 @@ mod tests {
                 sealed_functions: installation.clone(),
                 constant_policy: crate::constant::test_constant_policy(),
                 control: SqlCompileControl::unbounded(),
+                subject: crate::compiler::CheckSubject::Statement,
             });
         assert!(actual.is_ok());
         // The same value-only provider cannot supply an unrequested namespace.

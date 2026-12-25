@@ -16,7 +16,7 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{
     ConnectorCurrentView, ConnectorObjectKind, ConnectorStorageTableIdentifier,
-    ConnectorViewDefinition, ConnectorViewIdentity, CreatePolicy,
+    ConnectorViewDefinition, ConnectorViewIdentity, CreatePolicy, ViewExecutionMode,
 };
 use novarocks_connector_types::{
     ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId, LocalConnectorBindingKey,
@@ -36,6 +36,7 @@ impl PreparedMvPublicDefinition {
         view: ConnectorViewIdentity,
         storage: ConnectorStorageTableIdentifier,
         definition: ConnectorViewDefinition,
+        owner: Arc<str>,
         comment: Option<Arc<str>>,
         policy: TrinoMvPolicy,
         context: &ConnectorRequestContext,
@@ -52,6 +53,7 @@ impl PreparedMvPublicDefinition {
                 definition,
                 storage_table: storage.clone(),
                 properties: view_properties(comment, policy),
+                owner,
                 policy: CreatePolicy::FailIfExists,
             },
             storage,
@@ -63,6 +65,7 @@ impl PreparedMvPublicDefinition {
         planning: &ConnectorControlPlanningPin,
         original: &ConnectorCurrentView,
         definition: ConnectorViewDefinition,
+        owner: Arc<str>,
         comment: Option<Arc<str>>,
         policy: TrinoMvPolicy,
         context: ConnectorRequestContext,
@@ -80,6 +83,7 @@ impl PreparedMvPublicDefinition {
             definition,
             storage_table: storage_table.clone(),
             properties: view_properties(comment, policy),
+            owner,
         };
         let columns = io
             .preflight_view_replacement(planning, operation.clone(), context)
@@ -142,17 +146,19 @@ impl PreparedMvPublicDefinition {
         &self,
         observed: &ConnectorCurrentView,
     ) -> Result<(), ConnectorError> {
-        let (definition, properties) = match &self.operation {
+        let (definition, properties, owner) = match &self.operation {
             ConnectorMaterializedViewMutation::Create {
                 definition,
                 properties,
+                owner,
                 ..
             }
             | ConnectorMaterializedViewMutation::Replace {
                 definition,
                 properties,
+                owner,
                 ..
-            } => (definition, properties),
+            } => (definition, properties, owner),
             _ => unreachable!("prepared public definition requires CREATE or REPLACE"),
         };
         let metadata = observed.metadata.as_ref().map_err(Clone::clone)?;
@@ -176,6 +182,7 @@ impl PreparedMvPublicDefinition {
             || metadata.definition.default_catalog != definition.default_catalog
             || metadata.definition.default_namespace != definition.default_namespace
             || metadata.comment.as_ref() != expected_comment
+            || !matches!(&metadata.execution_mode, ViewExecutionMode::Definer { owner: stored } if stored == owner)
             || !properties
                 .iter()
                 .all(|property| metadata.properties.contains(property))

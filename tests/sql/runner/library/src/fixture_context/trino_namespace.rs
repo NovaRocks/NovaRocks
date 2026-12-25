@@ -376,11 +376,7 @@ impl Visit for NamespaceFields<'_> {
             TrinoStatement::DropColumn(s) => self.table_name(&s.table),
             TrinoStatement::SetColumnType(s) => self.table_name(&s.table_name),
             TrinoStatement::TruncateTable(s) => self.table_name(&s.table_name),
-            TrinoStatement::SetProperties(s)
-                if s.kind == novarocks_sql_parser::ast::SetPropertiesKind::Table =>
-            {
-                self.table_name(&s.name)
-            }
+            TrinoStatement::SetProperties(s) => self.table_name(&s.name),
             _ => {}
         }
         walk_trino_statement(self, stmt);

@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use crate::connector::schema_creation::CoordinatorSchemaLoad;
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_connector_types::ConnectorObjectKind;
 use novarocks_connector_types::PureConnectorCompileError;
@@ -234,20 +235,6 @@ impl ConnectorMetadata for ObservedMetadata {
                 (request, true),
             ))
         })
-    }
-    fn prepare_complete_table_observation_sync(
-        &self,
-        request: ConnectorTableRequest,
-        _original: Option<&ConnectorTableMetadata>,
-    ) -> Result<ConnectorTablePreparation, ConnectorError> {
-        self.counts.source_prepare.fetch_add(1, Ordering::Relaxed);
-        if let Some(error) = &self.error {
-            return Err(error.clone());
-        }
-        Ok(ConnectorTablePreparation::new(
-            self.owner.clone(),
-            (request, true),
-        ))
     }
     fn observed_read_references(
         &self,
@@ -559,8 +546,8 @@ fn one_planning_pin_table_success_does_not_probe_a_view() {
         resolver.binding.control_runtime_id()
     );
     assert_eq!(resolver.counts.acquired.load(Ordering::Relaxed), 1);
-    assert_eq!(resolver.counts.table_load.load(Ordering::Relaxed), 1);
-    assert_eq!(resolver.counts.view_load.load(Ordering::Relaxed), 0);
+    assert_eq!(resolver.counts.table_prepare.load(Ordering::Relaxed), 1);
+    assert_eq!(resolver.counts.view_prepare.load(Ordering::Relaxed), 0);
 }
 #[test]
 fn only_actual_table_absence_enters_the_same_generation_view_capability() {
@@ -587,8 +574,8 @@ fn only_actual_table_absence_enters_the_same_generation_view_capability() {
         resolver.binding.control_runtime_id()
     );
     assert_eq!(resolver.counts.acquired.load(Ordering::Relaxed), 1);
-    assert_eq!(resolver.counts.table_load.load(Ordering::Relaxed), 1);
-    assert_eq!(resolver.counts.view_load.load(Ordering::Relaxed), 1);
+    assert_eq!(resolver.counts.table_prepare.load(Ordering::Relaxed), 1);
+    assert_eq!(resolver.counts.view_prepare.load(Ordering::Relaxed), 1);
     for kind in [
         ConnectorErrorKind::Unavailable,
         ConnectorErrorKind::Unsupported,
@@ -607,7 +594,7 @@ fn only_actual_table_absence_enters_the_same_generation_view_capability() {
             panic!("hard failure")
         };
         assert_eq!(source_kind(error), kind);
-        assert_eq!(resolver.counts.view_load.load(Ordering::Relaxed), 0);
+        assert_eq!(resolver.counts.view_prepare.load(Ordering::Relaxed), 0);
     }
     let resolver = fixture(Some(absent()), None);
     let Err(error) = load_relation(&resolver, context(), &need("SELECT x FROM ice.db.orders"))
@@ -630,57 +617,49 @@ fn only_actual_table_absence_enters_the_same_generation_view_capability() {
 async fn ordinary_missing_relations_probe_namespace_after_table_and_view() {
     use novarocks_failure_types::FailureProjection;
     let request = need("SELECT * FROM ice.db.orders");
-    for synchronous in [true, false] {
-        for namespace in [
-            Ok(true),
-            Ok(false),
-            Err(ConnectorError::new(
-                ConnectorErrorKind::PermissionDenied,
-                "namespace denied",
-            )),
-            Err(ConnectorError::new(
-                ConnectorErrorKind::Unavailable,
-                "connector offline",
-            )),
-            Err(ConnectorError::observed_cancellation("original cancelled")),
-            Err(ConnectorError::observed_deadline("original deadline")),
-        ] {
-            let resolver = fixture(Some(absent()), Some(Some(absent())));
-            *resolver.counts.namespace_result.lock().unwrap() = Some(namespace.clone());
-            let result = if synchronous {
-                load_relation(&resolver, context(), &request)
-            } else {
-                load_relation_async(&resolver, context(), &request).await
-            };
-            let Err(error) = result else {
-                panic!("no relation was supplied")
-            };
-            match namespace {
-                Ok(exists) => {
-                    let missing = if exists {
-                        CatalogRelationMissingKind::Table
-                    } else {
-                        CatalogRelationMissingKind::Schema
-                    };
-                    assert!(
-                        matches!(error, CatalogResolutionError::Missing { kind, .. } if kind == missing)
-                    );
-                }
-                Err(namespace_error) => {
-                    let (connector, source) =
-                        error.original_connector().expect("typed namespace failure");
-                    assert_eq!(connector, &namespace_error);
-                    assert_eq!(source.failure_fact(), namespace_error.failure_fact());
-                }
+    for namespace in [
+        Ok(true),
+        Ok(false),
+        Err(ConnectorError::new(
+            ConnectorErrorKind::PermissionDenied,
+            "namespace denied",
+        )),
+        Err(ConnectorError::new(
+            ConnectorErrorKind::Unavailable,
+            "connector offline",
+        )),
+        Err(ConnectorError::observed_cancellation("original cancelled")),
+        Err(ConnectorError::observed_deadline("original deadline")),
+    ] {
+        let resolver = fixture(Some(absent()), Some(Some(absent())));
+        *resolver.counts.namespace_result.lock().unwrap() = Some(namespace.clone());
+        let result = load_relation_async(&resolver, context(), &request).await;
+        let Err(error) = result else {
+            panic!("no relation was supplied")
+        };
+        match namespace {
+            Ok(exists) => {
+                let missing = if exists {
+                    CatalogRelationMissingKind::Table
+                } else {
+                    CatalogRelationMissingKind::Schema
+                };
+                assert!(
+                    matches!(error, CatalogResolutionError::Missing { kind, .. } if kind == missing)
+                );
             }
-            assert_eq!(resolver.counts.acquired.load(Ordering::Relaxed), 1);
-            let expected = if synchronous {
-                ["table", "view", "namespace"]
-            } else {
-                ["table-prepare", "view-prepare", "namespace"]
-            };
-            assert_eq!(resolver.counts.events.lock().unwrap().as_slice(), &expected);
+            Err(namespace_error) => {
+                let (connector, source) =
+                    error.original_connector().expect("typed namespace failure");
+                assert_eq!(connector, &namespace_error);
+                assert_eq!(source.failure_fact(), namespace_error.failure_fact());
+            }
         }
+        assert_eq!(resolver.counts.acquired.load(Ordering::Relaxed), 1);
+        assert_eq!(
+            resolver.counts.events.lock().unwrap().as_slice(),
+            &["table-prepare", "view-prepare", "namespace"]
+        );
     }
 }
 #[tokio::test]
@@ -1008,52 +987,3 @@ fn a_connector_table_from_another_relation_cannot_be_relabelled_as_the_requested
 }
 
 mod row_mutation_current;
-
-#[tokio::test]
-async fn restricted_mv_binds_public_columns_without_opening_its_storage() {
-    use crate::catalog_application::{
-        query_bindings::QueryTableBindingStore,
-        query_materializer::{CatalogServiceMaterializer, iceberg_table_binding_loader},
-    };
-    let resolver = fixture(Some(absent()), Some(None));
-    resolver
-        .counts
-        .expose_current_view
-        .store(true, Ordering::Relaxed);
-    let service = crate::catalog_application::query_catalog::new_query_catalog_service();
-    let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
-    let source = CatalogServiceMaterializer::new(
-        Some("ice"),
-        &service,
-        bindings.clone(),
-        iceberg_table_binding_loader(&resolver, context()),
-    )
-    .with_mv_restriction(true);
-    for sql in [
-        "SELECT v.x FROM ice.db.orders v",
-        "SELECT count(*) FROM ice.db.orders",
-    ] {
-        let request = need(sql);
-        let fact = source.resolve_relation_fact_async(&request).await.unwrap();
-        let novarocks_sql::compiler::CatalogRelationOutcome::Resolved(table) = fact.outcome()
-        else {
-            panic!("an MV read must not expand its stored definition")
-        };
-        let declared = novarocks_sql::planning::catalog::catalog_table(table);
-        assert_eq!(declared.columns.len(), 1);
-        assert_eq!(declared.columns[0].name, "x");
-        assert!(
-            is_mv_data_read(&bindings, request.relation())
-                .await
-                .unwrap()
-        );
-        let binding = bindings
-            .binding(novarocks_sql::planning::catalog::table_binding_id(table))
-            .unwrap();
-        assert!(binding.scan_materialization.is_none());
-    }
-    assert_eq!(bindings.captured_bindings().len(), 1);
-    assert_eq!(resolver.counts.current_view.load(Ordering::Relaxed), 1);
-    assert_eq!(resolver.counts.table_prepare.load(Ordering::Relaxed), 1);
-    assert_eq!(resolver.counts.source_prepare.load(Ordering::Relaxed), 0);
-}

@@ -356,39 +356,24 @@ pub struct ViewExecutionKernel {
     constant_policy: novarocks_functions::ConstantValidation,
     functions: Arc<novarocks_functions::EngineFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    catalog_service: Arc<QueryCatalogService>,
-    catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    user_groups: Arc<dyn novarocks_access_control::UserGroups>,
     view_service: Arc<dyn ViewService>,
-    system_relations: Arc<SystemTableRegistry>,
 }
 
 impl ViewExecutionKernel {
-    pub(crate) fn system_relations(&self) -> &Arc<SystemTableRegistry> {
-        &self.system_relations
-    }
     pub fn new(
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
-        catalog_service: Arc<QueryCatalogService>,
-        catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        user_groups: Arc<dyn novarocks_access_control::UserGroups>,
         view_service: Arc<dyn ViewService>,
         constant_policy: novarocks_functions::ConstantValidation,
-        system_relations: Arc<SystemTableRegistry>,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     ) -> Self {
         Self {
             constant_policy,
             functions,
             sealed_functions,
-            catalog_service,
-            catalog_application,
             connector_control,
-            user_groups,
             view_service,
-            system_relations,
         }
     }
 
@@ -400,20 +385,8 @@ impl ViewExecutionKernel {
         &self.sealed_functions
     }
 
-    pub(crate) fn catalog_service(&self) -> &Arc<QueryCatalogService> {
-        &self.catalog_service
-    }
-
-    pub(crate) fn catalog_application(&self) -> Option<&Arc<dyn CatalogApplicationPort>> {
-        self.catalog_application.as_ref()
-    }
-
     pub(crate) fn connector_control(&self) -> &Arc<dyn ConnectorControlRegistry> {
         &self.connector_control
-    }
-
-    pub(crate) fn user_groups(&self) -> &dyn novarocks_access_control::UserGroups {
-        self.user_groups.as_ref()
     }
 
     pub fn view_service(&self) -> &Arc<dyn ViewService> {
@@ -550,7 +523,6 @@ macro_rules! impl_kernel_catalog_admission {
 
 impl_kernel_catalog_admission!(QueryPreparationKernel);
 impl_kernel_catalog_admission!(DmlExecutionKernel);
-impl_kernel_catalog_admission!(ViewExecutionKernel);
 impl_kernel_catalog_admission!(MaintenanceExecutionKernel);
 
 /// Session catalog admission and namespace lookup.

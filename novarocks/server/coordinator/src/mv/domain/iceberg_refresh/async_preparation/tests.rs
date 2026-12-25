@@ -22,8 +22,8 @@ use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_sql::{
     analyze_error::{AnalyzeError, AnalyzeErrorKind},
     compiler::{
-        SqlCompileControl, SqlCompileError, SqlMvRefreshAnalysisContext, SqlPlannerTableSnapshot,
-        analyze_mv_refresh_input,
+        CheckSubject, SqlCompileControl, SqlCompileError, SqlMvRefreshAnalysisContext,
+        SqlPlannerTableSnapshot, analyze_mv_refresh_input,
     },
     planning::catalog::PlannerMemoryCatalog,
 };
@@ -45,6 +45,7 @@ fn definition_analysis_failure_keeps_only_confirmed_effect_rejections() {
         sealed_functions: sealed.clone(),
         constant_policy: crate::application::test_constant_policy(),
         control: SqlCompileControl::unbounded(),
+        subject: CheckSubject::Statement,
     })
     .expect_err("reject the effect in the original definition");
     let SqlCompileError::Analyze(effect) = effect else {

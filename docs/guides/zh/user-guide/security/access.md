@@ -163,11 +163,88 @@ security.refresh-period=1m
 
 转让时，文件规则除目标视图的 `OWNERSHIP` 外，还要求 `authorization` 允许此次转让。检查各层规则中的 `original_user` 或 `original_group` 是否匹配执行者，`new_user` 是否匹配目标用户。转让不改变文件中的任何授权。已经读到旧定义的语句继续使用当时的所有者。
 
-## 分支和物化视图限制
+## 物化视图的所有者和刷新权限
+
+创建或替换物化视图的用户就是它的所有者。**刷新时用所有者的权限读基表，与谁发起刷新无关。** 查询则分两种情况。存储结果可用时，只检查读者对物化视图的权限。结果过期并展开定义时，按 DEFINER 普通视图检查。
+
+| 操作 | 语句用户需要 | 对定义中的对象 |
+|---|---|---|
+| 创建 | 目标的 `OWNERSHIP` | 语句用户能读 |
+| 替换 | 目标的 `OWNERSHIP` | 语句用户能读。完成后语句用户成为所有者 |
+| `REFRESH`、`EXPLAIN REFRESH` | 目标的 `UPDATE` | 所有者能读，使用所有者当前的组 |
+| 查询，存储结果可用 | 所选列的 `SELECT` | 不检查 |
+| 查询，展开定义 | 所选列的 `SELECT` | 所有者能读。读者与所有者不同名时，所有者还须有受托权限 |
+| 转让所有者 | 目标的 `OWNERSHIP`，并由 `authorization` 放行 | 不检查 |
+
+例如 `etl` 创建 `lake.reports.daily_sales`，汇总 `lake.sales.orders` 的 `region` 和 `amount`。调度账号 `scheduler` 负责刷新，`alice` 查询报表。
+
+| 操作 | 检查 | `etl` 对 `orders` 只有 `SELECT` 时 |
+|---|---|---|
+| `scheduler` 刷新 | `scheduler` 的 `UPDATE`，`etl` 对两列的读取权 | 成功 |
+| `alice` 查询，结果可用 | `alice` 的 `SELECT` | 成功 |
+| `alice` 查询，结果过期 | 同上，加上 `etl` 能否把两列提供给别人 | 拒绝 |
+| `etl` 查询，结果过期 | `etl` 能读报表和两列 | 成功 |
+
+默认宽限为零，基表一有新数据就会走到过期展开。为了让同一条查询在两种情况下都能成功，**建议把源 Catalog 的级别设为 `all`，并给所有者授予基表的 `GRANT_SELECT`**。`GRANT_SELECT` 也包含自己读取。
+
+系统文件可以这样写。`admin` 保留管理权限，其余用户只有表中列出的操作。
+
+```json
+{
+  "catalogs": [
+    {"user":"etl","catalog":"lake","allow":"all"},
+    {"user":"admin","allow":"all"},
+    {"user":"scheduler|alice","catalog":"lake","allow":"all"},
+    {"catalog":"system","allow":"read-only"}
+  ],
+  "schemas": [{"user":"admin","owner":true}],
+  "tables": [
+    {"user":"admin","table":"__novarocks_mv_(storage|state)_.*","privileges":["SELECT","OWNERSHIP"]},
+    {"table":"__novarocks_mv_(storage|state)_.*","privileges":[]},
+    {"user":"admin","privileges":["SELECT","INSERT","DELETE","UPDATE","OWNERSHIP"]},
+    {"user":"etl","catalog":"lake","schema":"sales","table":"orders","privileges":["GRANT_SELECT"]},
+    {"user":"etl","catalog":"lake","schema":"reports","privileges":["SELECT","UPDATE","OWNERSHIP"]},
+    {"user":"scheduler","catalog":"lake","schema":"reports","table":"daily_sales","privileges":["UPDATE"]},
+    {"user":"alice","catalog":"lake","schema":"reports","table":"daily_sales","privileges":["SELECT"]}
+  ],
+  "authorization": [{"original_user":"admin","new_user":".*"}]
+}
+```
+
+### 隐藏私有存储表
+
+物化视图的数据保存在名字以 `__novarocks_mv_storage_` 或 `__novarocks_mv_state_` 开头的表中。直接查询它们时，按普通表的规则匹配。若规则给整个 Schema 授予 `SELECT`，知道表名的人就能绕过物化视图读到数据。表名会出现在 `system.metadata.materialized_views` 中，不能靠名字保密。上例前两条规则只让管理员看到这些表，并覆盖 `$files` 等元数据表。它们须放在较宽的规则之前。查询和刷新物化视图不受影响。
+
+### 转让、停用和旧对象
+
+- [转让所有者](../sql-statements/alter-materialized-view.md#转让所有者)保留已有结果。下一次刷新和过期展开改查新所有者。正在执行的刷新沿用开始时的所有者。
+- 收回所有者的基表权限，会使之后的刷新失败，已有结果仍可读。要停止某个读者访问，应收回其对物化视图的 `SELECT`。
+- **替换定义不能立即撤权。** 与替换同时执行的刷新可能在新定义生效后写入按旧定义算出的结果。若设了正宽限，窗口内仍会读到它。需要立即停止访问时，先收回读者的权限。
+- 旧版本创建的物化视图没有所有者。仍可查询，过期展开按读者的权限检查。刷新返回 `NOT_SUPPORTED`，先转让一次再刷新。
+- 所有者属性为空白时，刷新和过期展开被拒绝，存储结果可用时的查询不受影响。转让可以修复。
+
+### 信任谁
+
+- 能直接写 Catalog 元数据的客户端可以指定任意所有者，之后的刷新会使用那个用户的权限。只让可信客户端写入，要求与[共享普通视图](#共享-iceberg-rest-视图)相同。
+- 所有者只要能读基表，就能通过刷新把数据写进物化视图，再由读者查询。效果等同于 `CREATE TABLE AS`。
+- 定义引用 `SECURITY INVOKER` 视图时，能替换该视图的人也能决定下一次刷新用所有者的权限读什么。让同样可信的人管理这些上游视图，或改用 DEFINER。
+- 自动改写先检查原查询的表和列，再从所有已配置的 Catalog 中寻找候选。开启它等于信任这些 Catalog 的写入方。
+
+### 与 Trino 484 的差别
+
+| 场景 | Trino 484 | NovaRocks |
+|---|---|---|
+| 刷新读取基表 | 检查发起刷新的用户 | 检查所有者 |
+| 转让 Iceberg 物化视图 | 不支持 | 可转给用户 |
+| 没有所有者 | 查询和刷新都拒绝 | 可以查询，不能刷新 |
+| 空白所有者 | 交给策略判断 | 拒绝使用其权限 |
+| 省略宽限 | 不过期 | 零，过期即展开 |
+
+从 Trino 迁移规则时，核对物化视图的所有者能否读取基表。刷新账号只需要物化视图的 `UPDATE`。
+
+## 分支限制
 
 系统 file 暂不支持分支管理。仅在实例层使用 FILE 时，已支持的分支创建和删除检查表 OWNERSHIP，分支数据读写分别检查相应表操作。
-
-系统启用 file 或 read-only，或任一 Iceberg 实例启用 FILE 或 READ_ONLY 时，限制覆盖 FE 的全部目录。物化视图创建、刷新、重算、直接或嵌套读取和受管存储读取先检查权限。权限不足返回 PERMISSION_DENIED，获准后仍返回 NOT_SUPPORTED。基表可按权限读取，优化器跳过物化视图候选。清单、查看定义、删除和后台对账保留。切换前应检查其他目录是否也有依赖物化视图的报表和调度。
 
 ## 什么时候需要停止上线
 

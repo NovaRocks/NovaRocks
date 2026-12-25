@@ -285,7 +285,7 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
         exercised += 1;
     }
     assert_eq!(
-        exercised, 206,
+        exercised, 205,
         "reconcile the statement gate with the grammar ledger"
     );
 }
@@ -359,6 +359,29 @@ fn materialized_view_ddl_admission_preserves_the_supported_grammar_witnesses() {
         }
     }
     assert_eq!((comments, creates, renames), (3, 15, 3));
+}
+
+#[test]
+fn view_ownership_transfer_admission_keeps_the_original_principal() {
+    use TrinoStatementAction::Prepare;
+    use TrinoStatementPreparation as Prep;
+
+    for principal in ["USER Reader", "ROLE Reader"] {
+        let sql = format!("ALTER VIEW a.b SET AUTHORIZATION {principal}");
+        let Ok(Prepare(Prep::SetViewAuthorization(view))) =
+            admit_trino_statement(&sql, parse_statement(&sql).unwrap())
+        else {
+            panic!("{sql}");
+        };
+        let sql = format!("ALTER MATERIALIZED VIEW a.b SET AUTHORIZATION {principal}");
+        let Ok(Prepare(Prep::SetMaterializedViewAuthorization(materialized))) =
+            admit_trino_statement(&sql, parse_statement(&sql).unwrap())
+        else {
+            panic!("{sql}");
+        };
+        assert_eq!(materialized.principal.kind, view.principal.kind);
+        assert_eq!(materialized.principal.name.value, "Reader");
+    }
 }
 
 #[test]

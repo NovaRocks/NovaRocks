@@ -774,7 +774,7 @@ pub(crate) fn compose_coordinator_role_config(
     let connector_control = std::sync::Arc::new(
         novarocks_catalog::ConnectorControlHost::with_role_factories(factories)?
             .with_user_groups(std::sync::Arc::new(http.authentication.clone()))
-            .with_system_policies(policies.systems, policies.restrictive)
+            .with_system_policies(policies.systems)
             .map_err(anyhow::Error::msg)?,
     );
     let mut primary_http = http.primary(None);

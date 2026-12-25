@@ -304,6 +304,7 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         &resolution.default_namespace,
         &query,
         Some(stored.binding()),
+        Some(target.require_public_view()?),
         context,
     )
     .await
