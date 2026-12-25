@@ -38,14 +38,14 @@ ANALYZE ice_rest.ndv_dml_${uuid0}.small_rows;
 -- 1000 * 800 / max(100, 80). Without an NDV this would be 200000.
 -- @skip_result_check=true
 -- @explain_contains=HASH JOIN
--- @explain_contains=stats={rows=8000}
+-- @explain_contains=Estimates: {rows: 8000 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT b.k
 FROM ice_rest.ndv_dml_${uuid0}.big_rows b JOIN ice_rest.ndv_dml_${uuid0}.small_rows s ON b.k = s.k;
 
 -- query 3
 -- @skip_result_check=true
 -- @explain_contains=HASH AGGREGATE
--- @explain_contains=stats={rows=100}
+-- @explain_contains=Estimates: {rows: 100 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT k, count(*)
 FROM ice_rest.ndv_dml_${uuid0}.big_rows GROUP BY k;
 
@@ -57,14 +57,14 @@ DELETE FROM ice_rest.ndv_dml_${uuid0}.big_rows WHERE payload = 1;
 -- DELETE leaves the data files, and so the file row count, as they were.
 -- @skip_result_check=true
 -- @explain_contains=HASH JOIN
--- @explain_contains=stats={rows=8000}
+-- @explain_contains=Estimates: {rows: 8000 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT b.k
 FROM ice_rest.ndv_dml_${uuid0}.big_rows b JOIN ice_rest.ndv_dml_${uuid0}.small_rows s ON b.k = s.k;
 
 -- query 6
 -- @skip_result_check=true
 -- @explain_contains=HASH AGGREGATE
--- @explain_contains=stats={rows=100}
+-- @explain_contains=Estimates: {rows: 100 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT k, count(*)
 FROM ice_rest.ndv_dml_${uuid0}.big_rows GROUP BY k;
 
@@ -81,14 +81,14 @@ UPDATE ice_rest.ndv_dml_${uuid0}.big_rows SET tag = 1 WHERE payload BETWEEN 101 
 -- 1100 * 800 / 100.
 -- @skip_result_check=true
 -- @explain_contains=HASH JOIN
--- @explain_contains=stats={rows=8800}
+-- @explain_contains=Estimates: {rows: 8800 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT b.k
 FROM ice_rest.ndv_dml_${uuid0}.big_rows b JOIN ice_rest.ndv_dml_${uuid0}.small_rows s ON b.k = s.k;
 
 -- query 10
 -- @skip_result_check=true
 -- @explain_contains=HASH AGGREGATE
--- @explain_contains=stats={rows=100}
+-- @explain_contains=Estimates: {rows: 100 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT k, count(*)
 FROM ice_rest.ndv_dml_${uuid0}.big_rows GROUP BY k;
 
@@ -103,14 +103,14 @@ WHEN MATCHED THEN UPDATE SET tag = 2;
 -- 1200 * 800 / 100.
 -- @skip_result_check=true
 -- @explain_contains=HASH JOIN
--- @explain_contains=stats={rows=9600}
+-- @explain_contains=Estimates: {rows: 9600 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT b.k
 FROM ice_rest.ndv_dml_${uuid0}.big_rows b JOIN ice_rest.ndv_dml_${uuid0}.small_rows s ON b.k = s.k;
 
 -- query 13
 -- @skip_result_check=true
 -- @explain_contains=HASH AGGREGATE
--- @explain_contains=stats={rows=100}
+-- @explain_contains=Estimates: {rows: 100 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT k, count(*)
 FROM ice_rest.ndv_dml_${uuid0}.big_rows GROUP BY k;
 
@@ -124,14 +124,14 @@ INSERT INTO ice_rest.ndv_dml_${uuid0}.big_rows
 -- 1220 * 800 / 120.
 -- @skip_result_check=true
 -- @explain_contains=HASH JOIN
--- @explain_contains=stats={rows=8133}
+-- @explain_contains=Estimates: {rows: 8133 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT b.k
 FROM ice_rest.ndv_dml_${uuid0}.big_rows b JOIN ice_rest.ndv_dml_${uuid0}.small_rows s ON b.k = s.k;
 
 -- query 16
 -- @skip_result_check=true
 -- @explain_contains=HASH AGGREGATE
--- @explain_contains=stats={rows=120}
+-- @explain_contains=Estimates: {rows: 120 (
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE' SELECT k, count(*)
 FROM ice_rest.ndv_dml_${uuid0}.big_rows GROUP BY k;
 

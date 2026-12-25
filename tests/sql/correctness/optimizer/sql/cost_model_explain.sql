@@ -17,8 +17,8 @@
 
 -- Test Objective:
 -- Lock in dimensional CBO cost output for scan/filter, join, and TopN plans.
--- The EXPLAIN COSTS statements are recorded directly in the golden result;
--- do not use @explain_contains here because that directive reruns EXPLAIN VERBOSE.
+-- Every column is fixed width and the worker count is pinned, so the golden
+-- result keeps the exact sizes and costs instead of placeholders.
 -- Each base scan reports its manifest row count. Exchanges own transfer cost.
 -- The broadcast join charges the three copies of the build hash table.
 SET SESSION cost_estimation_worker_count = 3;
@@ -29,14 +29,17 @@ INSERT INTO ${case_db}.cost_model_explain_t
     FROM TABLE(sequence(1, 1000)) AS generate_series(generate_series);
 ANALYZE ${case_db}.cost_model_explain_t;
 
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+-- @exact_explain_estimates=true
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT * FROM ${case_db}.cost_model_explain_t WHERE v > 10;
 
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+-- @exact_explain_estimates=true
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT cost_model_explain_t.k, cost_model_explain_t.v, gs.generate_series AS rk
 FROM ${case_db}.cost_model_explain_t
 JOIN TABLE(sequence(1, 100)) gs(generate_series)
     ON cost_model_explain_t.k = gs.generate_series;
 
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+-- @exact_explain_estimates=true
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT * FROM ${case_db}.cost_model_explain_t ORDER BY v DESC LIMIT 10;

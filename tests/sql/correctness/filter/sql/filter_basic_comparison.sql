@@ -34,7 +34,7 @@ INSERT INTO ${case_db}.t_filter_basic_comparison VALUES
   ROW(2, 20, 'b'),
   ROW(3, NULL, 'c'),
   ROW(4, 30, NULL);
--- @explain_contains=stats={rows=
+-- @explain_contains=Estimates: {rows: 
 -- @explain_contains=SCAN
 SELECT id, v, name
 FROM ${case_db}.t_filter_basic_comparison

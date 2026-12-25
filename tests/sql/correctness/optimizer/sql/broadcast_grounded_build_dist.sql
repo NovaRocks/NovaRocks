@@ -26,7 +26,6 @@ ANALYZE ${case_db}.b;
 -- The join key and count argument contribute nine bytes each.
 SET SESSION join_max_broadcast_table_size = '18000B';
 -- @explain_contains=HASH JOIN (BROADCAST, INNER
--- @explain_contains=bcast_verdict=feasible
 SELECT count(b.v) AS cnt
 FROM ${case_db}.a a JOIN ${case_db}.b b ON a.k = b.k;
 
@@ -43,7 +42,6 @@ FROM ${case_db}.a a JOIN ${case_db}.b b ON a.k = b.k;
 -- NDV four leaves 250 rows and 4,500 bytes.
 SET SESSION join_max_broadcast_table_size = '4500B';
 -- @explain_contains=HASH JOIN (BROADCAST, INNER
--- @explain_contains=bcast_verdict=feasible
 SELECT count(b.v) AS cnt
 FROM ${case_db}.a a JOIN ${case_db}.b b ON a.k = b.k
 WHERE b.v = 1;
@@ -63,7 +61,6 @@ WHERE b.v + 0 = 1;
 
 -- A conjunct with no evidence leaves the supported equality usable.
 -- @explain_contains=HASH JOIN (BROADCAST, INNER
--- @explain_contains=bcast_verdict=feasible
 SELECT count(b.v) AS cnt
 FROM ${case_db}.a a JOIN ${case_db}.b b ON a.k = b.k
 WHERE b.v = 1 AND b.k + 0 > 0;
@@ -82,7 +79,7 @@ SET SESSION novarocks_disable_optimizer_rules = 'AggregatePushdown';
 SET SESSION join_max_broadcast_table_size = '2MB';
 
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER, eq: [big.id = nx.id])
--- @explain_contains=HASH JOIN (BROADCAST, INNER, eq: [nx.g = nz.g]) bcast_verdict=feasible
+-- @explain_contains=HASH JOIN (BROADCAST, INNER, eq: [nx.g = nz.g])
 SELECT count(*) AS cnt
 FROM ${case_db}.big big
 JOIN (${case_db}.nx nx JOIN ${case_db}.nz nz ON nx.g = nz.g) ON big.id = nx.id;
@@ -91,16 +88,16 @@ SET SESSION join_distribution_type = 'BROADCAST';
 
 -- Both join keys have zero nulls. The estimated 2,000 rows occupy 27 bytes each, below 2 MB. The grounded size is unknown.
 -- @skip_result_check=true
--- @result_contains=HASH JOIN (BROADCAST, INNER, eq: [big.id = nx.id]) bcast_verdict=forced
--- @result_contains=build_bytes=54000, grounded_bytes=none, limit_bytes=2097152
--- @result_contains=HASH JOIN (BROADCAST, INNER, eq: [nx.g = nz.g]) bcast_verdict=forced
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+-- @result_contains=HASH JOIN (BROADCAST, INNER, eq: [big.id = nx.id])
+-- @result_contains=Estimates: {rows: 2000 (52.73kB)
+-- @result_contains=HASH JOIN (BROADCAST, INNER, eq: [nx.g = nz.g])
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT count(*) AS cnt
 FROM ${case_db}.big big
 JOIN (${case_db}.nx nx JOIN ${case_db}.nz nz ON nx.g = nz.g) ON big.id = nx.id;
 
--- @explain_contains=HASH JOIN (BROADCAST, INNER, eq: [big.id = nx.id]) bcast_verdict=forced
--- @explain_contains=HASH JOIN (BROADCAST, INNER, eq: [nx.g = nz.g]) bcast_verdict=forced
+-- @explain_contains=HASH JOIN (BROADCAST, INNER, eq: [big.id = nx.id])
+-- @explain_contains=HASH JOIN (BROADCAST, INNER, eq: [nx.g = nz.g])
 SELECT count(*) AS cnt
 FROM ${case_db}.big big
 JOIN (${case_db}.nx nx JOIN ${case_db}.nz nz ON nx.g = nz.g) ON big.id = nx.id;
@@ -125,8 +122,8 @@ SHOW STATS FOR ${case_db}.labels;
 SET SESSION join_max_broadcast_table_size = '1800B';
 -- @skip_result_check=true
 -- @result_contains=HASH JOIN (BROADCAST, INNER
--- @result_contains=build_bytes=1800, grounded_bytes=1800, limit_bytes=1800
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+-- @result_contains=Estimates: {rows: 200 (1.76kB)
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT count(*) AS cnt
 FROM ${case_db}.a a JOIN (
     SELECT CAST(k AS BIGINT) AS k FROM ${case_db}.labels WHERE c_region = 'ASIA'

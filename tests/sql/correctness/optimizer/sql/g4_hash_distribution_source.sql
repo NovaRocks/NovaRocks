@@ -34,7 +34,9 @@ SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 -- @result_contains=LEFT OUTER, eq: [l.k = r.k]
 -- @result_contains=partition by: [l.v ASC NULLS FIRST]
 -- @result_contains=PARTITION: HASH_PARTITIONED (l.v)
--- @result_contains=:HASH EXCHANGE stats={rows=2}
+-- @result_contains=:HASH EXCHANGE
+-- @result_contains=Estimates: {rows: 2 (
+-- @result_not_contains=rows: ?
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT l.k, l.v, r.w,
        ROW_NUMBER() OVER (PARTITION BY l.v ORDER BY l.k) AS rn

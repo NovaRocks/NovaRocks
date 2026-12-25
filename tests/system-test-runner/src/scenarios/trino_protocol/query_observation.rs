@@ -36,6 +36,7 @@ use std::{
 const CLIENT_TIMEOUT_MS: u64 = 6_000;
 const HISTORY_MIN_AGE_MS: u64 = 20_000;
 const HISTORY_CASE_MIN_AGE: Duration = Duration::from_secs(8);
+const REPORTED_RULES: usize = 2;
 const POLL: Duration = Duration::from_millis(100);
 const ADMINISTRATIVE: (i64, &str, &str) = (38, "ADMINISTRATIVELY_KILLED", "USER_ERROR");
 const NOT_FOUND: (i64, &str, &str) = (5, "NOT_FOUND", "USER_ERROR");
@@ -71,6 +72,63 @@ pub(super) fn apply_history_overrides(
         "query.min-expire-age",
         format!("{}ms", HISTORY_CASE_MIN_AGE.as_millis()),
     );
+    overlay.set(
+        RoleTarget::Fe,
+        RoleFile::Config,
+        "query.reported-rule-stats-limit",
+        REPORTED_RULES.to_string(),
+    );
+}
+
+/// The optimizer rules and steps one query detail reports, most expensive
+/// first.
+fn rule_summaries(detail: &Value) -> Result<Vec<&Value>> {
+    let rules = detail["queryStats"]["optimizerRulesSummaries"]
+        .as_array()
+        .with_context(|| format!("query detail lacks optimizer rules: {detail}"))?;
+    let times = rules
+        .iter()
+        .map(|rule| {
+            ensure!(
+                rule["rule"].is_string()
+                    && ["invocations", "applied", "failures"]
+                        .iter()
+                        .all(|count| rule[count].is_u64()),
+                "malformed optimizer rule summary: {rule}"
+            );
+            rule["totalTime"]
+                .as_u64()
+                .with_context(|| format!("optimizer rule lacks its total time: {rule}"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        times.is_sorted_by(|left, right| left >= right),
+        "optimizer rules are not ordered by total time: {rules:?}"
+    );
+    Ok(rules.iter().collect())
+}
+
+/// A statement that a rewrite rule refuses keeps what the optimizer recorded
+/// up to that point.
+fn failed_planning(actor: &TrinoClient) -> Result<()> {
+    let pages = actor.execute(
+        "SELECT count(*) FROM TABLE(sequence(1, 3)) AS t(a) \
+         WHERE a > (SELECT sum(b) FROM TABLE(sequence(1, 3)) AS u(b) WHERE b < a)",
+    )?;
+    let query = actor.bind_query_details(pages.first().context("missing failed POST")?)?;
+    let page = super::terminal(&pages)?.json()?;
+    ensure!(
+        page["error"]["message"]
+            .as_str()
+            .is_some_and(|message| message.contains("non-EQ correlated predicate")),
+        "a correlated range predicate no longer fails in the optimizer: {page}"
+    );
+    let detail = super::require_detail_error(&query, &page)?;
+    ensure!(
+        !rule_summaries(&detail)?.is_empty(),
+        "a planning failure lost its optimizer rules: {detail}"
+    );
+    Ok(())
 }
 
 pub(in crate::scenarios) struct OriginalQuery {
@@ -634,6 +692,12 @@ fn memory_statistics(context: &mut ScenarioContext, actor: &TrinoClient) -> Resu
                 rows == [json!([81920])],
                 "wrong distributed memory probe result: {rows:?}"
             );
+            ensure!(
+                rule_summaries(&running)?
+                    .iter()
+                    .any(|rule| rule["rule"] == "CostBasedSearch" && rule["applied"] == 1),
+                "running query does not report its plan search: {running}"
+            );
             let detail = super::require_detail_state(&query.details, "FINISHED")?;
             let pruned = query.details.read(Some(true))?.assert_success()?;
             let stats = &detail["queryStats"];
@@ -786,6 +850,9 @@ pub(super) fn history(
         "retained aged query {} below the history count and cross-checked its SQL row",
         age_only.id()
     ));
+    // Completed statements count towards the history limit, so this one waits
+    // until the aged query is no longer observed.
+    failed_planning(actor)?;
 
     let submitted = Instant::now();
     let (overflow, full) = complete_history_probe(context, actor)?;
@@ -863,6 +930,10 @@ fn complete_history_probe(
                             && task["operatorSummaries"].is_array()),
                 "history probe lacks its actual distributed detail: {detail}"
             );
+            ensure!(
+                rule_summaries(&detail)?.len() == REPORTED_RULES,
+                "history ignores the configured number of optimizer rules: {detail}"
+            );
             return Ok((query, detail));
         }
         thread::sleep(POLL);
@@ -884,9 +955,15 @@ fn output_stage(detail: &Value) -> Result<&Value> {
 fn require_pruned_summary(pruned: &Value, full: &Value) -> Result<()> {
     let stage = output_stage(pruned)?;
     ensure!(
+        rule_summaries(pruned)?.is_empty(),
+        "pruned detail still lists optimizer rules: {pruned}"
+    );
+    let mut full_stats = full["queryStats"].clone();
+    full_stats["optimizerRulesSummaries"] = json!([]);
+    ensure!(
         pruned["pruned"] == true
             && pruned["state"] == full["state"]
-            && pruned["queryStats"] == full["queryStats"]
+            && pruned["queryStats"] == full_stats
             && pruned["nova"]["nodes"] == full["nova"]["nodes"]
             && pruned["nova"].get("executions").is_none()
             && stage["stageId"] == output_stage(full)?["stageId"]

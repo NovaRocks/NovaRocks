@@ -199,11 +199,19 @@ session = { pipeline_dop = 5 }
 [case_conditions.oq1w_window_pruning]
 session = { pipeline_dop = 5 }
 
+[case_conditions.optimizer_rule_stats_dist]
+real_backends = 3
+
 [case_conditions.outer_join_filter_order]
 real_backends = 3
 query_timeout_secs = 300
 
 [case_conditions.p8_boundary_schema_explain]
+session = { pipeline_dop = 5 }
+
+[case_conditions.planning_estimates_dist]
+real_backends = 3
+query_timeout_secs = 300
 session = { pipeline_dop = 5 }
 
 [case_conditions.predicate_pushdown_scan_disabled_dist]
@@ -429,6 +437,10 @@ primary = "optimizer.column-pruning"
 
 [case_functions.oq1w_window_pruning]
 primary = "optimizer.column-pruning"
+
+[case_functions.optimizer_rule_stats_dist]
+primary = "catalog.listing"
+secondary = ["optimizer.plan"]
 
 [case_functions.outer_join_filter_order]
 primary = "optimizer.predicate"

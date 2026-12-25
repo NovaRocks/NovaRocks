@@ -29,7 +29,7 @@ SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 -- @result_not_contains=BROADCAST EXCHANGE
 -- @result_not_contains=memory=inf
 -- @result_contains=GENERATE_SERIES(1, 100000000, 1)
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 WITH probe_1m AS (
     SELECT generate_series AS k
     FROM TABLE(sequence(1, 1000000)) AS generate_series(generate_series)
@@ -47,12 +47,10 @@ SET SESSION join_max_broadcast_table_size = '100MB';
 -- @result_contains=HASH JOIN (BROADCAST, INNER
 -- @result_contains=BROADCAST EXCHANGE
 -- @result_contains=PARTITION: BROADCAST
--- @result_contains=bcast_verdict=feasible
 -- @result_contains=RUNTIME FILTER GRAPH
 -- @result_contains=activation = BlockingSnapshot
 -- @result_not_contains=HASH JOIN (PARTITIONED
--- @query_stats_contract={"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","policy":"AUTOMATIC","build_side":"right","build_bytes":90,"grounded_bytes":90,"limit_bytes":104857600,"costing_workers":3}}
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 WITH p AS (
     SELECT generate_series AS k
     FROM TABLE(sequence(1, 1000)) AS generate_series(generate_series)

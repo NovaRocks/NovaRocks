@@ -30,7 +30,6 @@ ANALYZE build_flip;
 SET SESSION join_max_broadcast_table_size = '100MB';
 SET SESSION cost_estimation_worker_count = 2;
 -- @explain_contains=HASH JOIN (BROADCAST
--- @explain_contains=bcast_verdict=feasible
 SELECT COUNT(p.pad1) AS c1, COUNT(p.pad2) AS c2
 FROM probe_flip p JOIN build_flip b ON p.k = b.k;
 

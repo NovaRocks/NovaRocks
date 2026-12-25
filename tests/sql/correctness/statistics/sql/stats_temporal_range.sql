@@ -38,32 +38,32 @@ INSERT INTO ${case_db}.temporal_rows VALUES
 SHOW STATS FOR ${case_db}.temporal_rows;
 
 -- @skip_result_check=true
--- @result_contains=stats={rows=5 cpu=
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+-- @result_contains=Estimates: {rows: 5 (
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT id FROM ${case_db}.temporal_rows WHERE d >= DATE '2024-01-03' AND d < DATE '2024-01-08';
 SELECT id FROM ${case_db}.temporal_rows WHERE d >= DATE '2024-01-03' AND d < DATE '2024-01-08' ORDER BY id;
 
 -- @skip_result_check=true
--- @result_contains=stats={rows=5 cpu=
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+-- @result_contains=Estimates: {rows: 5 (
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT id FROM ${case_db}.temporal_rows WHERE ts >= TIMESTAMP '2024-01-03 00:00:00.000000' AND ts < TIMESTAMP '2024-01-08 00:00:00.000000';
 SELECT id FROM ${case_db}.temporal_rows WHERE ts >= TIMESTAMP '2024-01-03 00:00:00.000000' AND ts < TIMESTAMP '2024-01-08 00:00:00.000000' ORDER BY id;
 
 -- @skip_result_check=true
--- @result_contains=stats={rows=5 cpu=
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+-- @result_contains=Estimates: {rows: 5 (
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT id FROM ${case_db}.temporal_rows WHERE ns >= TIMESTAMP '2024-01-03 00:00:00.000000000' AND ns < TIMESTAMP '2024-01-08 00:00:00.000000000';
 SELECT id FROM ${case_db}.temporal_rows WHERE ns >= TIMESTAMP '2024-01-03 00:00:00.000000000' AND ns < TIMESTAMP '2024-01-08 00:00:00.000000000' ORDER BY id;
 
 -- @skip_result_check=true
--- @result_contains=stats={rows=5 cpu=
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+-- @result_contains=Estimates: {rows: 5 (
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT id FROM ${case_db}.temporal_rows WHERE tz >= TIMESTAMP '2024-01-03 00:00:00.000000 UTC' AND tz < TIMESTAMP '2024-01-08 00:00:00.000000 UTC';
 SELECT id FROM ${case_db}.temporal_rows WHERE tz >= TIMESTAMP '2024-01-03 00:00:00.000000 UTC' AND tz < TIMESTAMP '2024-01-08 00:00:00.000000 UTC' ORDER BY id;
 
 -- @skip_result_check=true
--- @result_contains=stats={rows=5 cpu=
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+-- @result_contains=Estimates: {rows: 5 (
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT id FROM ${case_db}.temporal_rows WHERE nz >= TIMESTAMP '2024-01-03 00:00:00.000000000 UTC' AND nz < TIMESTAMP '2024-01-08 00:00:00.000000000 UTC';
 SELECT id FROM ${case_db}.temporal_rows WHERE nz >= TIMESTAMP '2024-01-03 00:00:00.000000000 UTC' AND nz < TIMESTAMP '2024-01-08 00:00:00.000000000 UTC' ORDER BY id;
 DROP TABLE ${case_db}.temporal_rows;
