@@ -219,8 +219,8 @@ fn accepted_work_wait_survives_an_empty_source_and_another_raw_delivery() {
 
 #[test]
 fn independent_waits_share_a_reusable_cover_and_keep_the_earliest_deadline() {
-    let source_event = Arc::new(Observable::try_bounded(1).unwrap());
-    let work_event = Arc::new(Observable::try_bounded(1).unwrap());
+    let source_event = Arc::new(Observable::new());
+    let work_event = Arc::new(Observable::new());
     let mut source = Probe::new(Role::Source, source_event.clone()).already_waiting();
     let mut receiver = Probe::new(Role::Receiver, work_event.clone()).already_waiting();
     let later = DriverBlockDeadline::new(Instant::now() + Duration::from_secs(90), 81);
@@ -258,20 +258,16 @@ fn independent_waits_share_a_reusable_cover_and_keep_the_earliest_deadline() {
     assert!(Arc::ptr_eq(&event, &cover));
     assert_eq!(deadline, Some(later));
     assert_eq!(work_calls.load(Ordering::Acquire), 1);
-    let _released = work_event
-        .try_subscribe(Arc::new(|| {}))
-        .expect("inactive branch releases its only slot");
+    assert_eq!(work_event.live_registrations(), 0, "an inactive branch");
     drop(driver);
-    let _released_source = source_event
-        .try_subscribe(Arc::new(|| {}))
-        .expect("retirement releases the cover");
+    assert_eq!(source_event.live_registrations(), 0, "a retired cover");
 }
 
 #[test]
 fn a_full_output_edge_waits_for_its_receiver_and_retires_the_old_admission_fact() {
     let source_event = Arc::new(Observable::new());
-    let inactive_event = Arc::new(Observable::try_bounded(1).unwrap());
-    let capacity_event = Arc::new(Observable::try_bounded(1).unwrap());
+    let inactive_event = Arc::new(Observable::new());
+    let capacity_event = Arc::new(Observable::new());
     let source = Probe::new(Role::Source, source_event).already_waiting();
     let receiver = Probe::new(Role::Receiver, inactive_event.clone()).already_waiting();
     let inactive_calls = receiver.calls.clone();

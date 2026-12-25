@@ -39,7 +39,6 @@ fn governed_channel(watermark: usize, cap: u64) -> (Arc<RootResultChannel>, Quer
             contract: Arc::new(RootOutputContract::new(RootProfileId::V1, facts())),
         },
         watermark,
-        Arc::new(ExecutionHealth::default()),
         Some(&binding),
     )
     .unwrap();
@@ -53,7 +52,7 @@ async fn ack_retires_the_delivered_prefix_before_the_next_read_reports_the_limit
     use std::alloc::{GlobalAlloc, Layout, System};
     let (channel, binding) = governed_channel(4 << 20, 8 << 20);
     let scope = binding.memory_context();
-    publish(&channel, b"a", false);
+    publish(&channel, b"a", None);
     drop(channel.read(&read(&channel, Some(1), 0)).await.unwrap());
     let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
     let layout = Layout::from_size_align(8 << 20, 8).unwrap();
@@ -81,7 +80,7 @@ async fn root_ack_uses_the_original_delivery_after_its_attempt_reaches_the_limit
 
     let (channel, binding) = governed_channel(4 << 20, 512);
     let scope = binding.memory_context();
-    publish(&channel, b"a", false);
+    publish(&channel, b"a", None);
     let fetch = channel
         .begin_read(&read(&channel, Some(1), 0), &RootDeliveries::default())
         .unwrap();
@@ -92,7 +91,7 @@ async fn root_ack_uses_the_original_delivery_after_its_attempt_reaches_the_limit
     let layout = Layout::from_size_align(512, 8).unwrap();
     let backing = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
     assert!(!backing.is_null());
-    let refusal = channel.accept_delivery();
+    let refusal = channel.check_memory_limit();
     // SAFETY: the exact raw block was created by this allocator above.
     unsafe { allocator.dealloc(backing, layout) };
     assert!(matches!(
@@ -108,9 +107,9 @@ async fn root_ack_uses_the_original_delivery_after_its_attempt_reaches_the_limit
     assert_eq!(scope.accounted_bytes(), 0);
     assert_eq!(admitted.apply_consumed().unwrap(), 1);
     assert_eq!(scope.accounted_bytes(), 0);
-    assert_eq!(channel.physical.deliveries.load(Ordering::Acquire), 1);
+    assert_eq!(channel.deliveries(), 1);
     drop(admitted);
-    assert_eq!(channel.physical.deliveries.load(Ordering::Acquire), 0);
+    assert_eq!(channel.deliveries(), 0);
 }
 
 #[tokio::test]
@@ -120,9 +119,9 @@ async fn governed_root_blocked_and_late_ack_keep_the_same_segment_position() {
     // This target has no global attributing allocator. The position
     // must not manufacture a query charge for the builder or its aliases.
     assert_eq!(scope.accounted_bytes(), 0);
-    publish(&channel, b"a", false);
+    publish(&channel, b"a", None);
     assert_eq!(scope.accounted_bytes(), 0);
-    assert!(channel.try_segment().unwrap().is_none());
+    assert!(!channel.below_watermark());
     let offered = channel.read(&read(&channel, Some(1), 0)).await.unwrap();
     let send_alias = data(&offered).body().clone();
     drop(offered);
@@ -130,7 +129,7 @@ async fn governed_root_blocked_and_late_ack_keep_the_same_segment_position() {
         .begin_read(&read(&channel, Some(2), 1), &RootDeliveries::default())
         .unwrap();
     assert_eq!(admitted.apply_consumed().unwrap(), 1);
-    assert!(channel.try_segment().unwrap().is_some());
+    assert!(channel.below_watermark());
     assert!(scope.check_limit().is_ok());
 
     channel.close(RootRetentionClose::NodeExecutionReleased);
@@ -156,15 +155,10 @@ async fn full_pool_does_not_block_the_original_root_window() {
     held.set_bytes(32 << 20).unwrap();
     assert_eq!(pool.accounted_bytes(), 32 << 20);
     let peak = task_scope.peak_bytes();
-    let channel = RootResultChannel::try_open_with_memory(
-        spec,
-        1,
-        Arc::new(ExecutionHealth::default()),
-        Some(&binding),
-    )
-    .expect("a full pool does not deny a retained window");
+    let channel = RootResultChannel::try_open_with_memory(spec, 1, Some(&binding))
+        .expect("a full pool does not deny a retained window");
     channel.mark_node_execution_owned().unwrap();
-    publish(&channel, b"a", false);
+    publish(&channel, b"a", None);
     let fetch = channel
         .begin_read(&read(&channel, Some(1), 0), &RootDeliveries::default())
         .unwrap();
@@ -196,8 +190,7 @@ fn governed_root_resource_refusal_leaves_the_original_segment_unpublished() {
     let scope = channel.memory_context().unwrap();
     use std::alloc::{GlobalAlloc, Layout, System};
     let allocator = novarocks_memory::attribution::AttributingAllocator::new(System);
-    let mut builder = channel.first_segment().unwrap();
-    builder.output_at(0).unwrap()[0] = 1;
+    let mut unpublished = b"a".to_vec();
     let (block, layout) = scope
         .run(|| {
             let layout = Layout::from_size_align(capacity, 1).unwrap();
@@ -208,7 +201,7 @@ fn governed_root_resource_refusal_leaves_the_original_segment_unpublished() {
             (block, layout)
         })
         .unwrap();
-    let refusal = channel.publish_segment(builder, 1, false);
+    let refusal = channel.publish(&mut unpublished, None);
     assert_eq!(
         channel.memory_context().unwrap().accounted_bytes(),
         segment as i64
@@ -224,12 +217,12 @@ fn governed_root_resource_refusal_leaves_the_original_segment_unpublished() {
     assert_eq!(channel.queue_snapshot().1, 0);
     assert_eq!(scope.accounted_bytes(), 0);
     assert!(scope.check_limit().is_err());
-    assert!(!channel.state.lock().unwrap().active_builder);
-    assert_eq!(channel.physical.segments.load(Ordering::Acquire), 0);
+    assert_eq!(channel.snapshot().data_positions, 0);
+    assert_eq!(unpublished, b"a");
 }
 
 #[test]
-fn governed_root_retained_growth_refuses_finishing_and_end_before_visibility() {
+fn governed_root_retained_growth_refuses_end_before_visibility() {
     use novarocks_execution_types::failure::{FailureProjection, ResourceScope};
     use std::alloc::{GlobalAlloc, Layout, System};
 
@@ -239,7 +232,7 @@ fn governed_root_retained_growth_refuses_finishing_and_end_before_visibility() {
     let layout = Layout::from_size_align(512, 8).unwrap();
     let backing = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
     assert!(!backing.is_null());
-    let refusal = channel.request_finish();
+    let refusal = channel.publish(&mut Vec::new(), Some(0));
     // The allocator was invoked with this identical layout and still
     // owns the pointer, whether publication accepted or refused it.
     unsafe { allocator.dealloc(backing, layout) };
@@ -257,11 +250,6 @@ fn governed_root_retained_growth_refuses_finishing_and_end_before_visibility() {
         scope.peak_bytes(),
         512 + novarocks_memory::attribution::ATTRIBUTION_TOKEN_BYTES as u64
     );
-    assert!(matches!(
-        channel.producer_state(),
-        RootProducerState::Accepting
-    ));
-    assert_eq!(channel.publish_end(), Err(RootChannelError::Producer));
     assert!(channel.snapshot().end_sequence.is_none());
     assert_eq!(scope.accounted_bytes(), 0);
     assert!(scope.check_limit().is_err());
@@ -272,23 +260,25 @@ async fn cumulative_ack_reopens_a_growing_queue_before_last_alias_exit() {
     let quantum = RootProfileV1::EMIT_BYTES_PER_TURN;
     let channel = with_watermark(facts(), 4 * quantum);
     channel.mark_node_execution_owned().unwrap();
-    let mut capacity = 0;
-    for byte in 1..=4 {
-        let mut builder = channel.try_segment().unwrap().unwrap();
-        builder.output_at(0).unwrap()[0] = byte;
-        capacity += builder.capacity_bytes();
-        channel.publish_segment(builder, 1, false).unwrap();
-        assert_eq!(channel.queued_bytes(), capacity);
-    }
-    assert!(channel.try_segment().unwrap().is_none());
+    let segment = |byte: u8| {
+        let mut bytes = Vec::with_capacity(quantum);
+        bytes.push(byte);
+        bytes
+    };
+    channel.publish(&mut segment(1), None).unwrap();
     let first = channel.read(&read(&channel, Some(1), 0)).await.unwrap();
-    for wanted in 2..=4 {
+    // Each segment is offered before the next one, so none is extended.
+    for sequence in 2..=4 {
+        assert!(channel.below_watermark());
+        channel.publish(&mut segment(sequence as u8), None).unwrap();
+        assert_eq!(channel.queued_bytes(), sequence as usize * quantum);
         let item = channel
-            .read(&read(&channel, Some(wanted), 0))
+            .read(&read(&channel, Some(sequence), 0))
             .await
             .unwrap();
-        assert_eq!(&data(&item).body()[..], &[wanted as u8]);
+        assert_eq!(&data(&item).body()[..], &[sequence as u8]);
     }
+    assert!(!channel.below_watermark());
     let missing = RootResultRead::try_new(
         channel.spec.task,
         channel.spec.contract.profile(),
@@ -311,26 +301,23 @@ async fn cumulative_ack_reopens_a_growing_queue_before_last_alias_exit() {
     assert_eq!(ack.apply_consumed().unwrap(), 3);
     assert_eq!(channel.queued_bytes(), quantum);
     assert_eq!(channel.snapshot().data_positions, 1);
-    assert_eq!(channel.physical.segments.load(Ordering::Acquire), 2);
     assert_eq!(&data(&first).body()[..], &[1]);
     drop(ack);
-    let mut builder = channel.try_segment().unwrap().unwrap();
-    builder.output_at(0).unwrap().fill(5);
-    builder.output_at(quantum).unwrap()[0] = 6;
-    let actual = builder.capacity_bytes();
+    assert!(channel.below_watermark());
+    let mut next = vec![5; quantum];
+    next.push(6);
+    let actual = next.capacity();
     let mut waiting = Box::pin(channel.read(&missing));
     std::future::poll_fn(|cx| {
         assert!(std::future::Future::poll(waiting.as_mut(), cx).is_pending());
         std::task::Poll::Ready(())
     })
     .await;
-    channel
-        .publish_segment(builder, quantum + 1, false)
-        .unwrap();
+    channel.publish(&mut next, None).unwrap();
     let last = waiting.await.unwrap();
     assert_eq!(data(&last).body()[quantum], 6);
     assert_eq!(channel.queued_bytes(), quantum + actual);
     drop((first, last));
     channel.close(RootRetentionClose::NodeExecutionReleased);
-    assert!(channel.physical_idle());
+    assert_eq!(channel.deliveries(), 0);
 }

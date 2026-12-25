@@ -50,7 +50,7 @@ pub(super) struct WaitSource {
 impl WaitSource {
     pub(super) fn new(ready: bool) -> Arc<Self> {
         Arc::new(Self {
-            event: Arc::new(Observable::try_bounded(1).unwrap()),
+            event: Arc::new(Observable::new()),
             ready: AtomicBool::new(ready),
             polls: AtomicUsize::new(0),
         })

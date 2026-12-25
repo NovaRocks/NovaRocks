@@ -910,7 +910,6 @@ impl WorkerTaskExecutionHost {
                     contract: Arc::clone(contract),
                 },
                 self.execution_runtime.sink_buffer_watermark(),
-                self.execution_runtime.execution_health(),
                 Some(memory),
             )
             .map_err(|error| execution_rejection(error.into_execution()))?;
@@ -2869,7 +2868,6 @@ pub(crate) mod tests {
         crate::worker_task_execution::tests::node_fixture::inspect_install(
             host.clone(),
             factory,
-            host.execution_runtime.execution_health(),
             descriptor,
             input,
             foreign_descriptor,
@@ -4792,7 +4790,6 @@ pub(crate) mod tests {
                 facts: host.inner.node_execution_facts.clone(),
             })),
             host.clone(),
-            host.inner.execution_runtime.execution_health(),
             1,
         );
         node.establish(node_execution);
@@ -5128,12 +5125,6 @@ pub(crate) mod tests {
             assert!(
                 matches!(delivered, Ok(Ok(true))),
                 "an already-claimed delivery must still see the original stop during retirement"
-            );
-            let health = host.inner.execution_runtime.execution_health();
-            assert!(
-                health.is_healthy(),
-                "the admitted delivery's stop report must preserve health: {:?}",
-                health.failure()
             );
         }
         drop(runtime_alias);
@@ -5477,7 +5468,6 @@ pub(crate) mod tests {
                 },
             )),
             host.clone(),
-            host.inner.execution_runtime.execution_health(),
             1,
         );
         node.establish(node_execution);
@@ -5577,7 +5567,6 @@ pub(crate) mod tests {
                     },
                 )),
                 counting.clone(),
-                counting.inner.execution_runtime.execution_health(),
                 1,
                 super::super::tests::node_fixture::observation_projection(),
             );
@@ -7082,7 +7071,6 @@ pub(crate) mod tests {
                     facts: facts.clone(),
                 }),
                 host.clone(),
-                host.execution_runtime.execution_health(),
                 descriptor,
                 TaskCreationInput::new(package_carrier(&package)),
             );

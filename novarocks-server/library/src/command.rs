@@ -73,7 +73,6 @@ fn memory_thread_roles() -> MemoryThreadRoles {
         };
         for name in [
             "driver",
-            "root_producer",
             "worker_host",
             "rpc",
             "management_http",

@@ -140,7 +140,6 @@ impl Root {
                 contract: Arc::new(RootOutputContract::new(RootProfileId::V1, output)),
             },
             watermark,
-            Arc::default(),
             binding,
         )
         .unwrap();

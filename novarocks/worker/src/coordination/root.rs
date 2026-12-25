@@ -21,7 +21,7 @@ use crate::{
     failure_reason::WorkerFailureReason,
     root_result_channel::{
         RootChannelError, RootChannelRead, RootDeliveries, RootOwnershipSnapshot,
-        RootResultChannel, RootResultDelivery,
+        RootResultChannel, RootResultDelivery, SealedSegments,
     },
 };
 use novarocks_execution_types::{
@@ -158,17 +158,23 @@ impl RootCustody {
     }
 }
 
-pub(crate) struct RootSeal(Arc<RootResultChannel>);
+/// One channel whose reads are sealed and whose segments await destruction.
+pub(crate) struct RootSeal {
+    channel: Arc<RootResultChannel>,
+    segments: SealedSegments,
+}
 impl RootSeal {
     fn begin(channel: &Arc<RootResultChannel>, reason: RootRetentionClose) -> Self {
-        channel.seal_reads(reason);
-        Self(channel.clone())
+        Self {
+            segments: channel.seal_reads(reason),
+            channel: channel.clone(),
+        }
     }
     pub fn task(&self) -> TaskIdentity {
-        self.0.spec().task
+        self.channel.spec().task
     }
     pub fn finish(self) {
-        self.0.finish_seal()
+        self.channel.finish_seal(self.segments)
     }
 }
 

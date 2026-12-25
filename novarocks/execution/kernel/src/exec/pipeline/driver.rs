@@ -2666,8 +2666,8 @@ mod terminal_signal_tests {
     }
 
     #[test]
-    fn one_bounded_subscription_covers_a_shared_data_and_control_source() {
-        let event = Arc::new(Observable::try_bounded(1).unwrap());
+    fn one_subscription_covers_a_shared_data_and_control_source() {
+        let event = Arc::new(Observable::new());
         let mut driver = Driver::new(
             1,
             vec![
@@ -2697,11 +2697,8 @@ mod terminal_signal_tests {
             assert!(Arc::ptr_eq(&data, &control));
             assert_eq!(data_generation, control_generation);
             assert!(
-                matches!(
-                    event.try_subscribe(Arc::new(|| {})),
-                    Err(crate::runtime::observable::ObservableCapacityError::CapacityExceeded)
-                ),
-                "the only bounded slot belongs to the shared cover"
+                event.live_registrations() == 1,
+                "the only registration belongs to the shared cover"
             );
             if let Some(old) = &original {
                 assert!(Arc::ptr_eq(old, &data));
@@ -2715,9 +2712,7 @@ mod terminal_signal_tests {
         event.notify_observers();
         assert!(target.generation() > before);
         drop(driver);
-        let _reclaimed = event
-            .try_subscribe(Arc::new(|| {}))
-            .expect("retirement returns the only bounded slot");
+        assert_eq!(event.live_registrations(), 0, "retirement unregisters");
     }
     #[test]
     fn control_runnable_schedules_owed_finish_without_source_input_or_control_data_work() {

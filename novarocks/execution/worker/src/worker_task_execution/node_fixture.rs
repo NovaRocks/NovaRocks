@@ -20,9 +20,7 @@
 //! The metadata fixture pauses the real preparation callback. Its weak view
 //! neither accepts a conclusion nor creates replacement preparation authority.
 
-use novarocks_execution::runtime::{
-    execution_health::ExecutionHealth, task::ExecutionFailure, task_control::TaskExecutionControl,
-};
+use novarocks_execution::runtime::{task::ExecutionFailure, task_control::TaskExecutionControl};
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, CancelReason, CancelTask, CodecOwnedContent,
     ConfidentialContent, ContentFingerprint, CreateTask, CredentialDomainId, CredentialEpoch,
@@ -99,14 +97,12 @@ impl RpcNodeFixture {
         backend: novarocks_cluster_types::WorkerProcessId,
         factory: Arc<dyn SharedHostFactory>,
         execution: Arc<dyn TaskPreparer>,
-        health: Arc<ExecutionHealth>,
         preparing: usize,
     ) -> Self {
         Self::start_observed(
             backend,
             factory,
             execution,
-            health,
             preparing,
             observation_projection(),
         )
@@ -115,9 +111,7 @@ impl RpcNodeFixture {
         backend: novarocks_cluster_types::WorkerProcessId,
         factory: Arc<dyn SharedHostFactory>,
         execution: Arc<dyn TaskPreparer>,
-        health: Arc<ExecutionHealth>,
         preparing: usize,
-
         observation: novarocks_worker::ObservationProjection,
     ) -> Self {
         let data = crate::execution_test_support::test_worker_runtime();
@@ -132,7 +126,6 @@ impl RpcNodeFixture {
                 novarocks_execution::runtime::termination::Termination::worker(
                     novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
                 ),
-                health,
                 #[cfg(novarocks_dev_controls)]
                 None,
                 #[cfg(novarocks_dev_controls)]
@@ -560,7 +553,6 @@ impl RpcNodePreparation {
             node_execution.worker_process_id(),
             factory,
             Arc::new(MetadataExecution(gates.clone())),
-            Arc::new(ExecutionHealth::default()),
             tasks.len(),
         ));
         node.establish_with(node_execution, contents);
@@ -821,7 +813,6 @@ impl TaskPreparer for InspectInstall {
 pub fn inspect_install(
     original: Arc<super::WorkerTaskExecutionHost>,
     factory: Arc<dyn SharedHostFactory>,
-    health: Arc<ExecutionHealth>,
     descriptor: TaskDescriptor,
     input: TaskCreationInput,
     foreign_descriptor: Option<TaskDescriptor>,
@@ -834,13 +825,7 @@ pub fn inspect_install(
         completed: AtomicBool::new(false),
         foreign_descriptor,
     });
-    let node = RpcNodeFixture::start(
-        task.worker_process_id(),
-        factory,
-        execution.clone(),
-        health,
-        1,
-    );
+    let node = RpcNodeFixture::start(task.worker_process_id(), factory, execution.clone(), 1);
     let node_execution = descriptor.node_execution();
     node.establish(node_execution);
     let result = node.create(
@@ -914,7 +899,6 @@ fn fact_bytes(fact: &Fact) -> Result<usize, ObservationProjectionError> {
 pub fn run_compiled(
     host: Arc<dyn FixtureFacts>,
     execution: Arc<dyn novarocks_worker::TaskPreparer>,
-    health: Arc<ExecutionHealth>,
     descriptor: TaskDescriptor,
     input: TaskCreationInput,
 ) {
@@ -925,7 +909,6 @@ pub fn run_compiled(
     let node = descriptor.node_execution();
     let ports = crate::task_execution_observation::worker_task_execution_ports(
         novarocks_execution::runtime::termination::Termination::worker(Duration::from_secs(5)),
-        health,
         None,
         None,
     );

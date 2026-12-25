@@ -1153,7 +1153,7 @@ pub(crate) mod test_support {
         pub(crate) fn with_slot(ready: bool, value_slot: SlotId) -> Arc<Self> {
             Arc::new(Self {
                 ready: AtomicBool::new(ready),
-                event: Arc::new(Observable::try_bounded(1).unwrap()),
+                event: Arc::new(Observable::new()),
                 tries: AtomicUsize::new(0),
                 drives: AtomicUsize::new(0),
                 finishes: AtomicUsize::new(0),
@@ -1525,8 +1525,8 @@ pub(crate) mod test_support {
         assert_eq!(first.finishes.load(Ordering::Acquire), 1);
         assert_eq!(second.finishes.load(Ordering::Acquire), 1);
         drop(fanout);
-        assert!(first.event.try_subscribe(Arc::new(|| {})).is_ok());
-        assert!(second.event.try_subscribe(Arc::new(|| {})).is_ok());
+        assert_eq!(first.event.live_registrations(), 0);
+        assert_eq!(second.event.live_registrations(), 0);
         assert_eq!(tracker.current(), 0);
     }
     #[test]

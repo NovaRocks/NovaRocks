@@ -55,7 +55,6 @@ impl TaskExecutionMetrics for RpcTaskExecutionPorts {
 /// Builds the role-local effects injected into the Worker task owner.
 pub fn worker_task_execution_ports(
     termination: novarocks_execution::runtime::termination::Termination,
-    execution_health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
     #[cfg(novarocks_dev_controls)] observations: Option<
         Arc<crate::test_observation_controls::WorkerObservationControls>,
     >,
@@ -69,7 +68,7 @@ pub fn worker_task_execution_ports(
     });
     let observer: Arc<dyn TaskProtocolObserver> = adapter.clone();
     let metrics: Arc<dyn TaskExecutionMetrics> = adapter;
-    let ports = TaskExecutionPorts::new(termination, observer, metrics, execution_health);
+    let ports = TaskExecutionPorts::new(termination, observer, metrics);
     #[cfg(novarocks_dev_controls)]
     let ports = match node_execution_observer {
         Some(observer) => ports.with_node_execution_observer(observer),

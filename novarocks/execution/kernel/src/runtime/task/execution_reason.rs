@@ -564,12 +564,7 @@ pub(crate) enum ExecutionReason {
     ValuesArrayBacking = 556,
     ValuesArrowAllocation = 557,
     InjectedCleanupFailure = 559,
-    ObserverBackingReservation = 560,
-    ObserverBackingLayout = 561,
-    ObserverBackingCapacity = 562,
-    ObserverInvalidCapacity = 563,
-    ObserverCapacityExceeded = 564,
-    ObserverBoundedRequired = 565,
+    // 560-565 retired with the bounded observable and must not be reused.
     TaskControlObservedStop = 566,
     TaskControlIdentityMismatch = 567,
     SplitPlanNodeMismatch = 568,

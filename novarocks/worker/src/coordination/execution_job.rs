@@ -140,7 +140,6 @@ impl ExecutionService {
         let control = Control::new(
             task,
             self.ports.local_activity().task(task),
-            self.ports.execution_health(),
             sender,
             self.queue.clone(),
             ids,

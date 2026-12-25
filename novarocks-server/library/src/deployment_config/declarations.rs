@@ -802,12 +802,6 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Milliseconds";
     Sidecar, "novarocks.runtime.query-control-task-update-rpc-timeout-ms", Fe, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
-    Sidecar, "novarocks.runtime.root-result-producer-positions", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
-    Sidecar, "novarocks.runtime.root-result-producer-stack-bytes", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Bytes";
-    Sidecar, "novarocks.runtime.root-result-producer-threads", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
-        "Count";
     Sidecar, "novarocks.runtime.runtime-filter-scan-wait-time-ms-override", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),
         "Milliseconds";
     Sidecar, "novarocks.runtime.runtime-filter-wait-timeout-ms-override", Be, Supported(Text), DerivedByOwner("Configured by the role runtime"),

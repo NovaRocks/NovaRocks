@@ -28,8 +28,7 @@ use crate::{
     },
 };
 use novarocks_execution::runtime::{
-    execution_health::ExecutionHealth, query_memory::QueryMemoryBinding,
-    task::io::RootResultWriteSpec,
+    query_memory::QueryMemoryBinding, task::io::RootResultWriteSpec,
 };
 use novarocks_execution_types::{
     StageId, TaskId, TaskState,
@@ -48,6 +47,9 @@ fn seconds(value: u64) -> MonotonicInstant {
     MonotonicInstant::from_origin(Duration::from_secs(value))
 }
 fn channel(memory: Option<&QueryMemoryBinding>) -> Arc<RootResultChannel> {
+    channel_with(32 << 20, memory)
+}
+fn channel_with(watermark: usize, memory: Option<&QueryMemoryBinding>) -> Arc<RootResultChannel> {
     RootResultChannel::try_open_with_memory(
         RootResultWriteSpec {
             task: task(1),
@@ -56,28 +58,17 @@ fn channel(memory: Option<&QueryMemoryBinding>) -> Arc<RootResultChannel> {
                 FrozenRootOutput::InternalFacts(InternalResultDomain::StatisticsArtifactV1),
             )),
         },
-        32 << 20,
-        Arc::new(ExecutionHealth::default()),
+        watermark,
         memory,
     )
     .unwrap()
 }
-fn publish(channel: &Arc<RootResultChannel>, body: &[u8], end: bool) {
-    let mut segment = channel.try_segment().unwrap().unwrap();
-    segment.output_at(0).unwrap()[..body.len()].copy_from_slice(body);
-    channel.publish_segment(segment, body.len(), end).unwrap();
-}
-/// Publish the given segments, the last one with the End.
-fn produce(channel: &Arc<RootResultChannel>, bodies: &[&[u8]]) {
-    let producer = channel.start_producer().unwrap();
-    for (index, body) in bodies.iter().enumerate() {
-        let last = index + 1 == bodies.len();
-        if last {
-            channel.request_finish().unwrap();
-        }
-        publish(channel, body, last);
-    }
-    assert!(producer.finish_encoder().is_none());
+/// One segment, or the last one together with the End. Tests that need two
+/// segments read the first one before they publish the second.
+fn publish(channel: &RootResultChannel, body: &[u8], end: bool) {
+    channel
+        .publish(&mut body.to_vec(), end.then_some(1))
+        .unwrap();
 }
 fn read_for(
     task: TaskIdentity,
@@ -151,13 +142,14 @@ async fn reads_and_acknowledgements_finish_while_the_node_writer_is_parked() {
     let root = channel(None);
     let mut fixture = Fixture::active_with(root.clone()).await;
     fixture.running().await;
-    produce(&root, &[b"one", b"two"]);
+    publish(&root, b"one", false);
     let control = control(&fixture);
     assert_eq!(fixture.writer.inbox.sender.snapshot().messages, 0);
 
     let first = begin(&control, &read(Some(1), 0)).unwrap();
     let first = first.read().await.unwrap();
     assert_eq!(data(&first).body().as_ref(), b"one");
+    publish(&root, b"two", true);
     let second = begin(&control, &read(Some(2), 1)).unwrap();
     assert_eq!(second.apply_consumed().unwrap(), 1);
     let second = second.read().await.unwrap();
@@ -208,11 +200,12 @@ async fn node_release_leaves_a_held_response_to_its_transport() {
     drop(memory);
     let mut fixture = Fixture::active_with(root.clone()).await;
     fixture.running().await;
-    produce(&root, &[b"held", b"never read"]);
-    succeed(&mut fixture).await;
+    publish(&root, b"held", false);
     let control = control(&fixture);
     let held = begin(&control, &read(Some(1), 0)).unwrap();
     let (reply, position) = held.read().await.unwrap().into_parts();
+    publish(&root, b"never read", true);
+    succeed(&mut fixture).await;
     let deliveries = || control.try_execution_quiescence_snapshot().unwrap();
     assert_eq!(deliveries().root_deliveries, 1);
     assert_eq!(deliveries().root_channels, 1);
@@ -370,10 +363,11 @@ async fn a_read_that_loses_to_the_seal_gets_the_sealed_prefix_before_and_after_r
     let root = channel(None);
     let mut fixture = Fixture::active_with(root.clone()).await;
     fixture.running().await;
-    produce(&root, &[b"one", b"two"]);
+    publish(&root, b"one", false);
     let control = control(&fixture);
     let first = begin(&control, &read(Some(1), 0)).unwrap().read().await;
     drop(first.unwrap());
+    publish(&root, b"two", true);
     let ack = begin(&control, &read(None, 1)).unwrap();
     assert_eq!(ack.apply_consumed().unwrap(), 1);
     drop(ack);
@@ -409,7 +403,7 @@ async fn retained_segments_stay_readable_long_after_the_task_finished() {
     let root = channel(None);
     let mut fixture = Fixture::active_with(root.clone()).await;
     fixture.running().await;
-    produce(&root, &[b"kept"]);
+    publish(&root, b"kept", true);
     succeed(&mut fixture).await;
     let control = control(&fixture);
     for _ in 0..6 {
@@ -433,15 +427,14 @@ async fn retained_segments_stay_readable_long_after_the_task_finished() {
 /// close the node. The same read must then report the applied frontier.
 #[tokio::test]
 async fn a_seal_during_acknowledgement_reports_the_applied_frontier() {
-    let root = channel(None);
+    let root = channel_with(1, None);
     let roots = Arc::new(RootCustody::default());
     let deliveries = RootDeliveries::default();
     assert!(roots.adopt(root.clone()).unwrap().is_none());
-    // The next segment is not there yet, so the read asks again after the ACK.
-    let _producer = root.start_producer().unwrap();
     publish(&root, b"one", false);
     let first = roots.begin(&read(Some(1), 0), None, &deliveries).unwrap();
     drop(first.read().await.unwrap());
+    assert!(!root.below_watermark());
     let sealing = roots.clone();
     let subscription = root.writable_observable().subscribe(Arc::new(move || {
         for seal in sealing.seal(RootRetentionClose::NodeExecutionReleased) {

@@ -25,8 +25,6 @@
 
 use std::sync::Arc;
 
-use novarocks_execution::runtime::execution_health::ExecutionHealth;
-
 use crate::{NodeExecutionLifecycleEvent, TaskProtocolEvent};
 
 /// Renders one already-classified Worker lifecycle fact.
@@ -56,7 +54,6 @@ pub struct TaskExecutionPorts {
     observer: Arc<dyn TaskProtocolObserver>,
     node_execution_observer: Option<Arc<dyn NodeExecutionLifecycleObserver>>,
     metrics: Arc<dyn TaskExecutionMetrics>,
-    execution_health: Arc<ExecutionHealth>,
 }
 
 impl TaskExecutionPorts {
@@ -64,14 +61,12 @@ impl TaskExecutionPorts {
         termination: novarocks_execution::runtime::termination::Termination,
         observer: Arc<dyn TaskProtocolObserver>,
         metrics: Arc<dyn TaskExecutionMetrics>,
-        execution_health: Arc<ExecutionHealth>,
     ) -> Self {
         Self {
             observer,
             activity: crate::WorkerLocalActivity::new(termination),
             node_execution_observer: None,
             metrics,
-            execution_health,
         }
     }
 
@@ -94,11 +89,6 @@ impl TaskExecutionPorts {
         if let Some(observer) = &self.node_execution_observer {
             observer.try_observe(event);
         }
-    }
-
-    /// The exact process health owner supplied by application composition.
-    pub fn execution_health(&self) -> Arc<ExecutionHealth> {
-        Arc::clone(&self.execution_health)
     }
 
     pub fn observe(&self, event: TaskProtocolEvent) {

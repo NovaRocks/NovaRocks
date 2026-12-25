@@ -109,7 +109,6 @@ fn a_prepared_root_rolls_back_without_its_driver_executor_and_frees_its_channel(
         manager.rpc_execution_resource_snapshot().active_fragments,
         0
     );
-    assert!(host.execution_runtime.execution_health().is_healthy());
 }
 
 #[test]

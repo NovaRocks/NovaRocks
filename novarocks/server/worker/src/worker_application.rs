@@ -473,7 +473,6 @@ fn compose_worker_application_services(
         novarocks_execution::runtime::termination::Termination::worker(termination_timeout);
     let execution_ports = worker_task_execution_ports(
         termination.clone(),
-        execution_runtime.execution_health(),
         #[cfg(novarocks_dev_controls)]
         test_session.and_then(|session| session.observation.clone()),
         #[cfg(novarocks_dev_controls)]

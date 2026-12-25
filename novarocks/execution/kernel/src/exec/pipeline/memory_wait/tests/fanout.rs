@@ -72,7 +72,7 @@ impl BranchProbe {
     fn new(reason: WaitReason, deadline: Option<DriverBlockDeadline>) -> Arc<Self> {
         Arc::new(Self {
             ready: AtomicBool::new(false),
-            event: Arc::new(Observable::try_bounded(1).unwrap()),
+            event: Arc::new(Observable::new()),
             pushes: AtomicUsize::new(0),
             consumed: AtomicUsize::new(0),
             reason,
@@ -264,7 +264,7 @@ fn fanout_keeps_the_memory_reason_and_an_independent_siblings_deadline() {
                 1
             }
         );
-        let _released = memory.event.try_subscribe(Arc::new(|| {})).unwrap();
+        assert_eq!(memory.event.live_registrations(), 0);
         input.release();
         assert!(wait.is_ready());
         let wait = assert_branch_wait(

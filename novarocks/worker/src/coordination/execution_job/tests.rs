@@ -23,10 +23,7 @@ use crate::{
     TaskProtocolEvent, TaskProtocolObserver, WorkerIngressBacking,
     coordination::{message::Inbox, preparation::Pool},
 };
-use novarocks_execution::runtime::{
-    execution_health::{ExecutionExitOrigin, ExecutionExitStage, ExecutionHealth},
-    termination::Termination,
-};
+use novarocks_execution::runtime::termination::Termination;
 use novarocks_execution_types::{
     AttemptId, CancelReason, ExchangeTopology, FragmentSinkKind, FrozenBytes, NodeExecutionRef,
     QueryExecutionId, QueryId, StageId, TaskConclusion, TaskDomainApplication, TaskDomainUpdate,
@@ -322,7 +319,6 @@ impl PreparedTask for Fake {
 
 struct Run {
     pool: Pool,
-    health: Arc<ExecutionHealth>,
     host: Arc<Host>,
     inbox: Inbox,
     execution: Execution,
@@ -336,12 +332,10 @@ impl Run {
             panic,
             ..Default::default()
         });
-        let health = Arc::new(ExecutionHealth::for_worker());
         let ports = Arc::new(TaskExecutionPorts::new(
             Termination::worker(Duration::from_secs(1)),
             host.clone(),
             host.clone(),
-            health.clone(),
         ));
         ports
             .local_activity()
@@ -381,7 +375,6 @@ impl Run {
         );
         Self {
             pool,
-            health,
             host,
             inbox,
             execution,
@@ -751,24 +744,4 @@ fn a_failed_preparation_is_submitted_before_its_rollback_waits() {
             [Stage::Preparing, Stage::Disposing]
         );
     });
-}
-
-#[tokio::test]
-async fn a_root_execution_fault_is_queued_when_it_happens() {
-    let mut run = Run::new(None, false);
-    run.host.prepare.release();
-    run.installed().await;
-    let origin = ExecutionExitOrigin::TaskWithoutPhase(run.execution.control.task);
-    let fact = ExecutionFault("producer turn panicked").failure_fact();
-    // No job step may stand between the fault and the node's queue: the
-    // producer's own end follows at once.
-    run.health
-        .report_unresolved(origin, ExecutionExitStage::Execution, fact);
-    run.inbox.mark_batch();
-    assert!(matches!(
-        run.inbox.next_in_batch(),
-        Some(NodeMessage::Proposals { .. })
-    ));
-    run.stop();
-    finish_job(run, 0).await;
 }

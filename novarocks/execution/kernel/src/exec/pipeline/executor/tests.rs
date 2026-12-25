@@ -1121,7 +1121,7 @@ fn check_start_without_activation(refuse: bool) {
 #[test]
 fn running_pipeline_cancel_wakes_local_driver_and_drains() {
     let runtime_state = test_runtime_state();
-    let observable = Arc::new(Observable::try_bounded(1).unwrap());
+    let observable = Arc::new(Observable::new());
     let ready = Arc::new(AtomicBool::new(false));
     let exits = ExitReasons::default();
     let driver = Driver::new(
@@ -1153,12 +1153,10 @@ fn running_pipeline_cancel_wakes_local_driver_and_drains() {
         running.conclusion(),
         runtime_state.error()
     );
-    assert!(
-        matches!(
-            observable.try_subscribe(Arc::new(|| {})),
-            Err(crate::runtime::observable::ObservableCapacityError::CapacityExceeded)
-        ),
-        "the parked driver owns the source's only scoped wake slot"
+    assert_eq!(
+        observable.live_registrations(),
+        1,
+        "the parked driver owns the source's only wake"
     );
 
     running.cancel(crate::runtime::task::TaskCancelDetail::new(
@@ -1174,9 +1172,7 @@ fn running_pipeline_cancel_wakes_local_driver_and_drains() {
         [ExitReason::Canceled],
         "an externally cancelled parked driver must cancel its operators before drop"
     );
-    let _released = observable
-        .try_subscribe(Arc::new(|| {}))
-        .expect("actual driver exit releases the source slot");
+    assert_eq!(observable.live_registrations(), 0, "the driver exited");
 }
 
 #[test]
@@ -1210,7 +1206,7 @@ fn assert_query_deadline_wakes_driver(replay: bool, carries_session_run_time: bo
         None,
         None,
     ));
-    let observable = Arc::new(Observable::try_bounded(1).unwrap());
+    let observable = Arc::new(Observable::new());
     let ready = Arc::new(AtomicBool::new(false));
     let exits = ExitReasons::default();
     let driver = Driver::new(
@@ -1242,12 +1238,10 @@ fn assert_query_deadline_wakes_driver(replay: bool, carries_session_run_time: bo
         running.conclusion(),
         runtime_state.error()
     );
-    assert!(
-        matches!(
-            observable.try_subscribe(Arc::new(|| {})),
-            Err(crate::runtime::observable::ObservableCapacityError::CapacityExceeded)
-        ),
-        "the parked driver owns the source's only scoped wake slot"
+    assert_eq!(
+        observable.live_registrations(),
+        1,
+        "the parked driver owns the source's only wake"
     );
 
     if replay {
@@ -1284,9 +1278,7 @@ fn assert_query_deadline_wakes_driver(replay: bool, carries_session_run_time: bo
         !schedule_state.is_in_blocked(),
         "timeout join must return only after the parked driver drains"
     );
-    let _released = observable
-        .try_subscribe(Arc::new(|| {}))
-        .expect("timeout drain releases the source slot");
+    assert_eq!(observable.live_registrations(), 0, "the driver drained");
 }
 
 #[test]

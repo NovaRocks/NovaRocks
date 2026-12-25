@@ -22,24 +22,21 @@
 use bytes::Bytes;
 use std::collections::VecDeque;
 use std::num::NonZeroU64;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, TryLockError, Weak};
+#[cfg(novarocks_dev_controls)]
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, TryLockError};
 
-use novarocks_execution::runtime::execution_health::{
-    ExecutionExitOrigin, ExecutionExitStage, ExecutionHealth,
-};
-use novarocks_execution::runtime::observable::{BoundedNotification, Observable};
+use novarocks_execution::runtime::observable::Observable;
 use novarocks_execution::runtime::query_memory::QueryMemoryBinding;
+use novarocks_execution::runtime::task::io::RootResultWriteSpec;
 use novarocks_execution::runtime::task::io::buffer_pressure::BufferPressure;
-use novarocks_execution::runtime::task::io::{
-    RootFailureObservation, RootProducerState, RootResultWriteSpec,
-};
 use novarocks_execution_types::ordered_retained_stream::{
     OfferOutcome, OrderedRetainedStream, RetainedItemKind, RetainedStreamSnapshot, StreamError,
 };
 /// One read in flight plus the response still retained by the transport.
 pub const ROOT_LIVE_SEND_HOLDERS: u64 = 2;
-use novarocks_execution_types::root_lifetime::{RootResultLifetime, RootRetentionClose};
+use novarocks_execution_types::root_lifetime::RootRetentionClose;
 use novarocks_execution_types::root_result::{
     RootReadOutcome, RootResultData, RootResultEnd, RootResultRead, RootResultReply,
 };
@@ -47,15 +44,12 @@ use novarocks_memory::MemoryTrackingContext;
 use novarocks_result_types::{RootOutputKind, RootProfileV1};
 use tokio::sync::Notify;
 
-/// Read-only root ownership observations. Logical fields share the channel
-/// lock; physical fields are independent atomic samples, not a settlement
-/// receipt or a count of third-party allocations.
+/// Root ownership at one moment, read under the channel lock. A response the
+/// transport is still writing appears in `deliveries` only.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct RootOwnershipSnapshot {
     pub channels: usize,
     pub terminal_task_records: usize,
-    pub producers_running: usize,
-    pub producers_exited: usize,
     pub ends_published: usize,
     pub ends_acknowledged: usize,
     pub sealed: usize,
@@ -91,10 +85,6 @@ impl RootOwnershipSnapshot {
         self.terminal_task_records = self
             .terminal_task_records
             .checked_add(other.terminal_task_records)?;
-        self.producers_running = self
-            .producers_running
-            .checked_add(other.producers_running)?;
-        self.producers_exited = self.producers_exited.checked_add(other.producers_exited)?;
         self.ends_published = self.ends_published.checked_add(other.ends_published)?;
         self.ends_acknowledged = self
             .ends_acknowledged
@@ -119,62 +109,43 @@ pub enum RootChannelError {
     UnknownRoot,
     Closed,
     Capacity(RootCapacityRefusal),
-
     Backing(novarocks_execution_types::failure::SharedFailureCause),
-    Observable(novarocks_execution::runtime::observable::ObservableCapacityError),
     Execution(novarocks_execution::runtime::task::ExecutionFailure),
     Record(novarocks_execution_types::root_result::RootResultError),
-    Lifetime(novarocks_execution_types::root_lifetime::RootLifetimeError),
-    ForeignBuilder,
-
-    Producer,
     Payload,
     Stream(StreamError),
 }
 #[derive(Debug)]
-enum RootProducerFailure {
-    RowCount { committed: u64, requested: u64 },
-    ExitedWithoutEnd,
+struct RootRowCountOverflow {
+    committed: u64,
+    requested: u64,
 }
-impl std::fmt::Display for RootProducerFailure {
+impl std::fmt::Display for RootRowCountOverflow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::RowCount {
-                committed,
-                requested,
-            } => write!(
-                f,
-                "root output row count exceeds its u64 carrier: {committed} + {requested}"
-            ),
-            Self::ExitedWithoutEnd => f.write_str("root producer exited without publishing End"),
-        }
+        write!(
+            f,
+            "root output row count exceeds its u64 carrier: {} + {}",
+            self.committed, self.requested
+        )
     }
 }
-impl std::error::Error for RootProducerFailure {}
-impl novarocks_execution_types::failure::FailureProjection for RootProducerFailure {
+impl std::error::Error for RootRowCountOverflow {}
+impl novarocks_execution_types::failure::FailureProjection for RootRowCountOverflow {
     fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use crate::failure_reason::WorkerFailureReason as R;
         use novarocks_execution_types::failure::*;
-        match self {
-            Self::RowCount {
-                committed,
-                requested,
-            } => FailureFact::new(FailureClass::Representation, R::RootOutputRowCount.reason())
-                .with_representation(RepresentationFacts {
-                    boundary: RepresentationBoundary::MinimumUnit,
-                    layout: RepresentationLayout {
-                        domain: domain::WORKER,
-                        code: std::num::NonZeroU16::new(1).unwrap(),
-                    },
-                    required: u64::try_from(u128::from(*committed) + u128::from(*requested)).ok(),
-                    extent_limit: Some(u64::MAX),
-                    representable_prefix: None,
-                }),
-            Self::ExitedWithoutEnd => FailureFact::new(
-                FailureClass::Invariant,
-                R::RootProducerExitedWithoutEnd.reason(),
-            ),
-        }
+        FailureFact::new(FailureClass::Representation, R::RootOutputRowCount.reason())
+            .with_representation(RepresentationFacts {
+                boundary: RepresentationBoundary::MinimumUnit,
+                layout: RepresentationLayout {
+                    domain: domain::WORKER,
+                    code: std::num::NonZeroU16::new(1).unwrap(),
+                },
+                required: u64::try_from(u128::from(self.committed) + u128::from(self.requested))
+                    .ok(),
+                extent_limit: Some(u64::MAX),
+                representable_prefix: None,
+            })
     }
 }
 
@@ -192,10 +163,8 @@ impl std::error::Error for RootChannelError {
             Self::Stream(cause) => Some(cause),
             Self::Capacity(cause) => Some(cause),
             Self::Backing(cause) => Some(cause),
-            Self::Observable(cause) => Some(cause),
             Self::Execution(cause) => Some(cause),
             Self::Record(cause) => Some(cause),
-            Self::Lifetime(cause) => Some(cause),
             _ => None,
         }
     }
@@ -208,17 +177,12 @@ impl novarocks_execution_types::failure::FailureProjection for RootChannelError 
             Self::Stream(cause) => return cause.failure_fact(),
             Self::Capacity(cause) => return cause.failure_fact(),
             Self::Backing(cause) => return cause.failure_fact(),
-            Self::Observable(cause) => return cause.failure_fact(),
             Self::Execution(cause) => return cause.failure_fact(),
             Self::Record(cause) => return cause.failure_fact(),
-            Self::Lifetime(cause) => return cause.failure_fact(),
             Self::Closed => return FailureFact::stop_observation(R::RootChannelClosed.reason()),
             Self::Identity => (FailureClass::Data, R::RootReadIdentity),
             Self::UnknownRoot => (FailureClass::Data, R::RootReadUnknown),
-            Self::Producer => (FailureClass::Invariant, R::RootProducerContract),
             Self::Payload => (FailureClass::Invariant, R::RootPayloadContract),
-
-            Self::ForeignBuilder => (FailureClass::Invariant, R::RootForeignBuilder),
         };
         FailureFact::new(class, reason.reason())
     }
@@ -237,7 +201,7 @@ impl RootChannelError {
     pub fn row_count(committed: u64, requested: u64) -> Self {
         Self::Execution(
             novarocks_execution::runtime::task::ExecutionFailure::from_domain(
-                RootProducerFailure::RowCount {
+                RootRowCountOverflow {
                     committed,
                     requested,
                 },
@@ -379,384 +343,6 @@ impl From<StreamError> for RootChannelError {
     }
 }
 
-const ROOT_WRITABLE_ENTRIES: usize = 2;
-const ROOT_NOTIFICATION_PHASES: usize = 2 + 4 * ROOT_WRITABLE_ENTRIES;
-type RootMetadataPanic = Box<dyn std::any::Any + Send + 'static>;
-#[derive(Clone, Copy, Default, Eq, PartialEq)]
-enum RootMetadataPhase {
-    #[default]
-    NotStarted,
-    Started,
-    Exited,
-    Unresolved,
-}
-#[derive(Default)]
-struct RootMetadataFault {
-    primary: Option<std::mem::ManuallyDrop<RootMetadataPanic>>,
-    secondary: Option<std::mem::ManuallyDrop<RootMetadataPanic>>,
-}
-struct RootNotificationWork {
-    batch: BoundedNotification<ROOT_WRITABLE_ENTRIES>,
-    phases: [RootMetadataPhase; ROOT_NOTIFICATION_PHASES],
-    faults: [RootMetadataFault; ROOT_NOTIFICATION_PHASES],
-    failed: bool,
-}
-impl Default for RootNotificationWork {
-    fn default() -> Self {
-        Self {
-            batch: BoundedNotification::new(),
-            phases: [RootMetadataPhase::NotStarted; ROOT_NOTIFICATION_PHASES],
-            faults: std::array::from_fn(|_| RootMetadataFault::default()),
-            failed: false,
-        }
-    }
-}
-impl RootNotificationWork {
-    fn run(
-        &mut self,
-        owner: &PhysicalOwners,
-        phase: usize,
-        action: impl FnOnce(&mut BoundedNotification<ROOT_WRITABLE_ENTRIES>),
-    ) -> bool {
-        if self.phases[phase] != RootMetadataPhase::NotStarted {
-            return false;
-        }
-        self.phases[phase] = RootMetadataPhase::Started;
-        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| action(&mut self.batch))) {
-            Ok(()) => {
-                self.phases[phase] = RootMetadataPhase::Exited;
-                true
-            }
-            Err(payload) => {
-                self.phases[phase] = RootMetadataPhase::Unresolved;
-                self.failed = true;
-                // Save the original opaque before publishing neutral health or
-                // attempting its one foreign destructor. It never enters Task.
-                self.faults[phase].primary = Some(std::mem::ManuallyDrop::new(payload));
-                owner.report_metadata_fault(false);
-                let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-                    std::mem::ManuallyDrop::drop(self.faults[phase].primary.as_mut().unwrap());
-                }));
-                // A destructor that unwound leaves an invalid shell, never an
-                // object which may be moved out or implicitly destroyed again.
-                unsafe { std::ptr::write(&mut self.faults[phase].primary, None) };
-                if let Err(secondary) = result {
-                    self.faults[phase].secondary = Some(std::mem::ManuallyDrop::new(secondary));
-                }
-                false
-            }
-        }
-    }
-    fn notify(&mut self, owner: &PhysicalOwners) {
-        self.run(owner, 0, |_| owner.changed.notify_waiters());
-        let mut snapshot_valid = true;
-        self.run(owner, 1, |batch| {
-            if owner.writable.snapshot_bounded_notification(batch).is_err() {
-                snapshot_valid = false;
-            }
-        });
-        if !snapshot_valid {
-            self.phases[1] = RootMetadataPhase::Unresolved;
-            self.failed = true;
-            owner.report_metadata_fault(true);
-        }
-        for index in 0..ROOT_WRITABLE_ENTRIES {
-            if !self.batch.occupied(index) {
-                continue;
-            }
-            let base = 2 + 4 * index;
-            self.run(owner, base, |batch| batch.invoke(index));
-            // Call unwind does not invalidate its still-owned callback. Its
-            // captured owners are independently destroyed exactly once.
-            if !self.run(owner, base + 1, |batch| batch.drop_callback(index)) {
-                continue;
-            }
-            // A callback destructor unknown must keep its original registration
-            // position and backing; another entry remains independently safe.
-            if !self.run(owner, base + 2, |batch| batch.drop_registration(index)) {
-                continue;
-            }
-            self.run(owner, base + 3, |batch| batch.drop_retained_owner(index));
-        }
-        if !self.failed {
-            self.batch.reset_after_exit();
-            self.phases.fill(RootMetadataPhase::NotStarted);
-        }
-    }
-}
-struct RootWritableNotification {
-    work: Option<RootNotificationWork>,
-    failed: bool,
-    self_pin: Option<Arc<PhysicalOwners>>,
-    running: bool,
-    pending: bool,
-}
-impl Default for RootWritableNotification {
-    fn default() -> Self {
-        Self {
-            work: Some(RootNotificationWork::default()),
-            failed: false,
-            self_pin: None,
-            running: false,
-            pending: false,
-        }
-    }
-}
-/// One synchronous borrower of the channel's existing finite notification
-/// storage. Drop only returns inert ManuallyDrop fields to that original slot.
-/// It never invokes a callback, disposes opaque, or drops a foreign holder.
-struct RootNotificationRun {
-    owner: Arc<PhysicalOwners>,
-    work: Option<RootNotificationWork>,
-    completed: bool,
-}
-impl Drop for RootNotificationRun {
-    fn drop(&mut self) {
-        let failed = !self.completed || self.work.as_ref().is_some_and(|work| work.failed);
-        {
-            let mut slot = self
-                .owner
-                .notification
-                .lock()
-                .unwrap_or_else(|p| p.into_inner());
-            slot.failed |= failed;
-            slot.work = self.work.take();
-            if failed {
-                slot.running = false;
-                // Unknown foreign work retains its original self pin and
-                // physical notification position.
-            }
-        }
-        if !self.completed {
-            self.owner.report_metadata_fault(true);
-        }
-        // Healthy per-pass return does not release notification ownership:
-        // pending work is decided by the same gate before the final release.
-    }
-}
-
-struct PhysicalOwners {
-    task: novarocks_execution_types::TaskIdentity,
-    health: Arc<ExecutionHealth>,
-    notification: Mutex<RootWritableNotification>,
-    metadata_notification_held: AtomicBool,
-    // One fixed driver I/O wake; it owns no Root read or physical-exit proof.
-    exit_waker: OnceLock<std::task::Waker>,
-    // Canonical producer facts live with the original physical exit record,
-    // so an output observer never infers exit from a dead channel Weak.
-    producer_started: AtomicBool,
-    producer_exited: AtomicBool,
-    closed: AtomicBool,
-    seal_in_progress: AtomicBool,
-    segments: AtomicUsize,
-    deliveries: AtomicUsize,
-
-    producer_holders: AtomicUsize,
-    changed: Notify,
-    writable: Arc<Observable>,
-    memory: Option<MemoryTrackingContext>,
-
-    #[cfg(test)]
-    test_checkpoint: OnceLock<Arc<dyn Fn(RootNotificationTestPoint) + Send + Sync>>,
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum RootNotificationTestPoint {
-    OwnerExitCommitted,
-    NotificationPassReturned,
-}
-
-/// Physical lifetime of the producer and its readiness callbacks. A blocked
-/// destructor must keep the original NodeExecution alive after producer exit.
-#[must_use]
-pub struct RootProducerHolder(Arc<PhysicalOwners>);
-impl Drop for RootProducerHolder {
-    fn drop(&mut self) {
-        self.0.exit_and_wake(|| {
-            self.0.producer_holders.fetch_sub(1, Ordering::AcqRel);
-        });
-    }
-}
-impl PhysicalOwners {
-    fn report_metadata_fault(&self, invariant: bool) {
-        use crate::failure_reason::WorkerFailureReason as R;
-        use novarocks_execution_types::failure::{FailureClass, FailureFact};
-        self.health.report_unresolved(
-            ExecutionExitOrigin::Task {
-                identity: self.task,
-                phase: novarocks_execution_types::TaskFailurePhase::Execution,
-            },
-            ExecutionExitStage::Cleanup,
-            FailureFact::new(
-                if invariant {
-                    FailureClass::Invariant
-                } else {
-                    FailureClass::Unexpected
-                },
-                if invariant {
-                    R::RootMetadataNotificationInvariant.reason()
-                } else {
-                    R::RootMetadataNotification.reason()
-                },
-            ),
-        );
-    }
-    // Only private, inert owner-counter/state mutations may run under this
-    // gate. No callback, payload destruction, or foreign owner Drop runs here.
-    fn arm_notification_locked(self: &Arc<Self>, slot: &mut RootWritableNotification) -> bool {
-        if slot.failed {
-            return false;
-        }
-        slot.pending = true;
-        if slot.running {
-            return false;
-        }
-        slot.running = true;
-        self.metadata_notification_held
-            .store(true, Ordering::Release);
-        slot.self_pin = Some(self.clone());
-        true
-    }
-    fn arm_exit(self: &Arc<Self>, exit: impl FnOnce()) -> bool {
-        let mut slot = self.notification.lock().unwrap_or_else(|p| p.into_inner());
-        let drive = self.arm_notification_locked(&mut slot);
-        // The physical owner cannot disappear before notification ownership
-        // has been installed, nor can a drainer consume this handoff first.
-        exit();
-        drive
-    }
-    fn exit_and_wake(self: &Arc<Self>, exit: impl FnOnce()) {
-        let drive = self.arm_exit(exit);
-        #[cfg(test)]
-        self.checkpoint(RootNotificationTestPoint::OwnerExitCommitted);
-        if drive {
-            self.drain_notifications();
-        }
-    }
-    #[cfg(test)]
-    fn checkpoint(&self, point: RootNotificationTestPoint) {
-        if let Some(checkpoint) = self.test_checkpoint.get() {
-            checkpoint(point);
-        }
-    }
-    fn wake(self: &Arc<Self>) {
-        let drive = {
-            let mut slot = self.notification.lock().unwrap_or_else(|p| p.into_inner());
-            self.arm_notification_locked(&mut slot)
-        };
-        if drive {
-            self.drain_notifications();
-        }
-    }
-    fn drain_notifications(self: &Arc<Self>) {
-        loop {
-            let work = {
-                let mut slot = self.notification.lock().unwrap_or_else(|p| p.into_inner());
-                if slot.failed {
-                    slot.running = false;
-                    return;
-                }
-                slot.pending = false;
-                slot.work.take()
-            };
-            let mut run = RootNotificationRun {
-                owner: self.clone(),
-                work,
-                completed: false,
-            };
-            if let Some(work) = run.work.as_mut() {
-                work.notify(self);
-            } else {
-                self.report_metadata_fault(true);
-            }
-            let failed = run.work.as_ref().is_none_or(|work| work.failed);
-            run.completed = run.work.is_some();
-            drop(run);
-            #[cfg(test)]
-            self.checkpoint(RootNotificationTestPoint::NotificationPassReturned);
-            if failed {
-                return;
-            }
-            let pin = {
-                let mut slot = self.notification.lock().unwrap_or_else(|p| p.into_inner());
-                if slot.pending {
-                    // One continuous physical owner covers every coalesced
-                    // pass. There is no idle gap between callbacks.
-                    continue;
-                }
-                slot.running = false;
-                self.metadata_notification_held
-                    .store(false, Ordering::Release);
-                slot.self_pin.take()
-            };
-            // This method still strongly owns PhysicalOwners, so releasing
-            // its healthy pin cannot run its final destructor under the gate.
-            drop(pin);
-            if let Some(waker) = self.exit_waker.get() {
-                waker.wake_by_ref();
-            }
-            return;
-        }
-    }
-}
-struct PhysicalSegmentPosition(Arc<PhysicalOwners>);
-impl Drop for PhysicalSegmentPosition {
-    fn drop(&mut self) {
-        self.0.exit_and_wake(|| {
-            self.0.segments.fetch_sub(1, Ordering::AcqRel);
-        });
-    }
-}
-
-/// The actual vector follows its last alias, independently of queue occupancy.
-pub struct RootSegmentBuilder {
-    backing: Vec<u8>,
-    active: ActiveBuilderPosition,
-    position: PhysicalSegmentPosition,
-}
-impl RootSegmentBuilder {
-    pub fn output_at(&mut self, offset: usize) -> Result<&mut [u8], RootChannelError> {
-        if offset > self.backing.len() || offset >= RootProfileV1::SEGMENT_BYTES {
-            return Err(RootChannelError::Payload);
-        }
-        let end = offset
-            .checked_add(RootProfileV1::EMIT_BYTES_PER_TURN)
-            .ok_or(RootChannelError::Payload)?
-            .min(RootProfileV1::SEGMENT_BYTES);
-        if self.backing.len() < end {
-            self.reserve_output(end)?;
-            self.backing.resize(end, 0);
-        }
-        Ok(&mut self.backing[offset..end])
-    }
-    fn reserve_output(&mut self, end: usize) -> Result<(), RootChannelError> {
-        self.backing
-            .try_reserve(end - self.backing.len())
-            .map_err(|source| {
-                RootChannelError::reserve_backing(
-                    "segment",
-                    novarocks_execution_types::failure::ResourceDimension::Bytes,
-                    end,
-                    source,
-                )
-            })
-    }
-    pub fn capacity_bytes(&self) -> usize {
-        self.backing.capacity()
-    }
-}
-
-struct ActiveBuilderPosition(Option<Weak<RootResultChannel>>);
-impl Drop for ActiveBuilderPosition {
-    fn drop(&mut self) {
-        if let Some(channel) = self.0.take().and_then(|channel| channel.upgrade()) {
-            channel.state.lock().unwrap().active_builder = false;
-            channel.physical.wake();
-        }
-    }
-}
-
 /// One retained segment. The newest one stays open until a reader is offered
 /// it, so that small batches nobody has read yet share one segment.
 struct QueuedData {
@@ -787,18 +373,17 @@ impl QueuedData {
 struct ChannelState {
     stream: OrderedRetainedStream,
     payloads: VecDeque<QueuedData>,
-    retiring_payloads: Option<VecDeque<QueuedData>>,
+    /// Actual allocations of the segments nobody acknowledged yet.
     queued_bytes: usize,
+    /// Why the Sink last parked, for the gauges only.
     output_blocked: bool,
     pool_blocked: bool,
-    lifetime: RootResultLifetime,
-    node_execution_owned: bool,
-    finishing: bool,
-    failed: Option<RootFailureObservation>,
+    end: Option<RootResultEnd>,
+    /// The node execution owns this channel. It is no readable route before.
+    adopted: bool,
     /// The writer is gone. Published segments stay readable.
     stopped: bool,
-    output_rows: u64,
-    active_builder: bool,
+    closed: Option<RootRetentionClose>,
 }
 
 struct Retirement {
@@ -859,33 +444,10 @@ impl ChannelState {
     }
 }
 
-/// Observe the original channel without retaining a segment or send position.
-pub struct RootPhysicalExitObservation {
-    original: Arc<PhysicalOwners>,
-}
-impl RootPhysicalExitObservation {
-    pub fn identity(&self) -> novarocks_execution_types::TaskIdentity {
-        self.original.task
-    }
-    pub fn belongs_to(&self, channel: &RootResultChannel) -> bool {
-        Arc::ptr_eq(&self.original, &channel.physical)
-    }
-    /// A sealed source cannot admit a later producer/read. Every condition is
-    /// an actual original owner observation, including after the channel exits.
-    pub fn output_exited(&self) -> bool {
-        self.original.closed.load(Ordering::Acquire)
-            && !self.original.seal_in_progress.load(Ordering::Acquire)
-            && (!self.original.producer_started.load(Ordering::Acquire)
-                || self.original.producer_exited.load(Ordering::Acquire))
-            && self.original.segments.load(Ordering::Acquire) == 0
-            && self.original.deliveries.load(Ordering::Acquire) == 0
-            && self.original.producer_holders.load(Ordering::Acquire) == 0
-            && !self
-                .original
-                .metadata_notification_held
-                .load(Ordering::Acquire)
-    }
-}
+/// Segments detached by a seal. The holder destroys them outside every lock
+/// and then wakes whoever waited on the channel.
+#[must_use = "finish_seal destroys the segments and wakes the waiters"]
+pub struct SealedSegments(Option<VecDeque<QueuedData>>);
 
 pub struct RootResultChannel {
     #[cfg(novarocks_dev_controls)]
@@ -895,7 +457,13 @@ pub struct RootResultChannel {
     )>,
     spec: RootResultWriteSpec,
     pressure: BufferPressure,
-    physical: Arc<PhysicalOwners>,
+    memory: Option<MemoryTrackingContext>,
+    /// Wakes the Sink: an acknowledged prefix, a recovered pool or a seal.
+    writable: Arc<Observable>,
+    /// Wakes waiting reads: new content, the end of production or a seal.
+    changed: Notify,
+    /// Responses of this channel the transport still holds.
+    positions: AtomicUsize,
     state: Mutex<ChannelState>,
 }
 impl RootResultChannel {
@@ -933,21 +501,15 @@ impl RootResultChannel {
             q.high(),q.low(),execution.attempt_id().get(),task.worker_process_id(),task.stage_id().get(),task.task_id().get(),at.saturating_duration_since(*origin).as_nanos(),self.watermark()));
     }
 
-    // One installed producer bridge and one scoped host observer. Driver
-    // readiness lives in the separate RootInputAuthority registry.
-    const WRITABLE_CALLBACK_CAPACITY: usize = ROOT_WRITABLE_ENTRIES;
-
     pub fn try_open(
         spec: RootResultWriteSpec,
         watermark: usize,
-        health: Arc<ExecutionHealth>,
     ) -> Result<Arc<Self>, RootChannelError> {
-        Self::try_open_with_memory(spec, watermark, health, None)
+        Self::try_open_with_memory(spec, watermark, None)
     }
     pub fn try_open_with_memory(
         spec: RootResultWriteSpec,
         watermark: usize,
-        health: Arc<ExecutionHealth>,
         binding: Option<&QueryMemoryBinding>,
     ) -> Result<Arc<Self>, RootChannelError> {
         if binding.is_some_and(|binding| binding.execution() != spec.task.query_execution_id()) {
@@ -960,71 +522,38 @@ impl RootResultChannel {
             .map_err(RootChannelError::coverage)?;
         let source = memory.clone();
         let create = move || {
-            let stream = OrderedRetainedStream::new();
-            let payloads = VecDeque::new();
-            let physical = Arc::new(PhysicalOwners {
-                task: spec.task,
-                health,
-                notification: Mutex::new(RootWritableNotification::default()),
-                metadata_notification_held: AtomicBool::new(false),
-                exit_waker: OnceLock::new(),
-                producer_started: AtomicBool::new(false),
-                producer_exited: AtomicBool::new(false),
-                closed: AtomicBool::new(false),
-                seal_in_progress: AtomicBool::new(false),
-                segments: AtomicUsize::new(0),
-                deliveries: AtomicUsize::new(0),
-
-                producer_holders: AtomicUsize::new(0),
-                changed: Notify::new(),
-                writable: Arc::new(
-                    Observable::try_bounded(Self::WRITABLE_CALLBACK_CAPACITY)
-                        .map_err(RootChannelError::Observable)?,
-                ),
-                memory,
-
-                #[cfg(test)]
-                test_checkpoint: OnceLock::new(),
-            });
-
-            drop(physical.notification.lock().unwrap());
-            let channel = Arc::new(Self {
+            Arc::new(Self {
                 #[cfg(novarocks_dev_controls)]
                 progress: OnceLock::new(),
+                spec,
+                pressure: BufferPressure::new(watermark),
+                memory,
+                writable: Arc::new(Observable::new()),
+                changed: Notify::new(),
+                positions: AtomicUsize::new(0),
                 state: Mutex::new(ChannelState {
-                    lifetime: RootResultLifetime::new(spec.task),
-                    stream,
-                    payloads,
-                    retiring_payloads: None,
+                    stream: OrderedRetainedStream::new(),
+                    payloads: VecDeque::new(),
                     queued_bytes: 0,
                     output_blocked: false,
                     pool_blocked: false,
-                    node_execution_owned: false,
-                    finishing: false,
-                    failed: None,
+                    end: None,
+                    adopted: false,
                     stopped: false,
-                    output_rows: 0,
-                    active_builder: false,
+                    closed: None,
                 }),
-                spec,
-                pressure: BufferPressure::new(watermark),
-                physical,
-            });
-            // Initialize Darwin's lazy mutex before this Arc can be shared. A
-            // racing first lock would temporarily allocate multiple candidates.
-            drop(channel.state.lock().unwrap());
-            Ok(channel)
+            })
         };
         match source {
-            Some(origin) => origin.run(create).map_err(RootChannelError::coverage)?,
-            None => create(),
+            Some(origin) => origin.run(create).map_err(RootChannelError::coverage),
+            None => Ok(create()),
         }
     }
     pub fn spec(&self) -> &RootResultWriteSpec {
         &self.spec
     }
     pub fn memory_context(&self) -> Option<&MemoryTrackingContext> {
-        self.physical.memory.as_ref()
+        self.memory.as_ref()
     }
 
     fn run_owned<T>(&self, create: impl FnOnce() -> T) -> Result<T, RootChannelError> {
@@ -1032,16 +561,6 @@ impl RootResultChannel {
             Some(scope) => scope.run(create).map_err(RootChannelError::coverage),
             None => Ok(create()),
         }
-    }
-
-    /// Checks the Root lifetime and original memory limit before publication.
-    pub fn accept_delivery(&self) -> Result<(), RootChannelError> {
-        let state = self.state.lock().unwrap();
-        if !state.lifetime.allows_read() || state.failed.is_some() || state.lifetime.end().is_some()
-        {
-            return Err(RootChannelError::Closed);
-        }
-        self.check_memory_limit()
     }
 
     pub fn check_memory_limit(&self) -> Result<(), RootChannelError> {
@@ -1057,21 +576,9 @@ impl RootResultChannel {
         Ok(())
     }
 
-    #[cfg(novarocks_dev_controls)]
-    pub fn notification_pending(&self) -> bool {
-        self.physical
-            .metadata_notification_held
-            .load(Ordering::Acquire)
-    }
-    pub fn hold_producer(&self) -> Result<RootProducerHolder, RootChannelError> {
-        let state = self.state.lock().unwrap();
-        if !state.lifetime.allows_read() {
-            return Err(RootChannelError::Closed);
-        }
-        self.physical
-            .producer_holders
-            .fetch_add(1, Ordering::AcqRel);
-        Ok(RootProducerHolder(self.physical.clone()))
+    /// Responses of this channel that the transport has not released yet.
+    pub fn deliveries(&self) -> usize {
+        self.positions.load(Ordering::Acquire)
     }
     /// Whether the retained segments leave room for one more. The answer is
     /// also what the output-blocked gauge reports.
@@ -1092,131 +599,20 @@ impl RootResultChannel {
     }
 
     pub fn writable_observable(&self) -> Arc<Observable> {
-        Arc::clone(&self.physical.writable)
+        Arc::clone(&self.writable)
     }
     /// Called by the creation transaction after the exact context takes this
     /// channel. A provisional preparation channel is never a readable route.
     pub fn mark_node_execution_owned(&self) -> Result<(), RootChannelError> {
         let mut state = self.state.lock().unwrap();
-        if !state.lifetime.allows_read() {
+        if state.closed.is_some() {
             return Err(RootChannelError::Closed);
         }
-        state.node_execution_owned = true;
-        self.try_handoff(&mut state);
-        Ok(())
-    }
-    pub fn start_producer(self: &Arc<Self>) -> Result<RootProducerExit, RootChannelError> {
-        let state = self.state.lock().unwrap();
-        if !state.lifetime.allows_read() {
-            return Err(RootChannelError::Closed);
-        }
-        if self.physical.producer_started.load(Ordering::Acquire) {
-            return Err(RootChannelError::Producer);
-        }
-        self.physical
-            .producer_started
-            .store(true, Ordering::Release);
-        Ok(RootProducerExit {
-            channel: Arc::clone(self),
-        })
-    }
-    pub fn note_rows(&self, rows: u64) -> Result<(), RootChannelError> {
-        let mut state = self.state.lock().unwrap();
-        if !state.lifetime.allows_read() || state.finishing || state.failed.is_some() {
-            return Err(RootChannelError::Closed);
-        }
-        let Some(total) = state.output_rows.checked_add(rows) else {
-            use novarocks_execution_types::failure::FailureProjection;
-            let failure = RootProducerFailure::RowCount {
-                committed: state.output_rows,
-                requested: rows,
-            };
-            // This local integer-only author freezes its own neutral facts.
-            // The original source is created and handed off once outside the
-            // lock; retained channel metadata never owns an error occurrence.
-            state.failed = Some(RootFailureObservation::new(
-                failure.failure_fact(),
-                novarocks_execution_types::status::SafeDetail::truncating(
-                    "root output row count exceeds its u64 carrier",
-                ),
-            ));
-            drop(state);
-            return Err(RootChannelError::Execution(
-                novarocks_execution::runtime::task::ExecutionFailure::from_domain(failure),
-            ));
-        };
-        self.check_memory_limit()?;
-        state.output_rows = total;
-        Ok(())
-    }
-    pub fn request_finish(&self) -> Result<(), RootChannelError> {
-        let mut state = self.state.lock().unwrap();
-        if !state.lifetime.allows_read() {
-            return Err(RootChannelError::Closed);
-        }
-        self.check_memory_limit()?;
-        state.finishing = true;
-        drop(state);
-        self.physical.wake();
+        state.adopted = true;
         Ok(())
     }
     pub fn is_closed(&self) -> bool {
-        !self.state.lock().unwrap().lifetime.allows_read()
-    }
-    pub fn producer_state(&self) -> RootProducerState {
-        let state = self.state.lock().unwrap();
-        if let Some(observation) = &state.failed {
-            return RootProducerState::Failed(observation.clone());
-        }
-        if !state.lifetime.allows_read() {
-            return RootProducerState::AwaitTerminalControl;
-        }
-        if state.lifetime.root_finished() {
-            RootProducerState::NodeExecutionHeld
-        } else if state.finishing {
-            RootProducerState::Finishing
-        } else {
-            RootProducerState::Accepting
-        }
-    }
-    pub fn try_segment(self: &Arc<Self>) -> Result<Option<RootSegmentBuilder>, RootChannelError> {
-        self.start_segment(false)
-    }
-    pub fn first_segment(self: &Arc<Self>) -> Result<RootSegmentBuilder, RootChannelError> {
-        self.start_segment(true)?.ok_or(RootChannelError::Producer)
-    }
-    fn start_segment(
-        self: &Arc<Self>,
-        admitted: bool,
-    ) -> Result<Option<RootSegmentBuilder>, RootChannelError> {
-        let mut state = self.state.lock().unwrap();
-        if self.spec.contract.kind() == RootOutputKind::CountOnly {
-            return Err(RootChannelError::Payload);
-        }
-        if !state.lifetime.allows_read() {
-            return Err(RootChannelError::Closed);
-        }
-        if state.failed.is_some() || state.lifetime.end().is_some() {
-            return Err(RootChannelError::Producer);
-        }
-        if state.active_builder {
-            return Ok(None);
-        }
-        state.output_blocked = !admitted && !self.pressure.writable(state.queued_bytes);
-        if state.output_blocked {
-            return Ok(None);
-        }
-        self.physical.segments.fetch_add(1, Ordering::AcqRel);
-        state.active_builder = true;
-        drop(state);
-        // Allocation failure destroys real owners and invokes readiness
-        // callbacks. No such callback may run under the channel mutex.
-        let builder = RootSegmentBuilder {
-            backing: Vec::new(),
-            position: PhysicalSegmentPosition(Arc::clone(&self.physical)),
-            active: ActiveBuilderPosition(Some(Arc::downgrade(self))),
-        };
-        Ok(Some(builder))
+        self.state.lock().unwrap().closed.is_some()
     }
     /// Publish encoded bytes, End with the total row count, or both. On
     /// success `segment` is empty and may keep its allocation for reuse.
@@ -1236,11 +632,11 @@ impl RootResultChannel {
         }
         let mut guard = self.state.lock().unwrap();
         let state = &mut *guard;
-        if !state.lifetime.allows_read() {
+        if state.closed.is_some() {
             return Err(RootChannelError::Closed);
         }
-        if state.stopped || state.lifetime.end().is_some() {
-            return Err(RootChannelError::Producer);
+        if state.stopped || state.end.is_some() {
+            return Err(RootChannelError::Payload);
         }
         let terminal = |sequence: Option<u64>| {
             sequence.map(|sequence| RootResultEnd {
@@ -1306,10 +702,7 @@ impl RootResultChannel {
             (range, false)
         };
         if let Some(end) = terminal(published.end_sequence) {
-            state
-                .lifetime
-                .end_published(end)
-                .map_err(RootChannelError::Lifetime)?;
+            state.end = Some(end);
             state.output_blocked = false;
             state.pool_blocked = false;
         }
@@ -1343,7 +736,7 @@ impl RootResultChannel {
             let mut state = self.state.lock().unwrap();
             state.output_blocked = false;
             state.pool_blocked = false;
-            if state.stopped || state.lifetime.end().is_some() {
+            if state.stopped || state.end.is_some() {
                 return;
             }
             state.stopped = true;
@@ -1352,157 +745,20 @@ impl RootResultChannel {
     }
 
     /// Wake waiting reads only. The Sink that just published must not be
-    /// interrupted by its own segment. A failing waker cannot fail the caller.
+    /// interrupted by its own segment.
     fn wake_readers(&self) {
-        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            self.physical.changed.notify_waiters()
-        }))
-        .is_err()
-        {
-            tracing::error!(task = ?self.spec.task, "a Root read waker panicked");
+        self.notify("read waker", || self.changed.notify_waiters());
+    }
+    fn wake_sink(&self) {
+        self.notify("Sink observer", || self.writable.notify_observers());
+    }
+    /// Runs outside the channel lock. A failing waiter cannot fail the caller.
+    fn notify(&self, waiter: &'static str, wake: impl FnOnce()) {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(wake)).is_err() {
+            tracing::error!(task = ?self.spec.task, waiter, "a Root notification panicked");
         }
     }
 
-    /// Publication consumes the sole builder. Its segment is frozen at once.
-    pub fn publish_segment(
-        &self,
-        builder: RootSegmentBuilder,
-        bytes: usize,
-        end: bool,
-    ) -> Result<(), RootChannelError> {
-        self.run_owned(|| self.publish_owned_segment(builder, bytes, end))?
-    }
-
-    fn publish_owned_segment(
-        &self,
-        mut builder: RootSegmentBuilder,
-        bytes: usize,
-        end: bool,
-    ) -> Result<(), RootChannelError> {
-        if !Arc::ptr_eq(&builder.position.0, &self.physical) {
-            return Err(RootChannelError::ForeignBuilder);
-        }
-        if bytes == 0
-            || bytes > builder.backing.len()
-            || bytes > RootProfileV1::SEGMENT_BYTES
-            || self.spec.contract.kind() == RootOutputKind::CountOnly
-        {
-            return Err(RootChannelError::Payload);
-        }
-        let capacity = builder.capacity_bytes();
-        // Only the sole active builder can extend either queue. Readers
-        // may retire entries between preparation and commit.
-        let (prepared, rows) = {
-            let mut state = self.state.lock().unwrap();
-            if !state.active_builder || state.failed.is_some() || (end && !state.finishing) {
-                return Err(RootChannelError::Producer);
-            }
-            if !state.lifetime.allows_read() {
-                return Err(RootChannelError::Closed);
-            }
-            state.payloads.try_reserve(1).map_err(|source| {
-                RootChannelError::reserve_backing(
-                    "payload queue",
-                    novarocks_execution_types::failure::ResourceDimension::Items,
-                    1,
-                    source,
-                )
-            })?;
-            (state.stream.prepare_data(bytes, end)?, state.output_rows)
-        };
-        let published = prepared.range();
-        let terminal = published.end_sequence.map(|sequence| RootResultEnd {
-            sequence: NonZeroU64::new(sequence).unwrap(),
-            output_rows: rows,
-        });
-        // Build the immutable wrapper before authorization. Rejection drops
-        // the active builder and its backing outside the commit lock.
-        builder.backing.truncate(bytes);
-        let data;
-        let mut active = builder.active;
-        let body = crate::guarded_bytes::bytes_with_exit_guard(builder.backing, builder.position);
-        data = RootResultData::try_new(
-            self.spec.contract.kind(),
-            NonZeroU64::new(published.data_sequence.unwrap()).unwrap(),
-            body,
-            terminal,
-        )
-        .map_err(RootChannelError::Record)?;
-        let mut state = self.state.lock().unwrap();
-        if state.failed.is_some() {
-            return Err(RootChannelError::Producer);
-        }
-        if !state.lifetime.allows_read() {
-            return Err(RootChannelError::Closed);
-        }
-        let queued = state
-            .queued_bytes
-            .checked_add(capacity)
-            .ok_or(RootChannelError::Payload)?;
-        let mut lifetime = state.lifetime.clone();
-        if let Some(end) = terminal {
-            lifetime
-                .end_published(end)
-                .map_err(RootChannelError::Lifetime)?;
-        }
-        self.check_memory_limit()?;
-        state.stream.commit(prepared)?;
-        state.lifetime = lifetime;
-        active.0 = None;
-        state.active_builder = false;
-        state.payloads.push_back(QueuedData {
-            sequence: data.sequence(),
-            body: SegmentBody::Frozen(data.body().clone()),
-            capacity,
-            end: data.end_after_data(),
-        });
-        state.queued_bytes = queued;
-        #[cfg(novarocks_dev_controls)]
-        let position = (
-            std::time::Instant::now(),
-            state.stream.snapshot().consumed_through,
-        );
-
-        drop(state);
-        self.physical.wake();
-        #[cfg(novarocks_dev_controls)]
-        self.record_progress(
-            "published",
-            published.data_sequence.unwrap(),
-            position.1,
-            position.0,
-            queued,
-        );
-        Ok(())
-    }
-    pub fn publish_end(&self) -> Result<(), RootChannelError> {
-        self.run_owned(|| self.publish_owned_end())?
-    }
-    fn publish_owned_end(&self) -> Result<(), RootChannelError> {
-        let mut state = self.state.lock().unwrap();
-        if !state.finishing || state.active_builder || state.failed.is_some() {
-            return Err(RootChannelError::Producer);
-        }
-        if !state.lifetime.allows_read() {
-            return Err(RootChannelError::Closed);
-        }
-        let prepared = state.stream.prepare_end()?;
-        let published = prepared.range();
-        let end = RootResultEnd {
-            sequence: NonZeroU64::new(published.end_sequence.unwrap()).unwrap(),
-            output_rows: state.output_rows,
-        };
-        let mut lifetime = state.lifetime.clone();
-        lifetime
-            .end_published(end)
-            .map_err(RootChannelError::Lifetime)?;
-        self.check_memory_limit()?;
-        state.stream.commit(prepared)?;
-        state.lifetime = lifetime;
-        drop(state);
-        self.physical.wake();
-        Ok(())
-    }
     pub fn queue_snapshot(&self) -> (RetainedStreamSnapshot, usize) {
         let state = self.state.lock().unwrap();
         (state.stream.snapshot(), state.queued_bytes)
@@ -1526,11 +782,6 @@ impl RootResultChannel {
         Ok(Some(RootOwnershipSnapshot {
             channels: 1,
             terminal_task_records: 0, // The registry owns this independent fact.
-            producers_running: usize::from(
-                self.physical.producer_started.load(Ordering::Acquire)
-                    && !self.physical.producer_exited.load(Ordering::Acquire),
-            ),
-            producers_exited: usize::from(self.physical.producer_exited.load(Ordering::Acquire)),
             ends_published: usize::from(stream.end_sequence.is_some()),
             ends_acknowledged: usize::from(
                 stream
@@ -1540,94 +791,39 @@ impl RootResultChannel {
             sealed: usize::from(stream.sealed),
             data_positions: stream.data_positions,
             payload_bytes: stream.payload_bytes,
-            segments: self.physical.segments.load(Ordering::Acquire),
-            deliveries: self.physical.deliveries.load(Ordering::Acquire),
+            segments: state.payloads.len(),
+            deliveries: self.deliveries(),
             queued_bytes: state.queued_bytes,
             watermark_bytes: self.watermark(),
             output_blocked: usize::from(state.output_blocked),
             pool_blocked: usize::from(state.pool_blocked),
         }))
     }
-    pub fn physical_exit_observation(&self) -> RootPhysicalExitObservation {
-        RootPhysicalExitObservation {
-            original: self.physical.clone(),
-        }
-    }
-    pub fn bind_preparation_exit_waker(
-        &self,
-        waker: std::task::Waker,
-    ) -> Result<(), std::task::Waker> {
-        self.bind_exit_waker(waker)
-    }
-    pub fn physical_idle(&self) -> bool {
-        !self.physical.seal_in_progress.load(Ordering::Acquire)
-            && (!self.physical.producer_started.load(Ordering::Acquire)
-                || self.physical.producer_exited.load(Ordering::Acquire))
-            && self.physical.segments.load(Ordering::Acquire) == 0
-            && self.physical.deliveries.load(Ordering::Acquire) == 0
-            && self.physical.producer_holders.load(Ordering::Acquire) == 0
-            && !self
-                .physical
-                .metadata_notification_held
-                .load(Ordering::Acquire)
-    }
-    /// Bind once to the original metadata driver. Registration precedes its
-    /// physical-idle observation, so a last-alias exit cannot be lost. Waking
-    /// is an I/O primitive and is performed after all Root locks/callbacks.
-    pub(crate) fn bind_exit_waker(&self, waker: std::task::Waker) -> Result<(), std::task::Waker> {
-        match self.physical.exit_waker.set(waker) {
-            Ok(()) => Ok(()),
-            Err(waker)
-                if self
-                    .physical
-                    .exit_waker
-                    .get()
-                    .is_some_and(|original| original.will_wake(&waker)) =>
-            {
-                Ok(())
-            }
-            Err(waker) => Err(waker),
-        }
-    }
     pub fn close(&self, reason: RootRetentionClose) {
-        self.seal_reads(reason);
-        self.finish_seal();
+        let sealed = self.seal_reads(reason);
+        self.finish_seal(sealed);
     }
-    /// The registry uses this under its context fence. Dropping payloads and
-    /// invoking readiness callbacks is deferred until that fence is unlocked.
-    pub fn seal_reads(&self, reason: RootRetentionClose) {
+    /// Refuse every later read and publication. Only the queue is detached
+    /// here, so the node registry can call this under its own lock.
+    pub fn seal_reads(&self, reason: RootRetentionClose) -> SealedSegments {
         let mut state = self.state.lock().unwrap();
-        state.lifetime.close(reason);
-        if !state.stream.snapshot().sealed {
-            // Seal work precedes the closed observation used outside the
-            // channel, so an empty retirement cannot appear physically idle.
-            self.physical
-                .seal_in_progress
-                .store(true, Ordering::Release);
-            self.physical.closed.store(true, Ordering::Release);
-            state.stream.seal();
-            state.queued_bytes = 0;
-            state.output_blocked = false;
-            state.pool_blocked = false;
-            state.retiring_payloads = Some(std::mem::take(&mut state.payloads));
+        if state.closed.is_some() {
+            return SealedSegments(None);
         }
+        state.closed = Some(reason);
+        state.stream.seal();
+        state.queued_bytes = 0;
+        state.output_blocked = false;
+        state.pool_blocked = false;
+        SealedSegments(Some(std::mem::take(&mut state.payloads)))
     }
-    pub fn finish_seal(&self) {
-        let Some(retired) = self.state.lock().unwrap().retiring_payloads.take() else {
+    pub fn finish_seal(&self, sealed: SealedSegments) {
+        let Some(segments) = sealed.0 else {
             return;
         };
-        drop(retired);
-        let drive = {
-            let _state = self.state.lock().unwrap();
-            self.physical.arm_exit(|| {
-                self.physical
-                    .seal_in_progress
-                    .store(false, Ordering::Release);
-            })
-        };
-        if drive {
-            self.physical.drain_notifications();
-        }
+        drop(segments);
+        self.wake_readers();
+        self.wake_sink();
     }
     /// Observe a closed route without admitting a delivery or applying an ACK.
     /// The same channel lock orders this marker against read sealing.
@@ -1641,16 +837,13 @@ impl RootResultChannel {
         {
             return Err(RootChannelError::Identity);
         }
-        // An open route needs no additional channel-lock acquisition. If seal
-        // wins after this sample, begin_read observes it under the same lock.
-        if !self.physical.closed.load(Ordering::Acquire) {
-            return Ok(None);
-        }
         let state = self.state.lock().unwrap();
-        if !state.node_execution_owned {
+        if !state.adopted {
             return Err(RootChannelError::Identity);
         }
-        Ok((!state.lifetime.allows_read()).then(|| state.stream.snapshot().consumed_through))
+        Ok(state
+            .closed
+            .map(|_| state.stream.snapshot().consumed_through))
     }
     /// Mint the read owner under the channel's original seal fence.
     /// A looked-up Arc alone does not prove an admitted read or join lifetime.
@@ -1667,15 +860,14 @@ impl RootResultChannel {
         }
         self.run_owned(|| {
             let state = self.state.lock().unwrap();
-            if !state.node_execution_owned {
+            if !state.adopted {
                 return Err(RootChannelError::Identity);
             }
-            if !state.lifetime.allows_read() {
+            if state.closed.is_some() {
                 return Err(RootChannelError::Closed);
             }
             let limit = crate::root_result_channel::ROOT_LIVE_SEND_HOLDERS as usize;
-            self.physical
-                .deliveries
+            self.positions
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
                     (n < limit).then_some(n + 1)
                 })
@@ -1684,7 +876,7 @@ impl RootResultChannel {
                 })?;
             let guard = RootDeliveryOwner {
                 position: Some(Arc::new(RootDeliveryPosition {
-                    physical: Arc::clone(&self.physical),
+                    channel: Arc::clone(self),
                     _worker: deliveries.occupy(),
                 })),
             };
@@ -1748,7 +940,7 @@ impl RootResultChannel {
     ) -> Result<RootResultDelivery, RootChannelError> {
         let deadline = tokio::time::Instant::now() + read.max_wait();
         loop {
-            let notified = self.physical.changed.notified();
+            let notified = self.changed.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
             let (reply, queued) = self.read_once(read, &guard)?;
@@ -1771,10 +963,10 @@ impl RootResultChannel {
     ) -> Result<(RootResultReply, usize), RootChannelError> {
         let (reply, retired) = {
             let mut state = self.state.lock().unwrap();
-            if !state.node_execution_owned {
+            if !state.adopted {
                 return Err(RootChannelError::Identity);
             }
-            if !state.lifetime.allows_read() {
+            if state.closed.is_some() {
                 return Ok((
                     self.reply(
                         state.stream.snapshot().consumed_through,
@@ -1786,15 +978,14 @@ impl RootResultChannel {
             let retired = state.acknowledge_and_retire(read.consumed())?;
             let accepted = retired.accepted;
             let outcome = (|| {
-                let producing = state.failed.is_none() && !state.stopped;
-                if read.wanted().is_some() && producing {
+                if read.wanted().is_some() && !state.stopped {
                     self.check_memory_limit()?;
                 }
                 Ok(match read.wanted() {
                     None => RootReadOutcome::AckOnly,
                     Some(wanted) => match state.stream.offer(wanted.get())? {
                         OfferOutcome::Retired { .. } => RootReadOutcome::Retired,
-                        OfferOutcome::NotReady { .. } if !producing => {
+                        OfferOutcome::NotReady { .. } if state.stopped => {
                             RootReadOutcome::AwaitTerminalControl
                         }
                         OfferOutcome::NotReady { .. } => RootReadOutcome::NotReady,
@@ -1819,9 +1010,9 @@ impl RootResultChannel {
                                     .map_err(|_| RootChannelError::Payload)?,
                                 )
                             }
-                            RetainedItemKind::End => RootReadOutcome::End(
-                                state.lifetime.end().ok_or(RootChannelError::Producer)?,
-                            ),
+                            RetainedItemKind::End => {
+                                RootReadOutcome::End(state.end.ok_or(RootChannelError::Payload)?)
+                            }
                         },
                     },
                 })
@@ -1842,10 +1033,10 @@ impl RootResultChannel {
         let consumed = read.consumed();
         let retired = {
             let mut state = self.state.lock().unwrap();
-            if !state.node_execution_owned {
+            if !state.adopted {
                 return Err(RootChannelError::Identity);
             }
-            if !state.lifetime.allows_read() {
+            if state.closed.is_some() {
                 return Err(RootChannelError::Closed);
             }
             state.acknowledge_and_retire(consumed)?
@@ -1868,7 +1059,7 @@ impl RootResultChannel {
         } {
             drop(data);
         }
-        self.physical.writable.notify_observers();
+        self.wake_sink();
         #[cfg(novarocks_dev_controls)]
         for index in 0..retired.count {
             let event = if _read.wanted().is_some() {
@@ -1894,74 +1085,15 @@ impl RootResultChannel {
             outcome,
         }
     }
-    fn try_handoff(&self, state: &mut ChannelState) {
-        if state.node_execution_owned
-            && self.physical.producer_exited.load(Ordering::Acquire)
-            && state.lifetime.end().is_some()
-            && state.lifetime.allows_read()
-        {
-            state
-                .lifetime
-                .handoff_to_node_execution()
-                .expect("exact root context takes completed producer");
-        }
-    }
 }
 
-/// One channel-local encoder handoff. The token retains only the channel;
-/// it does not prove a whole CPU job or any other owner has exited. Ordinary
-/// Drop releases its channel reference without publishing encoder completion.
-pub struct RootProducerExit {
-    channel: Arc<RootResultChannel>,
-}
-impl RootProducerExit {
-    /// Publish encoder completion only after the owning caller has actually
-    /// destroyed its input, cursor, builder and encoder scratch. Cancellation,
-    /// End publication and dropping this token do not satisfy that obligation.
-    /// Whole-job exit remains the responsibility of its independent owner.
-    #[must_use = "handoff the first encoder failure to its actual Task owner"]
-    pub fn finish_encoder(self) -> Option<novarocks_execution::runtime::task::ExecutionFailure> {
-        let mut state = self.channel.state.lock().unwrap();
-        let failure = if state.lifetime.end().is_none()
-            && state.lifetime.allows_read()
-            && state.failed.is_none()
-        {
-            use novarocks_execution_types::failure::FailureProjection;
-            let cause = RootProducerFailure::ExitedWithoutEnd;
-            state.failed = Some(RootFailureObservation::new(
-                cause.failure_fact(),
-                novarocks_execution_types::status::SafeDetail::truncating(
-                    "root producer exited without publishing End",
-                ),
-            ));
-            Some(cause)
-        } else {
-            None
-        };
-        let drive = self.channel.physical.arm_exit(|| {
-            self.channel
-                .physical
-                .producer_exited
-                .store(true, Ordering::Release);
-            state.lifetime.encoder_exited();
-            self.channel.try_handoff(&mut state);
-        });
-        drop(state);
-        let failure =
-            failure.map(novarocks_execution::runtime::task::ExecutionFailure::from_domain);
-        if drive {
-            self.channel.physical.drain_notifications();
-        }
-        failure
-    }
-}
 /// Strong-only read ownership. The last handle frees its private Arc before
 /// publishing physical position exit; no Weak/raw Arc can prolong that heap.
 pub struct RootDeliveryOwner {
     position: Option<Arc<RootDeliveryPosition>>,
 }
 struct RootDeliveryPosition {
-    physical: Arc<PhysicalOwners>,
+    channel: Arc<RootResultChannel>,
     // Returned last, after the channel's position and memory reference.
     _worker: CountedDelivery,
 }
@@ -1987,7 +1119,7 @@ impl Drop for CountedDelivery {
 }
 impl RootDeliveryOwner {
     pub fn memory_context(&self) -> Option<&MemoryTrackingContext> {
-        self.position.as_ref()?.physical.memory.as_ref()
+        self.position.as_ref()?.channel.memory.as_ref()
     }
 }
 impl Clone for RootDeliveryOwner {
@@ -2006,9 +1138,7 @@ impl Drop for RootDeliveryOwner {
 }
 impl Drop for RootDeliveryPosition {
     fn drop(&mut self) {
-        self.physical.exit_and_wake(|| {
-            self.physical.deliveries.fetch_sub(1, Ordering::AcqRel);
-        });
+        self.channel.positions.fetch_sub(1, Ordering::AcqRel);
     }
 }
 

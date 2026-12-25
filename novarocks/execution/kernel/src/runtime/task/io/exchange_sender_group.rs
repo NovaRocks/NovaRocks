@@ -308,20 +308,15 @@ impl ExchangeSenderGroup {
             );
         }
         let wake_gates = gates.clone();
-        let send_buffer = send_buffer
-            .map(|buffer| {
-                let observable = Arc::downgrade(&self.observable);
-                let wake = buffer
-                    .observable()
-                    .try_subscribe(Arc::new(move || {
-                        if let Some(observable) = observable.upgrade() {
-                            observable.notify_observers();
-                        }
-                    }))
-                    .map_err(ExecutionFailure::from_domain)?;
-                Ok::<_, ExecutionFailure>((buffer.clone(), wake))
-            })
-            .transpose()?;
+        let send_buffer = send_buffer.map(|buffer| {
+            let observable = Arc::downgrade(&self.observable);
+            let wake = buffer.observable().subscribe(Arc::new(move || {
+                if let Some(observable) = observable.upgrade() {
+                    observable.notify_observers();
+                }
+            }));
+            (buffer.clone(), wake)
+        });
         state.binding = Some(Binding {
             control,
             transmitter,

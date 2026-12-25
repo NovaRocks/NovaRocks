@@ -269,15 +269,9 @@ impl RpcRootResultReader {
         let ready = Arc::new(tokio::sync::Notify::new());
         let notice = ready.clone();
         let observable = control.stop_observable();
-        let _subscription = match observable.try_subscribe(Arc::new(move || {
+        let _subscription = observable.subscribe(Arc::new(move || {
             notice.notify_one();
-        })) {
-            Ok(subscription) => subscription,
-            Err(error) => {
-                tracing::error!(%error, "visible-prefix action could not observe the original Task");
-                return false;
-            }
-        };
+        }));
         let original =
             novarocks_worker_execution::execution_fault::injected_task_execution_failure();
         control.report_failure(original.clone());

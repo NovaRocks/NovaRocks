@@ -219,9 +219,6 @@
 | [`novarocks.runtime.query-control-task-update-retry-initial-backoff-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-retry-initial-backoff-ms) | coordinator | supported |
 | [`novarocks.runtime.query-control-task-update-retry-max-backoff-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-retry-max-backoff-ms) | coordinator | supported |
 | [`novarocks.runtime.query-control-task-update-rpc-timeout-ms`](runtime-keys.md#novarocksruntimequery-control-task-update-rpc-timeout-ms) | coordinator | supported |
-| [`novarocks.runtime.root-result-producer-positions`](runtime-keys.md#novarocksruntimeroot-result-producer-positions) | worker | supported |
-| [`novarocks.runtime.root-result-producer-stack-bytes`](runtime-keys.md#novarocksruntimeroot-result-producer-stack-bytes) | worker | supported |
-| [`novarocks.runtime.root-result-producer-threads`](runtime-keys.md#novarocksruntimeroot-result-producer-threads) | worker | supported |
 | [`novarocks.runtime.runtime-filter-scan-wait-time-ms-override`](runtime-keys.md#novarocksruntimeruntime-filter-scan-wait-time-ms-override) | worker | supported |
 | [`novarocks.runtime.runtime-filter-wait-timeout-ms-override`](runtime-keys.md#novarocksruntimeruntime-filter-wait-timeout-ms-override) | worker | supported |
 | [`novarocks.runtime.scan-io-max-blocking-threads`](runtime-keys.md#novarocksruntimescan-io-max-blocking-threads) | worker | supported |

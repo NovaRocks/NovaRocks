@@ -15,65 +15,6 @@ pub struct RootResultWriteSpec {
     pub contract: Arc<novarocks_result_types::RootOutputContract>,
 }
 
-/// Bounded metadata about a producer's failure. The original source belongs
-/// to its actual Task owner; retaining this value grants no execution or
-/// source-retention capability and cannot manufacture an originating failure.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RootFailureObservation {
-    fact: novarocks_execution_types::failure::FailureFact,
-    detail: novarocks_execution_types::status::SafeDetail,
-}
-impl RootFailureObservation {
-    pub fn new(
-        fact: novarocks_execution_types::failure::FailureFact,
-        detail: novarocks_execution_types::status::SafeDetail,
-    ) -> Self {
-        // SafeDetail bounds text length, but a caller-supplied String may
-        // retain a much larger backing. A retained root record owns only its
-        // bounded text, independently of that caller's original allocation.
-        let detail = novarocks_execution_types::status::SafeDetail::truncating(detail.as_str());
-        Self { fact, detail }
-    }
-    /// Freeze outside host/ingress locks: projecting a domain source is the
-    /// originating owner's operation, never a retained metadata getter's job.
-    pub fn from_failure(cause: &crate::runtime::task::ExecutionFailure) -> Self {
-        use novarocks_execution_types::failure::FailureProjection;
-        let fact = cause.failure_fact();
-        Self::new(fact, cause.safe_detail_for_fact(fact))
-    }
-    pub const fn fact(&self) -> novarocks_execution_types::failure::FailureFact {
-        self.fact
-    }
-    pub fn detail(&self) -> &novarocks_execution_types::status::SafeDetail {
-        &self.detail
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum RootProducerState {
-    Accepting,
-    /// No more input is allowed; encoding/publication may still be running.
-    Finishing,
-    /// End is published, the encoder actually exited, and its exact context
-    /// holds every retained result owner. Consumer progress is independent.
-    NodeExecutionHeld,
-    /// The producer is closed or has formed a failure whose original Task
-    /// handoff/publication is still pending. Absence of that receipt is never
-    /// normal completion; live drivers wait on their actual Task stop signal.
-    AwaitTerminalControl,
-    Failed(RootFailureObservation),
-}
-
-/// Physical completion of the entire accepted producer job. Logical End,
-/// cancellation, and encoder handoff do not establish this fact. An unresolved
-/// owner retains its original obligation and cannot subsequently become Exited.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RootWorkExitProgress {
-    Pending,
-    Exited,
-    Unresolved,
-}
-
 /// Encodes a Root's rows on the driver that produced them. One Root Sink owns
 /// one writer. The host behind it keeps the published segments for readers.
 pub trait RootResultWriter: Send {

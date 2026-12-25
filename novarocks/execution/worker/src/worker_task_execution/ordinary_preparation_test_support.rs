@@ -202,7 +202,6 @@ pub fn observe_original_worker_preparation(
     let context =
         Arc::new(NodeExecutionResources::try_new(binding.execution(), binding.clone()).unwrap());
     let facts = Arc::new(ClosedPreparationFacts(context));
-    let health = runtime.execution_health();
     let capabilities = TaskInboundCapabilities::new();
     let mut host = WorkerTaskExecutionHost::new(
         compiler,
@@ -241,7 +240,6 @@ pub fn observe_original_worker_preparation(
     inspect_install(
         host,
         factory_from_host(facts),
-        health,
         descriptor,
         TaskCreationInput::new(carrier),
         None,
