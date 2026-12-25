@@ -22,3 +22,4 @@ mod catalogue;
 mod emission;
 mod listagg;
 mod public_hll;
+mod public_qdigest;

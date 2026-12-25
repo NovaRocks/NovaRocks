@@ -1075,6 +1075,8 @@ pub enum AggregateSemantics {
     RegressionIntercept,
     ApproxSet,
     MergeHyperLogLog,
+    QDigestAgg,
+    MergeQDigest,
 }
 
 // Design: ADR-0364 (docs/adr/ADR-0364-preserve-grouping-before-pruning-aggregate-order.md)

@@ -4585,6 +4585,7 @@ dependencies = [
  "novarocks-connector-types",
  "novarocks-constant-types",
  "novarocks-conversion-functions",
+ "novarocks-digest-functions",
  "novarocks-expression",
  "novarocks-expression-types",
  "novarocks-failure-types",

@@ -50,7 +50,7 @@ pub(super) fn definition(
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
-enum Operation {
+pub(super) enum Operation {
     Build,
     Merge,
 }
@@ -94,12 +94,12 @@ impl HllInput {
 }
 
 #[derive(Debug)]
-struct PublicHllAggregate {
+pub(super) struct PublicHllAggregate {
     contract: Arc<AggregateCallContract>,
     input: HllInput,
 }
 
-struct PublicHllState {
+pub(super) struct PublicHllState {
     owner: Arc<dyn AggregateStateAllocator>,
     value: Option<PublicHll>,
     seen_zero: bool,

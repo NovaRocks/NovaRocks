@@ -44,6 +44,7 @@ mod numeric_operators;
 mod prepared_binding;
 mod prepared_description;
 mod public_contract;
+mod public_qdigest;
 mod root_render_type;
 mod rule_statistics;
 mod set_operations;

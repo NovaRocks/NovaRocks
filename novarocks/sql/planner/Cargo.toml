@@ -59,6 +59,7 @@ sha2.workspace = true
 novarocks-aggregate-functions.workspace = true
 novarocks-collection-functions.workspace = true
 novarocks-conversion-functions.workspace = true
+novarocks-digest-functions.workspace = true
 novarocks-json-functions.workspace = true
 novarocks-mv-functions.workspace = true
 novarocks-numeric-functions.workspace = true

@@ -145,6 +145,16 @@ impl PublicQDigest {
         &self,
         control: &dyn KernelEvaluationControl,
     ) -> Result<PublicQDigestBytes, KernelFailure> {
+        self.serialize_in(self.tree.allocator(), control)
+    }
+
+    /// Saved frames can outlive their prefix state. Allocate the published
+    /// bytes under the partition owner, independent of the working tree.
+    pub fn serialize_in(
+        &self,
+        allocator: &HostAggregateAllocator,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<PublicQDigestBytes, KernelFailure> {
         let mut work = EvaluationCheckpoints::new(control);
         // Serialization compresses in Airlift. Freeze that same output on an
         // independently held snapshot so a published frame cannot mutate a
@@ -160,7 +170,7 @@ impl PublicQDigest {
             .filter(|&size| size <= i32::MAX as usize)
             .ok_or(KernelFailure::ResourceExhausted)?;
         let mut output = aggregate_vec_with_capacity(
-            tree.allocator(),
+            allocator,
             bytes,
             "serialize qdigest",
             &mut ScalarWork::new(Some(&mut work)),

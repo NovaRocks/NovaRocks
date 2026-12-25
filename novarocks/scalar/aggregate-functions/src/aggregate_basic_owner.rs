@@ -201,6 +201,9 @@ fn bitwise_definition(
 pub(super) trait Fold: Copy + Send + Sync + 'static {
     type Kernel: PreparedAggregateKernel;
     fn arity(self) -> usize;
+    fn accepts_arity(self, arity: usize) -> bool {
+        arity == self.arity()
+    }
     fn supports_distinct(self) -> bool;
     fn supports_order(self) -> bool {
         false
@@ -284,12 +287,7 @@ pub(super) fn build<O: Fold>(
     operation: O,
 ) -> Result<FunctionDefinition, FunctionCatalogError> {
     let visibility = resolver.visibility();
-    let owner = Arc::new(BasicOwner {
-        operation,
-        implementations: resolver.implementations.clone(),
-        resolver,
-        declaration,
-    });
+    let owner = BasicOwner::new(declaration, resolver, operation);
     FunctionDefinition::try_new_pure_aggregate_window(name, visibility, owner).map_err(|error| {
         FunctionCatalogError::InvalidStableIdentity {
             subject: "builtin basic aggregate pure owner",
@@ -298,13 +296,26 @@ pub(super) fn build<O: Fold>(
     })
 }
 
-struct BasicOwner<O> {
+pub(super) struct BasicOwner<O> {
     operation: O,
     resolver: Arc<AggregateResolver>,
     declaration: FunctionBindingDeclaration,
     implementations: Box<[PureImplementationDeclaration]>,
 }
 impl<O: Fold> BasicOwner<O> {
+    pub(super) fn new(
+        declaration: FunctionBindingDeclaration,
+        resolver: Arc<AggregateResolver>,
+        operation: O,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            operation,
+            implementations: resolver.implementations.clone(),
+            resolver,
+            declaration,
+        })
+    }
+
     fn call_effects(&self, proof_scope: CallProofScope) -> CallEffects {
         let base = effects();
         CallEffects {
@@ -563,7 +574,9 @@ impl<O: Fold> BasicOwner<O> {
             }
             let supported = (!contract.distinct() || self.operation.supports_distinct())
                 && (contract.order_keys().is_empty() || self.operation.supports_order())
-                && input.request.logical_argument_count == self.operation.arity()
+                && self
+                    .operation
+                    .accepts_arity(input.request.logical_argument_count)
                 && input.request.logical_argument_count + contract.order_keys().len()
                     == input.request.arguments.len();
             work.step().map_err(compile_failure)?;
