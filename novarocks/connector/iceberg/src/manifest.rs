@@ -28,6 +28,7 @@ use crate::iceberg::spec::{
 use crate::iceberg::table::Table;
 #[cfg(test)]
 use crate::read_model::{IcebergReadDeleteFormat, IcebergReadDeleteKind};
+use crate::read_snapshot::ObservationSource;
 use crate::scan_model::{
     IcebergColumnStats, IcebergDataFileInfo, IcebergDeleteFileContent, IcebergDeleteFileFormat,
     IcebergDeleteFileInfo, IcebergPartitionFieldValue, IcebergPartitionValue,
@@ -496,22 +497,26 @@ pub(crate) async fn extract_data_files_with_stats_at_with_control(
     snapshot_id: i64,
     control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
 ) -> Result<Vec<DataFileWithStats>, novarocks_connector_types::ConnectorError> {
-    extract_data_files_with_stats_at_projected(table, snapshot_id, control, &[], |stats, _, _| {
-        stats
-    })
+    extract_data_files_with_stats_at_projected(
+        table,
+        snapshot_id,
+        ObservationSource::Control(control),
+        &[],
+        |stats, _, _| stats,
+    )
     .await
 }
 
 pub(crate) async fn extract_data_files_with_requested_average_sizes_at(
     table: &Table,
     snapshot_id: i64,
-    control: &dyn novarocks_connector_api::connector::ConnectorOperationControl,
+    source: ObservationSource<'_>,
     average_size_columns: &[&str],
 ) -> Result<Vec<DataFileWithStats>, novarocks_connector_types::ConnectorError> {
     extract_data_files_with_stats_at_projected(
         table,
         snapshot_id,
-        Some(control),
+        source,
         average_size_columns,
         |stats, _, _| stats,
     )
@@ -524,7 +529,7 @@ pub(crate) async fn extract_data_files_with_requested_average_sizes_at(
 pub(crate) async fn extract_data_files_with_stats_at_projected<O>(
     table: &Table,
     snapshot_id: i64,
-    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
+    source: ObservationSource<'_>,
     average_size_columns: &[&str],
     project: impl FnMut(
         DataFileWithStats,
@@ -533,13 +538,12 @@ pub(crate) async fn extract_data_files_with_stats_at_projected<O>(
     ) -> O,
 ) -> Result<Vec<O>, novarocks_connector_types::ConnectorError> {
     let read_snapshot = if average_size_columns.is_empty() {
-        crate::read_snapshot::build_read_snapshot_at_with_control(table, snapshot_id, control)
-            .await?
+        crate::read_snapshot::build_read_snapshot_at_from(table, snapshot_id, source).await?
     } else {
         crate::read_snapshot::build_statistics_read_snapshot_at(
             table,
             snapshot_id,
-            control,
+            source,
             average_size_columns,
         )
         .await?
@@ -548,7 +552,7 @@ pub(crate) async fn extract_data_files_with_stats_at_projected<O>(
         table.metadata(),
         snapshot_id,
         read_snapshot.files,
-        control,
+        source.control(),
         project,
     )
     .map_err(|message| {

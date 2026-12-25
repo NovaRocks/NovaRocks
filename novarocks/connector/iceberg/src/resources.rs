@@ -46,6 +46,10 @@ impl IcebergCatalogRuntime {
         }
     }
 
+    pub(crate) fn handle(&self) -> &tokio::runtime::Handle {
+        &self.handle
+    }
+
     pub(crate) fn activity(&self) -> Option<&Arc<crate::activity::GenerationActivity>> {
         self.activity.as_ref()
     }

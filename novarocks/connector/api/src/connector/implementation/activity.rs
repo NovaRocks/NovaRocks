@@ -36,9 +36,11 @@ pub enum CatalogActivityPhase {
     Finalization,
     SessionInitializer,
     AuthorizationInitializer,
+    /// One parallel manifest read, until its decoding thread has ended.
+    ManifestRead,
 }
 impl CatalogActivityPhase {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 10] = [
         Self::MaterializationWaiting,
         Self::MaterializationWorker,
         Self::Bridge,
@@ -48,6 +50,7 @@ impl CatalogActivityPhase {
         Self::Finalization,
         Self::SessionInitializer,
         Self::AuthorizationInitializer,
+        Self::ManifestRead,
     ];
 }
 

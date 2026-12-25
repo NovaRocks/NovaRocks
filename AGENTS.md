@@ -1122,6 +1122,10 @@ and [role deployment](docs/guides/zh/user-guide/getting-started/local-testing.md
   `iceberg.add-files-procedure.enabled` 接受字符串 `true` 或 `false`，默认 `false`。
   [ADD FILES](docs/guides/zh/user-guide/connectors/iceberg/dml.md#登记已有-parquet-文件) 按 catalog 启用，并使用原语句容量。
 
+- Iceberg 清单读取的并发由 `iceberg.planning-threads`（规划统计）和 `iceberg.split-manager-threads`（打开扫描）限制，
+  同一 catalog 代次的语句共用，0 表示逐份读取。作业在 `novarocks/connector/iceberg/src/read_snapshot/manifest_jobs.rs`，
+  见 [ADR-0400](docs/adr/ADR-0400-read-iceberg-manifests-in-parallel-per-catalog-generation.md)。
+
 - Iceberg catalog 维护属性
   `iceberg.expire-snapshots.min-retention` 与 `iceberg.remove-orphan-files.min-retention` 各默认 7 天。
   同 catalog 的会话属性 `expire_snapshots_min_retention` 与 `remove_orphan_files_min_retention`

@@ -33,9 +33,14 @@ async fn scan_candidates(
         &schema,
         table.metadata().format_version(),
         predicate,
-        owned_backing::ScanBacking::new(context.filter(|context| context.io_admission().is_some())),
+        owned_backing::ScanBacking::new(
+            context
+                .filter(|context| context.io_admission().is_some())
+                .map(|context| Arc::new(context.clone()))
+                .as_ref(),
+        ),
     );
-    super::scan_candidates(table, domain, context, prepared, &mut projections).await
+    super::scan_candidates(table, domain, context, None, prepared, &mut projections).await
 }
 
 fn pruning_partition(value: &str) -> Struct {
@@ -43,13 +48,13 @@ fn pruning_partition(value: &str) -> Struct {
 }
 
 #[derive(Default)]
-struct MetadataBackingProbe {
+pub(super) struct MetadataBackingProbe {
     requests: Vec<u64>,
-    live: u64,
+    pub(super) live: u64,
     refuse: Option<usize>,
 }
 
-struct MetadataProbePort(Arc<std::sync::Mutex<MetadataBackingProbe>>);
+pub(super) struct MetadataProbePort(pub(super) Arc<std::sync::Mutex<MetadataBackingProbe>>);
 
 struct MetadataProbeReceipt {
     probe: Arc<std::sync::Mutex<MetadataBackingProbe>>,
@@ -359,9 +364,13 @@ async fn scan_candidates_skip_only_disjoint_bodies_and_keep_the_original_row_ids
         assert!(entries[0].partitions.is_some());
         let predicate = pruning_predicate(&table);
         let domain = read_domain_at(&table, 77).unwrap();
-        let original = build_read_snapshot_in_domain(&table, Arc::clone(&domain), None)
-            .await
-            .unwrap();
+        let original = build_read_snapshot_in_domain(
+            &table,
+            Arc::clone(&domain),
+            ObservationSource::Control(None),
+        )
+        .await
+        .unwrap();
         let row_id = original
             .files
             .iter()
@@ -557,7 +566,7 @@ async fn every_kept_projection_adds_to_the_admitted_total() {
             schema,
             FormatVersion::V3,
             &predicate,
-            owned_backing::ScanBacking::new(Some(&context)),
+            owned_backing::ScanBacking::new(Some(&Arc::new(context.clone()))),
         );
         let result = projections
             .manifest_may_match(

@@ -206,7 +206,7 @@ impl Read {
             .block_on(plan_pinned_snapshot(
                 physical.clone(),
                 handle.read_domain().unwrap().clone(),
-                None,
+                ObservationSource::Control(None),
                 None,
             ))
             .unwrap();

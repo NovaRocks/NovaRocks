@@ -89,8 +89,8 @@ use crate::loaded_table::{IcebergAttemptTableAccess, IcebergPhysicalTable};
 use crate::manifest::scan_pruning::PartitionProjections;
 use crate::metadata_context::IcebergMetadataContext;
 use crate::read_model::{IcebergReadFile, IcebergReadSnapshot};
-use crate::read_snapshot::PreparedReadManifestList;
 use crate::read_snapshot::owned_backing::ScanBacking;
+use crate::read_snapshot::{ObservationSource, PreparedReadManifestList};
 use crate::ref_snapshot::resolve_branch_head_snapshot_id;
 use crate::scalar_integer_domain::ScalarIntegerDomains;
 use crate::schema_facts::row_lineage_enabled;
@@ -916,8 +916,7 @@ impl IcebergTypedBoundary {
                 .expect("validated table observation"))
         })?;
         let table = table.clone();
-        let control = self.request_context.clone();
-        let result = plan_pinned_snapshot(table, domain, control.as_ref(), None).await;
+        let result = plan_pinned_snapshot(table, domain, self.observation_source(), None).await;
         self.check_request_active()?;
         let read_snapshot = result?;
         projection.plan(read_snapshot.files, self.request_context.as_ref())
@@ -1126,10 +1125,10 @@ impl IcebergTypedRequestControlFactory {
     }
 }
 
-/// Fixed first-party headers of the actual serial FE read program. Metadata
-/// files are awaited one at a time by build_read_snapshot_in_domain; one
-/// additional slot covers its actual nested credential/authorization phase.
-/// SDK graphs and retained variable payload are admitted where they form.
+/// Fixed first-party headers of the FE read program. The I/O count describes
+/// one metadata read and its nested credential or authorization request. It is
+/// a declaration, not a limit: parallel manifest reads take their slots from
+/// the catalog generation. SDK graphs and retained variable payload are admitted where they form.
 pub fn read_io_geometry() -> Result<
     novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry,
     ConnectorError,
@@ -2034,9 +2033,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
                         crate::read_snapshot::validate_mv_content_target_snapshot(
                             &physical.table,
                             *snapshot_id,
-                            self.request_context
-                                .as_ref()
-                                .map(|control| control as &dyn ConnectorOperationControl),
+                            self.observation_source(),
                         )
                         .await?;
                         self.check_request_active()?;
@@ -2145,12 +2142,10 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
                     None
                 } else {
                     self.check_request_active()?;
-                    let snapshot = crate::read_snapshot::build_read_snapshot_at_with_control(
+                    let snapshot = crate::read_snapshot::build_read_snapshot_at_from(
                         &physical.table,
                         selection.snapshot_id(),
-                        self.request_context
-                            .as_ref()
-                            .map(|c| c as &dyn ConnectorOperationControl),
+                        self.observation_source(),
                     )
                     .await;
                     self.check_request_active()?;
@@ -2535,17 +2530,16 @@ impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorRead
             let table = physical.table.clone();
             let snapshot_id = selection.snapshot_id();
             let control = self.request_context.clone();
+            let jobs = self.runtime.scan_manifest_jobs().cloned();
             let result = self
                 .runtime
                 .resources()
                 .catalog_runtime()
                 .block_on(async move {
-                    crate::read_snapshot::build_read_snapshot_at_with_control(
+                    crate::read_snapshot::build_read_snapshot_at_from(
                         &table,
                         snapshot_id,
-                        control
-                            .as_ref()
-                            .map(|control| control as &dyn ConnectorOperationControl),
+                        ObservationSource::request(control.as_ref(), jobs.as_ref()),
                     )
                     .await
                 });
@@ -3235,6 +3229,14 @@ integer_domains: &ScalarIntegerDomains,
         }
     }
 
+    /// Complete observations of this request share the scan slots.
+    fn observation_source(&self) -> ObservationSource<'_> {
+        ObservationSource::request(
+            self.request_context.as_ref(),
+            self.runtime.scan_manifest_jobs(),
+        )
+    }
+
     async fn planned_files_runtime(
         &self,
         handle: &IcebergTableHandle,
@@ -3278,7 +3280,7 @@ integer_domains: &ScalarIntegerDomains,
                 &schema,
                 table.metadata().format_version(),
                 predicate,
-                ScanBacking::new(admitted),
+                ScanBacking::new(admitted.map(|context| Arc::new(context.clone())).as_ref()),
             )
         });
         let result = if selects_manifests && let Some(projections) = projections.as_mut() {
@@ -3286,6 +3288,7 @@ integer_domains: &ScalarIntegerDomains,
                 table,
                 domain,
                 control,
+                self.runtime.scan_manifest_jobs(),
                 handle.prepared_manifest_list(),
                 projections,
             )
@@ -3294,7 +3297,7 @@ integer_domains: &ScalarIntegerDomains,
             plan_pinned_snapshot(
                 table.clone(),
                 domain,
-                control,
+                self.observation_source(),
                 handle.prepared_manifest_list(),
             )
             .await
@@ -4545,17 +4548,11 @@ use crate::read_model::IcebergDataFileMetadata as DataFileManifestFacts;
 async fn plan_pinned_snapshot(
     table: Table,
     domain: Arc<crate::delete_semantics::ReadDomain>,
-    control: Option<&ConnectorRequestContext>,
+    source: ObservationSource<'_>,
     prepared: Option<&PreparedReadManifestList>,
 ) -> Result<IcebergReadSnapshot, ConnectorError> {
-    let operation_control = control.map(|control| control as &dyn ConnectorOperationControl);
-    crate::read_snapshot::build_read_snapshot_with_prepared_list(
-        &table,
-        domain,
-        operation_control,
-        prepared,
-    )
-    .await
+    crate::read_snapshot::build_read_snapshot_with_prepared_list(&table, domain, source, prepared)
+        .await
 }
 
 /// The manifest-list entries of one pinned snapshot.

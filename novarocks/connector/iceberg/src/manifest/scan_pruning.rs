@@ -42,7 +42,7 @@ pub(crate) struct PartitionProjections<'scan> {
     specs: BTreeMap<i32, SpecProjection>,
     /// Manifest bounds can be decoded only with this evidence per source.
     encodings: BTreeMap<i32, Option<SummaryEncoding>>,
-    backing: ScanBacking<'scan>,
+    backing: ScanBacking,
     /// Total bytes of the kept domains. The backing takes totals too.
     retained: u64,
     /// Steps left before the selection yields. Manifests share it because a
@@ -73,7 +73,7 @@ impl<'scan> PartitionProjections<'scan> {
         schema: &'scan Schema,
         version: FormatVersion,
         predicate: &'scan TupleDomain<IcebergColumnHandle>,
-        backing: ScanBacking<'scan>,
+        backing: ScanBacking,
     ) -> Self {
         Self {
             schema,
