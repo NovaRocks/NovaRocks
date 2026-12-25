@@ -36,10 +36,9 @@
 //!   scan's close stops and observes its reads instead of waiting for their
 //!   bytes.
 //!
-//! Placement is structural, not incidental: every data scan has one task on
-//! every backend, and a single split goes to the backend that sorts first by
-//! endpoint, so two one-split tables share a backend. The split-assignment
-//! marker names the backend each split actually reached.
+//! Placement is structural, not incidental: only one backend installs the
+//! catalogs, so every data scan runs there. The split-assignment marker names
+//! the backend each split actually reached.
 //!
 //! The scenarios read Iceberg tables they create through this worktree's REST
 //! catalog and object store, and Paimon tables from the READY fixture named by
@@ -176,10 +175,16 @@ fn launch_config(root: &Path, catalogs: &Mutex<Option<Catalogs>>) -> Result<Scen
             .config_overlay
             .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
     }
-    for (target, role) in [(RoleTarget::Fe, "fe"), (RoleTarget::AllBe, "be")] {
+    // Every scan runs on BE[0], the only worker that installs these catalogs.
+    for (target, role, installed) in [
+        (RoleTarget::Fe, "fe", definitions.as_slice()),
+        (RoleTarget::Be(0), "be-0", definitions.as_slice()),
+        (RoleTarget::Be(1), "be-1", &[]),
+        (RoleTarget::Be(2), "be-2", &[]),
+    ] {
         PreparedRoleCatalogDirectory::prepare(
             &root.join(format!("scan-catalogs-{role}")),
-            &definitions,
+            installed,
         )?
         .apply_to_overlay(&mut launch.config_overlay, target);
     }

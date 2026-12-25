@@ -52,6 +52,10 @@ const REQUEST_LIMIT: &str =
     "novarocks.runtime.internal-communication-ingress.ordinary-request-max-bytes";
 const MIB: u64 = 1 << 20;
 const TARGET: usize = 0;
+const WORKERS: usize = 3;
+/// Keeps the replay read running. Without unread input elsewhere, the query can
+/// complete before the target needs its lost reply again.
+const KEEPER: usize = 1;
 const HOLD: &str = novarocks_dev_controls::QueryLifecycleFaultKind::SplitConsumptionHold.as_str();
 const DROP_ACK: &str =
     novarocks_dev_controls::QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop.as_str();
@@ -92,7 +96,7 @@ impl Input {
         );
         Ok(case)
     }
-    fn statement(&self, name: &str, fault: Option<&'static str>) -> Result<StatementSpec> {
+    fn statement(&self, name: &str, faults: Vec<(usize, &'static str)>) -> Result<StatementSpec> {
         let case = self.case(name)?;
         let table = table_name(case["table"].as_str().context("missing table")?)?;
         let snapshot = case["snapshot_id"].as_i64().context("missing snapshot")?;
@@ -101,7 +105,7 @@ impl Input {
             observations: (0..3)
                 .flat_map(|index| [(index, READER, None), (index, GRPC, None)])
                 .collect(),
-            faults: fault.into_iter().map(|action| (TARGET, action)).collect(),
+            faults,
         })
     }
 }
@@ -166,7 +170,7 @@ impl Scenario for LargeRead {
             .with_observation(if self.group==Group::Expanded {
                 ScenarioObservation::DuringExecution("Observe original static Task admission and readback")
             } else {
-                ScenarioObservation::Prelaunch("Freeze exact SQL observations and one split consumption or terminal replay action")
+                ScenarioObservation::Prelaunch("Freeze exact SQL observations and the split consumption holds and one terminal replay action")
             });
         declaration.owned_inputs.extend(delete_producer_inputs());
         for path in [
@@ -253,15 +257,18 @@ impl Scenario for LargeRead {
             Group::Expanded => None,
             Group::Default => Some(self.controls.freeze(
                 vec![
-                    input.statement("single", None)?,
-                    input.statement("pressure", Some(HOLD))?,
+                    input.statement("single", vec![])?,
+                    input.statement(
+                        "pressure",
+                        (0..WORKERS).map(|index| (index, HOLD)).collect(),
+                    )?,
                 ],
                 &[],
                 size,
                 deadline,
             )?),
             Group::Replay => Some(self.controls.freeze_terminal_split_replay(
-                vec![input.statement("replay", Some(DROP_ACK))?],
+                vec![input.statement("replay", vec![(TARGET, DROP_ACK), (KEEPER, HOLD)])?],
                 0,
                 size,
                 deadline,

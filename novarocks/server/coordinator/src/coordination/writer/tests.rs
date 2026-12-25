@@ -38,6 +38,7 @@ mod seal;
 mod send_settlement;
 mod silence;
 mod split_supply;
+mod split_targets;
 mod stop_and_withdraw;
 mod stream_independence;
 mod strict_tail;

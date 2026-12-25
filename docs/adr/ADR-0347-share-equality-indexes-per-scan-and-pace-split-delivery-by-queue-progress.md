@@ -5,6 +5,10 @@ domain: [provider-spi, distributed-query-lifecycle, memory-governance]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0390
+    scope: "Decision 6 only: the 4,096-item window, the merged estimate from queue snapshots and the wait at send time, plus the per-section item limit named in decision 4. Keep the 64 MiB window, soft thresholds and receipts that settle only their own operation."
+    link: "ADR-0390-place-splits-by-outstanding-weight-and-seal-targets-independently.md"
 partially-supersedes:
   - id: ADR-0156
     scope: "Static read payload sizing only. Keep operation control and binding against admitted BE resources."
@@ -25,7 +29,7 @@ code-anchors:
   - "novarocks/connector/iceberg/src/typed_read/delete_manager/loading.rs (DeleteManager::load_sides)"
   - "novarocks/connector/iceberg/src/typed_read/delete_manager/key_storage.rs (EqualityUnion)"
   - "novarocks/rpc/codec/src/connector_read/runtime_codec.rs (quote_target)"
-  - "novarocks/server/coordinator/src/query_execution/split_assignment/driver.rs (NodeWindow::reconcile)"
+  - "novarocks/server/coordinator/src/query_execution/split_assignment/scheduler/target.rs (TargetScan)"
   - "novarocks/execution/kernel/src/connector/scan_queue.rs (offer_splits_checked)"
   - "idl/novarocks/service.proto (SplitProgress)"
 ---

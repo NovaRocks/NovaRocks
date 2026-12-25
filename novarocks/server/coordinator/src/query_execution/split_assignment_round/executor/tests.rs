@@ -567,7 +567,6 @@ fn pending_source_allows_another_scan_and_wakes_its_original_round() {
         execution,
         Arc::new(NeverSend),
         BTreeMap::new(),
-        1,
         vec![
             source(
                 scans[0],
@@ -633,7 +632,6 @@ fn close_drains_held_source_before_retiring_the_round() {
         execution,
         Arc::new(NeverSend),
         BTreeMap::new(),
-        1,
         vec![source],
         Duration::ZERO,
     );

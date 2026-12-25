@@ -17,7 +17,9 @@
 
 //! Correlate the selected FE attempt with each original role and scan node.
 //! Do not infer queue progress from SQL completion or S3 range counts.
-use super::{Context, MIB, READER, Result, ScenarioContext, TARGET, Value, ensure, json, write};
+use super::{
+    Context, MIB, READER, Result, ScenarioContext, TARGET, Value, WORKERS, ensure, json, write,
+};
 use crate::scenarios::sql_execution_controls::SelectedStatement;
 use markers::{
     ICEBERG_EQUALITY_INDEX as INDEX, TASK_PREPARED_DOP as DOP,
@@ -109,63 +111,191 @@ fn validate_accounting(line: &str) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn paused(
-    context: &mut ScenarioContext,
-    selected: &SelectedStatement,
-    target: &StatementSplitBinding,
-) -> Result<Option<Vec<String>>> {
-    let fe = frontend(context, selected)?;
-    let Some(index) = fe
-        .iter()
-        .position(|l| l.contains(PAUSE) && matches_target(l, target))
-    else {
-        return Ok(None);
-    };
-    let pause = &fe[index];
-    validate_accounting(pause)?;
-    let window = num(pause, "window_bytes")?;
-    ensure!(
-        num(pause, "used_bytes")? >= window
-            && num(pause, "used_items")? < 4096
-            && field(pause, "in_flight")? == "false"
-            && num(pause, "selected")? == 0
-            && num(pause, "remaining")? > 0
-            && (1..=64 * MIB).contains(&num(pause, "quote_bytes")?),
-        "no legal unsent suffix at soft byte window: {pause}"
-    );
-    let crossing = fe[..index]
-        .iter()
-        .rev()
-        .find(|line| line.contains(SEND) && same_queue(line, pause))
-        .context("missing preceding send")?;
-    validate_accounting(crossing)?;
-    let used = num(crossing, "used_bytes")?;
-    ensure!(
-        used < window
-            && used
-                .checked_add(num(crossing, "retained_bytes")?)
-                .is_some_and(|n| n > window)
-            && num(crossing, "selected")? == 1
-            && num(crossing, "remaining")? > 1
-            && field(crossing, "sealed")? == "false",
-        "missing single crossing while below the window"
-    );
-    let log = context.handle().be_stdout_contents(TARGET, usize::MAX)?;
-    let events: Vec<_> = log
+/// Three 22 MiB splits fill one 64 MiB window. Nine of the twelve are placed
+/// and three wait with the scan.
+const FILLED: u64 = 3;
+const WAITING: u64 = 3;
+
+fn sends<'a>(
+    fe: &'a [String],
+    target: &'a StatementSplitBinding,
+) -> impl Iterator<Item = &'a String> {
+    fe.iter()
+        .filter(move |line| line.contains(SEND) && matches_target(line, target))
+}
+
+/// Whether one held target took exactly one window of input and stopped there.
+fn filled(fe: &[String], be: &str, target: &StatementSplitBinding) -> Result<bool> {
+    let events: Vec<_> = be
         .lines()
         .filter(|line| matches_target(line, target))
         .collect();
     ensure!(
-        !events.iter().any(|l| l.contains(DEQUEUE)),
-        "the controlled queue dequeued before release"
+        !events.iter().any(|line| line.contains(DEQUEUE)),
+        "a held queue dequeued before its release"
     );
-    if !events
+    // The wait starts at placement, possibly before the first send.
+    let Some(pause) = fe
         .iter()
-        .any(|line| line.contains(OFFER) && num(line, "queued_bytes").is_ok_and(|n| n >= window))
-    {
+        .find(|line| line.contains(PAUSE) && matches_target(line, target))
+    else {
+        return Ok(false);
+    };
+    validate_accounting(pause)?;
+    let window = num(pause, "window_bytes")?;
+    ensure!(
+        num(pause, "suffix")? == WAITING
+            && num(pause, "used_bytes")? + num(pause, "pending_bytes")? >= window,
+        "a target with window space left splits with the scan: {pause}"
+    );
+    let mut sent = 0;
+    let mut crossed = false;
+    for line in sends(fe, target) {
+        validate_accounting(line)?;
+        let used = num(line, "used_bytes")?;
+        ensure!(
+            used < window && !crossed && field(line, "sealed")? == "false",
+            "sent into a full window or sealed early: {line}"
+        );
+        crossed = used + num(line, "retained_bytes")? > window;
+        sent += num(line, "selected")?;
+    }
+    ensure!(
+        sent <= FILLED && crossed == (sent == FILLED),
+        "the third split must cross the window"
+    );
+    Ok(crossed
+        && events.iter().any(|line| {
+            line.contains(OFFER) && num(line, "queued_bytes").is_ok_and(|bytes| bytes >= window)
+        }))
+}
+
+/// Every worker is held and every window is full.
+pub(super) fn stopped(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+) -> Result<Option<(Vec<StatementSplitBinding>, Vec<String>)>> {
+    let mut targets = Vec::new();
+    for index in 0..WORKERS {
+        let Some(target) = context
+            .handle()
+            .selected_split_hold(index, &selected.token)?
+        else {
+            return Ok(None);
+        };
+        targets.push(target);
+    }
+    let fe = frontend(context, selected)?;
+    for (index, target) in targets.iter().enumerate() {
+        let log = context.handle().be_stdout_contents(index, usize::MAX)?;
+        if !filled(&fe, &log, target)? {
+            return Ok(None);
+        }
+    }
+    Ok(Some((targets, fe)))
+}
+
+/// The released target takes the scan's whole remainder after real dequeues.
+/// The others are sealed while their windows are still full.
+pub(super) fn resumed(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+    held: &[StatementSplitBinding],
+) -> Result<Option<Value>> {
+    let fe = frontend(context, selected)?;
+    let mut seals = Vec::new();
+    for (index, target) in held.iter().enumerate().filter(|(i, _)| *i != TARGET) {
+        let log = context.handle().be_stdout_contents(index, usize::MAX)?;
+        ensure!(
+            !log.lines()
+                .any(|line| line.contains(DEQUEUE) && matches_target(line, target)),
+            "a queue still held on backend {index} dequeued"
+        );
+        let mut later =
+            sends(&fe, target).skip_while(|line| field(line, "sealed").ok() != Some("true"));
+        let Some(seal) = later.next() else {
+            return Ok(None);
+        };
+        ensure!(
+            num(seal, "selected")? == 0
+                && num(seal, "used_bytes")? >= num(seal, "window_bytes")?
+                && num(seal, "suffix")? == 0
+                && later.next().is_none(),
+            "a full target must receive one seal without input: {seal}"
+        );
+        seals.push(seal.clone());
+    }
+    let target = &held[TARGET];
+    let lines: Vec<_> = fe.iter().filter(|l| matches_target(l, target)).collect();
+    let pause = lines
+        .iter()
+        .position(|l| l.contains(PAUSE))
+        .context("missing original pause")?;
+    let Some(resume) = lines.iter().position(|l| l.contains(RESUME)) else {
+        return Ok(None);
+    };
+    ensure!(resume > pause, "resume before selected pause");
+    let version = num(lines[resume], "version")?;
+    ensure!(
+        version > num(lines[pause], "version")?
+            && num(lines[resume], "used_bytes")? < num(lines[resume], "window_bytes")?,
+        "resume did not use new capacity"
+    );
+    let through =
+        watermark(lines[resume], "dequeued_through")?.context("no actual dequeue on resume")?;
+    let log = context.handle().be_stdout_contents(TARGET, usize::MAX)?;
+    let dequeued = log
+        .lines()
+        .filter(|line| line.contains(DEQUEUE) && matches_target(line, target))
+        .map(|line| watermark(line, "dequeued")?.context("dequeue without evidence"))
+        .collect::<Result<Vec<_>>>()?;
+    ensure!(
+        dequeued.contains(&through)
+            && lines.iter().any(|line| line.contains(ADOPT)
+                && num(line, "version").ok() == Some(version)
+                && watermark(line, "dequeued_through").ok() == Some(Some(through))),
+        "resume was not based on the original queue's adopted dequeue"
+    );
+    // The worker takes one split at a time, so the remainder may need several
+    // sends and the seal may travel alone.
+    let mut next = lines[..resume]
+        .iter()
+        .filter(|l| l.contains(SEND))
+        .map(|l| num(l, "last"))
+        .next_back()
+        .context("missing sends before the pause")??
+        + 1;
+    let mut remainder = 0;
+    let mut sealed = false;
+    let mut suffix = Vec::new();
+    for line in lines[resume + 1..].iter().filter(|l| l.contains(SEND)) {
+        ensure!(!sealed, "sent after the seal: {line}");
+        sealed = field(line, "sealed")? == "true";
+        let selected = num(line, "selected")?;
+        if selected > 0 {
+            ensure!(
+                num(line, "first")? == next && num(line, "last")? == next + selected - 1,
+                "resumed input is not contiguous: {line}"
+            );
+            next += selected;
+        }
+        remainder += selected;
+        suffix.push(line);
+    }
+    ensure!(
+        remainder <= WAITING,
+        "resumed more than the scan still held"
+    );
+    if !sealed {
         return Ok(None);
     }
-    Ok(Some(fe))
+    ensure!(
+        remainder == WAITING,
+        "the released target was sealed before it took the remainder"
+    );
+    Ok(Some(
+        json!({"dequeued":dequeued,"adopted":version,"resume":lines[resume],"suffix":suffix,"sealed_while_full":seals}),
+    ))
 }
 
 fn verify_delivery(be: &[&str], fe: &[String], anchor: &str) -> Result<Vec<u64>> {
@@ -385,68 +515,27 @@ fn verify_replay(fe: &[String], anchor: &str, accepted: &[&str]) -> Result<()> {
     Ok(())
 }
 
-fn verify_resume(
+fn verify_hold(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
+    index: usize,
     target: &StatementSplitBinding,
-    fe: &[String],
-    dequeued: &[u64],
 ) -> Result<()> {
-    let log = context.handle().be_log_contents(TARGET)?;
-    let barriers: Vec<_> = log
+    let log = context.handle().be_log_contents(index)?;
+    let phases = log
         .lines()
         .filter(|l| {
             l.contains(markers::TASK_SPLIT_CONSUMPTION_HOLD)
                 && matches_target(l, target)
                 && field(l, "token").ok() == Some(selected.token.as_str())
         })
-        .collect();
+        .map(|l| field(l, "phase"))
+        .collect::<Result<Vec<_>>>()?;
     ensure!(
-        barriers.len() == 2
-            && field(barriers[0], "phase")? == "reserved"
-            && field(barriers[1], "phase")? == "released",
-        "missing actual original consumption gate reservation and release"
+        phases == ["reserved", "released"],
+        "missing original consumption gate reservation or release on backend {index}: {phases:?}"
     );
-    let lines: Vec<_> = fe.iter().filter(|l| matches_target(l, target)).collect();
-    let pause = lines
-        .iter()
-        .position(|l| l.contains(PAUSE))
-        .context("missing original pause")?;
-    let resume = lines
-        .iter()
-        .position(|l| l.contains(RESUME))
-        .context("original target never resumed")?;
-    ensure!(resume > pause, "resume before selected pause");
-    let version = num(lines[resume], "version")?;
-    ensure!(
-        version > num(lines[pause], "version")?
-            && num(lines[resume], "used_bytes")? < num(lines[resume], "window_bytes")?,
-        "resume did not use new capacity"
-    );
-    let through =
-        watermark(lines[resume], "dequeued_through")?.context("no actual dequeue on resume")?;
-    ensure!(
-        dequeued.contains(&through)
-            && lines.iter().any(|line| line.contains(ADOPT)
-                && num(line, "version").ok() == Some(version)
-                && watermark(line, "dequeued_through").ok() == Some(Some(through))),
-        "resume was not based on the original queue's adopted dequeue"
-    );
-    let suffix = lines[resume + 1..]
-        .iter()
-        .find(|l| l.contains(SEND))
-        .context("missing resumed suffix send")?;
-    ensure!(
-        num(suffix, "first")? == num(lines[pause], "first")?
-            && num(suffix, "selected")? > 0
-            && field(suffix, "sealed")? == "true"
-            && num(suffix, "remaining")? == num(suffix, "selected")?,
-        "resumed suffix was not completely sent and sealed"
-    );
-    write(
-        context.scenario_root().join("pressure-release.json"),
-        json!({"gate":barriers,"dequeued":dequeued,"adopted":version,"suffix":suffix}),
-    )
+    Ok(())
 }
 
 pub(super) fn verify(
@@ -455,7 +544,7 @@ pub(super) fn verify(
     name: &str,
     case: &Value,
     added: &[String],
-    held: Option<&StatementSplitBinding>,
+    held: &[StatementSplitBinding],
 ) -> Result<()> {
     let fe = frontend(context, selected)?;
     let root = context.scenario_root().to_path_buf();
@@ -572,15 +661,15 @@ pub(super) fn verify(
                 "no repeated demand for the large closure"
             );
             single_flight = verify_single_flight(log, anchor, delete_count)?;
-            if i == TARGET {
-                let target = held.context("missing hold binding")?;
-                ensure!(
-                    target.statement == binding && matches_target(anchor, target),
-                    "held target differs from consuming queue"
-                );
-                verify_resume(context, selected, target, &fe, &consumed)?;
-                target_checked = true;
-            }
+            let target = held.get(i).context("missing hold binding")?;
+            ensure!(
+                target.statement == binding
+                    && matches_target(anchor, target)
+                    && consumed.len() as u64 == FILLED + if i == TARGET { WAITING } else { 0 },
+                "held target differs from consuming queue"
+            );
+            verify_hold(context, selected, i, target)?;
+            target_checked |= i == TARGET;
         } else if name == "replay" && i == TARGET {
             ensure!(
                 messages.len() == 3

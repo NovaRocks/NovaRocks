@@ -132,18 +132,62 @@ pub(crate) struct TargetProgress {
     pub update_wait: novarocks_execution_types::MaxWait,
 }
 
-/// The pre-send turn owns both its snapshot and the exact quote. These
-/// facts never participate in the scheduling decision or survive the turn.
+/// What the ledger of one target scan holds, beside the snapshot it was
+/// reconciled with. These facts never take part in a scheduling decision.
 #[cfg(novarocks_dev_controls)]
-pub(crate) struct WindowDecision {
-    pub used: novarocks_execution_types::SplitProgress,
+pub(crate) struct WindowOccupancy {
+    /// Sent and not yet reported dequeued.
+    pub used_items: u64,
+    pub used_bytes: u64,
+    pub used_weight: u64,
+    /// Placed on this target and not yet sent.
+    pub pending_items: usize,
+    pub pending_bytes: u64,
+    /// Still held by the scan, without a target.
+    pub suffix: usize,
+}
+
+#[cfg(novarocks_dev_controls)]
+pub(crate) struct WindowSend {
     pub operation_bytes: usize,
-    pub remaining: usize,
     pub selected: usize,
     pub retained_bytes: u64,
     pub first: u64,
     pub last: u64,
     pub sealed: bool,
+}
+
+#[cfg(novarocks_dev_controls)]
+impl WindowSend {
+    pub(super) fn new(
+        first: u64,
+        quote: &novarocks_rpc_codec::connector_read::QuotedSplitAssignment,
+    ) -> Self {
+        let splits = &quote.assignment.splits;
+        Self {
+            operation_bytes: quote.operation_bytes,
+            selected: splits.len(),
+            retained_bytes: splits
+                .iter()
+                .map(|item| {
+                    item.split
+                        .as_ref()
+                        .expect("quoted split")
+                        .retained_size_in_bytes
+                })
+                .sum(),
+            first,
+            last: splits.last().map_or(0, |item| item.sequence_id),
+            sealed: quote.assignment.no_more_splits,
+        }
+    }
+}
+
+/// One observed turn of a target window: a send, or a wait for space.
+#[cfg(novarocks_dev_controls)]
+pub(crate) struct WindowDecision {
+    pub occupancy: WindowOccupancy,
+    pub send: Option<WindowSend>,
 }
 
 pub(crate) trait TaskUpdateTransport: Send + Sync {

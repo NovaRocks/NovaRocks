@@ -18,8 +18,8 @@
 //! Bind the actual POST before its first GET. Keep the SQL actor alive while
 //! the controlling thread reads independent role evidence and releases input.
 use super::{
-    DROP_ACK, DelayedS3Proxy, Duration, HOLD, Result, ScenarioContext, TARGET, Value, ensure,
-    evidence, json, with_cleanup, write,
+    DROP_ACK, DelayedS3Proxy, Duration, HOLD, KEEPER, Result, ScenarioContext, TARGET, Value,
+    ensure, evidence, json, with_cleanup, write,
 };
 use crate::actors::sql::{SqlSession, StatementResult, TrinoValue};
 use crate::scenarios::{
@@ -78,6 +78,25 @@ fn rows(result: StatementResult) -> Result<Vec<[i64; 3]>> {
     Ok(rows)
 }
 
+/// Ends the remaining actions on the chosen backends. One failure does not
+/// leave the others armed.
+fn end(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+    live: &mut Vec<(usize, &'static str)>,
+    chosen: impl Fn(usize) -> bool,
+) -> Result<()> {
+    let mut result = Ok(());
+    for (index, kind) in live.extract_if(.., |(index, _)| chosen(*index)) {
+        let ended =
+            context
+                .handle()
+                .end_selected_query_lifecycle_fault(index, kind, &selected.token);
+        result = with_cleanup(result, ended);
+    }
+    result
+}
+
 pub(super) fn run(
     context: &mut ScenarioContext,
     selected: SelectedStatement,
@@ -103,8 +122,16 @@ pub(super) fn run(
     let pending = session.submit(&selected.sql)?;
     let cancel = pending.cancel_handle();
     let (pending, observation) = selected.arm_pending(context, pending, &selected.sql)?;
-    let mut ended = false;
-    let mut held = None;
+    let mut live = selected.faults.clone();
+    let mut held = Vec::new();
+    let mut replay = (name == "replay").then(|| {
+        NativeFaultWindow::new(
+            DROP_ACK,
+            &selected.token,
+            [TARGET],
+            Requirement::MatchedReplay,
+        )
+    });
     let mut succeeded = false;
     let primary = (|| -> Result<()> {
         let worker = match thread::Builder::new()
@@ -122,25 +149,35 @@ pub(super) fn run(
         let tracking = (|| -> Result<()> {
             while !worker.is_finished() {
                 drain(proxy, &mut events)?;
-                if name == "pressure"
-                    && !ended
-                    && let Some(target) = context
-                        .handle()
-                        .selected_split_hold(TARGET, &selected.token)?
-                    && let Some(lines) = evidence::paused(context, &selected, &target)?
+                if name == "pressure" && held.is_empty() {
+                    if let Some((targets, lines)) = evidence::stopped(context, &selected)? {
+                        write(
+                            root.join("pressure-held.json"),
+                            json!({"bindings":targets,"before_release":lines}),
+                        )?;
+                        // Ending the exact original action is the independent release signal.
+                        end(context, &selected, &mut live, |index| index == TARGET)?;
+                        held = targets;
+                    }
+                } else if name == "pressure"
+                    && !live.is_empty()
+                    && let Some(resumed) = evidence::resumed(context, &selected, &held)?
                 {
+                    let others = live.iter().map(|(index, _)| *index).collect::<Vec<_>>();
                     write(
-                        root.join("pressure-held.json"),
-                        json!({"binding":target,"before_release":lines}),
+                        root.join("pressure-release.json"),
+                        json!({"first":{"backend":TARGET,"observed":resumed},"second":others}),
                     )?;
-                    // Ending the exact original action is the independent release signal.
-                    context.handle().end_selected_query_lifecycle_fault(
-                        TARGET,
-                        HOLD,
-                        &selected.token,
-                    )?;
-                    ended = true;
-                    held = Some(target);
+                    end(context, &selected, &mut live, |_| true)?;
+                } else if let Some(replay) = &mut replay
+                    && live.contains(&(KEEPER, HOLD))
+                    && replay.poll(context.handle())?
+                    && context
+                        .handle()
+                        .selected_split_hold(KEEPER, &selected.token)?
+                        .is_some()
+                {
+                    end(context, &selected, &mut live, |index| index == KEEPER)?;
                 }
                 thread::sleep(
                     context
@@ -163,10 +200,14 @@ pub(super) fn run(
         let result = with_cleanup(result, tracking)?;
         if name == "pressure" {
             ensure!(
-                held.is_some(),
-                "query finished before the held queue reached a recoverable pause"
+                !held.is_empty() && live.is_empty(),
+                "query finished before the held queues stopped and the first one resumed"
             );
         }
+        ensure!(
+            name != "replay" || !live.contains(&(KEEPER, HOLD)),
+            "query finished before the lost reply was replayed"
+        );
         let actual = rows(result)?;
         let mut java: Vec<[i64; 3]> =
             serde_json::from_value(case["java_row_read"]["rows"].clone())?;
@@ -184,19 +225,12 @@ pub(super) fn run(
             .into_iter()
             .map(str::to_owned)
             .collect::<Vec<_>>();
-        evidence::verify(context, &selected, name, case, &added, held.as_ref())
+        evidence::verify(context, &selected, name, case, &added, &held)
     })();
     // Check the original replay even on a failed read, before retiring its
     // fault or draining the statement observation.
-    let primary = if name == "replay" {
-        let replay = NativeFaultWindow::new(
-            DROP_ACK,
-            &selected.token,
-            [TARGET],
-            Requirement::MatchedReplay,
-        )
-        .finish(context.handle())
-        .and_then(|hits| {
+    let primary = if let Some(replay) = replay {
+        let replay = replay.finish(context.handle()).and_then(|hits| {
             context
                 .handle()
                 .verify_statement_execution(&observation, &hits, deadline)
@@ -205,13 +239,7 @@ pub(super) fn run(
     } else {
         primary
     };
-    let release = if !ended && let Some(&(index, kind)) = selected.faults.first() {
-        context
-            .handle()
-            .end_selected_query_lifecycle_fault(index, kind, &selected.token)
-    } else {
-        Ok(())
-    };
+    let release = end(context, &selected, &mut live, |_| true);
     let settled = settle_statement_observation(context, &observation, succeeded, deadline);
     let drained = drain(proxy, &mut events);
     let record = write(

@@ -131,7 +131,7 @@ handler 前拒绝错误域，不转发到另一条 listener：
 | Data | `ApplyTaskOperations`、`SubscribeTaskStatus`、`FetchRootResult`、`FetchTaskDynamicFilters`、`GetFinalTaskInfo`、`GetFinalNodeExecutionInfo`、`PruneCatalogs`、`DeliverExchangeUnit`、`RegisterExchangeDemand`、`SubscribeExchangeGrants`、`TransmitRuntimeFilterEnvelope` |
 | Control | `ApplyTaskControlOperations`、`Heartbeat`、`FetchCatalogManifestPage`、`GetMemoryInfo` |
 
-`TaskStatus.split_progress` 从 Installed 所在版本起报告全部已绑定扫描节点。每个节点分别给出接收和出队水位、在队项数、描述留存字节、窗口与关闭状态。关闭时丢弃的项不计出队。FE 按已采纳的快照和未覆盖项控制后续发送，重连读取更新的完整版本。操作 ACK 只结算原投递。48 MiB 组批目标和队列软窗口都不决定单项能否传输，完整请求仍须满足两端有效的方法上限。详见 [ADR-0347](../../../../adr/ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md)。
+`TaskStatus.split_progress` 从 Installed 所在版本起报告全部已绑定扫描节点。每个节点分别给出接收和出队水位、在队项数、描述留存字节、窗口与关闭状态。关闭时丢弃的项不计出队。FE 按已报告取走的位置决定还能给这个节点分多少，每个扫描最多预排 256 个标准权重或 64 MiB，放不下的 Split 留在 FE。重连读取更新的完整版本。操作 ACK 只结算原投递。48 MiB 组批目标和队列软窗口都不决定单项能否传输，完整请求仍须满足两端有效的方法上限。详见 [ADR-0347](../../../../adr/ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md) 和 [ADR-0390](../../../../adr/ADR-0390-place-splits-by-outstanding-weight-and-seal-targets-independently.md)。
 
 同一 Data 连接上，`DeliverExchangeUnit` 使用普通入口资源，`RegisterExchangeDemand` 与
 `SubscribeExchangeGrants` 的建立使用 Exchange 控制入口资源。空流的 End 通过
