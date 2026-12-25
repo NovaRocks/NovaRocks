@@ -16,6 +16,7 @@ novarocks-connector-types.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-logical-execution.workspace = true
+novarocks-observation-markers.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-coordination-types.workspace = true
 novarocks-function-types.workspace = true

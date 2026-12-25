@@ -251,9 +251,13 @@ impl CoordinatorQueryCompiler {
         else {
             return Ok(Err(bind_error(connector_source)));
         };
+        let workers = match wait_for_workers(execution, &authorized).await {
+            Ok(workers) => workers,
+            Err(error) => return Ok(Err(error)),
+        };
         plan_within_limit(execution.cancellation(), &encoding_control, async {
             connector_source
-                .plan_in(authorized, scope, planning_cpu.as_ref(), &bindings)
+                .plan_in(authorized, workers, scope, planning_cpu.as_ref(), &bindings)
                 .await?;
             if let Some(error) = connector_source.completed_error() {
                 return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));

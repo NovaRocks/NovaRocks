@@ -196,10 +196,13 @@ SQL client
 
 - `novarocks/server/coordinator/src/**`
   FE application composition、SQL admission、catalog projection、RPC adapter 与领域 publication。
-  `novarocks/query/statements/src/coordination/supervisor.rs` 的语句监督根负责准备和安装，
+  `novarocks/query/statements/src/statement_workers.rs` 在规划前按要求的台数等待 Worker，一条语句最多等一次。
+  `novarocks/query/statements/src/coordination/supervisor.rs` 受理逻辑执行并监督后台工作，
   `runtime_registry.rs` 保管原登记与退出，`original_exit.rs` 把失败交给原语句。
   共享监督根自身 panic 走进程停止入口。
-  `novarocks/server/coordinator/src/coordination/` 在 FE 协调运行时上为每段逻辑执行启动一个 Tokio 任务。
+  `novarocks/server/coordinator/src/coordination/` 在 FE 协调运行时上为每段逻辑执行启动一个 Tokio 任务，
+  受理时登记，依次放置、安装和运行写者。放置与全部绑定是 `DispatchExecutor` 上的一个同步作业，共用一份 Worker 快照，
+  见 [ADR-0392](docs/adr/ADR-0392-wait-for-workers-before-planning-and-own-each-execution-from-acceptance.md)。
   内层写者独占两个纯核心，外层监督保管同一份状态和作业。写者失效后，外层只为这一段执行收尾。
   `task_execution/` 实现发送、订阅、关闭等动作，语句侧 `coordination/executor/` 执行消费和治理等动作。
   两个核心按显式时间和被动输入作决定，不持 Session 或资源。见 [ADR-0370](docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)。
@@ -923,8 +926,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 多段语句保留先前效果。MV 刷新遇到短缺失败后，显式新提交仍须核验原 Pending。
 见 [ADR-0329](docs/adr/ADR-0329-start-each-logical-execution-at-most-once.md)。
 
-1. `novarocks/query/statements/src/coordination/supervisor.rs` 在原 query 下完成准备。
-   FE 的 `novarocks/server/coordinator/src/coordination/install.rs` 安装执行任务。
+1. `novarocks/query/statements/src/coordination/execution_task.rs` 是每段执行从受理到结束的任务。
+   它先放置，再由 FE 的 `novarocks/server/coordinator/src/coordination/install.rs` 构造写者并运行。
    写者在注册表提交后启动逻辑核心。激活作业在数据运行时构造 attempt 核心和发送材料，
    将材料存入 `task_execution/activation.rs` 的 `ActivationSlot` 后通知写者。
    `query_execution/backend_execution_adapter.rs` 按原 Backend 快照冻结 Task 图。

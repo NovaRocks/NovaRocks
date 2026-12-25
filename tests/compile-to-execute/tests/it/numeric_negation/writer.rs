@@ -37,8 +37,8 @@ use novarocks_physical_plan::{EdgeKind, NodeKind, PipelineDopDomain, PlanVersion
 use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{
-    RootDistributionRequirement, SessionOptimizerSettings, SqlAnalyzeRequest, SqlCompileControl,
-    SqlCompileIntent, SqlCompiler, SqlOptimizeRequest, SqlPlannerTableSnapshot,
+    OptimizerWorkerCount, RootDistributionRequirement, SessionOptimizerSettings, SqlAnalyzeRequest,
+    SqlCompileControl, SqlCompileIntent, SqlCompiler, SqlOptimizeRequest, SqlPlannerTableSnapshot,
     SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
 };
 use novarocks_sql::planning::catalog::PlannerMemoryCatalog;
@@ -162,7 +162,12 @@ fn source(
     );
     let statistics = DmlStatisticsSnapshot::empty();
     let source = compile_final_connector_write_plan(
-        SqlOptimizeRequest::new(analyzed, &statistics, control),
+        SqlOptimizeRequest::new(
+            analyzed,
+            &statistics,
+            OptimizerWorkerCount::UNKNOWN,
+            control,
+        ),
         sink,
         ordinal,
         &requirements,
@@ -493,7 +498,12 @@ fn wide_collect_true_source() -> (
     let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
     let statistics = DmlStatisticsSnapshot::empty();
     let (completion, needs) = begin_final_connector_write_plan(
-        SqlOptimizeRequest::new(analyzed, &statistics, control.clone()),
+        SqlOptimizeRequest::new(
+            analyzed,
+            &statistics,
+            OptimizerWorkerCount::UNKNOWN,
+            control.clone(),
+        ),
         sink,
         ordinal,
         &requirements,

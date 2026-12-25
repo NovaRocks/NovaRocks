@@ -342,6 +342,7 @@ async fn explain_original_inner(
                 can_incrementally_refresh,
                 input.query_memory_budget_bytes,
                 &input.optimizer_settings,
+                super::refresh_preparation::pure_reader::ComparisonWorkers::Current,
             )
             .await?;
         for (candidate, cost) in &decision.costs {

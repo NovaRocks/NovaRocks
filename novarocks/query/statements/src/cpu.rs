@@ -1573,9 +1573,9 @@ mod tests {
     #[tokio::test]
     async fn planning_worker_compiles_branching_recursive_union() {
         use novarocks_sql::compiler::{
-            SessionOptimizerSettings, SqlAnalyzeRequest, SqlCatalogSnapshot, SqlCompileControl,
-            SqlCompileIntent, SqlCompiler, SqlOptimizeRequest, SqlPlanningEnvironment,
-            SqlSessionContext, SqlStatementInput,
+            OptimizerWorkerCount, SessionOptimizerSettings, SqlAnalyzeRequest, SqlCatalogSnapshot,
+            SqlCompileControl, SqlCompileIntent, SqlCompiler, SqlOptimizeRequest,
+            SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
         };
         use novarocks_sql::planning::catalog::{PlannerTableProvider, ResolvedAnalyzerTable};
         use novarocks_sql::planning::dml::DmlStatisticsSnapshot;
@@ -1635,6 +1635,7 @@ mod tests {
                 SqlCompiler::optimize(SqlOptimizeRequest::new(
                     pending,
                     &DmlStatisticsSnapshot::empty(),
+                    OptimizerWorkerCount::UNKNOWN,
                     SqlCompileControl::unbounded(),
                 ))
                 .expect("optimize recursive UNION on the production planning worker");

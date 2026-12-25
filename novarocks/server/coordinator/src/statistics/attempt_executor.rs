@@ -384,7 +384,7 @@ impl StatisticsState {
                     );
                     let mut execution = QueryExecutionContext::new(
                         self.execution.role(),
-                        self.execution.topology().clone(),
+                        Arc::clone(self.execution.workers()),
                         self.execution.deadline(),
                         cancellation.clone(),
                         self.execution.optimizer_settings().clone(),

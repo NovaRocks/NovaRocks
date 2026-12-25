@@ -91,9 +91,6 @@ pub(super) async fn prepare_read(
                 },
             )),
         };
-        let topology =
-            wait_for_initial_query_topology(&input.topology, &input.cancellation, input.deadline)
-                .await?;
         let presentation = input.state.presentation().copied();
         let statement_time = input.state.statement_time(input.statement_time);
         let (catalog, database, execution, mut optimizer, semantics, property_inputs) =
@@ -109,7 +106,12 @@ pub(super) async fn prepare_read(
                 catalog,
                 database,
                 input.role,
-                topology,
+                Arc::new(StatementWorkers::new(
+                    Arc::clone(&input.topology),
+                    execution.worker_wait().clone(),
+                    input.deadline,
+                    input.cancellation.clone(),
+                )),
                 input.deadline,
                 input.cancellation,
                 optimizer,
@@ -327,22 +329,19 @@ impl ReadStageTail {
     pub(super) fn is_launched(&self) -> bool {
         self.launched
     }
-    /// Install the exact accepted observer before the caller notifies progress.
+    /// Install the exact observer of an accepted start.
     pub(super) fn observe_start_in(
         &mut self,
-        attempt: &novarocks_query::api::LogicalExecutionStartAttempt,
         original_exit: &mut Option<LogicalExecutionExitObserver>,
         health: &mut Option<StatementBackendHealthFailure>,
     ) {
-        if attempt.result().is_ok() {
-            self.launched = true;
-            self.exit = original_exit.take();
-            if self.exit.is_none() {
-                *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
-                    "accepted Read has no original backend observer",
-                    Arc::new(WorkError::Conflict),
-                ));
-            }
+        self.launched = true;
+        self.exit = original_exit.take();
+        if self.exit.is_none() {
+            *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
+                "accepted Read has no original backend observer",
+                Arc::new(WorkError::Conflict),
+            ));
         }
     }
     /// Observe only the original stage. This neither closes shared
@@ -583,16 +582,9 @@ impl ReadStatementAction {
                     self.observation.clone(),
                 ) {
                     Err(e) => self.error = Some(governed_query_execution_error(e)),
-                    Ok(notification) => {
-                        tail.read_stage.observe_start_in(
-                            &notification,
-                            &mut self.original.exit,
-                            &mut tail.health,
-                        );
-                        if let Err(error) = notification.finish() {
-                            self.error = Some(governed_query_execution_error(error));
-                        }
-                    }
+                    Ok(()) => tail
+                        .read_stage
+                        .observe_start_in(&mut self.original.exit, &mut tail.health),
                 }
             }
         }

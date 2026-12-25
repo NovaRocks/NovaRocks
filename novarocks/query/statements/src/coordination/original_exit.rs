@@ -441,6 +441,27 @@ impl OriginalLogicalExit {
         }
     }
 
+    /// The execution's own task calls this once, when the part before its
+    /// writer has ended. An installed execution reports its exit separately.
+    pub(super) fn finish_start(
+        self: &Arc<Self>,
+        registry: &super::LogicalExecutionRuntimeRegistryHandle,
+        failure: Option<QueryExecutionError>,
+        panic: Option<Box<dyn std::any::Any + Send>>,
+    ) {
+        self.role_ended_silent(panic.is_some());
+        self.retire_backend_body_silent();
+        if let Some(error) = failure {
+            self.report_failure(error);
+        }
+        self.report_exit(registry.recovery());
+        if let Some(payload) = panic {
+            self.append_retained(Box::new(payload));
+        }
+        registry.mark_original_exit_ready();
+        self.notify();
+    }
+
     pub(super) fn report_exit(self: &Arc<Self>, recovery: &LogicalReclaimer) {
         if !self.has_failure() {
             return;
@@ -458,7 +479,7 @@ impl OriginalLogicalExit {
         };
         self.report_failure(owner.unwrap_or_else(|| {
             if consumer_failed {
-                super::supervisor::internal_consumer_panicked(
+                super::execution_task::internal_consumer_panicked(
                     "Internal consumer failed before original exit",
                 )
             } else {
@@ -635,7 +656,8 @@ impl OriginalLogicalExit {
         let cleared = match &s.role {
             Some(PollCompletion::Ready(_)) => true,
             Some(PollCompletion::Panicked(p)) => p.value().cleanup().is_none(),
-            None => false,
+            // Only background work runs in a role bank.
+            None => self.background.is_none() && s.role_ended,
         };
         if !cleared || !s.body_exited {
             return None;
@@ -683,7 +705,7 @@ pub(super) struct OriginalBackendPreparation {
     pub(super) exiting: bool,
 }
 impl OriginalBackendPreparation {
-    fn close(&mut self) -> Result<(), ()> {
+    pub(super) fn close(&mut self) -> Result<(), ()> {
         self.exiting = true;
         // This actual Drop, not None or an empty converge future, is the local
         // author. Any unwind leaves exiting=true and Source unproven.

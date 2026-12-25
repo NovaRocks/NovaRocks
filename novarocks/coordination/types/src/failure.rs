@@ -153,6 +153,11 @@ impl ExecutionFailureInput {
         self.site == ExecutionFailureSite::Coordinator
             && self.fact == QueryFailureReason::NoNodesAvailable.failure_fact()
     }
+
+    pub fn is_insufficient_workers(&self) -> bool {
+        self.site == ExecutionFailureSite::Coordinator
+            && self.fact == QueryFailureReason::InsufficientWorkers.failure_fact()
+    }
     pub fn attempt_class(&self) -> AttemptFailureClass {
         if self.fact.evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site, ExecutionFailureSite::Coordinator)
@@ -242,6 +247,7 @@ pub enum QueryFailureReason {
     ExecutorSourceContract,
     NoNodesAvailable,
     ExecutorThreadSpawnFailed,
+    InsufficientWorkers,
 }
 impl FailureProjection for QueryFailureReason {
     fn failure_fact(&self) -> FailureFact {
@@ -272,6 +278,7 @@ impl FailureProjection for QueryFailureReason {
             // Reason 180 was the retired bounded blocking queue refusal.
             Self::NoNodesAvailable => (FailureClass::Dependency, 181),
             Self::ExecutorThreadSpawnFailed => (FailureClass::Resource, 182),
+            Self::InsufficientWorkers => (FailureClass::Resource, 183),
         };
         let reason = FailureReason::new(domain::QUERY, NonZeroU16::new(code).unwrap());
         if matches!(self, Self::LogicalOwnerStopped) {

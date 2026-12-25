@@ -30,7 +30,8 @@ use novarocks_connector_types::{
 use novarocks_sql::{
     binding::SqlTableBindingId,
     compiler::{
-        SessionOptimizerSettings, SqlImvPlanningInput, SqlImvRewriteValidation, SqlSessionContext,
+        OptimizerWorkerCount, SessionOptimizerSettings, SqlImvPlanningInput,
+        SqlImvRewriteValidation, SqlSessionContext,
     },
     planning::{
         dml::DmlStatisticsSnapshot,
@@ -68,6 +69,7 @@ pub(crate) async fn cost_candidate(
     target: &MvTargetBinding,
     context: &ConnectorRequestContext,
     settings: &SessionOptimizerSettings,
+    workers: OptimizerWorkerCount,
     strategy: &RefreshStrategy,
     partition: Option<&PreparedPartitionReplacement>,
 ) -> Result<f64, PreparationError> {
@@ -252,6 +254,7 @@ pub(crate) async fn cost_candidate(
         sealed_functions: Arc::clone(ports.sealed_functions()),
         constant_policy: ports.constant_policy(),
         statistics,
+        workers,
         control,
     })
     .map_err(|error| {

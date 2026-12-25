@@ -31,6 +31,9 @@ catalogs = ["ice_rest"]
 [case_conditions.query_memory_per_node]
 catalogs = ["ice_rest"]
 
+[case_conditions.required_workers]
+catalogs = ["ice_rest"]
+
 [case_conditions.trc5e_trino_session_semantics]
 catalogs = ["ice_rest"]
 
@@ -43,6 +46,10 @@ secondary = ["optimizer.distribution"]
 
 [case_functions.query_memory_per_node]
 primary = "query.memory"
+secondary = ["sql.session"]
+
+[case_functions.required_workers]
+primary = "query.admission"
 secondary = ["sql.session"]
 
 [case_functions.session_prepared_identity]

@@ -163,7 +163,6 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
             })),
             scheduling: Some(frozen),
             counts: counts.clone(),
-            panic_after_success: false,
         },
     );
     let (open, accepted) = LogicalBackendOpenRequest::issue(
@@ -186,20 +185,7 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
             .unwrap()
             .begin_preparation(execution)
             .unwrap();
-        let mut returned = None;
-        let causes = FutureCauses::default();
-        let outcome = poll_original(
-            same.session.as_mut().unwrap().prepare_pending(),
-            &causes,
-            |value| returned = Some(value),
-        )
-        .await;
-        assert!(matches!(returned, Some(Ok(()))));
-        assert_eq!(outcome, Ok(()));
-        assert!(
-            !causes.failed(),
-            "ordinary successful preparation does not inject a Drop panic"
-        );
+        same.session.as_mut().unwrap().prepare_pending().unwrap();
         let OriginalBackendPreparation {
             session, dormant, ..
         } = &mut *same;
@@ -251,7 +237,6 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
         _ => panic!("ordinary activation refusal must preserve its original typed author"),
     }
     assert_eq!(counts.preparation_factories.load(Ordering::SeqCst), 1);
-    assert_eq!(counts.preparation_polls.load(Ordering::SeqCst), 1);
     assert_eq!(scope.cancellation().unwrap().reason(), None);
     assert_eq!(counts.activate_calls.load(Ordering::SeqCst), 1);
     assert_eq!(counts.activation_future_drops.load(Ordering::SeqCst), 1);
@@ -296,8 +281,7 @@ async fn ordinary_activation_refusal_converges_same_original_dormant_once_before
         BackendFact::Applied
     ));
     assert_eq!(counts.preparation_port_drops.load(Ordering::SeqCst), 1);
-    assert_eq!(counts.preparation_future_drops.load(Ordering::SeqCst), 1);
-    assert_eq!(counts.preparation_raw_drops.load(Ordering::SeqCst), 0);
+    assert_eq!(counts.earlier_raw_drops.load(Ordering::SeqCst), 0);
     {
         let mut same = body.lock().await;
         assert!(same.dormant.convergence_completed());

@@ -364,6 +364,7 @@ pub(crate) fn prepare(
         sql: input.sql,
         query_options: input.query_options,
         attempt,
+        workers: Arc::clone(input.context.execution().workers()),
         launcher: input.launcher,
         #[cfg(novarocks_dev_controls)]
         observation: input.observation,

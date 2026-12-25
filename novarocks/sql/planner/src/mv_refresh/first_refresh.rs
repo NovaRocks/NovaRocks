@@ -1153,6 +1153,7 @@ pub fn analyze_mv_first_refresh_connector_write(
 pub fn compile_final_mv_first_refresh_connector_write_plan(
     analyzed: SqlMvFirstRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     required_aggregations: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
@@ -1160,7 +1161,7 @@ pub fn compile_final_mv_first_refresh_connector_write_plan(
 ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
     crate::planning::dml::compile_final_connector_write_plan(
-        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, control),
+        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, workers, control),
         analyzed.sink.require_input_drain(),
         write_target_ordinal,
         required_aggregations,
@@ -1173,6 +1174,7 @@ pub fn compile_final_mv_first_refresh_connector_write_plan(
 pub fn begin_final_mv_first_refresh_connector_write_plan(
     analyzed: SqlMvFirstRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     required_aggregations: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
@@ -1185,7 +1187,7 @@ pub fn begin_final_mv_first_refresh_connector_write_plan(
 > {
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
     crate::planning::dml::begin_final_connector_write_plan(
-        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, control),
+        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, workers, control),
         analyzed.sink.require_input_drain(),
         write_target_ordinal,
         required_aggregations,
@@ -1300,6 +1302,7 @@ pub fn analyze_join_first_refresh_connector_write(
 pub fn compile_final_join_first_refresh_connector_write_plan(
     analyzed: SqlMvJoinFirstRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     required_aggregations: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
@@ -1307,7 +1310,7 @@ pub fn compile_final_join_first_refresh_connector_write_plan(
 ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
     crate::planning::dml::compile_final_connector_write_plan(
-        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, control),
+        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, workers, control),
         analyzed.sink.require_input_drain(),
         write_target_ordinal,
         required_aggregations,
@@ -1320,6 +1323,7 @@ pub fn compile_final_join_first_refresh_connector_write_plan(
 pub fn begin_final_join_first_refresh_connector_write_plan(
     analyzed: SqlMvJoinFirstRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     required_aggregations: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
@@ -1332,7 +1336,7 @@ pub fn begin_final_join_first_refresh_connector_write_plan(
 > {
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
     crate::planning::dml::begin_final_connector_write_plan(
-        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, control),
+        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, workers, control),
         analyzed.sink.require_input_drain(),
         write_target_ordinal,
         required_aggregations,
@@ -1444,6 +1448,7 @@ pub fn analyze_join_incremental_refresh_change_stream(
 pub fn compile_final_join_incremental_refresh_change_stream(
     analyzed: SqlMvJoinIncrementalRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     statistics_targets: Vec<crate::planning::dml::DmlChangeStreamStatisticsTarget>,
     shape: crate::planning::dml::DmlWritePlanShape,
@@ -1452,6 +1457,7 @@ pub fn compile_final_join_incremental_refresh_change_stream(
     compile_final_mv_incremental_refresh_change_stream(
         analyzed,
         statistics,
+        workers,
         control,
         statistics_targets,
         shape,
@@ -1462,6 +1468,7 @@ pub fn compile_final_join_incremental_refresh_change_stream(
 pub fn begin_final_join_incremental_refresh_change_stream(
     analyzed: SqlMvJoinIncrementalRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     statistics_targets: Vec<crate::planning::dml::DmlChangeStreamStatisticsTarget>,
     shape: crate::planning::dml::DmlWritePlanShape,
@@ -1475,6 +1482,7 @@ pub fn begin_final_join_incremental_refresh_change_stream(
     begin_final_mv_incremental_refresh_change_stream(
         analyzed,
         statistics,
+        workers,
         control,
         statistics_targets,
         shape,
@@ -1578,6 +1586,7 @@ pub fn analyze_mv_incremental_refresh_change_stream(
 pub fn compile_final_mv_incremental_refresh_change_stream(
     analyzed: SqlMvIncrementalRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     statistics_targets: Vec<crate::planning::dml::DmlChangeStreamStatisticsTarget>,
     shape: crate::planning::dml::DmlWritePlanShape,
@@ -1590,13 +1599,17 @@ pub fn compile_final_mv_incremental_refresh_change_stream(
     }
     let constant_policy = analyzed.analyzed.constant_policy();
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
-    let compiled = crate::compiler::SqlCompiler::optimize(
-        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, control.clone()),
-    )?
-    .into_optimized_output()
-    .map_err(|_| {
-        "canonical incremental MV intent did not produce an optimized SQL plan".to_string()
-    })?;
+    let compiled =
+        crate::compiler::SqlCompiler::optimize(crate::compiler::SqlOptimizeRequest::new(
+            analyzed.analyzed,
+            statistics,
+            workers,
+            control.clone(),
+        ))?
+        .into_optimized_output()
+        .map_err(|_| {
+            "canonical incremental MV intent did not produce an optimized SQL plan".to_string()
+        })?;
     let function_catalog = std::sync::Arc::clone(&compiled.function_catalog);
     let producer = add_join_incremental_change_stream_effect(
         compiled.optimized_tree,
@@ -1634,6 +1647,7 @@ pub fn compile_final_mv_incremental_refresh_change_stream(
 pub fn begin_final_mv_incremental_refresh_change_stream(
     analyzed: SqlMvIncrementalRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     statistics_targets: Vec<crate::planning::dml::DmlChangeStreamStatisticsTarget>,
     shape: crate::planning::dml::DmlWritePlanShape,
@@ -1646,13 +1660,17 @@ pub fn begin_final_mv_incremental_refresh_change_stream(
 > {
     let constant_policy = analyzed.analyzed.constant_policy();
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
-    let compiled = crate::compiler::SqlCompiler::optimize(
-        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, control.clone()),
-    )?
-    .into_optimized_output()
-    .map_err(|_| {
-        "canonical incremental MV intent did not produce an optimized SQL plan".to_string()
-    })?;
+    let compiled =
+        crate::compiler::SqlCompiler::optimize(crate::compiler::SqlOptimizeRequest::new(
+            analyzed.analyzed,
+            statistics,
+            workers,
+            control.clone(),
+        ))?
+        .into_optimized_output()
+        .map_err(|_| {
+            "canonical incremental MV intent did not produce an optimized SQL plan".to_string()
+        })?;
     let producer = add_join_incremental_change_stream_effect(
         compiled.optimized_tree,
         &compiled.change_stream,
@@ -3180,6 +3198,7 @@ mod tests {
         fn(
             SqlMvJoinFirstRefreshAnalyzed,
             &crate::planning::dml::DmlStatisticsSnapshot,
+            crate::compiler::OptimizerWorkerCount,
             crate::compiler::SqlCompileControl,
             &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
             novarocks_connector_types::WriteTargetOrdinal,
@@ -3190,6 +3209,7 @@ mod tests {
     type FinalJoinIncrementalCompile = fn(
         SqlMvJoinIncrementalRefreshAnalyzed,
         &crate::planning::dml::DmlStatisticsSnapshot,
+        crate::compiler::OptimizerWorkerCount,
         crate::compiler::SqlCompileControl,
         Vec<crate::planning::dml::DmlChangeStreamStatisticsTarget>,
         crate::planning::dml::DmlWritePlanShape,
@@ -3202,6 +3222,7 @@ mod tests {
     type FinalMvIncrementalCompile = fn(
         SqlMvIncrementalRefreshAnalyzed,
         &crate::planning::dml::DmlStatisticsSnapshot,
+        crate::compiler::OptimizerWorkerCount,
         crate::compiler::SqlCompileControl,
         Vec<crate::planning::dml::DmlChangeStreamStatisticsTarget>,
         crate::planning::dml::DmlWritePlanShape,
@@ -3512,6 +3533,7 @@ mod tests {
                 crate::compiler::SqlCompiler::optimize(crate::compiler::SqlOptimizeRequest::new(
                     analyzed.analyzed,
                     &statistics,
+                    crate::compiler::OptimizerWorkerCount::UNKNOWN,
                     SqlCompileControl::unbounded(),
                 ))
                 .unwrap()
@@ -4637,7 +4659,12 @@ mod tests {
         assert_eq!(analyzed.decimal_overflow_policy(), policy);
         assert_eq!(analyzed.constant_policy(), constant_policy);
         let statistics = crate::planning::dml::DmlStatisticsSnapshot::empty();
-        let optimize = crate::compiler::SqlOptimizeRequest::new(analyzed, &statistics, control);
+        let optimize = crate::compiler::SqlOptimizeRequest::new(
+            analyzed,
+            &statistics,
+            crate::compiler::OptimizerWorkerCount::UNKNOWN,
+            control,
+        );
         assert_eq!(optimize.decimal_overflow_policy(), policy);
         assert_eq!(optimize.constant_policy(), constant_policy);
     }

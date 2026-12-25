@@ -19,7 +19,7 @@
 use super::*;
 use crate::api::{
     AttemptActivationFailure, AttemptActivationFuture, AttemptConvergenceFuture,
-    AttemptPreparationFuture, AttemptPreparationPort, AttemptPreparationWork,
+    AttemptPreparationError, AttemptPreparationPort, AttemptPreparationWork,
     BackendLogicalExecutionSeed, DormantAttemptOwner, ExecutionSchedulingFacts,
     FragmentSchedulingFacts, LogicalBackendOpenRequest, QueryExecutionKind,
     StatementBackendHealthFailure,
@@ -57,10 +57,8 @@ enum CleanupScript {
 #[derive(Debug, Default)]
 struct Counts {
     preparation_factories: AtomicUsize,
-    preparation_polls: AtomicUsize,
-    preparation_future_drops: AtomicUsize,
     preparation_port_drops: AtomicUsize,
-    preparation_raw_drops: AtomicUsize,
+    earlier_raw_drops: AtomicUsize,
     activate_calls: AtomicUsize,
     activation_future_drops: AtomicUsize,
     convergence_factories: AtomicUsize,
@@ -79,10 +77,8 @@ struct RawOriginal {
 }
 impl Drop for RawOriginal {
     fn drop(&mut self) {
-        if self.label == "original preparation future Drop" {
-            self.counts
-                .preparation_raw_drops
-                .fetch_add(1, Ordering::SeqCst);
+        if self.label == "earlier operation Drop" {
+            self.counts.earlier_raw_drops.fetch_add(1, Ordering::SeqCst);
         } else if self.label == "original dormant convergence poll" {
             self.counts.poll_raw_drops.fetch_add(1, Ordering::SeqCst);
         } else {
@@ -113,6 +109,9 @@ struct OriginalDormant {
     health: Arc<OriginalHealth>,
 }
 impl DormantAttemptOwner for OriginalDormant {
+    fn bind_schedule(&mut self, _: &AttemptSchedule) -> Result<(), AttemptPreparationError> {
+        Ok(())
+    }
     fn eligible_backends(&self) -> &[WorkerProcessId] {
         &self.backends
     }
@@ -228,26 +227,20 @@ struct OriginalPreparation {
     owner: Option<Box<dyn DormantAttemptOwner>>,
     scheduling: Option<ExecutionSchedulingFacts>,
     counts: Arc<Counts>,
-    panic_after_success: bool,
 }
 impl AttemptPreparationPort for OriginalPreparation {
-    fn prepare_in<'a>(
-        &'a mut self,
-        work: &'a mut AttemptPreparationWork,
-    ) -> AttemptPreparationFuture<'a> {
+    fn prepare_in(
+        &mut self,
+        work: &mut AttemptPreparationWork,
+    ) -> Result<(), AttemptPreparationError> {
         self.counts
             .preparation_factories
             .fetch_add(1, Ordering::SeqCst);
-        let execution = work.execution();
-        Box::pin(OriginalPreparationFuture {
-            work,
-            owner: &mut self.owner,
-            scheduling: &mut self.scheduling,
-            execution,
-            counts: self.counts.clone(),
-            ready: false,
-            panic_after_success: self.panic_after_success,
-        })
+        let result = work
+            .bind_in(&mut self.scheduling, &mut self.owner)
+            .map_err(Into::into);
+        assert!(result.is_ok(), "the original sealed preparation must bind");
+        result
     }
 }
 impl Drop for OriginalPreparation {
@@ -257,49 +250,24 @@ impl Drop for OriginalPreparation {
             .fetch_add(1, Ordering::SeqCst);
     }
 }
-struct OriginalPreparationFuture<'a> {
-    work: &'a mut AttemptPreparationWork,
-    owner: &'a mut Option<Box<dyn DormantAttemptOwner>>,
-    scheduling: &'a mut Option<ExecutionSchedulingFacts>,
+/// An operation that finished before cleanup and left a raw Drop cause.
+struct EarlierOperation {
     execution: QueryExecutionId,
     counts: Arc<Counts>,
-    ready: bool,
-    panic_after_success: bool,
 }
-impl Future for OriginalPreparationFuture<'_> {
-    type Output = Result<(), crate::api::AttemptPreparationError>;
-    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
-        let original = self.get_mut();
-        assert!(!original.ready);
-        original
-            .counts
-            .preparation_polls
-            .fetch_add(1, Ordering::SeqCst);
-        assert_eq!(original.work.execution(), original.execution);
-        let result = original
-            .work
-            .bind_in(original.scheduling, original.owner)
-            .map_err(Into::into);
-        assert!(
-            result.is_ok(),
-            "the original sealed preparation must bind before its future Drop"
-        );
-        original.ready = true;
-        Poll::Ready(result)
+impl Future for EarlierOperation {
+    type Output = ();
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+        Poll::Ready(())
     }
 }
-impl Drop for OriginalPreparationFuture<'_> {
+impl Drop for EarlierOperation {
     fn drop(&mut self) {
-        self.counts
-            .preparation_future_drops
-            .fetch_add(1, Ordering::SeqCst);
-        if self.ready && self.panic_after_success {
-            std::panic::panic_any(RawOriginal {
-                execution: self.execution,
-                label: "original preparation future Drop",
-                counts: self.counts.clone(),
-            });
-        }
+        std::panic::panic_any(RawOriginal {
+            execution: self.execution,
+            label: "earlier operation Drop",
+            counts: self.counts.clone(),
+        });
     }
 }
 #[derive(Debug)]
@@ -399,7 +367,6 @@ impl Fixture {
                 })),
                 scheduling: Some(scheduling),
                 counts: counts.clone(),
-                panic_after_success: true,
             },
         );
         let (open, accepted) = LogicalBackendOpenRequest::issue(
@@ -456,13 +423,7 @@ impl Fixture {
             let mut body = fixture.body.lock().await;
             let session = body.session.as_mut().unwrap();
             session.begin_preparation(execution).unwrap();
-            let mut result = None;
-            let outcome = poll_original(session.prepare_pending(), &causes, |original| {
-                result = Some(original)
-            })
-            .await;
-            assert!(outcome.is_ok());
-            assert!(matches!(result, Some(Ok(()))));
+            session.prepare_pending().unwrap();
             let OriginalBackendPreparation {
                 session, dormant, ..
             } = &mut *body;
@@ -487,27 +448,29 @@ impl Fixture {
             fixture.counts.preparation_factories.load(Ordering::SeqCst),
             1
         );
-        assert_eq!(fixture.counts.preparation_polls.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            fixture
-                .counts
-                .preparation_future_drops
-                .load(Ordering::SeqCst),
-            1
-        );
-        fixture.assert_preparation_cause();
+        poll_original(
+            Box::pin(EarlierOperation {
+                execution,
+                counts: fixture.counts.clone(),
+            }),
+            &causes,
+            |()| {},
+        )
+        .await
+        .unwrap();
+        fixture.assert_earlier_cause();
         fixture
     }
     fn backend(&self) -> &BackendExecutor {
         self.backend.as_ref().unwrap()
     }
-    fn assert_preparation_cause(&self) {
+    fn assert_earlier_cause(&self) {
         let causes = self.backend().causes(self.execution, 12);
         let raw = causes.cleanup.lock().unwrap();
         let original = raw.as_ref().unwrap().downcast_ref::<RawOriginal>().unwrap();
         assert_eq!(original.execution, self.execution);
-        assert_eq!(original.label, "original preparation future Drop");
-        assert_eq!(self.counts.preparation_raw_drops.load(Ordering::SeqCst), 0);
+        assert_eq!(original.label, "earlier operation Drop");
+        assert_eq!(self.counts.earlier_raw_drops.load(Ordering::SeqCst), 0);
         drop(raw);
         assert!(self.backend().has_unhandled_failure());
         assert!(self.backend().failure_source().is_some());
@@ -652,7 +615,7 @@ async fn pending_success_after_preparation_future_drop_panic_converges_same_owne
         f.backend().lock().cleaned_dormant_execution,
         Some(f.execution)
     );
-    f.assert_preparation_cause();
+    f.assert_earlier_cause();
     assert!(matches!(
         f.backend().execute(BackendEffect::RetirePreparation).await,
         BackendFact::Applied
@@ -692,7 +655,7 @@ async fn original_reported_dormant_cleanup_failure_retains_typed_cause_same_box_
     assert_eq!(f.counts.convergence_factories.load(Ordering::SeqCst), 1);
     assert_eq!(f.counts.owner_drops.load(Ordering::SeqCst), 0);
     assert!(f.backend().lock().cleaned_dormant_execution.is_none());
-    f.assert_preparation_cause();
+    f.assert_earlier_cause();
     f.retain_unknown();
 }
 #[tokio::test]
@@ -740,7 +703,7 @@ async fn original_convergence_future_drop_panic_retains_raw_cleanup_cause_and_un
     assert_eq!(f.counts.owner_drops.load(Ordering::SeqCst), 0);
     assert_eq!(f.counts.cleanup_raw_drops.load(Ordering::SeqCst), 0);
     assert!(f.backend().lock().cleaned_dormant_execution.is_none());
-    f.assert_preparation_cause();
+    f.assert_earlier_cause();
     f.retain_unknown();
 }
 #[tokio::test]
@@ -785,7 +748,7 @@ async fn actual_dormant_owner_drop_panic_stays_unknown_and_is_not_repeated_or_re
         pointer
     );
     assert!(f.backend().lock().cleaned_dormant_execution.is_none());
-    f.assert_preparation_cause();
+    f.assert_earlier_cause();
     f.retain_unknown();
 }
 
@@ -883,7 +846,7 @@ async fn assert_normal_dormant_dual_failure(script: CleanupScript) {
             .unwrap() as *const RawOriginal as usize,
         drop_address
     );
-    f.assert_preparation_cause();
+    f.assert_earlier_cause();
     drop(causes);
     f.dispose_probe().await;
     assert_eq!(counts.owner_drops.load(Ordering::SeqCst), 1);
@@ -892,7 +855,7 @@ async fn assert_normal_dormant_dual_failure(script: CleanupScript) {
         counts.poll_raw_drops.load(Ordering::SeqCst),
         usize::from(poll_address.is_some())
     );
-    assert_eq!(counts.preparation_raw_drops.load(Ordering::SeqCst), 1);
+    assert_eq!(counts.earlier_raw_drops.load(Ordering::SeqCst), 1);
     assert_eq!(counts.health_drops.load(Ordering::SeqCst), 0);
     drop(health);
     assert_eq!(counts.health_drops.load(Ordering::SeqCst), 1);

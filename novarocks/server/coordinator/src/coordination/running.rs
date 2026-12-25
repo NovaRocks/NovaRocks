@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One physical join per installed execution, observed by the registry and by shutdown.
+//! One physical join per accepted execution, observed by the registry and by shutdown.
 
 use super::{handle::Handle, writer};
 use futures::{
@@ -26,8 +26,9 @@ use novarocks_coordination_runtime::CoordinationExecutor;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_logical_execution::input::RegistryClose;
 use novarocks_query::api::logical_runtime::{
-    InstalledLogicalExecution, LogicalExit, LogicalInstallRefusal,
+    AcceptedExecution, InstalledLogicalExecution, LogicalExit, LogicalInstallRefusal,
 };
+use novarocks_workload_control::{CancellationReason, WorkCancellationRequester};
 use parking_lot::Mutex;
 use std::{
     collections::BTreeMap,
@@ -38,8 +39,14 @@ use std::{
 pub(super) type Join = Shared<BoxFuture<'static, LogicalExit>>;
 
 struct Entry {
-    handle: Weak<Handle>,
+    control: Control,
     join: Join,
+}
+
+/// Who can stop the execution. Before installation only its work can be cancelled.
+enum Control {
+    Accepted(WorkCancellationRequester),
+    Installed(Weak<Handle>),
 }
 
 #[derive(Default)]
@@ -48,16 +55,23 @@ struct Table {
     tasks: BTreeMap<QueryExecutionId, Entry>,
 }
 
+fn leave(table: &Weak<Mutex<Table>>, id: QueryExecutionId) {
+    let ended = table
+        .upgrade()
+        .and_then(|table| table.lock().tasks.remove(&id));
+    drop(ended);
+}
+
 #[derive(Clone, Default)]
 pub(crate) struct Running(Arc<Mutex<Table>>);
 
 impl Running {
-    pub(super) fn install(
+    /// Starts the execution's own task. A refusal drops the task unpolled.
+    pub(super) fn accept(
         &self,
         executor: &CoordinationExecutor,
         id: QueryExecutionId,
-        handle: &Arc<Handle>,
-        task: impl Future<Output = LogicalExit> + Send + 'static,
+        accepted: AcceptedExecution,
     ) -> Result<(), LogicalInstallRefusal> {
         let mut table = self.0.lock();
         if table.closed {
@@ -66,30 +80,56 @@ impl Running {
         if table.tasks.contains_key(&id) {
             return Err(LogicalInstallRefusal::DuplicateExecution);
         }
-        let original = executor.spawn_supervisor(task);
+        // Nobody polls the join of an execution that ended before it had a
+        // handle, so the task leaves the table itself.
         let owner = Arc::downgrade(&self.0);
+        let original = executor.spawn_supervisor({
+            let owner = owner.clone();
+            async move {
+                let exit = accepted.task.await;
+                leave(&owner, id);
+                exit
+            }
+        });
         let join = async move {
-            let exit = original.await.unwrap_or_else(|error| {
+            original.await.unwrap_or_else(|error| {
                 tracing::error!(?id,%error,"Execution supervisor did not return");
+                leave(&owner, id);
                 LogicalExit::OwnerFailed(writer::infrastructure(
                     "logical execution infrastructure failed",
                 ))
-            });
-            if let Some(owner) = owner.upgrade() {
-                owner.lock().tasks.remove(&id);
-            }
-            exit
+            })
         }
         .boxed()
         .shared();
-        handle.bind(join.clone());
         table.tasks.insert(
             id,
             Entry {
-                handle: Arc::downgrade(handle),
+                control: Control::Accepted(accepted.cancel),
                 join,
             },
         );
+        Ok(())
+    }
+
+    /// Gives an accepted execution its writer handle. Shutdown reaches it
+    /// through that handle from here on.
+    pub(super) fn install(
+        &self,
+        id: QueryExecutionId,
+        handle: &Arc<Handle>,
+    ) -> Result<(), LogicalInstallRefusal> {
+        let mut table = self.0.lock();
+        if table.closed {
+            return Err(LogicalInstallRefusal::RuntimeClosed);
+        }
+        let entry = table
+            .tasks
+            .get_mut(&id)
+            .filter(|entry| matches!(entry.control, Control::Accepted(_)))
+            .ok_or(LogicalInstallRefusal::DuplicateExecution)?;
+        entry.control = Control::Installed(Arc::downgrade(handle));
+        handle.bind(entry.join.clone());
         Ok(())
     }
 
@@ -97,20 +137,39 @@ impl Running {
         self.0.lock().tasks.keys().copied().collect()
     }
 
-    pub(crate) fn close_registration(&self) {
-        self.0.lock().closed = true;
-    }
-
-    pub(crate) fn close(&self) {
-        let handles = {
+    /// Refuses new executions and cancels those without a writer. Installed
+    /// executions keep running.
+    pub(crate) fn stop_accepting(&self) {
+        let uninstalled = {
             let mut table = self.0.lock();
             table.closed = true;
             table
                 .tasks
                 .values()
-                .filter_map(|e| e.handle.upgrade())
+                .filter_map(|entry| match &entry.control {
+                    Control::Accepted(cancel) => Some(cancel.clone()),
+                    Control::Installed(_) => None,
+                })
                 .collect::<Vec<_>>()
         };
+        for cancel in uninstalled {
+            // An execution that already ended needs no cancellation.
+            let _ = cancel.request(CancellationReason::ServerShutdown);
+        }
+    }
+
+    pub(crate) fn close(&self) {
+        self.stop_accepting();
+        let handles = self
+            .0
+            .lock()
+            .tasks
+            .values()
+            .filter_map(|entry| match &entry.control {
+                Control::Accepted(_) => None,
+                Control::Installed(handle) => handle.upgrade(),
+            })
+            .collect::<Vec<_>>();
         for handle in handles {
             handle.request_close(RegistryClose::Shutdown);
         }
@@ -141,20 +200,26 @@ impl super::install::Process {
         let (handle, _commands) = Handle::new(activation, &inbox.sender);
         let reaper = self.reaper.clone();
         let id = activation.execution();
+        let work = tests::Work::new();
+        let (installed, start) = tokio::sync::oneshot::channel();
+        let task = Box::pin(async move {
+            start.await.unwrap();
+            reaper.retain(
+                DetachedQuery {
+                    query_id: Arc::from(id.query_id().to_string()),
+                    kind: QueryWorkKind::LogicalCleanup,
+                    waited: std::time::Duration::ZERO,
+                    effects: Default::default(),
+                },
+                original,
+            );
+            LogicalExit::OwnerFailed(writer::infrastructure("test original remains unproven"))
+        });
         self.running
-            .install(&self.coordination, id, &handle, async move {
-                reaper.retain(
-                    DetachedQuery {
-                        query_id: Arc::from(id.query_id().to_string()),
-                        kind: QueryWorkKind::LogicalCleanup,
-                        waited: std::time::Duration::ZERO,
-                        effects: Default::default(),
-                    },
-                    original,
-                );
-                LogicalExit::OwnerFailed(writer::infrastructure("test original remains unproven"))
-            })
+            .accept(&self.coordination, id, work.accept(task))
             .unwrap();
+        self.running.install(id, &handle).unwrap();
+        installed.send(()).unwrap();
         assert!(matches!(
             std::future::poll_fn(|cx| handle.poll_exit(cx)).await,
             LogicalExit::OwnerFailed(_)

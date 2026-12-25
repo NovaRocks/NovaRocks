@@ -341,11 +341,13 @@ impl CoordinatorCompletionCustody {
         }
     }
 
-    /// Plan the authorized statement, then close its original sources.
+    /// Plan the authorized statement for `workers`, then close its original
+    /// sources.
     /// No caller cancellation can detach the borrowed close from its holder.
     pub(crate) async fn plan_in(
         &self,
         authorized: AuthorizedCompletion,
+        workers: novarocks_sql::compiler::OptimizerWorkerCount,
         scope: &novarocks_workload_control::WorkScope,
         cpu: &dyn novarocks_query::preparation::SqlCompletionCpuPort,
         bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
@@ -357,7 +359,7 @@ impl CoordinatorCompletionCustody {
             .as_ref()
             .and_then(|body| body.taken.as_ref())
             .expect("the bound completion retains its read access");
-        match driver.plan(authorized, scope, taken, cpu).await {
+        match driver.plan(authorized, workers, scope, taken, cpu).await {
             Ok(candidate) => {
                 drop(driver);
                 self.settle_completion(loan, candidate, bindings).await

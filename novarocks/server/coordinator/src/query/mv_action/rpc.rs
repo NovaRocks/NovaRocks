@@ -73,6 +73,7 @@ impl MvPhase {
     pub(super) fn new(
         root: WorkScope,
         initial: InitialComputationReservation,
+        workers: Arc<novarocks_query::statement_workers::StatementWorkers>,
         launcher: Arc<dyn LogicalExecutionLauncher>,
         assembly: PreparedMvWriteAssembly,
         #[cfg(novarocks_dev_controls)] observation: Option<
@@ -84,6 +85,7 @@ impl MvPhase {
             computation: StatementComputation::new(
                 root,
                 initial,
+                workers,
                 launcher,
                 #[cfg(novarocks_dev_controls)]
                 observation,

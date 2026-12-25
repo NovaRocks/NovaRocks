@@ -133,8 +133,9 @@ fn compile_mutation_scans(
     use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
     use novarocks_connector_types::{ConnectorWriteFieldToken, WriteTargetOrdinal};
     use novarocks_sql::compiler::{
-        SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler, SqlOptimizeRequest,
-        SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
+        OptimizerWorkerCount, SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler,
+        SqlOptimizeRequest, SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext,
+        SqlStatementInput,
     };
     use novarocks_sql::planning::catalog::{
         ConnectorReadTableFacts, PlannerTableProvider, ResolvedAnalyzerTable,
@@ -327,7 +328,12 @@ fn compile_mutation_scans(
     }));
     let (_, needs) = begin_final_dml_change_stream(
         DmlChangeStreamCompileRequest {
-            optimize_request: SqlOptimizeRequest::new(analyzed, &statistics, control),
+            optimize_request: SqlOptimizeRequest::new(
+                analyzed,
+                &statistics,
+                OptimizerWorkerCount::UNKNOWN,
+                control,
+            ),
             kind,
             routes,
             statistics_targets,

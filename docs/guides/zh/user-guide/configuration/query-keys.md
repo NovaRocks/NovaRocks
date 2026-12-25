@@ -67,6 +67,22 @@ under the License.
 
 `config.properties` · FE · 非负时长 · 默认值为 `10m`。示例为 `query.max-planning-time=5m`。
 
+### `query-manager.required-workers`
+
+<!-- doc:config config.properties -->
+
+需要 BE 的语句开始规划前要求的合格台数。优化器按等到时的台数估算代价，想让计划至少按几台估算就设为几。设得比集群台数大时，这类语句全部等满后失败。不等待的语句和占用名额的影响见[等待 worker 上线](../administration/resources.md#等待-worker-上线)。核对会话 [required_workers_count](session-usage.md#required_workers_count)。
+
+`config.properties` · FE · 正整数 · 默认值为 `1`。示例为 `query-manager.required-workers=3`。
+
+### `query-manager.required-workers-max-wait`
+
+<!-- doc:config config.properties -->
+
+一条语句等待 BE 的最长时间。等满仍不够时报 `GENERIC_INSUFFICIENT_RESOURCES`，设为 `0s` 时台数不足立即报错。等待计入 `query.max-run-time`，不计入 `query.max-planning-time`。核对会话 [required_workers_max_wait_time](session-usage.md#required_workers_max_wait_time)。
+
+`config.properties` · FE · 非负时长 · 默认值为 `5m`。示例为 `query-manager.required-workers-max-wait=30s`。
+
 ### `query.client.timeout`
 
 <!-- doc:config config.properties -->

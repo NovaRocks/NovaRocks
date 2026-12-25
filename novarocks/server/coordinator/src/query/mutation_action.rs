@@ -875,6 +875,7 @@ pub(crate) fn prepare(
     let computation = Computation::new(
         root.clone(),
         initial,
+        Arc::clone(input.context.execution().workers()),
         Arc::clone(&input.launcher),
         #[cfg(novarocks_dev_controls)]
         input.observation.clone(),

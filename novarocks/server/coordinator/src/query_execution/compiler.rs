@@ -831,9 +831,7 @@ fn test_request_context_with_role(
     current_database: &str,
     role: novarocks_cluster_types::ClusterRole,
 ) -> novarocks_query::admitted_query_context::RequestContext {
-    use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
     use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
-    use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
     use novarocks_query::cancellation::QueryCancellationSource;
     use novarocks_query::request_session::RequestSessionContext;
 
@@ -856,30 +854,7 @@ fn test_request_context_with_role(
         ),
         QueryExecutionContext::new(
             role,
-            // Test composition supplies an admitted loopback backend explicitly.
-            // Production compilation still rejects an empty topology instead of
-            // inferring one from the all-in-one role.
-            WorkerTopologySnapshot::try_new(
-                0,
-                vec![LiveWorkerTarget::new(
-                    0,
-                    WorkerProcessDescriptor::try_new(
-                        novarocks_cluster_types::testkit::worker_process_id(),
-                        RuntimeEndpoint::new("127.0.0.1", 9030).expect("valid loopback endpoint"),
-                        RuntimeEndpoint::new("control-0.test.invalid", 19061)
-                            .expect("valid control endpoint"),
-                        "test-deployment",
-                        "test-build",
-                        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-                        Some(
-                            novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
-                                .unwrap(),
-                        ),
-                    )
-                    .expect("valid test descriptor"),
-                )],
-            )
-            .expect("non-empty test topology"),
+            novarocks_query::statement_workers::testkit::statement_workers(1),
             None,
             cancellation.view(),
             novarocks_sql::compiler::SessionOptimizerSettings::default(),
@@ -1122,6 +1097,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
         )
         .await
         .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
+    let workers = crate::query_execution::planning::wait_for_workers(execution).await?;
     execution
         .cancellation()
         .within_planning_limit(
@@ -1133,6 +1109,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
     let optimize_request = novarocks_sql::compiler::SqlOptimizeRequest::new(
         analyzed,
         &statistics,
+        workers,
         compile_control.clone(),
     );
     let ordinal = write_session.sole_target()?.ordinal();

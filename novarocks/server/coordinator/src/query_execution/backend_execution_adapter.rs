@@ -33,10 +33,10 @@ use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::api::{
     ActivatedAttempt, AttemptActivationFailure, AttemptActivationFuture, AttemptConvergenceFuture,
-    AttemptPreparationError, AttemptPreparationFailure, AttemptPreparationFuture,
-    AttemptPreparationPort, AttemptPreparationRequest, AttemptPreparationWork, CancellationView,
-    DormantAttemptOwner, LogicalBackendOpenRequest, LogicalExecutionBackendPort,
-    QueryExecutionClient, QueryExecutionError, QueryExecutionRequest,
+    AttemptPreparationError, AttemptPreparationFailure, AttemptPreparationPort,
+    AttemptPreparationRequest, AttemptPreparationWork, CancellationView, DormantAttemptOwner,
+    LogicalBackendOpenRequest, LogicalExecutionBackendPort, QueryExecutionClient,
+    QueryExecutionError, QueryExecutionRequest,
 };
 use novarocks_query::coordination::{AttemptSchedule, RootRelayBinding, RootRelayFrontier};
 use novarocks_query::execution_error::{
@@ -290,7 +290,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
         #[cfg(novarocks_dev_controls)] observation: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
+    ) -> Result<(), QueryExecutionError> {
         let refused = |detail: &'static str| {
             QueryExecutionError::from_execution(ExecutionFailureInput::new(
                 QueryFailureReason::PreparationProtocol.failure_fact(),
@@ -393,7 +393,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
         #[cfg(novarocks_dev_controls)] observation: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
+    ) -> Result<(), QueryExecutionError> {
         let refused = |detail: &'static str| {
             QueryExecutionError::from_execution(ExecutionFailureInput::new(
                 QueryFailureReason::PreparationProtocol.failure_fact(),
@@ -1759,12 +1759,12 @@ trait RetainedAttemptInputs: std::fmt::Debug + Send + 'static {
         manifest: &Self::Manifest,
         controls: &novarocks_dev_controls::rpc_binding::RpcBindings,
         nomination: &novarocks_dev_controls::target_binding::StatementWorkNomination,
-    ) -> Result<(), AttemptActivationFailure>;
+    ) -> Result<(), AttemptPreparationFailure>;
 
     fn bind_manifest(
         self,
         schedule: &AttemptSchedule,
-    ) -> Result<Self::Manifest, AttemptActivationFailure>;
+    ) -> Result<Self::Manifest, AttemptPreparationFailure>;
 }
 
 impl RetainedAttemptInputs for SnapshotBoundDormantAttemptInputs {
@@ -1775,7 +1775,7 @@ impl RetainedAttemptInputs for SnapshotBoundDormantAttemptInputs {
         inputs: &Self::Manifest,
         controls: &novarocks_dev_controls::rpc_binding::RpcBindings,
         nomination: &novarocks_dev_controls::target_binding::StatementWorkNomination,
-    ) -> Result<(), AttemptActivationFailure> {
+    ) -> Result<(), AttemptPreparationFailure> {
         let publish = || -> Result<(), String> {
             if controls.needs_mark_join_selection(nomination)? {
                 let (task,destination) = inputs.manifest().remote_mark_join_sender().ok_or("selected original manifest has no mark join with an actual remote output destination")?;
@@ -1795,10 +1795,7 @@ impl RetainedAttemptInputs for SnapshotBoundDormantAttemptInputs {
             Ok(())
         };
         publish().map_err(|detail| {
-            AttemptActivationFailure::new(attempt_runtime_failure(
-                QueryFailureReason::PreparationProtocol,
-                detail,
-            ))
+            attempt_runtime_failure(QueryFailureReason::PreparationProtocol, detail)
         })
     }
 
@@ -1825,12 +1822,9 @@ impl RetainedAttemptInputs for SnapshotBoundDormantAttemptInputs {
     fn bind_manifest(
         self,
         schedule: &AttemptSchedule,
-    ) -> Result<Self::Manifest, AttemptActivationFailure> {
+    ) -> Result<Self::Manifest, AttemptPreparationFailure> {
         self.bind_manifest(schedule).map_err(|error| {
-            AttemptActivationFailure::new(attempt_runtime_failure(
-                QueryFailureReason::PreparationProtocol,
-                error.to_string(),
-            ))
+            attempt_runtime_failure(QueryFailureReason::PreparationProtocol, error.to_string())
         })
     }
 }
@@ -1907,14 +1901,11 @@ where
     fn bind_manifest(
         &mut self,
         schedule: &AttemptSchedule,
-    ) -> Result<(), AttemptActivationFailure> {
-        if let Some(manifest) = self.manifest_inputs.as_ref() {
-            return I::validate_bound_schedule(manifest, schedule);
-        }
+    ) -> Result<(), AttemptPreparationFailure> {
         let inputs = self
             .dormant_inputs
             .take()
-            .expect("Query Application activates a dormant Attempt only once");
+            .expect("the placement job binds a dormant Attempt only once");
         self.manifest_inputs = Some(inputs.bind_manifest(schedule)?);
         #[cfg(novarocks_dev_controls)]
         if let Some((controls, nomination)) = &self.test_placement {
@@ -1987,6 +1978,10 @@ where
             .and_then(SnapshotBoundDormantAttemptInputs::catalog_placement)
     }
 
+    fn bind_schedule(&mut self, schedule: &AttemptSchedule) -> Result<(), AttemptPreparationError> {
+        self.bind_manifest(schedule).map_err(Into::into)
+    }
+
     fn activate<'a>(
         &'a mut self,
         activation_identity: novarocks_coordination_types::AttemptActivationIdentity,
@@ -2000,7 +1995,14 @@ where
                 ))
             });
         }
-        if let Err(error) = self.bind_manifest(schedule) {
+        let bound = self
+            .manifest_inputs
+            .as_ref()
+            .ok_or_else(|| projection_message("activation has no manifest bound by placement"))
+            .and_then(|manifest| {
+                SnapshotBoundDormantAttemptInputs::validate_bound_schedule(manifest, schedule)
+            });
+        if let Err(error) = bound {
             return Box::pin(async move { Err(error) });
         }
         self.activate_retained(activation_identity, cancellation)
@@ -2091,105 +2093,109 @@ impl<F> AttemptPreparationPort for CoordinatorAttemptPreparationPort<F>
 where
     F: CoordinatorDormantAttemptFactory,
 {
-    fn prepare_in<'a>(
-        &'a mut self,
-        request: &'a mut AttemptPreparationWork,
-    ) -> AttemptPreparationFuture<'a> {
+    fn prepare_in(
+        &mut self,
+        request: &mut AttemptPreparationWork,
+    ) -> Result<(), AttemptPreparationError> {
         let state = &mut self.state;
-        Box::pin(async move {
-            #[cfg(novarocks_dev_controls)]
-            if let Some(observation) = &state.observation {
-                observation.bind_attempt(request.execution());
-            }
-            state.pending_snapshot = Some(capture_attempt_topology(&state.topology)?);
-            let snapshot = state.pending_snapshot.as_ref().unwrap();
-            #[cfg(novarocks_dev_controls)]
-            let nominated_execution = state
-                .observation
-                .as_ref()
-                .and_then(|handle| handle.nomination_for_exact_execution(request.execution()));
-            #[cfg(novarocks_dev_controls)]
-            if let Some(nomination) = &nominated_execution {
-                for target in snapshot.targets() {
-                    let process = target.process_id().map_err(|error| {
-                        attempt_failure(QueryFailureReason::PreparationProtocol, error.to_string())
-                    })?;
-                    let binding = (|| -> Result<(), String> {
-                        if let Some(controls) = &state.controls {
-                            controls.publish_nominated_binding(
+        #[cfg(novarocks_dev_controls)]
+        if let Some(observation) = &state.observation {
+            observation.bind_attempt(request.execution());
+        }
+        state.pending_snapshot = Some(capture_attempt_topology(&state.topology)?);
+        #[cfg(novarocks_dev_controls)]
+        let nominated_execution = state
+            .observation
+            .as_ref()
+            .and_then(|handle| handle.nomination_for_exact_execution(request.execution()));
+        #[cfg(novarocks_dev_controls)]
+        if let Some(nomination) = &nominated_execution {
+            for target in state.pending_snapshot.as_ref().unwrap().targets() {
+                let process = target.process_id().map_err(|error| {
+                    attempt_failure(QueryFailureReason::PreparationProtocol, error.to_string())
+                })?;
+                let binding = (|| -> Result<(), String> {
+                    if let Some(controls) = &state.controls {
+                        controls.publish_nominated_binding(
+                            nomination,
+                            process,
+                            request.execution(),
+                        )?;
+                    }
+                    if let Some(observations) = &state.observations {
+                        for action in [
+                            "task-protocol",
+                            "reader-marker",
+                            "writer-marker",
+                            "catalog-materialization",
+                            "catalog-lifecycle",
+                            "exchange-snapshot",
+                            "catalog-hold",
+                            "catalog-failure",
+                        ] {
+                            observations.publish_nominated_binding(
+                                action,
                                 nomination,
                                 process,
                                 request.execution(),
                             )?;
                         }
-                        if let Some(observations) = &state.observations {
-                            for action in [
-                                "task-protocol",
-                                "reader-marker",
-                                "writer-marker",
-                                "catalog-materialization",
-                                "catalog-lifecycle",
-                                "exchange-snapshot",
-                                "catalog-hold",
-                                "catalog-failure",
-                            ] {
-                                observations.publish_nominated_binding(
-                                    action,
-                                    nomination,
-                                    process,
-                                    request.execution(),
-                                )?;
-                            }
-                        }
-                        Ok(())
-                    })();
-                    binding.map_err(|error| {
-                        attempt_failure(QueryFailureReason::PreparationProtocol, error)
-                    })?;
-                }
-            }
-            state.pending_scheduling =
-                Some(state.template.attempt_scheduling_facts().map_err(|error| {
+                    }
+                    Ok(())
+                })();
+                binding.map_err(|error| {
                     attempt_failure(QueryFailureReason::PreparationProtocol, error)
-                })?);
-            state.pending_inputs = Some(
-                SnapshotBoundDormantAttemptInputs::capture(
-                    &state.template,
-                    request,
-                    state.pending_snapshot.take().unwrap(),
-                )
-                .map_err(|error| {
-                    attempt_failure(QueryFailureReason::PreparationProtocol, error.to_string())
-                })?,
-            );
-            state.pending_behavior = Some(state.dormant_factory.create(request)?);
-            let owner = SnapshotBoundDormantAttemptOwner::new(
-                state.pending_inputs.take().unwrap(),
-                state.pending_behavior.take().unwrap(),
-            );
-            #[cfg(novarocks_dev_controls)]
-            let owner = {
-                let mut owner = owner;
-                owner.test_placement = state.controls.clone().zip(nominated_execution);
-                owner
-            };
-            state.pending_owner = Some(Box::new(owner));
-            request
-                .bind_in(&mut state.pending_scheduling, &mut state.pending_owner)
-                .map_err(AttemptPreparationError::from)
-        })
+                })?;
+            }
+        }
+        state.pending_scheduling =
+            Some(state.template.attempt_scheduling_facts().map_err(|error| {
+                attempt_failure(QueryFailureReason::PreparationProtocol, error)
+            })?);
+        state.pending_inputs = Some(
+            SnapshotBoundDormantAttemptInputs::capture(
+                &state.template,
+                request,
+                state.pending_snapshot.take().unwrap(),
+            )
+            .map_err(|error| {
+                attempt_failure(QueryFailureReason::PreparationProtocol, error.to_string())
+            })?,
+        );
+        state.pending_behavior = Some(state.dormant_factory.create(request)?);
+        let owner = SnapshotBoundDormantAttemptOwner::new(
+            state.pending_inputs.take().unwrap(),
+            state.pending_behavior.take().unwrap(),
+        );
+        #[cfg(novarocks_dev_controls)]
+        let owner = {
+            let mut owner = owner;
+            owner.test_placement = state.controls.clone().zip(nominated_execution);
+            owner
+        };
+        state.pending_owner = Some(Box::new(owner));
+        request
+            .bind_in(&mut state.pending_scheduling, &mut state.pending_owner)
+            .map_err(AttemptPreparationError::from)
     }
 }
 
 fn capture_attempt_topology(
     topology: &WorkerTopologyService,
 ) -> Result<novarocks_query::api::WorkerTopologySnapshot, AttemptPreparationError> {
-    topology.snapshot().map_err(|error| {
+    let snapshot = topology.snapshot().map_err(|error| {
         attempt_failure(
             QueryFailureReason::ObservationLost,
             format!("failed to capture Attempt topology: {error}"),
         )
-    })
+    })?;
+    if snapshot.targets().is_empty() {
+        return Err(attempt_failure(
+            QueryFailureReason::NoNodesAvailable,
+            "the placement snapshot has no eligible worker",
+        ));
+    }
+    Ok(snapshot)
 }
 
 fn attempt_failure(
@@ -2212,6 +2218,7 @@ fn attempt_runtime_failure(
         }
         QueryFailureReason::PreparationProtocol => "attempt preparation contract failed",
         QueryFailureReason::ObservationLost => "attempt topology observation became unavailable",
+        QueryFailureReason::NoNodesAvailable => "No nodes available to run query",
         _ => "attempt preparation failed",
     };
     AttemptPreparationFailure::from_input(ExecutionFailureInput::new(
@@ -2240,9 +2247,10 @@ mod tests {
 
     use futures::FutureExt;
     use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_execution_types::failure::FailureProjection;
     use novarocks_query::api::{
         AttemptActivationFailure, AttemptActivationFuture, AttemptConvergenceFuture,
-        CancellationView,
+        AttemptPreparationError, AttemptPreparationFailure, CancellationView,
     };
     use novarocks_query::coordination::AttemptSchedule;
     use novarocks_workload_control::{
@@ -2252,8 +2260,62 @@ mod tests {
 
     use super::{
         CoordinatorDormantAttemptBehavior, RetainedAttemptInputs, SnapshotBoundDormantAttemptOwner,
-        attempt_runtime_failure,
+        attempt_runtime_failure, capture_attempt_topology,
     };
+
+    struct FixedTopology(
+        Result<
+            novarocks_query::api::WorkerTopologySnapshot,
+            novarocks_query::api::WorkerTopologyError,
+        >,
+    );
+    impl novarocks_query::api::WorkerTopologyPort for FixedTopology {
+        fn snapshot(
+            &self,
+        ) -> Result<
+            novarocks_query::api::WorkerTopologySnapshot,
+            novarocks_query::api::WorkerTopologyError,
+        > {
+            self.0.clone()
+        }
+        fn subscribe_changes(&self) -> tokio::sync::watch::Receiver<u64> {
+            tokio::sync::watch::channel(0).1
+        }
+        fn validate_snapshot(
+            &self,
+            _: &novarocks_query::api::WorkerTopologySnapshot,
+        ) -> Result<(), novarocks_query::api::WorkerTopologyValidationError> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn placement_distinguishes_no_worker_from_a_lost_topology() {
+        use novarocks_query::api::{WorkerTopologyError, WorkerTopologySnapshot};
+        use novarocks_query::execution_error::QueryFailureReason;
+        for (snapshot, reason) in [
+            (
+                WorkerTopologySnapshot::try_new(1, Vec::new()),
+                QueryFailureReason::NoNodesAvailable,
+            ),
+            (
+                Err(WorkerTopologyError::Unavailable {
+                    message: "test topology is gone".into(),
+                }),
+                QueryFailureReason::ObservationLost,
+            ),
+        ] {
+            let topology: novarocks_query::api::WorkerTopologyService =
+                Arc::new(FixedTopology(snapshot));
+            let error =
+                capture_attempt_topology(&topology).expect_err("this capture has nowhere to place");
+            let AttemptPreparationError::Runtime(failure) = error else {
+                panic!("placement refusal is a runtime failure: {error}");
+            };
+            assert_eq!(failure.input().fact(), reason.failure_fact());
+        }
+    }
+
     #[derive(Debug)]
     struct CapturedInputs {
         eligible_backends: Vec<WorkerProcessId>,
@@ -2267,7 +2329,7 @@ mod tests {
             _: &Self::Manifest,
             _: &novarocks_dev_controls::rpc_binding::RpcBindings,
             _: &novarocks_dev_controls::target_binding::StatementWorkNomination,
-        ) -> Result<(), AttemptActivationFailure> {
+        ) -> Result<(), AttemptPreparationFailure> {
             panic!("eligibility-only fixture cannot publish writer Task selection")
         }
 
@@ -2290,7 +2352,7 @@ mod tests {
         fn bind_manifest(
             self,
             _schedule: &AttemptSchedule,
-        ) -> Result<Self::Manifest, AttemptActivationFailure> {
+        ) -> Result<Self::Manifest, AttemptPreparationFailure> {
             Ok(TestManifest {
                 eligible_backends: self.eligible_backends,
                 marker: 73,

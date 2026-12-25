@@ -156,7 +156,12 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
             .analyze(&[], functions, sealed.clone(), policy)
             .unwrap();
         let statistics = DmlStatisticsSnapshot::empty();
-        let optimize = SqlOptimizeRequest::new(analyzed, &statistics, control.clone());
+        let optimize = SqlOptimizeRequest::new(
+            analyzed,
+            &statistics,
+            OptimizerWorkerCount::UNKNOWN,
+            control.clone(),
+        );
         let ordinal = novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap();
         let (mut completion, reads) = if ctas {
             let source = compile_ctas_source(optimize).unwrap();

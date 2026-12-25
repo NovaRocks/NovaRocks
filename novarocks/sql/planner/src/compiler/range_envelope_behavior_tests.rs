@@ -100,10 +100,15 @@ fn compile(score_type: DataType, predicate: &str) -> SqlOptimizedOutput {
     .unwrap()
     .into_pending()
     .unwrap();
-    SqlCompiler::optimize(SqlOptimizeRequest::new(analyzed, &statistics, control))
-        .unwrap()
-        .into_optimized_output()
-        .unwrap()
+    SqlCompiler::optimize(SqlOptimizeRequest::new(
+        analyzed,
+        &statistics,
+        OptimizerWorkerCount::UNKNOWN,
+        control,
+    ))
+    .unwrap()
+    .into_optimized_output()
+    .unwrap()
 }
 const ORIGINAL: &str = "(l.score=r.score AND l.score BETWEEN 10 AND 20) OR (l.score=r.score AND l.score BETWEEN 30 AND 40)";
 

@@ -39,9 +39,13 @@ use novarocks_query::{
         StatementBackendHealthFailure,
     },
     session_control::GovernedActionContext,
+    statement_workers::{StatementWorkers, WorkerRequirement, WorkerWaitError},
 };
 use novarocks_workload_control::{WorkError, WorkOwner, WorkScope};
-use std::task::{Context, Poll};
+use std::{
+    num::NonZeroU32,
+    task::{Context, Poll},
+};
 
 pub(super) fn statement_work_error(error: WorkError) -> QueryServiceError {
     QueryServiceError::from_failure_cause(
@@ -303,6 +307,8 @@ impl StatementComputationAssembly
     }
 }
 
+type WorkerWait = Pin<Box<dyn Future<Output = Result<NonZeroU32, WorkerWaitError>> + Send>>;
+
 pub(crate) struct StatementComputation<A: StatementComputationAssembly> {
     admission: StatementStageAdmission,
     initial: Option<InitialComputationReservation>,
@@ -319,6 +325,8 @@ pub(crate) struct StatementComputation<A: StatementComputationAssembly> {
     local_exit_observed: bool,
     tail_taken: bool,
     busy: bool,
+    workers: Arc<StatementWorkers>,
+    worker_wait: Option<WorkerWait>,
     launcher: Arc<dyn LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
@@ -337,6 +345,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
     pub(crate) fn new(
         root: WorkScope,
         initial: InitialComputationReservation,
+        workers: Arc<StatementWorkers>,
         launcher: Arc<dyn LogicalExecutionLauncher>,
         #[cfg(novarocks_dev_controls)] observation: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
@@ -357,6 +366,8 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
             local_exit_observed: false,
             tail_taken: false,
             busy: false,
+            workers,
+            worker_wait: None,
             launcher,
             #[cfg(novarocks_dev_controls)]
             observation,
@@ -460,6 +471,15 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
         self.busy = false;
         polled
     }
+    fn poll_workers(&mut self, cx: &mut Context<'_>) -> Poll<Result<(), QueryServiceError>> {
+        let wait = self.worker_wait.get_or_insert_with(|| {
+            let workers = Arc::clone(&self.workers);
+            Box::pin(async move { workers.ready(WorkerRequirement::Configured).await })
+        });
+        let result = std::task::ready!(wait.as_mut().poll(cx));
+        self.worker_wait = None;
+        Poll::Ready(result.map(drop).map_err(QueryServiceError::from))
+    }
     fn poll_ready_inner(
         &mut self,
         runtime: &(
@@ -474,6 +494,9 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
             return Poll::Ready(Ok(()));
         }
         if self.initial.is_some() && self.computation.is_none() && self.original.ready.is_none() {
+            // A statement that planned for its worker count has already waited.
+            // Its count is kept, so this returns without reading the topology.
+            std::task::ready!(self.poll_workers(cx))?;
             let root_owner = owner
                 .execution_owner_slot()
                 .as_ref()
@@ -507,8 +530,7 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
         if self.computation.is_some() {
             let capacity = self.admission.capacity().unwrap().clone();
             self.original.bind_statement_execution(owner);
-            let tail = self
-                .launcher
+            self.launcher
                 .start_computation_in(
                     &mut self.computation,
                     self.admission.owner_slot(),
@@ -519,7 +541,6 @@ impl<A: StatementComputationAssembly> StatementComputation<A> {
                     self.observation.clone(),
                 )
                 .map_err(governed_query_execution_error)?;
-            tail.finish().map_err(governed_query_execution_error)?;
         }
         if let Some(future) = self.original.ready.as_mut() {
             match future.as_mut().poll(cx) {
@@ -827,8 +848,7 @@ mod tests {
             #[cfg(novarocks_dev_controls)] _: Option<
                 crate::preparation_diagnostics::StatementObservationHandle,
             >,
-        ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>
-        {
+        ) -> Result<(), QueryExecutionError> {
             panic!("the CPU-exit fixture cannot start a distributed read")
         }
         fn reserve_identity(&self) -> Result<ReservedExecutionIdentity, QueryExecutionError> {
@@ -844,8 +864,7 @@ mod tests {
             #[cfg(novarocks_dev_controls)] _: Option<
                 crate::preparation_diagnostics::StatementObservationHandle,
             >,
-        ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>
-        {
+        ) -> Result<(), QueryExecutionError> {
             panic!("Local EXPLAIN cannot start backend work")
         }
     }
@@ -880,6 +899,87 @@ mod tests {
             unreachable!("this test exercises the retained actual CPU observer")
         }
     }
+    fn unstarted(
+        root: WorkScope,
+        workers: Arc<StatementWorkers>,
+    ) -> StatementComputation<OriginalCpuAssembly> {
+        StatementComputation {
+            admission: StatementStageAdmission::new(root),
+            initial: None,
+            assembly: None,
+            computation: None,
+            output: None,
+            original: OriginalComputationStart::default(),
+            execution: None,
+            ready: None,
+            exit_receipt: None,
+            close_failure: None,
+            ready_confirmed: false,
+            local_exit_observed: false,
+            tail_taken: false,
+            busy: false,
+            workers,
+            worker_wait: None,
+            launcher: Arc::new(NoLaunch),
+            #[cfg(novarocks_dev_controls)]
+            observation: None,
+        }
+    }
+
+    /// ANALYZE and OPTIMIZE reach the computation without an earlier wait.
+    #[tokio::test(start_paused = true)]
+    async fn a_computation_waits_for_workers_unless_its_statement_already_did() {
+        use novarocks_query::{
+            cancellation::QueryCancellationReason,
+            statement_workers::{WorkerWaitPolicy, testkit::TestWorkerTopology},
+        };
+        let (_control, root, binding, _) = admitted_internal_fixture();
+        let topology = TestWorkerTopology::new(0);
+        let cancellation = QueryCancellationSource::new();
+        let statement = || {
+            Arc::new(StatementWorkers::new(
+                topology.clone(),
+                WorkerWaitPolicy::default(),
+                None,
+                cancellation.view(),
+            ))
+        };
+
+        let workers = statement();
+        let mut first = unstarted(root.owner.scope(), Arc::clone(&workers));
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        assert!(first.poll_workers(&mut cx).is_pending());
+        topology.set_active(1);
+        std::future::poll_fn(|cx| first.poll_workers(cx))
+            .await
+            .unwrap();
+        let reads = topology.reads();
+        topology.set_active(0);
+        let mut later = unstarted(root.owner.scope(), workers);
+        assert!(matches!(later.poll_workers(&mut cx), Poll::Ready(Ok(()))));
+        assert_eq!(topology.reads(), reads);
+
+        let mut refused = unstarted(root.owner.scope(), statement());
+        let error = std::future::poll_fn(|cx| refused.poll_workers(cx))
+            .await
+            .unwrap_err();
+        assert!(error.execution_failure().unwrap().is_insufficient_workers());
+
+        let mut cancelled = unstarted(root.owner.scope(), statement());
+        assert!(cancelled.poll_workers(&mut cx).is_pending());
+        cancellation.request(QueryCancellationReason::ClientDisconnected);
+        let error = std::future::poll_fn(|cx| cancelled.poll_workers(cx))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.kind(),
+            novarocks_query::session_error::QueryServiceErrorKind::Interrupted
+        );
+        drop((first, later, refused, cancelled, binding));
+        root.owner.complete();
+        root.business.release();
+    }
+
     #[tokio::test(flavor = "current_thread")]
     async fn actual_local_join_is_required_and_does_not_fabricate_a_rpc_exit_observer() {
         let (_control, root, binding, capacity) = admitted_internal_fixture();
@@ -900,25 +1000,12 @@ mod tests {
             .unwrap();
         // The Ready boundary is already recorded; this test exercises its
         // distinct actual local-CPU join and the absent rpc-observer guard.
-        let mut helper = StatementComputation::<OriginalCpuAssembly> {
-            admission: StatementStageAdmission::new(root.owner.scope()),
-            initial: None,
-            assembly: None,
-            computation: None,
-            output: Some(OriginalCpuOutput { cpu: cpu.clone() }),
-            original: OriginalComputationStart::default(),
-            execution: None,
-            ready: None,
-            exit_receipt: None,
-            close_failure: None,
-            ready_confirmed: true,
-            local_exit_observed: false,
-            tail_taken: false,
-            busy: false,
-            launcher: Arc::new(NoLaunch),
-            #[cfg(novarocks_dev_controls)]
-            observation: None,
-        };
+        let mut helper = unstarted(
+            root.owner.scope(),
+            novarocks_query::statement_workers::testkit::statement_workers(1),
+        );
+        helper.output = Some(OriginalCpuOutput { cpu: cpu.clone() });
+        helper.ready_confirmed = true;
         assert!(helper.release_result_aliases().is_err());
         assert!(helper.output.is_some());
         let mut cx = Context::from_waker(std::task::Waker::noop());

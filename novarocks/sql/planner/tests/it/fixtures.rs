@@ -261,6 +261,7 @@ fn optimize_captured(
     SqlCompiler::optimize(novarocks_sql::compiler::SqlOptimizeRequest::new(
         analyzed,
         &statistics,
+        novarocks_sql::compiler::OptimizerWorkerCount::UNKNOWN,
         control.clone(),
     ))?;
     Ok(())

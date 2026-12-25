@@ -19,9 +19,10 @@
 
 use crate::binding::SqlTableBindingId;
 use crate::compiler::{
-    RootDistributionRequirement, SqlAnalyzeRequest, SqlCatalogSnapshot, SqlCompileControl,
-    SqlCompileError, SqlCompileIntent, SqlCompiler, SqlFunctionCatalog, SqlImvPlanningInput,
-    SqlOptimizeRequest, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
+    OptimizerWorkerCount, RootDistributionRequirement, SqlAnalyzeRequest, SqlCatalogSnapshot,
+    SqlCompileControl, SqlCompileError, SqlCompileIntent, SqlCompiler, SqlFunctionCatalog,
+    SqlImvPlanningInput, SqlOptimizeRequest, SqlPlanningEnvironment, SqlSessionContext,
+    SqlStatementInput,
 };
 use crate::optimizer::{OptimizedOperatorNode, cost::CostOptions, options::OptimizerOptions};
 use crate::planner::table::{SqlScanKind, SqlScanSource, SqlTableVersionSelector};
@@ -85,6 +86,7 @@ pub struct SqlMvRefreshCostInput<'a> {
     pub sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     pub constant_policy: novarocks_functions::ConstantValidation,
     pub statistics: DmlStatisticsSnapshot,
+    pub workers: OptimizerWorkerCount,
     pub control: SqlCompileControl,
 }
 
@@ -92,7 +94,7 @@ pub fn cost_mv_refresh_candidate(
     mut input: SqlMvRefreshCostInput<'_>,
 ) -> Result<f64, SqlCompileError> {
     input.statistics.0.require_mv_scan_volumes = true;
-    let options = OptimizerOptions::from_session(&input.session.optimizer_settings);
+    let options = OptimizerOptions::from_session(&input.session.optimizer_settings, input.workers);
     let intent = if input.rewrite.is_some() {
         SqlCompileIntent::ChangeStreamWrite
     } else {
@@ -126,6 +128,7 @@ pub fn cost_mv_refresh_candidate(
     let output = SqlCompiler::optimize(SqlOptimizeRequest::new(
         analyzed,
         &input.statistics,
+        input.workers,
         input.control.clone(),
     ))?
     .into_optimized_output()?;

@@ -138,6 +138,7 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
         let optimized = SqlCompiler::optimize(SqlOptimizeRequest::new(
             analyzed,
             &statistics,
+            OptimizerWorkerCount::UNKNOWN,
             control.clone(),
         ))
         .unwrap()

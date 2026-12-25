@@ -66,6 +66,7 @@ fn environment<'a>(
 
     OptimizerEnvironment::new(
         settings,
+        options::OptimizerWorkerCount::UNKNOWN,
         std::sync::Arc::new(installation.metadata().clone()),
         installation.clone(),
         novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,

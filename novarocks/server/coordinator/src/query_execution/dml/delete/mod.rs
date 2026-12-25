@@ -285,7 +285,6 @@ pub struct DeleteStatementInput {
     pub(crate) sql: String,
     pub(crate) context: novarocks_query::admitted_query_context::RequestContext,
     pub(crate) query_options: QueryOptions,
-    pub(crate) topology: novarocks_query::api::WorkerTopologyService,
     pub(crate) launcher:
         Arc<dyn crate::query_execution::logical_execution::LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]

@@ -809,7 +809,8 @@ fn service_error(
                 | Code::TableAlreadyExists
                 | Code::NoNodesAvailable
                 | Code::CatalogNotAvailable
-        ) || catalog_ddl_failure_code(input).is_some()
+        ) || input.is_insufficient_workers()
+            || catalog_ddl_failure_code(input).is_some()
             || code.uses_iceberg_maintenance_detail()
             || is_legacy_interval_key_collision(input)
         {
@@ -934,6 +935,7 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
     }
     if commit_failure_code(input).is_some()
         || catalog_ddl_failure_code(input).is_some()
+        || input.is_insufficient_workers()
         || code.uses_iceberg_maintenance_detail()
         || matches!(
             code,

@@ -18,9 +18,11 @@
 //! The FE's typed deployment input for new sessions and RESET.
 use super::super::ClusterMemoryLimits;
 use super::*;
+use crate::statement_workers::WorkerWaitPolicy;
 use novarocks_sql::compiler::{
     JoinDistributionType, JoinReorderingStrategy, SessionOptimizerSettings,
 };
+use std::num::NonZeroU32;
 
 #[derive(Clone, Debug)]
 pub struct SessionPropertyBaseline {
@@ -31,6 +33,9 @@ pub struct SessionPropertyBaseline {
     pub(super) query_max_run_time_display: String,
     pub(super) query_max_planning_time: PlanningTimeLimit,
     pub(super) query_max_planning_time_visibility: SessionPropertyDefaultVisibility,
+    pub(super) worker_wait: WorkerWaitPolicy,
+    pub(super) required_workers_visibility: SessionPropertyDefaultVisibility,
+    pub(super) required_workers_max_wait_visibility: SessionPropertyDefaultVisibility,
     pub(super) max_recursion_depth: i32,
     pub(super) enable_dynamic_filtering: bool,
     pub(super) join_distribution_type: JoinDistributionType,
@@ -83,6 +88,9 @@ impl SessionPropertyBaseline {
             query_max_run_time_display: query_max_run_time.canonical_text(),
             query_max_planning_time: PlanningTimeLimit::new(Duration::from_secs(600), "10.00m"),
             query_max_planning_time_visibility: SessionPropertyDefaultVisibility::Public,
+            worker_wait: WorkerWaitPolicy::default(),
+            required_workers_visibility: SessionPropertyDefaultVisibility::Public,
+            required_workers_max_wait_visibility: SessionPropertyDefaultVisibility::Public,
             max_recursion_depth,
             enable_dynamic_filtering,
             join_distribution_type: JoinDistributionType::default(),
@@ -111,6 +119,26 @@ impl SessionPropertyBaseline {
             limit.canonical_text(),
         );
         self.query_max_planning_time_visibility = visibility;
+        Ok(self)
+    }
+
+    pub fn with_required_workers(
+        mut self,
+        required: NonZeroU32,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Self {
+        self.worker_wait = self.worker_wait.with_required(required);
+        self.required_workers_visibility = visibility;
+        self
+    }
+
+    pub fn with_required_workers_max_wait(
+        mut self,
+        max_wait: DurationValue,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Result<Self, novarocks_config_value::ValueParseFailure> {
+        self.worker_wait = self.worker_wait.with_max_wait(max_wait)?;
+        self.required_workers_max_wait_visibility = visibility;
         Ok(self)
     }
 
@@ -192,6 +220,7 @@ impl SessionPropertyBaseline {
         state
             .execution_settings
             .set_query_max_planning_time(self.query_max_planning_time.clone());
+        state.execution_settings.worker_wait = self.worker_wait.clone();
         state.optimizer_settings.enable_global_runtime_filter = Some(self.enable_dynamic_filtering);
         state.optimizer_settings.join_distribution_type = Some(self.join_distribution_type);
         state.optimizer_settings.join_reordering_strategy = Some(self.join_reordering_strategy);

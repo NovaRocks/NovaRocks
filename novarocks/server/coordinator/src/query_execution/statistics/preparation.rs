@@ -186,7 +186,7 @@ pub(crate) async fn prepare_statistics_computation_in(
         ));
     }
     let capacity = computation_capacity(execution, stage).map_err(work_failure)?;
-    let (bindings, scan) = prepare_statistics_scan(execution, identity, &program, planning_pin)?;
+    let (bindings, scan) = prepare_statistics_scan(identity, &program, planning_pin)?;
     let need = novarocks_sql::planning::dml::statistics_connector_read_need(&scan)
         .map_err(contract_violation)?;
     let scope = StatementFactScope::governed_read_io(
@@ -355,7 +355,7 @@ impl StatisticsPlanCpuInput {
         Self {
             execution: QueryExecutionContext::new(
                 novarocks_cluster_types::ClusterRole::Coordinator,
-                novarocks_query::api::WorkerTopologySnapshot::empty(1),
+                novarocks_query::statement_workers::testkit::statement_workers(0),
                 None,
                 cancellation.view(),
                 novarocks_sql::compiler::SessionOptimizerSettings::default(),
@@ -429,7 +429,6 @@ impl StatisticsPlanCpuInput {
 }
 
 pub(super) fn prepare_statistics_scan(
-    execution: &QueryExecutionContext,
     identity: &StatisticsRelationIdentity,
     program: &StatisticsCollectionProgram,
     planning_pin: ConnectorControlPlanningPin,
@@ -449,13 +448,6 @@ pub(super) fn prepare_statistics_scan(
                     "statistics collection on system tables is unsupported",
                 ),
             ),
-        ));
-    }
-    let live = execution.topology().targets().len();
-    if live == 0 {
-        return Err(DistributedQueryError::new(
-            DistributedQueryErrorKind::Rejected,
-            "statistics collection requires at least one live backend",
         ));
     }
     if planning_pin.binding().descriptor().catalog_name != *program.table().owner() {
@@ -667,79 +659,37 @@ mod tests {
             releases,
         )
     }
-    fn fixed_scan_execution(live: bool) -> QueryExecutionContext {
-        use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
-        use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
-        let topology = if live {
-            WorkerTopologySnapshot::try_new(
-                1,
-                vec![LiveWorkerTarget::new(
-                    0,
-                    WorkerProcessDescriptor::try_new(
-                        novarocks_cluster_types::testkit::worker_process_id(),
-                        RuntimeEndpoint::new("127.0.0.1", 19010).unwrap(),
-                        RuntimeEndpoint::new("control.test.invalid", 19061).unwrap(),
-                        "test-deployment",
-                        "test-build",
-                        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-                        Some(
-                            novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
-                                .unwrap(),
-                        ),
-                    )
-                    .unwrap(),
-                )],
-            )
-            .unwrap()
-        } else {
-            WorkerTopologySnapshot::empty(1)
-        };
-        QueryExecutionContext::new(
-            novarocks_cluster_types::ClusterRole::Coordinator,
-            topology,
-            None,
-            novarocks_query::cancellation::QueryCancellationSource::new().view(),
-            Default::default(),
-            Default::default(),
-        )
-    }
     #[test]
-    fn fixed_statistics_scan_refuses_system_targets_before_topology_and_binding() {
+    fn fixed_statistics_scan_refuses_system_targets_before_binding() {
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
         use std::error::Error;
-        for live in [false, true] {
-            for (catalog, namespace, table) in [
-                ("system", "metadata", "materialized_views"),
-                ("catalog.analytics", "information_schema", "tables"),
-            ] {
-                let (identity, program, pin, releases) =
-                    fixed_scan_input(catalog, namespace, table);
-                let Err(error) =
-                    prepare_statistics_scan(&fixed_scan_execution(live), &identity, &program, pin)
-                else {
-                    panic!("system statistics scan must be refused")
-                };
-                let cause = error
-                    .source()
-                    .unwrap()
-                    .downcast_ref::<SharedFailureCause>()
-                    .unwrap();
-                assert_eq!(
-                    cause.downcast_ref::<ConnectorError>().unwrap().kind(),
-                    ConnectorErrorKind::Unsupported
-                );
-                assert_eq!(cause.failure_fact().class(), FailureClass::Unsupported);
-                assert_eq!(releases.load(std::sync::atomic::Ordering::SeqCst), 1);
-            }
+        for (catalog, namespace, table) in [
+            ("system", "metadata", "materialized_views"),
+            ("catalog.analytics", "information_schema", "tables"),
+        ] {
+            let (identity, program, pin, releases) = fixed_scan_input(catalog, namespace, table);
+            let Err(error) = prepare_statistics_scan(&identity, &program, pin) else {
+                panic!("system statistics scan must be refused")
+            };
+            let cause = error
+                .source()
+                .unwrap()
+                .downcast_ref::<SharedFailureCause>()
+                .unwrap();
+            assert_eq!(
+                cause.downcast_ref::<ConnectorError>().unwrap().kind(),
+                ConnectorErrorKind::Unsupported
+            );
+            assert_eq!(cause.failure_fact().class(), FailureClass::Unsupported);
+            assert_eq!(releases.load(std::sync::atomic::Ordering::SeqCst), 1);
         }
     }
     #[test]
     fn ordinary_fixed_statistics_scan_preserves_identity_version_and_pin() {
         let (identity, program, pin, releases) =
             fixed_scan_input("catalog.analytics", "db", "orders");
-        let (bindings, scan) =
-            prepare_statistics_scan(&fixed_scan_execution(true), &identity, &program, pin).unwrap();
+        let (bindings, scan) = prepare_statistics_scan(&identity, &program, pin).unwrap();
         assert_eq!(scan.catalog, "catalog.analytics");
         assert_eq!(scan.namespace, "db");
         assert_eq!(scan.table, "orders");
@@ -753,13 +703,13 @@ mod tests {
     #[test]
     fn statistics_preparation_rejects_a_legacy_window_without_the_original_computation() {
         use crate::task_execution::blocking_io::tests::admitted;
-        use novarocks_query::{api::WorkerTopologySnapshot, cancellation::QueryCancellationSource};
+        use novarocks_query::cancellation::QueryCancellationSource;
         let (control, root, window) = admitted();
         let stage = root.owner.scope();
         let cancellation = QueryCancellationSource::new();
         let execution = QueryExecutionContext::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(1),
+            novarocks_query::statement_workers::testkit::statement_workers(0),
             None,
             cancellation.view(),
             novarocks_sql::compiler::SessionOptimizerSettings::default(),

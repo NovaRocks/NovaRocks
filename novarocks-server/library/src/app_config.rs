@@ -319,8 +319,6 @@ pub struct RuntimeConfig {
     /// Maximum time a connector split source may wait for its first usable
     /// runtime-filter feedback domain. Zero disables this optimization wait.
     pub connector_split_initial_dynamic_filter_wait_cap_ms: u64,
-    /// `0` means derive the backend count from the live BE registry (the normal path).
-    pub optimizer_effective_backend_count: u64,
     pub local_exchange_buffer_bytes: usize,
     pub io_coalesce_read_enable: bool,
     pub io_coalesce_read_max_buffer_size: u64,
@@ -790,10 +788,6 @@ fn default_connector_split_initial_dynamic_filter_wait_cap_ms() -> u64 {
     1_000
 }
 
-fn default_optimizer_effective_backend_count() -> u64 {
-    0
-}
-
 fn default_local_exchange_buffer_bytes() -> usize {
     128 * 1024 * 1024
 }
@@ -977,7 +971,6 @@ impl Default for RuntimeConfig {
             coordinator_workload: CoordinatorWorkloadRuntimeConfig::default(),
             connector_split_initial_dynamic_filter_wait_cap_ms:
                 default_connector_split_initial_dynamic_filter_wait_cap_ms(),
-            optimizer_effective_backend_count: default_optimizer_effective_backend_count(),
             local_exchange_buffer_bytes: default_local_exchange_buffer_bytes(),
             io_coalesce_read_enable: default_io_coalesce_read_enable(),
             io_coalesce_read_max_buffer_size: default_io_coalesce_read_max_buffer_size(),

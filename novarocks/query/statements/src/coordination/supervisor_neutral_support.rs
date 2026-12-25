@@ -41,25 +41,6 @@ fn fixture_execution_input(message: &'static str) -> ExecutionFailureInput {
         ExecutionFailureSite::Coordinator,
     )
 }
-fn fixture_cancellation_input(
-    reason: CancellationReason,
-    message: &'static str,
-) -> ExecutionFailureInput {
-    let reason = match reason {
-        CancellationReason::DeadlineExceeded
-        | CancellationReason::PlanningTimeExceeded { .. }
-        | CancellationReason::CoordinatorDrainDeadlineExceeded => {
-            QueryFailureReason::DeadlineExceeded
-        }
-        _ => QueryFailureReason::Cancelled,
-    };
-    ExecutionFailureInput::new(
-        reason.failure_fact(),
-        SafeDetail::truncating(message),
-        ExecutionFailureSite::Coordinator,
-    )
-}
-
 fn supervisor_config() -> LogicalExecutionSupervisorConfig {
     LogicalExecutionSupervisorConfig::new(
         std::time::Duration::from_secs(5),
@@ -77,6 +58,13 @@ fn fixture_version() -> [u8; 16] {
 }
 
 fn completion_request(attempts: impl AttemptPreparationPort) -> QueryExecutionRequest {
+    completion_request_in(&Arc::new(TestExecutions::default()), attempts)
+}
+
+fn completion_request_in(
+    executions: &Arc<TestExecutions>,
+    attempts: impl AttemptPreparationPort,
+) -> QueryExecutionRequest {
     let plan = crate::completed_plan_fixture::completed_noop_plan(fixture_version());
     let description = FrozenExecutionDescription::for_completed_plan(
         crate::api::QueryExecutionKind::Maintenance,
@@ -89,28 +77,22 @@ fn completion_request(attempts: impl AttemptPreparationPort) -> QueryExecutionRe
         ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
     )
     .unwrap();
-    QueryExecutionRequest::bind(description, attempts)
-}
-
-async fn wait_preparation_exit_fact(flag: &AtomicBool) -> Result<(), &'static str> {
-    tokio::time::timeout(Duration::from_secs(1), async {
-        while !flag.load(Ordering::SeqCst) {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .map_err(|_| "fixture fact was not observed within its bound")
+    QueryExecutionRequest::bind(description, attempts).with_logical_runtime(
+        crate::api::LogicalRuntimeComposition::new(
+            executions.clone(),
+            executions.clone(),
+            None,
+            false,
+        ),
+    )
 }
 
 #[derive(Debug)]
 struct UnreachablePreparationPort;
 
 impl AttemptPreparationPort for UnreachablePreparationPort {
-    fn prepare_in<'a>(
-        &'a mut self,
-        _request: &'a mut crate::api::AttemptPreparationWork,
-    ) -> AttemptPreparationFuture<'a> {
-        Box::pin(async { panic!("unreachable Attempt preparation") })
+    fn prepare_in(&mut self, _request: &mut crate::api::AttemptPreparationWork) -> Result<(), crate::api::AttemptPreparationError> {
+        panic!("unreachable Attempt preparation")
     }
 }
 
@@ -126,46 +108,8 @@ impl Drop for DropTrackedPreparationPort {
 }
 
 impl AttemptPreparationPort for DropTrackedPreparationPort {
-    fn prepare_in<'a>(
-        &'a mut self,
-        _request: &'a mut crate::api::AttemptPreparationWork,
-    ) -> AttemptPreparationFuture<'a> {
-        Box::pin(async { panic!("rejected backend seed must never prepare an attempt") })
-    }
-}
-
-fn drop_tracked_request(drops: &Arc<AtomicU64>) -> QueryExecutionRequest {
-    completion_request(DropTrackedPreparationPort {
-        drops: Arc::clone(drops),
-    })
-}
-
-struct CaptureAdmittedCapacityPort {
-    captured: Option<oneshot::Sender<crate::admitted_query_context::QueryResultCapacityBinding>>,
-}
-impl fmt::Debug for CaptureAdmittedCapacityPort {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("CaptureAdmittedCapacityPort")
-    }
-}
-impl AttemptPreparationPort for CaptureAdmittedCapacityPort {
-    fn prepare_in<'a>(
-        &'a mut self,
-        request: &'a mut crate::api::AttemptPreparationWork,
-    ) -> AttemptPreparationFuture<'a> {
-        self.captured
-            .take()
-            .unwrap()
-            .send(request.result_capacity().unwrap().clone())
-            .unwrap_or_else(|_| panic!("original admitted binding receiver exited"));
-        Box::pin(async {
-            Err(
-                AttemptPreparationFailure::from_input(fixture_execution_input(
-                    "observed original preparation request",
-                ))
-                .into(),
-            )
-        })
+    fn prepare_in(&mut self, _request: &mut crate::api::AttemptPreparationWork) -> Result<(), crate::api::AttemptPreparationError> {
+        panic!("the holding port never delegates")
     }
 }
 
@@ -195,152 +139,113 @@ impl LogicalExecutionBackendPort for PanickingOpenBackendPort {
     }
 }
 
+/// Blocks its placement job until the execution is cancelled.
 #[derive(Debug)]
-struct RecordingRejectedOpen {
-    opened: Arc<std::sync::Mutex<Vec<QueryExecutionId>>>,
+struct HeldPreparation {
+    _original: DropTrackedPreparationPort,
+    entered: Arc<tokio::sync::Notify>,
 }
-
-impl LogicalExecutionBackendPort for RecordingRejectedOpen {
-    fn bind_in(
-        &self,
-        source: &mut Option<LogicalBackendOpenRequest>,
-        _target: &mut Option<LogicalBackendSession>,
-    ) -> Result<(), LogicalBackendOpenError> {
-        self.opened
-            .lock()
-            .unwrap()
-            .push(source.as_ref().unwrap().initial_execution());
-        Err(crate::api::LogicalBackendOpenFailure::rejected(
-            "injected backend bind rejection after identity observation",
-        )
-        .into())
-    }
-}
-
-#[derive(Debug)]
-enum OriginalPreparationGateKind {
-    Pending(Arc<tokio::sync::Notify>),
-    DelayedCancel,
-}
-#[derive(Debug)]
-struct OriginalPreparationGate {
-    inner: Box<dyn AttemptPreparationPort>,
-    gate: OriginalPreparationGateKind,
-}
-impl OriginalPreparationGate {
-    fn pending(inner: impl AttemptPreparationPort, entered: Arc<tokio::sync::Notify>) -> Self {
-        Self {
-            inner: Box::new(inner),
-            gate: OriginalPreparationGateKind::Pending(entered),
-        }
-    }
-    fn delayed_cancel(inner: impl AttemptPreparationPort) -> Self {
-        Self {
-            inner: Box::new(inner),
-            gate: OriginalPreparationGateKind::DelayedCancel,
-        }
-    }
-}
-impl AttemptPreparationPort for OriginalPreparationGate {
-    fn prepare_in<'a>(
-        &'a mut self,
-        request: &'a mut crate::api::AttemptPreparationWork,
-    ) -> AttemptPreparationFuture<'a> {
-        // Retain the original preparation input until this same gate exits.
-        let _original = &self.inner;
-        match &self.gate {
-            OriginalPreparationGateKind::Pending(entered) => {
-                entered.notify_one();
-                Box::pin(std::future::pending())
+impl AttemptPreparationPort for HeldPreparation {
+    fn prepare_in(
+        &mut self,
+        request: &mut crate::api::AttemptPreparationWork,
+    ) -> Result<(), crate::api::AttemptPreparationError> {
+        self.entered.notify_one();
+        let reason = loop {
+            if let Some(reason) = request.cancellation().reason() {
+                break reason;
             }
-            OriginalPreparationGateKind::DelayedCancel => {
-                let cancellation = request.cancellation();
-                Box::pin(async move {
-                    let reason = cancellation.cancelled().await;
-                    tokio::time::sleep(Duration::from_millis(25)).await;
-                    Err(
-                        AttemptPreparationFailure::from_input(fixture_cancellation_input(
-                            reason,
-                            "server shutdown interrupted Preparation",
-                        ))
-                        .into(),
-                    )
-                })
-            }
-        }
-    }
-}
-
-#[derive(Debug)]
-struct HeldBeforeActorPreparation(Arc<AtomicBool>);
-impl AttemptPreparationPort for HeldBeforeActorPreparation {
-    fn prepare_in<'a>(
-        &'a mut self,
-        _: &'a mut crate::api::AttemptPreparationWork,
-    ) -> AttemptPreparationFuture<'a> {
-        self.0.store(true, Ordering::SeqCst);
-        Box::pin(std::future::pending())
-    }
-}
-
-fn internal_count_request(attempts: impl AttemptPreparationPort) -> QueryExecutionRequest {
-    let plan = crate::completed_plan_fixture::completed_values_plan_blocking(fixture_version());
-    let candidate = crate::preparation::CompletedPhysicalPlanCandidate::for_program(
-        plan.candidate()
-            .plan()
-            .as_ref()
-            .clone()
-            .with_root_output(RootOutputContract::new(
-                RootProfileId::V1,
-                FrozenRootOutput::CountOnly,
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        };
+        Err(
+            AttemptPreparationFailure::from_input(ExecutionFailureInput::new(
+                QueryFailureReason::Cancelled.failure_fact(),
+                SafeDetail::truncating(&format!("placement stopped after {reason:?}")),
+                ExecutionFailureSite::Coordinator,
             ))
-            .unwrap(),
-        &novarocks_sql::compiler::SqlCompileControl::unbounded(),
-    )
-    .unwrap();
-    let output =
-        OutputContract::from_completed_candidate(crate::api::QueryExecutionKind::Read, &candidate)
-            .unwrap();
-    let description = FrozenExecutionDescription::for_completed_plan(
-        crate::api::QueryExecutionKind::Read,
-        candidate,
-        Vec::new(),
-        output,
-        novarocks_coordination_types::ExecutionEffect::None,
-        Vec::new(),
-        FrozenCostEstimate::unknown(FrozenEstimateUnknownReason::NotProjected),
-        ExecutionResourceRequirements::unknown(FrozenEstimateUnknownReason::NotProjected),
-    )
-    .unwrap()
-    .into_internal_computation()
-    .unwrap();
-    QueryExecutionRequest::bind(description, attempts)
+            .into(),
+        )
+    }
 }
 
-// Preinstall-only observation. No consumer future, decoder, Root read or Ready
-// authority exists unless the original installation actually invokes consume.
-#[derive(Debug, Default)]
-struct CheckedCountConsumer {
-    decoded: AtomicBool,
-    local_closed: AtomicBool,
-    accepted: std::sync::Mutex<Option<ComputationReadyToken>>,
-    ready_observation: std::sync::Mutex<Option<()>>,
-    consume_calls: AtomicU64,
+/// Accepts executions that end before a writer is built.
+#[derive(Default)]
+struct TestExecutions {
+    cancels: std::sync::Mutex<Vec<novarocks_workload_control::WorkCancellationRequester>>,
+    tasks: std::sync::Mutex<Vec<JoinHandle<crate::api::LogicalExit>>>,
 }
-#[derive(Debug)]
-struct ObservedCountConsumer(Arc<CheckedCountConsumer>);
-impl InternalComputationConsumer for ObservedCountConsumer {
-    fn begin_local_close(&self) {}
-    fn poll_local_closed(
-        &self,
-        _: &mut std::task::Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        self.0.local_closed.store(true, Ordering::SeqCst);
-        Poll::Ready(Ok(()))
+impl TestExecutions {
+    fn stop(&self) {
+        for cancel in std::mem::take(&mut *self.cancels.lock().unwrap()) {
+            cancel.request(CancellationReason::ServerShutdown).unwrap();
+        }
     }
-    fn consume(&self, _: InternalConsumerActivation) -> InternalConsumerFuture {
-        self.0.consume_calls.fetch_add(1, Ordering::SeqCst);
-        *self.0.ready_observation.lock().unwrap() = Some(());
-        panic!("preinstall refusal must not activate the original consumer")
+    async fn join(&self) {
+        let tasks = std::mem::take(&mut *self.tasks.lock().unwrap());
+        for task in tasks {
+            task.await.unwrap();
+        }
+    }
+}
+impl crate::api::LogicalRuntimeInstall for TestExecutions {
+    fn accept(
+        &self,
+        _: QueryExecutionId,
+        accepted: crate::api::AcceptedExecution,
+    ) -> Result<(), crate::api::LogicalInstallRefusal> {
+        self.cancels.lock().unwrap().push(accepted.cancel);
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "This fixture keeps the JoinHandle of every task it accepts."
+        )]
+        let task = Handle::current().spawn(accepted.task);
+        self.tasks.lock().unwrap().push(task);
+        Ok(())
+    }
+    fn install(
+        &self,
+        _: novarocks_logical_execution::start::LogicalStart,
+        _: novarocks_execution_types::OperationWaitCaps,
+        _: crate::coordination::executor::LogicalExecutors,
+    ) -> Result<crate::api::InstalledRun, crate::api::LogicalInstallRefusal> {
+        unreachable!("these executions end before installation")
+    }
+}
+impl crate::api::BackendInstalledAttemptPort for TestExecutions {
+    fn resources_exited(
+        &self,
+        _: novarocks_coordination_types::AttemptActivationIdentity,
+    ) -> crate::api::LogicalFuture<'_, Result<(), StatementBackendHealthFailure>> {
+        unreachable!("these executions end before installation")
+    }
+}
+
+/// The caller's own slots around one observed start.
+struct StartSlots {
+    input: Option<crate::coordination::OriginalLogicalStartInput>,
+    owner: Option<WorkOwner>,
+    ready: Option<crate::api::QueryExecutionFuture>,
+    exit: Option<crate::coordination::LogicalExecutionExitObserver>,
+}
+impl StartSlots {
+    fn new(client: &QueryExecutionClient, request: QueryExecutionRequest, owner: WorkOwner) -> Self {
+        Self {
+            input: Some(
+                client
+                    .prepare_observed_start(request, None)
+                    .unwrap_or_else(|(error, _, _)| panic!("start input: {error}")),
+            ),
+            owner: Some(owner),
+            ready: None,
+            exit: None,
+        }
+    }
+    fn accept(&mut self, client: &QueryExecutionClient) -> Result<(), QueryExecutionError> {
+        client.start_observed_in(
+            &mut self.input,
+            &mut self.owner,
+            &mut self.ready,
+            &mut self.exit,
+        )
     }
 }

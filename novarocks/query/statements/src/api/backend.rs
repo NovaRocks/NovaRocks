@@ -217,6 +217,12 @@ impl BackendLogicalExecutionSeed {
         self.plan
     }
 
+    pub(crate) fn installer(&self) -> Option<Arc<dyn crate::api::LogicalRuntimeInstall>> {
+        self.runtime
+            .as_ref()
+            .map(crate::api::LogicalRuntimeComposition::installer)
+    }
+
     pub(crate) fn bind_runtime(&mut self, runtime: crate::api::LogicalRuntimeComposition) {
         assert!(
             self.runtime.is_none(),
@@ -228,16 +234,14 @@ impl BackendLogicalExecutionSeed {
 
 /// Preparing one physical attempt returns a dormant owner. It must not submit
 /// tasks before the query application installs the logical runtime.
-pub type AttemptPreparationFuture<'a> =
-    Pin<Box<dyn Future<Output = Result<(), AttemptPreparationError>> + Send + 'a>>;
-
 pub trait AttemptPreparationPort: fmt::Debug + Send + 'static {
-    /// The original Session owns this Work and this port outside the polled
-    /// Future. Store every partial owner before another fallible operation.
-    fn prepare_in<'a>(
-        &'a mut self,
-        work: &'a mut AttemptPreparationWork,
-    ) -> AttemptPreparationFuture<'a>;
+    /// Runs inside the placement job, so it computes and never waits for an
+    /// external event. It captures the one topology snapshot that scheduling
+    /// and manifest binding use.
+    fn prepare_in(
+        &mut self,
+        work: &mut AttemptPreparationWork,
+    ) -> Result<(), AttemptPreparationError>;
 }
 
 /// Future that activates one already ticket-bound attempt.
@@ -284,6 +288,10 @@ pub trait DormantAttemptOwner: fmt::Debug + Send + 'static {
     fn catalog_placement(&self) -> Option<CatalogPlacementFacts<'_>> {
         None
     }
+
+    /// Bind the Task manifest to the schedule derived from this owner's
+    /// snapshot. The placement job calls this once, before installation.
+    fn bind_schedule(&mut self, schedule: &AttemptSchedule) -> Result<(), AttemptPreparationError>;
 
     /// Activate the original schedule against its captured placement and identity.
     fn activate<'a>(
@@ -777,15 +785,13 @@ impl LogicalBackendSession {
         Ok(())
     }
 
-    pub(crate) fn prepare_pending(&mut self) -> AttemptPreparationFuture<'_> {
+    pub(crate) fn prepare_pending(&mut self) -> Result<(), AttemptPreparationError> {
         match (self.attempts.as_mut(), self.pending_work.as_mut()) {
             (Some(attempts), Some(work)) if self.preparation == PreparationPhase::Issued => {
                 self.preparation = PreparationPhase::Dispatched;
                 attempts.port.prepare_in(work)
             }
-            _ => Box::pin(async {
-                Err(BackendExecutionContractError::AttemptPreparationRetired.into())
-            }),
+            _ => Err(BackendExecutionContractError::AttemptPreparationRetired.into()),
         }
     }
 
@@ -852,7 +858,7 @@ impl LogicalBackendSession {
     }
 
     #[cfg(test)]
-    async fn prepare(
+    fn prepare(
         &mut self,
         request: AttemptPreparationRequest,
     ) -> Result<PreparedAttempt, AttemptPreparationError> {
@@ -861,7 +867,7 @@ impl LogicalBackendSession {
         }
         self.begin_preparation(request.execution)?;
         self.pending_work = Some(AttemptPreparationWork::new(request));
-        self.prepare_pending().await?;
+        self.prepare_pending()?;
         let prepared = self.pending_work.as_mut().unwrap().prepared.take().unwrap();
         self.pending_work.take();
         Ok(prepared)
@@ -1370,6 +1376,9 @@ mod tests {
     }
 
     impl DormantAttemptOwner for Dormant {
+        fn bind_schedule(&mut self, _: &AttemptSchedule) -> Result<(), AttemptPreparationError> {
+            Ok(())
+        }
         fn eligible_backends(&self) -> &[WorkerProcessId] {
             &self.eligible_backends
         }
@@ -1662,8 +1671,8 @@ mod tests {
         assert!(format!("{:?}", parts.owner).contains("tag: 7"));
     }
 
-    #[tokio::test]
-    async fn mutable_attempt_port_preserves_work_description_and_exact_ticket() {
+    #[test]
+    fn mutable_attempt_port_preserves_work_description_and_exact_ticket() {
         let description = description();
         let (_governance, open, open_acceptance) = issue_with_seed(
             execution(1, 1),
@@ -1675,14 +1684,14 @@ mod tests {
         let exact_execution = execution(1, 1);
         let (request, acceptance) = session.issue_attempt(exact_execution).unwrap();
         assert_eq!(request.work_id(), session.ticket.work_id);
-        let prepared = session.prepare(request).await.unwrap();
+        let prepared = session.prepare(request).unwrap();
         let parts = acceptance.accept(prepared).unwrap();
         assert_eq!(parts.execution, exact_execution);
         assert_eq!(parts.eligible_backends.as_ref(), prepared_inputs());
     }
 
-    #[tokio::test]
-    async fn only_the_original_preparation_can_dispatch_even_after_custody_transfer() {
+    #[test]
+    fn only_the_original_preparation_can_dispatch_even_after_custody_transfer() {
         #[derive(Debug)]
         struct SamePlanPreparation {
             plan: Arc<novarocks_physical_plan::PhysicalPlan>,
@@ -1690,10 +1699,10 @@ mod tests {
             calls: Arc<std::sync::atomic::AtomicUsize>,
         }
         impl AttemptPreparationPort for SamePlanPreparation {
-            fn prepare_in<'a>(
-                &'a mut self,
-                work: &'a mut AttemptPreparationWork,
-            ) -> AttemptPreparationFuture<'a> {
+            fn prepare_in(
+                &mut self,
+                work: &mut AttemptPreparationWork,
+            ) -> Result<(), AttemptPreparationError> {
                 assert!(std::ptr::eq(work.description(), self.description.as_ref()));
                 assert!(Arc::ptr_eq(
                     work.description().completed_candidate().plan(),
@@ -1702,7 +1711,7 @@ mod tests {
                 self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 // This preparation component declares no task or I/O.
                 work.stage_fixture_owner(Dormant::new(9, prepared_inputs()));
-                Box::pin(async move { work.bind_staged(scheduling_over(&[])).map_err(Into::into) })
+                work.bind_staged(scheduling_over(&[])).map_err(Into::into)
             }
         }
         let description = description();
@@ -1725,8 +1734,8 @@ mod tests {
         );
         session.begin_preparation(original).unwrap();
         assert!(session.begin_preparation(original).is_err());
-        session.prepare_pending().await.unwrap();
-        assert!(session.prepare_pending().await.is_err());
+        session.prepare_pending().unwrap();
+        assert!(session.prepare_pending().is_err());
         let mut dormant = BackendDormantCustody::default();
         let _facts = session.accept_pending_in(&mut dormant).unwrap();
         assert!(session.pending_work.is_none() && session.pending_acceptance.is_none());
@@ -1841,6 +1850,12 @@ mod tests {
             }
         }
         impl DormantAttemptOwner for FundedDormant {
+            fn bind_schedule(
+                &mut self,
+                _: &AttemptSchedule,
+            ) -> Result<(), AttemptPreparationError> {
+                Ok(())
+            }
             fn eligible_backends(&self) -> &[WorkerProcessId] {
                 std::slice::from_ref(&self.backend)
             }
@@ -1959,8 +1974,8 @@ mod tests {
     #[derive(Debug)]
     struct NoopPreparationPort;
 
-    #[tokio::test]
-    async fn retired_preparation_refuses_new_and_previously_issued_tickets() {
+    #[test]
+    fn retired_preparation_refuses_new_and_previously_issued_tickets() {
         use std::sync::atomic::{AtomicU64, Ordering};
 
         #[derive(Debug)]
@@ -1969,12 +1984,12 @@ mod tests {
             exits: Arc<AtomicU64>,
         }
         impl AttemptPreparationPort for ObservedPreparationPort {
-            fn prepare_in<'a>(
-                &'a mut self,
-                _request: &'a mut crate::api::AttemptPreparationWork,
-            ) -> AttemptPreparationFuture<'a> {
+            fn prepare_in(
+                &mut self,
+                _request: &mut crate::api::AttemptPreparationWork,
+            ) -> Result<(), AttemptPreparationError> {
                 self.calls.fetch_add(1, Ordering::SeqCst);
-                Box::pin(async { Err(BackendExecutionContractError::ForeignAttemptTicket.into()) })
+                Err(BackendExecutionContractError::ForeignAttemptTicket.into())
             }
         }
         impl Drop for ObservedPreparationPort {
@@ -2014,7 +2029,7 @@ mod tests {
         );
         assert_eq!(retired.failure_fact().reason().code(), 122);
         assert!(matches!(
-            session.prepare(old_request).await,
+            session.prepare(old_request),
             Err(AttemptPreparationError::Contract(
                 BackendExecutionContractError::AttemptPreparationRetired
             ))
@@ -2023,11 +2038,11 @@ mod tests {
     }
 
     impl AttemptPreparationPort for NoopPreparationPort {
-        fn prepare_in<'a>(
-            &'a mut self,
-            _request: &'a mut crate::api::AttemptPreparationWork,
-        ) -> AttemptPreparationFuture<'a> {
-            Box::pin(async { Err(BackendExecutionContractError::ForeignAttemptTicket.into()) })
+        fn prepare_in(
+            &mut self,
+            _request: &mut crate::api::AttemptPreparationWork,
+        ) -> Result<(), AttemptPreparationError> {
+            Err(BackendExecutionContractError::ForeignAttemptTicket.into())
         }
     }
 
@@ -2037,20 +2052,18 @@ mod tests {
     }
 
     impl AttemptPreparationPort for EchoPreparationPort {
-        fn prepare_in<'a>(
-            &'a mut self,
-            request: &'a mut crate::api::AttemptPreparationWork,
-        ) -> AttemptPreparationFuture<'a> {
+        fn prepare_in(
+            &mut self,
+            request: &mut crate::api::AttemptPreparationWork,
+        ) -> Result<(), AttemptPreparationError> {
             self.calls += 1;
             assert_eq!(self.calls, 1);
             let _exact_execution = request.execution();
             let backends = prepared_inputs();
             request.stage_fixture_owner(Dormant::new(9, backends));
-            Box::pin(async move {
-                request
-                    .bind_staged(scheduling_over(&[]))
-                    .map_err(Into::into)
-            })
+            request
+                .bind_staged(scheduling_over(&[]))
+                .map_err(Into::into)
         }
     }
 
@@ -2060,6 +2073,9 @@ mod tests {
     }
 
     impl DormantAttemptOwner for RetryableBorrowedConvergence {
+        fn bind_schedule(&mut self, _: &AttemptSchedule) -> Result<(), AttemptPreparationError> {
+            Ok(())
+        }
         fn eligible_backends(&self) -> &[WorkerProcessId] {
             &[]
         }
