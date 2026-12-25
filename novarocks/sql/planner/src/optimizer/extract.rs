@@ -52,7 +52,7 @@ pub(crate) fn extract_best(
     winners: &HashMap<(GroupId, PhysicalPropertySet), Winner>,
     control: &dyn PureCompileControl,
 ) -> Result<OptimizedOperatorNode, SqlCompileError> {
-    extract_group(memo, root_group, required, winners, control, false)
+    extract_group(memo, root_group, required, winners, control, false, 0)
 }
 
 fn extract_group(
@@ -62,6 +62,7 @@ fn extract_group(
     winners: &HashMap<(GroupId, PhysicalPropertySet), Winner>,
     control: &dyn PureCompileControl,
     join_key_project: bool,
+    window_partition_len: usize,
 ) -> Result<OptimizedOperatorNode, SqlCompileError> {
     control.checkpoint(CompilePhase::Validate, 0)?;
     let cache_key = (root_group, required.clone());
@@ -139,6 +140,13 @@ fn extract_group(
             winners,
             control,
             projects_keys,
+            match &expr.op {
+                Operator::PhysicalWindow(window) => window
+                    .window_exprs
+                    .first()
+                    .map_or(0, |call| call.partition_by.len()),
+                _ => 0,
+            },
         )?;
         children.push(child_node);
     }
@@ -242,13 +250,17 @@ fn extract_group(
                     &inner_node.output_columns,
                     control,
                 )?;
-                // Sort enforcers inserted by the property-derivation pass are
-                // pure ORDER BY enforcers, not analytic precursor sorts —
-                // those come from `WindowToPhysical`. Leave the analytic
-                // partition tag empty so this Sort still requires Gather.
+                // A partitioned window can request a fresh ordering after
+                // pruning its first call. The sort enforcer preserves the
+                // child's distribution, so keep the partition prefix from
+                // window_ordering_from_scalar_keys instead of gathering.
+                let partition = items
+                    .get(..window_partition_len)
+                    .ok_or_else(|| "window ordering has no partition prefix".to_owned())?;
+                let analytic_partition_exprs = partition.iter().map(|key| key.expr).collect();
                 Operator::PhysicalSort(SortOp {
                     items,
-                    analytic_partition_exprs: Vec::new(),
+                    analytic_partition_exprs,
                     partition_limit: None,
                     topn_type: None,
                 })

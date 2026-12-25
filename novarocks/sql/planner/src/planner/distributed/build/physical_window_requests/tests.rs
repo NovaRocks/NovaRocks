@@ -189,6 +189,27 @@ fn real_sql_window_journal_borrows_original_box_selection_constraint_and_policie
 }
 
 #[test]
+fn partitioned_window_keeps_local_ordering_after_pruning_the_first_call() {
+    // Removing the unused window changes the ordering required from the
+    // child. A new ordering on that child must preserve its distribution.
+    for function in [
+        "ROW_NUMBER() OVER (PARTITION BY order_key ORDER BY order_key+1)",
+        "MIN(order_key) OVER (PARTITION BY order_key ORDER BY order_key+1 RANGE 1 PRECEDING)",
+    ] {
+        let sql = format!(
+            "SELECT 1 FROM (SELECT COUNT(*) OVER (PARTITION BY order_key) AS unused,
+             {function} AS rn FROM orders) t WHERE rn <= 2"
+        );
+        let owner = crate::compiler::compile_authored_aggregate_for_test(
+            installed![Aggregate, Window, Numeric, Conversion, Value],
+            &sql,
+        );
+        let entry = loan(&owner);
+        run(&entry, &Control::default()).unwrap();
+    }
+}
+
+#[test]
 fn window_journal_frame_projections_follow_the_call_without_changing_its_arguments() {
     use novarocks_physical_plan::{WindowFrameExclusion, window_frame_roots};
     for (sql, expected, exclusion) in [
