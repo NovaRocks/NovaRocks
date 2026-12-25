@@ -81,7 +81,7 @@ code-anchors:
 领域哲学：SQL 期望分离精确类型、规范表示与答案来源；协议解码保持值，golden 只规定可逆文本，比较政策由测试领域显式拥有。迁移须证明旧期望等价，目标端补出的类型和消歧仍是 snapshot；失败、临时旧块与原生验证缺口各自保留，不能通过重录制造通过。
 
 - [ADR-0210](ADR-0210-sql-golden-is-canonical-rendering-of-typed-trino-results.md) — SQL golden 为何保存 Trino 类型化值的可逆规范文本、以旧期望证明迁移，并分离 snapshot 来源、临时旧块与客户端会话（active；实现与验证状态独立核对）
-- [ADR-0312](ADR-0312-observe-query-details-from-the-original-statement.md) — 原语句详情、实际停止版本的 Task 摘要和可收缩的查询历史（active，部分替代 ADR-0217 的历史策略）（ADR-0335 部分替代，保留原查询历史和淘汰规则）
+- [ADR-0312](ADR-0312-observe-query-details-from-the-original-statement.md) — 原语句详情、实际停止版本的 Task 摘要和可收缩的查询历史（active，部分替代 ADR-0217 的历史策略）（ADR-0335 部分替代，保留原查询历史和淘汰规则）（EXPLAIN ANALYZE 的统计期限由 [ADR-0401](ADR-0401-collect-final-statistics-in-one-job-per-execution.md) 替代，同一次停止只有一份内容的规则保留）
 - [ADR-0311](ADR-0311-assert-sql-stats-on-the-original-statement.md) — SQL 用例怎样按 query id 断言终页统计、核对迁移等价性并保留进程范围的取证条件（active，部分替代 ADR-0306 的语句取证规则）
 
 ### test-capabilities
@@ -373,6 +373,7 @@ code-anchors:
 - ADR-0131 — Server 为何从 role-local resource 组装 provider binding（superseded → ADR-0132）
 ### distributed-query-lifecycle
 
+- [ADR-0401](ADR-0401-collect-final-statistics-in-one-job-per-execution.md) — 查询停止后谁去各台 Worker 取最终统计，取不到时结果、EXPLAIN ANALYZE 和资源释放各等多久（active，部分替代 ADR-0312 裁决 2 的诊断期限和 ADR-0350 裁决 6 的诊断窗口与单次读取）
 - [ADR-0399](ADR-0399-let-the-execution-writer-own-split-assignment.md) — 谁决定取批、选址和关源，慢源怎样不拖住其他源和取消，作业 panic 后源怎么处理（active，部分替代 ADR-0370 第 4 条的取批循环 panic 处理）
 - [ADR-0396](ADR-0396-retry-root-reads-and-succeed-after-delivering-end.md) — Root 读取短暂失败时怎样恢复，查询在哪一刻算成功，关闭节点要不要先等结果读取停下（active，部分替代 ADR-0350 第 5 条的读取封口）
 - [ADR-0390](ADR-0390-place-splits-by-outstanding-weight-and-seal-targets-independently.md) — 扫描的 Split 如何按各 Worker 未取走的权重选址，窗口多大、在哪里检查，为何各目标独立投递与封口（active，部分替代 Split 投递版 ADR-0347 第 6 条）
@@ -396,7 +397,7 @@ code-anchors:
 资源沿用原 executor、Transport 和结果预算；普通 Full 是可取消背压。完整依赖事实约束来源与责任，不构成另一套工作类别或依赖域配额。计算位置、仍活数据和残留责任分别退出，超时不证明实际退出。公平推进以资源可用、依赖能够返回为条件；共享 worker 全部永久阻塞时，健康请求与结算也可能不可用，不据此承诺故障隔离或新增 worker 最低数。
 
 - [ADR-0347](ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md) — Iceberg 等值索引为何按扫描共享，FE 怎样依据 BE 节点进展交付大型 split（active，部分替代 ADR-0156、0164、0227、0315。第 6 条的窗口与等待由 [ADR-0390](ADR-0390-place-splits-by-outstanding-weight-and-seal-targets-independently.md) 部分替代，保留 64 MiB、软阈值与回执单独结算）
-- [ADR-0350](ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md) — 如何随首次创建建立参与，按订阅判断失联，分别确认封闭、实际停止和诊断信息（active，部分替代 ADR-0161、0211、0227、0315、0328 的控制发送规则和 0335。第 7 条的默认 60 秒窗口也用于 FE 状态订阅，见 [ADR-0379](ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md)。长订阅的连接数与保活时长见 [ADR-0383](ADR-0383-keep-status-subscriptions-on-fixed-connections.md)。正常 Release 的 Root 读取条件由 [ADR-0396](ADR-0396-retry-root-reads-and-succeed-after-delivering-end.md) 更新）
+- [ADR-0350](ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md) — 如何随首次创建建立参与，按订阅判断失联，分别确认封闭、实际停止和诊断信息（active，部分替代 ADR-0161、0211、0227、0315、0328 的控制发送规则和 0335。第 7 条的默认 60 秒窗口也用于 FE 状态订阅，见 [ADR-0379](ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md)。长订阅的连接数与保活时长见 [ADR-0383](ADR-0383-keep-status-subscriptions-on-fixed-connections.md)。正常 Release 的 Root 读取条件由 [ADR-0396](ADR-0396-retry-root-reads-and-succeed-after-delivering-end.md) 更新。诊断信息的读取与期限见 [ADR-0401](ADR-0401-collect-final-statistics-in-one-job-per-execution.md)）
 - [ADR-0340](ADR-0340-query-failure-isolation-and-bounded-waits.md) — 查询级失败域与有界等待，如何结算原语句、移交等待责任、区分本地分离与实际退休并限制角色关闭等待（active，部分替代 ADR-0198、0217、工作凭证 ADR-0218 和 ADR-0237）（算子工作不再保留未决退出，由 ADR-0387 更新）（Root 编码由 ADR-0393 更新）
 - [ADR-0335](ADR-0335-admit-statements-once-and-release-on-consumption.md) — 语句如何只排队一次、何时取尽并归还许可，以及实际资源如何独立退出（active，普通分派许可与队列由 ADR-0350 部分替代，保留语句许可结算和资源背压，取代 ADR-0230）（保留排队与结算，首次领取及取消授权见 ADR-0362）
 - [ADR-0329](ADR-0329-start-each-logical-execution-at-most-once.md) — 每段分布式计算为何只启动一次，如何区分原操作重放、显式重提与 MV 持久核验（active，部分替代 ADR-0161、0198、0237、0278 的 MV 决策及 ADR-0310）
@@ -854,7 +855,7 @@ handles，不以 service locator、core callback、metadata fallback 或公共 S
 - [ADR-0367](ADR-0367-resume-operator-growth-and-retain-shared-build-memory.md) — 算子怎样在换表、状态新块和建表阶段恢复同一笔增长，以及共享表怎样保留记账归属（active，补充 ADR-0205、0212、0318、0337、0339、0341 和 0345）
 - [ADR-0345](ADR-0345-park-growing-tasks-and-protect-the-worker-process.md) — Worker 如何暂停仍在增长的 Task、按活跃页校正容量并在回收后保护进程（active，部分替代 ADR-0163 的 Linux 符号前缀与 Worker 采样方式）
 
-- [ADR-0350](ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md) — 如何随首次创建建立参与，按订阅判断失联，分别确认封闭、实际停止和诊断信息（active，部分替代 ADR-0161、0211、0227、0315、0328 的控制发送规则和 0335。第 7 条的默认 60 秒窗口也用于 FE 状态订阅，见 [ADR-0379](ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md)。长订阅的连接数与保活时长见 [ADR-0383](ADR-0383-keep-status-subscriptions-on-fixed-connections.md)。正常 Release 的 Root 读取条件由 [ADR-0396](ADR-0396-retry-root-reads-and-succeed-after-delivering-end.md) 更新）
+- [ADR-0350](ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md) — 如何随首次创建建立参与，按订阅判断失联，分别确认封闭、实际停止和诊断信息（active，部分替代 ADR-0161、0211、0227、0315、0328 的控制发送规则和 0335。第 7 条的默认 60 秒窗口也用于 FE 状态订阅，见 [ADR-0379](ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md)。长订阅的连接数与保活时长见 [ADR-0383](ADR-0383-keep-status-subscriptions-on-fixed-connections.md)。正常 Release 的 Root 读取条件由 [ADR-0396](ADR-0396-retry-root-reads-and-succeed-after-delivering-end.md) 更新。诊断信息的读取与期限见 [ADR-0401](ADR-0401-collect-final-statistics-in-one-job-per-execution.md)）
 - [ADR-0339](ADR-0339-name-memory-contexts-by-lifetime.md) — 如何从类型名区分长期记账、线程绑定、被动观测、算子实例和单次增长（active，补充 ADR-0297）
 - [ADR-0337](ADR-0337-account-query-growth-before-allocation.md) — 查询增长先记账、真实分配抵扣、算子峰值和独立的传输窗口（active，部分替代 ADR-0318、ADR-0197 和 Exchange ADR-0311）（缓冲容量规则见 ADR-0365）
 - [ADR-0335](ADR-0335-admit-statements-once-and-release-on-consumption.md) — 语句如何只排队一次、何时取尽并归还许可，以及实际资源如何独立退出（active，普通分派许可与队列由 ADR-0350 部分替代，保留语句许可结算和资源背压，取代 ADR-0230）（保留排队与结算，首次领取及取消授权见 ADR-0362）

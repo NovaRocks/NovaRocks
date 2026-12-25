@@ -31,6 +31,10 @@ EXPLAIN ANALYZE [ VERBOSE ] query
 
 只用可执行的查询体。会真正读取数据、占用资源并可能失败。输出列 `Explain String` 含计划和执行用时、行数和 Profile。每个节点的[估算行](explain.md#估算行)可以与实际行数对照。`VERBOSE` 只多显示一行[连接的累计成本](#连接的累计成本)，不改变计划和执行。
 
+查询算完后，语句会等各 Task 的最终统计到齐再返回。暂时连不上的 worker 会重试，最迟等到
+[`query.remote-task.max-error-duration`](../configuration/query-keys.md)，默认一分钟，从计算完成算起。
+到时仍缺的统计在 `Diagnostics` 行中逐项写明，查询不会因此失败。等待期间可以取消，语句时限也照常生效。
+
 ## 示例
 
 使用独占的 Iceberg REST Schema `lake.demo_shop`，将名称替换为本次专用值。先在当前连接执行 `USE lake.demo_shop`，用 `CREATE TABLE sales (id INTEGER, total DOUBLE)` 建表并执行 `INSERT INTO sales VALUES (1, 5.0), (2, NULL)`。

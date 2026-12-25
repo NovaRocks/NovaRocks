@@ -204,7 +204,8 @@ SQL client
   受理时登记，依次放置、安装和运行写者。放置与全部绑定是 `DispatchExecutor` 上的一个同步作业，共用一份 Worker 快照，
   见 [ADR-0392](docs/adr/ADR-0392-wait-for-workers-before-planning-and-own-each-execution-from-acceptance.md)。
   内层写者独占两个纯核心，外层监督保管同一份状态和作业。写者失效后，外层只为这一段执行收尾。
-  `task_execution/` 实现发送、订阅、关闭等动作，语句侧 `coordination/executor/` 执行消费和治理等动作。
+  `task_execution/` 实现发送、订阅、关闭等动作，其中 `diagnostics/collector.rs` 是每段执行独立的收集作业，
+  按核心交出的事实读取最终统计，写入查询详情和 EXPLAIN ANALYZE 快照，见 [ADR-0401](docs/adr/ADR-0401-collect-final-statistics-in-one-job-per-execution.md)。语句侧 `coordination/executor/` 执行消费和治理等动作。
   两个核心按显式时间和被动输入作决定，不持 Session 或资源。见 [ADR-0370](docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)。
   Long-lived Catalog
   generation ownership remains in `novarocks/catalog/service/src/**`.
@@ -1015,8 +1016,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    创建头就绪只回传 `HeadersReady`，远端跟踪结束回传 `AllClosed` 或 `TrackingEnded`。逐节点结果交宿主统计和诊断。
    `task_execution/closing/record.rs` 按交入时间核对回执，严格早于有效期限才可确认。
    Release 和 Abort 在节点执行封闭时确认。最终计数由原 Task 实际停止后发布。
-   关闭已确认且计数齐备时，有需求的运行时过滤器信息按节点执行共用一次
-   `GetFinalNodeExecutionInfo` 短读。详见 [ADR-0350](docs/adr/ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md)。
+   关闭已确认且计数齐备时，核心把节点交为可读，收集作业用 `GetFinalNodeExecutionInfo` 短读有需求的运行时过滤器信息。
+   到清理期限，核心对每段执行都放弃未到的计数并关闭观察。
+   详见 [ADR-0350](docs/adr/ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md) 和 ADR-0401。
 6. 客户端沿准确 continuation URI 的 DELETE 请求取消，Query Application 按原语句裁决。
    对可能已建立而尚未选定关闭操作的节点，attempt 核心选择 `AbortNodeExecution`，由宿主经
    `ApplyTaskControlOperations` 发送。HTTP 连接不是查询身份；旧连接寻址的 KILL / SHOW
@@ -1102,6 +1104,7 @@ and [role deployment](docs/guides/zh/user-guide/getting-started/local-testing.md
 - FE 的 `query.remote-task.max-error-duration` 默认 60 秒。业务操作从首次可发、节点清理从选定关闭、
   状态订阅和 Root 读取从首个可恢复失败分别计时。每次可恢复失败时检查，已满窗口且连续失败至少 3 次才放弃。
   Root 读取收到任何正常回复就重新计时。
+  它也决定 EXPLAIN ANALYZE 从计算就绪起最多等多久最终统计。
   见[内部连接与文件描述符](docs/guides/zh/user-guide/administration/resources.md#内部连接与文件描述符)。
 - `task.termination-timeout` 在两端的 `config.properties` 中声明，默认 `1m`，最小 `1ms`。
   各自约束 FE 终止等待与 BE 本地观察，见[配置与关停窗口](docs/guides/zh/user-guide/administration/resources.md#本地终止期限)

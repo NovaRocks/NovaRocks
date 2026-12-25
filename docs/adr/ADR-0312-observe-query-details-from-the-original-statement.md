@@ -9,6 +9,9 @@ partially-superseded-by:
   - id: ADR-0335
     scope: "Retire the active result allowance. Preserve original query identity, history retention and eviction."
     link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"
+  - id: ADR-0401
+    scope: "Only the clause in decision 2 that bounds the EXPLAIN ANALYZE cut by the diagnostic window. Keep one logical read per Task and stop version, shared by query details and EXPLAIN ANALYZE."
+    link: "ADR-0401-collect-final-statistics-in-one-job-per-execution.md"
 partially-supersedes:
   - id: ADR-0217
     scope: "Replaces the history budget and expiry settings in decision 10."
