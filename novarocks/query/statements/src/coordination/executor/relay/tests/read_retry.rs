@@ -155,7 +155,7 @@ async fn a_lasting_outage_ends_with_the_first_failure_past_the_window() {
     let mut relay = Relay::new(KIND, two_segments()).await;
     relay.error_window = window;
     let reported = |n: usize| {
-        let reason = if n % 2 == 0 {
+        let reason = if n.is_multiple_of(2) {
             QueryFailureReason::TransportDeadline
         } else {
             QueryFailureReason::BackendLost
