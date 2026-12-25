@@ -3764,6 +3764,15 @@ name = "novarocks-failure-types"
 version = "0.1.0"
 
 [[package]]
+name = "novarocks-file-resource-groups"
+version = "0.1.0"
+dependencies = [
+ "novarocks-config-value",
+ "novarocks-java-pattern",
+ "serde_json",
+]
+
+[[package]]
 name = "novarocks-fs"
 version = "0.1.0"
 dependencies = [
