@@ -25,7 +25,6 @@ use crate::query_execution::dml::add_files::{AddFilesArguments, AddFilesPrepared
 use novarocks_cluster_types::ClusterRole;
 use novarocks_connector_types::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion};
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
-use novarocks_query::api::WorkerTopologySnapshot;
 use novarocks_query::cancellation::QueryCancellationSource;
 
 struct TestPrepared;
@@ -85,7 +84,7 @@ fn context() -> RequestContext {
         Some("ice".to_string()),
         "db".to_string(),
         ClusterRole::Coordinator,
-        WorkerTopologySnapshot::empty(1),
+        novarocks_query::statement_workers::testkit::statement_workers(0),
         Some(Instant::now() + Duration::from_secs(30)),
         cancellation.view(),
         Default::default(),

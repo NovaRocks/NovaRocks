@@ -65,7 +65,7 @@ fn intake_requires_both_recoveries_but_continuations_need_only_their_buffer() {
     let wakes = Arc::new(AtomicUsize::new(0));
     let register = || {
         let wakes = wakes.clone();
-        TaskInputWait::subscribe(node, &task, move || {
+        TaskInputWait::register(node, &task, move || {
             wakes.fetch_add(1, Ordering::Relaxed);
         })
     };
@@ -125,11 +125,11 @@ fn peer_recovery_does_not_wake_an_unrelated_buffer() {
     peer.set_bytes(MIB).unwrap();
     query.pool().publish_capacity_bytes(MIB);
     let node = runtime.node_memory();
-    let _original = TaskInputWait::subscribe(node, &first, || panic!("unrelated wake")).unwrap();
+    let _original = TaskInputWait::register(node, &first, || panic!("unrelated wake")).unwrap();
     for _ in 0..4 {
         let wakes = Arc::new(AtomicUsize::new(0));
         let observed = wakes.clone();
-        let _wait = TaskInputWait::subscribe(node, &second, move || {
+        let _wait = TaskInputWait::register(node, &second, move || {
             observed.fetch_add(1, Ordering::Relaxed);
         })
         .unwrap();

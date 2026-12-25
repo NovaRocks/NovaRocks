@@ -107,7 +107,6 @@ pub enum QueryLifecycleFaultKind {
     /// Holds the exact original connector reader's asynchronous close.
     ConnectorReadReaderCloseHold,
     /// Park the first cleanup phase of the selected original Root.
-    RootStagePending,
     /// Fails only a prepared Root Task after RUNNING and before data polling.
     RootTaskExecutionFailureBeforeData,
     /// Holds the second Root read until the exact runner activation after
@@ -208,7 +207,7 @@ pub enum QueryLifecycleFaultKind {
 }
 
 impl QueryLifecycleFaultKind {
-    pub const ALL: [Self; 42] = [
+    pub const ALL: [Self; 41] = [
         Self::RuntimeFilterContributionAckDrop,
         Self::RuntimeFilterContributionAckDropRendezvous,
         Self::RuntimeFilterFeedbackContractDigestCorrupt,
@@ -230,7 +229,6 @@ impl QueryLifecycleFaultKind {
         Self::TaskExecutionFailure,
         Self::TaskExecutionFailureHoldFinalCounters,
         Self::ConnectorReadReaderCloseHold,
-        Self::RootStagePending,
         Self::RootTaskExecutionFailureBeforeData,
         Self::TaskExecutionFailureAfterVisiblePrefix,
         Self::RestartAfterNodeExecutionCreationHeader,
@@ -282,7 +280,6 @@ impl QueryLifecycleFaultKind {
                 "task-execution-failure-hold-final-counters"
             }
             Self::ConnectorReadReaderCloseHold => "connector-read-reader-close-hold",
-            Self::RootStagePending => "root-stage-pending",
             Self::RootTaskExecutionFailureBeforeData => "root-task-execution-failure-before-data",
             Self::TaskExecutionFailureAfterVisiblePrefix => {
                 "task-execution-failure-after-visible-prefix"

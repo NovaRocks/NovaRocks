@@ -1,0 +1,303 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+//! What a bound statement states about its relations, and what may still be
+//! stated to it, before planning starts.
+
+use std::num::NonZeroU32;
+use std::sync::Arc;
+
+use arrow::datatypes::{DataType, Field, Schema};
+use novarocks_catalog_types::schema::ColumnDef;
+use novarocks_connector_types::{
+    ConnectorReadSelector, ConnectorTablePlanningFacts, ViewExecutionMode,
+};
+use novarocks_scalar_types::FunctionValueType;
+use novarocks_sql::analyze_error::AnalyzeErrorKind;
+use novarocks_sql::binding::{SqlTableBindingAllocator, SqlTableBindingId};
+use novarocks_sql::compiler::{
+    CatalogLookupTarget, CatalogRelationFact, CatalogRelationNeed, ConnectorReadFact,
+    JoinDistributionType, OptimizerWorkerCount, SessionOptimizerSettings, SqlCompilation,
+    SqlCompileControl, SqlCompileError, SqlCompileIntent, SqlCompileProgress,
+    SqlCompileProgressError, SqlCompiler, SqlCompletedPlan, SqlFactBatch, SqlNeedBatch,
+    SqlStatementInput, StatisticsFact,
+};
+use novarocks_sql::planning::catalog::{
+    ConnectorReadTableFacts, materialize_connector_read_table, resolved_metadata_table,
+};
+use novarocks_sql::planning::dml::DmlStatisticsEvidence;
+use novarocks_sql::system_table::{SystemTableBinding, SystemTableColumn, SystemTableDeclaration};
+use novarocks_sql::testkit::completion::view_definition;
+use novarocks_sql_testkit::{connector_contract, parse_query};
+
+/// Every relation of these statements exposes the one BIGINT column `x`.
+fn relation(need: &CatalogRelationNeed, binding: SqlTableBindingId) -> CatalogRelationFact {
+    let name = need.relation();
+    let column = ColumnDef {
+        name: "x".into(),
+        data_type: DataType::Int64,
+        nullable: true,
+        write_default: None,
+        logical_type: None,
+    };
+    match need.target() {
+        CatalogLookupTarget::SystemTable => {
+            let declaration = SystemTableDeclaration {
+                binding: if name.catalog == "system" {
+                    SystemTableBinding::System
+                } else {
+                    SystemTableBinding::Catalog(name.catalog.clone())
+                },
+                schema: name.namespace.clone(),
+                table: name.table.clone(),
+                columns: [SystemTableColumn {
+                    name: "x".into(),
+                    hidden: false,
+                    value_type: FunctionValueType::new(DataType::Int64, true),
+                }]
+                .into(),
+                key_columns: Arc::from([0]),
+            };
+            CatalogRelationFact::system_table(need, Ok(Arc::new(declaration))).unwrap()
+        }
+        CatalogLookupTarget::IcebergMetadata { kind } => {
+            let table = resolved_metadata_table(
+                &name.catalog,
+                &name.namespace,
+                &name.table,
+                kind,
+                vec![column],
+                Vec::new(),
+                binding,
+            );
+            CatalogRelationFact::resolved(need, table).unwrap()
+        }
+        CatalogLookupTarget::Table { .. } => {
+            let sql = match name.table.as_str() {
+                "orders" => {
+                    let table = materialize_connector_read_table(ConnectorReadTableFacts {
+                        catalog: name.catalog.clone(),
+                        namespace: name.namespace.clone(),
+                        table: name.table.clone(),
+                        columns: vec![column],
+                        iceberg_row_lineage_metadata_columns: Vec::new(),
+                        schema: Arc::new(Schema::new(vec![Field::new("x", DataType::Int64, true)])),
+                        binding,
+                        selector: ConnectorReadSelector::Current,
+                        planning_facts: ConnectorTablePlanningFacts::empty(),
+                    })
+                    .unwrap();
+                    return CatalogRelationFact::resolved(need, table.into_resolved_table())
+                        .unwrap();
+                }
+                "orders_view" | "refused_view" => "SELECT x FROM orders",
+                "system_view" => "SELECT x FROM system.runtime.nodes",
+                other => panic!("unexpected relation {other}"),
+            };
+            let mut view = view_definition(need, sql);
+            if name.table == "refused_view" {
+                Arc::make_mut(&mut view).execution_mode =
+                    ViewExecutionMode::Definer { owner: " ".into() };
+            }
+            CatalogRelationFact::view(need, view).unwrap()
+        }
+    }
+}
+
+/// Bind `sql` and stop where the statement's access is to be answered.
+fn bind(
+    sql: &str,
+    optimizer_settings: SessionOptimizerSettings,
+) -> Result<SqlCompilation, SqlCompileProgressError> {
+    let control = SqlCompileControl::unbounded();
+    let mut session = crate::fixtures::session(Default::default(), false);
+    session.current_catalog = Some("ice".into());
+    session.optimizer_settings = optimizer_settings;
+    let request = crate::fixtures::plan_request(
+        installed![Value],
+        SqlStatementInput::parsed_query(parse_query(sql)),
+        SqlCompileIntent::Query,
+        session,
+        &control,
+    )
+    .with_catalog_qualifications(crate::table_changes::qualifications("iceberg"))
+    .require_relation_access();
+    let mut bindings = SqlTableBindingAllocator::new_unique().unwrap();
+    let mut progress = SqlCompiler::start(request.try_into_completion()?, &control)?;
+    loop {
+        let SqlCompileProgress::Incomplete(compilation) = progress else {
+            panic!("{sql}: planning started before access was answered");
+        };
+        let facts = match compilation.needs() {
+            SqlNeedBatch::RelationAccess { .. } => return Ok(compilation),
+            SqlNeedBatch::CatalogRelations(needs) => {
+                assert!(compilation.bound_query().is_none(), "{sql}");
+                needs
+                    .iter()
+                    .map(|need| relation(need, bindings.allocate().unwrap()))
+                    .collect()
+            }
+            other => panic!("{sql}: unexpected request {other:?}"),
+        };
+        progress =
+            SqlCompiler::finish(compilation, SqlFactBatch::CatalogRelations(facts), &control)?;
+    }
+}
+
+#[test]
+fn only_ordinary_table_scans_are_reported_wherever_they_are_bound() {
+    for (sql, ordinary) in [
+        ("SELECT 1", false),
+        ("SELECT x FROM (VALUES 1) t(x)", false),
+        ("SELECT x FROM system.runtime.nodes", false),
+        ("SELECT x FROM ice.information_schema.tables", false),
+        (r#"SELECT x FROM "orders$snapshots""#, false),
+        ("SELECT x FROM system_view", false),
+        ("SELECT x FROM orders", true),
+        (
+            "SELECT o.x FROM system.runtime.nodes n JOIN orders o ON n.x = o.x",
+            true,
+        ),
+        (
+            r#"SELECT x FROM "orders$snapshots" UNION ALL SELECT x FROM orders"#,
+            true,
+        ),
+        ("SELECT x FROM orders_view", true),
+        ("WITH c AS (SELECT x FROM orders) SELECT x FROM c", true),
+        ("SELECT x FROM (SELECT x FROM orders) s", true),
+        (
+            "SELECT x FROM system.runtime.nodes WHERE x IN (SELECT x FROM orders)",
+            true,
+        ),
+    ] {
+        let compilation = bind(sql, Default::default()).unwrap_or_else(|_| panic!("{sql}"));
+        assert_eq!(
+            compilation.bound_query().unwrap().reads_ordinary_table(),
+            ordinary,
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_statement_is_never_bound() {
+    let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) =
+        bind("SELECT x FROM refused_view", Default::default())
+    else {
+        panic!("a view without a valid owner must be refused");
+    };
+    assert_eq!(error.kind(), AnalyzeErrorKind::PermissionDenied);
+}
+
+fn authorize(compilation: SqlCompilation) -> SqlCompileProgress {
+    let SqlNeedBatch::RelationAccess { id, .. } = compilation.needs() else {
+        panic!("access was already answered");
+    };
+    let allowed = SqlFactBatch::RelationAccess(*id);
+    SqlCompiler::finish(compilation, allowed, &SqlCompileControl::unbounded()).unwrap()
+}
+
+/// Authorize the statement and answer what its planning asks for.
+fn plan(compilation: SqlCompilation) -> SqlCompletedPlan {
+    let mut progress = authorize(compilation);
+    loop {
+        let compilation = match progress {
+            SqlCompileProgress::Complete(completed) => return completed,
+            SqlCompileProgress::Incomplete(compilation) => compilation,
+        };
+        let facts = match compilation.needs() {
+            SqlNeedBatch::Statistics(needs) => SqlFactBatch::Statistics(
+                needs
+                    .iter()
+                    .map(|need| {
+                        let evidence = DmlStatisticsEvidence::Missing {
+                            binding: need.binding(),
+                            label: "fixture".into(),
+                            reason: "fixture has no statistics".into(),
+                        };
+                        StatisticsFact::try_new(need, need.metrics().to_vec(), evidence).unwrap()
+                    })
+                    .collect(),
+            ),
+            SqlNeedBatch::ConnectorReads(needs) => SqlFactBatch::ConnectorReads(
+                needs
+                    .iter()
+                    .map(|need| {
+                        let contract = connector_contract(need);
+                        ConnectorReadFact::negotiated_with_filter_disposition(need, contract, None)
+                            .unwrap()
+                    })
+                    .collect(),
+            ),
+            other => panic!("unexpected request {other:?}"),
+        };
+        progress =
+            SqlCompiler::finish(compilation, facts, &SqlCompileControl::unbounded()).unwrap();
+    }
+}
+
+fn broadcast_join(cost_estimation_worker_count: Option<i32>) -> SqlCompilation {
+    let settings = SessionOptimizerSettings {
+        cost_estimation_worker_count,
+        join_distribution_type: Some(JoinDistributionType::Broadcast),
+        enable_materialized_view_rewrite: Some(false),
+        ..Default::default()
+    };
+    bind(
+        "SELECT a.x FROM orders a JOIN orders b ON a.x = b.x",
+        settings,
+    )
+    .unwrap()
+}
+
+#[test]
+fn the_worker_count_stated_after_binding_is_the_one_joins_are_costed_for() {
+    for (session, stated, expected) in [
+        (None, NonZeroU32::new(7), 7),
+        (Some(5), NonZeroU32::new(7), 5),
+        (None, None, 3),
+    ] {
+        let compilation = broadcast_join(session)
+            .with_worker_count(OptimizerWorkerCount::new(stated))
+            .unwrap();
+        let completed = plan(compilation);
+        let decision = completed
+            .plan()
+            .annotations()
+            .iter()
+            .find(|annotation| annotation.key.as_ref() == "optimizer.broadcast")
+            .expect("a broadcast join records what it was costed for");
+        assert!(
+            decision
+                .value
+                .ends_with(&format!("costing_workers={expected}")),
+            "{}",
+            decision.value
+        );
+    }
+}
+
+#[test]
+fn a_worker_count_is_refused_once_planning_has_started() {
+    let SqlCompileProgress::Incomplete(planning) = authorize(broadcast_join(None)) else {
+        panic!("planning still needs statistics");
+    };
+    assert!(planning.bound_query().is_none());
+    assert!(matches!(
+        planning.with_worker_count(OptimizerWorkerCount::new(NonZeroU32::new(7))),
+        Err(SqlCompileError::InvalidRequest(_))
+    ));
+}

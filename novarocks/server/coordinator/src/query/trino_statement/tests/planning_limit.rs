@@ -19,6 +19,8 @@
 //! Connector's read preparation and statistics can be held, so a test chooses
 //! where planning waits when its limit is reached.
 
+mod worker_wait;
+
 use super::*;
 use novarocks_catalog::ConnectorControlHost;
 use novarocks_connector_api::connector::document_storage::{
@@ -27,9 +29,9 @@ use novarocks_connector_api::connector::document_storage::{
     KeyedDocumentView,
 };
 use novarocks_connector_api::connector::{
-    CatalogActivityReader, CatalogScopeIdentity, CommitConclusion, ConnectorCatalogControlFactory,
-    ConnectorControlBinding, ConnectorControlPlanningPin, ConnectorControlReadBinding,
-    ConnectorControlRoleBinding, ConnectorControlRoleBindingFactory,
+    CatalogActivityReader, CatalogScopeIdentity, CommitConclusion, ConnectorAttemptContext,
+    ConnectorCatalogControlFactory, ConnectorControlBinding, ConnectorControlPlanningPin,
+    ConnectorControlReadBinding, ConnectorControlRoleBinding, ConnectorControlRoleBindingFactory,
     ConnectorDocumentDiscoveryPage, ConnectorDocumentDiscoveryRequest,
     ConnectorMaterializationError, ConnectorMetadataCpuPort,
     ConnectorMetadataMaintenanceIoGeometry, ConnectorOriginalResultScope, ConnectorPlanningContext,
@@ -38,14 +40,18 @@ use novarocks_connector_api::connector::{
     MaterializationContext, NormalizedCatalogProperties, StatisticsCollection,
     StatisticsReadRequest, StatisticsReader, StatisticsSummaryReadOriginal, UnknownCommitEvidence,
     read_stack::{
+        ConnectorDeleteConditionOutcome, ConnectorDeleteTargetFacts,
         ConnectorMvTargetPartitionSelection, ConnectorPreparedSourceRead,
-        ConnectorPreparedSourceReadFuture, ConnectorReadColumnBinding, ConnectorReadColumnHandle,
-        ConnectorReadMetadata, ConnectorReadOpenedRelation, ConnectorReadPublicSchema,
-        ConnectorReadRelation, ConnectorReadRelationPreparation,
-        ConnectorReadRelationPreparationFuture, ConnectorReadRelationPreparationRequest,
-        ConnectorReadRequestControl, ConnectorReadRequestControlFactory,
-        ConnectorReadSchemaCreation, ConnectorReadSourcePreparationRequest,
-        ConnectorReadSystemTablePlan, ConnectorReadTableHandle, ConnectorSession, SchemaTableName,
+        ConnectorPreparedSourceReadFuture, ConnectorReadAttemptAccessMint,
+        ConnectorReadAttemptAccessReacquirer, ConnectorReadAttemptAccessSealer,
+        ConnectorReadAttemptAccessSource, ConnectorReadAttemptRuntime, ConnectorReadColumnBinding,
+        ConnectorReadColumnHandle, ConnectorReadMetadata, ConnectorReadOpenedRelation,
+        ConnectorReadOriginalTableObservation, ConnectorReadPublicSchema, ConnectorReadRelation,
+        ConnectorReadRelationPreparation, ConnectorReadRelationPreparationFuture,
+        ConnectorReadRelationPreparationRequest, ConnectorReadRequestControl,
+        ConnectorReadRequestControlFactory, ConnectorReadSchemaCreation,
+        ConnectorReadSourcePreparationRequest, ConnectorReadSystemTablePlan,
+        ConnectorReadTableHandle, ConnectorSession, SchemaTableName,
         negotiation::{ConnectorReadFrozen, ReadFreezeRequest, ReadNegotiated, ReadNegotiation},
     },
 };
@@ -362,8 +368,48 @@ impl ConnectorCatalogControlFactory for GatedCatalog {
     }
 }
 
+/// The original table facts of one request. No attempt starts in these tests.
+struct PlanningAccess(ConnectorReadRequestControl);
+impl ConnectorReadAttemptAccessSealer for PlanningAccess {
+    fn seal(
+        &self,
+        _: &ConnectorReadTableHandle,
+        mint: ConnectorReadAttemptAccessMint,
+    ) -> Result<ConnectorReadAttemptAccessSource, ConnectorError> {
+        Ok(mint.seal(Arc::new(NoAttempt)))
+    }
+    fn observe_delete_target(
+        &self,
+        original: &ConnectorReadOriginalTableObservation,
+        reference: Option<&str>,
+    ) -> Result<Option<ConnectorDeleteTargetFacts>, ConnectorError> {
+        self.0.observe_delete_target_on_ref(original, reference)
+    }
+    fn seal_delete_condition<'a>(
+        &'a self,
+        frozen: &'a ConnectorReadTableHandle,
+    ) -> futures::future::BoxFuture<'a, Result<ConnectorDeleteConditionOutcome, ConnectorError>>
+    {
+        Box::pin(self.0.seal_delete_condition(frozen))
+    }
+    fn rewritten_target_fact(
+        &self,
+        frozen: &ConnectorReadTableHandle,
+    ) -> Result<ConnectorProcessLocalPayload, ConnectorError> {
+        self.0.rewritten_target_fact(frozen)
+    }
+}
+struct NoAttempt;
+impl ConnectorReadAttemptAccessReacquirer for NoAttempt {
+    fn for_attempt<'a>(
+        &'a self,
+        _: &'a ConnectorAttemptContext,
+    ) -> futures::future::BoxFuture<'a, Result<ConnectorReadAttemptRuntime, ConnectorError>> {
+        unreachable!("no attempt starts")
+    }
+}
+
 /// Queries plan with the metadata of one request, so the gate belongs here.
-/// No attempt starts in these tests, which leaves its access static.
 struct GatedRequests(Arc<dyn ConnectorReadRequestControlFactory>, Arc<Gates>);
 impl ConnectorReadRequestControlFactory for GatedRequests {
     fn planning_io_geometry(
@@ -384,11 +430,13 @@ impl ConnectorReadRequestControlFactory for GatedRequests {
         request: &ConnectorPlanningContext,
     ) -> Result<ConnectorReadRequestControl, ConnectorError> {
         let control = self.0.for_planning(request)?;
-        Ok(ConnectorReadRequestControl::static_attempt_access(
-            Arc::new(GatedMetadata(control.metadata(), self.1.clone())),
-            control.splits(),
-            control.binding().clone(),
-        ))
+        Ok(
+            ConnectorReadRequestControl::connector_reacquire_attempt_access(
+                Arc::new(GatedMetadata(control.metadata(), self.1.clone())),
+                control.splits(),
+                Arc::new(PlanningAccess(control)),
+            ),
+        )
     }
 }
 
@@ -508,6 +556,7 @@ struct Lake<'a> {
     workload: &'a novarocks_workload_control::WorkloadObservationHandle,
     host: &'a ConnectorControlHost,
     gates: Arc<Gates>,
+    workers: Arc<novarocks_query::statement_workers::testkit::TestWorkerTopology>,
     catalog: RestTestCatalog,
     /// How long the catalog takes to answer a table load.
     load_delay: Arc<Mutex<Duration>>,
@@ -515,6 +564,11 @@ struct Lake<'a> {
 impl Lake<'_> {
     /// Run one statement as its own client query under a planning limit.
     async fn run(&self, limit: &str, sql: &str) -> Outcome {
+        self.run_with(&[("query_max_planning_time", limit)], sql)
+            .await
+    }
+
+    async fn run_with(&self, properties: &[(&str, &str)], sql: &str) -> Outcome {
         use novarocks_query::query_control::{
             ClientQueryColumns, ClientQueryConclusion, ClientQueryStart, ClientQueryTime,
         };
@@ -544,10 +598,11 @@ impl Lake<'_> {
                     novarocks_query::session_value::SessionValue::try_new(
                         None,
                         None,
-                        vec![
-                            ("query_max_run_time".into(), "1h".into()),
-                            ("query_max_planning_time".into(), limit.into()),
-                        ],
+                        [("query_max_run_time", "1h")]
+                            .iter()
+                            .chain(properties)
+                            .map(|(name, value)| ((*name).into(), (*value).into()))
+                            .collect(),
                         None,
                         novarocks_result_types::ClientPresentationFamily::TrinoJson(
                             novarocks_result_types::TrinoJsonFacts::default(),
@@ -638,12 +693,14 @@ async fn with_lake(run: impl AsyncFnOnce(Lake<'_>)) {
             .unwrap(),
     );
     crate::server::with_development_catalogs(host.clone(), async |mut service, workload, _| {
-        service.topology = crate::query::tests::ready_statement_topology();
+        let workers = novarocks_query::statement_workers::testkit::TestWorkerTopology::new(1);
+        service.topology = workers.clone();
         let lake = Lake {
             service: &service,
             workload: &workload,
             host: &host,
             gates: gates.clone(),
+            workers,
             catalog,
             load_delay,
         };
@@ -658,7 +715,7 @@ async fn with_lake(run: impl AsyncFnOnce(Lake<'_>)) {
             &format!("CREATE CATALOG ice USING iceberg WITH ({properties})"),
             "CREATE SCHEMA ice.db",
             "CREATE TABLE ice.db.source (id ARRAY(BIGINT))",
-            "CREATE TABLE ice.db.target (id ARRAY(BIGINT))",
+            "CREATE TABLE ice.db.target (id ARRAY(BIGINT)) WITH (format_version = 3)",
         ])
         .await;
         run(lake).await;

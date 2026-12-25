@@ -735,6 +735,7 @@ impl<'a> super::AnalyzerContext<'a> {
             .unwrap_or_default();
         let alias_span = alias.map(|alias| alias.span).unwrap_or(name_span);
         scope.apply_column_aliases(&column_aliases, alias_span)?;
+        self.factory.borrow_mut().access.bind_ordinary_table();
         let relation = Relation::Scan(ScanRelation {
             column_aliases,
             alias_span,
@@ -1195,6 +1196,7 @@ impl<'a> super::AnalyzerContext<'a> {
             )?;
             scope.apply_column_aliases(&column_aliases, alias_span)?;
             scope.mark_table_changes_name_collisions();
+            self.factory.borrow_mut().access.bind_ordinary_table();
             return Ok((
                 Relation::Scan(ScanRelation {
                     database: resolved.catalog.identity.namespace,
@@ -1473,6 +1475,7 @@ impl<'a> super::AnalyzerContext<'a> {
             self.control,
         )?;
         column_ids.extend(meta_ids);
+        self.factory.borrow_mut().access.bind_ordinary_table();
 
         let relation = Relation::IcebergDeltaScan(IcebergDeltaScanRelation {
             catalog,

@@ -490,12 +490,28 @@ fn prepare_compiled_task_in(
     );
     resources.hold_query_task(context.query_task.take());
     let prepare_result = (|| {
-        resources.acquire_root_result_for_static(
-            program.graph().sink(),
-            context.root_result_session.clone(),
-            context.result_identity,
-        )?;
-        context.fail_if_injected(PrepareFailurePoint::AfterResult)?;
+        let root_writer = match (program.graph().sink(), context.root_result_writer.take()) {
+            (Some(StaticSinkProgram::RootResult(_)), Some(writer)) => Some(writer),
+            (Some(StaticSinkProgram::RootResult(_)), None) => {
+                return Err(root_binding(
+                    FragmentBindingErrorKind::MissingAssignment,
+                    "a frozen bounded root requires its host's writer",
+                ));
+            }
+            (Some(StaticSinkProgram::Result), _) => {
+                return Err(root_binding(
+                    FragmentBindingErrorKind::InvalidAssignment,
+                    "result sink requires a frozen Root output contract",
+                ));
+            }
+            (_, Some(_)) => {
+                return Err(root_binding(
+                    FragmentBindingErrorKind::InvalidAssignment,
+                    "a root writer was supplied for a different sink",
+                ));
+            }
+            (_, None) => None,
+        };
         let runtime_state = build_runtime_state(RuntimeStateInputs {
             query_options: apply_query_option_overrides(
                 Some(instance.runtime_options().query_options().clone()),
@@ -580,19 +596,8 @@ fn prepare_compiled_task_in(
         resources.acquire_compiled_exchange(receivers.registrations, receiver_construction_stop)?;
         context.fail_if_injected(PrepareFailurePoint::AfterExchange)?;
 
-        let result_sink = match program.graph().sink() {
-            Some(StaticSinkProgram::RootResult(_)) => {
-                let session = resources.root_result_session().ok_or_else(|| {
-                    LocalTaskLaunchError::from_failure(
-                        LocalTaskLaunchStage::Materialize,
-                        LocalTaskLaunchErrorKind::Materialization,
-                        FragmentBindingError::new(
-                            FragmentBindingTarget::Sink,
-                            FragmentBindingErrorKind::MissingAssignment,
-                            "compiled bounded root requires an opened host-owned RootResult session",
-                        ).into(),
-                    )
-                })?;
+        let result_sink = match root_writer {
+            Some(writer) => {
                 let dop = frozen_root_sink_dop.ok_or_else(|| {
                     LocalTaskLaunchError::from_failure(
                         LocalTaskLaunchStage::Materialize,
@@ -605,20 +610,18 @@ fn prepare_compiled_task_in(
                         .into(),
                     )
                 })?;
-                Some(
-                    crate::exec::operators::RootResultSinkOperatorFactory::try_new_boxed(
-                        session, dop,
-                    )
-                    .map_err(|error| {
-                        LocalTaskLaunchError::from_failure(
-                            LocalTaskLaunchStage::Materialize,
-                            LocalTaskLaunchErrorKind::Materialization,
-                            error.into(),
-                        )
-                    })? as Box<dyn OperatorFactory>,
-                )
+                let factory =
+                    crate::exec::operators::RootResultSinkOperatorFactory::try_new(writer, dop)
+                        .map_err(|error| {
+                            LocalTaskLaunchError::from_failure(
+                                LocalTaskLaunchStage::Materialize,
+                                LocalTaskLaunchErrorKind::Materialization,
+                                error,
+                            )
+                        })?;
+                Some(Box::new(factory) as Box<dyn OperatorFactory>)
             }
-            _ => None,
+            None => None,
         };
         let scan_bindings = materialize_compiled_scan_bindings(program, &submission.scans)?;
         let output_policy = novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY;
@@ -666,6 +669,14 @@ fn prepare_compiled_task_in(
         }),
         Err(error) => Err(error.with_cleanup_diagnostics(resources.rollback())),
     }
+}
+
+fn root_binding(kind: FragmentBindingErrorKind, detail: &'static str) -> LocalTaskLaunchError {
+    LocalTaskLaunchError::from_failure(
+        LocalTaskLaunchStage::Register,
+        LocalTaskLaunchErrorKind::ResourceUnavailable,
+        FragmentBindingError::new(FragmentBindingTarget::Sink, kind, detail).into(),
+    )
 }
 
 #[cfg(test)]

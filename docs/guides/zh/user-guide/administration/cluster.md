@@ -103,7 +103,8 @@ discovery.uri=https://coordinator-gateway.example/analytics
 | TLS handshake / certificate failure | 所有 role 必须使用同一 TLS mode；检查 advertised IP/DNS reference 与 certificate SAN，PEM mode 还要检查显式 trust roots。 |
 | Trino 返回 HTTP 403/401 | 核对有效协议、自报开关、CLI 用户名与选定的认证方式。 |
 | Trino 返回 `ABANDONED_QUERY` | 客户端超过 `query.client.timeout` 没有拉取或心跳；这与查询执行超时不同。 |
-| 查询报 `NO_NODES_AVAILABLE` | 当前 coordinator 没有可调度的 live worker；先恢复或注册 worker。 |
+| 查询报 `GENERIC_INSUFFICIENT_RESOURCES`，说明 worker 台数不足 | 等到时限仍不够[要求的台数](resources.md#等待-worker-上线)。报错写明要求台数和当时台数，先恢复或注册 worker。 |
+| 查询报 `NO_NODES_AVAILABLE` | 安排计算时没有可用的 worker，或没有 worker 安装了所需的 catalog。核对存活的 worker 及其 catalog 清单，再重新提交。 |
 | coordinator 启动时拒绝 catalog | 运行 `bin/launcher run --etc-dir DIR --print-config --format json` 核对角色中的 catalog 文件和引用。动态模式需要开发构建和 coordinator 的 `catalog.store=memory`。 |
 | worker 启动时配置校验失败 | 核对 `discovery.uri`、角色专用键及两条 RPC 监听的非零独立端口。 |
 | RPC 或 management endpoint 冲突 | 让 coordinator 主监听、worker Data gRPC、worker Control gRPC、worker management HTTP 使用不重叠的 bind endpoint；同时检查 wildcard bind。 |

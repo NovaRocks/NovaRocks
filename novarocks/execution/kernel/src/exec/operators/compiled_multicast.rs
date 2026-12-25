@@ -126,7 +126,7 @@ impl FanoutRouter for MulticastRouter {
         _: &dyn InputConstructionFactory,
         _: &mut DriverStep<'_>,
     ) -> ExecutionResult<Self::Cursor> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
 
         Ok(MulticastCursor {
             chunk,
@@ -291,7 +291,7 @@ impl SinkKernel for RetainedAppendOperator {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let publication = self.lane.append(
             &chunk,
             &self.root_ordinals,

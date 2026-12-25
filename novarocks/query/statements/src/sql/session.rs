@@ -19,6 +19,7 @@
 use crate::session_effects::SessionEffects;
 use crate::session_error::QueryServiceError;
 use crate::session_value::{SessionTimeZone, SessionValue, StatementSessionError};
+use crate::statement_workers::WorkerWaitPolicy;
 use novarocks_catalog_types::naming::{DEFAULT_CATALOG, DEFAULT_DATABASE};
 use novarocks_result_types::ClientPresentationFamily;
 use novarocks_scalar_types::{StatementTimeEnvironment, TemporalLocale};
@@ -335,6 +336,7 @@ pub struct SessionExecutionSettings {
     explain_detail: ExplainDetail,
     query_max_run_time: Option<Duration>,
     query_max_planning_time: Option<PlanningTimeLimit>,
+    worker_wait: WorkerWaitPolicy,
     query_mem_limit_bytes: Option<i64>,
     cluster_memory: ClusterMemoryLimits,
 
@@ -351,6 +353,7 @@ impl Default for SessionExecutionSettings {
             explain_detail: ExplainDetail::default(),
             query_max_run_time: None,
             query_max_planning_time: None,
+            worker_wait: WorkerWaitPolicy::default(),
             query_mem_limit_bytes: None,
             cluster_memory: ClusterMemoryLimits::default(),
             pipeline_dop: None,
@@ -396,6 +399,10 @@ impl SessionExecutionSettings {
 
     pub fn set_query_max_planning_time(&mut self, limit: PlanningTimeLimit) {
         self.query_max_planning_time = Some(limit);
+    }
+
+    pub const fn worker_wait(&self) -> &WorkerWaitPolicy {
+        &self.worker_wait
     }
 
     pub const fn pipeline_dop(&self) -> Option<i32> {

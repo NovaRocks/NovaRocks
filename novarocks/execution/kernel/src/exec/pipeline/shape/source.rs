@@ -374,7 +374,7 @@ mod tests {
         let mut value_conversions =
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut context = DriverStep::new(&control, &mut work, &mut value_conversions);
-        let input = RawInput::new(chunk(), None);
+        let input = RawInput::new(chunk());
         let InputResult::Rejected { input, .. } = source.try_push(&mut context, input) else {
             panic!("a source must return the exact unaccepted input");
         };

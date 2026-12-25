@@ -18,7 +18,7 @@
 
 use super::*;
 use crate::common::BinOp;
-use crate::optimizer::join_graph::fixtures::{join, *};
+use crate::optimizer::join_graph::fixtures::{join, project, *};
 use crate::optimizer::rewrite::rules::utils::collect_output_ids_opt;
 
 /// Rewrite, then check that the output columns stay and a second run is idle.
@@ -178,4 +178,123 @@ fn sixty_five_inputs_still_find_the_only_key() {
     let plan = rewritten(&mut arena, plan);
     let products: String = (2..=64).map(|input| format!(" x {input})")).collect();
     assert_eq!(shape(&plan), format!("{}(1 65){products}", "(".repeat(63)));
+}
+
+/// Rewrite a plan with projections between its joins. The new plan returns the
+/// same rows, perhaps with more columns, and a second run is idle.
+fn crossed(arena: &mut ScalarArena, plan: OptExpr) -> OptExpr {
+    let (one, two) = (Some(1), Some(2));
+    let tables = Tables::default()
+        .with([1, 11], &[[one, Some(5)], [two, None], [None, Some(7)]])
+        .with([2, 12], &[[one, one], [two, Some(4)]])
+        .with([3], &[[one], [one], [two], [Some(6)]])
+        .with([5], &[[one], [two]]);
+    let columns = collect_output_ids_opt(&plan);
+    let expected = tables.run(arena, &plan);
+    assert!(!expected.is_empty());
+    let (plan, changed) = run_with(arena, plan, JoinReorderingStrategy::EliminateCrossJoins);
+    assert!(changed);
+    let mut rows = tables.run(arena, &plan);
+    for row in &mut rows {
+        row.retain(|column, _| columns.contains(column));
+    }
+    rows.sort();
+    assert_eq!(rows, expected);
+    let before = format!("{plan:?}");
+    let (plan, changed) = run_with(arena, plan, JoinReorderingStrategy::Automatic);
+    assert!(!changed);
+    assert_eq!(format!("{plan:?}"), before);
+    plan
+}
+
+/// `(SELECT items FROM a(1, 11) CROSS JOIN b(2, 12)) JOIN c(3) ON key = 3`.
+fn view_and_c(arena: &mut ScalarArena, items: Vec<ScalarProjectItem>, key: u32) -> OptExpr {
+    let product = join(arena, scan(&[1, 11]), scan(&[2, 12]), &[]);
+    let key = equal(arena, key, 3);
+    join(arena, project(items, product), scan(&[3]), &[key])
+}
+
+fn kept(arena: &mut ScalarArena, ids: &[u32]) -> Vec<ScalarProjectItem> {
+    let items = ids.iter().map(|&id| item(id, column(arena, id)));
+    items.collect()
+}
+
+#[test]
+fn a_product_inside_a_view_is_avoided() {
+    let mut arena = ScalarArena::new();
+    let items = kept(&mut arena, &[1, 12]);
+    let plan = view_and_c(&mut arena, items, 1);
+    let none = run_with(&mut arena, plan.clone(), JoinReorderingStrategy::None);
+    assert!(!none.1);
+    let plan = crossed(&mut arena, plan);
+    assert_eq!(shape(&plan), "((1 3) x 2)");
+}
+
+#[test]
+fn a_computed_column_moves_to_its_input_and_keeps_its_id() {
+    let mut arena = ScalarArena::new();
+    let (weight, next) = (or_else(&mut arena, 11, 0), int(&mut arena, 1));
+    let next = compare(&mut arena, BinOp::Add, weight, next);
+    let mut items = kept(&mut arena, &[1, 2]);
+    items.push(item(41, next));
+    let plan = view_and_c(&mut arena, items, 1);
+    let before = opt_output_columns(&plan, &arena).unwrap();
+    let plan = crossed(&mut arena, plan);
+    assert_eq!(shape(&plan), "((<1> 3) x 2)");
+    let after = opt_output_columns(&plan, &arena).unwrap();
+    for column in before {
+        let kept = after.iter().find(|c| c.column_id == column.column_id);
+        assert_eq!(kept.unwrap().value_type, column.value_type);
+    }
+    // The computed column itself may be the key.
+    let same = or_else(&mut arena, 1, 6);
+    let plan = view_and_c(&mut arena, vec![item(42, same)], 42);
+    let plan = crossed(&mut arena, plan);
+    assert_eq!(shape(&plan), "((<1> 3) x 2)");
+}
+
+#[test]
+fn renumbered_columns_come_back_in_one_projection() {
+    let mut arena = ScalarArena::new();
+    let (first, second) = (column(&mut arena, 1), column(&mut arena, 12));
+    let items = vec![item(41, first), item(42, second)];
+    let plan = view_and_c(&mut arena, items, 41);
+    let before = opt_output_columns(&plan, &arena).unwrap();
+    let plan = crossed(&mut arena, plan);
+    assert_eq!(shape(&plan), "<((1 3) x 2)>");
+    let after = opt_output_columns(&plan, &arena).unwrap();
+    assert_eq!(format!("{after:?}"), format!("{before:?}"));
+}
+
+#[test]
+fn a_projection_that_cannot_be_crossed_bounds_the_run() {
+    let mut arena = ScalarArena::new();
+    // Both outputs have the same id.
+    let items = kept(&mut arena, &[1, 1]);
+    let plan = view_and_c(&mut arena, items, 1);
+    assert_unchanged(&mut arena, plan);
+
+    // One column needs both sides of the product. The rest still moves.
+    let sum = compared(&mut arena, 1, BinOp::Mul, 2);
+    let product = join(&mut arena, scan(&[1, 11]), scan(&[2, 12]), &[]);
+    let view = project(vec![item(41, sum)], product);
+    let plan = join(&mut arena, view, scan(&[5]), &[]);
+    let key = equal(&mut arena, 41, 3);
+    let plan = join(&mut arena, plan, scan(&[3]), &[key]);
+    let plan = crossed(&mut arena, plan);
+    assert_eq!(shape(&plan), "((<(1 x 2)> 3) x 5)");
+}
+
+#[test]
+fn a_projection_above_the_run_stays_there() {
+    let mut arena = ScalarArena::new();
+    let items = kept(&mut arena, &[1, 12]);
+    let plan = view_and_c(&mut arena, items, 1);
+    let source = column(&mut arena, 12);
+    let plan = project(vec![item(41, source)], plan);
+    let (value, zero) = (column(&mut arena, 41), int(&mut arena, 0));
+    let positive = compare(&mut arena, BinOp::Gt, value, zero);
+    let plan = filter(&mut arena, &[positive], plan);
+    let plan = crossed(&mut arena, plan);
+    assert_eq!(shape(&plan), "[<((1 3) x 2)>]");
 }

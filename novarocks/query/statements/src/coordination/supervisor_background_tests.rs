@@ -83,7 +83,7 @@ fn background_host_context(
 ) -> crate::admitted_query_context::QueryExecutionContext {
     crate::admitted_query_context::QueryExecutionContext::new(
         novarocks_cluster_types::ClusterRole::Coordinator,
-        crate::api::WorkerTopologySnapshot::try_new(1, Vec::new()).unwrap(),
+        crate::statement_workers::testkit::statement_workers(0),
         None,
         crate::cancellation::QueryCancellationView::governed(scope.cancellation().unwrap(), None),
         novarocks_sql::compiler::SessionOptimizerSettings::default(),
@@ -221,7 +221,7 @@ async fn background_ready_retains_same_root_until_actual_residual_and_bank_foote
                 scope.check().is_ok(),
                 "same Root remains stable through bank reception"
             );
-            observe_logical_completion(&registry.handle(), completion);
+            observe_background_completion(&registry.handle(), completion);
             assert_eq!(registry.recovery().count(), 0);
             let actual = tokio::time::timeout(
                 Duration::from_secs(2),
@@ -329,7 +329,7 @@ async fn background_preparation_and_mount_refuse_without_consuming_original_slot
         let completion = bank
             .progress_turn(NonZeroUsize::new(7).unwrap())
             .expect("no residual: actual bank exit does not wait for business observation");
-        observe_logical_completion(&registry.handle(), completion);
+        observe_background_completion(&registry.handle(), completion);
         tokio::time::timeout(Duration::from_secs(2), ready.take().unwrap())
             .await
             .unwrap()
@@ -347,6 +347,131 @@ async fn background_preparation_and_mount_refuse_without_consuming_original_slot
         drop((actual, exit, window, scope, client, bank));
         registry
             .shutdown_until(Instant::now() + Duration::from_secs(1))
+            .await
+            .unwrap();
+        control
+    };
+    control.finish().await;
+}
+
+/// One background action whose residual stays until the test releases it.
+struct MountedBackground {
+    signals: Arc<BackgroundHostSignals>,
+    ready: Option<crate::session_control::BackgroundActionReady>,
+    exit: crate::coordination::LogicalExecutionExitObserver,
+    business: novarocks_workload_control::BusinessPermit,
+    scope: novarocks_workload_control::WorkScope,
+    window: novarocks_workload_control::ResultWindowGrant,
+}
+impl MountedBackground {
+    async fn start<F: Future>(
+        control: &TestGovernance<F>,
+        client: &QueryExecutionClient,
+        class: WorkClass,
+    ) -> Self {
+        let root = control.begin_root_request(WorkRequest::new(class)).await;
+        let scope = root.owner.scope();
+        let (permit, window) = scope
+            .admit_query_with_result(novarocks_workload_control::ResultWindowClass::Internal)
+            .unwrap()
+            .await
+            .unwrap();
+        let signals = Arc::new(BackgroundHostSignals::default());
+        let mut owner = Some(root.owner);
+        let mut context = Some(background_host_context(&scope, &window));
+        let mut permit = Some(permit);
+        let mut action: Option<Box<dyn crate::session_control::GovernedBackgroundAction>> =
+            Some(Box::new(BackgroundHostAction {
+                signals: Arc::clone(&signals),
+                residual: Some(Box::new(BackgroundHostResidual(Arc::clone(&signals)))),
+                error: None,
+            }));
+        let (mut input, mut ready, mut exit) = (None, None, None);
+        client
+            .prepare_background_action_in(
+                &owner,
+                &mut context,
+                &mut permit,
+                &mut action,
+                &mut input,
+            )
+            .unwrap();
+        client
+            .start_background_action_in(&mut input, &mut owner, &mut ready, &mut exit)
+            .unwrap()
+            .finish()
+            .unwrap();
+        Self {
+            signals,
+            ready,
+            exit: exit.unwrap(),
+            business: root.business,
+            scope,
+            window,
+        }
+    }
+
+    async fn finish(mut self) {
+        let receipt = self.ready.take().unwrap().await.unwrap();
+        assert!(matches!(
+            receipt.view().result(),
+            crate::session_control::BackgroundActionResultView::Succeeded
+        ));
+        receipt.finish();
+        let exit = tokio::time::timeout(
+            Duration::from_secs(2),
+            std::future::poll_fn(|cx| self.exit.poll_exit(cx)),
+        )
+        .await
+        .expect("the residual was released")
+        .unwrap();
+        assert_eq!(
+            exit.local_disposition(),
+            crate::api::LocalExecutionDisposition::ActualSourcesExited
+        );
+        self.business.release();
+        drop((exit, self.exit, self.window));
+        tokio::time::timeout(Duration::from_secs(2), self.scope.wait_released())
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn one_bank_serves_background_work_of_every_admitted_class() {
+    let mut control = {
+        let control = governance_empty();
+        let (mut supervisor, client) = test_supervisor(
+            &control,
+            Handle::current(),
+            Arc::new(PanickingOpenBackendPort),
+            QueryProcessNamespace::new(0x9b56),
+            novarocks_cluster_types::testkit::coordinator_process_id(),
+            supervisor_config(),
+        );
+        for class in [
+            WorkClass::Query,
+            WorkClass::MaterializedView,
+            WorkClass::TableMaintenance,
+        ] {
+            let work = MountedBackground::start(&control, &client, class).await;
+            assert_eq!(
+                control
+                    .snapshot()
+                    .scopes
+                    .iter()
+                    .find(|scope| scope.id == work.scope.id())
+                    .unwrap()
+                    .class,
+                class
+            );
+            work.signals.release.store(true, Ordering::Release);
+            work.signals.residual_wake.wake();
+            work.finish().await;
+            assert_eq!(control.snapshot().root_responsibilities, 0);
+        }
+        supervisor
+            .shutdown_until(Instant::now() + Duration::from_secs(2))
             .await
             .unwrap();
         control

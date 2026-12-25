@@ -141,7 +141,7 @@ impl SinkKernel for SendProbe {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         assert_eq!(chunk.columns().len(), 1);
         let values = chunk.columns()[0]
             .as_any()

@@ -196,10 +196,13 @@ SQL client
 
 - `novarocks/server/coordinator/src/**`
   FE application composition、SQL admission、catalog projection、RPC adapter 与领域 publication。
-  `novarocks/query/statements/src/coordination/supervisor.rs` 的语句监督根负责准备和安装，
+  `novarocks/query/statements/src/statement_workers.rs` 在规划前按要求的台数等待 Worker，一条语句最多等一次。
+  `novarocks/query/statements/src/coordination/supervisor.rs` 受理逻辑执行并监督后台工作，
   `runtime_registry.rs` 保管原登记与退出，`original_exit.rs` 把失败交给原语句。
   共享监督根自身 panic 走进程停止入口。
-  `novarocks/server/coordinator/src/coordination/` 在 FE 协调运行时上为每段逻辑执行启动一个 Tokio 任务。
+  `novarocks/server/coordinator/src/coordination/` 在 FE 协调运行时上为每段逻辑执行启动一个 Tokio 任务，
+  受理时登记，依次放置、安装和运行写者。放置与全部绑定是 `DispatchExecutor` 上的一个同步作业，共用一份 Worker 快照，
+  见 [ADR-0392](docs/adr/ADR-0392-wait-for-workers-before-planning-and-own-each-execution-from-acceptance.md)。
   内层写者独占两个纯核心，外层监督保管同一份状态和作业。写者失效后，外层只为这一段执行收尾。
   `task_execution/` 实现发送、订阅、关闭等动作，语句侧 `coordination/executor/` 执行消费和治理等动作。
   两个核心按显式时间和被动输入作决定，不持 Session 或资源。见 [ADR-0370](docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)。
@@ -290,6 +293,8 @@ SQL client
   `join_graph.rs` 决定连接条件连通哪些输入、在哪一次连接执行。`rewrite/rules/eliminate_cross_joins.rs`
   与 `join_reorder.rs` 都从它取条件，后者在 Memo 中登记每个连通子集的全部切分并固定估算。
   两者由会话属性 `join_reordering_strategy` 选择，见 [ADR-0386](docs/adr/ADR-0386-enumerate-connected-join-splits-in-the-memo.md)。
+  两者都用 `join_projection.rs` 穿过内连接之间的投影，计算列放到所读的输入上。`region.rs` 为同一个根
+  另留一种以投影为边界的划分，见 [ADR-0393](docs/adr/ADR-0393-reorder-joins-through-projections-in-two-partitions.md)。
 
 - `novarocks/sql/planner/src/planner/**`
   Builds logical plans, materializes optimizer output into planner physical IR,
@@ -438,7 +443,7 @@ SQL client
   `CreateTaskRequest` 分开携带共享物理包与逐 Task 部署。接管与安装分别观察。
   `novarocks/execution/worker/src/worker_task_execution/catalog_authority.rs` 在 Provider I/O 前核对实际编译出的目录子集。
   `novarocks/server/coordinator/src/coordination/writer/splits.rs` 持有分配状态，每个源同时最多一个作业。
-  `novarocks/server/coordinator/src/query_execution/split_assignment/source.rs` 在作业里取批、量长度，关好源再交末批，见 [ADR-0392](docs/adr/ADR-0392-let-the-execution-writer-own-split-assignment.md)。
+  `novarocks/server/coordinator/src/query_execution/split_assignment/source.rs` 在作业里取批、量长度，关好源再交末批，见 [ADR-0394](docs/adr/ADR-0394-let-the-execution-writer-own-split-assignment.md)。
   同目录 `scheduler.rs` 按未取走的权重选址，各目标独立投递与封口，见 [ADR-0390](docs/adr/ADR-0390-place-splits-by-outstanding-weight-and-seal-targets-independently.md)。
   `novarocks/execution/kernel/src/connector/scan_queue.rs` 以入队前缀、封口和需求回答重放。
   `novarocks/coordination/attempt/src/port_projection.rs` 的 `worker_closure` 核对节点关闭回执。
@@ -704,10 +709,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/execution/kernel/src/runtime/task/io/buffer_pressure.rs` 负责字节水位和原 Task 的输入等待。
   本地交换与汇聚按队列共享水位，远端发送按输出组累计留存，每个 Root 单独计算未确认容量。
-  `novarocks/execution/worker/src/root_result_session.rs` 只在接手新输入时检查池限制。
-  `novarocks/worker/src/root_result_channel.rs` 先取得真实发送位置，再按累计确认退队。
+  Root Sink 所在的 Driver 用 `novarocks/execution/worker/src/root_result_writer.rs` 逐步编码，只在接手新输入时检查池限制。
+  `novarocks/worker/src/root_result_channel.rs` 先取得真实发送位置，再按累计确认退队，未提供过的队尾段可以续写。
   `novarocks/query/statements/src/coordination/executor/relay.rs` 根据交付回执推进预取确认。
-  见 [ADR-0365](docs/adr/ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md)。
+  见 [ADR-0365](docs/adr/ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md) 和
+  [ADR-0393](docs/adr/ADR-0393-encode-root-results-on-the-driver-and-decide-reads-in-the-channel.md)。
 
 - `novarocks/execution/kernel/src/runtime/{exchange.rs,exchange/unit_ingress.rs,exchange_slots.rs}`
   接收实例保存准确 roster 和累计信用，窗口独立推进。每个 Unit 具有独立对齐 backing，
@@ -738,9 +744,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   分别观测实际 custody 准备与活跃的消费解码，观察用 Weak 保留原实例可见性。
   接收与发送分别采样，不可相加为原子退出或内存上界。窗口、输出缓冲留存与重放见 [ADR-0311](docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)。
 
-- `novarocks/worker/src/local_activity.rs` 在本地观察 Task、参与和 Root 作业。
-  `novarocks/execution/worker/src/root_producer_pool.rs` 与 `root_producer_pool/cleanup.rs` 按槽位、代次和阶段
-  接收一次清理结果。`Pending` 等原回传，`Unresolved` 保留未证明退出的原件。超期不生成退休回执。
+- `novarocks/worker/src/local_activity.rs` 在本地观察 Task 和节点执行。超期只结束等待，不生成退休回执。
   `novarocks/execution/kernel/src/runtime/termination.rs` 定义两端的分离指标与迟到退出记录。
 
 - `novarocks/worker/src/result_buffer.rs`
@@ -924,8 +928,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 多段语句保留先前效果。MV 刷新遇到短缺失败后，显式新提交仍须核验原 Pending。
 见 [ADR-0329](docs/adr/ADR-0329-start-each-logical-execution-at-most-once.md)。
 
-1. `novarocks/query/statements/src/coordination/supervisor.rs` 在原 query 下完成准备。
-   FE 的 `novarocks/server/coordinator/src/coordination/install.rs` 安装执行任务。
+1. `novarocks/query/statements/src/coordination/execution_task.rs` 是每段执行从受理到结束的任务。
+   它先放置，再由 FE 的 `novarocks/server/coordinator/src/coordination/install.rs` 构造写者并运行。
    写者在注册表提交后启动逻辑核心。激活作业在数据运行时构造 attempt 核心和发送材料，
    将材料存入 `task_execution/activation.rs` 的 `ActivationSlot` 后通知写者。
    `query_execution/backend_execution_adapter.rs` 按原 Backend 快照冻结 Task 图。

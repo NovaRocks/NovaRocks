@@ -27,7 +27,6 @@ use crate::query_execution::dml::truncate::{
 use novarocks_cluster_types::ClusterRole;
 use novarocks_connector_types::LakePublicationDisposition;
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
-use novarocks_query::api::WorkerTopologySnapshot;
 use novarocks_query::cancellation::QueryCancellationSource;
 
 #[derive(Clone, Copy)]
@@ -141,7 +140,7 @@ fn context() -> RequestContext {
         Some("ice".to_string()),
         "db".to_string(),
         ClusterRole::Coordinator,
-        WorkerTopologySnapshot::empty(1),
+        novarocks_query::statement_workers::testkit::statement_workers(0),
         Some(Instant::now() + Duration::from_secs(30)),
         cancellation.view(),
         Default::default(),

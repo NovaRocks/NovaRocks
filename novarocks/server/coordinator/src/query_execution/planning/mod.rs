@@ -25,8 +25,14 @@ pub(crate) mod write_sink;
 
 use std::sync::Arc;
 
-use novarocks_query::cancellation::QueryCancellationView;
-use novarocks_sql::compiler::{SqlAnalyzeRequest, SqlCancellationObservation};
+use novarocks_query::{
+    cancellation::QueryCancellationView,
+    session_error::QueryServiceError,
+    statement_workers::{WorkerRequirement, WorkerWaitError},
+};
+use novarocks_sql::compiler::{
+    OptimizerWorkerCount, SqlAnalyzeRequest, SqlCancellationObservation,
+};
 
 #[derive(Clone)]
 pub(crate) struct QueryCancellationObservation {
@@ -49,6 +55,30 @@ pub fn sql_cancellation_observation(
     view: QueryCancellationView,
 ) -> Arc<dyn SqlCancellationObservation> {
     Arc::new(QueryCancellationObservation::new(view))
+}
+
+/// Wait for the workers a statement needs and return the count it is costed
+/// for. Call it after binding and before the planning limit starts.
+pub(crate) async fn wait_for_workers(
+    execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
+) -> Result<OptimizerWorkerCount, QueryServiceError> {
+    let workers = execution
+        .workers()
+        .ready(WorkerRequirement::Configured)
+        .await?;
+    Ok(OptimizerWorkerCount::new(Some(workers)))
+}
+
+/// The current worker count, for statements that describe a plan without
+/// running it.
+pub(crate) fn current_worker_count(
+    execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
+) -> Result<OptimizerWorkerCount, QueryServiceError> {
+    let workers = execution
+        .workers()
+        .current()
+        .map_err(WorkerWaitError::Topology)?;
+    Ok(OptimizerWorkerCount::new(workers))
 }
 
 /// Borrow the original statement's control and path fold allocation authority.
@@ -183,7 +213,6 @@ mod dependency_projection_tests {
     use super::sql_compile_control_from_execution;
     use novarocks_query::{
         admitted_query_context::QueryExecutionContext,
-        api::WorkerTopologySnapshot,
         cancellation::{QueryCancellationReason, QueryCancellationSource},
     };
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
@@ -200,7 +229,7 @@ mod dependency_projection_tests {
         let deadline = Instant::now() + Duration::from_secs(60);
         let context = QueryExecutionContext::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(3),
+            novarocks_query::statement_workers::testkit::statement_workers(0),
             Some(deadline),
             cancellation.view(),
             SessionOptimizerSettings::default(),

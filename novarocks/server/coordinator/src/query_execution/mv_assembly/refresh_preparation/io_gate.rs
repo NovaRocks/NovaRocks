@@ -22,7 +22,9 @@
 //! have both exited. Cancellation of a driver borrower does not own this slot.
 
 use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_query::statement_workers::{StatementWorkers, WorkerRequirement, WorkerWaitError};
 use std::future::Future;
+use std::num::NonZeroU32;
 use std::pin::Pin;
 use std::sync::{
     Arc, Mutex,
@@ -63,6 +65,7 @@ use novarocks_mv::persistence::keyed_documents::{
     reason = "The complete request stays in the original Arc-owned gate slot and its single loan, then moves into the existing boxed operation; inline variants avoid another request allocation."
 )]
 enum Request {
+    AwaitWorkers,
     ObserveCurrent {
         documents: ConnectorDocumentStorage,
         request: KeyedDocumentObservationRequest,
@@ -148,6 +151,7 @@ enum Request {
     },
 }
 enum Response {
+    AwaitWorkers(Result<NonZeroU32, WorkerWaitError>),
     ObserveCurrent(Box<Result<MvKeyedObservedCurrentDocuments, MvApplicationError>>),
     PreparePartitionRemoval(Result<ConnectorMvPartitionRemoval, ConnectorError>),
     ObserveAggregateState(
@@ -191,6 +195,7 @@ enum State {
 }
 
 pub(crate) struct MvRefreshPreparationServices {
+    pub(crate) workers: Arc<StatementWorkers>,
     pub(crate) view_owners: novarocks_query::admitted_query_context::ViewOwners,
     pub(crate) cpu: crate::query_execution::internal_result_cpu::InternalResultCpu,
     pub(crate) scope: novarocks_workload_control::WorkScope,
@@ -323,6 +328,29 @@ impl MvRefreshPreparationIo {
     /// The original statement that this preparation belongs to.
     pub(crate) fn cancellation(&self) -> &novarocks_query::cancellation::QueryCancellationView {
         &self.services.cancellation
+    }
+
+    /// Wait for the statement's workers in the I/O slot, outside the CPU job.
+    pub(crate) async fn wait_for_workers(
+        &self,
+    ) -> Result<novarocks_sql::compiler::OptimizerWorkerCount, MvApplicationError> {
+        let Response::AwaitWorkers(result) = self.exchange(Request::AwaitWorkers).await else {
+            panic!("MV worker wait response changed kind");
+        };
+        result
+            .map(|workers| novarocks_sql::compiler::OptimizerWorkerCount::new(Some(workers)))
+            .map_err(MvApplicationError::from_worker_wait)
+    }
+
+    /// The current worker count, for a preparation that only describes a plan.
+    pub(crate) fn current_workers(
+        &self,
+    ) -> Result<novarocks_sql::compiler::OptimizerWorkerCount, MvApplicationError> {
+        self.services
+            .workers
+            .current()
+            .map(novarocks_sql::compiler::OptimizerWorkerCount::new)
+            .map_err(|error| MvApplicationError::from_worker_wait(WorkerWaitError::Topology(error)))
     }
 
     pub(crate) fn new(
@@ -513,6 +541,9 @@ impl MvRefreshPreparationIo {
             let original_gate = Arc::downgrade(self);
             let operation: Operation = Box::pin(async move {
                 match request {
+                    Request::AwaitWorkers => Response::AwaitWorkers(
+                        services.workers.ready(WorkerRequirement::Configured).await,
+                    ),
                     Request::ContentStatistics {
                         planning_pin,
                         request,

@@ -17,8 +17,7 @@
 
 use super::{
     ClusterConfig, ClusterRole, DEFAULT_MEM_LIMIT_SPEC, MaxWait, RpcIngressRuntimeConfig,
-    RuntimeConfig, validate_query_control_config, validate_root_producer_config,
-    validate_task_execution_config,
+    RuntimeConfig, validate_query_control_config, validate_task_execution_config,
 };
 
 #[test]
@@ -97,67 +96,6 @@ fn exchange_unit_bound_refuses_a_request_limit_that_cannot_hold_the_envelope() {
         error.contains("exchange.http-client.max-response-content-length"),
         "{error}"
     );
-}
-
-#[test]
-fn root_producer_defaults_are_explicit_and_independent_of_other_pools() {
-    for runtime in [
-        RuntimeConfig::default(),
-        RuntimeConfig {
-            pipeline_exec_thread_pool_thread_num: 96,
-            data_runtime_worker_threads: 32,
-            ..RuntimeConfig::default()
-        },
-    ] {
-        assert_eq!(runtime.root_result_producer_threads, 1);
-        assert_eq!(runtime.root_result_producer_positions, 648);
-        assert_eq!(runtime.root_result_producer_stack_bytes, 1_048_576);
-        validate_root_producer_config(&runtime).expect("finite root defaults are valid");
-    }
-}
-
-#[test]
-fn root_producer_settings_reject_invalid_layouts_and_small_stacks() {
-    for (threads, positions, stack_bytes) in [
-        (0, 648, 1_048_576),
-        (usize::MAX, 648, 1_048_576),
-        (1, 0, 1_048_576),
-        (1, usize::MAX, 1_048_576),
-        (1, 648, 0),
-        (1, 648, 1_048_575),
-        (1, 648, usize::MAX),
-    ] {
-        let runtime = RuntimeConfig {
-            root_result_producer_threads: threads,
-            root_result_producer_positions: positions,
-            root_result_producer_stack_bytes: stack_bytes,
-            ..Default::default()
-        };
-        let error = validate_root_producer_config(&runtime)
-            .expect_err("invalid root pool settings must fail before composition");
-        assert!(
-            error.to_string().contains("root result producer"),
-            "{threads}/{positions}/{stack_bytes}: {error}"
-        );
-    }
-}
-
-#[test]
-fn root_producer_settings_accept_representable_layouts() {
-    for (threads, positions, stack_bytes) in [
-        (1, 1, 1_048_576),
-        (65, 648, 1_048_576),
-        (1, 4097, 1_048_576),
-        (1, 648, 8_388_609),
-    ] {
-        let runtime = RuntimeConfig {
-            root_result_producer_threads: threads,
-            root_result_producer_positions: positions,
-            root_result_producer_stack_bytes: stack_bytes,
-            ..Default::default()
-        };
-        validate_root_producer_config(&runtime).expect("representable local layout");
-    }
 }
 
 #[test]

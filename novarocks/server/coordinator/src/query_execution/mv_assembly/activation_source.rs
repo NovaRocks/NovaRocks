@@ -46,6 +46,7 @@ use crate::{
     },
 };
 use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_query::statement_workers::WorkerRequirement;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
     api::StatementBackendHealthFailure,
@@ -199,9 +200,15 @@ impl MvWritePreparationCustody {
         };
         self.bindings = Some(prepared.bindings);
         self.retire_transferred()?;
+        let workers = self
+            .execution
+            .workers()
+            .ready(WorkerRequirement::Configured)
+            .await
+            .map_err(|error| F::Domain(MvApplicationError::from_worker_wait(error)))?;
         let cancellation = self.execution.cancellation().clone();
         cancellation
-            .within_planning_limit(self.plan_original(prepared.analysis), |error| {
+            .within_planning_limit(self.plan_original(prepared.analysis, workers), |error| {
                 F::Domain(MvApplicationError::from_compile(error))
             })
             .await
@@ -210,6 +217,7 @@ impl MvWritePreparationCustody {
     async fn plan_original(
         &mut self,
         analysis: super::activation_cpu::MvWriteAnalysisInput,
+        workers: std::num::NonZeroU32,
     ) -> Result<(), MvWritePreparationFailure> {
         use MvWritePreparationFailure as F;
         self.install_phase(MvWriteActivationRequest::Analyze(Some(analysis)));
@@ -258,6 +266,7 @@ impl MvWritePreparationCustody {
         self.install_phase(MvWriteActivationRequest::Optimize {
             analysis,
             statistics,
+            workers: novarocks_sql::compiler::OptimizerWorkerCount::new(Some(workers)),
             control: control.clone(),
         });
         self.receive_phase().await?;

@@ -1137,8 +1137,8 @@
 | `protocol.v1.prepared-statement-compression.min-gain` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query-manager.initialization-required-workers` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query-manager.initialization-timeout` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `query-manager.required-workers` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `query-manager.required-workers-max-wait` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `query-manager.required-workers` | `config.properties` | coordinator | supported |  | novarocks-server-application | Active workers a statement needs before it starts distributed work |
+| `query-manager.required-workers-max-wait` | `config.properties` | coordinator | supported |  | novarocks-server-application | Longest time a statement waits for the required active workers before it fails |
 | `query-max-spill-per-node` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query-results.compression-enabled` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query-retry-attempts` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -1499,9 +1499,6 @@
 | `novarocks.runtime.query-control-task-update-retry-initial-backoff-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.query-control-task-update-retry-max-backoff-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.query-control-task-update-rpc-timeout-ms` | `novarocks.properties` | coordinator | supported |  | novarocks-server-application | Milliseconds |
-| `novarocks.runtime.root-result-producer-positions` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
-| `novarocks.runtime.root-result-producer-stack-bytes` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Bytes |
-| `novarocks.runtime.root-result-producer-threads` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |
 | `novarocks.runtime.runtime-filter-scan-wait-time-ms-override` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.runtime-filter-wait-timeout-ms-override` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Milliseconds |
 | `novarocks.runtime.scan-io-max-blocking-threads` | `novarocks.properties` | worker | supported |  | novarocks-server-application | Count |

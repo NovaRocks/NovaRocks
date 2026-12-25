@@ -34,8 +34,9 @@ use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_query::preparation::{CompletedPhysicalPlanCandidate, FinalPlanRuntimeAccess};
 use novarocks_sql::{
     compiler::{
-        ConnectorReadFact, ConnectorReadNeed, SessionOptimizerSettings, SqlCapturedCatalog,
-        SqlCompileControl, SqlCompileError, SqlImvPlanningInput, SqlImvRewriteSnapshotHandle,
+        ConnectorReadFact, ConnectorReadNeed, OptimizerWorkerCount, SessionOptimizerSettings,
+        SqlCapturedCatalog, SqlCompileControl, SqlCompileError, SqlImvPlanningInput,
+        SqlImvRewriteSnapshotHandle,
     },
     planning::{
         dml::{
@@ -146,6 +147,10 @@ pub(crate) enum MvWriteAnalysis {
         SqlMvJoinFirstRefreshAnalyzed,
         Vec<StatisticsRequiredAggregation>,
         WriteTargetOrdinal,
+    ),
+    AggregateDelta(
+        SqlMvIncrementalRefreshAnalyzed,
+        Vec<DmlChangeStreamStatisticsTarget>,
     ),
     Incremental(
         SqlMvIncrementalRefreshAnalyzed,
@@ -295,7 +300,10 @@ impl MvWriteAnalysisInput {
                         )?
                     }
                 };
-                Ok(MvWriteAnalysis::Incremental(analyzed, statistics_targets))
+                Ok(MvWriteAnalysis::AggregateDelta(
+                    analyzed,
+                    statistics_targets,
+                ))
             }
             Self::FirstSql {
                 source,
@@ -429,25 +437,40 @@ impl MvWriteAnalysis {
     fn optimize(
         self,
         statistics: &DmlStatisticsSnapshot,
+        workers: OptimizerWorkerCount,
         control: SqlCompileControl,
     ) -> Result<MvWriteConnectorNeeds, SqlCompileError> {
         let (continuation, needs) = match self {
             Self::First(analyzed, required, ordinal) => {
                 let (completion, needs) = begin_final_mv_first_refresh_connector_write_plan(
-                    analyzed, statistics, control, &required, ordinal,
+                    analyzed, statistics, workers, control, &required, ordinal,
                 )?;
                 (MvWriteContinuation::First(completion), needs)
             }
             Self::FirstJoin(analyzed, required, ordinal) => {
                 let (completion, needs) = begin_final_join_first_refresh_connector_write_plan(
-                    analyzed, statistics, control, &required, ordinal,
+                    analyzed, statistics, workers, control, &required, ordinal,
                 )?;
                 (MvWriteContinuation::First(completion), needs)
             }
+            Self::AggregateDelta(analyzed, targets) => {
+                let (completion, needs) = begin_final_mv_incremental_refresh_change_stream(
+                    analyzed,
+                    statistics,
+                    workers,
+                    control,
+                    targets,
+                    novarocks_sql::planning::dml::DmlWritePlanShape::Dataflow,
+                )?;
+                (MvWriteContinuation::Incremental(completion), needs)
+            }
+            // The next two change streams are planned under fixed settings that
+            // do not follow the statement's worker count.
             Self::Incremental(analyzed, targets) => {
                 let (completion, needs) = begin_final_mv_incremental_refresh_change_stream(
                     analyzed,
                     statistics,
+                    OptimizerWorkerCount::UNKNOWN,
                     control,
                     targets,
                     novarocks_sql::planning::dml::DmlWritePlanShape::Dataflow,
@@ -458,6 +481,7 @@ impl MvWriteAnalysis {
                 let (completion, needs) = begin_final_join_incremental_refresh_change_stream(
                     analyzed,
                     statistics,
+                    OptimizerWorkerCount::UNKNOWN,
                     control,
                     targets,
                     novarocks_sql::planning::dml::DmlWritePlanShape::Dataflow,
@@ -651,6 +675,7 @@ pub(crate) enum MvWriteActivationRequest {
     Optimize {
         analysis: Option<MvWriteAnalysis>,
         statistics: DmlStatisticsSnapshot,
+        workers: OptimizerWorkerCount,
         control: SqlCompileControl,
     },
     Finish(MvWriteFinishInput),
@@ -720,11 +745,12 @@ impl MvWriteActivationOriginal {
             MvWriteActivationRequest::Optimize {
                 analysis,
                 statistics,
+                workers,
                 control,
             } => analysis
                 .take()
                 .expect("original MV analyzed input")
-                .optimize(statistics, control.clone())
+                .optimize(statistics, *workers, control.clone())
                 .map_err(MvApplicationError::from_compile)
                 .map(|needs| MvWriteActivationOutput::ConnectorNeeds(Box::new(needs))),
             MvWriteActivationRequest::Finish(input) => input

@@ -16,6 +16,7 @@
 // under the License.
 
 use std::fmt::Display;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use anyhow::{Context, Result};
@@ -482,9 +483,6 @@ pub(crate) fn apply_runtime_and_state(
         "catalog-bind-provider-max-concurrent" => catalog_bind_connector_max_concurrent: "Count",
         "catalog-bind-provider-min-interval-ms" => catalog_bind_connector_min_interval_ms: "Milliseconds",
         "task-preparation-max-workers" => task_preparation_max_workers: "Count",
-        "root-result-producer-threads" => root_result_producer_threads: "Count",
-        "root-result-producer-positions" => root_result_producer_positions: "Count",
-        "root-result-producer-stack-bytes" => root_result_producer_stack_bytes: "Bytes",
         "scan-io-worker-threads" => scan_io_worker_threads: "Count",
         "scan-io-max-blocking-threads" => scan_io_max_blocking_threads: "Count",
         "scan-range-process-window" => scan_range_process_window: "Count",
@@ -1227,6 +1225,49 @@ pub(crate) fn apply_query_settings(
         parse_duration("10m").expect("Trino planning time default")
     };
 
+    let workers_key = "query-manager.required-workers";
+    let configured_workers = input.take_public(public_declaration(workers_key))?;
+    let workers_description = "Active workers required before a statement starts distributed work";
+    let required_workers = if let Some(value) = &configured_workers {
+        let reason = "Expected a positive SQL INTEGER number of workers";
+        let workers: i32 = scalar(input, value, reason)?;
+        let workers = u32::try_from(workers)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .ok_or_else(|| invalid(input, value, reason))?;
+        public_record(input, workers_key, value, workers, workers_description);
+        workers
+    } else {
+        public_default(input, workers_key, 1, workers_description);
+        NonZeroU32::MIN
+    };
+
+    let worker_wait_key = "query-manager.required-workers-max-wait";
+    let configured_worker_wait = input.take_public(public_declaration(worker_wait_key))?;
+    let worker_wait_description = "Maximum time to wait for the required active workers";
+    let max_worker_wait = if let Some(value) = &configured_worker_wait {
+        let duration = parse_duration(value.as_str())
+            .and_then(|duration| duration.round_millis().map(|_| duration))
+            .map_err(|_| {
+                invalid(
+                    input,
+                    value,
+                    "Expected a nonnegative worker wait representable in milliseconds",
+                )
+            })?;
+        public_record(
+            input,
+            worker_wait_key,
+            value,
+            duration.canonical_text(),
+            worker_wait_description,
+        );
+        duration
+    } else {
+        public_default(input, worker_wait_key, "5m", worker_wait_description);
+        parse_duration("5m").expect("Trino worker wait default")
+    };
+
     let depth_key = "max-recursion-depth";
     let recursion = input.take_public(public_declaration(depth_key))?;
     let depth_description = "Maximum permitted recursive query depth";
@@ -1267,7 +1308,16 @@ pub(crate) fn apply_query_settings(
                 max_planning_time,
                 take_visibility(planning_time.as_ref()),
             )
-            .expect("a prepared planning time is representable in milliseconds");
+            .expect("a prepared planning time is representable in milliseconds")
+            .with_required_workers(
+                required_workers,
+                take_visibility(configured_workers.as_ref()),
+            )
+            .with_required_workers_max_wait(
+                max_worker_wait,
+                take_visibility(configured_worker_wait.as_ref()),
+            )
+            .expect("a prepared worker wait is representable in milliseconds");
 
     if let Some(value) = configured_distribution {
         let mode = value

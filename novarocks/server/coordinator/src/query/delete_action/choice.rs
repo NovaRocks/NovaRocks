@@ -44,8 +44,6 @@ use std::task::{Context, Poll, ready};
 type ChoiceResult = Result<(ConnectorWriteTargetBinding, DeletePath), QueryServiceError>;
 type ChoiceFuture = Pin<Box<dyn Future<Output = ChoiceResult> + Send>>;
 type CloseFuture = Pin<Box<dyn Future<Output = Result<(), StatementBackendHealthFailure>> + Send>>;
-type TopologyFuture =
-    Pin<Box<dyn Future<Output = Result<WorkerTopologySnapshot, QueryServiceError>> + Send>>;
 type Completion = Result<StatementCommandCompletion, QueryServiceError>;
 
 pub(super) struct ChoiceStart {
@@ -75,7 +73,6 @@ pub(super) fn prepare(start: ChoiceStart) -> Box<dyn GovernedStatementAction> {
         closing: None,
         facts_closed: false,
         bootstrap_ready: false,
-        topology: None,
         action: None,
         commit_admission: None,
         commit_input: None,
@@ -102,7 +99,6 @@ struct DeleteChoice {
     closing: Option<CloseFuture>,
     facts_closed: bool,
     bootstrap_ready: bool,
-    topology: Option<TopologyFuture>,
     action: Option<Box<dyn GovernedStatementAction>>,
     commit_admission: Option<ConnectorBlockingIoAdmission>,
     commit_input: Option<DeleteCommitInput>,
@@ -336,7 +332,6 @@ impl GovernedStatementAction for DeleteChoice {
                         && self.closing.is_none() =>
                 {
                     self.chosen = None;
-                    self.topology = None;
                     self.answer = Some(Err(statement_work_error(error)));
                 }
                 Err(_) => {}
@@ -381,58 +376,18 @@ impl GovernedStatementAction for DeleteChoice {
                     }
                 }
                 Ok((original, DeletePath::RowLevel)) => {
-                    let input = self.original.as_ref().expect("DELETE original input");
-                    let row = if input.context.execution().topology().targets().is_empty() {
-                        if self.topology.is_none() {
-                            let topology = input.topology.clone();
-                            let cancellation = input.context.execution().cancellation().clone();
-                            let deadline = input.context.execution().deadline();
-                            self.topology = Some(Box::pin(async move {
-                                wait_for_initial_query_topology(&topology, &cancellation, deadline)
-                                    .await
-                            }));
-                        }
-                        let topology = match self.topology.as_mut().unwrap().as_mut().poll(cx) {
-                            Poll::Pending => {
-                                self.chosen = Some(Ok((original, DeletePath::RowLevel)));
-                                return Poll::Pending;
-                            }
-                            Poll::Ready(result) => result,
-                        };
-                        self.topology = None;
-                        topology
-                            .and_then(|topology| {
-                                let execution = input
-                                    .context
-                                    .execution()
-                                    .clone()
-                                    .with_first_compute_topology(topology)
-                                    .map_err(|error| internal_error(error.to_string()))?;
-                                Ok(RequestContext::new(
-                                    input.context.session().clone(),
-                                    execution,
-                                ))
-                            })
-                            .map(Some)
-                    } else {
-                        Ok(None)
-                    };
-                    match row.and_then(|context| {
-                        let mut input = self.original.take().expect("one original DELETE input");
-                        if let Some(context) = context {
-                            input.context = context;
-                        }
-                        prepare_row(
-                            self.kernel.clone(),
-                            input,
-                            self.target.clone(),
-                            self.reference.clone(),
-                            self.planning.clone(),
-                            Arc::clone(&self.io),
-                            Some(original),
-                        )
-                        .map_err(|error| error.into_service())
-                    }) {
+                    let input = self.original.take().expect("one original DELETE input");
+                    let row = prepare_row(
+                        self.kernel.clone(),
+                        input,
+                        self.target.clone(),
+                        self.reference.clone(),
+                        self.planning.clone(),
+                        Arc::clone(&self.io),
+                        Some(original),
+                    )
+                    .map_err(|error| error.into_service());
+                    match row {
                         Ok(action) => {
                             self.action = Some(action);
                             return self.action.as_mut().unwrap().poll_action(owner, cx);

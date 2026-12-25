@@ -578,7 +578,7 @@ impl TransformKernel for ContentOperator {
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
         let result = (|| {
-            let input = input.into_uncovered_chunk()?;
+            let input = input.into_chunk();
             let rows = input.len() as u64;
             let next = match &mut self.state {
                 State::Capture { writer, weights } => {

@@ -24,12 +24,14 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
 use arrow::datatypes::DataType;
-use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType};
+use novarocks_scalar_types::{DecimalOverflowPolicy, FunctionValueType, OperatorFunction};
 
 use crate::column_id::ColumnId;
 use crate::common::{BinOp, BooleanOp, JoinKind, LiteralValue, OutputColumn};
 use crate::optimizer::memo::{GroupId, MExpr, Memo};
-use crate::optimizer::operator::{FilterOp, LogicalJoinOp, Operator, ScanOp};
+use crate::optimizer::operator::{
+    FilterOp, LogicalJoinOp, Operator, ProjectOp, ScalarProjectItem, ScanOp,
+};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::options::{JoinReorderingStrategy, SessionOptimizerSettings};
 use crate::optimizer::rewrite::context::{RewriteContext, unbounded_rewrite_test_control};
@@ -58,42 +60,56 @@ impl Tables {
         self
     }
 
-    fn scan(&self, arena: &ScalarArena, scan: &ScanOp) -> Vec<Row> {
-        let mut rows = self.0[&scan.columns[0].column_id].clone();
-        rows.retain(|row| {
-            scan.predicates
-                .iter()
-                .all(|&p| truth(arena, p, row) == Some(true))
-        });
-        rows
-    }
-
     pub(crate) fn run(&self, arena: &ScalarArena, plan: &OptExpr) -> Vec<Row> {
-        let children = plan.children.iter().map(|c| self.run(arena, c)).collect();
-        self.apply(arena, &plan.op, children)
+        self.try_run(arena, plan).unwrap()
     }
 
-    fn apply(&self, arena: &ScalarArena, op: &Operator, mut children: Vec<Vec<Row>>) -> Vec<Row> {
+    pub(crate) fn try_run(
+        &self,
+        arena: &ScalarArena,
+        plan: &OptExpr,
+    ) -> Result<Vec<Row>, DivisionByZero> {
+        let children: Result<_, _> = plan
+            .children
+            .iter()
+            .map(|child| self.try_run(arena, child))
+            .collect();
+        self.apply(arena, &plan.op, children?)
+    }
+
+    fn apply(
+        &self,
+        arena: &ScalarArena,
+        op: &Operator,
+        mut children: Vec<Vec<Row>>,
+    ) -> Result<Vec<Row>, DivisionByZero> {
         let mut rows = match op {
-            Operator::LogicalScan(scan) => self.scan(arena, scan),
+            Operator::LogicalScan(scan) => {
+                let rows = self.0[&scan.columns[0].column_id].clone();
+                keep(arena, rows, &scan.predicates)?
+            }
             Operator::LogicalFilter(filter) => {
-                let mut rows = children.remove(0);
-                rows.retain(|row| truth(arena, filter.predicate, row) == Some(true));
+                keep(arena, children.remove(0), &[filter.predicate])?
+            }
+            Operator::LogicalProject(project) => {
+                let mut rows = Vec::new();
+                for row in &children[0] {
+                    let columns = project.items.iter().map(|item| {
+                        value(arena, item.expr, row).map(|value| (item.output_column_id, value))
+                    });
+                    rows.push(columns.collect::<Result<_, _>>()?);
+                }
                 rows
             }
             Operator::LogicalJoin(join) => {
                 assert!(matches!(join.join_type, JoinKind::Inner | JoinKind::Cross));
-                let mut rows = product(&children[0], &children[1]);
-                rows.retain(|row| {
-                    join.condition
-                        .is_none_or(|condition| truth(arena, condition, row) == Some(true))
-                });
-                rows
+                let rows = product(&children[0], &children[1]);
+                keep(arena, rows, join.condition.as_slice())?
             }
             other => panic!("the evaluator has no rows for {other:?}"),
         };
         rows.sort();
-        rows
+        Ok(rows)
     }
 
     /// Rows of a group. Every logical expression in it must agree.
@@ -113,7 +129,7 @@ impl Tables {
                 .iter()
                 .map(|&child| self.run_group(memo, child, done))
                 .collect();
-            let rows = self.apply(&memo.scalars, &expr.op, children);
+            let rows = self.apply(&memo.scalars, &expr.op, children).unwrap();
             match &agreed {
                 Some(seen) => assert_eq!(&rows, seen, "group {group}: {expr:?}"),
                 None => agreed = Some(rows),
@@ -135,37 +151,92 @@ fn product(left: &[Row], right: &[Row]) -> Vec<Row> {
     rows
 }
 
-fn truth(arena: &ScalarArena, expr: ScalarId, row: &Row) -> Option<bool> {
+#[derive(Debug, PartialEq)]
+pub(crate) struct DivisionByZero;
+
+/// The rows for which every predicate is true.
+fn keep(
+    arena: &ScalarArena,
+    rows: Vec<Row>,
+    predicates: &[ScalarId],
+) -> Result<Vec<Row>, DivisionByZero> {
+    let mut kept = Vec::new();
+    'rows: for row in rows {
+        for &predicate in predicates {
+            if truth(arena, predicate, &row)? != Some(true) {
+                continue 'rows;
+            }
+        }
+        kept.push(row);
+    }
+    Ok(kept)
+}
+
+fn truth(arena: &ScalarArena, expr: ScalarId, row: &Row) -> Result<Option<bool>, DivisionByZero> {
     if let ScalarNode::BooleanConnective { op, left, right } = arena.node(expr) {
-        let sides = [truth(arena, *left, row), truth(arena, *right, row)];
         let deciding = match op {
             BooleanOp::And | BooleanOp::ExpandedConjunction => false,
             BooleanOp::Or => true,
         };
-        return if sides.contains(&Some(deciding)) {
-            Some(deciding)
+        let left = truth(arena, *left, row)?;
+        if left == Some(deciding) {
+            return Ok(left);
+        }
+        let right = truth(arena, *right, row)?;
+        return Ok(if right == Some(deciding) {
+            right
         } else {
-            sides[0].zip(sides[1]).map(|_| !deciding)
-        };
+            left.zip(right).map(|_| !deciding)
+        });
     }
-    let (op, sides) =
+    let (op, [left, right]) =
         crate::common::binary_operator::scalar_comparison(arena, expr).expect("a comparison");
-    let [left, right] = sides.map(|side| match arena.node(side) {
-        ScalarNode::Literal(HashableLiteral(LiteralValue::Int(value))) => Some(*value),
-        _ => row[&column_id(arena, side).expect("a column or an integer")],
-    });
+    let (left, right) = (value(arena, left, row)?, value(arena, right, row)?);
     if op == BinOp::EqForNull {
-        return Some(left == right);
+        return Ok(Some(left == right));
     }
-    let (left, right) = left.zip(right)?;
-    Some(match op {
+    Ok(left.zip(right).map(|(left, right)| match op {
         BinOp::Eq => left == right,
+        BinOp::Ne => left != right,
         BinOp::Lt => left < right,
         BinOp::Le => left <= right,
         BinOp::Gt => left > right,
         BinOp::Ge => left >= right,
         other => panic!("the evaluator has no comparison {other:?}"),
-    })
+    }))
+}
+
+fn value(arena: &ScalarArena, expr: ScalarId, row: &Row) -> Result<Option<i64>, DivisionByZero> {
+    if let Some(column) = column_id(arena, expr) {
+        return Ok(row[&column]);
+    }
+    if let ScalarNode::Literal(HashableLiteral(LiteralValue::Int(value))) = arena.node(expr) {
+        return Ok(Some(*value));
+    }
+    if let ScalarNode::FunctionCall { name, args, .. } = arena.node(expr)
+        && name == "coalesce"
+    {
+        for &arg in args {
+            let value = value(arena, arg, row)?;
+            if value.is_some() {
+                return Ok(value);
+            }
+        }
+        return Ok(None);
+    }
+    let (operator, [left, right]) =
+        crate::common::binary_operator::scalar_operands(arena, expr).expect("integer arithmetic");
+    let (left, right) = (value(arena, left, row)?, value(arena, right, row)?);
+    let Some((left, right)) = left.zip(right) else {
+        return Ok(None);
+    };
+    Ok(Some(match operator {
+        OperatorFunction::Add => left + right,
+        OperatorFunction::Subtract => left - right,
+        OperatorFunction::Multiply => left * right,
+        OperatorFunction::Divide => left.checked_div(right).ok_or(DivisionByZero)?,
+        other => panic!("the evaluator has no operator {other:?}"),
+    }))
 }
 
 pub(crate) fn id(id: u32) -> ColumnId {
@@ -333,13 +404,41 @@ pub(crate) fn joins_of(memo: &Memo, group: GroupId) -> Vec<&MExpr> {
         .collect()
 }
 
-/// `rand() < 1`, which draws a new number at every evaluation.
-pub(crate) fn random_below_one(arena: &mut ScalarArena) -> ScalarId {
-    use crate::analysis::{ExprKind, TypedExpr};
+pub(crate) fn item(output: u32, expr: ScalarId) -> ScalarProjectItem {
+    ScalarProjectItem {
+        expr,
+        output_name: format!("c{output}"),
+        output_column_id: id(output),
+        expr_display: None,
+    }
+}
+
+pub(crate) fn project(items: Vec<ScalarProjectItem>, input: OptExpr) -> OptExpr {
+    let op = Operator::LogicalProject(ProjectOp {
+        items,
+        output_qualifier: None,
+    });
+    OptExpr::new(op, vec![input])
+}
+
+/// `coalesce(column, value)`.
+pub(crate) fn or_else(arena: &mut ScalarArena, column: u32, value: i64) -> ScalarId {
+    let args = [self::column(arena, column), int(arena, value)];
+    call(arena, "coalesce", &args)
+}
+
+pub(crate) fn call(arena: &mut ScalarArena, name: &str, args: &[ScalarId]) -> ScalarId {
+    use crate::analysis::ExprKind;
+    let control = crate::optimizer::test_optimizer_control();
+    let args = args
+        .iter()
+        .map(|&arg| crate::planner::optimizer_bridge::scalar::materialize(arena, arg, control))
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
     let resolved = crate::analysis::select_scalar_function(
         sql_catalog![Numeric, Value],
-        "rand",
-        &[],
+        name,
+        &args,
         crate::constant::test_constant_policy(),
         crate::optimizer::test_optimizer_control(),
     )
@@ -347,9 +446,9 @@ pub(crate) fn random_below_one(arena: &mut ScalarArena) -> ScalarId {
     let novarocks_functions::FunctionResultType::Scalar(value_type) =
         resolved.selected.result_type.clone()
     else {
-        panic!("rand returns a scalar")
+        panic!("{name} returns a scalar")
     };
-    let random = TypedExpr {
+    let call = crate::analysis::TypedExpr {
         value_type,
         kind: ExprKind::FunctionCall {
             volatility: resolved.semantics.volatility,
@@ -357,17 +456,22 @@ pub(crate) fn random_below_one(arena: &mut ScalarArena) -> ScalarId {
                 resolved,
                 DecimalOverflowPolicy::OutputNull,
             ),
-            name: "rand".into(),
-            args: Vec::new().into(),
+            name: name.into(),
+            args: args.into(),
             distinct: false,
         },
     };
-    let random = crate::planner::optimizer_bridge::scalar::intern_typed(
+    crate::planner::optimizer_bridge::scalar::intern_typed(
         arena,
-        &random,
+        &call,
         crate::optimizer::test_optimizer_control(),
     )
-    .unwrap();
+    .unwrap()
+}
+
+/// `rand() < 1`, which draws a new number at every evaluation.
+pub(crate) fn random_below_one(arena: &mut ScalarArena) -> ScalarId {
+    let random = call(arena, "rand", &[]);
     let one = arena.intern(
         ScalarNode::Literal(HashableLiteral(LiteralValue::Float(1.))),
         FunctionValueType::new(DataType::Float64, false),

@@ -145,7 +145,7 @@ impl SinkKernel for ResultSinkOperator {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
         self.handle
             .inner

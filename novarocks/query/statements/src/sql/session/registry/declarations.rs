@@ -22,6 +22,7 @@ use novarocks_sql::{
     compiler::{JoinDistributionType, JoinReorderingStrategy, SessionOptimizerSettings},
     sql_mode::{SqlMode, SqlSemanticSettings},
 };
+use std::num::NonZeroU32;
 
 #[derive(Clone, Copy)]
 enum Constraint {
@@ -475,8 +476,30 @@ pub(super) fn system_declarations(
                 .with_recursive_cte_max_depth(*value);
         }
     );
+    declaration!(
+        "required_workers_count",
+        Integer,
+        Some(V::Integer(
+            i32::try_from(baseline.worker_wait.required().get())
+                .map_err(|_| SessionPropertyError::ProjectionInvariant)?
+        )),
+        "Minimum number of active workers that must be available before the query will start",
+        Positive,
+        |state, value| {
+            let required = u32::try_from(*value)
+                .ok()
+                .and_then(NonZeroU32::new)
+                .ok_or(SessionPropertyError::ProjectionInvariant)?;
+            let settings = &mut state.execution_settings;
+            settings.worker_wait = settings.worker_wait.clone().with_required(required);
+        }
+    );
     for property in &mut values {
         match property.name.as_str() {
+            "required_workers_count" => {
+                property.default_visibility = baseline.required_workers_visibility;
+                property.default_source = Source::Deployment("query-manager.required-workers");
+            }
             "max_recursion_depth" => {
                 property.default_visibility = baseline.max_recursion_depth_visibility;
                 property.default_source = Source::Deployment("max-recursion-depth");
@@ -539,6 +562,31 @@ pub(super) fn system_declarations(
             .set_query_max_planning_time(PlanningTimeLimit::new(rounded, parsed.canonical_text()));
         Ok(())
     });
+    let mut worker_wait = PropertyDeclaration::catalog(
+        "required_workers_max_wait_time",
+        SessionPropertyType::Varchar,
+        Some(V::Varchar(baseline.worker_wait.max_wait_text().to_owned())),
+        "Maximum time to wait for minimum number of workers before the query is failed",
+        false,
+        |_| Ok(()),
+    )?
+    .with_default_source(Source::Deployment(
+        "query-manager.required-workers-max-wait",
+    ))
+    .with_default_visibility(baseline.required_workers_max_wait_visibility);
+    worker_wait.decoder = PropertyDecoder::Duration;
+    worker_wait.project = Some(|state, _, decoded| {
+        let PropertyDomainValue::Duration { parsed, .. } = decoded else {
+            return Err(SessionPropertyError::ProjectionInvariant);
+        };
+        let settings = &mut state.execution_settings;
+        settings.worker_wait = settings
+            .worker_wait
+            .clone()
+            .with_max_wait(parsed)
+            .map_err(|_| SessionPropertyError::ProjectionInvariant)?;
+        Ok(())
+    });
     let mut broadcast_size = PropertyDeclaration::catalog(
         "join_max_broadcast_table_size",
         SessionPropertyType::Varchar,
@@ -577,7 +625,7 @@ pub(super) fn system_declarations(
             .set_query_mem_limit_bytes(bytes)
             .map_err(SessionPropertyError::SettingProjection)
     });
-    values.extend([run_time, planning_time, broadcast_size, memory]);
+    values.extend([run_time, planning_time, worker_wait, broadcast_size, memory]);
     values.extend(cluster_memory_properties(baseline)?);
     super::trino_484::append_system_properties(&mut values);
     Ok(values)

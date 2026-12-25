@@ -125,7 +125,6 @@ fn execution_quiescence_observation(rows: &[Value]) -> Result<ExecutionQuiescenc
             "preparing_bytes",
             "requests",
             "node_executions_with_execution_custody",
-            "root_producers_running",
             "root_data_positions",
             "root_payload_bytes",
             "root_segments",

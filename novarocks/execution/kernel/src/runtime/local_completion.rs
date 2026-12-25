@@ -50,9 +50,6 @@ impl PreparedTaskExecution {
     }
 }
 impl TestExecution {
-    pub(crate) fn cancel(&mut self, reason: TaskCancelDetail) {
-        self.job.interrupt(reason.detail());
-    }
     pub(crate) fn group_stopped(&mut self) -> Result {
         futures::executor::block_on(&mut self.stopped).expect("one group stop")
     }

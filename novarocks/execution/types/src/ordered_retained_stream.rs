@@ -364,8 +364,8 @@ impl OrderedRetainedStream {
         Ok(range)
     }
 
-    /// Publishes immutable Data and optionally its adjacent End in one cut.
-    /// An End flag can never be added to a previously published Data item.
+    /// Publishes Data and optionally its adjacent End in one cut. An End flag
+    /// can never be added to a Data item that a reader was already offered.
     pub fn publish_data(
         &mut self,
         payload_bytes: usize,
@@ -387,6 +387,52 @@ impl OrderedRetainedStream {
             return Ok(Err(error));
         }
         self.commit(prepared).map(Ok)
+    }
+
+    /// Add bytes, an adjacent End, or both to the newest Data item while no
+    /// reader was offered it. Its sequence stays the same. An offered item is
+    /// immutable, because a replay must return what the first reply carried.
+    pub fn extend_tail(
+        &mut self,
+        added_bytes: usize,
+        end_after_data: bool,
+    ) -> Result<PublishedStreamRange, StreamError> {
+        self.check_publication()?;
+        let stream_bytes = self.next_payload_bytes(added_bytes)?;
+        let Some(RetainedStreamItem {
+            sequence,
+            kind: RetainedItemKind::Data { payload_bytes, .. },
+        }) = self.items.back().copied()
+        else {
+            return Err(StreamError::PublicationChanged);
+        };
+        if sequence <= self.offered_through {
+            return Err(StreamError::PublicationChanged);
+        }
+        if end_after_data {
+            self.reserve_metadata(1)?;
+        }
+        *self.items.back_mut().expect("checked tail item") = RetainedStreamItem {
+            sequence,
+            kind: RetainedItemKind::Data {
+                payload_bytes: payload_bytes + added_bytes,
+                end_after_data,
+            },
+        };
+        self.payload_bytes = stream_bytes;
+        let end_sequence = end_after_data.then_some(self.next_sequence);
+        if let Some(sequence) = end_sequence {
+            self.items.push_back(RetainedStreamItem {
+                sequence,
+                kind: RetainedItemKind::End,
+            });
+            self.end_sequence = end_sequence;
+            self.produced_through = sequence;
+        }
+        Ok(PublishedStreamRange {
+            data_sequence: Some(sequence),
+            end_sequence,
+        })
     }
 
     pub fn publish_end(&mut self) -> Result<PublishedStreamRange, StreamError> {

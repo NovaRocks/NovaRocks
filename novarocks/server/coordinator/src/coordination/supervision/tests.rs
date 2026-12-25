@@ -46,6 +46,7 @@ mod closing_retry;
 mod deadlines;
 mod isolation;
 mod job_panic;
+mod placement;
 mod split_takeover;
 mod supervisor_failure;
 mod writer_failure;

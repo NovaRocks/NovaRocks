@@ -518,7 +518,7 @@ impl TransformKernel for ChangeEventOperator {
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
         self.alive()?;
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         self.output
             .as_ref()
             .ok_or(ConstructionFailure::MissingOwner)?;

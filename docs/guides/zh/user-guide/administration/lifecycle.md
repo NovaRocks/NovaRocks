@@ -50,7 +50,7 @@ coordinator 在 `novarocks.properties` 中分别使用 `novarocks.server.coordin
 
 缩容或更换节点时，让 worker 先跑完手上的工作再退出。直接发送 SIGTERM 会中止它正在参与的查询。
 
-1. 确认其余 worker 都为 `eligible=true`，并且安装了业务使用的 catalog。否则新查询会等待或返回 `NO_NODES_AVAILABLE`。
+1. 确认其余 worker 都为 `eligible=true`，并且安装了业务使用的 catalog。否则新查询会[等待 worker](resources.md#等待-worker-上线)，超时返回 `GENERIC_INSUFFICIENT_RESOURCES`。剩下的 worker 缺少所需 catalog 时返回 `NO_NODES_AVAILABLE`。
 2. 在这台 worker 的[系统规则](../security/access.md#查询和管理权限)中给下线用户授予 `system_information` 的 `write` 权限。默认策略拒绝这项操作。
 3. 向这台 worker 自己的地址发送请求，不要发给负载均衡器。正文是带双引号的 JSON 字符串。返回 200 表示已开始下线，重复请求也返回 200。
 

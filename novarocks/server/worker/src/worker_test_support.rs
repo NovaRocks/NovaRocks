@@ -101,9 +101,6 @@ pub fn preparation_owner() -> EmptyWorker {
                 novarocks_execution::runtime::termination::Termination::worker(
                     Duration::from_secs(5),
                 ),
-                Arc::new(
-                    novarocks_execution::runtime::execution_health::ExecutionHealth::for_worker(),
-                ),
                 None,
                 None,
             ),

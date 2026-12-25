@@ -492,12 +492,19 @@ impl WorkerTaskControl {
             .routes
             .get(node)
             .ok_or(WorkerRootReadError::UnknownNodeExecution)?;
-        Self::root_on(route, request)
+        self.root_on(route, request)
     }
+    /// The caller has matched the process and the node execution. Any answer
+    /// from here on shows a coordinator that is still reading, so record the
+    /// arrival once before looking for the channel.
     fn root_on(
+        &self,
         route: Route,
         request: &RootResultRead,
     ) -> Result<WorkerRootRead, WorkerRootReadError> {
+        route
+            .access
+            .record(self.arrival.unwrap_or_else(|| self.now()));
         let task = request.root_task();
         let status = route
             .published
@@ -506,7 +513,7 @@ impl WorkerTaskControl {
         route.published.roots.begin(
             request,
             status.as_ref().map(|row| &row.status),
-            &route.sender,
+            &self.front.root_deliveries,
         )
     }
     pub fn begin_task_root_read(
@@ -523,7 +530,7 @@ impl WorkerTaskControl {
             .routes
             .task(request.root_task())
             .ok_or(WorkerRootReadError::UnknownNodeExecution)?;
-        Self::root_on(route, request)
+        self.root_on(route, request)
     }
     pub fn begin_status_subscription(
         &self,

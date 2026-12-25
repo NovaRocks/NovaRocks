@@ -335,6 +335,7 @@ impl CoordinatorExecutionRuntimeOwner {
             // supervisor. It bounds work per turn only.
             NonZeroUsize::new(7).unwrap(),
             runtime.clone(),
+            dispatcher.executor(),
             Arc::new(CoordinatorLogicalExecutionBackendPort),
             namespace,
             coordinator_process_id,
@@ -2011,7 +2012,7 @@ impl CoordinatorApplicationHost {
             self.memory_manager = None;
         }
         if let Some(executions) = &self.executions {
-            executions.running.close_registration();
+            executions.running.stop_accepting();
         }
         trace_shutdown_stage("workload_join_started");
         let shutdown = self.execution_runtime_owner.drain_workload_until(deadline);

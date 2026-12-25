@@ -46,8 +46,8 @@ use super::table_sequence::{
     TableSequenceArgumentFact, TableSequenceOccurrence, TableSequencePass,
 };
 use super::{
-    SqlAnalyzeRequest, SqlAnalyzedQuery, SqlBoundQuery, SqlCompileControl, SqlCompileError,
-    SqlCompileIntent, SqlCompiler, SqlFunctionCatalog, SqlPlannerTableSnapshot,
+    OptimizerWorkerCount, SqlAnalyzeRequest, SqlAnalyzedQuery, SqlBoundQuery, SqlCompileControl,
+    SqlCompileError, SqlCompileIntent, SqlCompiler, SqlFunctionCatalog, SqlPlannerTableSnapshot,
     SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
 };
 use crate::binding::SqlTableBindingId;
@@ -231,6 +231,8 @@ impl SqlFinalPlanCompileRequest {
             statement_relation,
             require_relation_access,
             catalog_qualifications,
+            // `SqlCompilation::with_worker_count` replaces it before planning.
+            workers: OptimizerWorkerCount::UNKNOWN,
         };
 
         let initial_catalog =
@@ -313,12 +315,23 @@ struct FinalPlanCommon {
     consumer_has_default_computation_semantics: bool,
     require_relation_access: bool,
     catalog_qualifications: super::CatalogQualifications,
+    workers: OptimizerWorkerCount,
 }
 
 pub(crate) struct SqlPostAnalysisState<A = SqlAnalyzedQuery> {
     catalog: SqlCatalogCompletionState,
     analyzed: A,
     next_need_ordinal: u32,
+}
+
+impl SqlPostAnalysisState<SqlBoundQuery> {
+    pub(super) fn bound_query(&self) -> &SqlBoundQuery {
+        &self.analyzed
+    }
+
+    pub(super) fn set_worker_count(&mut self, workers: OptimizerWorkerCount) {
+        self.catalog.common.workers = workers;
+    }
 }
 
 pub(crate) struct SqlCatalogCompletionState {
@@ -919,7 +932,7 @@ fn optimize_and_prepare_connector(
     next_need_ordinal: u32,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
-    let optimized = optimize_to_physical(analyzed, &statistics_snapshot, control)?;
+    let optimized = optimize_to_physical(analyzed, &statistics_snapshot, common.workers, control)?;
     connector_or_ready_step(common, optimized, next_need_ordinal, control)
 }
 
@@ -930,6 +943,7 @@ impl SqlCompiler {
         analyzed: SqlAnalyzedQuery,
         session: SqlSessionContext,
         statistics: DmlStatisticsSnapshot,
+        workers: OptimizerWorkerCount,
         version: PlanVersionId,
         dop_domain: PipelineDopDomain,
         control: &SqlCompileControl,
@@ -965,6 +979,7 @@ impl SqlCompiler {
             consumer_has_default_computation_semantics: false,
             require_relation_access: false,
             catalog_qualifications: super::CatalogQualifications::default(),
+            workers,
         };
         let step = optimize_and_prepare_connector(common, analyzed, statistics, 0, control)?;
         Ok(SqlCompileRequest::pending(
@@ -986,6 +1001,7 @@ struct OptimizedPhysicalPlan {
 fn optimize_to_physical(
     analyzed: SqlAnalyzedQuery,
     statistics_snapshot: &DmlStatisticsSnapshot,
+    workers: OptimizerWorkerCount,
     control: &SqlCompileControl,
 ) -> Result<OptimizedPhysicalPlan, SqlCompileError> {
     let SqlAnalyzedQuery {
@@ -1040,6 +1056,7 @@ fn optimize_to_physical(
     };
     let environment = crate::optimizer::OptimizerEnvironment::new(
         &settings,
+        workers,
         Arc::clone(&function_catalog),
         Arc::clone(&sealed_functions),
         decimal_overflow_policy,

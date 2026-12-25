@@ -93,23 +93,6 @@ pub(crate) async fn completed_literal_query(
         .unwrap_or_else(|error| panic!("VALUES completes without facts: {error}"))
 }
 
-/// Synchronous entry for lifecycle tests whose request factories are not async.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "This test fixture owns and joins the isolated runtime thread that completes the original plan."
-)]
-pub(crate) fn completed_values_plan_blocking(version: [u8; 16]) -> CompletedPlanWithAccess<()> {
-    std::thread::spawn(move || {
-        tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .expect("fixture runtime")
-            .block_on(completed_values_plan(version))
-    })
-    .join()
-    .expect("fixture thread")
-}
-
 /// A validated internal program with no client rows or connector reads.
 pub(crate) fn completed_noop_plan(version: [u8; 16]) -> CompletedPlanWithAccess<()> {
     let mut fragment = FragmentBuilder::new(FragmentId::new(0));

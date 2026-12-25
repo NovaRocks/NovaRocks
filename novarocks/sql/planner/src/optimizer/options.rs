@@ -18,6 +18,7 @@
 //! Per-optimize-call configuration shared by logical rewrite and CBO drivers.
 
 use std::collections::HashSet;
+use std::num::NonZeroU32;
 use std::time::Duration;
 
 use crate::optimizer::cost::CostOptions;
@@ -86,6 +87,25 @@ impl std::str::FromStr for JoinReorderingStrategy {
     }
 }
 
+/// The number of workers a statement is costed for, as observed by its caller.
+///
+/// Every optimization states it explicitly. `UNKNOWN` leaves costing on the
+/// profile default, for callers that have no observation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct OptimizerWorkerCount(Option<NonZeroU32>);
+
+impl OptimizerWorkerCount {
+    pub const UNKNOWN: Self = Self(None);
+
+    pub const fn new(workers: Option<NonZeroU32>) -> Self {
+        Self(workers)
+    }
+
+    pub const fn get(self) -> Option<NonZeroU32> {
+        self.0
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct SessionOptimizerSettings {
     pub enable_ukfk_opt: bool,
@@ -126,12 +146,8 @@ pub struct SessionOptimizerSettings {
     pub max_reordered_joins: Option<usize>,
     /// Limit on the estimated size of one build copy for automatic broadcasts.
     pub join_max_broadcast_table_size_bytes: Option<u64>,
-    /// Costing only. The real worker count stays frozen separately at admission.
+    /// Costing only. It takes precedence over the observed worker count.
     pub cost_estimation_worker_count: Option<i32>,
-    /// Statement-admission snapshot of the first non-empty BE topology count.
-    /// It stays fixed across later execution attempts. `None` means admission
-    /// had no topology estimate, so costing falls back to the profile default.
-    pub effective_backend_count: Option<f64>,
     /// Query memory budget frozen at admission. SQL applies this only to
     /// costing; it never consults the process-global runtime configuration.
     pub optimizer_query_mem_limit_bytes: Option<f64>,
@@ -149,7 +165,7 @@ impl SessionOptimizerSettings {
     pub const MAX_REORDERED_JOINS_RANGE: std::ops::RangeInclusive<usize> = 2..=62;
 
     /// Declaration metadata from the original optimizer defaults. This is not
-    /// a session initializer: live topology and resource overrides stay absent.
+    /// a session initializer: resource overrides stay absent.
     pub fn declaration_defaults() -> Self {
         let original = OptimizerOptions::default_settings();
         let empty = Self::default();
@@ -182,7 +198,7 @@ impl SessionOptimizerSettings {
         disabled_rules.sort();
         disabled_rules.dedup();
         format!(
-            "ukfk={};rewrite_prune={};cbo_prune={};update_prune={};elim_agg={};rules={:?};cse={:?};rf_max={:?};rf_min={:?};probe_min={:?};probe_sel={:?};global_rf={:?};mv={:?};static_pd={:?};join_distribution={:?};join_reordering={:?};reordered_joins={:?};broadcast_bytes={:?};cost_workers={:?};effective_n={:?};query_mem={:?};cross_rf={:?}",
+            "ukfk={};rewrite_prune={};cbo_prune={};update_prune={};elim_agg={};rules={:?};cse={:?};rf_max={:?};rf_min={:?};probe_min={:?};probe_sel={:?};global_rf={:?};mv={:?};static_pd={:?};join_distribution={:?};join_reordering={:?};reordered_joins={:?};broadcast_bytes={:?};cost_workers={:?};query_mem={:?};cross_rf={:?}",
             self.enable_ukfk_opt,
             self.enable_query_rewrite_table_prune,
             self.enable_cbo_table_prune,
@@ -202,7 +218,6 @@ impl SessionOptimizerSettings {
             self.max_reordered_joins,
             self.join_max_broadcast_table_size_bytes,
             self.cost_estimation_worker_count,
-            self.effective_backend_count.map(f64::to_bits),
             self.optimizer_query_mem_limit_bytes.map(f64::to_bits),
             self.allow_cross_exchange_rf,
         )
@@ -321,7 +336,10 @@ impl OptimizerOptions {
         self.disabled_rules.insert(rule_name.to_string());
     }
 
-    pub(crate) fn from_session(settings: &SessionOptimizerSettings) -> Self {
+    pub(crate) fn from_session(
+        settings: &SessionOptimizerSettings,
+        workers: OptimizerWorkerCount,
+    ) -> Self {
         let mut opts = Self::default_settings();
         for rule_name in &settings.disabled_rules {
             opts.disable(rule_name);
@@ -363,7 +381,7 @@ impl OptimizerOptions {
         if let Some(v) = settings
             .cost_estimation_worker_count
             .map(f64::from)
-            .or(settings.effective_backend_count)
+            .or(workers.get().map(|count| f64::from(count.get())))
         {
             profile.effective_backend_count = v;
         }

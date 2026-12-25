@@ -19,7 +19,6 @@
 //! separate intake gate, never a second charge for already retained bytes.
 
 // Design: ADR-0365 (docs/adr/ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md)
-use super::RootInputReadinessNotifier;
 use crate::runtime::{
     node_memory::{NodeMemory, TaskPoolWait},
     observable::ObserverSubscription,
@@ -53,8 +52,7 @@ impl BufferPressure {
     }
 }
 
-/// Keep the Task's registration only while waiting for new input. The
-/// asynchronous encoder can grow on a different thread from the driver.
+/// Keep the Task's registration only while waiting for new input.
 #[must_use]
 pub struct TaskInputWait {
     _subscription: ObserverSubscription,
@@ -62,17 +60,9 @@ pub struct TaskInputWait {
 }
 
 impl TaskInputWait {
-    /// The receiver samples its own readiness generation before calling us.
-    /// Forward recovery there without retaining the receiver or its input.
+    /// The caller samples its own readiness signal before calling. `notify`
+    /// advances that signal without retaining the caller or its input.
     pub fn register(
-        node: &NodeMemory,
-        task: &MemoryTrackingContext,
-        readiness: RootInputReadinessNotifier,
-    ) -> Option<Self> {
-        Self::subscribe(node, task, move || readiness.notify())
-    }
-
-    fn subscribe(
         node: &NodeMemory,
         task: &MemoryTrackingContext,
         notify: impl Fn() + Send + Sync + 'static,

@@ -65,6 +65,8 @@ pub(crate) struct Front {
     pub queue: Arc<Queue>,
     pub workers: usize,
     pub requests: std::sync::atomic::AtomicU64,
+    /// Root responses still being written, also after their node was removed.
+    pub root_deliveries: crate::root_result_channel::RootDeliveries,
     pub inventory: watch::Receiver<novarocks_worker_decisions::control::ControlRetentionInventory>,
     pub wake: Arc<Notify>,
 }

@@ -276,7 +276,7 @@ impl ScriptedFinalAggregate {
             outputs: outputs.into(),
             accepting: Arc::new(AtomicBool::new(accepting)),
             ready: Arc::new(AtomicBool::new(ready)),
-            observable: Arc::new(Observable::try_bounded(1).unwrap()),
+            observable: Arc::new(Observable::new()),
             finishing: false,
             pushed_rows: 0,
         }

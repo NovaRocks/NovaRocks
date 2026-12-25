@@ -367,6 +367,7 @@ fn prepare_from_preflight(
     let computation = StatementComputation::new(
         root.clone(),
         initial,
+        Arc::clone(input.context.execution().workers()),
         input.launcher,
         #[cfg(novarocks_dev_controls)]
         input.observation,

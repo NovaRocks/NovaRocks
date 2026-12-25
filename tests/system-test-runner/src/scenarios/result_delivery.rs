@@ -344,11 +344,9 @@ impl Scenario for RootReadRefusal {
 }
 
 const WORKERS: usize = 3;
-const ROOT_RESOURCES: [&str; 15] = [
+const ROOT_RESOURCES: [&str; 13] = [
     "channels",
     "terminal_task_records",
-    "producers_running",
-    "producers_exited",
     "ends_published",
     "ends_acknowledged",
     "sealed",

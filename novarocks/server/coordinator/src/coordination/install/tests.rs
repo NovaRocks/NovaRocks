@@ -21,7 +21,7 @@ use super::*;
 use crate::coordination::message::{Inbox, Message};
 use novarocks_logical_execution::input::RegistryClose;
 use novarocks_query::api::logical_runtime::{
-    LogicalJoinReadiness, LogicalSourceKind, LogicalSourceRefusal,
+    InstalledLogicalExecution, LogicalJoinReadiness, LogicalSourceKind, LogicalSourceRefusal,
 };
 
 #[tokio::test]

@@ -156,7 +156,7 @@ mod root_v1_known_fields {
         + varint(6, u64::MAX)
         + varint(7, u64::MAX)
         + varint(8, u64::MAX);
-    pub(super) const BUSY: usize = IDENTITY_AND_KIND + delimited(5, delimited(3, RESOURCE));
+    pub(super) const BUSY: usize = IDENTITY_AND_KIND + delimited(5, delimited(2, RESOURCE));
 
     const REASON: usize = varint(1, u16::MAX as u64) + varint(2, u16::MAX as u64);
     const ROW: usize = varint(1, u64::MAX) + varint(2, u64::MAX);
@@ -915,11 +915,6 @@ mod root_preflight_tests {
             ),
             (
                 defer(Reason::ReadHoldersBusy(resource)),
-                root_v1_known_fields::BUSY,
-                0,
-            ),
-            (
-                defer(Reason::SendMetadataBusy(resource)),
                 root_v1_known_fields::BUSY,
                 0,
             ),

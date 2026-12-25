@@ -44,6 +44,22 @@ query.max-queued-queries=5000
 沿原 SQL 端点以有权操作该查询的身份调用 `PUT /v1/query/{id}/killed`（正文为原因）
 或 `DELETE /v1/query/{id}` 可以独立申请取消。不要据此推断所有远端工作已退出或已提交的写入已撤回。
 
+## 等待 worker 上线
+
+需要 worker 计算的语句会在规划之前确认可用台数。台数不够时语句等待，不立即失败。在 coordinator 的 `config.properties` 设置以下两个可选项，示例使用默认值。
+
+```properties
+query-manager.required-workers=1
+query-manager.required-workers-max-wait=5m
+```
+
+单个会话可以用[会话属性](../configuration/session.md) `required_workers_count` 和 `required_workers_max_wait_time` 覆盖它们。不想等待时，把最长等待设为 `0s`。
+
+- **报错。** 等满时长仍不够时返回 `GENERIC_INSUFFICIENT_RESOURCES`（131072），并写明要求台数和当时台数。等到之后 worker 又全部离开时返回 `NO_NODES_AVAILABLE`，重新提交即可。
+- **占用名额。** 等待发生在语句获准之后，会占用一个运行名额，也计入 `query.max-run-time`，但不计入规划时间。
+- **不等待的语句。** 普通 EXPLAIN、DDL、会话命令和只改元数据的语句不需要 worker。只查系统表、`information_schema` 或 Iceberg 元数据表的查询只要求 1 台。
+- **对计划的影响。** 优化器按等到时的台数估算代价。集群重启后先到的语句可能只看到 1 台。想让计划至少按几台估算，就把 `query-manager.required-workers` 设为几。
+
 ## 本地终止期限
 
 在 coordinator 和 worker 各自的 `config.properties` 中配置。下面是默认值。
@@ -56,7 +72,7 @@ task.termination-timeout=1m
 
 - coordinator 在失败或取消之后限制本地等待。计时从最早胜出的原因开始，已有更早的清理截止点或排空期限就取早。远端清理的重试窗口由 `query.remote-task.max-error-duration` 给出，增加本地等待时间不能延长已开始的远端清理。到点可以归还原许可，未退出的工作由原任务或回收器继续处理。
 - 已成功结算的语句在残余已交接且进入本地清理后才开始计时。超期的本地 GC 不改写成功结果。正常分页、慢客户端产生的背压和单纯的远端等待不触发这项计时。
-- worker 分别观察停止中的 Task、节点执行和 Root 生产者。父项只等待同一个子项时，分离只计子项。到点仍未停止的工作记为已分离，排空不再等待该项。原槽和资源仍可被占用，真实退出前不会据超时生成退休或收敛回执。
+- worker 分别观察停止中的 Task 和节点执行。父项只等待同一个子项时，分离只计子项。到点仍未停止的工作记为已分离，排空不再等待该项。原槽和资源仍可被占用，真实退出前不会据超时生成退休或收敛回执。
 
 `query.max-run-time` 仍决定语句的执行期限，默认 `100d`。`query.client.timeout` 仍限制客户端空闲时间。缩短本地终止期限不会让正常查询更早超时，也不会强制停止线程或撤回已交接的外部操作。出现分离时按[指标与原查询日志](metrics-migration.md#按查询定位)核对实际影响。
 
@@ -303,8 +319,9 @@ coordinator 按需投影并保留快照批次，记录实际在用字节和峰�
 
 每个 worker 上的 Root 和远端交换分别使用 `sink.max-buffer-size` 作为输出水位，默认 32 MiB。
 Root 按未确认段的实际容量累计。达到水位时暂停新输入和下一段，已有输入可交出首段。
-末页发布、编码器退出且节点已接手通道后，Root Task 可以成功退出，无须等待 FE 确认末页。
+末页发布后，Root Task 即可成功退出，无须等待 FE 确认末页。
 节点继续保管通道，FE 可以读取并确认结果。收到确认后，队列扣除已确认前缀。发送方还持有的引用继续占用实际内存，直到最后一个引用释放。
+节点释放也不等在途响应。响应写完前仍占用原查询的内存，可用 `novarocks_root_ownership{resource="deliveries"}` 观察。
 输入、编码和在建段计入原 Task 的内存。单段正文仍受协议的 1 MiB 限制。
 
 大名称列举和取消演练使用相同的 worker 配置，核对 257 个名称共 16777217 字节的完整结果、取消与实际退出。

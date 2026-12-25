@@ -25,7 +25,6 @@ use novarocks_query::{
 struct CommandPlan {
     admission: StatementAdmission,
     window_class: ResultWindowClass,
-    waits_for_topology: bool,
 }
 
 impl CommandPlan {
@@ -33,18 +32,16 @@ impl CommandPlan {
         Self {
             admission: StatementAdmission { kind, shape },
             window_class: ResultWindowClass::Local,
-            waits_for_topology: false,
         }
     }
 
-    fn write(kind: StatementKind, waits_for_topology: bool) -> Self {
+    fn write(kind: StatementKind) -> Self {
         Self {
             admission: StatementAdmission {
                 kind,
                 shape: StatementOutputShape::Rows,
             },
             window_class: ResultWindowClass::Internal,
-            waits_for_topology,
         }
     }
 }
@@ -159,7 +156,6 @@ impl CoordinatorQuerySession {
                             let entry = match session
                                 .enter_command(
                                     &source,
-                                    plan,
                                     statement_started_at,
                                     statement_time,
                                     parameters,
@@ -240,7 +236,6 @@ impl CoordinatorQuerySession {
     async fn enter_command(
         &self,
         source: &Arc<str>,
-        plan: CommandPlan,
         statement_started_at: std::time::SystemTime,
         statement_time: novarocks_scalar_types::StatementTimeEnvironment,
         parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
@@ -274,31 +269,6 @@ impl CoordinatorQuerySession {
             )));
         }
         let cancellation = statement.query_cancellation();
-        let topology = self
-            .service
-            .topology
-            .snapshot()
-            .map_err(|error| internal_error(error.to_string()));
-        let topology = match topology {
-            Ok(snapshot) if plan.waits_for_topology && snapshot.targets().is_empty() => {
-                wait_for_eligible_query_topology_after(
-                    &self.service.topology,
-                    &cancellation,
-                    snapshot.revision(),
-                    deadline.unwrap_or_else(|| Instant::now() + Duration::from_secs(30)),
-                )
-                .await
-            }
-            other => other,
-        };
-        let topology = match topology {
-            Ok(snapshot) => snapshot,
-            Err(error) => {
-                return Ok(CommandStart::Error(Box::new(
-                    self.governed_typed_error(error, statement),
-                )));
-            }
-        };
         if let Some(reason) = cancellation.reason() {
             return Ok(CommandStart::Error(Box::new(
                 self.governed_typed_error(cancellation_error(reason), statement),
@@ -328,7 +298,12 @@ impl CoordinatorQuerySession {
                     catalog,
                     database,
                     self.service.role,
-                    topology,
+                    Arc::new(StatementWorkers::new(
+                        Arc::clone(&self.service.topology),
+                        settings.worker_wait().clone(),
+                        deadline,
+                        cancellation.clone(),
+                    )),
                     deadline,
                     cancellation.clone(),
                     optimizer,
@@ -412,7 +387,7 @@ fn preparation_plan(
         Prep::DropSchemaCascade(_) => local(DropDatabase),
         Prep::RenameSchema(_) => local(CreateDatabase),
         Prep::CreateTable(_) => local(CreateTable),
-        Prep::CreateTableAsSelect(_) => CommandPlan::write(CreateTable, true),
+        Prep::CreateTableAsSelect(_) => CommandPlan::write(CreateTable),
         Prep::RenameTable(_) => local(CreateTable),
         Prep::AddColumn(_) => local(AddColumn),
         Prep::RenameColumn(_) => local(RenameColumn),
@@ -429,7 +404,6 @@ fn preparation_plan(
                     shape: ResultSet,
                 },
                 window_class: ResultWindowClass::Internal,
-                waits_for_topology: false,
             },
             Some(Procedure::OptimizeManifests) => CommandPlan::local(RewriteManifests, ResultSet),
             Some(Procedure::ExpireSnapshots) => CommandPlan::local(ExpireSnapshots, ResultSet),
@@ -446,22 +420,22 @@ fn preparation_plan(
                     kind: AddEqualityDelete,
                     shape: Empty,
                 },
-                ..CommandPlan::write(AddEqualityDelete, true)
+                ..CommandPlan::write(AddEqualityDelete)
             },
             None => CommandPlan::local(Call, UndeterminedCall),
         },
-        Prep::Analyze(_) => CommandPlan::write(Analyze, false),
+        Prep::Analyze(_) => CommandPlan::write(Analyze),
         Prep::CreateBranch(_) => local(CreateBranch),
         Prep::DropBranch(_) => local(DropBranch),
         Prep::FastForwardBranch(_) | Prep::ShowBranches(_) => local(Call),
-        Prep::Insert(_) => CommandPlan::write(Insert, true),
+        Prep::Insert(_) => CommandPlan::write(Insert),
         Prep::Delete(node) if node.predicate.is_none() => {
             CommandPlan::local(Delete, StatementOutputShape::Rows)
         }
-        Prep::Delete(_) => CommandPlan::write(Delete, false),
+        Prep::Delete(_) => CommandPlan::write(Delete),
         Prep::DeleteEntireBranch { .. } => CommandPlan::local(Delete, StatementOutputShape::Rows),
-        Prep::Update(_) => CommandPlan::write(Update, true),
-        Prep::Merge(_) => CommandPlan::write(Merge, true),
+        Prep::Update(_) => CommandPlan::write(Update),
+        Prep::Merge(_) => CommandPlan::write(Merge),
         #[cfg(novarocks_dev_controls)]
         Prep::Call(node) if crate::mv::domain::document_expiry::is_document_expiry(&node.name) => {
             CommandPlan {
@@ -490,7 +464,6 @@ fn preparation_plan(
                 shape: StatementOutputShape::Rows,
             },
             window_class: ResultWindowClass::Internal,
-            waits_for_topology: false,
         },
         Prep::ExplainRefreshMaterializedView(..) => {
             CommandPlan::local(ExplainMaterializedViewRefresh, ResultSet)
@@ -501,7 +474,6 @@ fn preparation_plan(
                 shape: ResultSet,
             },
             window_class: ResultWindowClass::Local,
-            waits_for_topology: false,
         },
         Prep::SetMaterializedViewProperties { properties, .. } => {
             let mut plan = local(AlterMaterializedViewProperties);
@@ -1227,7 +1199,6 @@ impl CoordinatorQuerySession {
                         .prepare_statement_action(DeleteStatementInput {
                             statement,
                             sql,
-                            topology: self.service.topology.clone(),
                             context: input.request,
                             query_options: input.options,
                             launcher,
@@ -1764,7 +1735,6 @@ impl CoordinatorQuerySession {
                     .delete_engine
                     .prepare_statement_action(DeleteStatementInput {
                         statement: prepared,
-                        topology: self.service.topology.clone(),
                         sql: equality_source.to_string(),
                         context: input.request,
                         query_options: input.options,
@@ -1892,7 +1862,7 @@ mod explain_delete_tests {
     use novarocks_query::sql::trino_admission::admit_trino_statement;
 
     #[test]
-    fn explain_delete_uses_original_local_result_without_topology_wait() {
+    fn explain_delete_uses_the_original_local_result() {
         let sql = "EXPLAIN DELETE FROM lake.db.t WHERE part >= 10";
         let parsed = novarocks_sql_parser::parser::parse_statement(sql).unwrap();
         let TrinoStatementAction::Prepare(preparation) =
@@ -1904,7 +1874,6 @@ mod explain_delete_tests {
         assert_eq!(plan.admission.kind, StatementKind::Explain);
         assert_eq!(plan.admission.shape, StatementOutputShape::ResultSet);
         assert_eq!(plan.window_class, ResultWindowClass::Local);
-        assert!(!plan.waits_for_topology);
     }
 }
 
@@ -1935,7 +1904,6 @@ mod branch_delete_tests {
             let plan = preparation_plan(&preparation).unwrap();
             assert_eq!(plan.admission.kind, StatementKind::Delete);
             assert_eq!(plan.window_class, window_class);
-            assert!(!plan.waits_for_topology);
         }
     }
 
@@ -1952,7 +1920,6 @@ mod branch_delete_tests {
         assert_eq!(plan.admission.kind, StatementKind::Delete);
         assert_eq!(plan.admission.shape, StatementOutputShape::Rows);
         assert_eq!(plan.window_class, ResultWindowClass::Local);
-        assert!(!plan.waits_for_topology);
 
         let TrinoStatementPreparation::DeleteEntireBranch { table, branch } = preparation else {
             panic!("expected whole-branch delete preparation");
@@ -2009,7 +1976,6 @@ mod call_routing_tests {
             assert_eq!(plan.window_class, expected_window);
             assert_eq!(plan.admission.kind, StatementKind::Call);
             assert_eq!(plan.admission.shape, expected_shape);
-            assert!(!plan.waits_for_topology);
         }
     }
 
@@ -2202,7 +2168,7 @@ async fn a_cancelled_use_cannot_replace_the_next_generation_or_its_output() {
             query_concurrency_limit: 1,
             waiting_limit: 1,
         },
-        Duration::from_millis(20),
+        std::time::Duration::from_millis(20),
         async |mut service, workload, request| {
             let catalog = Arc::new(Catalog::default());
             service.session_catalog_resolver = catalog.clone();
@@ -2222,7 +2188,7 @@ async fn a_cancelled_use_cannot_replace_the_next_generation_or_its_output() {
             assert!(futures::poll!(&mut use_old).is_pending());
             // Check both sides of the configured cut. Resume the host clock
             // before joining supervisor services.
-            let tick = Duration::from_millis(1);
+            let tick = std::time::Duration::from_millis(1);
             tokio::time::advance(service.query_control.termination_timeout() - tick).await;
             assert!(futures::poll!(&mut use_old).is_pending());
             tokio::time::advance(tick).await;
@@ -2299,7 +2265,7 @@ async fn prepared_insert_and_table_execute_only_transfer_live_preparations() {
             query_concurrency_limit: 1,
             waiting_limit: 1,
         },
-        Duration::from_millis(20),
+        std::time::Duration::from_millis(20),
         async |service, workload, request| {
             for sql in [
                 "INSERT INTO t SELECT 1",
@@ -2348,7 +2314,7 @@ async fn prepared_insert_and_table_execute_only_transfer_live_preparations() {
                         assert!(futures::poll!(&mut call).is_pending());
                         // Check both sides of the configured cut. Resume the host clock
                         // before joining supervisor services.
-                        let tick = Duration::from_millis(1);
+                        let tick = std::time::Duration::from_millis(1);
                         tokio::time::advance(service.query_control.termination_timeout() - tick)
                             .await;
                         assert!(futures::poll!(&mut call).is_pending());

@@ -518,8 +518,6 @@ impl Scenario for RootReplyRefusal {
                         let root = roots[*backend].as_ref().unwrap();
                         if root["channels"] == 1
                             && root["terminal_task_records"] == 1
-                            && root["producers_running"] == 0
-                            && root["producers_exited"] == 1
                             && root["ends_published"] == 1
                             && root["ends_acknowledged"] == 0
                             && root["sealed"] == 0

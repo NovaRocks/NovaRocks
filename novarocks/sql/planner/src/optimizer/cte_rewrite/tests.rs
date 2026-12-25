@@ -360,6 +360,61 @@ fn test_inline_single_use_cte_keeps_multi_use_anchor() {
     assert!(matches!(&rewritten.op, Operator::LogicalCTEAnchor(_)));
 }
 
+/// The counts of `plan` and the plan after inlining.
+fn inlined(plan: OptExpr) -> (CTEContext, String) {
+    let ctx = collect_cte_counts(&plan, test_control()).unwrap();
+    let plan = inline_single_use_ctes(plan, &ctx, &mut scalar_arena(), test_control()).unwrap();
+    (ctx, format!("{plan:?}"))
+}
+
+#[test]
+fn a_reference_counts_only_if_the_query_reaches_it() {
+    let query = |unused: Option<OptExpr>| {
+        let main = consume_plan(1, "v");
+        let main = match unused {
+            Some(definition) => cte_anchor(2, cte_produce(2, definition), main),
+            None => main,
+        };
+        cte_anchor(1, cte_produce(1, scan_plan()), main)
+    };
+    let (alone, expected) = inlined(query(None));
+    let (ctx, plan) = inlined(query(Some(consume_plan(1, "v"))));
+    assert_eq!(ctx.consume_count, HashMap::from([(1, 1)]));
+    assert_eq!(ctx.consume_count, alone.consume_count);
+    assert_eq!(plan, expected);
+    assert!(!plan.contains("LogicalCTE"), "{plan}");
+
+    // The query reads neither of them.
+    let (ctx, plan) = inlined(cte_anchor(
+        1,
+        cte_produce(1, scan_plan()),
+        cte_anchor(2, cte_produce(2, consume_plan(1, "v")), scan_plan()),
+    ));
+    assert!(ctx.consume_count.is_empty());
+    assert_eq!(plan, format!("{:?}", scan_plan()));
+}
+
+#[test]
+fn a_cte_read_once_by_a_shared_one_is_inlined_there() {
+    let plan = cte_anchor(
+        1,
+        cte_produce(1, scan_plan()),
+        cte_anchor(
+            2,
+            cte_produce(2, consume_plan(1, "v")),
+            union(vec![consume_plan(2, "w1"), consume_plan(2, "w2")]),
+        ),
+    );
+    let ctx = collect_cte_counts(&plan, test_control()).unwrap();
+    assert_eq!(ctx.consume_count, HashMap::from([(1, 1), (2, 2)]));
+    let plan = inline_single_use_ctes(plan, &ctx, &mut scalar_arena(), test_control()).unwrap();
+    let Operator::LogicalCTEAnchor(anchor) = &plan.op else {
+        panic!("the shared CTE keeps its anchor: {plan:?}")
+    };
+    assert_eq!(anchor.cte_id, 2);
+    assert!(!format!("{:?}", plan.child(0).unary_input()).contains("LogicalCTE"));
+}
+
 #[test]
 fn test_inline_single_use_cte_inlines_nested_cte_inside_later_produce() {
     let plan = cte_anchor(
@@ -492,7 +547,7 @@ fn wide_cte_counts_and_inline_visit_all_actual_nodes_and_edges() {
     let plan = wide_multi_consume();
     let ctx = collect_cte_counts(&plan, &control).unwrap();
     assert_eq!(ctx.consume_count.get(&1), Some(&320));
-    assert_eq!(*control.units.lock().unwrap(), vec![0, 256, 256, 135]);
+    assert_eq!(*control.units.lock().unwrap(), vec![0, 256, 256, 133]);
     let control = observed_control(None);
     let rewritten = inline_single_use_ctes(plan, &ctx, &mut scalar_arena(), &control).unwrap();
     assert!(matches!(rewritten.op, Operator::LogicalCTEAnchor(_)));

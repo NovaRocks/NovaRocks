@@ -133,8 +133,6 @@ impl Default for ExchangeFlowLimits {
 /// boundary explicit before those implementations move into this crate.
 #[derive(Clone)]
 pub struct ExecutionRuntime {
-    // One health owner follows this application runtime and all of its clones.
-    execution_health: Arc<crate::runtime::execution_health::ExecutionHealth>,
     config: ExecutionRuntimeConfig,
     exchange_flow_limits: ExchangeFlowLimits,
     function_set: Arc<SealedExecutionFunctionSet>,
@@ -214,9 +212,6 @@ impl ExecutionRuntime {
             .map_err(|error| ExecutionRuntimeConfigError::runtime(error.to_string()))?;
         let exchange_directory_observation = memory.create_service_observation();
         Ok(Self {
-            execution_health: Arc::new(
-                crate::runtime::execution_health::ExecutionHealth::for_worker(),
-            ),
             config,
             exchange_flow_limits,
             function_set,
@@ -236,10 +231,6 @@ impl ExecutionRuntime {
             exchange_unit_scheduler,
             exchange_send_buffer_total: Arc::new(AtomicUsize::new(0)),
         })
-    }
-
-    pub fn execution_health(&self) -> Arc<crate::runtime::execution_health::ExecutionHealth> {
-        Arc::clone(&self.execution_health)
     }
 
     pub const fn config(&self) -> &ExecutionRuntimeConfig {

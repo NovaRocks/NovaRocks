@@ -16,9 +16,13 @@
 // under the License.
 
 use novarocks_cluster_types::CoordinatorProcessId;
-use novarocks_execution_types::QueryProcessNamespace;
+use novarocks_execution_types::{QueryExecutionId, QueryProcessNamespace};
 use novarocks_query::{
-    api::{LogicalExecutionBackendPort, QueryExecutionClient},
+    api::{
+        AcceptedExecution, BackendInstalledAttemptPort, InstalledRun, LogicalExecutionBackendPort,
+        LogicalFuture, LogicalInstallRefusal, LogicalRuntimeComposition, LogicalRuntimeInstall,
+        QueryExecutionClient, StatementBackendHealthFailure,
+    },
     coordination::{
         LogicalExecutionSupervisor, LogicalExecutionSupervisorConfig,
         LogicalExecutionSupervisorShutdownError,
@@ -28,6 +32,7 @@ use novarocks_workload_control::{WorkloadConfig, WorkloadControl};
 use std::{num::NonZeroUsize, sync::Arc, time::Instant};
 
 pub(crate) struct IdentityTestOwner {
+    _dispatcher: novarocks_query::cpu::DispatchExecutorOwner,
     supervisor: Option<LogicalExecutionSupervisor>,
     control: Option<WorkloadControl>,
     complete: bool,
@@ -76,11 +81,13 @@ fn process_inner(
     })
     .unwrap()
     .owner;
+    let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
     let (mut supervisor, client) = LogicalExecutionSupervisor::try_new(
         &mut control,
         0,
         NonZeroUsize::new(7).unwrap(),
         runtime,
+        dispatcher.executor(),
         backend,
         namespace,
         coordinator,
@@ -93,6 +100,7 @@ fn process_inner(
     control.mark_ready().unwrap();
     (
         IdentityTestOwner {
+            _dispatcher: dispatcher,
             supervisor: Some(supervisor),
             control: Some(control),
             complete: false,
@@ -137,4 +145,38 @@ impl Drop for IdentityTestOwner {
             std::mem::forget(self.control.take());
         }
     }
+}
+
+/// Runs accepted executions that end before a writer is installed.
+struct Uninstalled;
+impl LogicalRuntimeInstall for Uninstalled {
+    fn accept(
+        &self,
+        _: QueryExecutionId,
+        accepted: AcceptedExecution,
+    ) -> Result<(), LogicalInstallRefusal> {
+        // The execution reports its own exit, which each test observes.
+        tokio::spawn(accepted.task);
+        Ok(())
+    }
+    fn install(
+        &self,
+        _: novarocks_logical_execution::start::LogicalStart,
+        _: novarocks_execution_types::OperationWaitCaps,
+        _: novarocks_query::coordination::executor::LogicalExecutors,
+    ) -> Result<InstalledRun, LogicalInstallRefusal> {
+        unreachable!("these executions end before installation")
+    }
+}
+impl BackendInstalledAttemptPort for Uninstalled {
+    fn resources_exited(
+        &self,
+        _: novarocks_coordination_types::AttemptActivationIdentity,
+    ) -> LogicalFuture<'_, Result<(), StatementBackendHealthFailure>> {
+        unreachable!("these executions end before installation")
+    }
+}
+
+pub(crate) fn uninstalled_runtime() -> LogicalRuntimeComposition {
+    LogicalRuntimeComposition::new(Arc::new(Uninstalled), Arc::new(Uninstalled), None, false)
 }

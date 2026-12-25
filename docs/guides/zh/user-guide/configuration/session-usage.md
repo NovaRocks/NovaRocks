@@ -87,6 +87,22 @@ DROP TABLE sales;
 
 `SET SESSION query_max_planning_time = '30s'` · `RESET SESSION query_max_planning_time`
 
+### `required_workers_count`
+
+<!-- doc:session 系统 -->
+
+`integer`，正整数。公开基准为 `1`，来源为部署 `query-manager.required-workers`。需要 BE 的语句在开始规划前，至少要有这么多台合格的 BE。只读系统表和不读表的语句最多等 1 台。普通 EXPLAIN、DDL 和只改元数据的 DELETE 不等待。设得比集群台数大时，语句会等满最长等待后报 `GENERIC_INSUFFICIENT_RESOURCES`。
+
+`SET SESSION required_workers_count = 3` · `RESET SESSION required_workers_count`
+
+### `required_workers_max_wait_time`
+
+<!-- doc:session 系统 -->
+
+`varchar`，非负时长文本。公开基准为 `5.00m`，来源为部署 `query-manager.required-workers-max-wait`。限制一条语句等待 BE 的时间，一条语句最多等一次。等待不计入规划时间，但计入 `query_max_run_time`。设为 `0s` 时台数不足立即报错，消息会写明等了多久、要求几台、当时有几台。
+
+`SET SESSION required_workers_max_wait_time = '30s'` · `RESET SESSION required_workers_max_wait_time`
+
 ### `query_max_run_time`
 
 <!-- doc:session 系统 -->
@@ -177,7 +193,13 @@ DROP TABLE sales;
 | `ELIMINATE_CROSS_JOINS` | 只消除可以避免的笛卡尔积，其余保持书写顺序。 |
 | `AUTOMATIC` | 先消除可以避免的笛卡尔积，再按代价从全部可用顺序中选择。 |
 
-这项设置不决定哪一侧作构建输入。外连接、半连接和聚合两侧的连接分别重排。参与连接的某张表缺少行数统计时，那一段保持原有顺序。
+这项设置不决定哪一侧作构建输入。外连接、半连接和聚合两侧的连接分别重排。视图、派生表和只引用一次的 CTE 中的内连接，会与外面的连接一起重排。参与连接的某张表缺少行数统计时，含有它的连接保持原有顺序，不含它的下层连接仍可重排。
+
+重排后，视图里的计算可能在连接之前执行。例如视图输出 `100 / weight`，原来会被连接淘汰的一行如果 `weight` 为 0，查询可能报除零错误。遇到时可以选用下面任一种办法：
+
+- 用 `TRY` 或 `TRY_CAST` 包住可能失败的计算。
+- 在视图里先过滤坏数据，如 `WHERE weight <> 0`。条件只用同一张表的列，并且自身不会报错。
+- 对这条查询设置 `join_reordering_strategy = 'NONE'`。
 
 `SET SESSION join_reordering_strategy = 'NONE'` · `RESET SESSION join_reordering_strategy`
 

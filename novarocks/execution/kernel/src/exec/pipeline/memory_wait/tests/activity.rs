@@ -112,8 +112,7 @@ impl StepOperator for ObservePages {
     }
 
     fn try_push(&mut self, step: &mut DriverStep<'_>, input: RawInput) -> InputResult {
-        let (chunk, permit) = input.into_edge_parts();
-        assert!(permit.is_none());
+        let chunk = input.into_chunk();
         (self.observe)(only_row(&chunk), step.turn_generation().get());
         InputResult::Accepted(Ok(StepResult::new(Some(chunk), NextStep::NeedInput, 1)))
     }

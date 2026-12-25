@@ -104,6 +104,7 @@ async fn with_gate(
     .with_io_admission(admission.clone());
     let gate = Arc::new(MvRefreshPreparationIo::new(
         MvRefreshPreparationServices {
+            workers: novarocks_query::statement_workers::testkit::statement_workers(1),
             view_owners: Default::default(),
             cpu: cpu.runtime(),
             scope: scope.clone(),

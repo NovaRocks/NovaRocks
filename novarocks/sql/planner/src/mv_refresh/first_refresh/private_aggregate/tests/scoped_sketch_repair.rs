@@ -183,6 +183,7 @@ fn check_scoped_sketch(sql: &str) {
     let optimized = SqlCompiler::optimize(SqlOptimizeRequest::new(
         analyzed,
         &evidence,
+        OptimizerWorkerCount::UNKNOWN,
         control.clone(),
     ))
     .unwrap()

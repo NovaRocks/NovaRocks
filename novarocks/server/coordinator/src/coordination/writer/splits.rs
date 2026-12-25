@@ -18,7 +18,7 @@
 //!
 //! Each scan's source is in exactly one state. Jobs take the source with them
 //! and bring it back, so no lock or lending mark is needed.
-// Design: ADR-0392 (docs/adr/ADR-0392-let-the-execution-writer-own-split-assignment.md)
+// Design: ADR-0394 (docs/adr/ADR-0394-let-the-execution-writer-own-split-assignment.md)
 
 use super::super::{
     jobs::{JobKey, Request, Running, SplitJob, SplitJobId, SplitJobKind, Work},

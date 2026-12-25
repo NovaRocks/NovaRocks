@@ -24,6 +24,9 @@ catalogs = ["ice_rest"]
 [case_conditions.cte_recursive]
 sequential_reason = { kind = "cluster", detail = "Concurrent recursive CTE planning can interfere on the same frontend." }
 
+[case_conditions.cte_unused_reference_dist]
+real_backends = 3
+
 [functional]
 primary = "cte"
 

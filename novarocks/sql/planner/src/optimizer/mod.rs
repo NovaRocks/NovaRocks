@@ -27,6 +27,7 @@ pub(crate) mod estimate;
 pub(crate) mod extract;
 pub(crate) mod hash_join_key;
 pub(crate) mod join_graph;
+pub(crate) mod join_projection;
 pub(crate) mod join_reorder;
 pub(crate) mod logical_props;
 pub(crate) mod memo;
@@ -94,6 +95,7 @@ const OPTIMIZE_TIMEOUT: Duration = Duration::from_secs(30);
 /// argument.
 pub(crate) struct OptimizerEnvironment<'a> {
     settings: &'a options::SessionOptimizerSettings,
+    workers: options::OptimizerWorkerCount,
     control: &'a dyn PureCompileControl,
 
     function_catalog: Arc<dyn crate::compiler::SqlFunctionCatalog>,
@@ -106,7 +108,7 @@ pub(crate) struct OptimizerEnvironment<'a> {
 impl<'a> OptimizerEnvironment<'a> {
     pub(crate) fn new(
         settings: &'a options::SessionOptimizerSettings,
-
+        workers: options::OptimizerWorkerCount,
         function_catalog: Arc<dyn crate::compiler::SqlFunctionCatalog>,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
         decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
@@ -114,7 +116,7 @@ impl<'a> OptimizerEnvironment<'a> {
     ) -> Self {
         Self {
             settings,
-
+            workers,
             function_catalog,
             sealed_functions,
             decimal_overflow_policy,
@@ -226,6 +228,7 @@ pub(crate) fn optimize_with_test_table_statistics(
         PhysicalPropertySet::gather(),
         OptimizerEnvironment::new(
             &settings,
+            options::OptimizerWorkerCount::UNKNOWN,
             std::sync::Arc::new(installation.metadata().clone()),
             installation.clone(),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
@@ -262,6 +265,7 @@ pub(crate) fn optimize_with_root_distribution_and_test_table_statistics(
         root_required,
         OptimizerEnvironment::new(
             &settings,
+            options::OptimizerWorkerCount::UNKNOWN,
             std::sync::Arc::new(installation.metadata().clone()),
             installation.clone(),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
@@ -282,7 +286,7 @@ fn optimize_with_root_property(
 ) -> Result<OptimizedOperatorNode, SqlCompileError> {
     let OptimizerEnvironment {
         settings: session_settings,
-
+        workers,
         function_catalog,
         sealed_functions,
         decimal_overflow_policy,
@@ -307,7 +311,7 @@ fn optimize_with_root_property(
     // 1. Query logical rewrite pipeline. The ordered stages preserve the
     //    legacy-safe sequence: pushdown → join reorder → pushdown →
     //    aggregate pushdown → column pruning.
-    let options = options::OptimizerOptions::from_session(session_settings);
+    let options = options::OptimizerOptions::from_session(session_settings, workers);
     let mut rewrite_ctx = rewrite::context::RewriteContext::for_query_with_settings(
         session_settings.clone(),
         decimal_overflow_policy,
@@ -322,6 +326,13 @@ fn optimize_with_root_property(
     rewrite_ctx.set_function_catalog(Arc::clone(&function_catalog));
     rewrite_ctx.set_sealed_functions(Arc::clone(&sealed_functions));
     scalar_arena.bind_effect_environment(Arc::clone(&function_catalog), control)?;
+
+    // A CTE read once is planned like a derived table. Inline it before the
+    // rules run, so they see the joins and scans of its definition.
+    let cte_ctx = cte_rewrite::collect_cte_counts(&plan_expr, control)?;
+    let plan_expr =
+        cte_rewrite::inline_single_use_ctes(plan_expr, &cte_ctx, &mut scalar_arena, control)?;
+
     let arena = Rc::new(RefCell::new(scalar_arena));
     rewrite_ctx.set_scalar_arena(Rc::clone(&arena));
     let rewritten_expr =

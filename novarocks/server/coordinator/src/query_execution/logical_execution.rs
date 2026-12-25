@@ -63,7 +63,7 @@ pub(crate) trait LogicalExecutionLauncher: Send + Sync + 'static {
         #[cfg(novarocks_dev_controls)] observation: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>;
+    ) -> Result<(), QueryExecutionError>;
 
     fn start_computation_in(
         &self,
@@ -75,7 +75,7 @@ pub(crate) trait LogicalExecutionLauncher: Send + Sync + 'static {
         #[cfg(novarocks_dev_controls)] observation: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>;
+    ) -> Result<(), QueryExecutionError>;
 }
 
 /// Bind a client identity only to diagnostics; the original runtime remains
@@ -127,7 +127,7 @@ impl LogicalExecutionLauncher for ClientStatementExecutionTrace {
         #[cfg(novarocks_dev_controls)] observation: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
+    ) -> Result<(), QueryExecutionError> {
         self.inner.start_read_in(
             read,
             owner,
@@ -149,7 +149,7 @@ impl LogicalExecutionLauncher for ClientStatementExecutionTrace {
         #[cfg(novarocks_dev_controls)] observation: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
+    ) -> Result<(), QueryExecutionError> {
         self.inner.start_computation_in(
             computation,
             owner,
@@ -465,9 +465,12 @@ impl PreparedLogicalComputation {
         attempts: impl novarocks_query::api::AttemptPreparationPort,
         capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     ) -> Result<novarocks_query::api::QueryExecutionRequest, QueryExecutionError> {
-        novarocks_query::api::QueryExecutionRequest::bind(self.description, attempts)
-            .with_result_capacity(capacity.clone())?
-            .with_internal_consumer(self.consumer)
+        Ok(
+            novarocks_query::api::QueryExecutionRequest::bind(self.description, attempts)
+                .with_result_capacity(capacity.clone())?
+                .with_internal_consumer(self.consumer)?
+                .with_logical_runtime(super::logical_execution_test_profile::uninstalled_runtime()),
+        )
     }
 }
 

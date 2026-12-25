@@ -14,253 +14,246 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-use super::*;
-use crate::exec::chunk::Chunk;
-use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-use crate::exec::pipeline::driver::{Driver, DriverState};
-use crate::exec::pipeline::operator_exit::test_support::{ExitProbe, poll_driver_exit};
-use crate::runtime::task::io::{
-    RootFailureObservation, RootInputAuthority, RootInputPermit, RootResultWriteSpec, TaskIoError,
-    TaskIoErrorKind, TaskIoOperation,
-};
-use arrow::array::Int32Array;
-use arrow::datatypes::DataType;
-use novarocks_execution_types::TaskIdentity;
-use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-use novarocks_local_program::SlotId;
-use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
-use std::sync::Mutex;
-use std::sync::atomic::AtomicUsize;
-use std::task::Waker;
-use std::time::Duration;
+//! These tests drive the Sink through the private operator interface with a
+//! scripted host writer. The real writer has its own public tests.
 
-struct Session {
-    spec: RootResultWriteSpec,
-    authority: RootInputAuthority,
-    input: Mutex<Option<RootResultInput>>,
-    state: Mutex<RootProducerState>,
-    exited: AtomicBool,
-    exit_waker: Mutex<Option<Waker>>,
-    finishes: AtomicUsize,
-    acquisitions: AtomicUsize,
-    input_backing: Arc<Mutex<Option<std::sync::Weak<Int32Array>>>>,
-    released_live_backing: Arc<AtomicBool>,
-    panic_in_state: AtomicBool,
-    panic_in_submit: AtomicBool,
-    reject_before_take: Mutex<Option<TaskIoError>>,
-    error_after_take: Mutex<Option<TaskIoError>>,
-    stop_race: AtomicUsize,
+use super::*;
+use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
+use crate::exec::pipeline::{
+    driver::Driver,
+    global_driver_executor::{DriverGroupCompletion, DriverRunner, GlobalDriverExecutor},
+    task_context::TaskContext,
+};
+use crate::runtime::observable::Observable;
+use crate::runtime::runtime_state::RuntimeState;
+use crate::runtime::task::TaskCancelDetail;
+use crate::runtime::task_control::{TaskExecutionControl, test_support::DeferredOwner};
+use arrow::array::{ArrayRef, Int32Array};
+use arrow::datatypes::DataType;
+use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection, FailureReason};
+use novarocks_local_program::SlotId;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+};
+use std::time::{Duration, Instant};
+
+#[derive(Default)]
+struct Switches {
+    /// No segment fits: the gate and encoding both wait for the host.
+    full: AtomicBool,
+    /// Only the segment that carries the End does not fit.
+    end_full: AtomicBool,
+    /// The memory pool admits no new input.
+    restricted: AtomicBool,
+    /// Reads closed.
+    closed: AtomicBool,
+    /// The writer call itself observes the stop.
+    raced_stop: AtomicBool,
+    /// Room appears after the next full answer was sampled.
+    room_before_park: AtomicBool,
+    panic: AtomicBool,
 }
-impl Session {
-    fn new() -> Arc<Self> {
-        let spec = RootResultWriteSpec {
-            task: TaskIdentity::new(
-                QueryExecutionId::new(QueryId::new(51, 52), AttemptId::new(1).unwrap()).unwrap(),
-                StageId::new(1).unwrap(),
-                TaskId::new(1).unwrap(),
-                novarocks_cluster_types::testkit::worker_process_id(),
-            ),
-            contract: Arc::new(RootOutputContract::new(
-                RootProfileId::V1,
-                FrozenRootOutput::CountOnly,
-            )),
-        };
+
+/// The host behind one scripted writer.
+struct Host {
+    writable: Arc<Observable>,
+    switches: Switches,
+    failure: Mutex<Option<ExecutionFailure>>,
+    /// Encoding turns each batch needs before its last one.
+    turns: usize,
+    turn_time: Duration,
+    accepted: Mutex<Vec<usize>>,
+    started: AtomicUsize,
+    advances: AtomicUsize,
+    completed: AtomicUsize,
+    stopped: AtomicUsize,
+}
+impl Host {
+    fn with_turns(turns: usize, turn_time: Duration) -> Arc<Self> {
         Arc::new(Self {
-            authority: RootInputAuthority::new(
-                &spec,
-                Arc::new(crate::runtime::execution_health::ExecutionHealth::new()),
-            ),
-            spec,
-            input: Mutex::new(None),
-            state: Mutex::new(RootProducerState::Accepting),
-            exited: AtomicBool::new(false),
-            exit_waker: Mutex::new(None),
-            finishes: AtomicUsize::new(0),
-            acquisitions: AtomicUsize::new(0),
-            input_backing: Arc::new(Mutex::new(None)),
-            released_live_backing: Arc::new(AtomicBool::new(false)),
-            panic_in_state: AtomicBool::new(false),
-            panic_in_submit: AtomicBool::new(false),
-            reject_before_take: Mutex::new(None),
-            error_after_take: Mutex::new(None),
-            stop_race: AtomicUsize::new(0),
+            writable: Arc::new(Observable::new()),
+            switches: Switches::default(),
+            failure: Mutex::default(),
+            turns,
+            turn_time,
+            accepted: Mutex::default(),
+            started: AtomicUsize::new(0),
+            advances: AtomicUsize::new(0),
+            completed: AtomicUsize::new(0),
+            stopped: AtomicUsize::new(0),
         })
     }
-    fn observe_backing(session: &Arc<Self>) {
-        let weak = Arc::downgrade(session);
-        session
-            .authority
-            .observable()
-            .try_add_observer(Arc::new(move || {
-                if let Some(session) = weak.upgrade()
-                    && session.authority.is_available()
-                    && session
-                        .input_backing
-                        .lock()
-                        .unwrap()
-                        .as_ref()
-                        .and_then(std::sync::Weak::upgrade)
-                        .is_some()
-                {
-                    session.released_live_backing.store(true, Ordering::SeqCst);
-                }
-            }))
-            .unwrap();
+    fn new() -> Arc<Self> {
+        Self::with_turns(0, Duration::ZERO)
     }
-    fn position_held(&self) -> bool {
-        self.authority.input_exit_progress()
-            != crate::runtime::task::io::RootWorkExitProgress::Exited
+    fn factory(self: &Arc<Self>) -> RootResultSinkOperatorFactory {
+        RootResultSinkOperatorFactory::try_new(
+            Box::new(Writer {
+                host: Arc::clone(self),
+                input: None,
+                turns: 0,
+                finishing: false,
+                ended: false,
+            }),
+            1,
+        )
+        .unwrap()
     }
-    fn complete_input(&self) {
-        let input = self.input.lock().unwrap().take();
-        if let Some(input) = input {
-            let (chunk, mut permit) = input.into_cleanup_parts();
-            drop(chunk);
-            assert_eq!(
-                permit.retire(),
-                crate::runtime::task::io::RootWorkExitProgress::Exited
-            );
+    fn sink(self: &Arc<Self>) -> Box<dyn Operator> {
+        self.factory().create(1, 0)
+    }
+    fn make_room(&self) {
+        self.switches.full.store(false, Ordering::SeqCst);
+        self.switches.restricted.store(false, Ordering::SeqCst);
+        self.writable.notify_observers();
+    }
+    fn accepted_rows(&self) -> usize {
+        self.accepted.lock().unwrap().iter().sum()
+    }
+    fn completed(&self) -> usize {
+        self.completed.load(Ordering::SeqCst)
+    }
+    fn stopped(&self) -> usize {
+        self.stopped.load(Ordering::SeqCst)
+    }
+    fn check_stop(&self) -> ExecutionResult<bool> {
+        if self.switches.raced_stop.load(Ordering::SeqCst) {
+            return Err(ExecutionFailure::from_domain(RacedStop));
         }
+        Ok(self.switches.closed.load(Ordering::SeqCst))
     }
-    fn fail(&self, owner: &crate::runtime::runtime_state::RuntimeErrorState) {
-        let original: crate::runtime::task::ExecutionFailure =
-            novarocks_functions::KernelFailure::Internal(
-                novarocks_functions::KernelDiagnostic::new("root producer failed"),
-            )
-            .into();
-        let observation = RootFailureObservation::from_failure(&original);
-        *self.state.lock().unwrap() = RootProducerState::Failed(observation);
-        owner.set_error(original);
-        self.writable_observable().notify_observers();
-    }
-    fn stop_at(&self, point: usize) -> Result<(), TaskIoError> {
-        if self
-            .stop_race
-            .compare_exchange(point, 0, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
-        {
-            *self.state.lock().unwrap() = RootProducerState::AwaitTerminalControl;
-            return Err(TaskIoError::from_domain(
-                TaskIoOperation::ResultWrite,
-                TaskIoErrorKind::Cancelled,
-                RootRaceStop,
-            ));
+    /// The writable generation to wait on, when `switch` is set.
+    fn blocked(&self, switch: &AtomicBool) -> Option<u64> {
+        let seen = self.writable.generation();
+        let blocked = switch.load(Ordering::SeqCst);
+        if blocked && self.switches.room_before_park.swap(false, Ordering::SeqCst) {
+            self.make_room();
         }
-        Ok(())
-    }
-    fn actual_exit(&self) {
-        self.complete_input();
-        let mut state = self.state.lock().unwrap();
-        if !matches!(
-            *state,
-            RootProducerState::Failed(_) | RootProducerState::AwaitTerminalControl
-        ) {
-            *state = RootProducerState::NodeExecutionHeld;
-        }
-        drop(state);
-        self.exited.store(true, Ordering::Release);
-        let wake = self.exit_waker.lock().unwrap().clone();
-        if let Some(wake) = wake {
-            wake.wake();
-        }
-        self.writable_observable().notify_observers();
+        blocked.then_some(seen)
     }
 }
-impl RootResultSession for Session {
-    fn spec(&self) -> &RootResultWriteSpec {
-        &self.spec
+
+struct Writer {
+    host: Arc<Host>,
+    input: Option<Chunk>,
+    turns: usize,
+    finishing: bool,
+    ended: bool,
+}
+impl RootResultWriter for Writer {
+    fn start(&mut self) {
+        self.host.started.fetch_add(1, Ordering::SeqCst);
     }
-    fn try_acquire_input(&self) -> Result<RootInputAdmission, TaskIoError> {
-        self.acquisitions.fetch_add(1, Ordering::AcqRel);
-        self.stop_at(1)?;
-        self.authority.try_acquire()
+    fn gate(&mut self) -> ExecutionResult<RootInputGate> {
+        if self.host.check_stop()? {
+            return Ok(RootInputGate::Closed);
+        }
+        if let Some(seen) = self.host.blocked(&self.host.switches.full) {
+            return Ok(RootInputGate::Full(seen));
+        }
+        if let Some(seen) = self.host.blocked(&self.host.switches.restricted) {
+            return Ok(RootInputGate::Restricted(seen));
+        }
+        Ok(RootInputGate::Open)
     }
-    fn writable_observable(&self) -> Arc<Observable> {
-        self.authority.observable()
-    }
-    fn submit_input(&self, submitted: &mut Option<RootResultInput>) -> Result<(), TaskIoError> {
-        assert!(
-            !self.panic_in_submit.load(Ordering::SeqCst),
-            "host entry panic before inspection"
-        );
-        let original = submitted
-            .as_ref()
-            .expect("the caller retains its original slot");
-        if !self.authority.owns_original(original.permit()) {
-            return Err(TaskIoError::new(
-                TaskIoOperation::ResultWrite,
-                TaskIoErrorKind::InvalidResponse,
-                "foreign root input grant",
-            ));
-        }
-        self.stop_at(2)?;
-        if let Some(error) = self.reject_before_take.lock().unwrap().as_ref() {
-            return Err(error.clone());
-        }
-        let mut input = self.input.lock().unwrap();
-        assert!(input.is_none());
-        *input = submitted.take();
-        drop(input);
-        self.stop_at(3)?;
-        // Like a host's metadata wake, this failure happens after transfer.
-        if let Some(error) = self.error_after_take.lock().unwrap().as_ref() {
-            return Err(error.clone());
-        }
+    fn accept(&mut self, input: Chunk) -> ExecutionResult<()> {
+        assert!(self.input.is_none(), "one batch at a time");
+        self.host.accepted.lock().unwrap().push(input.len());
+        self.input = Some(input);
+        self.turns = self.host.turns;
         Ok(())
     }
-    fn finish_input(&self) -> Result<(), TaskIoError> {
-        self.finishes.fetch_add(1, Ordering::SeqCst);
-        self.stop_at(4)?;
-        *self.state.lock().unwrap() = RootProducerState::Finishing;
-        Ok(())
-    }
-    fn producer_state(&self) -> RootProducerState {
+    fn advance(&mut self) -> ExecutionResult<RootWriterStep> {
+        self.host.advances.fetch_add(1, Ordering::SeqCst);
+        if self.host.check_stop()? {
+            return Ok(RootWriterStep::Closed);
+        }
+        if let Some(failure) = self.host.failure.lock().unwrap().take() {
+            return Err(failure);
+        }
         assert!(
-            !self.panic_in_state.load(Ordering::SeqCst),
-            "host state panic"
+            !self.host.switches.panic.swap(false, Ordering::SeqCst),
+            "scripted encoder panic"
         );
-        self.state.lock().unwrap().clone()
+        if let Some(seen) = self.host.blocked(&self.host.switches.full) {
+            return Ok(RootWriterStep::Full(seen));
+        }
+        if self.input.is_some() {
+            if self.turns != 0 {
+                self.turns -= 1;
+                std::thread::sleep(self.host.turn_time);
+                return Ok(RootWriterStep::Progress);
+            }
+            self.input = None;
+            return Ok(RootWriterStep::InputDone);
+        }
+        assert!(self.finishing, "nothing to encode");
+        self.ended = true;
+        self.host.completed.fetch_add(1, Ordering::SeqCst);
+        Ok(RootWriterStep::Complete)
     }
-    fn poll_producer_exit(&self, waker: &Waker) -> Poll<()> {
-        self.exit_waker.lock().unwrap().replace(waker.clone());
-        if self.exited.load(Ordering::Acquire) {
-            Poll::Ready(())
-        } else {
-            Poll::Pending
+    fn finish(&mut self) {
+        self.finishing = true;
+        if self.host.switches.end_full.load(Ordering::SeqCst) {
+            self.host.switches.full.store(true, Ordering::SeqCst);
         }
     }
-    fn abort(&self, _reason: ResultAbort) {
-        self.authority.close();
+    fn stop(&mut self) {
+        if !std::mem::replace(&mut self.ended, true) {
+            self.host.stopped.fetch_add(1, Ordering::SeqCst);
+        }
+        self.input = None;
+    }
+    fn writable(&self) -> Arc<Observable> {
+        Arc::clone(&self.host.writable)
     }
 }
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 #[derive(Debug)]
-struct RootRaceStop;
-impl std::fmt::Display for RootRaceStop {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("root host observed its closed producer")
+struct RacedStop;
+impl std::fmt::Display for RacedStop {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the host observed its closed reads")
     }
 }
-impl std::error::Error for RootRaceStop {}
-impl novarocks_failure_types::FailureProjection for RootRaceStop {
-    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        novarocks_failure_types::FailureFact::stop_observation(
+impl std::error::Error for RacedStop {}
+impl FailureProjection for RacedStop {
+    fn failure_fact(&self) -> FailureFact {
+        FailureFact::stop_observation(
             crate::runtime::task::ExecutionReason::TaskControlObservedStop.reason(),
         )
     }
 }
-fn factory(session: &Arc<Session>, dop: i32) -> RootResultSinkOperatorFactory {
-    let factory = RootResultSinkOperatorFactory::try_new(
-        Arc::clone(session) as Arc<dyn RootResultSession>,
-        dop,
-    )
-    .unwrap();
-    factory.bind_pipeline_dop(dop).unwrap();
-    factory
+
+fn chunk_of(array: ArrayRef) -> Chunk {
+    let schema = Arc::new(
+        ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
+            SlotId::new(1),
+            arrow::datatypes::Field::new("value", DataType::Int32, false),
+            None,
+            None,
+        )])
+        .unwrap(),
+    );
+    let batch =
+        arrow::record_batch::RecordBatch::try_new(schema.arrow_schema_ref(), vec![array]).unwrap();
+    Chunk::new_with_chunk_schema(batch, schema)
 }
-fn with_context<T>(
-    action: impl FnOnce(&mut DriverStep<'_>) -> ExecutionResult<T>,
-) -> ExecutionResult<T> {
-    let control = crate::runtime::runtime_state::RuntimeErrorState::default();
+fn chunk(rows: i32) -> Chunk {
+    chunk_of(Arc::new(Int32Array::from_iter_values(0..rows)))
+}
+fn exhausted() -> ExecutionFailure {
+    novarocks_functions::KernelFailure::ResourceExhausted.into()
+}
+
+fn with_step<T>(state: &RuntimeState, action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
+    let control = state.error_state();
     let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     action(&mut DriverStep::new(
         &control,
@@ -268,310 +261,39 @@ fn with_context<T>(
         &mut novarocks_value_arrays::decode::ValueConversionContext::default(),
     ))
 }
-fn reserve(operator: &mut Box<dyn Operator>) -> ExecutionResult<UpstreamPull> {
-    operator.activate(&RuntimeState::default())?;
-    with_context(|ctx| operator.as_mut().reserve_upstream(ctx))
+fn reserve(sink: &mut Box<dyn Operator>, state: &RuntimeState) -> UpstreamPull {
+    with_step(state, |ctx| sink.reserve_upstream(ctx)).unwrap()
 }
-fn grant(operator: &mut Box<dyn Operator>) -> RootInputPermit {
-    match reserve(operator).unwrap() {
-        UpstreamPull::Root(grant) => grant,
-        _ => panic!("expected pre-pull grant"),
-    }
+fn push(sink: &mut Box<dyn Operator>, state: &RuntimeState, input: Chunk) -> InputResult {
+    with_step(state, |ctx| sink.try_push(ctx, RawInput::for_test(input)))
 }
-fn submit(
-    operator: &mut Box<dyn Operator>,
-    chunk: Chunk,
-    grant: RootInputPermit,
-) -> ExecutionResult<StepResult> {
-    with_context(|ctx| {
-        let step = operator.as_mut();
-        match step.try_push(ctx, RawInput::covered_for_test(chunk, grant)) {
-            InputResult::Accepted(result) => {
-                result?;
-            }
-            InputResult::Rejected { failure, .. } => return Err(failure),
-            InputResult::Deferred { .. } => panic!("precovered input was not accepted"),
-        }
-        step.drive(ctx)
-    })
-}
-fn finish(operator: &mut Box<dyn Operator>) -> ExecutionResult<StepResult> {
-    operator.activate(&RuntimeState::default())?;
-    with_context(|ctx| {
-        let step = operator.as_mut();
-        step.finish(ctx)?;
-        step.drive(ctx)
-    })
-}
-fn pending_exit(operator: &mut Box<dyn Operator>) -> bool {
-    match ExitProbe::new().poll(operator.as_mut()) {
-        Poll::Pending => true,
-        Poll::Ready(result) => {
-            result.unwrap();
-            false
-        }
-    }
-}
-fn cancel(operator: &mut Box<dyn Operator>) {
-    operator.begin_exit(ExitReason::Canceled).unwrap();
-}
-
-#[test]
-fn one_pre_pull_position_is_held_through_actual_input_exit() {
-    let session = Session::new();
-    let factory = factory(&session, 1);
-    let mut first = factory.create(1, 0);
-    let first_grant = grant(&mut first);
-    assert!(matches!(
-        reserve(&mut first).unwrap(),
-        UpstreamPull::Wait(_)
-    ));
-    assert!(session.position_held());
-    drop(first_grant);
-    let second_grant = grant(&mut first);
-    submit(&mut first, Chunk::default(), second_grant).unwrap();
-    assert!(
-        matches!(reserve(&mut first).unwrap(), UpstreamPull::Wait(_)),
-        "submitted input still owns its unique position"
-    );
-    session.complete_input();
-    drop(grant(&mut first));
-    assert!(matches!(
-        finish(&mut first).unwrap().next,
-        NextStep::Wait(_)
-    ));
-    assert_eq!(session.finishes.load(Ordering::SeqCst), 1);
-    first.begin_exit(ExitReason::Finished).unwrap();
-    assert!(pending_exit(&mut first));
-    session.actual_exit();
-    assert!(!pending_exit(&mut first));
-    assert!(!session.position_held());
-}
-#[test]
-fn root_push_cannot_acquire_a_grant_after_materialization() {
-    let session = Session::new();
-    let factory = factory(&session, 1);
-    let mut sink = factory.create(1, 0);
-    sink.activate(&RuntimeState::default()).unwrap();
-    let result = with_context(|ctx| {
-        Ok(sink
-            .as_mut()
-            .try_push(ctx, RawInput::for_test(Chunk::default())))
-    })
-    .unwrap();
-    assert!(matches!(result, InputResult::Rejected { .. }));
-    assert!(!session.position_held());
-}
-#[test]
-fn one_root_driver_finishes_once_and_releases_the_unused_position() {
-    let session = Session::new();
-    let factory = factory(&session, 1);
-    let mut sink = factory.create(1, 0);
-    drop(grant(&mut sink));
-    assert!(matches!(finish(&mut sink).unwrap().next, NextStep::Wait(_)));
-    assert_eq!(session.finishes.load(Ordering::SeqCst), 1);
-    sink.begin_exit(ExitReason::Finished).unwrap();
-    assert!(!session.position_held());
-    session.actual_exit();
-    assert!(!pending_exit(&mut sink));
-}
-#[test]
-fn root_driver_uses_real_scheduler_through_full_finish_and_actual_exit() {
-    use crate::exec::pipeline::{
-        global_driver_executor::{DriverGroupCompletion, DriverRunner, GlobalDriverExecutor},
-        task_context::TaskContext,
+fn accept(sink: &mut Box<dyn Operator>, state: &RuntimeState, input: Chunk) {
+    let InputResult::Accepted(step) = push(sink, state, input) else {
+        panic!("an idle Sink takes one batch");
     };
-    struct FiniteSource {
-        session: Arc<Session>,
-        pulls: Arc<AtomicUsize>,
-    }
-    impl OperatorLifecycle for FiniteSource {
-        fn name(&self) -> &str {
-            "ROOT_SCHEDULER_SOURCE"
-        }
-    }
-    impl StepOperator for FiniteSource {
-        fn try_push(&mut self, _: &mut DriverStep<'_>, _: RawInput) -> InputResult {
-            panic!("source does not accept input")
-        }
-        fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-            assert!(
-                !self.session.authority.is_available(),
-                "pre-pull coverage precedes work"
-            );
-            self.pulls.fetch_add(1, Ordering::AcqRel);
-            Ok(StepResult::new(
-                Some(Chunk::default()),
-                NextStep::Finished,
-                0,
-            ))
-        }
-        fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
-            Ok(())
-        }
-    }
-    struct ExitGuard(Arc<Session>);
-    impl Drop for ExitGuard {
-        fn drop(&mut self) {
-            self.0.actual_exit();
-        }
-    }
-    fn await_fact(mut fact: impl FnMut() -> bool) {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !fact() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "root scheduler phase did not progress"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
-    let executor = GlobalDriverExecutor::new(1);
-    let session = Session::new();
-    let _exit = ExitGuard(session.clone());
-    let root_factory = factory(&session, 1);
-    let pulls = Arc::new(AtomicUsize::new(0));
-    let runtime = Arc::new(RuntimeState::default());
-    let task_key = (61_001, 61_002);
-    let context = Arc::new(TaskContext::new(
-        None,
-        runtime.clone(),
-        Some(task_key),
-        None,
-        None,
-    ));
-    let completion = DriverGroupCompletion::new(1, runtime.error_state());
-    let event = session.authority.observable();
-    let host = event.try_subscribe(Arc::new(|| {})).unwrap();
-    let held = match session.try_acquire_input().unwrap() {
-        RootInputAdmission::Granted(permit) => permit,
-        RootInputAdmission::Blocked | RootInputAdmission::PoolBlocked => {
-            panic!("initial overlap is available")
-        }
-    };
-    let tasks = (0..1)
-        .map(|id| {
-            DriverRunner::new(
-                Driver::new(
-                    id,
-                    vec![
-                        Box::new(FiniteSource {
-                            session: session.clone(),
-                            pulls: pulls.clone(),
-                        }),
-                        root_factory.create(1, id),
-                    ],
-                    None,
-                    vec![],
-                    runtime.clone(),
-                    Some(task_key),
-                ),
-                completion.clone(),
-                context.clone(),
-                Duration::from_millis(10),
-            )
-        })
-        .collect();
-    executor.submit_all(tasks);
-    await_fact(|| session.acquisitions.load(Ordering::Acquire) >= 2);
-    assert_eq!(pulls.load(Ordering::Acquire), 0);
-    assert!(completion.conclusion().is_none());
-    // The bounded issuer has exactly one control registration per live
-    // driver, plus this host. Data parking reuses that same cover.
-    let spare: Vec<_> = (0..1)
-        .map(|_| event.try_subscribe(Arc::new(|| {})).unwrap())
-        .collect();
-    assert!(matches!(
-        event.try_subscribe(Arc::new(|| {})),
-        Err(crate::runtime::observable::ObservableCapacityError::CapacityExceeded)
-    ));
-    drop(spare);
-    drop(held);
-    await_fact(|| {
-        session.complete_input();
-        assert!(completion.conclusion().is_none());
-        session.finishes.load(Ordering::Acquire) == 1
-    });
-    session.complete_input();
-    assert_eq!(pulls.load(Ordering::Acquire), 1);
-    assert!(!session.position_held());
-    assert!(completion.stopped_fact().is_none());
-    *session.state.lock().unwrap() = RootProducerState::NodeExecutionHeld;
-    event.notify_observers();
-    // ContextHeld closes data flow, but the physical owner is still live.
-    std::thread::sleep(Duration::from_millis(20));
-    assert!(completion.stopped_fact().is_none());
-    session.actual_exit();
-    await_fact(|| completion.stopped_fact().is_some());
-    assert_eq!(completion.stopped_fact().unwrap().conclusion(), Ok(()));
-    assert_eq!(session.finishes.load(Ordering::Acquire), 1);
-    executor.shutdown().unwrap();
-    // Retirement also returns every scoped slot to the exact issuer.
-    drop(host);
-    let retired: Vec<_> = (0..3)
-        .map(|_| event.try_subscribe(Arc::new(|| {})).unwrap())
-        .collect();
-    drop(retired);
+    assert_eq!(step.unwrap().committed_rows, 0, "taken, not yet encoded");
+}
+fn drive(sink: &mut Box<dyn Operator>, state: &RuntimeState) -> ExecutionResult<StepResult> {
+    with_step(state, |ctx| sink.drive(ctx))
 }
 
-#[test]
-fn cancellation_and_logical_failure_keep_the_exit_pending_until_actual_exit() {
-    let session = Session::new();
-    let factory = factory(&session, 1);
-    let mut sink = factory.create(1, 0);
-    let original = grant(&mut sink);
-    submit(&mut sink, Chunk::default(), original).unwrap();
-    let error = with_context(|ctx| {
-        session.fail(ctx.failure_port());
-        sink.as_mut().poll_control(ctx)
-    })
-    .unwrap_err();
-    assert!(error.detail().contains("root producer failed"));
-    cancel(&mut sink);
-    assert!(pending_exit(&mut sink));
-    assert!(
-        session.position_held(),
-        "logical failure did not drop the host input"
-    );
-    session.actual_exit();
-    assert!(!pending_exit(&mut sink));
-    assert!(!session.position_held());
-}
-
-fn delayed_root_fixture() -> (
-    Arc<Session>,
-    RootResultSinkOperatorFactory,
-    RuntimeState,
-    Arc<crate::runtime::task_control::test_support::DeferredOwner>,
-    Arc<crate::runtime::task_control::TaskExecutionControl>,
-) {
-    use novarocks_execution_types::TaskFailurePhase;
-    let owner = crate::runtime::task_control::test_support::DeferredOwner::new();
-    let control = Arc::new(owner.view(TaskFailurePhase::Execution));
+/// A Task whose accepted conclusion lags its proposals.
+fn deferred_task() -> (RuntimeState, Arc<DeferredOwner>, Arc<TaskExecutionControl>) {
+    let owner = DeferredOwner::new();
+    let control = Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Execution));
     let state = RuntimeState::new(
         None,
         None,
         None,
         None,
         None,
-        Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
-            control.clone(),
-        )),
+        Arc::new(RuntimeErrorState::for_task(control.clone())),
     );
-    let mut session = Session::new();
-    let original = Arc::get_mut(&mut session).unwrap();
-    original.spec.task = control.identity();
-    original.authority = RootInputAuthority::new(
-        &original.spec,
-        Arc::new(crate::runtime::execution_health::ExecutionHealth::new()),
-    );
-    let factory = factory(&session, 1);
-    (session, factory, state, owner, control)
+    (state, owner, control)
 }
-
-fn owner_wait(next: NextStep, state: &RuntimeState) -> WaitFact {
+fn task_stop_wait(next: NextStep, state: &RuntimeState) -> WaitFact {
     let NextStep::Wait(wait) = next else {
-        panic!("the original owner's publication must remain pending");
+        panic!("a closed Root waits for its Task");
     };
     assert_eq!(wait.reason, WaitReason::Dependency);
     assert!(Arc::ptr_eq(
@@ -584,1115 +306,441 @@ fn owner_wait(next: NextStep, state: &RuntimeState) -> WaitFact {
 }
 
 #[test]
-fn every_root_entry_waits_for_the_real_task_failure_before_publication() {
-    #[derive(Clone, Copy, Debug)]
-    enum Entry {
-        Activate,
-        Control,
-        Reserve,
-        Push,
-        Drive,
-        Finish,
-        FinishStep,
-    }
-    for failed_metadata in [false, true] {
-        for entry in [
-            Entry::Activate,
-            Entry::Control,
-            Entry::Reserve,
-            Entry::Push,
-            Entry::Drive,
-            Entry::Finish,
-            Entry::FinishStep,
-        ] {
-            let (session, factory, state, owner, control) = delayed_root_fixture();
-            let mut sink = factory.create(1, 0);
-            sink.bind_runtime_state(&state).unwrap();
-            if !matches!(entry, Entry::Activate) {
-                sink.activate(&state).unwrap();
-            }
-            let permit = matches!(entry, Entry::Push).then(|| {
-                input_exit_context(&state, |ctx| match sink.reserve_upstream(ctx).unwrap() {
-                    UpstreamPull::Root(permit) => permit,
-                    _ => panic!("the original finite input position is available"),
-                })
-            });
-            if matches!(entry, Entry::FinishStep) {
-                input_exit_context(&state, |ctx| sink.finish(ctx)).unwrap();
-            }
-            let original: crate::runtime::task::ExecutionFailure =
-                novarocks_functions::KernelFailure::ResourceExhausted.into();
-            *session.state.lock().unwrap() = if failed_metadata {
-                RootProducerState::Failed(RootFailureObservation::from_failure(&original))
-            } else {
-                RootProducerState::AwaitTerminalControl
-            };
-            let before_acquisitions = session.acquisitions.load(Ordering::SeqCst);
-            let mut retained = None;
-            let wait = match entry {
-                Entry::Activate => {
-                    sink.activate(&state).unwrap();
-                    owner_wait(sink.initial_step(), &state)
-                }
-                Entry::Control => {
-                    assert_eq!(
-                        input_exit_context(&state, |ctx| sink.poll_control(ctx)).unwrap(),
-                        ControlStep::Active
-                    );
-                    owner_wait(sink.initial_step(), &state)
-                }
-                Entry::Reserve => {
-                    let UpstreamPull::Wait(wait) =
-                        input_exit_context(&state, |ctx| sink.reserve_upstream(ctx)).unwrap()
-                    else {
-                        panic!("failed metadata cannot acquire another Root permit");
-                    };
-                    owner_wait(NextStep::Wait(wait), &state)
-                }
-                Entry::Push => {
-                    let array: arrow::array::ArrayRef =
-                        Arc::new(Int32Array::from(vec![21, 34, 55]));
-                    let schema = Arc::new(
-                        ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
-                            SlotId::new(1),
-                            arrow::datatypes::Field::new("original", DataType::Int32, false),
-                            None,
-                            None,
-                        )])
-                        .unwrap(),
-                    );
-                    let batch = arrow::record_batch::RecordBatch::try_new(
-                        schema.arrow_schema_ref(),
-                        vec![array.clone()],
-                    )
-                    .unwrap();
-                    let chunk = Chunk::new_with_chunk_schema(batch, schema);
-                    let input = RawInput::covered_for_test(chunk, permit.unwrap());
-                    let InputResult::Deferred {
-                        input,
-                        next: AdmissionNext::Wait(wait),
-                    } = input_exit_context(&state, |ctx| sink.try_push(ctx, input))
-                    else {
-                        panic!("the caller retains the exact covered input until publication");
-                    };
-                    assert_eq!(input.rows(), 3);
-                    assert!(Arc::ptr_eq(
-                        input.original_for_test().record_batch().column(0),
-                        &array
-                    ));
-                    assert!(session.position_held());
-                    retained = Some(input);
-                    owner_wait(NextStep::Wait(wait), &state)
-                }
-                Entry::Drive | Entry::FinishStep => {
-                    let step = input_exit_context(&state, |ctx| sink.drive(ctx)).unwrap();
-                    assert!(step.output.is_none());
-                    assert_eq!(step.committed_rows, 0);
-                    owner_wait(step.next, &state)
-                }
-                Entry::Finish => {
-                    input_exit_context(&state, |ctx| sink.finish(ctx)).unwrap();
-                    owner_wait(sink.initial_step(), &state)
-                }
-            };
-            assert_eq!(session.finishes.load(Ordering::SeqCst), 0, "{entry:?}");
-            assert_eq!(
-                session.acquisitions.load(Ordering::SeqCst),
-                before_acquisitions,
-                "{entry:?}"
-            );
-            assert_eq!(owner.pending_len(), 0, "metadata submitted no new cause");
-            assert!(state.error_state().error().is_none());
-            control.report_failure(original.clone());
-            assert_eq!(owner.pending_len(), 1);
-            assert!(!wait.is_ready(), "submission is not accepted publication");
-            owner.advance_all();
-            assert!(
-                wait.is_ready(),
-                "the actual owner wakes its original waiter"
-            );
-            let observed = input_exit_context(&state, |ctx| sink.poll_control(ctx)).unwrap_err();
-            assert!(observed.same_occurrence(&original));
-            assert_eq!(owner.pending_len(), 0);
-            assert_eq!(session.finishes.load(Ordering::SeqCst), 0);
-            drop(retained);
-            cancel(&mut sink);
-            session.actual_exit();
-            assert!(!pending_exit(&mut sink));
-            assert!(!session.position_held());
-        }
-    }
-}
-
-#[test]
-fn raced_root_stop_observations_cannot_overtake_the_original_task_cause() {
-    for point in [1, 2, 3, 4] {
-        let (session, factory, state, owner, control) = delayed_root_fixture();
-        let mut sink = factory.create(1, 0);
-        sink.bind_runtime_state(&state).unwrap();
-        sink.activate(&state).unwrap();
-        if matches!(point, 2 | 3) {
-            accept_exit_input(&mut sink, &state, Chunk::default());
-        }
-        if point == 4 {
-            input_exit_context(&state, |ctx| sink.finish(ctx)).unwrap();
-        }
-        session.stop_race.store(point, Ordering::SeqCst);
-        let next = if point == 1 {
-            match input_exit_context(&state, |ctx| sink.reserve_upstream(ctx)).unwrap() {
-                UpstreamPull::Wait(wait) => NextStep::Wait(wait),
-                _ => panic!("a raced stopped acquire waits for the actual owner"),
-            }
-        } else {
-            let step = input_exit_context(&state, |ctx| sink.drive(ctx)).unwrap();
-            assert!(step.output.is_none());
-            assert_eq!(step.committed_rows, 0);
-            step.next
-        };
-        let wait = owner_wait(next, &state);
-        assert_eq!(
-            owner.pending_len(),
-            0,
-            "no unowned stop proposal was submitted"
-        );
-        assert!(state.error_state().error().is_none());
-        assert_eq!(session.input.lock().unwrap().is_some(), point == 3);
-        if matches!(point, 2 | 3) {
-            assert!(session.position_held());
-        }
-        for _ in 0..3 {
-            let step = input_exit_context(&state, |ctx| sink.drive(ctx)).unwrap();
-            assert_eq!(step.committed_rows, 0);
-            owner_wait(step.next, &state);
-        }
-        assert_eq!(
-            session.finishes.load(Ordering::SeqCst),
-            usize::from(point == 4)
-        );
-        let original: crate::runtime::task::ExecutionFailure =
-            novarocks_functions::KernelFailure::ResourceExhausted.into();
-        control.report_failure(original.clone());
-        assert_eq!(owner.pending_len(), 1);
-        owner.advance_all();
-        assert!(wait.is_ready());
-        let observed = input_exit_context(&state, |ctx| sink.drive(ctx)).unwrap_err();
-        assert!(observed.same_occurrence(&original));
-        assert_eq!(owner.pending_len(), 0);
-        cancel(&mut sink);
-        session.actual_exit();
-        assert!(!pending_exit(&mut sink));
-        assert!(!session.position_held());
-    }
-}
-#[test]
-fn an_ended_job_ends_the_sink_even_if_its_input_never_returned() {
-    let session = Session::new();
-    let factory = factory(&session, 1);
-    let mut sink = factory.create(1, 0);
-    let original = grant(&mut sink);
-    submit(&mut sink, Chunk::default(), original).unwrap();
-    cancel(&mut sink);
-    assert!(pending_exit(&mut sink));
-    // The pool reported the job's fault. The Sink adds no second report.
-    session.exited.store(true, Ordering::Release);
-    assert!(!pending_exit(&mut sink));
-    assert!(session.position_held());
-    session.complete_input();
-}
-
-#[test]
-fn root_driver_uses_an_exit_wake_independent_of_writable_position() {
-    let session = Session::new();
-    let factory = factory(&session, 1);
-    let mut first = factory.create(1, 0);
-    cancel(&mut first);
-    let probe = ExitProbe::new();
-    assert!(probe.poll(first.as_mut()).is_pending());
-    session.writable_observable().notify_observers();
-    assert_eq!(probe.wakes(), 0);
-    session.actual_exit();
-    assert_eq!(probe.wakes(), 1);
-    assert!(matches!(probe.poll(first.as_mut()), Poll::Ready(Ok(()))));
-}
-
-#[test]
-fn a_stop_during_a_normal_exit_stops_the_producer() {
-    let session = Session::new();
-    let factory = factory(&session, 1);
-    let state = RuntimeState::default();
-    let mut sink = factory.create(1, 0);
-    sink.bind_runtime_state(&state).unwrap();
-    sink.activate(&state).unwrap();
-    with_context(|ctx| sink.finish(ctx)).unwrap();
-    sink.begin_exit(ExitReason::Finished).unwrap();
-    assert!(pending_exit(&mut sink));
-    assert!(session.authority.is_available());
-    state
-        .error_state()
-        .set_error(novarocks_functions::KernelFailure::ResourceExhausted);
-    assert!(pending_exit(&mut sink));
-    assert!(!session.authority.is_available(), "the producer is told");
-    session.actual_exit();
-    assert!(!pending_exit(&mut sink));
-}
-
-#[test]
 fn driver_identity_and_frozen_dop_have_no_fallback() {
-    let session = Session::new();
-    assert!(RootResultSinkOperatorFactory::try_new(session.clone(), 0).is_err());
-    let factory = factory(&session, 1);
-    let state = RuntimeState::default();
-    let mut first = factory.create(1, 0);
-    assert!(first.activate(&state).is_ok());
-    let mut repeated = factory.create(1, 0);
-    assert!(repeated.activate(&state).is_err());
-    let mut mismatch = factory.create(2, 1);
-    assert!(mismatch.activate(&state).is_err());
-}
-#[test]
-fn root_sink_requires_the_compiled_single_driver_binding() {
-    let session = Session::new();
-    let factory = RootResultSinkOperatorFactory::try_new(session.clone(), 1).unwrap();
-    let mut unbound = factory.create(1, 0);
-    assert!(unbound.activate(&RuntimeState::default()).is_err());
+    let host = Host::new();
+    let factory = host.factory();
     factory.bind_pipeline_dop(1).unwrap();
     assert!(factory.bind_pipeline_dop(2).is_err());
-    let mut sink = factory.create(1, 0);
-    finish(&mut sink).unwrap();
-    assert_eq!(session.finishes.load(Ordering::SeqCst), 1);
-    session.actual_exit();
-}
-#[test]
-fn producer_exit_alone_cannot_replace_end_and_node_execution_handoff() {
-    let session = Session::new();
-    let factory = factory(&session, 1);
-    let mut sink = factory.create(1, 0);
-    finish(&mut sink).unwrap();
-    session.exited.store(true, Ordering::Release);
-    assert!(
-        !pending_exit(&mut sink),
-        "the actual producer exit is independent"
+    assert!(factory.create(2, 1).prepare().is_err());
+    factory.create(1, 0).prepare().unwrap();
+    let repeated = factory.create(1, 0).prepare().unwrap_err();
+    assert_eq!(
+        repeated.failure_fact(),
+        ExecutionFailure::from(RootReceiverFailure::InvalidDop).failure_fact()
     );
-    let step = with_context(|ctx| sink.as_mut().drive(ctx)).unwrap();
-    assert!(
-        matches!(step.next, NextStep::Wait(_)),
-        "End and protected context handoff are still missing"
-    );
-    assert!(matches!(step.next, NextStep::Wait(_)));
-    *session.state.lock().unwrap() = RootProducerState::NodeExecutionHeld;
-    session.writable_observable().notify_observers();
-    assert!(matches!(
-        with_context(|ctx| sink.as_mut().drive(ctx)).unwrap().next,
-        NextStep::Finished
-    ));
-}
 
-struct Source {
-    session: Arc<Session>,
-    pulls: Arc<AtomicUsize>,
-    produced: bool,
-    empty: bool,
-    fail_in_pull: bool,
-}
-impl OperatorLifecycle for Source {
-    fn name(&self) -> &str {
-        "PRE_PULL_PROOF_SOURCE"
-    }
-}
-impl crate::exec::pipeline::shape::SourceKernel for Source {
-    fn poll_output(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
-        assert!(!self.produced, "last pull is delivered only once");
-        assert!(
-            self.session.position_held(),
-            "coverage must exist before this owner can allocate its final output"
-        );
-        self.pulls.fetch_add(1, Ordering::SeqCst);
-        self.produced = true;
-        let chunk = if self.fail_in_pull {
-            let array = Arc::new(Int32Array::from(vec![1, 2, 3]));
-            *self.session.input_backing.lock().unwrap() = Some(Arc::downgrade(&array));
-            let schema = Arc::new(
-                ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
-                    SlotId::new(1),
-                    arrow::datatypes::Field::new("input", DataType::Int32, false),
-                    None,
-                    None,
-                )])
-                .unwrap(),
-            );
-            let batch =
-                arrow::record_batch::RecordBatch::try_new(schema.arrow_schema_ref(), vec![array])
-                    .unwrap();
-            let chunk = Chunk::new_with_chunk_schema(batch, schema);
-            self.session.fail(ctx.failure_port());
-            Some(chunk)
-        } else {
-            (!self.empty).then(Chunk::default)
+    let refused = Host::new();
+    for dop in [0, 2] {
+        let writer = Writer {
+            host: Arc::clone(&refused),
+            input: None,
+            turns: 0,
+            finishing: false,
+            ended: false,
         };
-        Ok(StepResult::new(chunk, NextStep::Finished, 0))
+        assert!(RootResultSinkOperatorFactory::try_new(Box::new(writer), dop).is_err());
     }
+    assert_eq!(refused.stopped(), 2, "a refused writer is stopped");
 }
+
 #[test]
-fn actual_driver_last_pull_is_precovered_and_empty_pull_returns_the_grant() {
-    for empty in [false, true] {
-        let session = Session::new();
-        let factory = factory(&session, 1);
-        let pulls = Arc::new(AtomicUsize::new(0));
-        let mut driver = Driver::new(
-            1,
-            vec![
-                Box::new(crate::exec::pipeline::shape::Source::new(Source {
-                    session: Arc::clone(&session),
-                    pulls: Arc::clone(&pulls),
-                    produced: false,
-                    empty,
-                    fail_in_pull: false,
-                })),
-                factory.create(1, 0),
-            ],
-            None,
-            Vec::new(),
-            Arc::new(RuntimeState::default()),
-            None,
-        );
-        let mut state = driver.process(Duration::from_millis(100));
-        // A None pull can make the source terminal without moving an
-        // edge. The ordinary driver yields before closing that edge.
-        if state == DriverState::Ready {
-            state = driver.process(Duration::from_millis(100));
+fn the_writer_starts_with_its_driver_even_when_no_input_ever_arrives() {
+    let state = RuntimeState::default();
+    for started in [false, true] {
+        let host = Host::new();
+        let mut sink = host.sink();
+        sink.prepare().unwrap();
+        if started {
+            sink.activate(&state).unwrap();
         }
+        // The upstream was never ready, so the sink was asked for nothing.
+        sink.begin_exit(ExitReason::Canceled).unwrap();
+        drop(sink);
         assert_eq!(
-            state,
-            DriverState::Blocked(crate::exec::pipeline::operator::BlockedReason::OutputFull)
+            host.started.load(Ordering::SeqCst),
+            usize::from(started),
+            "a refused driver never starts"
         );
-        assert_eq!(pulls.load(Ordering::SeqCst), 1);
-        assert_eq!(session.position_held(), !empty);
-        session.actual_exit();
-        assert_eq!(
-            driver.process(Duration::from_millis(100)),
-            DriverState::Finished
-        );
+        assert_eq!((host.completed(), host.stopped()), (0, 1));
     }
 }
+
 #[test]
-fn failed_last_pull_drops_real_edge_backing_before_returning_position() {
-    let session = Session::new();
-    Session::observe_backing(&session);
-    let factory = factory(&session, 1);
-    let mut driver = Driver::new(
-        1,
-        vec![
-            Box::new(crate::exec::pipeline::shape::Source::new(Source {
-                session: Arc::clone(&session),
-                pulls: Arc::new(AtomicUsize::new(0)),
-                produced: false,
-                empty: false,
-                fail_in_pull: true,
-            })),
-            factory.create(1, 0),
-        ],
-        None,
-        Vec::new(),
-        Arc::new(RuntimeState::default()),
-        None,
-    );
-    assert!(matches!(
-        driver.process(Duration::from_millis(100)),
-        DriverState::Failed(_)
-    ));
-    assert!(poll_driver_exit(&mut driver).is_pending());
-    assert!(
-        !session.released_live_backing.load(Ordering::SeqCst),
-        "input position returned before the real Arrow edge owner exited"
-    );
-    assert!(
-        session
-            .input_backing
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .upgrade()
-            .is_none()
-    );
-    assert!(!session.position_held());
-    session.actual_exit();
-    assert!(poll_driver_exit(&mut driver).is_ready());
+fn one_batch_is_encoded_before_the_next_pull_and_reports_its_rows_once() {
+    let host = Host::with_turns(1, Duration::ZERO);
+    let state = RuntimeState::default();
+    let mut sink = host.sink();
+    assert!(matches!(reserve(&mut sink, &state), UpstreamPull::Pull));
+    accept(&mut sink, &state, chunk(3));
+    assert!(matches!(reserve(&mut sink, &state), UpstreamPull::Busy));
+    let InputResult::Deferred { input, next } = push(&mut sink, &state, chunk(5)) else {
+        panic!("the caller keeps a batch that does not fit yet");
+    };
+    assert_eq!(input.rows(), 5);
+    assert!(matches!(next, AdmissionNext::ResumeExisting));
+
+    let partial = drive(&mut sink, &state).unwrap();
+    assert!(matches!(partial.next, NextStep::Runnable));
+    assert_eq!(partial.committed_rows, 0);
+    let done = drive(&mut sink, &state).unwrap();
+    assert!(matches!(done.next, NextStep::NeedInput));
+    assert_eq!(done.committed_rows, 3);
+    assert!(matches!(reserve(&mut sink, &state), UpstreamPull::Pull));
+
+    accept(&mut sink, &state, chunk(0));
+    with_step(&state, |ctx| sink.finish(ctx)).unwrap();
+    assert!(matches!(reserve(&mut sink, &state), UpstreamPull::Busy));
+    let mut rows = 0;
+    loop {
+        let step = drive(&mut sink, &state).unwrap();
+        rows += step.committed_rows;
+        match step.next {
+            NextStep::Runnable => {}
+            NextStep::Finished => break,
+            _ => panic!("an open host never parks its Sink"),
+        }
+    }
+    assert_eq!(rows, 0);
+    assert_eq!(*host.accepted.lock().unwrap(), [3, 0]);
+    sink.begin_exit(ExitReason::Finished).unwrap();
+    drop(sink);
+    assert_eq!((host.completed(), host.stopped()), (1, 0));
 }
+
 #[test]
-fn late_producer_failure_cannot_turn_pending_success_into_finished() {
-    let session = Session::new();
-    let factory = factory(&session, 1);
-    let runtime = Arc::new(RuntimeState::default());
-    let mut driver = Driver::new(
-        1,
-        vec![
-            Box::new(crate::exec::pipeline::shape::Source::new(Source {
-                session: Arc::clone(&session),
-                pulls: Arc::new(AtomicUsize::new(0)),
-                produced: false,
-                empty: false,
-                fail_in_pull: false,
-            })),
-            factory.create(1, 0),
-        ],
-        None,
-        Vec::new(),
-        runtime.clone(),
-        None,
-    );
+fn waits_name_what_is_missing_and_see_room_that_arrives_before_they_park() {
+    let host = Host::new();
+    let state = RuntimeState::default();
+    let mut sink = host.sink();
+    for (switch, reason) in [
+        (&host.switches.full, WaitReason::Output),
+        (&host.switches.restricted, WaitReason::Memory),
+    ] {
+        for before_park in [false, true] {
+            switch.store(true, Ordering::SeqCst);
+            host.switches
+                .room_before_park
+                .store(before_park, Ordering::SeqCst);
+            let UpstreamPull::Wait(wait) = reserve(&mut sink, &state) else {
+                panic!("a blocked host stops the next pull");
+            };
+            assert_eq!(wait.reason, reason);
+            assert_eq!(wait.is_ready(), before_park);
+            host.make_room();
+            assert!(wait.is_ready());
+            assert!(matches!(reserve(&mut sink, &state), UpstreamPull::Pull));
+        }
+    }
+    accept(&mut sink, &state, chunk(3));
+    host.switches.full.store(true, Ordering::SeqCst);
+    let parked = drive(&mut sink, &state).unwrap();
+    assert_eq!(parked.committed_rows, 0);
+    assert!(matches!(&parked.next, NextStep::Wait(wait) if wait.reason == WaitReason::Output));
+    let advances = host.advances.load(Ordering::SeqCst);
+    drive(&mut sink, &state).unwrap();
     assert_eq!(
-        driver.process(Duration::from_millis(100)),
-        DriverState::Blocked(crate::exec::pipeline::operator::BlockedReason::OutputFull)
+        host.advances.load(Ordering::SeqCst),
+        advances,
+        "an unfulfilled wait does not call the writer again"
     );
-    session.fail(runtime.error_state().as_ref());
-    assert!(
-        matches!(driver.process(Duration::from_millis(100)), DriverState::Failed(error) if error.detail().contains("root producer failed"))
-    );
-    assert!(poll_driver_exit(&mut driver).is_pending());
-    session.actual_exit();
-    assert!(poll_driver_exit(&mut driver).is_ready());
+    host.make_room();
+    assert_eq!(drive(&mut sink, &state).unwrap().committed_rows, 3);
 }
 
-#[derive(Clone, Copy)]
-enum PullExit {
-    Chunk,
-    Empty,
-    Error,
-    Panic,
-}
-struct PullSource {
-    session: Arc<Session>,
-    pulls: Arc<AtomicUsize>,
-    exit: PullExit,
-}
-impl OperatorLifecycle for PullSource {
-    fn name(&self) -> &str {
-        "ROOT_PULL_SOURCE"
+#[test]
+fn every_closed_entry_waits_for_the_real_task_failure() {
+    #[derive(Clone, Copy, Debug)]
+    enum Entry {
+        Reserve,
+        Drive,
+        FinishStep,
     }
-}
-impl crate::exec::pipeline::shape::StepOperator for PullSource {
-    fn initial_step(&self) -> crate::exec::pipeline::step::NextStep {
-        crate::exec::pipeline::step::NextStep::Runnable
-    }
-    fn try_push(
-        &mut self,
-        _: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
-        _: crate::exec::pipeline::input::RawInput,
-    ) -> crate::exec::pipeline::step::InputResult {
-        panic!("source must not receive input")
-    }
-    fn drive(
-        &mut self,
-        _: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
-    ) -> ExecutionResult<crate::exec::pipeline::step::StepResult> {
-        use crate::exec::pipeline::step::{NextStep, StepResult};
-        assert!(self.session.position_held());
-        self.pulls.fetch_add(1, Ordering::SeqCst);
-        let array = Arc::new(Int32Array::from(vec![1, 2, 3]));
-        *self.session.input_backing.lock().unwrap() = Some(Arc::downgrade(&array));
-        match self.exit {
-            PullExit::Empty => Ok(StepResult::new(None, NextStep::Finished, 0)),
-            PullExit::Error => Err(novarocks_functions::KernelFailure::Internal(
-                novarocks_functions::KernelDiagnostic::new("source failed"),
-            )
-            .into()),
-            PullExit::Panic => panic!("source panic"),
-            PullExit::Chunk => {
-                let schema = Arc::new(
-                    ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
-                        SlotId::new(1),
-                        arrow::datatypes::Field::new("input", DataType::Int32, false),
-                        None,
-                        None,
-                    )])
-                    .unwrap(),
-                );
-                let batch = arrow::record_batch::RecordBatch::try_new(
-                    schema.arrow_schema_ref(),
-                    vec![array],
-                )
-                .unwrap();
-                Ok(StepResult::new(
-                    Some(Chunk::new_with_chunk_schema(batch, schema)),
-                    NextStep::Finished,
-                    3,
-                ))
+    for raced in [false, true] {
+        for entry in [Entry::Reserve, Entry::Drive, Entry::FinishStep] {
+            let host = Host::new();
+            let (state, owner, control) = deferred_task();
+            let mut sink = host.sink();
+            sink.bind_runtime_state(&state).unwrap();
+            sink.activate(&state).unwrap();
+            match entry {
+                Entry::Reserve => {}
+                Entry::Drive => accept(&mut sink, &state, chunk(3)),
+                Entry::FinishStep => with_step(&state, |ctx| sink.finish(ctx)).unwrap(),
             }
-        }
-    }
-    fn finish(
-        &mut self,
-        _: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
-    ) -> ExecutionResult<()> {
-        panic!("source must not receive input EOS")
-    }
-}
-fn pull_driver(session: &Arc<Session>, exit: PullExit) -> (Driver, Arc<AtomicUsize>) {
-    pull_driver_with_state(session, exit, Arc::new(RuntimeState::default()))
-}
-fn pull_driver_with_state(
-    session: &Arc<Session>,
-    exit: PullExit,
-    state: Arc<RuntimeState>,
-) -> (Driver, Arc<AtomicUsize>) {
-    Session::observe_backing(session);
-    let factory = factory(session, 1);
-    let pulls = Arc::new(AtomicUsize::new(0));
-    let driver = Driver::new(
-        1,
-        vec![
-            Box::new(PullSource {
-                session: session.clone(),
-                pulls: pulls.clone(),
-                exit,
-            }),
-            factory.create(1, 0),
-        ],
-        None,
-        Vec::new(),
-        state,
-        None,
-    );
-    (driver, pulls)
-}
-fn assert_backing_exited_before_position(session: &Session) {
-    assert!(
-        session
-            .input_backing
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .upgrade()
-            .is_none(),
-        "the actual Arrow backing must have exited"
-    );
-    assert!(
-        !session.released_live_backing.load(Ordering::SeqCst),
-        "returning the original position cannot precede actual backing exit"
-    );
-    assert!(!session.position_held());
-}
-#[test]
-fn runnable_root_pull_keeps_the_same_original_grant_until_host_input_exit() {
-    let session = Session::new();
-    let (mut driver, pulls) = pull_driver(&session, PullExit::Chunk);
-    assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
-    assert_eq!(pulls.load(Ordering::SeqCst), 1);
-    assert!(session.position_held());
-    assert!(
-        session
-            .input_backing
-            .lock()
-            .unwrap()
-            .as_ref()
-            .unwrap()
-            .upgrade()
-            .is_some()
-    );
-    assert!(session.input.lock().unwrap().is_none());
-    assert_eq!(
-        driver.process(Duration::from_millis(100)),
-        DriverState::Blocked(crate::exec::pipeline::operator::BlockedReason::OutputFull)
-    );
-    assert_eq!(pulls.load(Ordering::SeqCst), 1);
-    assert!(
-        session
-            .authority
-            .owns_original(session.input.lock().unwrap().as_ref().unwrap().permit())
-    );
-    session.complete_input();
-    assert_backing_exited_before_position(&session);
-    session.actual_exit();
-    assert_eq!(
-        driver.process(Duration::from_millis(100)),
-        DriverState::Finished
-    );
-}
-#[test]
-fn empty_and_failed_pull_drop_backing_before_returning_original_grant() {
-    for exit in [PullExit::Empty, PullExit::Error] {
-        let session = Session::new();
-        let (mut driver, pulls) = pull_driver(&session, exit);
-        let mut state = driver.process(Duration::ZERO);
-        if state == DriverState::Ready {
-            state = driver.process(Duration::from_millis(100));
-        }
-        match exit {
-            PullExit::Empty => assert_eq!(
-                state,
-                DriverState::Blocked(crate::exec::pipeline::operator::BlockedReason::OutputFull)
-            ),
-            PullExit::Error => {
-                assert!(matches!(state,
-                    DriverState::Failed(error) if error.to_string().ends_with("source failed")));
-                assert!(poll_driver_exit(&mut driver).is_pending());
-            }
-            _ => unreachable!(),
-        }
-        assert_eq!(pulls.load(Ordering::SeqCst), 1);
-        assert_backing_exited_before_position(&session);
-        session.actual_exit();
-        if matches!(exit, PullExit::Empty) {
-            assert_eq!(
-                driver.process(Duration::from_millis(100)),
-                DriverState::Finished
-            );
-        }
-        assert!(poll_driver_exit(&mut driver).is_ready());
-    }
-}
-#[test]
-fn cancelled_and_dropped_driver_release_edge_backing_before_original_grant() {
-    for cancel in [true, false] {
-        let session = Session::new();
-        let (mut driver, _) = pull_driver(&session, PullExit::Chunk);
-        assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
-        if cancel {
-            assert_eq!(
-                driver.finish_with_state(DriverState::Canceled),
-                DriverState::Canceled
-            );
-            assert!(poll_driver_exit(&mut driver).is_pending());
-            assert_backing_exited_before_position(&session);
-            session.actual_exit();
-            assert!(poll_driver_exit(&mut driver).is_ready());
-        } else {
-            drop(driver);
-            assert_backing_exited_before_position(&session);
+            let switch = if raced {
+                &host.switches.raced_stop
+            } else {
+                &host.switches.closed
+            };
+            switch.store(true, Ordering::SeqCst);
+            let next = match entry {
+                Entry::Reserve => match reserve(&mut sink, &state) {
+                    UpstreamPull::Wait(wait) => NextStep::Wait(wait),
+                    _ => panic!("a closed Root takes no more input"),
+                },
+                Entry::Drive | Entry::FinishStep => {
+                    let step = drive(&mut sink, &state).unwrap();
+                    assert!(step.output.is_none());
+                    assert_eq!(step.committed_rows, 0);
+                    step.next
+                }
+            };
+            let wait = task_stop_wait(next, &state);
+            assert_eq!(owner.pending_len(), 0, "{entry:?}: no second cause");
+            assert!(state.error_state().error().is_none());
+
+            let original = exhausted();
+            control.report_failure(original.clone());
+            assert!(!wait.is_ready(), "a proposal is not a conclusion");
+            owner.advance_all();
+            assert!(wait.is_ready());
+            let observed = match entry {
+                Entry::Reserve => {
+                    with_step(&state, |ctx| sink.reserve_upstream(ctx).map(|_| ())).unwrap_err()
+                }
+                Entry::Drive | Entry::FinishStep => drive(&mut sink, &state).unwrap_err(),
+            };
+            assert!(observed.same_occurrence(&original), "{entry:?}");
+            assert_eq!(owner.pending_len(), 0);
+            sink.begin_exit(ExitReason::Failed).unwrap();
+            assert_eq!((host.completed(), host.stopped()), (0, 1));
         }
     }
 }
 
-#[test]
-fn host_state_panic_drops_original_chunk_before_edge_input_grant() {
-    for in_submit in [false, true] {
-        let session = Session::new();
-        let factory = factory(&session, 1);
-        let mut sink = factory.create(1, 0);
-        let input = grant(&mut sink);
-        let array = Arc::new(Int32Array::from(vec![1, 2, 3]));
-        *session.input_backing.lock().unwrap() = Some(Arc::downgrade(&array));
-        let schema = Arc::new(
-            ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
-                SlotId::new(1),
-                arrow::datatypes::Field::new("input", DataType::Int32, false),
-                None,
-                None,
-            )])
-            .unwrap(),
-        );
-        let batch =
-            arrow::record_batch::RecordBatch::try_new(schema.arrow_schema_ref(), vec![array])
-                .unwrap();
-        let chunk = Chunk::new_with_chunk_schema(batch, schema);
-        session.panic_in_state.store(!in_submit, Ordering::SeqCst);
-        session.panic_in_submit.store(in_submit, Ordering::SeqCst);
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            submit(&mut sink, chunk, input)
-        }));
-        assert!(result.is_err());
-        session.panic_in_state.store(false, Ordering::SeqCst);
-        session.panic_in_submit.store(false, Ordering::SeqCst);
-        if in_submit {
-            assert!(session.input.lock().unwrap().is_none());
-            assert!(
-                session
-                    .input_backing
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .unwrap()
-                    .upgrade()
-                    .is_some()
-            );
-            assert!(session.position_held());
-        }
-        cancel(&mut sink);
-        assert_backing_exited_before_position(&session);
-        assert!(pending_exit(&mut sink));
-        session.actual_exit();
-        assert!(!pending_exit(&mut sink));
-    }
-}
-
-#[test]
-fn a_pull_panic_destroys_its_data_before_returning_the_grant() {
-    let session = Session::new();
-    let state = Arc::new(RuntimeState::default());
-    let failures = state.error_state();
-    let (mut driver, _) = pull_driver_with_state(&session, PullExit::Panic, state);
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        driver.process(Duration::ZERO)
-    }));
-    let payload = result.expect_err("the actual upstream source panicked");
-    assert_backing_exited_before_position(&session);
-    // As the executor does with a worker's caught panic.
-    let failure: crate::runtime::task::ExecutionFailure =
-        crate::exec::pipeline::driver_failure::DriverFailure::from_panic(payload.as_ref()).into();
-    assert!(matches!(
-        driver.finish_with_state(DriverState::Failed(failure.clone())),
-        DriverState::Failed(actual) if actual.same_occurrence(&failure)
-    ));
-    assert!(failures.error().unwrap().same_occurrence(&failure));
-    assert!(poll_driver_exit(&mut driver).is_pending());
-    session.actual_exit();
-    assert!(poll_driver_exit(&mut driver).is_ready());
-}
-
-/// Keep the established Task acceptance fixture, while exposing its
-/// cleanup errors.
-struct InputExitTaskPort {
-    owner: Arc<crate::runtime::task_control::test_support::Owner>,
-    cleanup: Mutex<[Option<novarocks_failure_types::FailureFact>; 4]>,
-}
-impl novarocks_execution_types::TaskConclusionPort<crate::runtime::task::ExecutionFailure>
-    for InputExitTaskPort
-{
-    fn identity(&self) -> TaskIdentity {
-        novarocks_execution_types::TaskConclusionPort::identity(self.owner.as_ref())
-    }
-    fn accepted(
-        &self,
-    ) -> Option<
-        Arc<
-            novarocks_execution_types::AcceptedTaskConclusion<
-                crate::runtime::task::ExecutionFailure,
-            >,
-        >,
-    > {
-        novarocks_execution_types::TaskConclusionPort::accepted(self.owner.as_ref())
-    }
-    fn submit(
-        &self,
-        proposed: novarocks_execution_types::TaskConclusionProposal<
-            crate::runtime::task::ExecutionFailure,
-        >,
-    ) {
-        novarocks_execution_types::TaskConclusionPort::submit(self.owner.as_ref(), proposed)
-    }
-}
-impl crate::runtime::task_control::TaskExecutionPort for InputExitTaskPort {
-    fn report_cleanup(
-        &self,
-        cause: &crate::runtime::task::ExecutionFailure,
-        _: novarocks_execution_types::TaskFailurePhase,
-    ) {
-        use novarocks_failure_types::FailureProjection;
-        let mut cleanup = self.cleanup.lock().unwrap();
-        if let Some(slot) = cleanup.iter_mut().find(|slot| slot.is_none()) {
-            *slot = Some(cause.failure_fact());
-        }
-    }
-    fn is_stopped(&self) -> bool {
-        crate::runtime::task_control::TaskExecutionPort::is_stopped(self.owner.as_ref())
-    }
-    fn stop_observable(&self) -> Arc<Observable> {
-        crate::runtime::task_control::TaskExecutionPort::stop_observable(self.owner.as_ref())
-    }
-    fn wait_until_stopped(&self, duration: Duration) -> bool {
-        crate::runtime::task_control::TaskExecutionPort::wait_until_stopped(
-            self.owner.as_ref(),
-            duration,
-        )
-    }
-}
-fn input_exit_task_fixture() -> (
-    Arc<Session>,
-    Box<dyn Operator>,
-    RuntimeState,
-    Arc<InputExitTaskPort>,
-) {
-    use novarocks_execution_types::{TaskConclusionPort, TaskFailurePhase};
-    let port = Arc::new(InputExitTaskPort {
-        owner: crate::runtime::task_control::test_support::Owner::new(),
-        cleanup: Mutex::new([None; 4]),
-    });
-    let control = Arc::new(
-        crate::runtime::task_control::TaskExecutionControl::for_test(
-            port.identity(),
-            port.clone(),
-            TaskFailurePhase::Execution,
-        )
-        .unwrap(),
-    );
-    let state = RuntimeState::new(
-        None,
-        None,
-        None,
-        None,
-        None,
-        Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
-            control,
-        )),
-    );
-    let mut session = Session::new();
-    let original = Arc::get_mut(&mut session).unwrap();
-    original.spec.task = port.identity();
-    original.authority = RootInputAuthority::new(
-        &original.spec,
-        Arc::new(crate::runtime::execution_health::ExecutionHealth::new()),
-    );
-    let mut sink = factory(&session, 1).create(1, 0);
-    sink.bind_runtime_state(&state).unwrap();
-    sink.activate(&state).unwrap();
-    (session, sink, state, port)
-}
-fn input_exit_context<T>(state: &RuntimeState, action: impl FnOnce(&mut DriverStep<'_>) -> T) -> T {
-    let control = state.error_state();
-    let mut work = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
-    action(&mut DriverStep::new(
-        &control,
-        &mut work,
-        &mut novarocks_value_arrays::decode::ValueConversionContext::default(),
-    ))
-}
-fn accept_exit_input(sink: &mut Box<dyn Operator>, state: &RuntimeState, chunk: Chunk) {
-    let permit = input_exit_context(state, |ctx| match sink.reserve_upstream(ctx).unwrap() {
-        UpstreamPull::Root(permit) => permit,
-        _ => panic!("the original Root overlap must be available"),
-    });
-    input_exit_context(state, |ctx| {
-        match sink.try_push(ctx, RawInput::covered_for_test(chunk, permit)) {
-            InputResult::Accepted(step) => {
-                step.unwrap();
-            }
-            _ => panic!("the actual Root receiver must accept this covered input"),
-        }
-    });
-}
-struct RootForeignBacking {
+struct ForeignBacking {
     _values: Box<[i32]>,
     drops: Arc<AtomicUsize>,
-    panic_on_drop: Arc<AtomicBool>,
-    payload_drops: Arc<AtomicUsize>,
 }
-struct RootForeignDropPayload(Arc<AtomicUsize>);
-impl Drop for RootForeignDropPayload {
-    fn drop(&mut self) {
-        self.0.fetch_add(1, Ordering::SeqCst);
-    }
-}
-impl Drop for RootForeignBacking {
+impl Drop for ForeignBacking {
     fn drop(&mut self) {
         self.drops.fetch_add(1, Ordering::SeqCst);
-        if self.panic_on_drop.load(Ordering::SeqCst) {
-            std::panic::panic_any(RootForeignDropPayload(self.payload_drops.clone()));
-        }
+        panic!("foreign backing refuses to leave");
     }
-}
-fn foreign_exit_chunk(
-    session: &Session,
-    drops: Arc<AtomicUsize>,
-    panic_on_drop: Arc<AtomicBool>,
-    payload_drops: Arc<AtomicUsize>,
-) -> Chunk {
-    use arrow::buffer::{Buffer, ScalarBuffer};
-    let values = vec![7_i32, 11, 19].into_boxed_slice();
-    let pointer = std::ptr::NonNull::new(values.as_ptr().cast_mut().cast::<u8>()).unwrap();
-    let bytes = values.len() * std::mem::size_of::<i32>();
-    let owner = Arc::new(RootForeignBacking {
-        _values: values,
-        drops,
-        panic_on_drop,
-        payload_drops,
-    });
-    // SAFETY: the custom owner retains the initialized aligned i32 region
-    // until the final Arrow buffer alias invokes this actual destructor.
-    let buffer = unsafe { Buffer::from_custom_allocation(pointer, bytes, owner) };
-    let array = Arc::new(Int32Array::new(ScalarBuffer::new(buffer, 0, 3), None));
-    *session.input_backing.lock().unwrap() = Some(Arc::downgrade(&array));
-    let schema = Arc::new(
-        ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
-            SlotId::new(1),
-            arrow::datatypes::Field::new("foreign", DataType::Int32, false),
-            None,
-            None,
-        )])
-        .unwrap(),
-    );
-    let batch =
-        arrow::record_batch::RecordBatch::try_new(schema.arrow_schema_ref(), vec![array]).unwrap();
-    Chunk::new_with_chunk_schema(batch, schema)
-}
-fn input_rejection() -> TaskIoError {
-    TaskIoError::from_domain(
-        TaskIoOperation::ResultWrite,
-        TaskIoErrorKind::RemoteRejected,
-        novarocks_functions::KernelFailure::ResourceExhausted,
-    )
-}
-
-#[test]
-fn accepted_original_cancelled_before_prepare_retires_real_backing_before_its_permit() {
-    use novarocks_execution_types::{CancelReason, TaskConclusionPort, TaskConclusionProposal};
-    let (session, mut sink, state, port) = input_exit_task_fixture();
-    let drops = Arc::new(AtomicUsize::new(0));
-    let chunk = foreign_exit_chunk(
-        &session,
-        drops.clone(),
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicUsize::new(0)),
-    );
-    accept_exit_input(&mut sink, &state, chunk);
-    assert_eq!(drops.load(Ordering::SeqCst), 0);
-    assert!(session.input.lock().unwrap().is_none());
-    assert!(session.position_held());
-    port.submit(TaskConclusionProposal::Canceled(
-        CancelReason::UpstreamNoLongerNeeded,
-    ));
-    let accepted = port.accepted().unwrap();
-    cancel(&mut sink);
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert_backing_exited_before_position(&session);
-    assert!(pending_exit(&mut sink));
-    assert!(Arc::ptr_eq(&port.accepted().unwrap(), &accepted));
-    assert!(port.cleanup.lock().unwrap().iter().all(Option::is_none));
-    session.actual_exit();
-    assert!(!pending_exit(&mut sink));
 }
 
 #[test]
 fn a_panicking_input_destructor_is_a_cleanup_error_and_keeps_the_task_cause() {
-    use novarocks_execution_types::TaskConclusionPort;
-    use novarocks_failure_types::{
-        FailureClass, FailureFact, FailureProjection, FailureReason, domain,
-    };
-    for entry_panics in [false, true] {
-        let (session, mut sink, state, port) = input_exit_task_fixture();
-        let drops = Arc::new(AtomicUsize::new(0));
-        let panic_on_drop = Arc::new(AtomicBool::new(false));
-        let payload_drops = Arc::new(AtomicUsize::new(0));
-        let chunk = foreign_exit_chunk(
-            &session,
-            drops.clone(),
-            panic_on_drop.clone(),
-            payload_drops.clone(),
-        );
-        accept_exit_input(&mut sink, &state, chunk);
-        panic_on_drop.store(true, Ordering::SeqCst);
-        let rejected = input_rejection();
-        if entry_panics {
-            session.panic_in_submit.store(true, Ordering::SeqCst);
+    use arrow::buffer::{Buffer, ScalarBuffer};
+    let drops = Arc::new(AtomicUsize::new(0));
+    let values = vec![7_i32, 11, 19].into_boxed_slice();
+    let pointer = std::ptr::NonNull::new(values.as_ptr().cast_mut().cast::<u8>()).unwrap();
+    let backing = Arc::new(ForeignBacking {
+        _values: values,
+        drops: drops.clone(),
+    });
+    // SAFETY: the custom owner keeps the initialized, aligned i32 region until
+    // the last Arrow alias leaves.
+    let buffer =
+        unsafe { Buffer::from_custom_allocation(pointer, 3 * std::mem::size_of::<i32>(), backing) };
+    let input = chunk_of(Arc::new(Int32Array::new(
+        ScalarBuffer::new(buffer, 0, 3),
+        None,
+    )));
+
+    let host = Host::new();
+    let state = RuntimeState::default();
+    let mut sink = host.sink();
+    accept(&mut sink, &state, input);
+    let original = exhausted();
+    state.error_state().set_error(original.clone());
+    let cleanup = sink.begin_exit(ExitReason::Failed).unwrap_err();
+    assert_eq!(
+        cleanup.failure_fact(),
+        FailureFact::new(
+            FailureClass::Unexpected,
+            FailureReason::new(
+                novarocks_failure_types::domain::EXECUTION,
+                std::num::NonZeroU16::new(587).unwrap()
+            ),
+        )
+    );
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+    assert_eq!(host.stopped(), 1, "the host still learns of the stop");
+    let kept = state.error_state().error().unwrap();
+    assert!(kept.same_occurrence(&original));
+    drop(sink);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+struct Batches {
+    left: usize,
+    pulls: Arc<AtomicUsize>,
+}
+impl OperatorLifecycle for Batches {
+    fn name(&self) -> &str {
+        "ROOT_TEST_SOURCE"
+    }
+}
+impl StepOperator for Batches {
+    fn initial_step(&self) -> NextStep {
+        NextStep::Runnable
+    }
+    fn try_push(&mut self, _: &mut DriverStep<'_>, _: RawInput) -> InputResult {
+        panic!("a source takes no input")
+    }
+    fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+        self.pulls.fetch_add(1, Ordering::SeqCst);
+        self.left -= 1;
+        let next = if self.left == 0 {
+            NextStep::Finished
         } else {
-            *session.reject_before_take.lock().unwrap() = Some(rejected.clone());
-        }
-        let before = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            input_exit_context(&state, |ctx| sink.drive(ctx))
-        }));
-        let original = if entry_panics {
-            let payload = before.unwrap_err();
-            session.panic_in_submit.store(false, Ordering::SeqCst);
-            let cause: crate::runtime::task::ExecutionFailure =
-                crate::exec::pipeline::driver_failure::DriverFailure::from_panic(payload.as_ref())
-                    .into();
-            drop(payload);
-            assert_eq!(
-                cause.failure_fact(),
-                FailureFact::new(
-                    FailureClass::Unexpected,
-                    FailureReason::new(domain::EXECUTION, std::num::NonZeroU16::new(128).unwrap())
-                )
-            );
-            assert_eq!(
-                cause.detail(),
-                "panic in driver execution: host entry panic before inspection"
-            );
-            state.error_state().set_error(cause);
-            state.error_state().error().unwrap()
-        } else {
-            let error = before.unwrap().unwrap_err();
-            assert_eq!(error.failure_fact(), rejected.failure_fact());
-            assert_eq!(error.detail(), rejected.to_string());
-            assert!(error.same_occurrence(&state.error_state().error().unwrap()));
-            error
+            NextStep::Runnable
         };
-        let accepted = port.accepted().unwrap();
-        assert!(
-            accepted
-                .originating_failure()
-                .unwrap()
-                .same_occurrence(&original)
-        );
-        assert_eq!(
-            drops.load(Ordering::SeqCst),
-            0,
-            "the original Sink slot still owns the rejected input"
-        );
-        assert!(session.input.lock().unwrap().is_none());
-        assert!(session.position_held());
-        let cleanup = sink.begin_exit(ExitReason::Failed).unwrap_err();
-        assert_eq!(
-            cleanup.failure_fact(),
-            FailureFact::new(
-                FailureClass::Unexpected,
-                FailureReason::new(domain::EXECUTION, std::num::NonZeroU16::new(587).unwrap()),
-            )
-        );
-        assert!(
-            !session.authority.is_available(),
-            "the producer stops although a destructor panicked"
-        );
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert_eq!(payload_drops.load(Ordering::SeqCst), 1);
-        assert!(!session.position_held(), "the position still returns");
-        assert!(pending_exit(&mut sink));
-        session.actual_exit();
-        assert!(!pending_exit(&mut sink));
-        assert!(Arc::ptr_eq(&port.accepted().unwrap(), &accepted));
-        assert!(
-            state
-                .error_state()
-                .error()
-                .unwrap()
-                .same_occurrence(&original)
-        );
-        drop(sink);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
+        Ok(StepResult::new(Some(chunk(3)), next, 3))
+    }
+    fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
+        Ok(())
     }
 }
 
+/// One Task with a source and the Sink on the real scheduler.
+struct Running {
+    state: Arc<RuntimeState>,
+    completion: Arc<DriverGroupCompletion>,
+    pulls: Arc<AtomicUsize>,
+}
+impl Running {
+    fn submit(executor: &GlobalDriverExecutor, id: i64, host: &Arc<Host>, batches: usize) -> Self {
+        let state = Arc::new(RuntimeState::default());
+        let key = Some((61_001 + id, 61_002));
+        let pulls = Arc::new(AtomicUsize::new(0));
+        let completion = DriverGroupCompletion::new(1, state.error_state());
+        let source = Batches {
+            left: batches,
+            pulls: pulls.clone(),
+        };
+        executor.submit_all(
+            [DriverRunner::new(
+                Driver::new(
+                    0,
+                    vec![Box::new(source), host.sink()],
+                    None,
+                    vec![],
+                    state.clone(),
+                    key,
+                ),
+                completion.clone(),
+                Arc::new(TaskContext::new(None, state.clone(), key, None, None)),
+                Duration::from_millis(5),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        Self {
+            state,
+            completion,
+            pulls,
+        }
+    }
+    fn stopped(&self) -> ExecutionResult<()> {
+        await_fact(|| self.completion.stopped_fact().is_some());
+        self.completion.stopped_fact().unwrap().conclusion()
+    }
+}
+fn await_fact(mut fact: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !fact() {
+        assert!(Instant::now() < deadline, "the scheduler did not progress");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+/// The Sink's driver is parked on the host.
+fn await_parked(host: &Host) {
+    await_fact(|| host.writable.live_registrations() != 0);
+}
+
 #[test]
-fn accepted_slot_followed_by_host_error_still_waits_for_actual_producer_exit() {
-    use novarocks_execution_types::TaskConclusionPort;
-    use novarocks_failure_types::FailureProjection;
-    let (session, mut sink, state, port) = input_exit_task_fixture();
-    let drops = Arc::new(AtomicUsize::new(0));
-    let chunk = foreign_exit_chunk(
-        &session,
-        drops.clone(),
-        Arc::new(AtomicBool::new(false)),
-        Arc::new(AtomicUsize::new(0)),
-    );
-    accept_exit_input(&mut sink, &state, chunk);
-    let after_take = input_rejection();
-    *session.error_after_take.lock().unwrap() = Some(after_take.clone());
-    let error = input_exit_context(&state, |ctx| sink.drive(ctx)).unwrap_err();
-    assert_eq!(error.failure_fact(), after_take.failure_fact());
-    assert_eq!(error.detail(), after_take.to_string());
-    let accepted = port.accepted().unwrap();
+fn a_parked_driver_resumes_on_room_and_finishes_without_a_stop() {
+    let executor = GlobalDriverExecutor::new(1);
+    let host = Host::new();
+    host.switches.full.store(true, Ordering::SeqCst);
+    let running = Running::submit(&executor, 0, &host, 4);
+    await_parked(&host);
+    assert_eq!(running.pulls.load(Ordering::SeqCst), 0);
+    // Room between sampling and parking must not be lost either.
+    host.switches.room_before_park.store(true, Ordering::SeqCst);
+    host.writable.notify_observers();
+    assert_eq!(running.stopped(), Ok(()));
+    assert_eq!(host.accepted_rows(), 12);
+    assert_eq!((host.completed(), host.stopped()), (1, 0));
+    executor.shutdown().unwrap();
+}
+
+#[test]
+fn a_stop_ends_a_parked_driver_at_once_and_never_reports_success() {
+    let executor = GlobalDriverExecutor::new(1);
+    for (id, cause) in [
+        TaskCancelDetail::new("cancel a parked Root").into(),
+        exhausted(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for parked_on_end in [false, true] {
+            let host = Host::new();
+            let cause: ExecutionFailure = ExecutionFailure::clone(&cause);
+            if parked_on_end {
+                // Everything is encoded except the End.
+                host.switches.end_full.store(true, Ordering::SeqCst);
+            } else {
+                host.switches.restricted.store(true, Ordering::SeqCst);
+            }
+            let running = Running::submit(&executor, id as i64, &host, 1);
+            await_parked(&host);
+            assert_eq!(host.started.load(Ordering::SeqCst), 1);
+            assert_eq!(host.accepted_rows(), if parked_on_end { 3 } else { 0 });
+            assert!(running.completion.stopped_fact().is_none());
+            running.state.error_state().set_error(cause.clone());
+            assert!(running.stopped().unwrap_err().same_occurrence(&cause));
+            assert_eq!((host.completed(), host.stopped()), (0, 1));
+        }
+    }
+    executor.shutdown().unwrap();
+}
+
+#[test]
+fn a_batch_spans_time_slices_while_another_driver_progresses() {
+    let executor = GlobalDriverExecutor::new(1);
+    let slow = Host::with_turns(100, Duration::from_millis(1));
+    let first = Running::submit(&executor, 0, &slow, 1);
+    await_fact(|| slow.advances.load(Ordering::SeqCst) != 0);
+    let quick = Host::new();
+    let second = Running::submit(&executor, 1, &quick, 3);
+    assert_eq!(second.stopped(), Ok(()));
     assert!(
-        accepted
-            .originating_failure()
-            .unwrap()
-            .same_occurrence(&error)
+        first.completion.stopped_fact().is_none(),
+        "the only thread left the long batch"
     );
-    assert!(
-        session.input.lock().unwrap().is_some(),
-        "the real accepted input moved into the host's original slot"
-    );
-    cancel(&mut sink);
-    assert!(
-        pending_exit(&mut sink),
-        "slot removal acknowledges transfer, never physical exit"
-    );
-    assert_eq!(drops.load(Ordering::SeqCst), 0);
-    assert!(session.position_held());
-    session.actual_exit();
-    assert_eq!(drops.load(Ordering::SeqCst), 1);
-    assert_backing_exited_before_position(&session);
-    assert!(!pending_exit(&mut sink));
-    assert!(Arc::ptr_eq(&port.accepted().unwrap(), &accepted));
-    assert!(state.error_state().error().unwrap().same_occurrence(&error));
+    assert_eq!(first.stopped(), Ok(()));
+    assert_eq!(slow.accepted_rows(), 3);
+    assert_eq!(quick.accepted_rows(), 9);
+    // One hundred partial turns, the batch and the End.
+    assert_eq!(slow.advances.load(Ordering::SeqCst), 102);
+    executor.shutdown().unwrap();
+}
+
+#[test]
+fn an_encoding_error_or_panic_fails_only_its_own_task() {
+    let executor = GlobalDriverExecutor::new(1);
+    for panics in [false, true] {
+        let broken = Host::new();
+        broken.switches.restricted.store(true, Ordering::SeqCst);
+        let healthy = Host::new();
+        healthy.switches.restricted.store(true, Ordering::SeqCst);
+        let failing = Running::submit(&executor, 0, &broken, 2);
+        let passing = Running::submit(&executor, 1, &healthy, 2);
+        await_parked(&broken);
+        await_parked(&healthy);
+        let cause = exhausted();
+        if panics {
+            broken.switches.panic.store(true, Ordering::SeqCst);
+        } else {
+            *broken.failure.lock().unwrap() = Some(cause.clone());
+        }
+        broken.make_room();
+        let failure = failing.stopped().unwrap_err();
+        if panics {
+            assert_eq!(failure.failure_fact().class(), FailureClass::Unexpected);
+            assert!(failure.detail().contains("scripted encoder panic"));
+        } else {
+            assert!(failure.same_occurrence(&cause));
+        }
+        assert_eq!((broken.completed(), broken.stopped()), (0, 1));
+        assert!(passing.completion.stopped_fact().is_none());
+        healthy.make_room();
+        assert_eq!(passing.stopped(), Ok(()));
+        assert_eq!(healthy.accepted_rows(), 6);
+    }
+    executor.shutdown().unwrap();
 }

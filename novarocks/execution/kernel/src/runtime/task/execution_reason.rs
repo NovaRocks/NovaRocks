@@ -46,7 +46,7 @@ pub(crate) enum ExecutionReason {
         reason = "Stable Execution failure reason slot retained after its producer retired; never renumber or reuse."
     )]
     SourceColumnCount = 20,
-    ReceiverUnexpectedRootGrant = 21,
+    // 21 retired with the Root input grant and must not be reused.
     // 24 was the Arrow record-batch filter failure.
     #[expect(
         dead_code,
@@ -80,11 +80,9 @@ pub(crate) enum ExecutionReason {
     )]
     JoinRowIdExtent = 31,
     // 40-47 retired with the async sink operator and must not be reused.
-    ReceiverMissingRootGrant = 50,
-    ReceiverForeignRootTask = 51,
+    // 50 and 51 retired with the Root input grant and must not be reused.
     RootInvalidDop = 52,
-    RootInputAfterFinish = 53,
-    RootNotActivated = 55,
+    // 53 and 55 retired with the Root encoder pool and must not be reused.
     FragmentIoUnavailable = 70,
     FragmentIoTimeout = 71,
     FragmentIoRemoteRejected = 72,
@@ -566,12 +564,7 @@ pub(crate) enum ExecutionReason {
     ValuesArrayBacking = 556,
     ValuesArrowAllocation = 557,
     InjectedCleanupFailure = 559,
-    ObserverBackingReservation = 560,
-    ObserverBackingLayout = 561,
-    ObserverBackingCapacity = 562,
-    ObserverInvalidCapacity = 563,
-    ObserverCapacityExceeded = 564,
-    ObserverBoundedRequired = 565,
+    // 560-565 retired with the bounded observable and must not be reused.
     TaskControlObservedStop = 566,
     TaskControlIdentityMismatch = 567,
     SplitPlanNodeMismatch = 568,
@@ -585,15 +578,13 @@ pub(crate) enum ExecutionReason {
     MissingTaskExecutionControl = 576,
     SplitConsumptionGateAlreadyHeld = 578,
     RootInputChunkDropPanicked = 587,
-    RootInputPermitDropPanicked = 588,
-    RootInputSubmissionContract = 589,
+    // 588 and 589 retired with the Root input grant and must not be reused.
     ChildMissingFailurePort = 590,
     ChildFailurePortChanged = 591,
     FanoutMissingFailurePort = 592,
     FanoutFailurePortChanged = 593,
-    // 594-595 retired with the old operator exit and must not be reused.
-    RootInputExitObserverChanged = 596,
-    RootInputExitObserverPanicked = 597,
+    // 594-595 retired with the old operator exit, 596 and 597 with the Root
+    // input grant. They must not be reused.
     PipelineFinisherCallPanicked = 598,
     PipelineFinisherCaptureDropPanicked = 599,
     WallTimeCallPanicked = 600,
@@ -602,9 +593,7 @@ pub(crate) enum ExecutionReason {
     ProgressCallPanicked = 606,
     ProgressCaptureDropPanicked = 607,
     CompletionRoleBindingConflict = 608,
-    // 609 and 610 are retired.
-    RootReadinessNotificationPanicked = 611,
-    RootReadinessNotificationInvariant = 612,
+    // 609-612 are retired.
     SummaryCount = 613,
     SummaryContract = 614,
     FanoutRequiredBranchWithdrawn = 615,

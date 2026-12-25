@@ -105,8 +105,8 @@
 | `remote_task_guaranteed_splits_per_request` | integer | 无执行效果 | — | 内置 | Guaranteed splits per remote task request. Accepted without execution effect |
 | `remote_task_max_request_size` | varchar | 无执行效果 | — | 内置 | Experimental: Max size of remote task update request. Accepted without execution effect |
 | `remote_task_request_size_headroom` | varchar | 无执行效果 | — | 内置 | Experimental: Headroom for size of remote task update request. Accepted without execution effect |
-| `required_workers_count` | integer | 不支持 | — | 内置 | Minimum number of active workers that must be available before the query will start. Unsupported: this Trino resource limit or admission policy is unavailable |
-| `required_workers_max_wait_time` | varchar | 不支持 | — | 内置 | Maximum time to wait for minimum number of workers before the query is failed. Unsupported: this Trino resource limit or admission policy is unavailable |
+| [`required_workers_count`](session-usage.md#required_workers_count) | integer | 生效 | `1` | 部署 `query-manager.required-workers` | Minimum number of active workers that must be available before the query will start |
+| [`required_workers_max_wait_time`](session-usage.md#required_workers_max_wait_time) | varchar | 生效 | `5.00m` | 部署 `query-manager.required-workers-max-wait` | Maximum time to wait for minimum number of workers before the query is failed |
 | [`resource_overcommit`](session-usage.md#resource_overcommit) | boolean | 受限 | `false` | 内置 | Use resources which are not guaranteed to be available to the query. Restricted: the requested resource overcommit mode is unavailable |
 | `retry_delay_scale_factor` | double | 不支持 | — | 内置 | Maximum delay before initiating a retry attempt. Delay increases exponentially for each subsequent attempt starting from 'retry_initial_delay'. Unsupported: this Trino execution or retry mode is unavailable |
 | `retry_initial_delay` | varchar | 不支持 | — | 内置 | Initial delay before initiating a retry attempt. Delay increases exponentially for each subsequent attempt up to 'retry_max_delay'. Unsupported: this Trino execution or retry mode is unavailable |

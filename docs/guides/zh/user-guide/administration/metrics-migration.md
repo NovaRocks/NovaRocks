@@ -179,7 +179,7 @@ novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
 | `novarocks_detached_work_current` | `kind` | 当前已分离且尚未确认退出的工作数。包括退出证据已失、保留到进程退出的原件 |
 | `novarocks_detached_work_total` | `kind`、`reason` | 进程启动以来首次分离的累计次数。迟到退出只降低在途量，重复取消和关停不重复计数 |
 
-coordinator 的 `kind` 有 `statement`、`publication`、`artifact_cleanup`、`success_residual`、`logical_cleanup`、`internal_compute` 和 `blocking`。worker 有 `task`、`node_execution` 和 `root_producer`。`reason` 取 `deadline`（终止期限到达）、`unproven_exit`（不能证明退出）或 `shutdown`（关闭时首次记录）。只计仍在执行或退出未决的工作。父项只在等同一个子项时，不另算一次。一次查询可能有多项工作，不能据此统计失败查询数。
+coordinator 的 `kind` 有 `statement`、`publication`、`artifact_cleanup`、`success_residual`、`logical_cleanup`、`internal_compute` 和 `blocking`。worker 有 `task` 和 `node_execution`。`reason` 取 `deadline`（终止期限到达）、`unproven_exit`（不能证明退出）或 `shutdown`（关闭时首次记录）。只计仍在执行或退出未决的工作。父项只在等同一个子项时，不另算一次。一次查询可能有多项工作，不能据此统计失败查询数。
 
 查看最近五分钟新增分离的目标、种类和原因。
 

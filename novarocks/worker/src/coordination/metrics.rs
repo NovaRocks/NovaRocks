@@ -74,7 +74,6 @@ pub struct WorkerExecutionQuiescenceSnapshot {
     pub preparing_bytes: u64,
     pub requests: u64,
     pub node_executions_with_execution_custody: u64,
-    pub root_producers_running: u64,
     pub root_data_positions: u64,
     pub root_payload_bytes: u64,
     pub root_segments: u64,
@@ -161,6 +160,8 @@ impl WorkerTaskControl {
                 )
             })?)?;
         }
+        // A response can outlive its node's directory entry.
+        root.deliveries = self.front.root_deliveries.live();
         Some(root)
     }
     pub fn try_protocol_retention_snapshot(&self) -> Option<WorkerProtocolRetentionSnapshot> {
@@ -205,7 +206,6 @@ impl WorkerTaskControl {
                 .iter()
                 .filter(|r| !r.published.retired.load(Ordering::Acquire))
                 .count() as u64,
-            root_producers_running: u64::try_from(root.producers_running).ok()?,
             root_data_positions: u64::try_from(root.data_positions).ok()?,
             root_payload_bytes: u64::try_from(root.payload_bytes).ok()?,
             root_segments: u64::try_from(root.segments).ok()?,

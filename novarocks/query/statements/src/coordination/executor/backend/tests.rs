@@ -434,6 +434,12 @@ impl Drop for ActivationFuture {
     }
 }
 impl crate::api::DormantAttemptOwner for DormantFixture {
+    fn bind_schedule(
+        &mut self,
+        _: &AttemptSchedule,
+    ) -> Result<(), crate::api::AttemptPreparationError> {
+        Ok(())
+    }
     fn eligible_backends(&self) -> &[WorkerProcessId] {
         &[]
     }
@@ -523,6 +529,12 @@ async fn activation_health_reaches_original_custody_before_future_drop_without_a
         drop_panic: bool,
     }
     impl crate::api::DormantAttemptOwner for HealthDormant {
+        fn bind_schedule(
+            &mut self,
+            _: &AttemptSchedule,
+        ) -> Result<(), crate::api::AttemptPreparationError> {
+            Ok(())
+        }
         fn eligible_backends(&self) -> &[WorkerProcessId] {
             &[]
         }
@@ -1672,10 +1684,10 @@ impl fmt::Debug for RetiringOriginalPreparation {
     }
 }
 impl crate::api::AttemptPreparationPort for RetiringOriginalPreparation {
-    fn prepare_in<'a>(
-        &'a mut self,
-        _: &'a mut crate::api::AttemptPreparationWork,
-    ) -> crate::api::AttemptPreparationFuture<'a> {
+    fn prepare_in(
+        &mut self,
+        _: &mut crate::api::AttemptPreparationWork,
+    ) -> Result<(), crate::api::AttemptPreparationError> {
         panic!("retired original preparation must never be polled again")
     }
 }
@@ -1878,6 +1890,12 @@ async fn cleanup_adopts_actual_completed_activation_without_reissuing_and_keeps_
         }
     }
     impl crate::api::DormantAttemptOwner for DropDormant {
+        fn bind_schedule(
+            &mut self,
+            _: &AttemptSchedule,
+        ) -> Result<(), crate::api::AttemptPreparationError> {
+            Ok(())
+        }
         fn eligible_backends(&self) -> &[WorkerProcessId] {
             self.inner.eligible_backends()
         }
@@ -2168,6 +2186,12 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         }
     }
     impl crate::api::DormantAttemptOwner for OriginalRowsDormant {
+        fn bind_schedule(
+            &mut self,
+            _: &AttemptSchedule,
+        ) -> Result<(), crate::api::AttemptPreparationError> {
+            Ok(())
+        }
         fn eligible_backends(&self) -> &[WorkerProcessId] {
             &[]
         }

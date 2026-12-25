@@ -76,6 +76,8 @@ pub mod statement_kind;
 pub mod serving_admission;
 /// Session generations, governed statement control, and protocol settlement.
 pub mod session_control;
+/// The statement's single wait for active workers.
+pub mod statement_workers;
 
 /// Static system-table registration and statement-scoped snapshot contracts.
 pub mod system_tables;

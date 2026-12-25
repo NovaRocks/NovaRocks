@@ -26,7 +26,7 @@ use crate::exec::pipeline::operator::{
     dictionary_carrier_stats, hydrate_for_downstream_with_factory,
 };
 use crate::runtime::profile::{CounterRef, OperatorProfiles};
-use crate::runtime::task::{ExecutionFailure, ExecutionResult};
+use crate::runtime::task::ExecutionResult;
 use std::sync::Arc;
 
 #[derive(Default)]
@@ -59,46 +59,23 @@ impl InputProfile {
 }
 
 #[derive(Debug)]
-pub(super) enum ReceiverContractFailure {
-    RootGrant,
-    InputAfterFinish,
-    MissingRootGrant,
-    ForeignRootTask,
-}
-impl std::fmt::Display for ReceiverContractFailure {
+pub(super) struct InputAfterFinish;
+impl std::fmt::Display for InputAfterFinish {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::RootGrant => "ordinary receiver cannot accept a root-covered input",
-            Self::InputAfterFinish => "receiver was given input after data flow finished",
-            Self::MissingRootGrant => "root input reached its receiver without pre-pull coverage",
-            Self::ForeignRootTask => "root input grant belongs to a different Task",
-        })
+        f.write_str("receiver was given input after data flow finished")
     }
 }
-impl std::error::Error for ReceiverContractFailure {}
-impl novarocks_failure_types::FailureProjection for ReceiverContractFailure {
+impl std::error::Error for InputAfterFinish {}
+impl novarocks_failure_types::FailureProjection for InputAfterFinish {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        use crate::runtime::task::ExecutionReason;
-        use novarocks_failure_types::{FailureClass, FailureFact};
-        let reason = match self {
-            Self::RootGrant => ExecutionReason::ReceiverUnexpectedRootGrant,
-            Self::InputAfterFinish => ExecutionReason::ReceiverInputAfterFinish,
-            Self::MissingRootGrant => ExecutionReason::ReceiverMissingRootGrant,
-            Self::ForeignRootTask => ExecutionReason::ReceiverForeignRootTask,
-        };
-        FailureFact::new(FailureClass::Invariant, reason.reason())
+        novarocks_failure_types::FailureFact::new(
+            novarocks_failure_types::FailureClass::Invariant,
+            crate::runtime::task::ExecutionReason::ReceiverInputAfterFinish.reason(),
+        )
     }
 }
 
 impl HydrateInput {
-    pub(crate) fn validate_uncovered(input: &RawInput) -> ExecutionResult<()> {
-        if input.permit().is_some() {
-            return Err(ExecutionFailure::from_domain(
-                ReceiverContractFailure::RootGrant,
-            ));
-        }
-        Ok(())
-    }
     pub(crate) fn accept_raw(&mut self, input: RawInput) -> AcceptedInput {
         input.accept()
     }
@@ -144,7 +121,6 @@ impl<K: InputEncodingPolicy + TransformKernel> InputPreparation<K> for HydrateIn
         input: &RawInput,
         kernel: &K,
     ) -> ExecutionResult<Option<AdmissionNext>> {
-        Self::validate_uncovered(input)?;
         kernel.admission(ctx, input)
     }
     fn accept(&mut self, input: RawInput) -> AcceptedInput {
@@ -167,41 +143,5 @@ impl<K: InputEncodingPolicy + TransformKernel> InputPreparation<K> for HydrateIn
 
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.install_factory(factory);
-    }
-}
-
-/// Original-carrier preparation under an already acquired root grant. This
-/// policy neither reads columns nor repeats the producer's pre-pull admission.
-pub(crate) struct RootInputPreparation;
-pub(crate) struct RootInputTarget {
-    pub task: novarocks_execution_types::TaskIdentity,
-}
-impl InputPreparation<RootInputTarget> for RootInputPreparation {
-    fn admission(
-        &mut self,
-        _: &mut DriverStep<'_>,
-        raw: &RawInput,
-        target: &RootInputTarget,
-    ) -> ExecutionResult<Option<AdmissionNext>> {
-        let permit = raw.permit().ok_or_else(|| {
-            ExecutionFailure::from_domain(ReceiverContractFailure::MissingRootGrant)
-        })?;
-        if permit.task() != target.task {
-            return Err(ExecutionFailure::from_domain(
-                ReceiverContractFailure::ForeignRootTask,
-            ));
-        }
-        Ok(None)
-    }
-    fn accept(&mut self, raw: RawInput) -> AcceptedInput {
-        raw.accept()
-    }
-    fn prepare(
-        &mut self,
-        _: &mut DriverStep<'_>,
-        input: AcceptedInput,
-        _: &RootInputTarget,
-    ) -> Result<PreparationStep, InputPreparationFailure> {
-        Ok(PreparationStep::Ready(input.prepare_original()))
     }
 }

@@ -112,7 +112,6 @@ fn metadata_never_materializes_fixed_or_dynamic_defaults_into_inputs() {
     inputs.project_into(&mut state).unwrap();
     assert_eq!(state.execution_settings.query_mem_limit_bytes(), None);
     assert_eq!(state.execution_settings.pipeline_dop(), None);
-    assert_eq!(state.optimizer_settings.effective_backend_count, None);
 }
 
 #[test]
@@ -641,6 +640,74 @@ fn configured_baseline_preserves_explicit_zero_and_reset_restores_deployment() {
     assert_eq!(state.execution_settings().query_mem_limit_bytes(), None);
     assert_eq!(state.sql_semantics().recursive_cte_max_depth(), Some(3));
     assert_eq!(catalogs.calls.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn worker_wait_settings_override_the_deployment_and_refuse_less_than_one_worker() {
+    use crate::statement_workers::WorkerWaitPolicy;
+    use std::num::NonZeroU32;
+
+    let policy = |required, max_wait| {
+        WorkerWaitPolicy::new(
+            NonZeroU32::new(required).unwrap(),
+            parse_duration(max_wait).unwrap(),
+        )
+        .unwrap()
+    };
+    let defaults = |registry: &SessionPropertyRegistry| {
+        let rows = registry
+            .visible_metadata(&SessionPropertyInputs::default(), &[])
+            .unwrap();
+        ["required_workers_count", "required_workers_max_wait_time"].map(|name| {
+            let row = rows.iter().find(|row| row.name == name).unwrap();
+            row.default.clone().unwrap()
+        })
+    };
+    assert_eq!(defaults(&registry()), ["1", "5.00m"]);
+    assert_eq!(
+        *registry()
+            .new_session_sql_state()
+            .execution_settings()
+            .worker_wait(),
+        policy(1, "5m")
+    );
+
+    let public = SessionPropertyDefaultVisibility::Public;
+    let baseline = SessionPropertyBaseline::trino_defaults()
+        .unwrap()
+        .with_required_workers(NonZeroU32::new(3).unwrap(), public)
+        .with_required_workers_max_wait(parse_duration("90s").unwrap(), public)
+        .unwrap();
+    let registry = SessionPropertyRegistry::with_configured_baseline(Vec::new(), baseline).unwrap();
+    assert_eq!(defaults(&registry), ["3", "90.00s"]);
+    let mut state = registry.new_session_sql_state();
+    assert_eq!(*state.execution_settings().worker_wait(), policy(3, "90s"));
+
+    for (name, value) in [
+        ("required_workers_count", "0"),
+        ("required_workers_count", "-1"),
+        ("required_workers_count", "2147483648"),
+        ("required_workers_max_wait_time", "-1s"),
+        ("required_workers_max_wait_time", "5"),
+        ("required_workers_max_wait_time", "1e25d"),
+    ] {
+        assert!(
+            state
+                .apply_session_property_text(&registry, name, value)
+                .is_err(),
+            "{name}={value}"
+        );
+    }
+    assert_eq!(*state.execution_settings().worker_wait(), policy(3, "90s"));
+
+    state
+        .apply_session_property_text(&registry, "required_workers_max_wait_time", "0s")
+        .unwrap();
+    assert_eq!(*state.execution_settings().worker_wait(), policy(3, "0s"));
+    state
+        .apply_session_property_text(&registry, "required_workers_count", "2")
+        .unwrap();
+    assert_eq!(*state.execution_settings().worker_wait(), policy(2, "0s"));
 }
 
 #[test]

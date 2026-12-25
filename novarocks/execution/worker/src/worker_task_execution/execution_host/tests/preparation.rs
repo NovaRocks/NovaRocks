@@ -91,7 +91,6 @@ fn a_prepared_task_opens_only_the_edges_its_descriptor_froze() {
             .unwrap()
             .is_none()
     );
-    host.root_producer_pool.shutdown().unwrap();
 }
 
 #[test]
@@ -176,5 +175,4 @@ fn a_prepared_task_closes_only_its_exact_frozen_destination() {
             .unwrap()
             .is_none()
     );
-    host.root_producer_pool.shutdown().unwrap();
 }

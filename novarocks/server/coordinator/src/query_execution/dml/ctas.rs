@@ -209,6 +209,20 @@ impl CtasFailure {
         }
     }
 
+    fn from_application(error: novarocks_query::session_error::QueryServiceError) -> Self {
+        use novarocks_query::session_error::QueryServiceErrorKind;
+        Self {
+            kind: match error.kind() {
+                QueryServiceErrorKind::Interrupted => CtasFailureKind::Cancelled,
+                QueryServiceErrorKind::Timeout => CtasFailureKind::DeadlineExceeded,
+                QueryServiceErrorKind::Unavailable => CtasFailureKind::Unavailable,
+                _ => CtasFailureKind::Internal,
+            },
+            message: error.to_string(),
+            user_error: Some(CtasUserError::Application(error)),
+        }
+    }
+
     fn from_compile(error: novarocks_sql::compiler::SqlCompileError) -> Self {
         use novarocks_scalar_types::CompileControlError;
         use novarocks_sql::compiler::SqlCompileError;
@@ -484,6 +498,7 @@ pub(crate) struct PlannedCtasSourceQuery {
     source: novarocks_sql::planning::dml::DmlCtasSourcePlan,
     table_bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
     optimizer_settings: novarocks_sql::compiler::SessionOptimizerSettings,
+    workers: novarocks_sql::compiler::OptimizerWorkerCount,
 }
 
 enum CoreCtasCatalogActionKind {
@@ -891,6 +906,25 @@ fn sha256(parts: &[&[u8]]) -> [u8; 32] {
     digest.finalize().into()
 }
 
+/// Identify the source plan by everything that shaped it.
+fn ctas_plan_digest(
+    source_sql: &str,
+    optimized_fingerprint: &[u8],
+    settings_material: &[u8],
+    workers: novarocks_sql::compiler::OptimizerWorkerCount,
+    binding_material: &[u8],
+) -> [u8; 32] {
+    let workers = workers.get().map_or(0, std::num::NonZeroU32::get);
+    sha256(&[
+        b"novarocks.ctas-plan.v1",
+        source_sql.as_bytes(),
+        optimized_fingerprint,
+        settings_material,
+        &workers.to_be_bytes(),
+        binding_material,
+    ])
+}
+
 /// Close a staged target whose write never produced a publishable receipt.
 ///
 /// The latch matters even though the publication would refuse anyway: a target
@@ -1126,6 +1160,9 @@ async fn plan_query_for_ctas_source_async(
         )
         .await
         .map_err(CtasFailure::from_compile)?;
+    let workers = crate::query_execution::planning::wait_for_workers(execution)
+        .await
+        .map_err(CtasFailure::from_application)?;
     execution
         .cancellation()
         .within_planning_limit(
@@ -1138,8 +1175,12 @@ async fn plan_query_for_ctas_source_async(
             connector_context,
         ).await
         .map_err(internal_failure)?;
-    let optimize_request =
-        novarocks_sql::compiler::SqlOptimizeRequest::new(analyzed, &statistics, compile_control);
+    let optimize_request = novarocks_sql::compiler::SqlOptimizeRequest::new(
+        analyzed,
+        &statistics,
+        workers,
+        compile_control,
+    );
     let decimal_overflow_policy = optimize_request.decimal_overflow_policy();
     let source = novarocks_sql::planning::dml::compile_ctas_source(optimize_request)
         .map_err(CtasFailure::from_compile)?;
@@ -1148,6 +1189,7 @@ async fn plan_query_for_ctas_source_async(
         source,
         table_bindings,
         optimizer_settings: execution.optimizer_settings().clone(),
+        workers,
     })
             },
             CtasFailure::from_compile,
@@ -1520,13 +1562,13 @@ impl DmlExecutionKernel {
             sha256(&[b"novarocks.ctas-execution.v1", execution_nonce.as_bytes()]);
         let source_sql = printer::print_query(&request.command.source)
             .map_err(|error| internal_failure(error.to_string()))?;
-        let plan_digest = sha256(&[
-            b"novarocks.ctas-plan.v1",
-            source_sql.as_bytes(),
-            optimized_fingerprint.as_slice(),
-            settings_material.as_slice(),
-            binding_material.as_slice(),
-        ]);
+        let plan_digest = ctas_plan_digest(
+            &source_sql,
+            &optimized_fingerprint,
+            &settings_material,
+            planned.workers,
+            &binding_material,
+        );
         let schema_digest = sha256(&[schema_text.as_bytes()]);
         let gate = Arc::new(CtasSourceExecutionGate::new(
             execution_identity,
@@ -1898,6 +1940,23 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
 
     #[test]
+    fn plan_digest_separates_the_worker_counts_a_source_was_costed_for() {
+        use novarocks_sql::compiler::OptimizerWorkerCount;
+        let digest = |workers| {
+            ctas_plan_digest(
+                "SELECT 1",
+                b"plan",
+                b"settings",
+                OptimizerWorkerCount::new(std::num::NonZeroU32::new(workers)),
+                b"bindings",
+            )
+        };
+        assert_eq!(digest(3), digest(3));
+        assert_ne!(digest(3), digest(4));
+        assert_ne!(digest(3), digest(0));
+    }
+
+    #[test]
     fn runtime_refusal_marks_write_unknown_and_keeps_uncommitted_publication_fact() {
         use novarocks_failure_types::FailureProjection;
         for original in [
@@ -2144,12 +2203,12 @@ mod typed_compile_source_tests {
     #[test]
     fn a_failed_ctas_source_gate_forwards_one_input_and_never_reexecutes() {
         use novarocks_execution_types::SafeDetail;
-        use novarocks_query::{api::WorkerTopologySnapshot, cancellation::QueryCancellationSource};
+        use novarocks_query::cancellation::QueryCancellationSource;
         use std::sync::atomic::AtomicUsize;
         let cancellation = QueryCancellationSource::new();
         let execution = QueryExecutionContext::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(101),
+            novarocks_query::statement_workers::testkit::statement_workers(0),
             None,
             cancellation.view(),
             novarocks_sql::compiler::SessionOptimizerSettings::default(),

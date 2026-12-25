@@ -900,7 +900,7 @@ impl TransformKernel for WriterPartialOperator {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        self.input = Some(input.into_uncovered_chunk()?);
+        self.input = Some(input.into_chunk());
         self.drive(ctx)
     }
     fn drive(&mut self, _ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
@@ -1675,7 +1675,7 @@ impl TransformKernel for WriterFinalAggregationOperator {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         self.output
             .as_ref()
             .ok_or(ConstructionFailure::MissingOwner)?;

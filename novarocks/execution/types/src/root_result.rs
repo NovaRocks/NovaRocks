@@ -205,7 +205,6 @@ impl RootReadBinding {
 pub enum RootReadDeferral {
     Preparing,
     ReadHoldersBusy(crate::failure::ResourceFacts),
-    SendMetadataBusy(crate::failure::ResourceFacts),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

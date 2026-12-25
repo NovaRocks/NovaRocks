@@ -32,7 +32,6 @@ pub struct TaskConvergenceSnapshot {
     actual_stopped: bool,
     final_counters: Option<TaskExecutionCounters>,
     output_released: bool,
-    output_transferred: bool,
     resources_converged: bool,
     retired: bool,
 }
@@ -58,11 +57,6 @@ impl TaskConvergenceSnapshot {
         self.output_released
     }
 
-    /// The original NodeExecution now owns retained output; no physical release is implied.
-    pub const fn output_transferred(self) -> bool {
-        self.output_transferred
-    }
-
     pub const fn resources_converged(self) -> bool {
         self.resources_converged
     }
@@ -76,7 +70,7 @@ impl TaskConvergenceSnapshot {
     pub const fn retirement_ready(self) -> bool {
         self.conclusion_stable
             && self.actual_stopped
-            && (self.output_released || self.output_transferred)
+            && self.output_released
             && self.resources_converged
             && !self.retired
     }
@@ -115,7 +109,6 @@ enum ConvergenceFact {
     ConclusionStable,
     ActualStopped,
     OutputReleased,
-    OutputTransferred,
     ResourcesConverged,
     Retired,
 }
@@ -129,7 +122,6 @@ impl TaskConvergence {
                 actual_stopped: false,
                 final_counters: None,
                 output_released: false,
-                output_transferred: false,
                 resources_converged: false,
                 retired: false,
             },
@@ -170,12 +162,6 @@ impl TaskConvergence {
         self.advance(ConvergenceFact::OutputReleased)
     }
 
-    pub fn note_output_transferred(
-        &mut self,
-    ) -> Result<TaskConvergenceAdvance, TaskConvergenceRejection> {
-        self.advance(ConvergenceFact::OutputTransferred)
-    }
-
     pub fn note_resources_converged(
         &mut self,
     ) -> Result<TaskConvergenceAdvance, TaskConvergenceRejection> {
@@ -206,7 +192,6 @@ impl TaskConvergence {
             ConvergenceFact::ConclusionStable => self.snapshot.conclusion_stable,
             ConvergenceFact::ActualStopped => self.snapshot.actual_stopped,
             ConvergenceFact::OutputReleased => self.snapshot.output_released,
-            ConvergenceFact::OutputTransferred => self.snapshot.output_transferred,
             ConvergenceFact::ResourcesConverged => self.snapshot.resources_converged,
             ConvergenceFact::Retired => self.snapshot.retired,
         };
@@ -224,7 +209,6 @@ impl TaskConvergence {
             ConvergenceFact::ConclusionStable => self.snapshot.conclusion_stable = true,
             ConvergenceFact::ActualStopped => self.snapshot.actual_stopped = true,
             ConvergenceFact::OutputReleased => self.snapshot.output_released = true,
-            ConvergenceFact::OutputTransferred => self.snapshot.output_transferred = true,
             ConvergenceFact::ResourcesConverged => self.snapshot.resources_converged = true,
             ConvergenceFact::Retired => self.snapshot.retired = true,
         }

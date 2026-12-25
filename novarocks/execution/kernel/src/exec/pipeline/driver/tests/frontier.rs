@@ -272,7 +272,7 @@ impl StepOperator for ReservingReceiver {
         Ok(if self.inner.calls.load(Ordering::Acquire) == 0 {
             UpstreamPull::Busy
         } else {
-            UpstreamPull::Uncovered
+            UpstreamPull::Pull
         })
     }
 

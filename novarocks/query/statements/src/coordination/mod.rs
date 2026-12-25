@@ -17,7 +17,9 @@
 
 mod backend_active_custody;
 mod clock;
+mod execution_task;
 mod original_exit;
+mod placement;
 mod root_relay;
 mod runtime_registry;
 mod schedule;

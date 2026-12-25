@@ -33,7 +33,7 @@ use novarocks_execution_types::{
 };
 use novarocks_worker_decisions::{
     control::Report,
-    node_execution::{NodeExecutionAbortOrigin, NodeExecutionClose, RootDrainVerdict},
+    node_execution::{NodeExecutionAbortOrigin, NodeExecutionClose},
     retention::RetentionOrigin,
 };
 use std::{
@@ -271,9 +271,6 @@ impl NodeTask {
         for (_, slot) in std::mem::take(&mut self.streams) {
             let _ = slot.commit(Err(WorkerObservationError::OwnerFailed));
         }
-        for slot in self.acks.drain(..) {
-            let _ = slot.commit(RootDrainVerdict::Illegal);
-        }
         self.inbox.mark_batch();
         while let Some(message) = self.inbox.next_in_batch() {
             match message {
@@ -283,9 +280,6 @@ impl NodeTask {
                 }
                 NodeMessage::Subscription(StreamEvent::Open { reply, .. }) => {
                     let _ = reply.commit(Err(WorkerObservationError::OwnerFailed));
-                }
-                NodeMessage::RootEndAcknowledged { reply, .. } => {
-                    let _ = reply.commit(RootDrainVerdict::Illegal);
                 }
                 NodeMessage::Installed {
                     task,

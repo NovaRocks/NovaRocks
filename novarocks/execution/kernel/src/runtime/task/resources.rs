@@ -26,7 +26,6 @@ use crate::runtime::exchange::ExchangeColumnBinding;
 use crate::runtime::task::error::{
     LocalTaskLaunchError, LocalTaskLaunchErrorKind, LocalTaskLaunchStage,
 };
-use crate::runtime::task::io::ResultAbort;
 use crate::runtime::task::io::{
     ExchangeReceiverKey, ExchangeReceiverPort, ExchangeReceiverRegistration,
 };
@@ -35,14 +34,12 @@ use novarocks_cluster_types::UniqueId;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub(crate) enum ResourceKind {
-    Result,
     Exchange,
 }
 
 impl ResourceKind {
     fn cleanup_failure_detail(self) -> &'static str {
         match self {
-            Self::Result => "injected result registration cleanup failure",
             Self::Exchange => "injected exchange registration cleanup failure",
         }
     }
@@ -83,34 +80,6 @@ impl ResourceCleanupFaults {
 
     fn should_fail(&self, resource: ResourceKind) -> bool {
         self.failed.contains(&resource)
-    }
-}
-
-struct RootResultRegistration {
-    session: Arc<dyn crate::runtime::task::io::RootResultSession>,
-    active: bool,
-    cleanup_should_fail: bool,
-}
-impl RootResultRegistration {
-    fn abort(&mut self, reason: ResultAbort) {
-        if self.active {
-            self.active = false;
-            self.session.abort(reason);
-        }
-    }
-    fn rollback(&mut self) -> super::ExecutionResult<()> {
-        self.abort(ResultAbort::PrepareRollback);
-        if std::mem::take(&mut self.cleanup_should_fail) {
-            return Err(super::ExecutionFailure::from_domain(
-                InjectedCleanupFailure(ResourceKind::Result),
-            ));
-        }
-        Ok(())
-    }
-}
-impl Drop for RootResultRegistration {
-    fn drop(&mut self) {
-        let _ = self.rollback();
     }
 }
 
@@ -348,7 +317,6 @@ impl Drop for ExchangeReceiverRetirement {
 
 pub(crate) struct LocalTaskResources {
     exchange_receiver_port: Option<Arc<dyn ExchangeReceiverPort>>,
-    root_result: Option<RootResultRegistration>,
     exchange: Option<ExchangeRegistration>,
     cleanup_faults: ResourceCleanupFaults,
     query_task: Option<crate::runtime::node_execution_resources::NodeExecutionTaskGuard>,
@@ -361,7 +329,6 @@ impl LocalTaskResources {
     ) -> Self {
         Self {
             exchange_receiver_port: Some(exchange_receiver_port),
-            root_result: None,
             exchange: None,
             cleanup_faults,
             query_task: None,
@@ -377,55 +344,6 @@ impl LocalTaskResources {
             "one original query Task resource guard"
         );
         self.query_task = guard;
-    }
-
-    pub(crate) fn acquire_root_result_for_static(
-        &mut self,
-        sink: Option<&novarocks_local_program::StaticSinkProgram>,
-        session: Option<Arc<dyn crate::runtime::task::io::RootResultSession>>,
-        identity: Option<novarocks_execution_types::TaskIdentity>,
-    ) -> Result<(), LocalTaskLaunchError> {
-        let Some(novarocks_local_program::StaticSinkProgram::RootResult(contract)) = sink else {
-            if let Some(session) = session {
-                session.abort(ResultAbort::PrepareRollback);
-                return Err(root_registration_contract(
-                    "bounded root session supplied for a different sink",
-                ));
-            }
-            if matches!(
-                sink,
-                Some(novarocks_local_program::StaticSinkProgram::Result)
-            ) {
-                return Err(root_registration_contract(
-                    "result sink requires a frozen Root output contract",
-                ));
-            }
-            return Ok(());
-        };
-        let session = session.ok_or_else(|| {
-            root_registration_contract("frozen bounded root requires its host-owned session")
-        })?;
-        if Some(session.spec().task) != identity
-            || session.spec().contract.as_ref() != contract.as_ref()
-        {
-            session.abort(ResultAbort::PrepareRollback);
-            return Err(root_registration_contract(
-                "bounded root session disagrees with exact task or frozen contract",
-            ));
-        }
-        self.root_result = Some(RootResultRegistration {
-            session,
-            active: true,
-            cleanup_should_fail: self.cleanup_faults.should_fail(ResourceKind::Result),
-        });
-        Ok(())
-    }
-    pub(crate) fn root_result_session(
-        &self,
-    ) -> Option<Arc<dyn crate::runtime::task::io::RootResultSession>> {
-        self.root_result
-            .as_ref()
-            .map(|root| Arc::clone(&root.session))
     }
 
     pub(crate) fn acquire_compiled_exchange(
@@ -455,27 +373,10 @@ impl LocalTaskResources {
             })
     }
 
-    pub(crate) fn interrupt(&mut self, reason: &str) {
-        if let Some(root) = self.root_result.as_mut() {
-            root.abort(ResultAbort::Cancelled(reason.to_owned()));
-        }
-    }
-
     /// The execution job owns every remaining registration. A receiver
     /// transferred to the inbound gate is absent here until that gate retires.
     pub(crate) fn retire(&mut self, outcome: &super::LocalTaskOutcome) {
         use super::LocalTaskOutcome;
-        if let Some(mut root) = self.root_result.take() {
-            match outcome {
-                LocalTaskOutcome::Succeeded => root.active = false,
-                LocalTaskOutcome::Failed(error) => {
-                    root.abort(ResultAbort::Failed(error.to_string()))
-                }
-                LocalTaskOutcome::Cancelled { reason } => {
-                    root.abort(ResultAbort::Cancelled(reason.detail().to_owned()))
-                }
-            }
-        }
         if let Some(mut exchange) = self.exchange.take() {
             match outcome {
                 LocalTaskOutcome::Succeeded => exchange.finish_success(),
@@ -489,11 +390,6 @@ impl LocalTaskResources {
 
     pub(crate) fn rollback(&mut self) -> Vec<super::ExecutionFailure> {
         let mut diagnostics = Vec::new();
-        if let Some(mut root) = self.root_result.take()
-            && let Err(error) = root.rollback()
-        {
-            diagnostics.push(error);
-        }
         if let Some(mut exchange) = self.exchange.take()
             && let Err(error) = exchange.rollback()
         {
@@ -507,17 +403,6 @@ impl Drop for LocalTaskResources {
     fn drop(&mut self) {
         let _ = self.rollback();
     }
-}
-
-fn root_registration_contract(detail: &'static str) -> LocalTaskLaunchError {
-    use crate::exec::fragment::error::{
-        FragmentBindingError, FragmentBindingErrorKind, FragmentBindingTarget,
-    };
-    registration_error(FragmentBindingError::new(
-        FragmentBindingTarget::Sink,
-        FragmentBindingErrorKind::InvalidAssignment,
-        detail,
-    ))
 }
 
 fn registration_error(

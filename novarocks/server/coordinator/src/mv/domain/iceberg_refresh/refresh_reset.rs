@@ -188,6 +188,9 @@ pub(super) async fn reset_to_current_view(
         false,
         context,
     )?;
+    // The definition is analyzed and nothing is written yet, so an unavailable
+    // worker cannot leave a half-reset result.
+    io.wait_for_workers().await?;
     let aggregate = prepare_aggregate_layout(
         io,
         source,

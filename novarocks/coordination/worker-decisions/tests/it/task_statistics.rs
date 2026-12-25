@@ -124,11 +124,7 @@ fn the_exact_stop_version_precedes_later_convergence_and_compaction() {
     let mut m = Model::running();
     let stopped = m.send(Input::DriversStopped { task: task(1) });
     assert!(matches!(&stopped[..], [Effect::AcknowledgeStopped { .. }]));
-    let mut production = final_outcome(4);
-    if let Input::ExecutionOutcome { outcome, .. } = &mut production {
-        outcome.output_released = false;
-    }
-    let terminal = m.send(production);
+    let terminal = m.send(final_outcome(4));
     assert!(
         !terminal
             .iter()
@@ -154,7 +150,6 @@ fn the_exact_stop_version_precedes_later_convergence_and_compaction() {
     assert!(
         matches!(reply(&early).body.as_ref(), Body::FinalInfo(info) if info.key()==frozen.final_info_key())
     );
-    m.send(Input::RootReleased { task: task(1) });
     let convergence = m.core.decided_task(task(1)).unwrap().convergence();
     assert!(
         convergence.retired()

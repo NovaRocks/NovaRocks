@@ -50,8 +50,8 @@ ORDER BY l.k, r.w;
 
 打开[重排入口](../../../../../novarocks/sql/planner/src/optimizer/join_reorder.rs)，从 `reorder_joins` 看起。
 
-1. `find_regions` 从根向下划定可以重排的区域。外连接、半连接、聚合和投影都是边界，两侧各自成段。SQL 中表名出现的次数未必等于一个区域的输入数。上面的 LEFT JOIN 是保护结果语义的例子，不能用来证明内连接会重排。
-2. 每个区域得到一个 `RegionOutcome`。`TooFewInputs` 表示不足三个输入，`MissingBaseRows` 表示有输入缺少行数。先定位[统计来源](../../../../../novarocks/connector/iceberg/src/stats_loader.rs)，会话开关不能补足缺少的统计。
+1. `find_regions` 从根向下划定可以重排的区域。外连接、半连接和聚合都是边界，两侧各自成段。内连接之间的投影可以穿过，它计算的列移到所读的那个输入上。读取多个输入的计算列、非确定函数和内部断言仍是边界。SQL 中表名出现的次数未必等于一个区域的输入数。上面的 LEFT JOIN 是保护结果语义的例子，不能用来证明内连接会重排。
+2. 每个区域根最多有两种划分，`Crossing` 穿过投影，`AsWritten` 把投影都当作边界。两种都枚举，根统计取较小的估值。每种划分得到一个 `RegionOutcome`。`TooFewInputs` 表示不足三个输入，`MissingBaseRows` 表示有输入缺少行数，此时从根连接的两侧继续划定区域。先定位[统计来源](../../../../../novarocks/connector/iceberg/src/stats_loader.rs)，会话开关不能补足缺少的统计。
 3. 输入数达到 `max_reordered_joins` 加一时，剩余部分作为一个输入，跨段的顺序不会出现。
 4. `Enumerated` 只说明候选已经进入 Memo。对照实际胜出的计划、输入行数和执行耗时。只在候选生成处停下无法解释为什么某棵树最终胜出。
 

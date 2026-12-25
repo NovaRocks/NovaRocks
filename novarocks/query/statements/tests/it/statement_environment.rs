@@ -17,8 +17,8 @@
 use novarocks_cluster_types::ClusterRole;
 use novarocks_query::{
     admitted_query_context::{RequestAdmission, RequestContext, StatementAdmissionContext},
-    api::WorkerTopologySnapshot,
     cancellation::{QueryCancellationReason, QueryCancellationSource},
+    statement_workers::testkit::statement_workers,
 };
 use novarocks_scalar_types::{StatementStartUtc, StatementTimeEnvironment, TimeZoneKey};
 use novarocks_sql::{
@@ -32,7 +32,7 @@ use std::sync::{
 use std::time::{Duration, Instant};
 
 #[test]
-fn statement_environment_survives_initial_admission_and_later_topology_rounds() {
+fn statement_environment_survives_admission_and_later_projections() {
     let environment = StatementTimeEnvironment {
         locale: novarocks_scalar_types::TemporalLocale::Chinese,
         start: StatementStartUtc::try_new(-1, 987_654_321).unwrap(),
@@ -52,11 +52,12 @@ fn statement_environment_survives_initial_admission_and_later_topology_rounds() 
     let settings = SqlSemanticSettings::default()
         .with_statement_time(environment)
         .with_statement_session(Some(caller.clone()));
+    let workers = statement_workers(0);
     let initial = RequestContext::admit(RequestAdmission::new(
         None,
         "db".into(),
         ClusterRole::Coordinator,
-        WorkerTopologySnapshot::empty(7),
+        Arc::clone(&workers),
         deadline,
         cancellation.view(),
         SessionOptimizerSettings::default(),
@@ -67,18 +68,17 @@ fn statement_environment_survives_initial_admission_and_later_topology_rounds() 
         None,
         initial.session().current_database().to_owned(),
         initial.execution().role(),
+        Arc::clone(&workers),
         initial.execution().deadline(),
         initial.execution().cancellation().clone(),
         initial.execution().optimizer_settings().clone(),
         initial.session().sql_semantics().clone(),
         None,
     );
-    let round = statement.for_topology(WorkerTopologySnapshot::empty(8));
-    let derived_round = statement
-        .clone()
-        .for_topology(WorkerTopologySnapshot::empty(9));
+    let projection = statement.request();
+    let from_clone = statement.clone().request();
     cancellation.request(QueryCancellationReason::ClientDisconnected);
-    for (context, revision) in [(initial, 7), (round, 8), (derived_round, 9)] {
+    for context in [initial, projection, from_clone] {
         assert_eq!(
             context.connector_identity(),
             Some(caller.connector_identity())
@@ -87,7 +87,8 @@ fn statement_environment_survives_initial_admission_and_later_topology_rounds() 
             context.execution().connector_identity(),
             context.connector_identity()
         );
-        assert_eq!(context.execution().topology().revision(), revision);
+        assert!(Arc::ptr_eq(context.execution().workers(), &workers));
+        assert!(Arc::ptr_eq(context.execution().clone().workers(), &workers));
         assert_eq!(context.execution().deadline(), deadline);
         assert!(context.execution().cancellation().is_cancelled());
         assert_eq!(
@@ -149,6 +150,7 @@ fn statement() -> StatementAdmissionContext {
         Some("fixture_catalog".into()),
         "fixture_database".into(),
         ClusterRole::Coordinator,
+        statement_workers(0),
         None,
         QueryCancellationSource::new().view(),
         SessionOptimizerSettings::default(),
@@ -166,12 +168,12 @@ fn statement() -> StatementAdmissionContext {
 }
 
 #[test]
-fn sql_dependency_context_default_admission_and_round_have_no_observer() {
+fn sql_dependency_context_default_admission_and_projection_have_no_observer() {
     let statement = statement();
     assert!(statement.fold_dependency_observer().is_none());
     assert!(
         statement
-            .for_topology(WorkerTopologySnapshot::empty(1))
+            .request()
             .execution()
             .fold_dependency_observer()
             .is_none()
@@ -180,7 +182,7 @@ fn sql_dependency_context_default_admission_and_round_have_no_observer() {
         None,
         "fixture".into(),
         ClusterRole::Coordinator,
-        WorkerTopologySnapshot::empty(2),
+        statement_workers(0),
         None,
         QueryCancellationSource::new().view(),
         SessionOptimizerSettings::default(),
@@ -199,11 +201,11 @@ fn sql_dependency_context_default_admission_and_round_have_no_observer() {
 }
 
 #[test]
-fn sql_dependency_context_rounds_and_clone_retain_the_same_owner_until_last_drop() {
+fn sql_dependency_context_projections_and_clone_retain_the_same_owner_until_last_drop() {
     let (observer, drops) = observer();
     let statement = statement().with_fold_dependency_observer(Arc::clone(&observer));
-    let first = statement.for_topology(WorkerTopologySnapshot::empty(1));
-    let second = statement.for_topology(WorkerTopologySnapshot::empty(2));
+    let first = statement.request();
+    let second = statement.request();
     let clone = first.clone();
     for request in [&first, &second, &clone] {
         assert!(Arc::ptr_eq(
@@ -211,8 +213,6 @@ fn sql_dependency_context_rounds_and_clone_retain_the_same_owner_until_last_drop
             &observer
         ));
     }
-    assert_eq!(first.execution().topology().revision(), 1);
-    assert_eq!(second.execution().topology().revision(), 2);
     drop(observer);
     drop(statement);
     drop(first);
@@ -242,7 +242,7 @@ fn sql_dependency_context_distinct_statements_never_share_an_implicit_observer()
 #[test]
 fn sql_dependency_context_request_attachment_keeps_original_session_and_control_facts() {
     let statement = statement();
-    let request = statement.for_topology(WorkerTopologySnapshot::empty(3));
+    let request = statement.request();
     let (observer, _) = observer();
     let request = request.with_fold_dependency_observer(Arc::clone(&observer));
     assert_eq!(request.session().current_catalog(), Some("fixture_catalog"));
@@ -264,19 +264,19 @@ fn sql_dependency_context_request_attachment_keeps_original_session_and_control_
 fn sql_dependency_context_retry_projection_borrows_the_original_observer_explicitly() {
     let (observer, _) = observer();
     let request = statement()
-        .for_topology(WorkerTopologySnapshot::empty(4))
+        .request()
         .with_fold_dependency_observer(Arc::clone(&observer));
     let retry = statement()
         .with_optional_fold_dependency_observer(
             request.execution().fold_dependency_observer().cloned(),
         )
-        .for_topology(WorkerTopologySnapshot::empty(5));
+        .request();
     assert!(Arc::ptr_eq(
         retry.execution().fold_dependency_observer().unwrap(),
         &observer
     ));
     let absent = statement()
         .with_optional_fold_dependency_observer(None)
-        .for_topology(WorkerTopologySnapshot::empty(6));
+        .request();
     assert!(absent.execution().fold_dependency_observer().is_none());
 }

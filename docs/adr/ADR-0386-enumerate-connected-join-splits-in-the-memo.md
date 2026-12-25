@@ -5,6 +5,7 @@ domain: [sql-compiler]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0393]
 date: 2026-12-24
 provenance:
   - "discussion: 2026-12-24 Join graph, split enumeration and estimates per input set"

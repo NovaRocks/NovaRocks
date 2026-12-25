@@ -268,7 +268,7 @@ impl crate::exec::pipeline::shape::SinkKernel for CollectSink {
         _: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
         input: crate::exec::pipeline::input::PreparedInput,
     ) -> ExecutionResult<crate::exec::pipeline::shape::SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         self.values.lock().expect("values").push(value_of(&chunk));
         Ok(crate::exec::pipeline::shape::SinkStep::new(
             NextStep::NeedInput,
@@ -941,7 +941,7 @@ impl crate::exec::pipeline::shape::SinkKernel for GatedSink {
         _: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
         input: crate::exec::pipeline::input::PreparedInput,
     ) -> ExecutionResult<crate::exec::pipeline::shape::SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         self.values.lock().expect("values").push(value_of(&chunk));
         Ok(crate::exec::pipeline::shape::SinkStep::new(
             NextStep::NeedInput,
@@ -1021,7 +1021,7 @@ impl crate::exec::pipeline::shape::SinkKernel for BlockingSink {
         _: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
         input: crate::exec::pipeline::input::PreparedInput,
     ) -> ExecutionResult<crate::exec::pipeline::shape::SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         self.entered.send(value_of(&chunk)).expect("entered");
         self.release
             .lock()

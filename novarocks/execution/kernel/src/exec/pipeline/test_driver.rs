@@ -158,7 +158,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         if let Some(original) = &self.failure {
             return Err(original.clone());
         }
-        let mut input = RawInput::new(chunk, None);
+        let mut input = RawInput::new(chunk);
         let mut accepted = None;
         for _ in 0..100_000 {
             match self.try_push(input) {

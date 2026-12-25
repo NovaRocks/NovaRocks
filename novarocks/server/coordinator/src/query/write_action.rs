@@ -90,6 +90,7 @@ pub(crate) struct WriteStatementStart<P: WriteStatementFamily> {
     pub(crate) sql: String,
     pub(crate) query_options: QueryOptions,
     pub(crate) attempt: DmlPublicationAttempt,
+    pub(crate) workers: Arc<novarocks_query::statement_workers::StatementWorkers>,
     pub(crate) launcher: Arc<dyn LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
@@ -140,6 +141,7 @@ pub(crate) fn prepare<P: WriteStatementFamily>(
         sql,
         query_options,
         attempt,
+        workers,
         launcher,
         #[cfg(novarocks_dev_controls)]
         observation,
@@ -148,6 +150,7 @@ pub(crate) fn prepare<P: WriteStatementFamily>(
     let computation = StatementComputation::new(
         root.clone(),
         initial,
+        workers,
         launcher,
         #[cfg(novarocks_dev_controls)]
         observation.clone(),

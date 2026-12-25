@@ -690,10 +690,7 @@ impl TransformKernel for JoinProbeOperator {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let mut accepted = match input.into_uncovered_chunk() {
-            Ok(input) => Some(input),
-            Err(cause) => return self.step_result(ctx, Err(cause)),
-        };
+        let mut accepted = Some(input.into_chunk());
         let result = (|| -> ExecutionResult<StepResult> {
             if self.cursor.is_some() {
                 return Err(build_contract("join probe overwrote admitted work"));

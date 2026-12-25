@@ -85,7 +85,7 @@ impl Scenario for RetainedRoot {
         }
     }
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
-        let mut launch = ScenarioLaunchConfig {
+        Ok(ScenarioLaunchConfig {
             rpc_root_reply_fault: Some(CrossProcessRootReplyFaultConfig {
                 backend_indices: (0..3).collect(),
                 bounds: RootReplyFaultBounds::default(),
@@ -94,19 +94,7 @@ impl Scenario for RetainedRoot {
                 backend_retained_byte_limits: (0..3).map(|index| (index, 1024 * 1024)).collect(),
             },
             ..ScenarioLaunchConfig::default()
-        };
-        if self.mode == ProtocolMode::MinimumNewRow {
-            use novarocks_cluster_harness::{RoleFile, RoleTarget};
-            for index in 0..WORKERS {
-                launch.config_overlay.set(
-                    RoleTarget::Be(index),
-                    RoleFile::Sidecar,
-                    "novarocks.runtime.root-result-producer-positions",
-                    "4097".to_owned(),
-                );
-            }
-        }
-        Ok(launch)
+        })
     }
     fn test_session_plan(
         &self,
@@ -226,7 +214,7 @@ impl Scenario for RetainedRoot {
                     Instant::now() < deadline
                         && census_samples.len() < MAX_SAMPLES
                         && !worker.as_ref().unwrap().is_finished(),
-                    "producer exit/retained Root original phase expired"
+                    "published End/retained Root original phase expired"
                 );
                 if held.is_none() {
                     held = control.observation().original_hold;
@@ -244,8 +232,6 @@ impl Scenario for RetainedRoot {
                         }
                         r["channels"] == 1
                             && r["terminal_task_records"] == 1
-                            && r["producers_running"] == 0
-                            && r["producers_exited"] == 1
                             && r["ends_published"] == 1
                             && r["ends_acknowledged"] == 0
                             && r["sealed"] == 0

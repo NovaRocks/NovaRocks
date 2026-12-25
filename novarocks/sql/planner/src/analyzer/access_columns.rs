@@ -165,9 +165,20 @@ pub(crate) struct AccessColumns {
     reads: Vec<AccessRecord>,
     generated_targets: Vec<usize>,
     views: Vec<ViewFrame>,
+    ordinary_table: bool,
 }
 
 impl AccessColumns {
+    /// Record a scan whose rows a worker reads from a table. System and
+    /// metadata relations are answered elsewhere and do not call this.
+    pub(super) fn bind_ordinary_table(&mut self) {
+        self.ordinary_table = true;
+    }
+
+    pub(crate) fn reads_ordinary_table(&self) -> bool {
+        self.ordinary_table
+    }
+
     pub(super) fn bind<'a>(
         &mut self,
         relation: TableIdentity,

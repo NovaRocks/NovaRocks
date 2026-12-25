@@ -29,8 +29,8 @@ use crate::{
     analyze_error::AnalyzeError,
     catalog::{PlannerTableProvider, ResolvedAnalyzerTable},
     compiler::{
-        SqlCompileControl, SqlCompiler, SqlOptimizeRequest, SqlPlannerTableSnapshot,
-        SqlPlanningEnvironment,
+        OptimizerWorkerCount, SqlCompileControl, SqlCompiler, SqlOptimizeRequest,
+        SqlPlannerTableSnapshot, SqlPlanningEnvironment,
     },
     planner::table::{SqlScanSource, SqlTableIdentity, TableDef},
     planning::mv::SqlResolvedMvRefreshInput,
@@ -398,6 +398,7 @@ fn optimize(analyzed: crate::compiler::SqlAnalyzedQuery) -> crate::compiler::Sql
     SqlCompiler::optimize(SqlOptimizeRequest::new(
         analyzed,
         &statistics,
+        OptimizerWorkerCount::UNKNOWN,
         SqlCompileControl::unbounded(),
     ))
     .unwrap()

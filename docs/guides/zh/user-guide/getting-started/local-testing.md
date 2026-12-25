@@ -156,6 +156,7 @@ paimon-rust 及其依赖支持 Arrow 60 与 zstd 0.14，并重新满足 ADR-0138
 | 启动前报 endpoint overlap | 为 worker Data、worker Control 与两侧主 HTTP 分配不同端口；也检查 wildcard bind。 |
 | 启动前报 process configuration mismatch | 两份配置的 logging 与 data-runtime sizing 必须相同。 |
 | coordinator 报旧 catalog 配置 | 将 v3 快照或 StateStore 目录声明转换成各角色的属性文件。 |
+| 查询长时间没有开始，或报 worker 台数不足 | 没有合格的 worker，查询正在[等待上线](../administration/resources.md#等待-worker-上线)。检查 worker 是否启动并登记。 |
 | 查询返回 NO_NODES_AVAILABLE | 检查所需 catalog 定义摘要及当前合格 worker 的清单。 |
 | 内部通信配置校验失败 | 使 coordinator/worker 的 `deployment_id`、resolved shared secret 与 transport mode 完全相同；完整 secret rotation 只能 homogeneous restart。 |
 | 缺少 worker Control 配置或 worker 不 Eligible | 核对公布的 Data 和 Control 可达。同机默认端口冲突时覆盖 `novarocks.internal-communication.control-port`；coordinator Heartbeat 使用 Control，完整 descriptor 必须一致。 |

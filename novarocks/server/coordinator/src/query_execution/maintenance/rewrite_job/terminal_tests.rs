@@ -628,6 +628,20 @@ fn generic_terminal_failure_keeps_its_neutral_detail_without_formatting() {
 }
 
 #[test]
+fn too_few_workers_keep_their_failure_through_the_rewrite_terminal() {
+    let wait = novarocks_query::statement_workers::WorkerWaitError::Insufficient {
+        max_wait: "5.00m".into(),
+        required: std::num::NonZeroU32::new(2).unwrap(),
+        active: 1,
+    };
+    let message = wait.to_string();
+    let error = super::computation_service_error(super::computation_error(wait.into()));
+    let failure = error.execution_failure().unwrap();
+    assert!(failure.is_insufficient_workers());
+    assert_eq!(failure.detail().as_str(), message);
+}
+
+#[test]
 fn unmarked_connector_diagnostics_cannot_replace_the_neutral_terminal_detail() {
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     let error = ConnectorError::new(

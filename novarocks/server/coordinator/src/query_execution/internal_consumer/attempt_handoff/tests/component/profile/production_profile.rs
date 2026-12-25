@@ -498,8 +498,6 @@ async fn run_original(scenario: Scenario) {
             &mut original.start,
             None,
         )
-        .unwrap()
-        .finish()
         .unwrap();
     let first_candidate = drive(
         "same request initial candidate",

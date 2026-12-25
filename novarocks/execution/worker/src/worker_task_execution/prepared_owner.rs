@@ -16,51 +16,19 @@
 // under the License.
 
 //! Resources created during one preparation, moved once to the execution job.
-//! Before that transfer the same job handles rollback, including a Root whose
-//! producer was started before the kernel could be constructed.
-use crate::root_result_session::RpcRootPreparation;
+//! Before that transfer the same job handles rollback.
 use novarocks_execution::runtime::{
-    task::{ExecutionFailure, ExecutionResult, PreparedTaskExecution, handle::JobTaskExecution},
+    task::{PreparedTaskExecution, handle::JobTaskExecution},
     task_control::TaskExecutionControl,
 };
-use novarocks_execution_types::{
-    TaskIdentity,
-    failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
-};
-use novarocks_worker::root_result_channel::{RootPhysicalExitObservation, RootResultChannel};
+use novarocks_execution_types::TaskIdentity;
 use std::{
     sync::{Arc, Mutex},
     task::{Context, Poll, ready},
 };
 
-#[derive(Debug)]
-enum DuplicateRoot {
-    Channel,
-    Producer,
-}
-impl std::fmt::Display for DuplicateRoot {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "Root {:?} already installed during Task preparation",
-            self
-        )
-    }
-}
-impl std::error::Error for DuplicateRoot {}
-impl FailureProjection for DuplicateRoot {
-    fn failure_fact(&self) -> FailureFact {
-        FailureFact::new(
-            FailureClass::Invariant,
-            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(9640).unwrap()),
-        )
-    }
-}
-
 #[derive(Default)]
 struct State {
-    birth: Option<RootPhysicalExitObservation>,
-    root: Option<RpcRootPreparation>,
     dormant: Option<PreparedTaskExecution>,
     #[cfg(novarocks_dev_controls)]
     control: Option<Arc<TaskExecutionControl>>,
@@ -99,7 +67,7 @@ impl PreparedResources {
         controls: &crate::test_controls::RpcTestControls,
         runtime: &tokio::runtime::Handle,
         readiness: std::task::Waker,
-    ) -> Result<Option<ExecutionFailure>, String> {
+    ) -> Result<Option<novarocks_execution::runtime::task::ExecutionFailure>, String> {
         let Some(gate) = super::prepared_exit_control::PreparedExitGate::connect(
             controls,
             self.identity,
@@ -123,33 +91,6 @@ impl PreparedResources {
         Ok(Some(cause))
     }
 
-    pub(crate) fn identity(&self) -> TaskIdentity {
-        self.identity
-    }
-    pub(crate) fn record_root_birth(&self, channel: &RootResultChannel) -> ExecutionResult<()> {
-        let mut state = self.state.lock().unwrap();
-        if state.birth.is_some() {
-            return Err(ExecutionFailure::from_domain(DuplicateRoot::Channel));
-        }
-        state.birth = Some(channel.physical_exit_observation());
-        Ok(())
-    }
-    pub(crate) fn root_birth_matches(&self, channel: &RootResultChannel) -> bool {
-        self.state
-            .lock()
-            .unwrap()
-            .birth
-            .as_ref()
-            .is_some_and(|birth| birth.belongs_to(channel))
-    }
-    pub(crate) fn install_root(&self, root: RpcRootPreparation) -> ExecutionResult<()> {
-        let mut state = self.state.lock().unwrap();
-        if state.root.is_some() {
-            return Err(ExecutionFailure::from_domain(DuplicateRoot::Producer));
-        }
-        state.root = Some(root);
-        Ok(())
-    }
     pub(super) fn install(
         &self,
         dormant: PreparedTaskExecution,
@@ -175,19 +116,12 @@ impl PreparedResources {
     }
 
     pub(super) fn take_for_job(&self) -> PreparedTaskExecution {
-        let mut state = std::mem::take(&mut *self.state.lock().unwrap());
-        if let Some(root) = state.root.take() {
-            root.adopt_runtime()
-        }
-        state.dormant.take().expect("prepared kernel")
+        let state = std::mem::take(&mut *self.state.lock().unwrap());
+        state.dormant.expect("prepared kernel")
     }
-    /// Take what a failed preparation installed. The Root producer is asked to
-    /// stop here; every remaining step belongs to the returned rollback.
+    /// Take what a failed preparation installed.
     pub(crate) fn begin_rollback(&self) -> ResourceRollback {
-        let mut state = std::mem::take(&mut *self.state.lock().unwrap());
-        if let Some(root) = &state.root {
-            root.request_rollback()
-        }
+        let state = std::mem::take(&mut *self.state.lock().unwrap());
         ResourceRollback {
             #[cfg(novarocks_dev_controls)]
             gate: self
@@ -195,16 +129,15 @@ impl PreparedResources {
                 .lock()
                 .unwrap()
                 .take()
-                .map(|gate| (gate, state.control.take().expect("prepared Task control"))),
-            dormant: state.dormant.take(),
+                .map(|gate| (gate, state.control.expect("prepared Task control"))),
+            dormant: state.dormant,
             kernel: None,
-            root: state.root.take(),
         }
     }
 }
 
-/// The remaining resources in the order they leave: the runners, the Root
-/// producer that may still read for them, then the kernel's own resources.
+/// The remaining resources in the order they leave: the runners, then the
+/// kernel's own resources.
 pub(crate) struct ResourceRollback {
     #[cfg(novarocks_dev_controls)]
     gate: Option<(
@@ -213,7 +146,6 @@ pub(crate) struct ResourceRollback {
     )>,
     dormant: Option<PreparedTaskExecution>,
     kernel: Option<JobTaskExecution>,
-    root: Option<RpcRootPreparation>,
 }
 impl ResourceRollback {
     pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
@@ -237,10 +169,6 @@ impl ResourceRollback {
         }
         if let Some(kernel) = &mut self.kernel {
             ready!(kernel.poll_unstarted(cx));
-        }
-        if let Some(root) = &self.root {
-            ready!(root.poll_exit());
-            self.root = None;
         }
         if let Some(kernel) = self.kernel.take() {
             kernel.rollback();

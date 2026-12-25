@@ -150,7 +150,7 @@ impl NodeExecutionCore {
                 if !record.installed {
                     return Err(CoreError::IllegalFact);
                 }
-                completed_output
+                Some(completed_output)
             }
             TerminalIntent::FinishExistingTermination { output } => {
                 if record.conclusion.accepted.is_none() {
@@ -174,63 +174,11 @@ impl NodeExecutionCore {
         if !outcome.final_split_progress.is_empty() {
             record.progress = outcome.final_split_progress;
         }
-        if outcome.output_released {
-            record
-                .convergence
-                .note_output_released()
-                .map_err(|_| CoreError::IllegalFact)?;
-        }
+        record
+            .convergence
+            .note_output_released()
+            .map_err(|_| CoreError::IllegalFact)?;
         self.finish_if_ready(task, effects)
-    }
-
-    pub(super) fn root_output(
-        &mut self,
-        task: TaskIdentity,
-        transferred: bool,
-        effects: &mut Vec<Effect>,
-    ) -> Result<(), CoreError> {
-        if self.decided.contains_key(&task) {
-            return Ok(());
-        }
-        let record = self.record(task)?;
-        let before = record.convergence.snapshot();
-        if transferred {
-            record
-                .convergence
-                .note_output_transferred()
-                .map_err(|_| CoreError::IllegalFact)?;
-            // Handoff already proved the published end and actual encoder exit.
-            record.output = TaskOutputFacts::new(true);
-        } else {
-            record
-                .convergence
-                .note_output_released()
-                .map_err(|_| CoreError::IllegalFact)?;
-        }
-        if before != record.convergence.snapshot() {
-            record.progress_effect(false, effects);
-        }
-        self.finish_if_ready(task, effects)?;
-        self.compact(task, effects)
-    }
-
-    pub(super) fn acknowledge_root(
-        &mut self,
-        task: TaskIdentity,
-    ) -> Result<RootDrainVerdict, CoreError> {
-        use crate::lifecycle::{RootDrainAction, classify_root_drain};
-        let Some(status) = self.status(task) else {
-            return Ok(RootDrainVerdict::Illegal);
-        };
-        Ok(match classify_root_drain(status.state()) {
-            RootDrainAction::Illegal => RootDrainVerdict::Illegal,
-            RootDrainAction::AlreadyTerminal => RootDrainVerdict::AlreadyTerminal(status.state()),
-            // The channel owns the ACK. It can never prove production or
-            // change the status published by the execution outcome.
-            RootDrainAction::Finish | RootDrainAction::RecordOnly => {
-                RootDrainVerdict::Published(status.version().get())
-            }
-        })
     }
 
     pub(super) fn finish_if_ready(

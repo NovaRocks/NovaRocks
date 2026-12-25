@@ -216,6 +216,7 @@ impl MvCreateStepOriginal {
         let gate = Arc::new(
             MvRefreshPreparationIo::new(
                 MvRefreshPreparationServices {
+                    workers: Arc::clone(self.input.execution.workers()),
                     view_owners: self.input.execution.view_owners().clone(),
                     cpu: self.cpu.clone(),
                     scope: self.root.clone(),

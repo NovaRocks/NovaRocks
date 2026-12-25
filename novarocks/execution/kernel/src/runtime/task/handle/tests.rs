@@ -22,7 +22,7 @@ use super::PreparedTaskExecution;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use arrow::array::Int32Array;
@@ -36,7 +36,7 @@ use crate::runtime::task::instance::{
 };
 use crate::runtime::task::io::{
     ExchangeReceiverKey, ExchangeReceiverPort, ExchangeReceiverRegistration,
-    ExecutionRuntimeExchangeReceiverPort, ResultAbort, TaskIoError,
+    ExecutionRuntimeExchangeReceiverPort,
 };
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::QueryId;
@@ -44,7 +44,7 @@ use novarocks_local_program::SlotId;
 
 use super::{
     CompiledTaskSubmission, JobTaskExecution, LocalTaskOutcome, LocalTaskPrepareContext,
-    StartOutcome, TaskCancelDetail, TestExecution, prepare_compiled_task,
+    StartOutcome, prepare_compiled_task,
 };
 
 /// Loan the actual registration to the two preparation rollback fixtures;
@@ -282,88 +282,61 @@ pub(super) fn count_sink() -> novarocks_physical_plan::FragmentSink {
         ),
     ))
 }
-pub(super) struct BoundedRootSession {
+/// A host Root writer that keeps every batch and can withhold End.
+pub(super) struct RootHost {
+    task: novarocks_execution_types::TaskIdentity,
+    contract: Arc<novarocks_result_types::RootOutputContract>,
     pub(super) chunks: Mutex<Vec<Chunk>>,
-    immediate: bool,
-    blocking: Option<Arc<BlockingResultSession>>,
-
-    spec: crate::runtime::task::io::RootResultWriteSpec,
-    authority: crate::runtime::task::io::RootInputAuthority,
-    input: Mutex<Option<crate::runtime::task::io::RootResultInput>>,
+    writable: Arc<crate::runtime::observable::Observable>,
+    withhold_end: AtomicBool,
     finishing: AtomicBool,
-    exited: AtomicBool,
-    exit_waker: Mutex<Option<std::task::Waker>>,
-    pub(super) aborts: Mutex<Vec<ResultAbort>>,
+    /// Writers that ended without publishing End.
+    stopped: AtomicUsize,
 }
-impl BoundedRootSession {
+impl RootHost {
     pub(super) fn new() -> Arc<Self> {
         use novarocks_execution_types::{AttemptId, QueryExecutionId, StageId, TaskId};
-        let task = novarocks_execution_types::TaskIdentity::new(
+        Self::for_task(novarocks_execution_types::TaskIdentity::new(
             QueryExecutionId::new(QueryId::new(390, 391), AttemptId::new(1).unwrap()).unwrap(),
             StageId::new(1).unwrap(),
             TaskId::new(1).unwrap(),
             novarocks_cluster_types::testkit::worker_process_id(),
-        );
-        Self::for_task(task, false, None)
+        ))
     }
-    pub(super) fn collecting() -> Arc<Self> {
-        let mut root = Self::new();
-        Arc::get_mut(&mut root).unwrap().immediate = true;
-        root
-    }
-    fn blocked(session: Arc<BlockingResultSession>) -> Arc<Self> {
-        let mut root = Self::collecting();
-        Arc::get_mut(&mut root).unwrap().blocking = Some(session);
-        root
-    }
-    pub(super) fn for_task(
-        task: novarocks_execution_types::TaskIdentity,
-        immediate: bool,
-        blocking: Option<Arc<BlockingResultSession>>,
-    ) -> Arc<Self> {
-        let spec = crate::runtime::task::io::RootResultWriteSpec {
+    pub(super) fn for_task(task: novarocks_execution_types::TaskIdentity) -> Arc<Self> {
+        Arc::new(Self {
             task,
             contract: Arc::new(novarocks_result_types::RootOutputContract::new(
                 novarocks_result_types::RootProfileId::V1,
                 novarocks_result_types::FrozenRootOutput::CountOnly,
             )),
-        };
-        Arc::new(Self {
-            authority: crate::runtime::task::io::RootInputAuthority::new(
-                &spec,
-                Arc::new(crate::runtime::execution_health::ExecutionHealth::new()),
-            ),
-            spec,
-            immediate,
-            blocking,
-
-            chunks: Mutex::new(Vec::new()),
-            input: Mutex::new(None),
+            chunks: Mutex::default(),
+            writable: Arc::new(crate::runtime::observable::Observable::new()),
+            withhold_end: AtomicBool::new(false),
             finishing: AtomicBool::new(false),
-            exited: AtomicBool::new(false),
-            exit_waker: Mutex::new(None),
-            aborts: Mutex::new(Vec::new()),
+            stopped: AtomicUsize::new(0),
         })
     }
-    fn actual_exit(&self) {
-        let input = self.input.lock().unwrap().take();
-        if let Some(input) = input {
-            let (chunk, mut permit) = input.into_cleanup_parts();
-            drop(chunk);
-            assert_eq!(
-                permit.retire(),
-                crate::runtime::task::io::RootWorkExitProgress::Exited
-            );
-        }
-        self.exited.store(true, Ordering::Release);
-        let exit_waker = self.exit_waker.lock().unwrap().clone();
-        if let Some(waker) = exit_waker {
-            waker.wake();
-        }
-        self.authority.observable().notify_observers();
+    fn withholding_end() -> Arc<Self> {
+        let root = Self::new();
+        root.withhold_end.store(true, Ordering::Release);
+        root
+    }
+    fn release_end(&self) {
+        self.withhold_end.store(false, Ordering::Release);
+        self.writable.notify_observers();
+    }
+    pub(super) fn stopped(&self) -> usize {
+        self.stopped.load(Ordering::Acquire)
+    }
+    pub(super) fn writer(self: &Arc<Self>) -> Box<dyn crate::runtime::task::io::RootResultWriter> {
+        Box::new(RootHostWriter {
+            host: Arc::clone(self),
+            ended: false,
+        })
     }
     pub(super) fn context(self: &Arc<Self>) -> LocalTaskPrepareContext {
-        let owner = crate::runtime::task_control::test_support::owner_for(self.spec.task);
+        let owner = crate::runtime::task_control::test_support::owner_for(self.task);
         self.context_with_control(Arc::new(
             owner.view(novarocks_execution_types::TaskFailurePhase::Execution),
         ))
@@ -374,239 +347,139 @@ impl BoundedRootSession {
     ) -> LocalTaskPrepareContext {
         LocalTaskPrepareContext::default()
             .with_task_control(control)
-            .with_result_identity(self.spec.task)
-            .with_root_result_session(
-                Arc::clone(self) as Arc<dyn crate::runtime::task::io::RootResultSession>
-            )
+            .with_result_identity(self.task)
+            .with_root_result_writer(self.writer())
     }
     fn submission(&self) -> CompiledTaskSubmission {
         static_submission(
             UniqueId::new(399, 400),
             one_row_chunk(),
-            novarocks_local_program::StaticSinkProgram::RootResult(Arc::clone(&self.spec.contract)),
+            novarocks_local_program::StaticSinkProgram::RootResult(Arc::clone(&self.contract)),
         )
     }
 }
-impl crate::runtime::task::io::RootResultSession for BoundedRootSession {
-    fn spec(&self) -> &crate::runtime::task::io::RootResultWriteSpec {
-        &self.spec
+
+struct RootHostWriter {
+    host: Arc<RootHost>,
+    ended: bool,
+}
+impl crate::runtime::task::io::RootResultWriter for RootHostWriter {
+    fn start(&mut self) {}
+    fn gate(
+        &mut self,
+    ) -> crate::runtime::task::ExecutionResult<crate::runtime::task::io::RootInputGate> {
+        Ok(crate::runtime::task::io::RootInputGate::Open)
     }
-    fn try_acquire_input(
-        &self,
-    ) -> Result<crate::runtime::task::io::RootInputAdmission, TaskIoError> {
-        self.authority.try_acquire()
-    }
-    fn writable_observable(&self) -> Arc<crate::runtime::observable::Observable> {
-        self.authority.observable()
-    }
-    fn submit_input(
-        &self,
-        offered: &mut Option<crate::runtime::task::io::RootResultInput>,
-    ) -> Result<(), TaskIoError> {
-        let input = offered
-            .as_ref()
-            .expect("root submission owns its offered slot");
-        assert!(self.authority.owns_original(input.permit()));
-        if self.finishing.load(Ordering::Acquire)
-            || self.exited.load(Ordering::Acquire)
-            || !self.aborts.lock().unwrap().is_empty()
-        {
-            return Err(TaskIoError::new(
-                crate::runtime::task::io::TaskIoOperation::ResultWrite,
-                crate::runtime::task::io::TaskIoErrorKind::Cancelled,
-                "fixture root input is closed",
-            ));
-        }
-        if let Some(blocking) = &self.blocking {
-            blocking.write();
-        }
-        if self.immediate {
-            let (chunk, mut permit) = offered.take().unwrap().into_cleanup_parts();
-            self.chunks.lock().unwrap().push(chunk);
-            assert_eq!(
-                permit.retire(),
-                crate::runtime::task::io::RootWorkExitProgress::Exited
-            );
-            return Ok(());
-        }
-        let mut accepted = self.input.lock().unwrap();
-        assert!(accepted.is_none());
-        // All validation and locking precede this pure ownership transfer.
-        *accepted = offered.take();
+    fn accept(&mut self, input: Chunk) -> crate::runtime::task::ExecutionResult<()> {
+        self.host.chunks.lock().unwrap().push(input);
         Ok(())
     }
-    fn finish_input(&self) -> Result<(), TaskIoError> {
-        self.finishing.store(true, Ordering::Release);
-        if self.immediate {
-            self.actual_exit();
+    fn advance(
+        &mut self,
+    ) -> crate::runtime::task::ExecutionResult<crate::runtime::task::io::RootWriterStep> {
+        use crate::runtime::task::io::RootWriterStep;
+        let seen = self.host.writable.generation();
+        if !self.host.finishing.load(Ordering::Acquire) {
+            return Ok(RootWriterStep::InputDone);
         }
-        Ok(())
-    }
-    fn producer_state(&self) -> crate::runtime::task::io::RootProducerState {
-        use crate::runtime::task::io::RootProducerState;
-        if self.exited.load(Ordering::Acquire) {
-            RootProducerState::NodeExecutionHeld
-        } else if self.finishing.load(Ordering::Acquire) {
-            RootProducerState::Finishing
-        } else {
-            RootProducerState::Accepting
+        if self.host.withhold_end.load(Ordering::Acquire) {
+            return Ok(RootWriterStep::Full(seen));
         }
+        self.ended = true;
+        Ok(RootWriterStep::Complete)
     }
-    fn poll_producer_exit(&self, waker: &std::task::Waker) -> std::task::Poll<()> {
-        self.exit_waker.lock().unwrap().replace(waker.clone());
-        if self.exited.load(Ordering::Acquire) {
-            std::task::Poll::Ready(())
-        } else {
-            std::task::Poll::Pending
+    fn finish(&mut self) {
+        self.host.finishing.store(true, Ordering::Release);
+    }
+    fn stop(&mut self) {
+        if !std::mem::replace(&mut self.ended, true) {
+            self.host.stopped.fetch_add(1, Ordering::AcqRel);
         }
     }
-    fn abort(&self, reason: ResultAbort) {
-        let mut aborts = self.aborts.lock().unwrap();
-        if aborts.is_empty() {
-            aborts.push(reason);
-        }
-        drop(aborts);
-        self.authority.close();
-        if let Some(blocking) = &self.blocking {
-            blocking.abort();
-        }
-        if self.immediate {
-            self.actual_exit();
-        }
+    fn writable(&self) -> Arc<crate::runtime::observable::Observable> {
+        Arc::clone(&self.host.writable)
     }
 }
+impl Drop for RootHostWriter {
+    fn drop(&mut self) {
+        crate::runtime::task::io::RootResultWriter::stop(self);
+    }
+}
+
 #[test]
-fn bounded_root_requires_exact_session() {
-    let root = BoundedRootSession::new();
+fn only_a_bounded_root_takes_a_writer_and_it_requires_one() {
+    let root = RootHost::new();
     let mut missing = root.context();
-    missing.root_result_session = None;
+    missing.root_result_writer = None;
     assert!(prepare_compiled_task(root.submission(), missing).is_err());
-    assert!(root.aborts.lock().unwrap().is_empty());
-    let wrong = BoundedRootSession::new();
-    let owner = crate::runtime::task_control::test_support::owner_for(root.spec.task);
+    assert_eq!(root.stopped(), 1, "the unused writer is dropped");
+
+    let other = RootHost::new();
     assert!(
         prepare_compiled_task(
-            root.submission(),
-            wrong
-                .context_with_control(Arc::new(
-                    owner.view(novarocks_execution_types::TaskFailurePhase::Execution)
-                ))
-                .with_result_identity(root.spec.task)
+            empty_submission(UniqueId::new(399, 400)),
+            LocalTaskPrepareContext::default().with_root_result_writer(other.writer()),
         )
         .is_err()
     );
-    assert_eq!(
-        wrong.aborts.lock().unwrap().as_slice(),
-        &[ResultAbort::PrepareRollback]
-    );
+    assert_eq!(other.stopped(), 1);
 }
+
 #[test]
-fn bounded_root_prepare_rollback_aborts_the_exact_provisional_owner() {
-    let root = BoundedRootSession::new();
+fn a_root_that_never_ran_stops_its_writer_once() {
+    let root = RootHost::new();
     assert!(
         prepare_compiled_task(
             root.submission(),
             root.context()
-                .with_prepare_failure(super::PrepareFailurePoint::AfterResult)
+                .with_prepare_failure(super::PrepareFailurePoint::AfterExchange)
         )
         .is_err()
     );
-    assert_eq!(
-        root.aborts.lock().unwrap().as_slice(),
-        &[ResultAbort::PrepareRollback]
-    );
-    let root = BoundedRootSession::new();
+    assert_eq!(root.stopped(), 1);
+    let root = RootHost::new();
     let dormant = prepare_compiled_task(root.submission(), root.context()).unwrap();
+    assert_eq!(root.stopped(), 0);
     drop(dormant);
-    assert_eq!(
-        root.aborts.lock().unwrap().as_slice(),
-        &[ResultAbort::NeverStarted]
-    );
-}
-#[test]
-fn bounded_root_success_waits_actual_producer_exit_then_preserves_node_execution_ownership() {
-    let root = BoundedRootSession::new();
-    let running = prepare_compiled_task(root.submission(), root.context())
-        .unwrap()
-        .start();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !root.finishing.load(Ordering::Acquire) && Instant::now() < deadline {
-        std::thread::yield_now();
-    }
-    assert!(root.finishing.load(Ordering::Acquire));
-    assert!(!running.is_stopped());
-    assert!(root.input.lock().unwrap().is_some());
-    root.actual_exit();
-    let fact = running.join();
-    assert!(matches!(fact.outcome(), LocalTaskOutcome::Succeeded));
-    assert!(
-        root.aborts.lock().unwrap().is_empty(),
-        "successful Task retirement must not close the context-held root"
-    );
+    assert_eq!(root.stopped(), 1);
 }
 
 #[test]
-fn bounded_root_cancellation_retains_host_input_until_actual_exit() {
-    let root = BoundedRootSession::new();
-    let task = crate::runtime::task_control::test_support::owner_for(root.spec.task);
-    let control = Arc::new(task.view(novarocks_execution_types::TaskFailurePhase::Execution));
-    let mut running = prepare_compiled_task(root.submission(), root.context_with_control(control))
+fn a_successful_root_ends_only_after_its_end_is_published() {
+    let root = RootHost::withholding_end();
+    let running = prepare_compiled_task(root.submission(), root.context())
         .unwrap()
         .start();
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while !root.finishing.load(Ordering::Acquire) && Instant::now() < deadline {
-        std::thread::yield_now();
-    }
-    assert!(root.finishing.load(Ordering::Acquire));
+    wait_for_task_probe(|| root.finishing.load(Ordering::Acquire));
+    assert!(!running.is_stopped());
+    assert_eq!(root.chunks.lock().unwrap().len(), 1);
+    root.release_end();
+    let fact = running.join();
+    assert!(matches!(fact.outcome(), LocalTaskOutcome::Succeeded));
+    assert_eq!(root.stopped(), 0, "a completed Root keeps its output");
+}
+
+#[test]
+fn cancellation_ends_a_root_that_waits_for_its_host() {
+    let root = RootHost::withholding_end();
+    let task = crate::runtime::task_control::test_support::owner_for(root.task);
+    let control = Arc::new(task.view(novarocks_execution_types::TaskFailurePhase::Execution));
+    let running = prepare_compiled_task(root.submission(), root.context_with_control(control))
+        .unwrap()
+        .start();
+    wait_for_task_probe(|| root.finishing.load(Ordering::Acquire));
+    assert!(!running.is_stopped());
     novarocks_execution_types::TaskConclusionPort::submit(
         task.as_ref(),
         novarocks_execution_types::TaskConclusionProposal::Canceled(
             novarocks_execution_types::CancelReason::UpstreamNoLongerNeeded,
         ),
     );
-    running.cancel(TaskCancelDetail::new("root cancellation probe"));
-    assert!(!running.is_stopped());
-    assert!(
-        root.input.lock().unwrap().is_some(),
-        "the admitted host input remains physically held during cancellation"
-    );
-    root.actual_exit();
     assert!(matches!(
         running.join().outcome(),
         LocalTaskOutcome::Cancelled { .. }
     ));
-    assert_eq!(
-        root.aborts.lock().unwrap().len(),
-        1,
-        "abort is a single logical decision"
-    );
-}
-
-pub(super) struct BlockingResultSession {
-    entered: AtomicBool,
-    aborted: Mutex<bool>,
-    changed: Condvar,
-}
-impl BlockingResultSession {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            entered: AtomicBool::new(false),
-            aborted: Mutex::new(false),
-            changed: Condvar::new(),
-        })
-    }
-    fn write(&self) {
-        self.entered.store(true, Ordering::Release);
-        drop(
-            self.changed
-                .wait_while(self.aborted.lock().unwrap(), |aborted| !*aborted)
-                .unwrap(),
-        );
-    }
-    fn abort(&self) {
-        *self.aborted.lock().unwrap() = true;
-        self.changed.notify_all();
-    }
+    assert_eq!(root.stopped(), 1);
 }
 
 fn deferred_task_owner(
@@ -628,7 +501,6 @@ fn deferred_task_owner(
 fn deferred_task_with_receiver(
     id: UniqueId,
     owner: &Arc<crate::runtime::task_control::test_support::DeferredOwner>,
-    session: Option<Arc<BlockingResultSession>>,
 ) -> (
     super::PreparedTaskExecution,
     Arc<ReceiverConstructionPort>,
@@ -638,22 +510,12 @@ fn deferred_task_with_receiver(
     let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     let port = ReceiverConstructionPort::new(runtime.clone());
     let control = Arc::new(owner.view(TaskFailurePhase::Execution));
-    let mut context = LocalTaskPrepareContext::default()
+    let context = LocalTaskPrepareContext::default()
         .with_task_control(control.clone())
         .with_result_identity(owner.identity())
         .with_execution_runtime(runtime)
         .with_exchange_receiver_port(port.clone());
-    let input = if let Some(session) = session {
-        context = context.with_root_result_session(BoundedRootSession::for_task(
-            owner.identity(),
-            true,
-            Some(session),
-        ));
-        submission(id, one_row_chunk(), count_sink())
-    } else {
-        empty_submission(id)
-    };
-    let mut dormant = prepare_compiled_task(input, context).unwrap();
+    let mut dormant = prepare_compiled_task(empty_submission(id), context).unwrap();
     let tracker = crate::runtime::layout_probe::LayoutProbe::new("deferred retirement fixture");
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -695,7 +557,7 @@ fn strict_input_failure_precedes_group_stop_and_receiver_retirement() {
     for consumed in [false, true] {
         let id = UniqueId::new(84100 + i64::from(consumed), 1);
         let owner = deferred_task_owner(id);
-        let (dormant, port, key) = deferred_task_with_receiver(id, &owner, None);
+        let (dormant, port, key) = deferred_task_with_receiver(id, &owner);
         let task = owner.identity();
         let source_task = novarocks_execution_types::TaskIdentity::new(
             task.query_execution_id(),
@@ -784,7 +646,7 @@ fn preaccepted_cancel_does_not_run_success_validator() {
     use novarocks_execution_types::{CancelReason, TaskConclusionPort, TaskConclusionProposal};
     let id = UniqueId::new(84102, 1);
     let owner = deferred_task_owner(id);
-    let (dormant, port, _) = deferred_task_with_receiver(id, &owner, None);
+    let (dormant, port, _) = deferred_task_with_receiver(id, &owner);
     let invoked = Arc::new(AtomicUsize::new(0));
     let seen = invoked.clone();
     let dormant = dormant.with_success_validator(move || {
@@ -805,24 +667,6 @@ fn preaccepted_cancel_does_not_run_success_validator() {
     assert_eq!(invoked.load(Ordering::SeqCst), 0);
     assert_eq!(port.cancelled.load(Ordering::SeqCst), 1);
 }
-fn start_blocked_result_fragment(
-    task_key: UniqueId,
-    session: &Arc<BlockingResultSession>,
-) -> (
-    TestExecution,
-    Arc<crate::runtime::task_control::test_support::Owner>,
-) {
-    let root = BoundedRootSession::blocked(session.clone());
-    let owner = crate::runtime::task_control::test_support::owner_for(root.spec.task);
-    let control = Arc::new(owner.view(novarocks_execution_types::TaskFailurePhase::Execution));
-    let context = root.context_with_control(control);
-    let running =
-        prepare_compiled_task(submission(task_key, one_row_chunk(), count_sink()), context)
-            .expect("result fragment prepares")
-            .start();
-    (running, owner)
-}
-
 /// Reuse the original registration and real receiver port while keeping
 /// the pipeline itself minimal: these tests isolate its cleanup owner.
 fn empty_task_with_receiver(
@@ -892,8 +736,8 @@ fn plan_tree_receiver_prepare_rollback_preserves_primary_and_cleanup_diagnostics
     use crate::runtime::task::instance::ExchangeInputAssignment;
     use crate::runtime::task::resources::ResourceKind;
 
-    let session = BoundedRootSession::new();
-    let task = session.spec.task;
+    let session = RootHost::new();
+    let task = session.task;
     // The fixture builds a single-column physical Gather
     // and compiles its ExchangeSource through the production local compiler.
     let program = super::compiled_prepare::tests::gather_receiver_program();
@@ -1055,42 +899,6 @@ fn execution_owner_prepares_starts_and_freezes_an_empty_fragment() {
     ));
 }
 
-#[test]
-fn explicit_cancellation_unblocks_a_root_result_write_without_client_release() {
-    let session = BlockingResultSession::new();
-    let (mut running, owner) = start_blocked_result_fragment(UniqueId::new(97, 98), &session);
-
-    let entered_deadline = Instant::now() + Duration::from_secs(1);
-    while !session.entered.load(Ordering::Acquire) && Instant::now() < entered_deadline {
-        std::thread::yield_now();
-    }
-    assert!(
-        session.entered.load(Ordering::Acquire),
-        "test sink must hold the driver inside an unfinished result write"
-    );
-
-    // The Task owner accepts cancellation. The blocked call still needs
-    // the original handle to interrupt it before the driver can exit.
-    novarocks_execution_types::TaskConclusionPort::submit(
-        owner.as_ref(),
-        novarocks_execution_types::TaskConclusionProposal::Canceled(
-            novarocks_execution_types::CancelReason::UpstreamNoLongerNeeded,
-        ),
-    );
-    assert!(!*session.aborted.lock().unwrap());
-    running.cancel(TaskCancelDetail::new("test cancellation"));
-
-    let stopped = running.join();
-    assert!(matches!(
-        stopped.outcome(),
-        LocalTaskOutcome::Cancelled { .. }
-    ));
-    assert!(
-        *session.aborted.lock().unwrap(),
-        "explicit cancellation must abort the result session"
-    );
-}
-
 fn original_query_resources(
     execution: novarocks_execution_types::QueryExecutionId,
 ) -> Arc<crate::runtime::node_execution_resources::NodeExecutionResources> {
@@ -1108,8 +916,8 @@ fn original_query_resources(
 
 #[test]
 fn task_guard_returns_only_when_the_execution_job_retires() {
-    let root = BoundedRootSession::new();
-    let query = original_query_resources(root.spec.task.query_execution_id());
+    let root = RootHost::withholding_end();
+    let query = original_query_resources(root.task.query_execution_id());
     let weak = Arc::downgrade(&query);
     let running = prepare_compiled_task(
         root.submission(),
@@ -1121,10 +929,10 @@ fn task_guard_returns_only_when_the_execution_job_retires() {
     assert_eq!(
         query.active_tasks(),
         1,
-        "a physically held result resource keeps its original Task guard"
+        "a Root still waiting for its host keeps the Task guard"
     );
     assert!(!running.is_stopped());
-    root.actual_exit();
+    root.release_end();
     assert!(matches!(
         running.join().outcome(),
         LocalTaskOutcome::Succeeded

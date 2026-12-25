@@ -29,10 +29,15 @@ use std::{
 
 pub(crate) struct CoordinatorFixture {
     process: Arc<Process>,
+    /// Runs the placement jobs of this fixture's executions.
+    pub(crate) dispatcher: novarocks_query::cpu::DispatchExecutorOwner,
 }
 impl CoordinatorFixture {
     pub(crate) fn new(process: Arc<Process>) -> Self {
-        Self { process }
+        Self {
+            process,
+            dispatcher: novarocks_query::cpu::DispatchExecutorOwner::new(),
+        }
     }
     pub(crate) async fn activate_attempt(
         &self,
