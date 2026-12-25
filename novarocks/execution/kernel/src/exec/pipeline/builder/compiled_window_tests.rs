@@ -1066,6 +1066,52 @@ fn compiled_window_owned_partition_uses_batch_target_across_closed_partitions() 
 }
 
 #[test]
+fn compiled_window_nth_value_checks_the_open_partition_only_when_consumed() {
+    use crate::exec::pipeline::operator::ExitReason;
+    use novarocks_failure_types::{FailureClass, FailureProjection};
+
+    let rows = vec![
+        vec![Some(1), Some(10), Some(1)],
+        vec![Some(2), Some(20), Some(0)],
+    ];
+    let shape = Shape {
+        partition: vec![P],
+        order: vec![key(O, true, false)],
+        calls: vec![Call::window("nth_value", &[Arg::Column(O), Arg::Column(X)])],
+    };
+    let catalogue = installed_catalog();
+    let program = compile(package(&rows, 3, &shape, &catalogue, 1), &catalogue, 1);
+    let (_, schema) = analytic(&program);
+    let batch = sorted_input(&rows, &shape, schema);
+    for stop in [true, false] {
+        let state = RuntimeState::default();
+        let mut operator = tracked_operator(&program, NonZeroU32::MIN, &state);
+        let mut driver = TestDriver::new(operator.as_mut(), &state);
+        let input =
+            Chunk::try_new_with_chunk_schema(batch.clone(), window_input_schema(&program)).unwrap();
+        let output = driver.input_and_collect(input).unwrap();
+        assert_eq!(output.len(), 1);
+        let first = output[0]
+            .record_batch()
+            .column(3)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(first.iter().collect::<Vec<_>>(), [Some(10)]);
+        if stop {
+            operator.begin_exit(ExitReason::DemandEnded).unwrap();
+            assert!(state.error().is_none());
+        } else {
+            driver.signal_eos().unwrap();
+            let failure = driver.advance_to_boundary().unwrap_err();
+            assert_eq!(failure.failure_fact().class(), FailureClass::Data);
+            assert!(failure.to_string().contains("Offset must be at least 1"));
+            assert_eq!(state.error(), Some(failure));
+        }
+    }
+}
+
+#[test]
 fn compiled_window_late_required_failure_in_one_closed_group_withholds_prefix() {
     use novarocks_failure_types::{FailureClass, FailureProjection};
 

@@ -900,13 +900,15 @@ fn write_ordering(item: &ast::SortItem, out: &mut DisplayOutput<'_, '_>) -> Disp
 }
 
 fn write_window(over: &ast::WindowSpecification, out: &mut DisplayOutput<'_, '_>) -> Display {
-    if let Some(name) = &over.existing_window_name {
-        return out.append(&name.value);
-    }
     let start = out.len();
     out.append("(")?;
     let mut separator = "";
+    if let Some(name) = &over.existing_window_name {
+        out.append(&name.value)?;
+        separator = " ";
+    }
     if !over.partition_by.is_empty() {
+        out.append(separator)?;
         out.append("PARTITION BY ")?;
         write_list(&over.partition_by, write_name, out)?;
         separator = " ";

@@ -15,15 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! FIRST/LAST value selection from the original complete frame table.
+//! FIRST_VALUE, LAST_VALUE and NTH_VALUE selection from the original complete frame table.
 //! Input/geometry and immutable contract backing remain under their host owners.
 
-use arrow_array::{ArrayRef, UInt64Array};
-use novarocks_functions::kernel_control::{internal, invalid};
-use novarocks_functions::kernel_input::EvaluationCheckpoints;
+use arrow_array::{Array, ArrayRef, Int64Array, UInt64Array};
+use novarocks_functions::kernel_control::{internal, invalid, invalid_function_argument};
+use novarocks_functions::kernel_input::{EvaluationCheckpoints, logical_is_null};
 use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, PreparedWindowKernel, SelectedValues, Selection,
-    WindowCallContract, WindowKernelPartition, WindowPartitionInput,
+    WindowCallContract, WindowKernelPartition, WindowPartitionInput, WindowRowRange,
 };
 use std::{alloc::Layout, ops::Range, sync::Arc};
 
@@ -31,6 +31,7 @@ use std::{alloc::Layout, ops::Range, sync::Arc};
 pub(super) enum ValueOperation {
     First,
     Last,
+    Nth,
 }
 
 #[derive(Debug)]
@@ -85,6 +86,112 @@ fn copy_plan(
     }
 }
 
+fn frame_addresses(
+    input: WindowPartitionInput<'_>,
+    work: &mut EvaluationCheckpoints<'_>,
+    mut select: impl FnMut(usize, WindowRowRange) -> Result<Option<usize>, KernelFailure>,
+) -> Result<Vec<Option<u64>>, KernelFailure> {
+    let source = input.full_input().logical_arguments()[0];
+    let mut addresses = reserve(input.frames().len(), work)?;
+    for (row, &frame) in input.frames().iter().enumerate() {
+        // An empty original frame takes precedence over an invalid offset.
+        let target = if frame.start == frame.end {
+            None
+        } else {
+            select(row, frame)?
+        };
+        let address = target
+            .map(|row| u64::try_from(source.value_row(row, row)))
+            .transpose()
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        addresses.push(address);
+        work.step()?;
+    }
+    Ok(addresses)
+}
+
+fn edge_addresses(
+    input: WindowPartitionInput<'_>,
+    first: bool,
+    ignore: bool,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<Vec<Option<u64>>, KernelFailure> {
+    let rows = input.full_input().partition_rows();
+    let source = input.full_input().logical_arguments()[0];
+    // Scan from the opposite edge to carry the nearest non-NULL row.
+    let mut nearest = Vec::new();
+    if ignore {
+        nearest = reserve(rows, work)?;
+        let mut found = None;
+        for step in 0..rows {
+            let row = if first { rows - 1 - step } else { step };
+            if !logical_is_null(source.array().as_ref(), source.value_row(row, row), 1, work)? {
+                found = Some(row);
+            }
+            nearest.push(found);
+            work.step()?;
+        }
+    }
+    frame_addresses(input, work, |_, frame| {
+        Ok(match (first, ignore) {
+            (true, false) => Some(frame.start),
+            (false, false) => Some(frame.end - 1),
+            (true, true) => nearest[rows - 1 - frame.start].filter(|row| *row < frame.end),
+            (false, true) => nearest[frame.end - 1].filter(|row| *row >= frame.start),
+        })
+    })
+}
+
+fn nth_addresses(
+    input: WindowPartitionInput<'_>,
+    ignore: bool,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<Vec<Option<u64>>, KernelFailure> {
+    let arguments = input.full_input().logical_arguments();
+    let source = arguments[0];
+    let offset = arguments[1];
+    let offsets = offset
+        .array()
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .ok_or_else(|| invalid("NTH_VALUE offset requires its selected BIGINT carrier"))?;
+    // Partition-local rows stay in frame order. The temporary index is released
+    // before preflighting the take, leaving only output addresses in the partition.
+    let mut positions = Vec::new();
+    if ignore {
+        let rows = input.full_input().partition_rows();
+        positions = reserve(rows, work)?;
+        for row in 0..rows {
+            if !logical_is_null(source.array().as_ref(), source.value_row(row, row), 1, work)? {
+                positions.push(row);
+            }
+            work.step()?;
+        }
+    }
+    frame_addresses(input, work, |row, frame| {
+        let address = offset.value_row(row, row);
+        if offsets.is_null(address) {
+            return Ok(None);
+        }
+        let n = offsets.value(address);
+        if n < 1 {
+            return Err(invalid_function_argument("Offset must be at least 1"));
+        }
+        if n as u64 > (frame.end - frame.start) as u64 {
+            return Ok(None);
+        }
+        let index = (n - 1) as usize;
+        if !ignore {
+            return Ok(Some(frame.start + index));
+        }
+        let first = positions.partition_point(|position| *position < frame.start);
+        Ok(positions[first..]
+            .get(index)
+            .copied()
+            .filter(|row| *row < frame.end))
+    })
+}
+
 impl PreparedWindowKernel for PreparedValue {
     fn contract(&self) -> &Arc<WindowCallContract> {
         &self.contract
@@ -105,93 +212,29 @@ impl PreparedWindowKernel for PreparedValue {
         control: &dyn KernelEvaluationControl,
     ) -> Result<Box<dyn WindowKernelPartition + 'a>, KernelFailure> {
         control.checkpoint(0)?;
+        let same = std::ptr::eq(input.full_input().contract(), self.contract.as_ref());
+        control.checkpoint(1)?;
+        if !same {
+            return Err(invalid(
+                "window value partition differs from its original prepared contract",
+            ));
+        }
         let mut work = EvaluationCheckpoints::new(control);
         let result = (|| {
-            let same = std::ptr::eq(input.full_input().contract(), self.contract.as_ref());
-            work.step()?;
-            if !same {
-                return Err(invalid(
-                    "window value partition differs from its original prepared contract",
-                ));
-            }
             let rows = input.full_input().partition_rows();
             self.partition_retained_upper_bound(rows)?;
             let source = input.full_input().logical_arguments()[0];
-            let mut addresses = reserve::<Option<u64>>(rows, &mut work)?;
-            // Retain only the needed direction. NULL follows the selected
-            // logical value through borrowed encoding access.
-            let nearest = if self.contract.options().ignore_nulls() {
-                let count = rows
-                    .checked_add(1)
-                    .ok_or(KernelFailure::ResourceExhausted)?;
-                let mut nearest = reserve::<Option<usize>>(count, &mut work)?;
-                for _ in 0..count {
-                    nearest.push(None);
-                    work.step()?;
+            let ignore = self.contract.options().ignore_nulls();
+            let addresses = match self.operation {
+                ValueOperation::Nth => nth_addresses(input, ignore, &mut work)?,
+                ValueOperation::First | ValueOperation::Last => {
+                    let first = self.operation == ValueOperation::First;
+                    edge_addresses(input, first, ignore, &mut work)?
                 }
-                let mut found = None;
-                match self.operation {
-                    ValueOperation::First => {
-                        for row in (0..rows).rev() {
-                            let address = source.value_row(row, row);
-                            if !novarocks_functions::kernel_input::logical_is_null(
-                                source.array().as_ref(),
-                                address,
-                                1,
-                                &mut work,
-                            )? {
-                                found = Some(row);
-                            }
-                            nearest[row] = found;
-                            work.step()?;
-                        }
-                    }
-                    ValueOperation::Last => {
-                        for (row, slot) in nearest.iter_mut().take(rows).enumerate() {
-                            let address = source.value_row(row, row);
-                            if !novarocks_functions::kernel_input::logical_is_null(
-                                source.array().as_ref(),
-                                address,
-                                1,
-                                &mut work,
-                            )? {
-                                found = Some(row);
-                            }
-                            *slot = found;
-                            work.step()?;
-                        }
-                    }
-                }
-                nearest
-            } else {
-                Vec::new()
             };
-            for frame in input.frames() {
-                let target = if frame.start == frame.end {
-                    None
-                } else {
-                    match (self.operation, self.contract.options().ignore_nulls()) {
-                        (ValueOperation::First, false) => Some(frame.start),
-                        (ValueOperation::Last, false) => Some(frame.end - 1),
-                        (ValueOperation::First, true) => {
-                            nearest[frame.start].filter(|row| *row < frame.end)
-                        }
-                        (ValueOperation::Last, true) => {
-                            nearest[frame.end - 1].filter(|row| *row >= frame.start)
-                        }
-                    }
-                };
-                let address = target
-                    .map(|row| u64::try_from(source.value_row(row, row)))
-                    .transpose()
-                    .map_err(|_| KernelFailure::ResourceExhausted)?;
-                addresses.push(address);
-                work.step()?;
-            }
             // Complete setup, including format/extent refusal, precedes any
             // output demand. This creates no hidden full-partition value array.
             copy_plan(source, &addresses, &mut work)?;
-            drop(nearest);
             work.flush()?;
             let addresses = addresses.into_boxed_slice();
             work.flush()?;
@@ -204,11 +247,7 @@ impl PreparedWindowKernel for PreparedValue {
             work.flush()?;
             Ok(partition)
         })();
-        if result.as_ref().is_err_and(KernelFailure::is_interruption) {
-            return result;
-        }
-        work.finish()?;
-        result
+        work.finish_result(result)
     }
 }
 

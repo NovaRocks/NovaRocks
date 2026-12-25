@@ -155,12 +155,15 @@ impl AnalyzerContext<'_> {
         &self,
         offsets: &[DeferredOffset],
         keys: &[TypedExpr],
+        grouped: bool,
     ) -> Result<(), AnalyzeError> {
         let Some(first) = offsets.first() else {
             return Ok(());
         };
-        for offset in offsets {
-            self.check_grouped_window_inputs(&offset.expr, keys, offset.expr_span, true)?;
+        if grouped {
+            for offset in offsets {
+                self.check_grouped_window_inputs(&offset.expr, keys, offset.expr_span, true)?;
+            }
         }
         Err(unsupported_offset(first.bound_span))
     }

@@ -240,6 +240,31 @@ ORDER BY id;
 
 `SELECT last_value(x) OVER (ORDER BY x ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) FROM (VALUES 1,2) t(x) ORDER BY x` 得到 `[[2],[2]]`。
 
+### `nth_value`
+
+<!-- doc:function -->
+
+`nth_value(T, bigint) → T`
+
+从当前帧的开头数，取第 N 项。N 从 1 开始，可以随当前行变化。默认的 `RESPECT NULLS` 把空值也算作一项，`IGNORE NULLS` 只数非空值。空帧、N 为 NULL 或候选不足时返回 NULL。帧非空且 N 小于 1 时，查询报错。
+
+```sql
+SELECT i, n,
+       nth_value(v, n) OVER w AS including_nulls,
+       nth_value(v, n) IGNORE NULLS OVER w AS skipping_nulls
+FROM (VALUES (1, NULL, 1), (2, 7, 1), (3, 9, 2)) t(i, v, n)
+WINDOW w AS (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+ORDER BY i;
+```
+
+| i | n | including_nulls | skipping_nulls |
+|---:|---:|---:|---:|
+| 1 | 1 | NULL | NULL |
+| 2 | 1 | NULL | 7 |
+| 3 | 2 | 7 | 9 |
+
+最后一行的帧是 `[NULL, 7, 9]`。把 NULL 计入位置时，第 2 项是 7。跳过 NULL 时，第 2 项是 9。
+
 ### 同一组并列行的两种累计结果
 
 ```sql

@@ -731,7 +731,7 @@ pub enum ExprKind {
         partition_by: AstVec<TypedExpr>,
         order_by: AstVec<SortItem>,
         window_frame: Option<WindowFrame>,
-        /// `IGNORE NULLS` modifier (for first_value/last_value/lead/lag).
+        /// `IGNORE NULLS` modifier for value window functions.
         /// `false` means default (RESPECT NULLS).
         ignore_nulls: bool,
     },

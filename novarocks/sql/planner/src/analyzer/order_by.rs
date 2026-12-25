@@ -138,6 +138,47 @@ impl AnalyzerContext<'_> {
                 nulls_first,
             });
         }
+        // An ordinary aggregate in any sort key groups the entire input.
+        // Check every window before replacing the temporary output bindings.
+        if let (Some(select), ast::SetExpr::Select(input)) = (scope.select, syntax) {
+            let grouped = select.has_aggregation || sort_items.iter().any(|item| {
+                matches!(&item.key, QuerySortKey::Computed(key)
+                    if any_expression(key, &|expr| matches!(expr.kind, ExprKind::AggregateCall { .. })))
+            });
+            if grouped && !select.has_aggregation {
+                self.check_grouped_window_definitions(&input.windows, &select.group_by)?;
+                for item in &select.projection {
+                    self.check_grouped_window_inputs(
+                        &item.expr,
+                        &select.group_by,
+                        input.span,
+                        false,
+                    )?;
+                }
+            }
+            for (item, original) in sort_items.iter_mut().zip(&order_by.items) {
+                let QuerySortKey::Computed(key) = &mut item.key else {
+                    continue;
+                };
+                if grouped {
+                    // SELECT outputs are available on every grouped row.
+                    let mut inputs = key.clone();
+                    rewrite_expression(&mut inputs, &mut |expr| {
+                        if scope.bindings.position(expr).is_some() {
+                            expr.kind = ExprKind::StaticMark;
+                        }
+                        true
+                    });
+                    self.check_grouped_window_inputs(
+                        &inputs,
+                        &select.group_by,
+                        original.sort_key.span(),
+                        false,
+                    )?;
+                }
+                bind_outputs(key, &scope);
+            }
+        }
         Ok(sort_items)
     }
 
@@ -253,18 +294,6 @@ impl AnalyzerContext<'_> {
         }) {
             return Err(unsupported_subquery(item.span));
         }
-        if select.has_aggregation || has_aggregate {
-            // Output columns exist on every grouped row.
-            let mut grouped = key.clone();
-            rewrite_expression(&mut grouped, &mut |expr| {
-                if bindings.position(expr).is_some() {
-                    expr.kind = ExprKind::StaticMark;
-                }
-                true
-            });
-            self.check_grouped_window_inputs(&grouped, &select.group_by, span, false)?;
-        }
-        bind_outputs(&mut key, scope);
         Ok(QuerySortKey::Computed(key))
     }
 

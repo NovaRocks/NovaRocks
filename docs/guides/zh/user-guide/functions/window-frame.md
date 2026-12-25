@@ -39,7 +39,7 @@ ORDER BY id;
 
 ## 当前帧与整个分区
 
-`first_value` 和 `last_value` 返回窗口帧内的首尾值。`ROWS` 的边界按排序后的行位置计算。每个窗口都写明排序和帧，当前不支持引用命名窗口。
+`first_value` 和 `last_value` 返回窗口帧内的首尾值。[nth_value](window.md#nth_value) 从帧首数到指定位置。`ROWS` 的边界按排序后的行位置计算。多个调用可以用 `OVER w` 共用同一个 `WINDOW w AS (...)` 定义。
 
 ```sql
 SELECT id,

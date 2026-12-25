@@ -77,6 +77,7 @@ pub fn catalog(metadata: &novarocks_functions::EngineFunctionCatalog) -> PureEng
             ("row_number", FunctionKind::Window),
             ("first_value", FunctionKind::Window),
             ("last_value", FunctionKind::Window),
+            ("nth_value", FunctionKind::Window),
             ("lead", FunctionKind::Window),
             ("count", FunctionKind::Aggregate),
             ("sum", FunctionKind::Aggregate),

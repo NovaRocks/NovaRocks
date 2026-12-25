@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use std::rc::Rc;
 #[cfg(test)]
 use std::sync::Arc;
 
@@ -57,7 +58,18 @@ fn window_inputs(spec: &ast::WindowSpecification) -> impl Iterator<Item = &ast::
         )
 }
 
-type WindowSpecAnalysis = (Vec<TypedExpr>, Vec<SortItem>, Option<WindowFrame>);
+/// A named window is bound against FROM once. A chain of definitions can
+/// share its keys until a call takes its own copy for normalization.
+#[derive(Clone, Default)]
+pub(super) struct ResolvedWindow {
+    partition_by: Rc<Vec<TypedExpr>>,
+    order_by: Rc<Vec<SortItem>>,
+    frame: Option<WindowFrame>,
+    // Keep explicit syntax even for a deferred offset.
+    frame_span: Option<Span>,
+    has_aggregate: bool,
+    subqueries: Rc<Vec<SubqueryInfo>>,
+}
 
 pub(crate) fn unsupported_predicate_reason(node: &ast::PredicatedExpr) -> Option<&'static str> {
     match &node.predicate {
@@ -104,22 +116,6 @@ pub(crate) fn unsupported_window_frame_reason(frame: &ast::WindowFrame) -> Optio
         || !frame.variable_definitions.is_empty()
     {
         return Some("pattern recognition in window frames is not supported");
-    }
-    None
-}
-
-pub(crate) fn unsupported_window_reason(window: &ast::Window) -> Option<&'static str> {
-    let specification = match window {
-        ast::Window::Reference(_) => return Some("named window references are not supported"),
-        ast::Window::Specification(specification) => specification,
-    };
-    if specification.existing_window_name.is_some() {
-        return Some("named window references are not supported");
-    }
-    if let Some(frame) = &specification.window_frame
-        && let Some(reason) = unsupported_window_frame_reason(frame)
-    {
-        return Some(reason);
     }
     None
 }
@@ -2490,24 +2486,32 @@ impl<'a> super::AnalyzerContext<'a> {
             if let Some(call) = func.original {
                 self.validate_window_modifiers(call, aggregate_binding.is_some())?;
             }
-            if matches!(name.as_str(), "lead" | "lag")
-                && let ast::Window::Specification(specification) = window_type
-            {
-                if specification.order_by.is_none() {
-                    return Err(AnalyzeError::missing_order_by(
-                        format!("{name} requires an ORDER BY window clause"),
-                        specification.span,
-                    ));
-                }
-                if let Some(frame) = &specification.window_frame {
-                    return Err(AnalyzeError::invalid_window_frame(
-                        format!("Cannot specify a window frame for {name}"),
-                        frame.span,
-                    ));
+            let window = match window_type {
+                ast::Window::Reference(reference) => self.named_window(&reference.name)?,
+                ast::Window::Specification(spec) => self.analyze_window_spec(spec, scope, false)?,
+            };
+            // Each projection or sort key rewrite drains its own collection.
+            // Repeated uses of one definition share a placeholder identity.
+            for info in window.subqueries.iter() {
+                self.check_control()?;
+                let mut collected = self.collected_subqueries.borrow_mut();
+                if !collected.iter().any(|other| other.id == info.id) {
+                    collected.push(info.clone());
                 }
             }
-            let (partition_by, mut order_by, mut window_frame) =
-                self.analyze_window_spec(window_type, scope)?;
+            let partition_by = Rc::unwrap_or_clone(window.partition_by);
+            let mut order_by = Rc::unwrap_or_clone(window.order_by);
+            // Apply the ordered default only after inheritance and explicit
+            // frame restrictions have been checked.
+            let mut window_frame = if window.frame_span.is_none() && !order_by.is_empty() {
+                Some(WindowFrame {
+                    frame_type: WindowFrameType::Range,
+                    start: WindowBound::UnboundedPreceding,
+                    end: WindowBound::CurrentRow,
+                })
+            } else {
+                window.frame
+            };
             let ordinals = self.described_arguments(&args_typed);
             let mut binding = if let Some(aggregate) = &aggregate_binding {
                 aggregate.clone()
@@ -2519,6 +2523,38 @@ impl<'a> super::AnalyzerContext<'a> {
                     func.span,
                     self.constant_policy,
                 )?;
+                let id = binding.function_id.as_str();
+                let offset = matches!(id, "builtin.window/lead/v1" | "builtin.window/lag/v1");
+                let ranking = matches!(
+                    id,
+                    "builtin.window/row_number/v1"
+                        | "builtin.window/rank/v1"
+                        | "builtin.window/dense_rank/v1"
+                        | "builtin.window/percent_rank/v1"
+                        | "builtin.window/cume_dist/v1"
+                        | "builtin.window/ntile/v1"
+                );
+                if offset && order_by.is_empty() {
+                    return Err(AnalyzeError::missing_order_by(
+                        format!("{name} requires an ORDER BY window clause"),
+                        window_type.span(),
+                    ));
+                }
+                if (offset || ranking)
+                    && let Some(span) = window.frame_span
+                {
+                    return Err(AnalyzeError::invalid_window_frame(
+                        format!("Cannot specify a window frame for {name}"),
+                        span,
+                    ));
+                }
+                if ranking && func.null_treatment.is_some() {
+                    return Err(AnalyzeError::at(
+                        AnalyzeErrorKind::NullTreatmentNotAllowed,
+                        format!("Cannot specify null treatment for {name}"),
+                        func.span,
+                    ));
+                }
                 args_typed = coerced;
                 func_order_by = analyze_order(&name, false)?;
                 if is_distinct || !func_order_by.is_empty() {
@@ -2577,6 +2613,29 @@ impl<'a> super::AnalyzerContext<'a> {
                 },
                 value_type: result,
             });
+        }
+
+        // A misplaced window call still needs a matching overload. In particular,
+        // invalid arguments must not be reported as a missing OVER clause.
+        if self.function_catalog.contains_window(&name)
+            && !self.function_catalog.contains_aggregate(&name)
+            && !self
+                .function_catalog
+                .recognizes_scalar_name(&name, &arg_types, self.control)
+                .map_err(AnalyzeError::function_resolution)?
+        {
+            bind_window_call(
+                &self.binding_finalizer(),
+                &name,
+                args_typed,
+                func.span,
+                self.constant_policy,
+            )?;
+            return Err(AnalyzeError::at(
+                AnalyzeErrorKind::MissingOver,
+                format!("Window function {name} requires an OVER clause"),
+                func.span,
+            ));
         }
 
         if name == "if" && !args_typed.is_empty() {
@@ -2942,9 +3001,37 @@ impl<'a> super::AnalyzerContext<'a> {
                 filter.span(),
             ));
         }
+        self.reject_windows(
+            call.arguments.iter().map(|arg| &arg.value).chain(
+                call.order_by
+                    .iter()
+                    .flat_map(|order| &order.items)
+                    .map(|key| &key.sort_key),
+            ),
+            AnalyzeErrorKind::NestedWindow,
+            "Cannot nest window functions inside window function arguments",
+        )?;
+        if aggregate && call.null_treatment.is_some() {
+            return Err(AnalyzeError::at(
+                AnalyzeErrorKind::NullTreatmentNotAllowed,
+                "Cannot specify null treatment for an aggregate window function",
+                call.span,
+            ));
+        }
+        Ok(())
+    }
+
+    pub(super) fn reject_windows<'e>(
+        &self,
+        expressions: impl Iterator<Item = &'e ast::Expr>,
+        kind: AnalyzeErrorKind,
+        message: &'static str,
+    ) -> Result<(), AnalyzeError> {
         struct NestedWindow<'a, 'catalog> {
             analyzer: &'a super::AnalyzerContext<'catalog>,
             error: Option<AnalyzeError>,
+            kind: AnalyzeErrorKind,
+            message: &'static str,
         }
         impl ast::Visit for NestedWindow<'_, '_> {
             fn visit_query(&mut self, _: &ast::Query) {}
@@ -2959,11 +3046,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 } else if matches!(expr, ast::Expr::FunctionCall(f) if f.window.is_some())
                     || matches!(expr, ast::Expr::WindowOperation(_))
                 {
-                    self.error = Some(AnalyzeError::at(
-                        AnalyzeErrorKind::NestedWindow,
-                        "Cannot nest window functions inside window function arguments",
-                        expr.span(),
-                    ));
+                    self.error = Some(AnalyzeError::at(self.kind, self.message, expr.span()));
                 } else {
                     ast::walk_expr(self, expr);
                 }
@@ -2972,46 +3055,145 @@ impl<'a> super::AnalyzerContext<'a> {
         let mut nested = NestedWindow {
             analyzer: self,
             error: None,
+            kind,
+            message,
         };
-        for expr in call.arguments.iter().map(|arg| &arg.value).chain(
-            call.order_by
-                .iter()
-                .flat_map(|order| &order.items)
-                .map(|key| &key.sort_key),
-        ) {
+        for expr in expressions {
             ast::Visit::visit_expr(&mut nested, expr);
             if let Some(error) = nested.error {
                 return Err(error);
             }
         }
-        if aggregate && call.null_treatment.is_some() {
-            return Err(AnalyzeError::at(
-                AnalyzeErrorKind::NullTreatmentNotAllowed,
-                "Cannot specify null treatment for an aggregate window function",
-                call.span,
-            ));
+        Ok(())
+    }
+
+    // Design: ADR-0400 (docs/adr/ADR-0400-resolve-window-definitions-before-normalizing-calls.md)
+    pub(super) fn analyze_window_definitions(
+        &self,
+        definitions: &[ast::WindowDefinition],
+        scope: &AnalyzerScope,
+    ) -> Result<(), AnalyzeError> {
+        if definitions.is_empty() {
+            return Ok(());
+        }
+        let state = self.grouping_scope.borrow().clone().expect("SELECT scope");
+        for definition in definitions {
+            self.check_control()?;
+            // Type-check even unused definitions, but only introduce their
+            // subqueries into an Apply when a call consumes the keys.
+            let first = self.collected_subqueries.borrow().len();
+            let mut window = self.analyze_window_spec(&definition.specification, scope, true)?;
+            let mut collected = self.collected_subqueries.borrow_mut();
+            if collected.len() > first {
+                Rc::make_mut(&mut window.subqueries).extend(collected.drain(first..));
+            }
+            state
+                .windows
+                .borrow_mut()
+                .insert(definition.name.canonical_window_name(), window);
         }
         Ok(())
     }
 
-    /// Analyze a window specification (OVER clause).
+    fn named_window(&self, name: &ast::Ident) -> Result<ResolvedWindow, AnalyzeError> {
+        self.grouping_scope
+            .borrow()
+            .as_ref()
+            .and_then(|state| {
+                state
+                    .windows
+                    .borrow()
+                    .get(&name.canonical_window_name())
+                    .cloned()
+            })
+            .ok_or_else(|| {
+                AnalyzeError::at(
+                    AnalyzeErrorKind::InvalidWindowReference,
+                    format!("Cannot resolve WINDOW name {}", name.value),
+                    name.span,
+                )
+            })
+    }
+
+    pub(super) fn check_grouped_window_definitions(
+        &self,
+        definitions: &[ast::WindowDefinition],
+        keys: &[TypedExpr],
+    ) -> Result<(), AnalyzeError> {
+        // Unused definitions still have to be valid on the grouped rows.
+        // Inherited keys have already been checked at their declaration.
+        for definition in definitions {
+            self.check_control()?;
+            let window = self.named_window(&definition.name)?;
+            let spec = &definition.specification;
+            for (key, syntax) in window.partition_by.iter().zip(&spec.partition_by) {
+                self.check_grouped_window_inputs(key, keys, syntax.span(), true)?;
+            }
+            if let Some(order) = &spec.order_by {
+                for (key, syntax) in window.order_by.iter().zip(&order.items) {
+                    self.check_grouped_window_inputs(
+                        &key.expr,
+                        keys,
+                        syntax.sort_key.span(),
+                        true,
+                    )?;
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn analyze_window_spec(
         &self,
-        window: &ast::Window,
+        spec: &ast::WindowSpecification,
         scope: &AnalyzerScope,
-    ) -> Result<WindowSpecAnalysis, AnalyzeError> {
-        if let Some(reason) = unsupported_window_reason(window) {
-            return Err(AnalyzeError::unsupported_expression(reason, window.span()));
-        }
-        let ast::Window::Specification(spec) = window else {
-            return Err(AnalyzeError::unsupported_expression(
-                "named window references are not supported",
-                window.span(),
-            ));
+        definition: bool,
+    ) -> Result<ResolvedWindow, AnalyzeError> {
+        let mut window = if let Some(parent) = &spec.existing_window_name {
+            let inherited = self.named_window(parent)?;
+            if let Some(key) = spec.partition_by.first() {
+                return Err(AnalyzeError::at(
+                    AnalyzeErrorKind::InvalidPartitionBy,
+                    "WINDOW specification with named WINDOW reference cannot specify PARTITION BY",
+                    key.span(),
+                ));
+            }
+            if let Some(order) = &spec.order_by
+                && !inherited.order_by.is_empty()
+            {
+                return Err(AnalyzeError::at(
+                    AnalyzeErrorKind::InvalidOrderBy,
+                    "Cannot specify ORDER BY if referenced named WINDOW specifies ORDER BY",
+                    order.span,
+                ));
+            }
+            if inherited.frame_span.is_some() {
+                return Err(AnalyzeError::at(
+                    AnalyzeErrorKind::InvalidWindowReference,
+                    "Cannot reference named WINDOW containing frame specification",
+                    parent.span,
+                ));
+            }
+            inherited
+        } else {
+            ResolvedWindow::default()
         };
+        if let Some(frame) = &spec.window_frame
+            && let Some(reason) = unsupported_window_frame_reason(frame)
+        {
+            return Err(AnalyzeError::unsupported_expression(reason, frame.span));
+        }
+        self.reject_windows(
+            window_inputs(spec),
+            AnalyzeErrorKind::NestedWindow,
+            "Cannot nest window functions inside window specification",
+        )?;
+        if definition {
+            window.has_aggregate |=
+                window_inputs(spec).any(|expr| self.expr_contains_aggregate(expr));
+        }
 
         // PARTITION BY
-        let mut partition_by = Vec::new();
         for (ordinal, expr) in spec.partition_by.iter().enumerate() {
             let key = self.analyze_expr(expr, scope)?;
             if key.value_type.value_type().contains_json_path_leaf() {
@@ -3029,11 +3211,10 @@ impl<'a> super::AnalyzerContext<'a> {
                     expr.span(),
                 ));
             }
-            partition_by.push(key);
+            Rc::make_mut(&mut window.partition_by).push(key);
         }
 
         // ORDER BY
-        let mut order_by = Vec::new();
         if let Some(order) = &spec.order_by
             && order.items.is_empty()
         {
@@ -3058,7 +3239,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 ));
             }
             let (asc, nulls_first) = super::helpers::window_sort_item_flags(ob);
-            order_by.push(SortItem {
+            Rc::make_mut(&mut window.order_by).push(SortItem {
                 expr: typed,
                 asc,
                 nulls_first,
@@ -3066,7 +3247,8 @@ impl<'a> super::AnalyzerContext<'a> {
         }
 
         // Window frame
-        let window_frame = if let Some(ref frame) = spec.window_frame {
+        if let Some(ref frame) = spec.window_frame {
+            window.frame_span = Some(frame.span);
             let frame_type = match frame.units {
                 ast::WindowFrameUnits::Rows => WindowFrameType::Rows,
                 ast::WindowFrameUnits::Range => WindowFrameType::Range,
@@ -3077,42 +3259,25 @@ impl<'a> super::AnalyzerContext<'a> {
                     ));
                 }
             };
-            let start = self.analyze_window_bound(&frame.start_bound, scope)?;
+            let start = self.analyze_window_bound(&frame.start_bound, scope, definition)?;
             let end = match &frame.end_bound {
-                Some(bound) => self.analyze_window_bound(bound, scope)?,
+                Some(bound) => self.analyze_window_bound(bound, scope, definition)?,
                 None => Some(WindowBound::CurrentRow),
             };
-            start.zip(end).map(|(start, end)| WindowFrame {
+            window.frame = start.zip(end).map(|(start, end)| WindowFrame {
                 frame_type,
                 start,
                 end,
-            })
-        } else if !order_by.is_empty() {
-            // SQL standard: when ORDER BY is present but no explicit window
-            // frame is given, the implicit frame is
-            //   RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW
-            // (i.e. running aggregate over peers). Without this default,
-            // aggregate window functions like SUM/AVG over
-            // ORDER BY would return the whole-partition value on every row.
-            // Ranking/offset functions (row_number, rank, lead, lag, ...)
-            // ignore the frame at execution time, so synthesizing a default
-            // here has no effect on them.
-            Some(WindowFrame {
-                frame_type: WindowFrameType::Range,
-                start: WindowBound::UnboundedPreceding,
-                end: WindowBound::CurrentRow,
-            })
-        } else {
-            None
-        };
-
-        Ok((partition_by, order_by, window_frame))
+            });
+        }
+        Ok(window)
     }
 
     fn analyze_window_bound(
         &self,
         bound: &ast::WindowFrameBound,
         scope: &AnalyzerScope,
+        definition: bool,
     ) -> Result<Option<WindowBound>, AnalyzeError> {
         use super::window_inputs::{DeferredOffset, unsupported_offset};
         let (expr, constructor): (_, fn(i64) -> WindowBound) = match bound {
@@ -3133,7 +3298,9 @@ impl<'a> super::AnalyzerContext<'a> {
             .grouping_scope
             .borrow()
             .clone()
-            .filter(|state| state.grouped.get())
+            // Named definitions are analyzed before we know whether the
+            // SELECT uses their aggregate expressions.
+            .filter(|state| definition || state.grouped.get())
         else {
             return Err(unsupported_offset(bound.span()));
         };
@@ -3247,8 +3414,23 @@ impl<'a> super::AnalyzerContext<'a> {
                 .any(|value| self.expr_contains_aggregate(value)),
             ast::Expr::FunctionCall(f) => {
                 if let Some(window) = &f.window {
-                    if let ast::Window::Specification(spec) = window
-                        && window_inputs(spec).any(|expr| self.expr_contains_aggregate(expr))
+                    let reference = match window {
+                        ast::Window::Reference(reference) => Some(&reference.name),
+                        ast::Window::Specification(spec) => {
+                            if window_inputs(spec).any(|expr| self.expr_contains_aggregate(expr)) {
+                                return true;
+                            }
+                            spec.existing_window_name.as_ref()
+                        }
+                    };
+                    if let Some(name) = reference
+                        && self.grouping_scope.borrow().as_ref().is_some_and(|state| {
+                            state
+                                .windows
+                                .borrow()
+                                .get(&name.canonical_window_name())
+                                .is_some_and(|window| window.has_aggregate)
+                        })
                     {
                         return true;
                     }
@@ -3946,24 +4128,19 @@ fn bind_window_call(
     let binding = function_catalog
         .resolve_window_binding(name, &arguments, control)
         .map_err(|error| {
-            if let novarocks_functions::FunctionBindingError::Control(error) = error {
-                return AnalyzeError::control(error);
+            if error == novarocks_functions::FunctionBindingError::NoMatchingOverload {
+                let types = args
+                    .iter()
+                    .map(|arg| arg.value_type.data_type())
+                    .collect::<Vec<_>>();
+                return AnalyzeError::unknown_function(
+                    format!(
+                        "cannot bind window function `{name}` for argument types {types:?}: {error}"
+                    ),
+                    span,
+                );
             }
-            if matches!(
-                error,
-                novarocks_functions::FunctionBindingError::UnavailableImplementation(_)
-            ) {
-                return AnalyzeError::function_binding(error).at_type_mismatch(span);
-            }
-            AnalyzeError::type_mismatch(
-                format!(
-                    "cannot bind window function `{name}` for argument types {:?}: {error}",
-                    args.iter()
-                        .map(|argument| argument.value_type.data_type().clone())
-                        .collect::<Vec<_>>()
-                ),
-                span,
-            )
+            AnalyzeError::function_binding(error).at_type_mismatch(span)
         })?;
     if !selected_call_shape_matches_observed(
         &binding,
@@ -3978,7 +4155,7 @@ fn bind_window_call(
     }
     let preserves_original_offset_source = matches!(
         binding.function_id.as_str(),
-        "builtin.window/lead/v1" | "builtin.window/lag/v1"
+        "builtin.window/lead/v1" | "builtin.window/lag/v1" | "builtin.window/nth_value/v1"
     );
     let args = args
         .into_iter()

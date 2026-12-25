@@ -51,7 +51,7 @@ SELECT [ ALL | DISTINCT ] item [, ...]
 
 `*` 展开当前范围的列，`t.*` 限定来源，也可以写 `expression AS name`。省略 FROM 能计算一行常量。默认 ALL 保留重复行，DISTINCT 比较完整的输出行。WHERE 在分组之前筛行。分组后的普通输出列必须来自分组键或聚合。HAVING 用于筛选组。输出别名不能用在同一层的其他输出项、WHERE、GROUP BY 或 HAVING 中，否则返回 `COLUMN_NOT_FOUND`。需要引用时重写表达式，GROUP BY 也可以写输出位置，或者先用子查询命名。要同时得到明细分组和小计，参见[多级汇总](query-forms.md#按商品地区和全表汇总)。
 
-窗口在分组后的输入上工作，保留当前行数。把 PARTITION BY、窗口内的 ORDER BY 和帧写在 OVER 括号里。引用命名窗口 `OVER w` 会被拒绝。窗口内排序不承诺最终展示顺序。按排名筛选时把带窗口的查询放到子查询里，外层用 WHERE。
+窗口在分组后的输入上工作，保留当前行数。把 PARTITION BY、窗口内的 ORDER BY 和帧写在 OVER 括号里，或用 [WINDOW 子句](../functions/window.md#nth_value) 定义命名窗口。`OVER w` 使用完整定义。`OVER (w ...)` 只能引用没有显式帧的定义，不能再指定 PARTITION BY，也不能重复指定 ORDER BY。窗口内排序不承诺最终展示顺序。按排名筛选时把带窗口的查询放到子查询里，外层用 WHERE。
 
 ```sql
 SELECT x,count(*) FROM (VALUES 1,2,2) t(x) GROUP BY 1 HAVING count(*)>1 ORDER BY x;

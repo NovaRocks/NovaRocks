@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Each installed FIRST/LAST Window function shares its binding, effects and CPU preparation owner.
+//! FIRST_VALUE, LAST_VALUE and NTH_VALUE share the value window owner.
 
 use std::sync::Arc;
 
@@ -38,7 +38,7 @@ use novarocks_functions::{
     PureWindowImplementation, WindowCallContract, WindowCallOptions,
 };
 
-/// Only the two actual installed FIRST/LAST Window declarations have an owner.
+/// Value windows inspect complete partitions, including SQL NULL inputs.
 pub(super) fn effects() -> FunctionEffectDeclaration {
     FunctionEffectDeclaration {
         value_stability: FunctionVolatility::Immutable,
@@ -52,6 +52,16 @@ pub(super) fn effects() -> FunctionEffectDeclaration {
     }
 }
 
+fn nth_arguments(
+    arguments: &[FunctionArgument],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<Vec<FunctionArgument>>, FunctionBindingError> {
+    if arguments.len() != 2 {
+        return Err(FunctionBindingError::NoMatchingOverload);
+    }
+    super::window_offset_owner::binding_arguments(arguments, work)
+}
+
 pub(super) fn register(
     builder: &mut novarocks_functions::EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
@@ -59,13 +69,22 @@ pub(super) fn register(
     for (name, operation) in [
         ("first_value", ValueOperation::First),
         ("last_value", ValueOperation::Last),
+        ("nth_value", ValueOperation::Nth),
     ] {
-        let registration = super::registration(
-            name,
-            [Signature::new(vec![Any("T")], Any("T"))],
-            effects(),
-            None,
-        )?;
+        let registration = match operation {
+            ValueOperation::First | ValueOperation::Last => super::registration(
+                name,
+                [Signature::new(vec![Any("T")], Any("T"))],
+                effects(),
+                None,
+            )?,
+            ValueOperation::Nth => super::registration(
+                name,
+                [Signature::new(vec![Any("T"), Int64], Any("T"))],
+                effects(),
+                Some(nth_arguments),
+            )?,
+        };
         let owner = Arc::new(WindowValueOwner {
             resolver: Arc::new(registration.resolver),
             declaration: registration.declaration,
@@ -222,42 +241,57 @@ impl PureWindowImplementation for WindowValueOwner {
 }
 
 fn canonical_call(
+    operation: ValueOperation,
     input: CallEffectInput<'_>,
     options: WindowCallOptions,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), KernelFailure> {
-    let one = input.request.arguments.len() == 1
-        && input.request.logical_argument_count == 1
-        && input.selected.argument_types.len() == 1;
-    work.step().map_err(compile_failure)?;
-    if !one {
-        return Err(invalid(
-            "FIRST/LAST preparation requires exactly one canonical value argument",
-        ));
-    }
-    let (
-        FunctionArgument::Value {
-            value_type: actual, ..
-        },
-        FunctionArgumentType::Value(source),
-    ) = (
-        &input.request.arguments[0],
-        &input.selected.argument_types[0],
-    )
-    else {
-        return Err(invalid(
-            "FIRST/LAST preparation requires its canonical value channel",
-        ));
+    let count = match operation {
+        ValueOperation::First | ValueOperation::Last => 1,
+        ValueOperation::Nth => 2,
     };
-    if !actual
-        .exactly_equals_observed::<KernelFailure>(source, || work.step().map_err(compile_failure))?
+    work.step().map_err(compile_failure)?;
+    if input.request.arguments.len() != count
+        || input.request.logical_argument_count != count
+        || input.selected.argument_types.len() != count
     {
         return Err(invalid(
-            "FIRST/LAST request differs from its complete selected source type",
+            "value window requires its canonical argument count",
         ));
     }
+    let channel = |index: usize, work: &mut CompileCheckpoints<'_>| {
+        let (
+            FunctionArgument::Value {
+                value_type: actual, ..
+            },
+            FunctionArgumentType::Value(selected),
+        ) = (
+            &input.request.arguments[index],
+            &input.selected.argument_types[index],
+        )
+        else {
+            return Err(invalid("value window requires canonical value channels"));
+        };
+        if !actual.exactly_equals_observed::<KernelFailure>(selected, || {
+            work.step().map_err(compile_failure)
+        })? {
+            return Err(invalid(
+                "value window argument differs from its complete selected type",
+            ));
+        }
+        Ok(selected)
+    };
+    let source = channel(0, work)?;
+    if operation == ValueOperation::Nth {
+        let offset = channel(1, work)?;
+        if *offset.data_type() != arrow_schema::DataType::Int64
+            || offset.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
+        {
+            return Err(invalid("NTH_VALUE requires a BIGINT offset"));
+        }
+    }
     let FunctionResultType::Scalar(result) = &input.selected.result_type else {
-        return Err(invalid("FIRST/LAST preparation requires a scalar result"));
+        return Err(invalid("value window preparation requires a scalar result"));
     };
     let exact = result.nullable()
         && result.same_value_domain_observed::<KernelFailure>(source, || {
@@ -272,7 +306,7 @@ fn canonical_call(
         )?
     {
         return Err(invalid(
-            "FIRST/LAST result differs from its complete nullable source domain",
+            "value window result differs from its complete nullable source domain",
         ));
     }
     let supported = options.frame().is_none_or(|frame| {
@@ -281,7 +315,7 @@ fn canonical_call(
     work.step().map_err(compile_failure)?;
     if !supported {
         return Err(invalid(
-            "FIRST/LAST requires the existing contiguous NO OTHERS geometry ABI",
+            "value window requires the existing contiguous NO OTHERS geometry ABI",
         ));
     }
     // SQL's original frame/peer owner already normalizes and authors membership.
@@ -358,7 +392,7 @@ impl WindowValueOwner {
                 FunctionBindingError::Control(error) => compile_failure(error),
                 _ => invalid("window_value preparation has a stale selected binding"),
             })?;
-            canonical_call(input, *contract.options(), &mut work)?;
+            canonical_call(self.operation, input, *contract.options(), &mut work)?;
             work.flush().map_err(compile_failure)?;
             // The prepared object retains the same canonical contract. Its body is
             // a static pure implementation and needs no live resolver or authority.

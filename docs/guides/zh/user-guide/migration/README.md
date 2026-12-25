@@ -45,7 +45,7 @@ SELECT x FROM (VALUES 3, NULL, 1) AS t(x) ORDER BY x ASC NULLS LAST;
 | `FETCH FIRST`、`WITH TIES` | FETCH FIRST 当前返回 NOT_SUPPORTED | 需要固定行数时用 ORDER BY 和 LIMIT。保留并列边界用 [rank](../functions/window.md) |
 | `INTERSECT ALL`、`EXCEPT ALL` | 当前只支持去重形式 | 重复次数影响结果时，先按键计数核对。不能直接删掉 ALL |
 | `> ALL (...)`、`= ANY (...)` | 当前不支持这组量词比较 | 先核实 [IN 的单列投影和空值](results.md#量词与空值)。相关子查询另验 |
-| 命名窗口、窗口聚合 FILTER | 返回 NOT_SUPPORTED | 将窗口条件写在 OVER 中，条件求和用 [CASE](../functions/window.md) |
+| 窗口聚合 FILTER | 返回 NOT_SUPPORTED | 条件求和用 [CASE](../functions/window.md) |
 | 单独的 UNNEST、WITH ORDINALITY、直接展开 MAP | 当前有输入关系、参数和序号限制 | 将数组放在左侧关系，映射先转 `map_entries`。依赖位置时先显式提供序号，见[集合示例](../functions/collections.md) |
 | `json_extract_scalar` | 当前返回 FUNCTION_NOT_FOUND | 先查 [JSON 的五类输入](results.md#json-路径与空值)，再决定是否采用 JSON_VALUE |
 | `EXPLAIN (TYPE IO)`、`TYPE VALIDATE`、`FORMAT JSON` | 对 SELECT 的这些选项返回 NOT_SUPPORTED | 先看文本计划和实际扫描指标，依赖 JSON 结构的工具需要单独适配 |
