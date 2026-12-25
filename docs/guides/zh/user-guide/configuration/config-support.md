@@ -192,7 +192,7 @@
 | `iceberg.object-store-layout.enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.parquet-footer-cache.memory.max-size` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.parquet-footer-cache.type` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `iceberg.planning-threads` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `iceberg.planning-threads` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Manifests read at a time for planning statistics, as a count or a multiple of the cores such as 2C |
 | `iceberg.projection-pushdown-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.query-partition-filter-required` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.query-partition-filter-required-schemas` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
@@ -231,7 +231,7 @@
 | `iceberg.security` | `catalog/*.properties` | coordinator, worker | supported |  | novarocks-iceberg | Catalog access control implementation |
 | `iceberg.sorted-writing-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.sorted-writing.local-staging-path` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
-| `iceberg.split-manager-threads` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `iceberg.split-manager-threads` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Manifests read at a time when scans open, as a count or a multiple of the cores such as 2C |
 | `iceberg.table-statistics-enabled` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `iceberg.target-max-file-size` | `catalog/*.properties` | coordinator | supported |  | novarocks-iceberg | Target size of Iceberg data files |
 | `iceberg.unique-table-location` | `catalog/*.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |

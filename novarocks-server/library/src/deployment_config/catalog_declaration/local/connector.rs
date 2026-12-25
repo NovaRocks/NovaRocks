@@ -123,6 +123,8 @@ impl IcebergRoleInputs {
             .apply_deployment_settings(IcebergCatalogDeploymentSettings {
                 max_partitions_per_writer: self.value("iceberg.max-partitions-per-writer"),
                 target_max_file_size: self.value("iceberg.target-max-file-size"),
+                planning_threads: self.value("iceberg.planning-threads"),
+                split_manager_threads: self.value("iceberg.split-manager-threads"),
                 add_files_enabled: self.value("iceberg.add-files-procedure.enabled"),
                 expire_snapshots_min_retention: self
                     .value("iceberg.expire-snapshots.min-retention"),
