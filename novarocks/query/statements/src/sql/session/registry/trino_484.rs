@@ -367,7 +367,14 @@ mod tests {
                     let accepted = match (source.name.as_str(), sample.as_str()) {
                         // CFG-3e bounds the clock at its actual millisecond
                         // carrier and keeps JSON array items strictly typed.
-                        ("query_max_run_time" | "query_max_planning_time", "1e25d")
+                        (
+                            "query_max_run_time"
+                            | "query_max_planning_time"
+                            | "required_workers_max_wait_time",
+                            "1e25d",
+                        )
+                        // Trino accepts these and fails when a query waits.
+                        | ("required_workers_count", "0" | "-1")
                         | ("query_partition_filter_required_schemas", "[42]") => false,
                         _ => *accepted,
                     };

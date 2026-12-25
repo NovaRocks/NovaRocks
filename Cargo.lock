@@ -4303,6 +4303,7 @@ dependencies = [
  "novarocks-json-functions",
  "novarocks-logical-execution",
  "novarocks-numeric-functions",
+ "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-process-stop",
  "novarocks-resource-api",

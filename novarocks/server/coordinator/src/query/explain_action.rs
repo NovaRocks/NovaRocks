@@ -337,6 +337,12 @@ async fn make_explain_preparation(
                 database,
                 input.role,
                 topology,
+                Arc::new(StatementWorkers::new(
+                    Arc::clone(&input.topology),
+                    execution.worker_wait().clone(),
+                    input.deadline,
+                    input.cancellation.clone(),
+                )),
                 input.deadline,
                 input.cancellation,
                 optimizer,

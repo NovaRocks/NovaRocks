@@ -808,6 +808,42 @@ fn catalog_placement_refusal_preserves_the_typed_reason_and_detail() {
 }
 
 #[test]
+fn insufficient_workers_keep_their_message_unlike_other_resource_failures() {
+    let workers = "Insufficient active worker nodes. Waited 5.00m for at least 1 workers, but only 0 workers are active";
+    let capacity = "the transport has no capacity";
+    for (reason, detail, message) in [
+        (QueryFailureReason::InsufficientWorkers, workers, workers),
+        (
+            QueryFailureReason::TransportCapacity,
+            capacity,
+            "[query.execution.resource_exhausted] the transport has no capacity",
+        ),
+    ] {
+        let input = ExecutionFailureInput::new(
+            reason.failure_fact(),
+            SafeDetail::truncating(detail),
+            ExecutionFailureSite::Coordinator,
+        );
+        let error = QueryExecutionError::from_execution(input.clone());
+        let service = QueryServiceError::from_execution_failure(input);
+        for source in [
+            TrinoErrorSource::Execution {
+                error: &error,
+                sql: "",
+            },
+            TrinoErrorSource::Service {
+                error: &service,
+                sql: "",
+            },
+        ] {
+            let projected = query_error(source);
+            assert_wire(&projected, "GENERIC_INSUFFICIENT_RESOURCES");
+            assert_eq!(projected.message, message);
+        }
+    }
+}
+
+#[test]
 fn local_catalog_unavailability_has_a_distinct_standard_trino_code() {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{

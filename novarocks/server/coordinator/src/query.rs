@@ -81,6 +81,7 @@ use novarocks_query::sql::session::{SessionExecutionSettings, SessionSqlState};
 use novarocks_query::sql::trino_admission::{TrinoSessionAction, UseAdmitError};
 use novarocks_query::sql::{PreparedMaintenanceCall, ProductCommandRouter, ProductSqlCommand};
 use novarocks_query::statement_kind::StatementKind;
+use novarocks_query::statement_workers::StatementWorkers;
 use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_scalar_types::CompileControlError;
 use novarocks_sql_parser::ast;
@@ -2615,6 +2616,7 @@ mod tests {
             "default".to_owned(),
             ClusterRole::Coordinator,
             WorkerTopologySnapshot::empty(0),
+            novarocks_query::statement_workers::testkit::statement_workers(0),
             None,
             cancellation.clone(),
             novarocks_sql::compiler::SessionOptimizerSettings::default(),

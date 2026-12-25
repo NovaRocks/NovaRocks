@@ -723,6 +723,11 @@ fn coordinator_prepares_shared_query_settings() {
         ("query.max-planning-time", "-1m"),
         ("query.max-planning-time", "10"),
         ("query.max-planning-time", "1e25d"),
+        ("query-manager.required-workers", "0"),
+        ("query-manager.required-workers", "-1"),
+        ("query-manager.required-workers", "2147483648"),
+        ("query-manager.required-workers-max-wait", "-1s"),
+        ("query-manager.required-workers-max-wait", "10"),
     ] {
         fixture.config("fe", &format!("{key}={value}\n"));
         fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(key));

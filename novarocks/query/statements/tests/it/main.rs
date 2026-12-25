@@ -25,4 +25,5 @@ mod kill_query;
 mod serving_admission;
 mod statement_decision;
 mod statement_environment;
+mod statement_workers;
 mod unsupported_admission;

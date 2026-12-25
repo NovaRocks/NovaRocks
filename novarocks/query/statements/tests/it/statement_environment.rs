@@ -19,6 +19,7 @@ use novarocks_query::{
     admitted_query_context::{RequestAdmission, RequestContext, StatementAdmissionContext},
     api::WorkerTopologySnapshot,
     cancellation::{QueryCancellationReason, QueryCancellationSource},
+    statement_workers::testkit::statement_workers,
 };
 use novarocks_scalar_types::{StatementStartUtc, StatementTimeEnvironment, TimeZoneKey};
 use novarocks_sql::{
@@ -52,11 +53,13 @@ fn statement_environment_survives_initial_admission_and_later_topology_rounds() 
     let settings = SqlSemanticSettings::default()
         .with_statement_time(environment)
         .with_statement_session(Some(caller.clone()));
+    let workers = statement_workers(0);
     let initial = RequestContext::admit(RequestAdmission::new(
         None,
         "db".into(),
         ClusterRole::Coordinator,
         WorkerTopologySnapshot::empty(7),
+        Arc::clone(&workers),
         deadline,
         cancellation.view(),
         SessionOptimizerSettings::default(),
@@ -67,6 +70,7 @@ fn statement_environment_survives_initial_admission_and_later_topology_rounds() 
         None,
         initial.session().current_database().to_owned(),
         initial.execution().role(),
+        Arc::clone(&workers),
         initial.execution().deadline(),
         initial.execution().cancellation().clone(),
         initial.execution().optimizer_settings().clone(),
@@ -88,6 +92,14 @@ fn statement_environment_survives_initial_admission_and_later_topology_rounds() 
             context.connector_identity()
         );
         assert_eq!(context.execution().topology().revision(), revision);
+        assert!(Arc::ptr_eq(
+            context.execution().workers().unwrap(),
+            &workers
+        ));
+        assert!(Arc::ptr_eq(
+            context.execution().clone().workers().unwrap(),
+            &workers
+        ));
         assert_eq!(context.execution().deadline(), deadline);
         assert!(context.execution().cancellation().is_cancelled());
         assert_eq!(
@@ -149,6 +161,7 @@ fn statement() -> StatementAdmissionContext {
         Some("fixture_catalog".into()),
         "fixture_database".into(),
         ClusterRole::Coordinator,
+        statement_workers(0),
         None,
         QueryCancellationSource::new().view(),
         SessionOptimizerSettings::default(),
@@ -181,6 +194,7 @@ fn sql_dependency_context_default_admission_and_round_have_no_observer() {
         "fixture".into(),
         ClusterRole::Coordinator,
         WorkerTopologySnapshot::empty(2),
+        statement_workers(0),
         None,
         QueryCancellationSource::new().view(),
         SessionOptimizerSettings::default(),

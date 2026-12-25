@@ -329,6 +329,12 @@ impl CoordinatorQuerySession {
                     database,
                     self.service.role,
                     topology,
+                    Arc::new(StatementWorkers::new(
+                        Arc::clone(&self.service.topology),
+                        settings.worker_wait().clone(),
+                        deadline,
+                        cancellation.clone(),
+                    )),
                     deadline,
                     cancellation.clone(),
                     optimizer,

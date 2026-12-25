@@ -24,6 +24,7 @@ use crate::api::WorkerTopologySnapshot;
 use crate::cancellation::QueryCancellationView;
 use crate::request_session::RequestSessionContext;
 use crate::sql::session::registry::SessionPropertyInputs;
+use crate::statement_workers::StatementWorkers;
 use novarocks_cluster_types::ClusterRole;
 use novarocks_sql::compiler::{SessionOptimizerSettings, SqlFoldDependencyObserver};
 use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError, WorkScope};
@@ -37,6 +38,7 @@ pub struct RequestAdmission {
     current_database: String,
     role: ClusterRole,
     topology: WorkerTopologySnapshot,
+    workers: Arc<StatementWorkers>,
     deadline: Option<Instant>,
     cancellation: QueryCancellationView,
     optimizer_settings: SessionOptimizerSettings,
@@ -52,6 +54,7 @@ impl RequestAdmission {
         current_database: String,
         role: ClusterRole,
         topology: WorkerTopologySnapshot,
+        workers: Arc<StatementWorkers>,
         deadline: Option<Instant>,
         cancellation: QueryCancellationView,
         optimizer_settings: SessionOptimizerSettings,
@@ -63,6 +66,7 @@ impl RequestAdmission {
             current_database,
             role,
             topology,
+            workers,
             deadline,
             cancellation,
             optimizer_settings,
@@ -103,6 +107,7 @@ pub struct StatementAdmissionContext {
         Option<Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>>,
     session: RequestSessionContext,
     role: ClusterRole,
+    workers: Arc<StatementWorkers>,
     deadline: Option<Instant>,
     cancellation: QueryCancellationView,
     fold_dependency_observer: Option<Arc<dyn SqlFoldDependencyObserver>>,
@@ -129,6 +134,7 @@ impl StatementAdmissionContext {
         current_catalog: Option<String>,
         current_database: String,
         role: ClusterRole,
+        workers: Arc<StatementWorkers>,
         deadline: Option<Instant>,
         cancellation: QueryCancellationView,
         optimizer_settings: SessionOptimizerSettings,
@@ -146,6 +152,7 @@ impl StatementAdmissionContext {
                 presentation,
             ),
             role,
+            workers,
             deadline,
             cancellation,
             fold_dependency_observer: None,
@@ -188,6 +195,7 @@ impl StatementAdmissionContext {
             self.session.sql_semantics().clone(),
         );
         execution.session_properties = Arc::clone(self.session.property_inputs());
+        execution.workers = Some(Arc::clone(&self.workers));
         let execution = match &self.fold_dependency_observer {
             Some(observer) => execution.with_fold_dependency_observer(Arc::clone(observer)),
             None => execution,
@@ -592,6 +600,7 @@ pub struct QueryExecutionContext {
     result_capacity: Option<QueryResultCapacityBinding>,
     role: ClusterRole,
     topology: WorkerTopologySnapshot,
+    workers: Option<Arc<StatementWorkers>>,
     deadline: Option<Instant>,
     cancellation: QueryCancellationView,
     optimizer_settings: SessionOptimizerSettings,
@@ -668,6 +677,7 @@ impl QueryExecutionContext {
             prepared_parameters: None,
             role,
             topology,
+            workers: None,
             deadline,
             cancellation,
             optimizer_settings,
@@ -796,6 +806,19 @@ impl QueryExecutionContext {
         &self.topology
     }
 
+    /// The worker wait of the admitted statement. Clones and contexts derived
+    /// from it share one object. Only a context assembled without admission
+    /// has none.
+    pub fn workers(&self) -> Option<&Arc<StatementWorkers>> {
+        self.workers.as_ref()
+    }
+
+    /// Retain the original statement's wait across a context projection.
+    pub fn with_workers_from(mut self, original: &Self) -> Self {
+        self.workers = original.workers.clone();
+        self
+    }
+
     pub const fn deadline(&self) -> Option<Instant> {
         self.deadline
     }
@@ -893,6 +916,7 @@ impl RequestContext {
             admission.current_catalog,
             admission.current_database,
             admission.role,
+            admission.workers,
             admission.deadline,
             admission.cancellation,
             admission.optimizer_settings,
@@ -964,6 +988,7 @@ mod tests {
     use super::*;
     use crate::api::LiveWorkerTarget;
     use crate::cancellation::QueryCancellationSource;
+    use crate::statement_workers::testkit::statement_workers;
 
     fn capacity_control() -> (
         novarocks_workload_control::WorkloadControl,
@@ -1001,6 +1026,7 @@ mod tests {
                 "db1".to_owned(),
                 ClusterRole::Coordinator,
                 topology(7, 3),
+                statement_workers(3),
                 None,
                 QueryCancellationSource::new().view(),
                 SessionOptimizerSettings::default(),
@@ -1037,6 +1063,7 @@ mod tests {
             "db1".to_string(),
             ClusterRole::Coordinator,
             topology(7, 3),
+            statement_workers(3),
             None,
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings::default(),
@@ -1067,6 +1094,7 @@ mod tests {
             None,
             "db1".to_string(),
             execution.role(),
+            statement_workers(3),
             execution.deadline(),
             execution.cancellation().clone(),
             execution.optimizer_settings().clone(),
@@ -1343,6 +1371,7 @@ mod tests {
             "db1".to_string(),
             ClusterRole::Coordinator,
             WorkerTopologySnapshot::empty(7),
+            statement_workers(3),
             None,
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings {
@@ -1377,6 +1406,7 @@ mod tests {
             "db1".to_string(),
             ClusterRole::Coordinator,
             WorkerTopologySnapshot::empty(7),
+            statement_workers(3),
             None,
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings::default(),
@@ -1413,6 +1443,7 @@ mod tests {
             "db1".to_owned(),
             ClusterRole::Coordinator,
             topology(7, 3),
+            statement_workers(3),
             None,
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings::default(),
@@ -1433,6 +1464,7 @@ mod tests {
             None,
             "db1".to_owned(),
             first.execution().role(),
+            statement_workers(3),
             first.execution().deadline(),
             first.execution().cancellation().clone(),
             first.execution().optimizer_settings().clone(),

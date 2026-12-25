@@ -602,6 +602,10 @@ pub(crate) const DECLARATIONS: DeclarationSet = DeclarationSet {
         "Total time of a query after its effective session is fixed";
     Server, "query.max-planning-time", Fe, Supported(Duration), Trino("10m"),
         "Time one planning segment of a query may take before the query fails";
+    Server, "query-manager.required-workers", Fe, Supported(Text), Trino("1"),
+        "Active workers a statement needs before it starts distributed work";
+    Server, "query-manager.required-workers-max-wait", Fe, Supported(Duration), Trino("5m"),
+        "Longest time a statement waits for the required active workers before it fails";
     Server, "query.max-concurrent-queries", Fe, Supported(Text), Trino("1000"),
         "Maximum running statements in the default global resource group";
     Server, "query.max-queued-queries", Fe, Supported(Text), Trino("5000"),

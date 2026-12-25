@@ -142,6 +142,7 @@ fn context() -> RequestContext {
         "db".to_string(),
         ClusterRole::Coordinator,
         WorkerTopologySnapshot::empty(1),
+        novarocks_query::statement_workers::testkit::statement_workers(0),
         Some(Instant::now() + Duration::from_secs(30)),
         cancellation.view(),
         Default::default(),

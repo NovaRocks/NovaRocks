@@ -116,19 +116,31 @@ fn deployment_config_query_defaults_reach_the_session_registry() {
     };
     let fixture = tempfile::tempdir().unwrap();
     let varchar = |value: &str| SessionPropertyValue::Varchar(value.into());
-    for (public, distribution, size, strategy, joins, planning) in [
-        ("", "AUTOMATIC", "100MB", "AUTOMATIC", 8, "10.00m"),
+    for (public, distribution, size, strategy, joins, planning, workers, max_wait) in [
+        (
+            "",
+            "AUTOMATIC",
+            "100MB",
+            "AUTOMATIC",
+            8,
+            "10.00m",
+            1,
+            "5.00m",
+        ),
         (
             concat!(
                 "join-distribution-type=partITioned\njoin-max-broadcast-table-size=0B\n",
                 "optimizer.join-reordering-strategy=eliminate_Cross_joins\n",
                 "optimizer.max-reordered-joins=62\nquery.max-planning-time=90s\n",
+                "query-manager.required-workers=3\nquery-manager.required-workers-max-wait=0s\n",
             ),
             "PARTITIONED",
             "0B",
             "ELIMINATE_CROSS_JOINS",
             62,
             "90.00s",
+            3,
+            "0.00s",
         ),
     ] {
         write_config(
@@ -148,6 +160,11 @@ fn deployment_config_query_defaults_reach_the_session_registry() {
             ("join_reordering_strategy", varchar(strategy)),
             ("max_reordered_joins", SessionPropertyValue::Integer(joins)),
             ("query_max_planning_time", varchar(planning)),
+            (
+                "required_workers_count",
+                SessionPropertyValue::Integer(workers),
+            ),
+            ("required_workers_max_wait_time", varchar(max_wait)),
         ] {
             let property = registry
                 .lookup_system(name, SessionPropertyOrigin::Header)
