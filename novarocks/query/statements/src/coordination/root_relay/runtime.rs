@@ -23,17 +23,29 @@ use novarocks_execution_types::TaskIdentity;
 use novarocks_workload_control::WorkError;
 use std::sync::Arc;
 
-/// Typed adapter failure and its original failure class.
+/// Typed adapter failure, its original failure class and whether the same
+/// segment may be asked for again. Whoever observes a failure must say which.
 #[doc(hidden)]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RootResultFetchFailure {
     pub(in crate::coordination) error: QueryExecutionError,
+    retryable: bool,
 }
 impl RootResultFetchFailure {
-    pub fn from_input(input: crate::execution_error::ExecutionFailureInput) -> Self {
+    pub fn fatal(input: crate::execution_error::ExecutionFailureInput) -> Self {
         Self {
             error: QueryExecutionError::from_execution(input),
+            retryable: false,
         }
+    }
+    pub fn transient(input: crate::execution_error::ExecutionFailureInput) -> Self {
+        Self {
+            error: QueryExecutionError::from_execution(input),
+            retryable: true,
+        }
+    }
+    pub const fn is_retryable(&self) -> bool {
+        self.retryable
     }
     pub fn input(&self) -> &crate::execution_error::ExecutionFailureInput {
         self.error

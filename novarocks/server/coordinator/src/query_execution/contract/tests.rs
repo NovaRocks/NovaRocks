@@ -56,8 +56,7 @@ fn typed_task_and_root_fetch_failures_preserve_engine_identity_without_text_infe
                 .unwrap();
         let error = super::DistributedQueryError::from_execution(input.clone());
         assert_eq!(error.clone().into_execution_failure_input(), input);
-        let observed =
-            novarocks_query::coordination::RootResultFetchFailure::from_input(input.clone());
+        let observed = novarocks_query::coordination::RootResultFetchFailure::fatal(input.clone());
         let error = super::DistributedQueryError::from_execution(observed.input().clone());
         assert_eq!(error.into_execution_failure_input(), input);
     }

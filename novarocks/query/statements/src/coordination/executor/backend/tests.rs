@@ -205,7 +205,7 @@ fn already_expired_work_receives_no_fresh_window() {
     assert!(absolute <= Instant::now());
 }
 fn ack_failure() -> crate::coordination::RootResultFetchFailure {
-    crate::coordination::RootResultFetchFailure::from_input(ExecutionFailureInput::new(
+    crate::coordination::RootResultFetchFailure::fatal(ExecutionFailureInput::new(
         QueryFailureReason::ResultProtocol.failure_fact(),
         SafeDetail::truncating("original final ACK refusal"),
         ExecutionFailureSite::Coordinator,

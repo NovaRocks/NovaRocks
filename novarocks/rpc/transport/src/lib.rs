@@ -27,13 +27,13 @@
 
 pub mod ingress;
 pub mod metrics;
+pub mod process_refusal;
 pub mod rpc_channel_cache;
 pub mod rpc_channel_identity;
 pub mod rpc_codec;
 pub mod rpc_incoming_key_capacity;
 pub mod rpc_lane;
 pub mod rpc_transport_admission;
-pub mod subscription;
 
 pub mod generated {
     include!(concat!(env!("OUT_DIR"), "/novarocks.rs"));

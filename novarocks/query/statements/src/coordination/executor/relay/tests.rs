@@ -128,7 +128,7 @@ async fn stop_latch_is_level_triggered_before_and_after_subscription() {
 fn typed_fetch_failure_preserves_original_attempt_failure() {
     let original = protocol("original root transport failure");
     let input = original.execution_failure().unwrap().clone();
-    let projected = fetch_report(RootResultFetchFailure::from_input(input.clone()));
+    let projected = fetch_report(RootResultFetchFailure::fatal(input.clone()));
     assert_eq!(projected.error, original);
     assert_eq!(projected.original_attempt_failure.as_deref(), Some(&input));
 }
@@ -277,7 +277,7 @@ impl BoundedRootReadPort for Port {
                 gate.await.unwrap();
             }
             RetainedRootReply::try_new(response, physical_guard, 64 * 1024).map_err(|_| {
-                RootResultFetchFailure::from_input(
+                RootResultFetchFailure::fatal(
                     protocol("test reply retention failed")
                         .execution_failure()
                         .unwrap()
@@ -950,7 +950,7 @@ fn failure_wrapper_preserves_unsupported_task_site_and_stop_observation() {
             phase: TaskFailurePhase::Preparation,
         },
     );
-    let projected = fetch_report(RootResultFetchFailure::from_input(original.clone()));
+    let projected = fetch_report(RootResultFetchFailure::fatal(original.clone()));
     assert_eq!(
         projected.original_attempt_failure.as_deref(),
         Some(&original)
@@ -961,7 +961,7 @@ fn failure_wrapper_preserves_unsupported_task_site_and_stop_observation() {
         novarocks_execution_types::SafeDetail::truncating("original authority stopped"),
         ExecutionFailureSite::Coordinator,
     );
-    let projected = fetch_report(RootResultFetchFailure::from_input(observed.clone()));
+    let projected = fetch_report(RootResultFetchFailure::fatal(observed.clone()));
     assert_eq!(projected.error.execution_failure(), Some(&observed));
     assert_eq!(
         projected

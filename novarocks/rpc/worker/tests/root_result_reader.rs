@@ -644,6 +644,7 @@ fn owned(response: RpcRootReadResponse) -> RpcRootResultReply {
         RpcRootReadResponse::AwaitTerminalControl { accepted_consumed } => {
             panic!("sealed at {accepted_consumed}")
         }
+        RpcRootReadResponse::Absent { responder } => panic!("not in {responder}"),
     }
 }
 fn assert_binding(response: &RootReadResponse, request: &RootResultRead) {
@@ -684,9 +685,9 @@ fn read_holders_busy() -> RootReadDeferral {
     })
 }
 
-fn root_refusal_fact(code: u16) -> FailureFact {
+fn root_refusal_fact(class: FailureClass, code: u16) -> FailureFact {
     FailureFact::new(
-        FailureClass::Data,
+        class,
         FailureReason::new(domain::WORKER, std::num::NonZeroU16::new(code).unwrap()),
     )
 }
@@ -847,7 +848,7 @@ mod root_observation_tests {
         )
         .unwrap();
         let refusal = refused(session.reader(&fixture).read(&request).await, &request);
-        assert_eq!(refusal.fact(), root_refusal_fact(43));
+        assert_eq!(refusal.fact(), root_refusal_fact(FailureClass::Data, 43));
         assert!(session.observer.is_active());
         assert!(session.role.scope().observations().is_empty());
         wait_until(|| fixture.root.deliveries() == 0);
@@ -1151,7 +1152,10 @@ async fn identity_and_output_mismatch_are_typed_without_fallback() {
     )
     .unwrap();
     let refusal = refused(fixture.reader.read(&request).await, &request);
-    assert_eq!(refusal.fact(), root_refusal_fact(165));
+    assert_eq!(
+        refusal.fact(),
+        root_refusal_fact(FailureClass::Invariant, 165)
+    );
     assert!(refusal.detail().as_str().len() <= 512);
     let request = RootResultRead::try_new(
         task,
@@ -1163,7 +1167,7 @@ async fn identity_and_output_mismatch_are_typed_without_fallback() {
     )
     .unwrap();
     let refusal = refused(fixture.reader.read(&request).await, &request);
-    assert_eq!(refusal.fact(), root_refusal_fact(43));
+    assert_eq!(refusal.fact(), root_refusal_fact(FailureClass::Data, 43));
     assert!(refusal.detail().as_str().len() <= 512);
     assert_eq!(fixture.root.deliveries(), 0);
 }
@@ -2077,7 +2081,10 @@ async fn unary_unknown_root_refusal_carries_original_domain_fact_without_ack() {
     let RootReadResponse::Refused(refusal) = unary_decoded_response(&data, &read, 0) else {
         panic!("expected the real unknown-root domain refusal");
     };
-    assert_eq!(refusal.fact(), root_refusal_fact(165));
+    assert_eq!(
+        refusal.fact(),
+        root_refusal_fact(FailureClass::Invariant, 165)
+    );
     assert!(refusal.detail().as_str().len() <= 512);
     assert_eq!(fixture.root.snapshot().consumed_through, 0);
     assert_eq!(
@@ -2087,6 +2094,70 @@ async fn unary_unknown_root_refusal_carries_original_domain_fact_without_ack() {
     );
     drop(data);
     drop(body);
+}
+
+/// Ask the real unary service for a Root of `task` and return its gRPC status.
+async fn unary_status(fixture: &UnaryFixture, task: TaskIdentity) -> tonic::Status {
+    let read = RootResultRead::try_new(
+        task,
+        RootProfileId::V1,
+        RootOutputKind::ClientRows,
+        NonZeroU64::new(1),
+        0,
+        Duration::from_millis(1),
+    )
+    .unwrap();
+    let response = root_result_unary(&fixture.reader, unary_request(&read)).await;
+    tonic::Status::from_header_map(response.headers()).expect("the refusal carries a gRPC status")
+}
+
+#[tokio::test]
+async fn unary_read_for_another_process_names_the_answering_process() {
+    let fixture = UnaryFixture::new(false);
+    let actual = fixture.root.spec().task;
+    let other = novarocks_cluster_types::testkit::worker_process_id();
+    assert_ne!(other, actual.worker_process_id());
+    let status = unary_status(
+        &fixture,
+        TaskIdentity::new(
+            actual.query_execution_id(),
+            actual.stage_id(),
+            actual.task_id(),
+            other,
+        ),
+    )
+    .await;
+    assert_eq!(
+        novarocks_rpc_transport::process_refusal::refusing_process(&status),
+        Some(actual.worker_process_id())
+    );
+    assert_eq!(fixture.root.deliveries(), 0);
+}
+
+#[tokio::test]
+async fn unary_read_for_an_absent_node_execution_names_the_answering_process() {
+    let fixture = UnaryFixture::new(false);
+    let actual = fixture.root.spec().task;
+    let absent = QueryExecutionId::new(
+        actual.query_execution_id().query_id(),
+        AttemptId::new(2).unwrap(),
+    )
+    .unwrap();
+    let status = unary_status(
+        &fixture,
+        TaskIdentity::new(
+            absent,
+            actual.stage_id(),
+            actual.task_id(),
+            actual.worker_process_id(),
+        ),
+    )
+    .await;
+    assert_eq!(
+        novarocks_rpc_transport::process_refusal::refusing_process(&status),
+        Some(actual.worker_process_id())
+    );
+    assert_eq!(fixture.root.deliveries(), 0);
 }
 
 #[cfg(all(novarocks_dev_controls, unix))]
@@ -2245,7 +2316,10 @@ mod end_observation {
         )
         .unwrap();
         let refusal = refused(fixture.reader.read(&request).await, &request);
-        assert_eq!(refusal.fact(), root_refusal_fact(165));
+        assert_eq!(
+            refusal.fact(),
+            root_refusal_fact(FailureClass::Invariant, 165)
+        );
         assert_eq!(session.hits(), 1);
         assert!(observer.is_active());
 
