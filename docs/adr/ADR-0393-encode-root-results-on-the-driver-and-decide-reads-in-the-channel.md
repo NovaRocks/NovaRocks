@@ -1,5 +1,5 @@
 ---
-id: ADR-0391
+id: ADR-0393
 title: "Encode Root results on the driver, and let the channel alone decide reads"
 domain: [pipeline-execution, distributed-query-lifecycle, memory-governance]
 status: active

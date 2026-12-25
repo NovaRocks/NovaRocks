@@ -5,9 +5,9 @@ domain: [pipeline-execution, memory-governance]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0391]
+partially-superseded-by: [ADR-0393]
 partially-superseded-by-scope:
-  ADR-0391: "Rule 3 for Root: the driver encodes and publishes, and a tail segment nobody has read can still grow."
+  ADR-0393: "Rule 3 for Root: the driver encodes and publishes, and a tail segment nobody has read can still grow."
 partially-supersedes:
   - {id: ADR-0159, link: "ADR-0159-driver-polled-connector-scan-streams.md", scope: "Scan handoff queue capacity. Preserve consumer closure and split ownership."}
   - {id: ADR-0162, link: "ADR-0162-in-memory-query-execution-boundary.md", scope: "Buffered and handoff exchange thresholds. Preserve the in-memory execution boundary."}

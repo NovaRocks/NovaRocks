@@ -5,9 +5,9 @@ domain: [pipeline-execution, distributed-query-lifecycle]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0391]
+partially-superseded-by: [ADR-0393]
 partially-superseded-by-scope:
-  ADR-0391: "The Root output row of the execution facts. Root output has no background work."
+  ADR-0393: "The Root output row of the execution facts. Root output has no background work."
 partially-supersedes:
   - id: ADR-0311
     scope: "Rule 3 for a stopped sender: retained units no longer wait for custody or route-retirement evidence. Normal completion still needs custody."
