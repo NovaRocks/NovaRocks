@@ -18,6 +18,7 @@
 //! The join owner can recover the entire original node if its supervisor
 //! disappears, including all outstanding replies, jobs, and the shared host.
 use super::{
+    endpoints::EndpointSeal,
     message::{NodeMessage, RequestReply, StreamEvent},
     reply::ReplySlot,
     subscription::WorkerObservationError,
@@ -28,8 +29,7 @@ use futures::FutureExt;
 use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution_types::{
     AbortCause, TaskConclusion, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
-    TaskState, TaskStatus, TerminationDetail, failure::FailureFact,
-    root_lifetime::RootRetentionClose,
+    TaskState, TaskStatus, failure::FailureFact, root_lifetime::RootRetentionClose,
 };
 use novarocks_worker_decisions::{
     control::Report,
@@ -149,6 +149,7 @@ impl NodeTask {
             .unwrap_or_else(|| {
                 RetentionOrigin::new(self.services.clock.now(), self.services.config.info_max_age)
             });
+        self.publish_failure();
         self.close_admission(close, retention);
         self.seal_all(match close {
             NodeExecutionClose::Release => RootRetentionClose::NodeExecutionReleased,
@@ -157,7 +158,8 @@ impl NodeTask {
             }
             NodeExecutionClose::Abort(_) => RootRetentionClose::NodeExecutionAborted,
         });
-        self.publish_failure();
+        // Even a released node cannot vouch for its inputs any more.
+        self.route.published.endpoints.seal(EndpointSeal::Aborted);
         self.reject_waiters();
         self.report(Report::HeaderDecided);
         self.stop_tasks();
@@ -284,8 +286,12 @@ impl NodeTask {
                 NodeMessage::Installed {
                     task,
                     endpoints,
-                    installation,
+                    mut installation,
                 } => {
+                    self.route
+                        .published
+                        .endpoints
+                        .adopt(task, installation.take_exchange_endpoints());
                     let (_, root, _) = installation.into_parts();
                     if let Some(row) = self.tasks.get_mut(&task) {
                         row.endpoints = Some(endpoints)
@@ -317,16 +323,7 @@ impl NodeTask {
                 let _ = ack.send(());
             }
             if let Some(mode) = waits.retirement.take() {
-                let failed = matches!(
-                    execution.control.cause(),
-                    Some(TerminationDetail::Failed(_))
-                );
-                let installed = row.binding.snapshot().is_ok_and(|s| s.status.installed());
-                let _ = mode.send(if installed && failed {
-                    TaskIngressRetirement::PreserveFailureStop
-                } else {
-                    TaskIngressRetirement::Remove
-                });
+                let _ = mode.send(TaskIngressRetirement::FailureStop);
             }
         }
     }

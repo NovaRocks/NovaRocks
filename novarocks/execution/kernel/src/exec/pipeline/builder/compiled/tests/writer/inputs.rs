@@ -87,7 +87,7 @@ fn nested_insert(child: Option<i64>, source_child_nullable: bool, parent_valid: 
             true,
         ),
     ]);
-    let (plan, receiver) = plan_with_cells(
+    let (plan, _) = plan_with_cells(
         [ty(DataType::Int64, false), source],
         vec![[
             crate::exec::operators::family_fixture::constant_sources::i64(1),
@@ -100,7 +100,6 @@ fn nested_insert(child: Option<i64>, source_child_nullable: bool, parent_valid: 
     Insert {
         writer: compile(packages.remove(&FragmentId::new(1)).unwrap(), 1, false),
         finish: compile(packages.remove(&FragmentId::new(2)).unwrap(), 1, true),
-        receiver,
     }
 }
 
@@ -164,7 +163,7 @@ fn nested_fixed_insert(child: Option<[u8; 4]>, parent_valid: bool) -> Insert {
             )),
         ],
     );
-    let (plan, receiver) = plan_with_cells(
+    let (plan, _) = plan_with_cells(
         [ty(DataType::Int64, false), source],
         vec![[
             crate::exec::operators::family_fixture::constant_sources::i64(1),
@@ -177,7 +176,6 @@ fn nested_fixed_insert(child: Option<[u8; 4]>, parent_valid: bool) -> Insert {
     Insert {
         writer: compile(packages.remove(&FragmentId::new(1)).unwrap(), 1, false),
         finish: compile(packages.remove(&FragmentId::new(2)).unwrap(), 1, true),
-        receiver,
     }
 }
 

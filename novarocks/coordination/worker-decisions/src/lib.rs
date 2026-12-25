@@ -24,7 +24,6 @@ pub mod conclusion;
 pub mod control;
 pub mod creation;
 pub mod domain;
-pub mod inbound_cost;
 pub mod lifecycle;
 pub mod node_execution;
 pub mod observation;

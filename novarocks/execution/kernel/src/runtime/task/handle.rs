@@ -35,7 +35,6 @@ use crate::runtime::task::io::ExchangeFrameTransmitter;
 #[cfg(test)]
 use crate::runtime::task::io::NoopTaskEventSink;
 use crate::runtime::task::io::TaskEventSink;
-use crate::runtime::task::io::{ExchangeReceiverPort, UnavailableExchangeReceiverPort};
 use crate::runtime::task::resources::{LocalTaskResources, ResourceCleanupFaults};
 use crate::runtime::task::runtime_state::{
     RuntimeStateInputs, apply_query_option_overrides, build_runtime_state,
@@ -66,8 +65,6 @@ pub struct LocalTaskPrepareContext {
     execution_runtime: Option<Arc<ExecutionRuntime>>,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
     query_task: Option<crate::runtime::node_execution_resources::NodeExecutionTaskGuard>,
-    exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
-    receiver_construction_lifetime: ReceiverConstructionLifetime,
     /// The per-edge send permission this task's push sinks are bound by.
     ///
     /// Absent means the caller runs no closed-edge barrier, which is how
@@ -84,15 +81,9 @@ pub struct LocalTaskPrepareContext {
     start_failure: Option<StartFailurePoint>,
 }
 
-#[derive(Clone, Copy)]
-enum ReceiverConstructionLifetime {
-    KernelBound,
-    RegistrationOwned,
-}
-
 type ReceiverConstruction = (
     Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
-    Option<crate::exec::pipeline::operator::input_construction::ReceiverInputConstructionStopOwner>,
+    crate::exec::pipeline::operator::input_construction::ReceiverInputConstructionStopOwner,
 );
 
 #[cfg(test)]
@@ -124,9 +115,6 @@ impl Default for LocalTaskPrepareContext {
             execution_runtime: Some(crate::runtime::execution_runtime::test_execution_runtime()),
             query_memory: None,
             query_task: None,
-            exchange_receiver_port:
-                crate::runtime::task::io::exchange::in_process_test_exchange_receiver_port(),
-            receiver_construction_lifetime: ReceiverConstructionLifetime::KernelBound,
             #[cfg(test)]
             prepare_failure: None,
             #[cfg(test)]
@@ -171,8 +159,6 @@ impl LocalTaskPrepareContext {
             execution_runtime: None,
             query_memory: None,
             query_task: None,
-            exchange_receiver_port: Arc::new(UnavailableExchangeReceiverPort),
-            receiver_construction_lifetime: ReceiverConstructionLifetime::KernelBound,
             #[cfg(test)]
             prepare_failure: None,
             #[cfg(test)]
@@ -245,39 +231,18 @@ impl LocalTaskPrepareContext {
         self
     }
 
-    /// tasks keep authorized ingress alive until their inbound gate
-    /// retires the registration, independently of local kernel quiescence.
-    pub fn with_registration_owned_exchange_receivers(mut self) -> Self {
-        self.receiver_construction_lifetime = ReceiverConstructionLifetime::RegistrationOwned;
-        self
-    }
-
     pub(super) fn receiver_construction(
         &self,
         runtime_state: &RuntimeState,
     ) -> Result<ReceiverConstruction, crate::exec::pipeline::operator::ConstructionFailure> {
-        use crate::exec::pipeline::operator::input_construction::{
-            try_task_input_construction_factory, try_task_receiver_input_construction_factory,
-        };
+        use crate::exec::pipeline::operator::input_construction::try_task_receiver_input_construction_factory;
         let profile = crate::exec::pipeline::pipeline::representation_construction_profile()?;
-        match self.receiver_construction_lifetime {
-            ReceiverConstructionLifetime::KernelBound => try_task_input_construction_factory(
-                profile,
-                #[cfg(any(test, novarocks_dev_controls))]
-                None,
-                runtime_state.error_state(),
-            )
-            .map(|factory| (factory, None)),
-            ReceiverConstructionLifetime::RegistrationOwned => {
-                try_task_receiver_input_construction_factory(
-                    profile,
-                    #[cfg(any(test, novarocks_dev_controls))]
-                    None,
-                    runtime_state.error_state(),
-                )
-                .map(|(factory, stop)| (factory, Some(stop)))
-            }
-        }
+        try_task_receiver_input_construction_factory(
+            profile,
+            #[cfg(any(test, novarocks_dev_controls))]
+            None,
+            runtime_state.error_state(),
+        )
     }
 
     /// Binds this fragment's push sinks to the per-edge send permission its
@@ -315,11 +280,6 @@ impl LocalTaskPrepareContext {
         identity: novarocks_execution_types::TaskIdentity,
     ) -> Self {
         self.result_identity = Some(identity);
-        self
-    }
-
-    pub fn with_exchange_receiver_port(mut self, port: Arc<dyn ExchangeReceiverPort>) -> Self {
-        self.exchange_receiver_port = port;
         self
     }
 
@@ -455,13 +415,10 @@ impl PreparedTaskExecution {
         }));
         self
     }
-    /// Transfer the same physical registrations to the task's inbound-close
-    /// owner before installation. Without this explicit transfer the fragment
-    /// retains its original terminal cleanup and preparation rollback.
-    pub fn take_exchange_retirement(
-        &mut self,
-    ) -> Option<super::resources::ExchangeReceiverRetirement> {
-        self.resources.take_exchange_retirement()
+    /// Hand the Task's receive endpoints to its execution job, which closes
+    /// them. Otherwise they close with the fragment's other resources.
+    pub fn take_exchange_endpoints(&mut self) -> Option<super::resources::TaskExchangeEndpoints> {
+        self.resources.take_exchange_endpoints()
     }
 
     /// Move every resource into the execution job before invoking any

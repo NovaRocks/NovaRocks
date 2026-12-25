@@ -407,10 +407,8 @@ message ExchangeUnitReceiverClosed {
 message ExchangeStreamState {
   ExchangeStreamIdentity stream = 1;
   uint64 custody_through = 2;
-  reserved 3;
-  reserved "granted_through";
-  // Irreversible source stop, never a proof of normal receiver consumption.
-  bool sender_stopped = 4;
+  reserved 3, 4;
+  reserved "granted_through", "sender_stopped";
   ExchangeUnitReceiverClosed receiver_closed = 5;
   uint64 credit_end_offset = 6;
   optional uint64 observed_end_sequence = 7;
@@ -446,13 +444,11 @@ message DeliverExchangeUnitResponse {
   uint64 first_sequence = 4;
   uint64 last_sequence = 5;
 }
-message StopExchangeSender {}
 message ExchangeDemandEntry {
-  reserved 2;
-  reserved "demand";
+  reserved 2, 3;
+  reserved "demand", "stop_sender";
   ExchangeStreamIdentity stream = 1;
   oneof operation {
-    StopExchangeSender stop_sender = 3;
     ExchangeBacklog backlog = 4;
     ExchangeUnitEnd terminal_end = 6;
   }

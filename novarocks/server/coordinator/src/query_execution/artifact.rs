@@ -1488,17 +1488,18 @@ mod tests {
         schema: &novarocks_execution::exec::chunk::ChunkSchemaRef,
     ) -> Result<novarocks_execution::exec::chunk::Chunk, String> {
         use novarocks_execution::runtime::exchange::{
-            ExchangeColumnBinding, ExchangeKey, ExchangePopResult, ExecutionExchangeRegistry,
+            EndpointClose, ExchangeEndpointFactory, ExchangeEndpointInput, ExchangeKey,
+            ExchangePopResult,
         };
         use novarocks_execution::runtime::runtime_state::RuntimeErrorState;
         use novarocks_execution::runtime::task::io::exchange_unit::{
             ExchangeDemandEntry, ExchangeUnitReceiverFrame,
         };
         use novarocks_execution_types::{
-            ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskIdentity,
+            ExchangeDeliveryRequirement, ExchangeInbound, ExchangeInputOrder, ExchangeSource,
+            ExchangeStreamIdentity, ExchangeTopology, FragmentNodeId, StageId, TaskId,
+            TaskIdentity,
         };
-        use novarocks_execution_types::{StageId, TaskId};
-        let registry = ExecutionExchangeRegistry::default();
         let execution = QueryExecutionId::new(QueryId::new(13, 17), AttemptId::new(1).unwrap())
             .map_err(|error| error.to_string())?;
         let process = novarocks_cluster_types::testkit::worker_process_id();
@@ -1524,74 +1525,67 @@ mod tests {
             novarocks_execution::runtime::layout_probe::LayoutProbe::new("root consumer fixture"),
             control.clone(),
         ).map_err(|e|e.to_string())?;
-        registry
-            .try_register_expected_chunk_schema_with_binding(
+        let node = FragmentNodeId::new(key.node_id);
+        let source = ExchangeSource::new(sender, 0);
+        let inbound =
+            ExchangeInbound::try_new(node, vec![source], ExchangeDeliveryRequirement::MustDrain)
+                .map_err(|error| error.to_string())?;
+        let topology = ExchangeTopology::try_new(Vec::new(), vec![inbound])
+            .map_err(|error| error.to_string())?;
+        let endpoint = ExchangeEndpointFactory::default()
+            .create(ExchangeEndpointInput {
                 key,
-                1,
-                schema.clone(),
-                schema.clone(),
-                ExchangeColumnBinding::Positional,
-                factory,
-            )
-            .map_err(|source| source.to_string())?;
-        let stream = ExchangeStreamIdentity::try_new(
-            ExchangeSource::new(sender, 0),
-            destination,
-            FragmentNodeId::new(key.node_id),
-        )
-        .map_err(|error| error.to_string())?;
-        registry
-            .bind_unit_receiver(
-                key,
-                vec![stream],
+                inbound: Arc::clone(topology.inbound_index()),
+                order: ExchangeInputOrder::Unordered,
+                wire_schema: schema.clone(),
+                local_schema: schema.clone(),
+                creation_factory: factory,
                 control,
-                novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
-                    as u64,
-                None,
-            )
+                memory: None,
+                #[cfg(novarocks_dev_controls)]
+                observer: None,
+            })
+            .map_err(|source| source.to_string())?;
+        let stream = ExchangeStreamIdentity::try_new(source, destination, node)
             .map_err(|error| error.to_string())?;
-
-        registry
-            .register_unit_demand(
-                key,
-                ExchangeDemandEntry::test_backlog(stream, 1, 0, payload.len() as u64),
-            )
+        endpoint
+            .register(ExchangeDemandEntry::test_backlog(
+                stream,
+                1,
+                0,
+                payload.len() as u64,
+            ))
             .map_err(|error| error.to_string())?;
-        let receipt = registry
-            .receive_unit(
-                key,
-                ExchangeUnitReceiverFrame::test_single_unit(
-                    stream,
-                    1,
-                    1,
-                    0,
-                    bytes::Bytes::copy_from_slice(payload),
-                    true,
-                ),
-            )
+        let receipt = endpoint
+            .deliver(ExchangeUnitReceiverFrame::test_single_unit(
+                stream,
+                1,
+                1,
+                0,
+                bytes::Bytes::copy_from_slice(payload),
+                true,
+            ))
             .map_err(|error| error.to_string())?;
         assert_eq!(receipt.facts.custody_through, 2);
-        let receiver = registry
-            .get_receiver_pin(key, 1)
-            .map_err(|error| error.to_string())?;
+        let receiver = endpoint.consumer().map_err(|error| error.to_string())?;
         let Some(ExchangePopResult::Chunk(chunk)) = receiver
-            .consume_unit_for_fixture(1)
+            .consume_unit_for_fixture()
             .map_err(|error| error.to_string())?
         else {
             return Err("the declared Exchange Unit did not produce its expected row".into());
         };
         if !matches!(
             receiver
-                .consume_unit_for_fixture(1)
+                .consume_unit_for_fixture()
                 .map_err(|error| error.to_string())?,
             Some(ExchangePopResult::Finished(_)),
         ) {
             return Err("the declared Exchange Unit did not reach its exact End".into());
         }
         receiver
-            .complete_input_consumption(1)
+            .complete_input_consumption()
             .map_err(|error| error.to_string())?;
-        registry.remove_exchange_key(key);
+        endpoint.shut(EndpointClose::Normal);
         Ok(chunk)
     }
 

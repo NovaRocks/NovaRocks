@@ -105,7 +105,6 @@ enum ExchangeCause {
     Payload(BoundedDetail),
     Stopped,
     FailedRoute,
-    Poisoned(&'static str),
     Arrow {
         operation: ArrowOperation,
         source: arrow::error::ArrowError,
@@ -126,7 +125,6 @@ impl fmt::Display for ExchangeCause {
             Self::Contract(detail) | Self::Payload(detail) => detail.fmt(f),
             Self::Stopped => f.write_str("exchange receiver was stopped"),
             Self::FailedRoute => f.write_str("exchange receiver stopped for its Task failure"),
-            Self::Poisoned(lock) => write!(f, "exchange {lock} lock is poisoned"),
             Self::Arrow { operation, source } => write!(f, "exchange {operation:?}: {source}"),
             #[cfg(test)]
             Self::Read { operation, source } => write!(f, "exchange {operation}: {source}"),
@@ -169,7 +167,6 @@ impl FailureProjection for ExchangeCause {
             Self::FailedRoute => {
                 return crate::runtime::task::io::exchange_unit::EXCHANGE_ROUTE_FAILURE_STOP;
             }
-            Self::Poisoned(_) => (FailureClass::Unexpected, 103),
             Self::Arrow {
                 source: arrow::error::ArrowError::MemoryError(_),
                 ..
@@ -199,7 +196,7 @@ impl FailureProjection for ExchangeCause {
 fn from_cause(source: ExchangeCause) -> ExchangeFailure {
     ExchangeFailure::Source(SharedDomainFailure::new(source))
 }
-pub(super) fn contract(detail: impl fmt::Display) -> ExchangeFailure {
+pub(in crate::runtime) fn contract(detail: impl fmt::Display) -> ExchangeFailure {
     from_cause(ExchangeCause::Contract(BoundedDetail::truncating_display(
         detail,
     )))
@@ -210,15 +207,12 @@ pub(super) fn payload(detail: impl fmt::Display) -> ExchangeFailure {
     )))
 }
 /// This is an ingress-control fact, not a new Task cancellation conclusion.
-pub(super) fn stopped() -> ExchangeFailure {
+pub(in crate::runtime) fn stopped() -> ExchangeFailure {
     from_cause(ExchangeCause::Stopped)
 }
 
 pub(super) fn failed_route() -> ExchangeFailure {
     from_cause(ExchangeCause::FailedRoute)
-}
-pub(super) fn poisoned(lock: &'static str) -> ExchangeFailure {
-    from_cause(ExchangeCause::Poisoned(lock))
 }
 pub(super) fn arrow(
     operation: ArrowOperation,
@@ -279,11 +273,6 @@ pub(super) fn allocation(source: std::collections::TryReserveError) -> ExchangeF
 
 pub(super) fn write(operation: &'static str, source: std::io::Error) -> ExchangeFailure {
     from_cause(ExchangeCause::Write { operation, source })
-}
-impl ExchangeFailure {
-    pub(crate) fn receiver_unavailable() -> Self {
-        contract("exchange receiver port is unavailable")
-    }
 }
 
 /// This marker belongs to the exchange writer, including when std/Arrow

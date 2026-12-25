@@ -344,9 +344,8 @@ type InboundSources = HashMap<TaskIdentity, usize>;
 /// an Arrow payload or allocates a receiver.
 ///
 /// The expected chunk schema is deliberately absent. It is a property of the
-/// plan, and the receiver registry already refuses a mismatched registration;
-/// duplicating it here would create a second authority over the same fact
-/// without adding a check the pre-decode capability is allowed to make.
+/// plan, and the receive endpoint is built with it. Repeating it here would
+/// create a second authority over the same fact.
 #[derive(Clone, Debug)]
 pub struct ExchangeInbound {
     node_id: FragmentNodeId,

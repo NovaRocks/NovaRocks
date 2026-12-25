@@ -31,6 +31,7 @@ use novarocks_execution_types::failure::FailureProjection;
 
 use crate::RuntimeFilterSealObservation;
 use crate::root_result_channel::RootResultChannel;
+use novarocks_execution::runtime::exchange::ExchangeReceiveEndpoint;
 
 /// Immutable metadata observes one exact accepted Task without retaining its
 /// owner, reporter, runtime, input, or publication capability. A short loan
@@ -253,6 +254,7 @@ pub struct PreparedTaskInstallation {
     withdrawable_edges: std::collections::BTreeSet<novarocks_execution_types::ExchangeEdgeId>,
     facts: PreparedTaskFacts,
     root: Option<Arc<RootResultChannel>>,
+    exchange: Box<[Arc<ExchangeReceiveEndpoint>]>,
 }
 impl std::fmt::Debug for PreparedTaskInstallation {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -278,6 +280,7 @@ impl PreparedTaskInstallation {
             facts,
             root,
             withdrawable_edges: Default::default(),
+            exchange: Default::default(),
         })
     }
     pub fn facts(&self) -> PreparedTaskFacts {
@@ -302,6 +305,18 @@ impl PreparedTaskInstallation {
     ) -> Self {
         self.withdrawable_edges = edges;
         self
+    }
+    /// The complete receive endpoints of this Task. The node execution owns
+    /// them from installation on, and the execution job still closes them.
+    pub fn with_exchange_endpoints(
+        mut self,
+        endpoints: Box<[Arc<ExchangeReceiveEndpoint>]>,
+    ) -> Self {
+        self.exchange = endpoints;
+        self
+    }
+    pub fn take_exchange_endpoints(&mut self) -> Box<[Arc<ExchangeReceiveEndpoint>]> {
+        std::mem::take(&mut self.exchange)
     }
     pub fn into_parts(
         self,

@@ -4033,13 +4033,7 @@ fn logical_finish_drain_preserves_selected_but_unaccepted_inputs() {
         Some(LogicalChangeCounts::try_new(2, 3, 4).unwrap()),
         false,
     );
-    let queued = || {
-        ingress
-            .registry
-            .snapshot_receiver_state(ingress.key)
-            .unwrap()
-            .queued_units
-    };
+    let queued = || ingress.endpoint.snapshot().queued_units;
     let control = state.error_state();
     let pages = WorkPages::new(ScanOutputPolicy {
         max_rows: NonZeroU32::MIN,
@@ -4201,14 +4195,7 @@ fn logical_finish_under_pool_pressure_settles_accepted_input_and_requires_both_e
             );
             assert!(memory.is_task_restricted());
             assert!(writers.need_input());
-            assert_eq!(
-                ingress
-                    .registry
-                    .snapshot_receiver_state(ingress.key)
-                    .unwrap()
-                    .queued_units,
-                0
-            );
+            assert_eq!(ingress.endpoint.snapshot().queued_units, 0);
             assert_eq!(outputs.load(Ordering::Relaxed), 0);
             let (observable, generation, _) = driver.blocked_observable_snapshot().unwrap();
             if end_writer {
@@ -4723,10 +4710,7 @@ fn logical_change_summary_finish_preloaded_separate_end_requires_no_future_produ
     assert_eq!((summaries, artifacts), (1, 2));
     assert!(matches!(source.initial_step(), NextStep::Finished));
     assert!(state.error().is_none());
-    let closes = ingress
-        .registry
-        .stream_close_facts(ingress.key, &ingress.streams)
-        .unwrap();
+    let closes = ingress.endpoint.stream_closes();
     assert_eq!(closes.len(), ingress.streams.len());
     for (close, expected) in closes.iter().zip(ingress.streams.iter()) {
         assert_eq!(close.stream, *expected);

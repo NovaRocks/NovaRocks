@@ -22,14 +22,14 @@ use std::net::TcpListener;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use tokio_util::sync::CancellationToken;
+use novarocks_resource_api::stop::{StopSource, StopToken};
 
 use super::{PeerRpcFailure, RpcClient, channel_endpoint};
 
 fn send_to_test_endpoint(
     port: u16,
     timeout: Duration,
-    stop: CancellationToken,
+    stop: StopToken,
 ) -> Result<(), PeerRpcFailure> {
     use novarocks_execution_types::ordered_retained_stream::exchange::{
         ExchangeUnitRange, ExchangeUnitSequence,
@@ -67,10 +67,10 @@ fn send_to_test_endpoint(
 
 #[test]
 fn task_stop_interrupts_exchange_before_channel_acquisition() {
-    let stop = CancellationToken::new();
-    stop.cancel();
+    let stop = StopSource::new();
+    stop.request_stop();
     let started = Instant::now();
-    let error = send_to_test_endpoint(1, Duration::from_secs(10), stop)
+    let error = send_to_test_endpoint(1, Duration::from_secs(10), stop.view())
         .expect_err("cancelled task cannot start a send");
     assert!(
         matches!(error, PeerRpcFailure::NotProcessed(_)),
@@ -86,8 +86,8 @@ fn task_stop_interrupts_a_stalled_exchange_connection() {
         .set_nonblocking(true)
         .expect("set blackhole nonblocking");
     let port = listener.local_addr().expect("blackhole address").port();
-    let stop = CancellationToken::new();
-    let worker_stop = stop.clone();
+    let stop = StopSource::new();
+    let worker_stop = stop.view();
     let send =
         thread::spawn(move || send_to_test_endpoint(port, Duration::from_secs(3), worker_stop));
     let accept_deadline = Instant::now() + Duration::from_secs(1);
@@ -132,7 +132,7 @@ fn task_stop_interrupts_a_stalled_exchange_connection() {
         }
     }
     let started = Instant::now();
-    stop.cancel();
+    stop.request_stop();
     let error = send
         .join()
         .expect("exchange worker did not panic")
@@ -147,7 +147,7 @@ fn exchange_deadline_covers_a_stalled_connection() {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind blackhole endpoint");
     let port = listener.local_addr().expect("blackhole address").port();
     let started = Instant::now();
-    let error = send_to_test_endpoint(port, Duration::from_millis(30), CancellationToken::new())
+    let error = send_to_test_endpoint(port, Duration::from_millis(30), StopSource::new().view())
         .expect_err("blackhole exchange must time out");
     assert!(matches!(error, PeerRpcFailure::Unknown(_)), "{error:?}");
     assert!(started.elapsed() < Duration::from_secs(1));
@@ -233,7 +233,7 @@ mod exchange_unit_call_tests {
             .deliver_exchange_unit_async(
                 proto::DeliverExchangeUnitRequest::default(),
                 Duration::from_millis(500),
-                CancellationToken::new(),
+                novarocks_resource_api::stop::StopSource::new().view(),
             )
             .await;
         assert!(matches!(result, Err(PeerRpcFailure::NotProcessed(_))));

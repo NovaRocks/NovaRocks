@@ -69,7 +69,6 @@ use novarocks_scalar_types::{
 use super::super::family_fixture;
 use super::exchange_support::{FixtureControl, admission, options};
 use crate::exec::chunk::Chunk;
-use crate::exec::fragment::program::FragmentNodeId;
 use crate::exec::node::table_finish::TableFinishRuntimeBinding;
 use crate::exec::node::table_write_relation::ConnectorCommitFragmentCarrierValidator;
 use crate::exec::node::table_writer::{
@@ -89,12 +88,7 @@ use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::endpoint::{RuntimeEndpoint, TaskDestination};
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::CompiledWriterBindings;
-use crate::runtime::task::exchange::{
-    CompiledExchangeReceivers, materialize_compiled_exchange_receivers,
-};
-use crate::runtime::task::instance::{
-    ExchangeInputAssignment, ExchangeInputAssignments, TaskSinkAssignment,
-};
+use crate::runtime::task::instance::TaskSinkAssignment;
 use crate::runtime::task::io::NoopTaskEventSink;
 use crate::runtime::task::io::exchange::test_support::Fixture;
 use crate::runtime::task::sink::{MaterializedCompiledSink, materialize_compiled_sink};
@@ -765,11 +759,10 @@ fn run(
 struct Insert {
     writer: Arc<LocalProgram>,
     finish: Arc<LocalProgram>,
-    receiver: NodeId,
 }
 
 fn insert(rows: &[(Option<i64>, &str)], writer_dop: usize) -> Insert {
-    let (plan, receiver) = plan(rows);
+    let (plan, _) = plan(rows);
     let mut packages = packages(&plan);
     Insert {
         writer: compile(
@@ -778,7 +771,6 @@ fn insert(rows: &[(Option<i64>, &str)], writer_dop: usize) -> Insert {
             false,
         ),
         finish: compile(packages.remove(&FragmentId::new(2)).unwrap(), 1, true),
-        receiver,
     }
 }
 
@@ -790,26 +782,7 @@ fn run_insert(
     recorded: &Arc<Mutex<Recorded>>,
 ) -> crate::runtime::task::ExecutionResult<Vec<Chunk>> {
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
-    let CompiledExchangeReceivers {
-        registrations,
-        bindings,
-    } = materialize_compiled_exchange_receivers(
-        &insert.finish,
-        Some(fixture.task(FINISH_FINST)),
-        &ExchangeInputAssignments::new(BTreeMap::from([(
-            FragmentNodeId::new(i32::try_from(insert.receiver.get()).unwrap()),
-            ExchangeInputAssignment::new(NonZeroUsize::new(1).unwrap()),
-        )])),
-        Arc::clone(&port),
-        Some(&fixture.creation(FINISH_FINST)),
-    )
-    .expect("compiled receivers");
-    for registration in registrations {
-        let key = registration.key;
-        port.register(registration).expect("register receiver");
-        fixture.bind(key, &[WRITER_FINST]);
-    }
+    let bindings = fixture.receivers(&insert.finish, FINISH_FINST, |_| vec![WRITER_FINST]);
     let writer_sink = fixture
         .sink(
             &insert.writer,

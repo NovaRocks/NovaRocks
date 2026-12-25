@@ -5,9 +5,10 @@ domain: [pipeline-execution, runtime-filter]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0243, ADR-0286, ADR-0306, ADR-0311, ADR-0387]
+partially-superseded-by: [ADR-0243, ADR-0286, ADR-0306, ADR-0311, ADR-0387, ADR-0397]
 partially-superseded-by-scope:
   ADR-0387: "Rule 7 where an exact peer fact settles a remote stop debt. A stopped sender owes the peer nothing. Closing a failed route remains."
+  ADR-0397: "Rule 7 where the Worker retention ledger closes routes and StopSender carries a refusal, and rule 3 where unregistering a route keeps its uses apart. The receive endpoint of the node execution decides. Failure stop remains."
 partially-supersedes: [ADR-0027, ADR-0208]
 date: 2026-10-31
 provenance:

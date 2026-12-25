@@ -123,7 +123,6 @@ pub struct ExchangeStreamObservation {
 pub enum ExchangeDemandOperation {
     Register(ExchangeBacklog),
     TerminalEnd(ExchangeEnd),
-    StopSender,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

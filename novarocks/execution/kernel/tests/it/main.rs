@@ -17,11 +17,10 @@
 
 mod chunk;
 mod driver_turn;
+mod exchange_endpoint;
 mod exchange_payload;
 mod root_input;
 mod termination;
-
-mod exchange_receiver;
 
 mod task_instance;
 

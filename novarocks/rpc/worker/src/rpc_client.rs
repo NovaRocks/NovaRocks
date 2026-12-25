@@ -31,9 +31,9 @@ use tonic::{
 use hyper_util::rt::TokioIo;
 use novarocks_cluster_types::{RpcEndpoint, WorkerProcessId};
 use novarocks_proto::{filter, novarocks as proto};
+use novarocks_resource_api::stop::StopToken;
 use novarocks_rpc_codec::rpc::{RpcMethod, RpcTrafficClass};
 use novarocks_rpc_trust::{RpcClientAuthInterceptor, RpcTrust};
-use tokio_util::sync::CancellationToken;
 use tonic::Request;
 use tonic::service::interceptor::InterceptedService;
 
@@ -163,7 +163,7 @@ impl RpcClient {
         &self,
         value: proto::DeliverExchangeUnitRequest,
         timeout: Duration,
-        stop: CancellationToken,
+        stop: StopToken,
     ) -> Result<proto::DeliverExchangeUnitResponse, PeerRpcFailure> {
         let owner = self.runtime.transport_memory_observation().cloned();
         let call = async move {
@@ -175,7 +175,7 @@ impl RpcClient {
                 })?;
             let mut client = tokio::select! {
                 biased;
-                _ = stop.cancelled() => return Err(PeerRpcFailure::NotProcessed("exchange stopped before send".into())),
+                _ = stop.stopped() => return Err(PeerRpcFailure::NotProcessed("exchange stopped before send".into())),
                 result = self.make_deadline_async_client("exchange unit", RpcMethod::DeliverExchangeUnit, deadline, &submitted) => {
                     result.map_err(|status| PeerRpcFailure::from_status(&submitted,status))?
                 }
@@ -192,7 +192,7 @@ impl RpcClient {
             // scope; no detached subrequest outlives the outer activity owner.
             tokio::select! {
                 biased;
-                _ = stop.cancelled() => Err(PeerRpcFailure::interrupted(&submitted,"exchange stopped during send")),
+                _ = stop.stopped() => Err(PeerRpcFailure::interrupted(&submitted,"exchange stopped during send")),
                 result = tokio::time::timeout_at(deadline, client.deliver_exchange_unit(request)) => {
                     result.map_err(|_| PeerRpcFailure::interrupted(&submitted,"exchange unit transmission deadline elapsed"))?
                         .map(|response| response.into_inner()).map_err(|status| PeerRpcFailure::from_status(&submitted,status))
@@ -206,7 +206,7 @@ impl RpcClient {
         &self,
         value: proto::RegisterExchangeDemandRequest,
         timeout: Duration,
-        stop: CancellationToken,
+        stop: StopToken,
     ) -> Result<proto::RegisterExchangeDemandResponse, PeerRpcFailure> {
         let owner = self.runtime.transport_memory_observation().cloned();
         let call = async move {
@@ -218,7 +218,7 @@ impl RpcClient {
                 })?;
             let mut client = tokio::select! {
                 biased;
-                _ = stop.cancelled() => return Err(PeerRpcFailure::NotProcessed("exchange demand stopped before send".into())),
+                _ = stop.stopped() => return Err(PeerRpcFailure::NotProcessed("exchange demand stopped before send".into())),
                 result = self.make_deadline_async_client("exchange demand", RpcMethod::RegisterExchangeDemand, deadline, &submitted) => {
                     result.map_err(|status| PeerRpcFailure::from_status(&submitted,status))?
                 }
@@ -233,7 +233,7 @@ impl RpcClient {
             request.set_timeout(remaining);
             tokio::select! {
                 biased;
-                _ = stop.cancelled() => Err(PeerRpcFailure::interrupted(&submitted,"exchange demand stopped during send")),
+                _ = stop.stopped() => Err(PeerRpcFailure::interrupted(&submitted,"exchange demand stopped during send")),
                 result = tokio::time::timeout_at(deadline, client.register_exchange_demand(request)) => {
                     result.map_err(|_| PeerRpcFailure::interrupted(&submitted,"exchange demand transmission deadline elapsed"))?
                         .map(|response| response.into_inner()).map_err(|status| PeerRpcFailure::from_status(&submitted,status))
@@ -247,7 +247,7 @@ impl RpcClient {
         &self,
         value: proto::SubscribeExchangeGrantsRequest,
         timeout: Duration,
-        stop: CancellationToken,
+        stop: StopToken,
     ) -> Result<tonic::Streaming<proto::ExchangeGrantBatch>, tonic::Status> {
         let owner = self.runtime.transport_memory_observation().cloned();
         let call = async move {
@@ -261,7 +261,7 @@ impl RpcClient {
                 })?;
             let mut client = tokio::select! {
                 biased;
-                _ = stop.cancelled() => return Err(tonic::Status::cancelled("exchange subscription stopped before send")),
+                _ = stop.stopped() => return Err(tonic::Status::cancelled("exchange subscription stopped before send")),
                 result = self.make_deadline_async_client("exchange grant subscription", RpcMethod::SubscribeExchangeGrants, deadline, &submitted) => {
                     result?
                 }
@@ -271,7 +271,7 @@ impl RpcClient {
             // input-idle timer after its headers had already arrived.
             tokio::select! {
                 biased;
-                _ = stop.cancelled() => Err(tonic::Status::cancelled("exchange subscription stopped during establishment")),
+                _ = stop.stopped() => Err(tonic::Status::cancelled("exchange subscription stopped during establishment")),
                 result = tokio::time::timeout_at(deadline, client.subscribe_exchange_grants(Request::new(value))) => {
                     result.map_err(|_| tonic::Status::deadline_exceeded("exchange subscription establishment deadline elapsed"))?
                         .map(|response| response.into_inner())

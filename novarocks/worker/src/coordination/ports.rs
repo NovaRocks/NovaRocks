@@ -24,8 +24,8 @@ use crate::{
 pub use novarocks_execution::runtime::task::handle::StartOutcome;
 use novarocks_execution::runtime::{task::ExecutionResult, task_control::TaskExecutionControl};
 use novarocks_execution_types::{
-    NodeExecutionRef, TaskCreationInput, TaskDescriptor, TaskDomainApplication, TaskDomainUpdate,
-    TaskOperationId, TerminationDetail,
+    TaskCreationInput, TaskDescriptor, TaskDomainApplication, TaskDomainUpdate, TaskOperationId,
+    TerminationDetail,
 };
 use novarocks_resource_api::stop::StopToken;
 pub use novarocks_worker_decisions::node_execution::ExecutionOutcome;
@@ -70,11 +70,6 @@ pub trait TaskPreparer: Send + Sync {
         work: PreparationWork,
         stop: &StopToken,
     ) -> Result<Arc<dyn PreparedTask>, PreparationFailure>;
-
-    fn close_node_execution_admission(&self, node: NodeExecutionRef);
-    fn abort_node_execution_admission(&self, node: NodeExecutionRef);
-    fn forget_node_execution_admission(&self, node: NodeExecutionRef);
-    fn retains_normal_close(&self, node: NodeExecutionRef) -> bool;
 }
 
 /// Produced only by the kernel's group-stop callback, including zero drivers.
@@ -91,7 +86,8 @@ pub trait PreparedTask: Send + Sync {
     fn poll_unstarted(&self, cx: &mut Context<'_>) -> Poll<()>;
     fn notify_stop(&self, cause: TerminationDetail);
     fn retire_execution(&self, stopped: StoppedExecution) -> ExecutionOutcome;
-    fn retire_receiver(&self, mode: TaskIngressRetirement) -> Result<(), HostRejection>;
+    /// The source operators have left; close the inputs they read.
+    fn retire_receiver(&self, mode: TaskIngressRetirement);
 }
 
 /// Edge transitions run inline. Split and filter decoding runs in an apply job.

@@ -17,12 +17,13 @@
 //! Shared installation and runtime-filter transmission belong to the node,
 //! even when a contribution originated in a single Task.
 use super::{
+    endpoints::EndpointCustody,
     message::{NodeMessage, Sender},
     root::RootCustody,
 };
 use crate::{
     FinalNodeExecutionEvidence, HostRejection, NodeExecutionHostInstance,
-    NodeExecutionMaterializationControl, SharedFactsRequest, TaskPreparer,
+    NodeExecutionMaterializationControl, SharedFactsRequest,
 };
 use futures::FutureExt;
 use novarocks_coordination_runtime::{JobExecutor, JobScope, OutstandingJobs};
@@ -235,7 +236,7 @@ impl Shared {
         self: Arc<Self>,
         executor: JobExecutor,
         roots: Arc<RootCustody>,
-        preparer: Arc<dyn TaskPreparer>,
+        endpoints: Arc<EndpointCustody>,
     ) -> Released {
         let host = self.instance.lock().expect("node host").take();
         let handoff = self.filters.handoff.clone();
@@ -258,22 +259,19 @@ impl Shared {
         self.filters.join().await;
         roots.retire();
         let shared = self.clone();
-        let normal = Arc::new(OnceLock::new());
-        let result = normal.clone();
         assert!(
             jobs.spawn_blocking(&executor, (), move || {
                 if let Some(instance) = host {
                     let _ = shared.evidence.set(instance.release());
                     drop(instance);
                 }
-                let _ = result.set(preparer.retains_normal_close(shared.node));
             })
             .is_ok()
         );
         collect(&mut jobs, self.node, "release").await;
         Released {
             evidence: self.evidence.get().cloned(),
-            normal_close: normal.get().copied(),
+            normal_close: endpoints.retains_normal_close(),
         }
     }
 }
@@ -286,5 +284,5 @@ async fn collect(jobs: &mut JobScope<(), ()>, node: NodeExecutionRef, phase: &'s
 
 pub(crate) struct Released {
     pub evidence: Option<FinalNodeExecutionEvidence>,
-    pub normal_close: Option<bool>,
+    pub normal_close: bool,
 }

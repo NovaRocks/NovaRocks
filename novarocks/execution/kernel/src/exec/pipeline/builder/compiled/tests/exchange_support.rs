@@ -18,7 +18,6 @@
 //! Shared program construction and execution for the compiled Exchange and
 //! write router tests. Each caller supplies its own graph and output checks.
 
-use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
 
@@ -31,19 +30,16 @@ use novarocks_local_compiler::{
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::{
-    FragmentPackage, FragmentPackageAdmission, NodeId, PipelineDopDomain,
-    PropertyProofProjectionLimits,
+    FragmentPackage, FragmentPackageAdmission, PipelineDopDomain, PropertyProofProjectionLimits,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
 };
 
 use crate::exec::chunk::Chunk;
-use crate::exec::fragment::program::FragmentNodeId;
 use crate::exec::pipeline::binding::ExchangeBindings;
 use crate::exec::pipeline::executor::prepare_compiled_program_pipeline_execution;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
-use crate::runtime::task::instance::{ExchangeInputAssignment, ExchangeInputAssignments};
 use crate::runtime::task::io::NoopTaskEventSink;
 use crate::runtime::task::io::exchange::test_support::Fixture;
 
@@ -126,13 +122,6 @@ pub(in super::super) fn compile(
 
 pub(in super::super) fn task_key(id: UniqueId) -> Option<(i64, i64)> {
     Some((id.high(), id.low()))
-}
-
-pub(in super::super) fn assignments(receiver: NodeId) -> ExchangeInputAssignments {
-    ExchangeInputAssignments::new(BTreeMap::from([(
-        FragmentNodeId::new(i32::try_from(receiver.get()).unwrap()),
-        ExchangeInputAssignment::new(NonZeroUsize::new(1).unwrap()),
-    )]))
 }
 
 pub(in super::super) fn run(

@@ -2178,14 +2178,13 @@ fn applied_successor(observation: &ExchangeFaultObservation) -> bool {
     let Ok(next) = last.checked_next() else {
         return false;
     };
-    // Applied with no close or stop follows the receive queue commit.
+    // Applied with no close follows the receive queue commit.
     // Contiguous custody stays below the held Deliver's first Unit.
     observation.attempts.iter().any(|attempt| {
         attempt.candidate.target.stream() == candidate.target.stream()
             && attempt.candidate.target.sequence() == Some(next)
             && attempt.verdict == Some("Applied")
             && attempt.receiver_closed == Some(false)
-            && attempt.sender_stopped == Some(false)
             && attempt
                 .custody_through
                 .is_some_and(|custody| custody < first.get())

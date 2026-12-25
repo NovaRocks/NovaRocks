@@ -847,7 +847,7 @@ impl SourceBoundSummaryInput {
         self.receiver.observable()
     }
     pub(crate) fn ready(&self) -> bool {
-        self.ended || self.receiver.has_output_or_finished(self.expected.len())
+        self.ended || self.receiver.has_output_or_finished()
     }
     /// End can make a verification result publishable. Data still belongs to
     /// the exchange until an ordinary poll accepts it.
@@ -857,7 +857,7 @@ impl SourceBoundSummaryInput {
         let observed_generation = observable.generation();
         let state = self
             .receiver
-            .observe_input_drain(self.expected.len())
+            .observe_input_drain()
             .map_err(|e| e.into_execution())?;
         Ok(match state {
             InputDrain::Intake => SourceDrain::Intake,
@@ -917,7 +917,7 @@ impl SourceBoundSummaryInput {
             // completion check. Never claim a Unit to prove exhaustion.
             if matches!(self.source_drain()?, SourceDrain::Ready) {
                 self.receiver
-                    .poll_drained_unit_eof(self.expected.len(), &ctx.kernel_control())
+                    .poll_drained_unit_eof(&ctx.kernel_control())
                     .map_err(|e| e.into_execution())?
                     .map_or(ExchangeUnitPoll::Pending, ExchangeUnitPoll::Finished)
             } else {
@@ -925,7 +925,7 @@ impl SourceBoundSummaryInput {
             }
         } else {
             self.receiver
-                .poll_unit(self.expected.len(), None, &ctx.kernel_control())
+                .poll_unit(None, &ctx.kernel_control())
                 .map_err(|e| e.into_execution())?
         };
         match input {
@@ -936,16 +936,13 @@ impl SourceBoundSummaryInput {
                 ..
             }) => {
                 let summary = self.read_summary(Some(stream.source()), &chunk)?;
-                let handoff = self
-                    .receiver
-                    .handoff(vec![(stream, sequence)])
-                    .map_err(|e| e.into_execution())?;
+                let handoff = self.receiver.handoff(vec![(stream, sequence)]);
                 Ok(SummaryRead::Summary(ReceivedSummary { summary, handoff }))
             }
             ExchangeUnitPoll::Finished(_) => {
                 ctx.checkpoint()?;
                 self.receiver
-                    .complete_input_consumption(self.expected.len())
+                    .complete_input_consumption()
                     .map_err(|e| e.into_execution())?;
                 self.ended = true;
                 #[cfg(novarocks_dev_controls)]
@@ -1199,7 +1196,7 @@ mod source_failure_tests {
                 .collect();
             let mut input = SourceBoundSummaryInput::new(
                 kind,
-                fixture.registry.get_receiver_pin(fixture.key, 3).unwrap(),
+                fixture.endpoint.consumer().unwrap(),
                 sources[..2].to_vec().into(),
                 fixture.layout.clone(),
             )
@@ -1408,7 +1405,7 @@ mod source_failure_tests {
                 input.poll(&mut ctx).unwrap(),
                 SummaryRead::Pending(_)
             ));
-            assert!(input.receiver.complete_input_consumption(1).is_err());
+            assert!(input.receiver.complete_input_consumption().is_err());
         }
     }
 

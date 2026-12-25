@@ -5,9 +5,10 @@ domain: [pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0337, ADR-0387]
+partially-superseded-by: [ADR-0337, ADR-0387, ADR-0397]
 partially-superseded-by-scope:
   ADR-0387: "Rule 3 for a stopped sender. It drops retained units without custody or route-stop evidence. Normal completion still needs custody."
+  ADR-0397: "The Worker table of exact routes and the Stop operation of Register. The node execution owns the receive endpoint, and a stopping sender sends no notice."
 partially-supersedes:
   - "ADR-0209 rule 1 (per-Unit position grants)"
   - "ADR-0306-exchange-consumers-publish-ordered-input-prefixes rules 3 and 4 (all-stream handoff ordering and layout-based read-ahead)"

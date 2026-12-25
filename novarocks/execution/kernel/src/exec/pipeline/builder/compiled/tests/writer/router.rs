@@ -36,22 +36,20 @@ use novarocks_physical_plan as p;
 use novarocks_scalar_types::{CompileControlError, EvaluationDemand};
 
 use super::super::exchange_support::{
-    FixtureControl, admission, assignments, compile, dop, int64, int64_column, options, run,
-    task_key,
+    FixtureControl, admission, compile, dop, int64, int64_column, options, run, task_key,
 };
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::exec::pipeline::executor::prepare_compiled_program_with_sink_materializer;
 use crate::runtime::endpoint::{RuntimeEndpoint, TaskDestination};
-use crate::runtime::exchange::{ExchangeColumnBinding, ExchangePopResult};
+use crate::runtime::exchange::ExchangeKey;
+use crate::runtime::exchange::ExchangePopResult;
 use crate::runtime::runtime_state::RuntimeState;
-use crate::runtime::task::exchange::materialize_compiled_exchange_receivers;
 use crate::runtime::task::instance::TaskSinkAssignment;
 use crate::runtime::task::io::exchange::test_support::Fixture;
-use crate::runtime::task::io::{
-    ExchangeFrameTransmitter, ExchangeReceiverKey, ExchangeReceiverRegistration, NoopTaskEventSink,
-};
+use crate::runtime::task::io::{ExchangeFrameTransmitter, NoopTaskEventSink};
 use crate::runtime::task::sink::materialize_compiled_sink_for_pipeline;
+use novarocks_execution_types::ExchangeInputOrder;
 
 const SOURCE: UniqueId = UniqueId::new(0x761, 1);
 const UPSTREAM: UniqueId = UniqueId::new(0x760, 1);
@@ -588,12 +586,11 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
         novarocks_result_types::SummaryKind::WriteCounts
     );
     let summary_branch = branches.len();
-    let port = fixture.port.clone();
-    let mut keys = Vec::new();
+    let mut outputs = Vec::new();
     let mut groups = Vec::new();
     for (index, branch) in program.graph().stream_branches().enumerate() {
         let instance = UniqueId::new(0x762, index as i64 + 1);
-        let key = ExchangeReceiverKey {
+        let key = ExchangeKey {
             task: fixture.task(instance),
             node_id: branch.dest_node_id(),
         };
@@ -605,22 +602,8 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
                 branch.output_columns(),
             )
         };
-        let creation = fixture.creation(instance);
-        port.register({
-            let expected_chunk_schema = creation.create_compiled_chunk_schema(&layout).unwrap();
-            ExchangeReceiverRegistration {
-                key,
-                expected_senders: 1,
-                wire_chunk_schema: expected_chunk_schema.clone(),
-                expected_chunk_schema,
-                column_binding: ExchangeColumnBinding::Positional,
-                creation_factory: Arc::clone(&creation),
-            }
-        })
-        .unwrap();
-        fixture.bind(key, &[SOURCE]);
+        outputs.push(fixture.receiver(key, &[SOURCE], ExchangeInputOrder::Unordered, &layout));
         groups.push(vec![fixture.destination(instance, 0, 1)]);
-        keys.push(key);
     }
     let assignment = TaskSinkAssignment::DestinationGroups { groups };
     let baseline = fixture.state(SOURCE);
@@ -635,26 +618,12 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
         Some(fixture.runtime.clone()),
         baseline.error_state().clone(),
     ));
-    let creation = fixture.creation(SOURCE);
-    let (bindings, input_key) = if let Some((upstream, receiver)) = upstream {
+    let (bindings, input) = if let Some((upstream, receiver)) = upstream {
         assert_eq!(program.exchange_inputs().len(), 1);
-        let materialized = materialize_compiled_exchange_receivers(
-            &program,
-            Some(fixture.task(SOURCE)),
-            &assignments(receiver),
-            Arc::clone(&port),
-            Some(&creation),
-        )
-        .expect("the Router binds its original checked ExchangeSource input");
-        let input_key = ExchangeReceiverKey {
-            task: fixture.task(SOURCE),
-            node_id: i32::try_from(receiver.get()).unwrap(),
-        };
-        for registration in materialized.registrations {
-            let key = registration.key;
-            port.register(registration).unwrap();
-            fixture.bind(key, &[UPSTREAM]);
-        }
+        let bindings = fixture.receivers(&program, SOURCE, |_| vec![UPSTREAM]);
+        let input = bindings
+            .get(i32::try_from(receiver.get()).unwrap())
+            .expect("the Router binds its original checked ExchangeSource input");
         let assignment = TaskSinkAssignment::StreamDestinations {
             destinations: vec![
                 TaskDestination::new(
@@ -685,15 +654,14 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
             ExchangeBindings::default(),
             UPSTREAM,
         );
-        let stream = fixture.stream(UPSTREAM, SOURCE, input_key.node_id, 0);
         assert!(
             matches!(
-                port.stream_close_facts(input_key, &[stream]).unwrap()[0].disposition,
+                input.stream_closes()[0].disposition,
                 novarocks_execution_types::ExchangeCloseDisposition::Withdrawn,
             ),
             "admitted DATA/EOS without the real source is not Consumed"
         );
-        (materialized.bindings, Some((input_key, stream)))
+        (bindings, Some(input))
     } else {
         (ExchangeBindings::default(), None)
     };
@@ -749,28 +717,27 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
         .join()
         .expect("the original batch must finish all computing and summary drivers");
     assert!(running.stopped_fact().is_some());
-    if let Some((key, stream)) = input_key {
+    if let Some(input) = input {
         // No explicit test-side completion: ExchangeSource itself must
         // have consumed DATA and End and authored its original fact.
         assert!(matches!(
-            port.stream_close_facts(key, &[stream]).unwrap()[0].disposition,
+            input.stream_closes()[0].disposition,
             novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. },
         ));
     }
-    let mut outputs = Vec::new();
-    for key in &keys {
-        let stream = fixture.stream(SOURCE, fixture.instance(key.task), key.node_id, 0);
+    let mut received = Vec::new();
+    for output in &outputs {
         assert!(
             matches!(
-                port.stream_close_facts(*key, &[stream]).unwrap()[0].disposition,
+                output.stream_closes()[0].disposition,
                 novarocks_execution_types::ExchangeCloseDisposition::Withdrawn,
             ),
             "the source Task join does not consume downstream output"
         );
-        let receiver_pin = port.receiver_pin(*key, 1).unwrap();
+        let receiver_pin = output.consumer().unwrap();
         let mut chunks = Vec::new();
         while let ExchangePopResult::Chunk(chunk) = receiver_pin
-            .consume_unit_for_fixture(1)
+            .consume_unit_for_fixture()
             .unwrap()
             .expect("joined sender must have delivered data and EOS")
         {
@@ -778,25 +745,25 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
         }
         assert!(
             matches!(
-                port.stream_close_facts(*key, &[stream]).unwrap()[0].disposition,
+                output.stream_closes()[0].disposition,
                 novarocks_execution_types::ExchangeCloseDisposition::Withdrawn,
             ),
             "reading DATA and End alone does not forge the input owner's completion"
         );
-        receiver_pin.complete_input_consumption(1).unwrap();
-        let close = port.stream_close_facts(*key, &[stream]).unwrap();
+        receiver_pin.complete_input_consumption().unwrap();
+        let close = output.stream_closes();
         assert!(matches!(
             close[0].disposition,
             novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
         ));
-        outputs.push(chunks);
+        received.push(chunks);
     }
     let mut expected = rows
         .iter()
         .flat_map(|value| [*value, *value])
         .collect::<Vec<_>>();
     expected.sort();
-    for connector in &outputs[..2] {
+    for connector in &received[..2] {
         let mut actual = connector
             .iter()
             .flat_map(|chunk| int64_column(chunk, 0))
@@ -804,7 +771,7 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
         actual.sort();
         assert_eq!(actual, expected);
     }
-    let summary = &outputs[2];
+    let summary = &received[2];
     assert_eq!(
         summary.iter().map(Chunk::len).sum::<usize>(),
         1,
@@ -828,12 +795,6 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
         .collect::<Vec<_>>();
     assert_eq!(actual, vec![vec![rows.len() as i64; 3]]);
     drop(running);
-    for key in keys {
-        port.remove(key);
-    }
-    if let Some((key, _)) = input_key {
-        port.remove(key);
-    }
 }
 
 #[test]

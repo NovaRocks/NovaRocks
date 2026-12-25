@@ -725,19 +725,21 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   见 [ADR-0365](docs/adr/ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md) 和
   [ADR-0393](docs/adr/ADR-0393-encode-root-results-on-the-driver-and-decide-reads-in-the-channel.md)。
 
-- `novarocks/execution/kernel/src/runtime/{exchange.rs,exchange/unit_ingress.rs,exchange_slots.rs}`
-  接收实例保存准确 roster 和累计信用，窗口独立推进。每个 Unit 具有独立对齐 backing，
-  消费领取归还线路窗口，最后一个 Arrow 别名退出才归还真实分配。无序输入逐项核对领取与实际移交；
-  位置分片按物理 cut 的 `OrderedPerStream` 逐流连续移交。严格 EOF 等待每个实际交付。
-  失败封闭仍沿 Worker 准确路由与 Task 首因。见
-  [ADR-0311](docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)。
+- `novarocks/execution/kernel/src/runtime/exchange/endpoint.rs` 与 `runtime/exchange_slots.rs`
+  一个 Task 的每个输入节点有一个接收端点，保存准确 roster、累计信用、队列和关闭状态。
+  端点只有开放、正常关闭和失败停止三种状态，由自己的锁裁决。`endpoint/factory.rs` 一次造好端点，
+  `novarocks/worker/src/coordination/endpoints.rs` 由节点写者登记、封闭和移除，见
+  [ADR-0397](docs/adr/ADR-0397-own-exchange-receive-endpoints-by-node-execution.md)。
+  每个 Unit 具有独立对齐 backing，消费领取归还线路窗口，最后一个 Arrow 别名退出才归还真实分配。
+  无序输入逐项核对领取与实际移交。位置分片按物理 cut 的 `OrderedPerStream` 逐流连续移交。
+  严格 EOF 等待每个实际交付，见 [ADR-0311](docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)。
 
 - `novarocks/execution/kernel/src/runtime/task/io/**`
   `exchange_edge.rs` 拥有 Installed/正常撤回门。逐流发送方以累计信用选完整 Unit 批次；
   `exchange_retained_payload.rs` 按原分配身份计量整个 Task 的待接管留存。原 Bytes 别名仍保管
   Work，直到实际退出。独立 End 经 Register，非空末批可附同一 End。
-  `ExchangeStreamSender::stop` 丢弃未接管的数据，最多通知对端一次，只等本机调用结束，见 ADR-0387。
-  `exchange_receiver.rs` 是应用接收 port，另有 `result.rs` 与 `commit.rs`。
+  `ExchangeStreamSender::stop` 丢弃未接管的数据，不通知对端，只等本机调用结束，见 ADR-0387 和 ADR-0397。
+  另有 `result.rs` 与 `commit.rs`。
 
 - `novarocks/execution/kernel/src/exec/operators/exchange_source.rs`
   Source operator for an exchange node: decodes retained wire Units under
@@ -745,7 +747,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   publishes the exact per-stream handoff and the source verifies End.
 
 - `novarocks/rpc/worker/src/{exchange_data_plane.rs,exchange_transmitter.rs,exchange_grant_subscription.rs}`
-  三项 RPC 方法的线路投影与传输，准确路由由 Worker `with_claimed_stream` 准入。
+  三项 RPC 方法的线路投影与传输，经 Worker 的 `ExchangeEndpoints` 找到节点执行持有的端点，由端点回答。
+  每对进程一条授信订阅，只随连接重建，流的增减只改发送方的关注表。
   Register 和 Subscribe 建立使用控制位，Deliver 使用数据位。订阅响应仍按实际 stream 寿命结算。
 
 - `novarocks/server/worker/src/worker_metrics.rs`
@@ -919,17 +922,20 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 3. 活动 Exchange 数据路径仅有 `DeliverExchangeUnit`、`RegisterExchangeDemand`、`SubscribeExchangeGrants`。
    入口对不可用方法统一返回 `unimplemented`。当前 IDL 中旧双向 `Exchange` 占位由 CPA-10 清理，
    已删除的消息字段继续预留编号和名称。
-   adapter 经 Worker 准确 claim 后接原接收 port：先拿唯一资格再运行原 decoder，重复只读累计事实；
-   解码失败即使原 RPC 应答未知也交原 Task owner。退休不提前回收仍在解码的 slot。
+   adapter 找到端点后交给它裁决。端点在锁外复制，再次取锁提交，重复投递只读累计事实。
+   解码在消费 driver 上进行，失败即使原 RPC 应答未知也交原 Task owner。
 4. The exchange source operator
    (`novarocks/execution/kernel/src/exec/operators/exchange_source.rs`) waits for every
    sender and authors Consumed only after the actual input consumes its final
    EOS; early withdrawal remains Withdrawn. MustDrain inputs cannot use ordinary
-   demand withdrawal to authorize success or normal retirement. Pre-success
-   validation, settled conclusion and the retirement re-read remain distinct.
-5. On cancellation, `exchange::cancel_task` / `cancel_exchange_key` clear
-   exchange keys and wake blocked waiters. A stopped sender waits only for its
-   own local calls. A lost peer cannot keep the Task running (ADR-0387).
+   demand withdrawal to authorize success. The Task checks them once, before it
+   succeeds.
+5. The execution job closes its Task's endpoints, and a node abort stops all of
+   them. A close wakes blocked waiters and never waits for a copy in progress.
+   A closed endpoint keeps only the final facts of each stream and answers
+   replays until its node execution leaves. A stopped sender sends no notice
+   and waits only for its own local calls. A lost peer cannot keep the Task
+   running (ADR-0387, ADR-0397).
 
 ### 5.3 Distributed Task Execution Path
 

@@ -272,7 +272,6 @@ pub(super) fn outcome(success: bool) -> Input {
             } else {
                 TerminalIntent::FinishExistingTermination { output: None }
             },
-            normal_close_validated: true,
             final_statistics: None,
             final_split_progress: Default::default(),
             final_memory: None,

@@ -402,13 +402,12 @@ fn try_run_two_phase(
         &FINAL_FINSTS[..1]
     };
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
     let transmitter = LoopbackTransmitter::new(fixture.transport.clone());
-    let partial_bindings = PARTIAL_FINSTS
-        .map(|instance| register(&fixture, &partial, instance, &[SOURCE_FINST], &port));
+    let partial_bindings =
+        PARTIAL_FINSTS.map(|instance| register(&fixture, &partial, instance, &[SOURCE_FINST]));
     let final_bindings = finals
         .iter()
-        .map(|instance| register(&fixture, &last, *instance, &PARTIAL_FINSTS, &port))
+        .map(|instance| register(&fixture, &last, *instance, &PARTIAL_FINSTS))
         .collect::<Vec<_>>();
 
     let sink = stream_sink(
@@ -1111,18 +1110,12 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                 true,
             );
             let fixture = Fixture::new();
-            let port = fixture.port.clone();
             let transmitter = LoopbackTransmitter::new(fixture.transport.clone());
             let final_instance = FINAL_FINSTS[0];
-            let bindings = register(&fixture, &last, final_instance, &PARTIAL_FINSTS, &port);
-            let keys = bindings
+            let bindings = register(&fixture, &last, final_instance, &PARTIAL_FINSTS);
+            let receivers = bindings
                 .node_ids()
-                .map(
-                    |node| crate::runtime::task::io::exchange_receiver::ExchangeReceiverKey {
-                        task: fixture.task(final_instance),
-                        node_id: node,
-                    },
-                )
+                .map(|node| bindings.get(node).unwrap())
                 .collect::<Vec<_>>();
             let mut scans = Vec::new();
             for (ordinal, instance) in PARTIAL_FINSTS.into_iter().enumerate() {
@@ -1168,19 +1161,17 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                 );
                 scans.push(op);
             }
-            let observations = port
-                .unit_sender_states(
-                    fixture.task(PARTIAL_FINSTS[0]).worker_process_id(),
-                    None,
-                    PARTIAL_FINSTS.len() * keys.len(),
-                )
-                .unwrap();
-            for key in &keys {
+            let sender = fixture.task(PARTIAL_FINSTS[0]).worker_process_id();
+            let mut observations = Vec::new();
+            for receiver in &receivers {
+                receiver.visit_open_streams(sender, None, |state| observations.push(state));
+            }
+            for receiver in &receivers {
                 for (ordinal, source) in PARTIAL_FINSTS.into_iter().enumerate() {
                     let stream = fixture.stream(
                         source,
                         final_instance,
-                        key.node_id,
+                        receiver.key().node_id,
                         u32::try_from(ordinal).unwrap(),
                     );
                     let facts = observations
@@ -1214,14 +1205,12 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                 "dop={dop}, has_unit={has_unit}"
             );
             assert_eq!(scans.len(), 2, "both independent partial instances ran");
-            for key in keys {
+            for receiver in receivers {
                 assert_eq!(
-                    port.snapshot(key).unwrap().finished_senders,
+                    receiver.snapshot().finished_senders,
                     PARTIAL_FINSTS.len(),
                     "the final instance drains both exact sender streams"
                 );
-                port.remove(key);
-                assert!(port.snapshot(key).is_none());
             }
         }
     }

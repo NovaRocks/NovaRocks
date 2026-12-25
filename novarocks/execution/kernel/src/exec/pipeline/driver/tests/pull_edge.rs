@@ -170,12 +170,11 @@ fn claimed_exchange_unit(
     crate::runtime::node_memory::PoolNotificationPump,
 ) {
     use crate::exec::operators::compiled_expression::RuntimeKernelControl;
-    use crate::runtime::exchange::{ExchangeUnitPoll, online_unit};
+    use crate::runtime::exchange::{ExchangeKey, ExchangeUnitPoll, online_unit};
     use crate::runtime::execution_runtime::{
         component_worker_runtime, test_execution_function_set,
     };
     use crate::runtime::task::io::{
-        ExchangeReceiverKey, ExchangeReceiverRegistration,
         exchange::test_support::Fixture,
         exchange_unit::{ExchangeDemandEntry, ExchangeUnitReceiverFrame},
     };
@@ -184,7 +183,7 @@ fn claimed_exchange_unit(
     let fixture = Fixture::with_runtime(runtime);
     let source = UniqueId::new(42_101, 1);
     let task_key = UniqueId::new(42_101, 2);
-    let key = ExchangeReceiverKey {
+    let key = ExchangeKey {
         task: fixture.task(task_key),
         node_id: 7,
     };
@@ -192,19 +191,9 @@ fn claimed_exchange_unit(
     let arrow_schema = Arc::new(arrow::datatypes::Schema::empty());
     let layout = crate::exec::chunk::typed_fixture::layout(arrow_schema.clone(), &[], &[]);
     let schema = factory.create_compiled_chunk_schema(&layout).unwrap();
-    fixture
-        .port
-        .register(ExchangeReceiverRegistration {
-            key,
-            expected_senders: 1,
-            wire_chunk_schema: schema.clone(),
-            expected_chunk_schema: schema.clone(),
-            column_binding: crate::runtime::exchange::ExchangeColumnBinding::Positional,
-            creation_factory: factory.clone(),
-        })
-        .unwrap();
     let state = fixture.state(task_key);
     let stream = fixture.stream(source, task_key, key.node_id, 0);
+    let mut endpoint = None;
     let state = if let Some(query_limit) = query_limit {
         let task = stream.destination();
         let execution = task.query_execution_id();
@@ -225,20 +214,10 @@ fn claimed_exchange_unit(
             execution, &manager, scope,
         )
         .unwrap();
-        fixture
-            .port
-            .bind_unit_receiver_with_memory(
-                key,
-                vec![stream],
-                state.error_state(),
-                fixture
-                    .runtime
-                    .exchange_flow_limits()
-                    .max_unit_payload_bytes() as u64,
-                memory.clone(),
-                novarocks_execution_types::ExchangeInputOrder::Unordered,
-            )
-            .unwrap();
+        endpoint = Some(fixture.receiver_with(key, &[source], &layout, |input| {
+            input.creation_factory = factory.clone();
+            input.memory = Some(memory.clone());
+        }));
         Arc::new(
             RuntimeState::new(
                 None,
@@ -251,9 +230,13 @@ fn claimed_exchange_unit(
             .with_query_memory(Some(memory)),
         )
     } else {
-        fixture.bind(key, &[source]);
         state
     };
+    let endpoint = endpoint.unwrap_or_else(|| {
+        fixture.receiver_with(key, &[source], &layout, |input| {
+            input.creation_factory = factory.clone();
+        })
+    });
     let control = RuntimeKernelControl::new(state.error_state());
     let batch = arrow::record_batch::RecordBatch::try_new_with_options(
         arrow_schema,
@@ -272,27 +255,26 @@ fn claimed_exchange_unit(
         .unwrap(),
     );
 
-    fixture
-        .port
-        .register_unit_demand(
-            key,
-            ExchangeDemandEntry::test_backlog(stream, 1, 0, payload.len() as u64),
-        )
+    endpoint
+        .register(ExchangeDemandEntry::test_backlog(
+            stream,
+            1,
+            0,
+            payload.len() as u64,
+        ))
         .unwrap();
-    let receipt = fixture
-        .port
-        .receive_unit(
-            key,
-            ExchangeUnitReceiverFrame::test_single_unit(stream, 1, 1, 0, payload, true),
-        )
+    let receipt = endpoint
+        .deliver(ExchangeUnitReceiverFrame::test_single_unit(
+            stream, 1, 1, 0, payload, true,
+        ))
         .unwrap();
     assert_eq!(receipt.facts.custody_through, 2);
-    let pin = fixture.port.receiver_pin(key, 1).unwrap();
-    let ExchangeUnitPoll::Unit(unit) = pin.poll_unit(1, None, &control).unwrap() else {
+    let pin = endpoint.consumer().unwrap();
+    let ExchangeUnitPoll::Unit(unit) = pin.poll_unit(None, &control).unwrap() else {
         panic!("the exact data and End reached custody");
     };
     assert_eq!(unit.chunk.len(), rows);
-    let handoff = pin.handoff(vec![(unit.stream, unit.sequence)]).unwrap();
+    let handoff = pin.handoff(vec![(unit.stream, unit.sequence)]);
     (pin, handoff, state, pump)
 }
 
@@ -303,15 +285,15 @@ fn an_exchange_stream_advances_once_its_output_sits_on_the_edge() {
     for rows in [true, false] {
         let (pin, handoff, state, _pump) = claimed_exchange_unit(if rows { 3 } else { 0 }, None);
         let control = RuntimeKernelControl::new(state.error_state());
-        assert!(pin.complete_input_consumption(1).is_err());
+        assert!(pin.complete_input_consumption().is_err());
         let mut f = Fixture::new(rows, Some(handoff), None, state.clone());
         f.driver.drive_pull_edge(0, &mut false).unwrap();
         assert_eq!(f.driver.edge_chunks[0].is_some(), rows);
         assert!(matches!(
-            pin.poll_unit(1, None, &control).unwrap(),
+            pin.poll_unit(None, &control).unwrap(),
             ExchangeUnitPoll::Finished(_)
         ));
-        pin.complete_input_consumption(1).unwrap();
+        pin.complete_input_consumption().unwrap();
     }
 }
 
@@ -361,5 +343,5 @@ fn a_refused_exchange_output_is_dropped_without_advancing_its_stream() {
             .upgrade()
             .is_none()
     );
-    assert!(pin.complete_input_consumption(1).is_err());
+    assert!(pin.complete_input_consumption().is_err());
 }

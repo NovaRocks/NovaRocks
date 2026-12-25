@@ -691,14 +691,10 @@ pub fn run_partitioned_membership_for_test(
         executor::prepare_compiled_program_with_sink_materializer,
     };
     use crate::runtime::task::{
-        exchange::materialize_compiled_exchange_receivers,
-        instance::{ExchangeInputAssignment, ExchangeInputAssignments, TaskSinkAssignment},
-        io::exchange::test_support::Fixture,
+        instance::TaskSinkAssignment, io::exchange::test_support::Fixture,
         sink::MaterializedCompiledSink,
     };
     use novarocks_cluster_types::UniqueId;
-    use novarocks_execution_types::FragmentNodeId;
-    use std::num::NonZeroUsize;
 
     let (runtime, _memory, _pump) =
         crate::runtime::execution_runtime::component_worker_runtime(functions);
@@ -708,30 +704,9 @@ pub fn run_partitioned_membership_for_test(
     let probe_id = UniqueId::new(1, 3);
     let receiver = |p: &LocalProgram| p.graph().stream_branches().next().unwrap().dest_node_id();
     let sources = BTreeMap::from([(receiver(&build), build_id), (receiver(&probe), probe_id)]);
-    let assignments = ExchangeInputAssignments::new(
-        sources
-            .keys()
-            .map(|&id| {
-                (
-                    FragmentNodeId::new(id),
-                    ExchangeInputAssignment::new(NonZeroUsize::MIN),
-                )
-            })
-            .collect(),
-    );
-    let receivers = materialize_compiled_exchange_receivers(
-        &join,
-        Some(fixture.task(join_id)),
-        &assignments,
-        fixture.port.clone(),
-        Some(&fixture.creation(join_id)),
-    )
-    .unwrap();
-    for registration in receivers.registrations {
-        let key = registration.key;
-        fixture.port.register(registration).unwrap();
-        fixture.bind(key, &[sources[&key.node_id]]);
-    }
+    let join_inputs = fixture.receivers(&join, join_id, |input| {
+        vec![sources[&i32::try_from(input.receiver_node).unwrap()]]
+    });
     let effects = Arc::<RowEffects>::default();
     let prepare = |program: Arc<LocalProgram>,
                    id: UniqueId,
@@ -790,7 +765,7 @@ pub fn run_partitioned_membership_for_test(
         join,
         join_id,
         Box::new(ResultSinkFactory::new(output.clone())),
-        receivers.bindings,
+        join_inputs,
         ScanBindings::default(),
         Some(publisher),
     )

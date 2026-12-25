@@ -103,18 +103,6 @@ impl PreparedResources {
             state.control = Some(_control);
         }
     }
-    pub(crate) fn take_exchange_retirement(
-        &self,
-    ) -> Option<novarocks_execution::runtime::task::ExchangeReceiverRetirement> {
-        self.state
-            .lock()
-            .unwrap()
-            .dormant
-            .as_mut()
-            .expect("installed prepared kernel")
-            .take_exchange_retirement()
-    }
-
     pub(super) fn take_for_job(&self) -> PreparedTaskExecution {
         let state = std::mem::take(&mut *self.state.lock().unwrap());
         state.dormant.expect("prepared kernel")

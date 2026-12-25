@@ -18,6 +18,7 @@
 use std::num::{NonZeroU32, NonZeroUsize};
 
 use novarocks_execution::runtime::query_options::QueryOptions;
+use novarocks_execution_types::FragmentNodeId;
 use novarocks_execution_types::task_execution::descriptor::{
     DataStreamPartitionType, ExchangeDestination, ExchangeEdge, ExchangeInbound, ExchangeSource,
     ExchangeTopology, RuntimeEndpoint, TaskDescriptor,
@@ -25,7 +26,6 @@ use novarocks_execution_types::task_execution::descriptor::{
 use novarocks_execution_types::task_execution::domain::ExchangeEdgeId;
 use novarocks_execution_types::task_execution::identity::TaskIdentity;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-use novarocks_execution_types::{FragmentNodeId, FragmentSinkKind};
 
 use novarocks_worker_execution::task_instance::project_task_instance;
 
@@ -80,11 +80,7 @@ fn a_task_instance_is_projected_from_each_fact_owner() {
         pipeline_dop: Some(8),
         ..QueryOptions::default()
     };
-    let instance = project_task_instance(
-        &descriptor,
-        node_execution_options,
-        FragmentSinkKind::DataStream,
-    );
+    let instance = project_task_instance(&descriptor, node_execution_options);
 
     assert_eq!(
         instance.query_id,
@@ -111,13 +107,11 @@ fn a_task_instance_is_projected_from_each_fact_owner() {
         Some(8),
         "the node execution's options are taken as installed"
     );
-    assert_eq!(
-        instance
-            .exchange_inputs
-            .iter()
-            .map(|(node, input)| (node.get(), input.sender_count().get()))
-            .collect::<Vec<_>>(),
-        vec![(20, 2), (21, 1)],
-        "each inbound node's sender count is its complete frozen source set"
+    assert!(
+        std::sync::Arc::ptr_eq(
+            instance.exchange_inputs.inbound(),
+            descriptor.topology().inbound_index()
+        ),
+        "the inputs are the descriptor's own frozen source sets"
     );
 }

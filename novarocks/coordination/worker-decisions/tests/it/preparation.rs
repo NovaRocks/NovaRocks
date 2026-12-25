@@ -124,7 +124,7 @@ fn prepare_returning_after_abort_gets_cleanup_but_no_start_permission() {
     assert!(m.send(Input::ReadyToRun { task: task(1) }).is_empty());
     assert_eq!(
         retirement(&m.finish(false)),
-        Some(TaskIngressRetirement::Remove)
+        Some(TaskIngressRetirement::FailureStop)
     );
     let exit = m.send(exited(1));
     assert!(matches!(exit.last(), Some(Effect::ReleaseHost)));

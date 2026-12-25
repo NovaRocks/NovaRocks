@@ -20,7 +20,6 @@
 
 use super::*;
 use crate::runtime::task::io::ExchangeFrameTransmitter;
-use crate::runtime::task::io::ExchangeReceiverKey;
 use crate::runtime::task::io::exchange::test_support::UnitLoopback;
 use novarocks_connector_api::connector::write_stack::RootRowKind;
 use novarocks_physical_plan as p;
@@ -265,7 +264,7 @@ impl ExchangeFrameTransmitter for CountUnits {
     fn deliver_unit(
         &self,
         frame: crate::runtime::task::io::exchange_unit::ExchangeUnitFrame,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: crate::runtime::task::io::exchange_unit::ExchangeDeliveryCallback,
     ) {
@@ -277,19 +276,12 @@ impl ExchangeFrameTransmitter for CountUnits {
         &self,
         destination: RuntimeEndpoint,
         entries: Vec<crate::runtime::task::io::exchange_unit::ExchangeDemandEntry>,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: crate::runtime::task::io::exchange_unit::ExchangeDemandCallback,
     ) {
         self.loopback
             .register_unit_demands(destination, entries, stop, activity, done)
-    }
-    fn notify_sender_stopped(
-        &self,
-        destination: &RuntimeEndpoint,
-        stream: novarocks_execution_types::ExchangeStreamIdentity,
-    ) {
-        self.loopback.notify_sender_stopped(destination, stream)
     }
     fn watch_unit_facts(
         &self,
@@ -334,50 +326,20 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
     );
     let summary_layout = &summary_input.wire_layout;
     let fixture = tiny_fixture();
-    let port = fixture.port.clone();
-    let creation = fixture.creation(FINISH_FINST);
-    let CompiledExchangeReceivers {
-        registrations,
-        bindings,
-    } = materialize_compiled_exchange_receivers(
-        &compiled.finish,
-        Some(fixture.task(FINISH_FINST)),
-        &ExchangeInputAssignments::new(BTreeMap::from([
-            (
-                FragmentNodeId::new(i32::try_from(compiled.receiver.get()).unwrap()),
-                ExchangeInputAssignment::new(NonZeroUsize::MIN),
-            ),
-            (
-                FragmentNodeId::new(summary_node),
-                ExchangeInputAssignment::new(NonZeroUsize::MIN),
-            ),
-        ])),
-        Arc::clone(&port),
-        Some(&creation),
-    )
-    .unwrap();
-    for registration in registrations {
-        let key = registration.key;
-        port.register(registration).unwrap();
-        fixture.bind(
-            key,
-            &[if key.node_id == summary_node {
+    let bindings = fixture.receivers(&compiled.finish, FINISH_FINST, |input| {
+        vec![
+            if i32::try_from(input.receiver_node).unwrap() == summary_node {
                 SUMMARY_FINST
             } else {
                 WRITER_FINST
-            }],
-        );
-    }
-    let summary_key = ExchangeReceiverKey {
-        task: fixture.task(FINISH_FINST),
-        node_id: summary_node,
-    };
-    let writer_key = ExchangeReceiverKey {
-        task: fixture.task(FINISH_FINST),
-        node_id: i32::try_from(compiled.receiver.get()).unwrap(),
-    };
+            },
+        ]
+    });
+    let summary_input = bindings.get(summary_node).unwrap();
+    let writer_input = bindings
+        .get(i32::try_from(compiled.receiver.get()).unwrap())
+        .unwrap();
     let summary_stream = fixture.stream(SUMMARY_FINST, FINISH_FINST, summary_node, 0);
-    let writer_stream = fixture.stream(WRITER_FINST, FINISH_FINST, writer_key.node_id, 0);
     let baseline = fixture.state(WRITER_FINST);
     let state = Arc::new(RuntimeState::new(
         Some(crate::runtime::query_options::QueryOptions {
@@ -448,9 +410,7 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
         3
     );
     assert!(matches!(
-        port.stream_close_facts(writer_key, &[writer_stream])
-            .unwrap()[0]
-            .disposition,
+        writer_input.stream_closes()[0].disposition,
         novarocks_execution_types::ExchangeCloseDisposition::Withdrawn
     ));
 
@@ -487,9 +447,8 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
             ExchangeUnitReceiverFrame, ExchangeUnitSequence,
         };
         let wire_bytes = payload.len() as u64;
-        port.register_unit_demand(
-            summary_key,
-            ExchangeDemandEntry {
+        summary_input
+            .register(ExchangeDemandEntry {
                 stream: summary_stream,
                 operation: ExchangeDemandOperation::Register(ExchangeBacklog {
                     next_sequence: ExchangeUnitSequence::FIRST,
@@ -498,21 +457,18 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
                     head_wire_bytes: wire_bytes,
                     following_wire_lengths: Vec::new(),
                 }),
-            },
-        )
-        .unwrap();
-        port.receive_unit(
-            summary_key,
-            ExchangeUnitReceiverFrame::test_single_unit(
+            })
+            .unwrap();
+        summary_input
+            .deliver(ExchangeUnitReceiverFrame::test_single_unit(
                 summary_stream,
                 1,
                 1,
                 0,
                 bytes::Bytes::from(payload),
                 true,
-            ),
-        )
-        .unwrap();
+            ))
+            .unwrap();
     };
     if summary_first {
         send_summary();
@@ -568,7 +524,7 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
             if !summary_first {
                 let deadline = Instant::now() + Duration::from_secs(5);
                 loop {
-                    if matches!(port.stream_close_facts(writer_key, &[writer_stream]).unwrap()[0].disposition,
+                    if matches!(writer_input.stream_closes()[0].disposition,
                         novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }) {
                         break;
                     }
@@ -585,10 +541,10 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
         sender.join().unwrap();
     });
     assert!(running.stopped_fact().is_some());
-    for (key, stream) in [(writer_key, writer_stream), (summary_key, summary_stream)] {
+    for input in [&writer_input, &summary_input] {
         assert!(
             matches!(
-                port.stream_close_facts(key, &[stream]).unwrap()[0].disposition,
+                input.stream_closes()[0].disposition,
                 novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
             ),
             "only the actual input owners author normal consumption"
@@ -627,8 +583,6 @@ fn graph_case(writer_dop: usize, finish_dop: usize, summary_first: bool) {
     assert_eq!(estimate_compact_theta(&artifacts[1].2).unwrap(), 2.0);
     drop(running);
     drop(writer);
-    port.remove(writer_key);
-    port.remove(summary_key);
 }
 
 #[test]
