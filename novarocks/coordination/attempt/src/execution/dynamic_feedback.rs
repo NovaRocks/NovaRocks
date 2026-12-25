@@ -19,7 +19,7 @@
 
 use super::QueryTaskExecution;
 use crate::{
-    effect::{AttemptEffect, EffectBody, EffectClass, PumpKind},
+    effect::{AttemptEffect, EffectBody, EffectClass},
     error::TaskExecutionError,
     failure::AttemptFailure,
     input::DynamicFilterRead,
@@ -231,13 +231,7 @@ impl QueryTaskExecution {
         let (body, class) = match action {
             Action::Start(pump) => {
                 feedback.lifecycle = Lifecycle::Open;
-                (
-                    EffectBody::StartPump {
-                        pump,
-                        kind: PumpKind::DynamicFilters,
-                    },
-                    EffectClass::Settlement,
-                )
+                (EffectBody::StartPump { pump }, EffectClass::Settlement)
             }
             Action::Stop(pump) => {
                 feedback.lifecycle = Lifecycle::Closed;

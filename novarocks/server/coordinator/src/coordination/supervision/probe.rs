@@ -43,6 +43,7 @@ pub(crate) enum Fault {
     Reader,
     Diagnostic,
     Split,
+    SplitWoken,
 }
 
 /// A writer step that a test input can directly follow.

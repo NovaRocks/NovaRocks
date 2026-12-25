@@ -18,6 +18,7 @@
 //! Test-only protocol operands and the production execution writer.
 mod logical;
 pub(crate) use logical::{CoordinatorFixture, drive_until, drive_until_with_original_clock};
+pub(crate) mod events;
 pub(crate) mod facts;
 pub(crate) mod functions;
 pub(crate) mod recipe;

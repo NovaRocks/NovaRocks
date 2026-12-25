@@ -20,22 +20,14 @@
 //! Sequence is the only scheduling identity: it is monotonic within one
 //! (task attempt, plan node), and a sequence at or below the receiver
 //! watermark is idempotently skipped regardless of its payload. Sender-side
-//! immutable assignment ownership is therefore the sole guard against mapping
+//! ownership of one immutable update is therefore the sole guard against mapping
 //! one sequence to different content. No split digest, content id, or
 //! self-attestation exists here.
 
 use std::collections::BTreeMap;
 use std::fmt;
 
-use novarocks_cluster_types::UniqueId;
-#[cfg(test)]
-use novarocks_connector_api::connector::ConnectorReadWireEncoder;
-use novarocks_proto::connector_read as dto;
-#[cfg(test)]
-use novarocks_rpc_codec::connector_read::ConnectorReadEncoder;
-
-#[cfg(test)]
-use super::handle::Split;
+use novarocks_execution_types::{PlanNodeId, SplitOffer, SplitSequence};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum SplitAssignmentError {
@@ -83,37 +75,6 @@ impl SplitSequenceAllocator {
     }
 }
 
-/// The quoted connector bytes are immutable across all retries. Dropping the
-/// assignment releases the connector payload independently of queue accounting.
-#[derive(Clone)]
-pub(crate) struct SplitAssignment(dto::SplitAssignment);
-
-impl fmt::Debug for SplitAssignment {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("SplitAssignment")
-            .field("plan_node_id", &self.plan_node_id())
-            .field("count", &self.splits().len())
-            .field("no_more_splits", &self.no_more_splits())
-            .finish()
-    }
-}
-
-impl SplitAssignment {
-    pub(crate) fn plan_node_id(&self) -> i32 {
-        self.0.plan_node_id
-    }
-    pub(crate) fn splits(&self) -> &[dto::ScheduledSplit] {
-        &self.0.splits
-    }
-    pub(crate) fn no_more_splits(&self) -> bool {
-        self.0.no_more_splits
-    }
-    pub(crate) fn to_proto(&self) -> dto::SplitAssignment {
-        self.0.clone()
-    }
-}
-
 /// Per-plan-node send state for one task attempt.
 ///
 /// It records what has been issued and whether the terminal marker was already
@@ -140,85 +101,38 @@ impl PlanNodeAssignmentState {
         self.sequences.preview(node, received)
     }
 
-    pub(crate) fn freeze(
+    /// Records `count` consecutive sequences from `first`, which came from
+    /// `preview`, and whether the terminal marker leaves with them.
+    pub(crate) fn issue(
         &mut self,
-        assignment: dto::SplitAssignment,
-    ) -> Result<SplitAssignment, SplitAssignmentError> {
-        let plan_node_id = assignment.plan_node_id;
+        node: PlanNodeId,
+        first: u64,
+        count: usize,
+        sealed: bool,
+    ) -> Result<SplitOffer, SplitAssignmentError> {
+        let plan_node_id = node.get();
         if self.is_terminal(plan_node_id) {
             return Err(SplitAssignmentError::AlreadyTerminal { plan_node_id });
         }
-        if let Some(last) = assignment.splits.last() {
-            self.sequences.last.insert(plan_node_id, last.sequence_id);
-        }
-        if assignment.no_more_splits {
+        let offer = match (count as u64).checked_sub(1) {
+            None => {
+                assert!(sealed, "an update without splits is a terminal marker");
+                SplitOffer::Seal
+            }
+            Some(rest) => {
+                let last = first
+                    .checked_add(rest)
+                    .ok_or(SplitAssignmentError::SequenceOverflow { plan_node_id })?;
+                self.sequences.last.insert(plan_node_id, last);
+                let sequence = |value| SplitSequence::new(value).expect("a previewed sequence");
+                SplitOffer::batch(sequence(first), sequence(last), sealed)
+                    .expect("an ascending range")
+            }
+        };
+        if sealed {
             self.terminal.insert(plan_node_id, true);
         }
-        Ok(SplitAssignment(assignment))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn assign(
-        &mut self,
-        plan_node_id: i32,
-        splits: Vec<Split>,
-        no_more_splits: bool,
-        encoder: std::sync::Arc<dyn ConnectorReadWireEncoder>,
-    ) -> Result<SplitAssignment, SplitAssignmentError> {
-        let start = self.preview(plan_node_id, None)?;
-        self.freeze(dto::SplitAssignment {
-            plan_node_id,
-            no_more_splits,
-            splits: splits
-                .iter()
-                .enumerate()
-                .map(|(i, s)| {
-                    encoder
-                        .encode_scheduled_split(start + i as u64, plan_node_id, s.split())
-                        .unwrap()
-                })
-                .collect(),
-        })
-    }
-}
-
-/// One immutable update delivered to one admitted task.
-///
-/// A driver owns this value until it observes a terminal acknowledgement. It
-/// may pass the same borrowed request to its transport more than once after an
-/// unknown network outcome; every egress encoding therefore starts from these
-/// original assignment without rebuilding the sequence space.
-#[derive(Clone, Debug)]
-pub(crate) struct TaskSplitAssignment {
-    task_key: UniqueId,
-    assignment: SplitAssignment,
-}
-
-impl TaskSplitAssignment {
-    pub(crate) fn new(task_key: UniqueId, assignment: SplitAssignment) -> Self {
-        Self {
-            task_key,
-            assignment,
-        }
-    }
-
-    pub(crate) const fn task_key(&self) -> UniqueId {
-        self.task_key
-    }
-
-    pub(crate) fn assignment(&self) -> &SplitAssignment {
-        &self.assignment
-    }
-    #[cfg(test)]
-    pub(crate) fn empty_seal(task_key: UniqueId) -> Self {
-        Self::new(
-            task_key,
-            SplitAssignment(dto::SplitAssignment {
-                plan_node_id: 1,
-                splits: vec![],
-                no_more_splits: true,
-            }),
-        )
+        Ok(offer)
     }
 }
 
@@ -226,8 +140,6 @@ impl TaskSplitAssignment {
 mod tests {
     #[test]
     fn the_first_sequence_of_every_plan_node_is_representable() {
-        use novarocks_execution::task_execution::SplitSequence;
-
         // A split sequence is nonzero on the task protocol. A zero-based
         // allocation therefore makes the *first* split of every plan node
         // undecodable, which is every scan's first batch -- and it also makes

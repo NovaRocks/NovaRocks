@@ -379,3 +379,29 @@ fn withdrawn_request_exit_wakes_the_current_source_without_repeating_its_refusal
         "unchanged Released observations cannot self-wake"
     );
 }
+
+#[test]
+fn every_scan_waiting_for_the_loaned_body_is_woken_by_its_return() {
+    let (control, root) = original_governor();
+    let source = source(&root.owner);
+    let mut cx = Context::from_waker(Waker::noop());
+    assert!(ready(&source, &root.owner, &mut cx));
+    let context = context(&source);
+    let scans = [(); 2].map(|()| Arc::new(OriginalWake::default()));
+    let open = |scan: &Arc<OriginalWake>| {
+        let waker = Waker::from(Arc::clone(scan));
+        source
+            .poll_split_preparation_scope(&context, &mut Context::from_waker(&waker))
+            .is_ready()
+    };
+    let borrowed = source.loan_body().unwrap();
+    assert_eq!(scans.each_ref().map(open), [false; 2]);
+    drop(borrowed);
+    assert_eq!(
+        scans.each_ref().map(|scan| scan.0.load(Ordering::SeqCst)),
+        [1; 2]
+    );
+    assert_eq!(scans.each_ref().map(open), [true; 2]);
+    drop(context);
+    assert!(finish(source, root, control, &mut cx));
+}

@@ -255,28 +255,17 @@ pub enum ExecutorFact {
         sampled_at: MonotonicInstant,
         observation: MembershipObservation,
     },
-    /// The original pump's first business failure, visible while its close
-    /// work may still retain captures. This is neither completion nor exit.
-    PumpFailed {
-        pump: PayloadRef,
+    /// The split assignment failed for good. Its jobs may still be running.
+    SplitAssignmentFailed {
         failure: AttemptFailure,
     },
-    PumpFinished {
-        pump: PayloadRef,
-        result: Result<(), AttemptFailure>,
-    },
     /// Original profile availability, separate from protocol completion and
-    /// actual pump/capture exit. The Source retains any selected rich record.
+    /// actual exit. The Source retains any selected rich record.
     SplitProfile {
-        pump: PayloadRef,
+        source: PayloadRef,
         observation: crate::publication::SplitDiagnosticObservation,
     },
-    PumpTaskUpdate {
-        pump: PayloadRef,
-        delivery: SplitDeliveryRef,
-        task: TaskIdentity,
-        domain: crate::effect::TaskDomainIntent,
-    },
+    SplitSubmitted(crate::split_delivery::SplitSubmission),
     DynamicFiltersRead {
         request: AttemptRequestToken,
         task: TaskIdentity,
@@ -329,10 +318,6 @@ pub enum AttemptInput {
     Membership(MembershipView),
     Timer,
 }
-
-/// Identity of the original canonical split-delivery record, without its sender.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct SplitDeliveryRef(pub NonZeroU64);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UpdateAdmission {

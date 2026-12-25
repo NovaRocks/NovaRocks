@@ -368,27 +368,14 @@ impl Core {
                     self.emit(EffectClass::Cleanup, d.into_effect())?;
                 }
             }
-            F::PumpTaskUpdate {
-                pump,
-                delivery,
-                task,
-                domain,
+            F::SplitSubmitted(submission) => self.execution.submit_split(submission)?,
+            F::SplitAssignmentFailed { failure } => self.fail(failure),
+            F::SplitProfile {
+                source,
+                observation,
             } => self
                 .execution
-                .accept_split_delivery(pump, delivery, task, domain)?,
-            F::PumpFailed { pump, failure } if self.execution.is_split_pump(pump) => {
-                self.fail(failure)
-            }
-            F::PumpFinished { pump, result } if self.execution.is_split_pump(pump) => {
-                if self.execution.finish_split_pump(pump)
-                    && let Err(failure) = result
-                {
-                    self.fail(failure);
-                }
-            }
-            F::SplitProfile { pump, observation } if self.execution.is_split_pump(pump) => {
-                self.execution.observe_split_diagnostic(pump, observation)?
-            }
+                .observe_split_diagnostic(source, observation)?,
             F::DynamicFiltersRead {
                 request,
                 task,
@@ -410,7 +397,6 @@ impl Core {
                     self.fail(failure);
                 }
             }
-            _ => return Err(Error::UnknownOperation),
         }
         Ok(())
     }
@@ -616,17 +602,7 @@ impl Core {
         if running || self.closed_business {
             self.drive_dirty()?;
         }
-        // Send the initial queue snapshot with StartPump, and settle outstanding
-        // deliveries before stopping the pump.
-        if running && let Some(body) = self.execution.split_pump_lifecycle(true) {
-            self.emit(EffectClass::Settlement, body)?;
-        }
-        while let Some(body) = self.execution.take_split_notice() {
-            self.emit(EffectClass::Settlement, body)?;
-        }
-        if !running && let Some(body) = self.execution.split_pump_lifecycle(false) {
-            self.emit(EffectClass::Cleanup, body)?;
-        }
+        self.execution.permit_split_supply(running);
         while self.execution.has_dynamic_feedback_work(running) {
             let (id, token) = self.issue()?;
             if let Some(effect) = self.execution.advance_dynamic_feedback(running, id, token) {

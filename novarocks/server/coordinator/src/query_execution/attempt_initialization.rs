@@ -44,18 +44,18 @@ use crate::query_execution::contract::{DistributedQueryError, DistributedQueryEr
 use crate::query_execution::lifecycle_plan::{
     AttemptCredentialLeaseCollector, QueryCredentialLeases,
 };
-use crate::query_execution::split_assignment::{RoundSplitSource, ScanNodeKey};
+use crate::query_execution::split_assignment::{ScanNodeKey, source::OwnedSource};
 use crate::query_execution::split_assignment_round::{
-    OpenRoundSplitSources, OpenedRoundSplitSource, RoundSplitAssignmentPlan,
-    RoundSplitSourceRecipe, assignment_targets,
+    OpenRoundSplitSources, RoundSplitAssignmentPlan, RoundSplitSourceRecipe, SourceCloseJob,
+    SourceClosing, assignment_targets,
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
+use crate::runtime_filter::{feedback::RuntimeFilterFeedbackState, scan_inquiry::ScanInquiry};
 use crate::task_execution::blocking_io::{
     ConnectorBlockingIoAdmission, ConnectorBlockingIoError, ConnectorBlockingIoResponsibility,
-    ConnectorBlockingIoSupervisor, ConnectorOperationJob as ConnectorBlockingIoJob,
+    ConnectorBlockingIoSupervisor,
 };
-use novarocks_query::api::StatementBackendHealthFailure;
+use novarocks_query::{api::StatementBackendHealthFailure, cpu::ElasticPublishRefusal};
 use novarocks_workload_control::{ResultWindowAlias, WorkScope};
 
 fn failed(message: impl Into<String>) -> DistributedQueryError {
@@ -213,7 +213,7 @@ trait SerialAttemptInitialization: Send + Sized + 'static {
 
     fn finish_in(&mut self, ready: &mut Option<Self::Ready>) -> Result<(), DistributedQueryError>;
 
-    fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>);
+    fn start_close(&mut self) -> Result<Option<SourceCloseJob>, ElasticPublishRefusal>;
 }
 
 #[derive(Clone)]
@@ -256,8 +256,7 @@ struct InitializationProgress<S: SerialAttemptInitialization> {
     expected: Option<AttemptSourceIdentity>,
     opening: Option<S::Opening>,
     outcome: Option<AttemptSourceOpenOutcome<S::Opened>>,
-    close_job: Option<ConnectorBlockingIoJob<()>>,
-    close_outcome: Option<Result<(), ConnectorBlockingIoError>>,
+    closing_sources: SourceClosing,
     failure: Option<DistributedQueryError>,
     source_failure: Option<DistributedQueryError>,
     ready: Option<S::Ready>,
@@ -277,8 +276,7 @@ impl<S: SerialAttemptInitialization> InitializationProgress<S> {
             expected: None,
             opening: None,
             outcome: None,
-            close_job: None,
-            close_outcome: None,
+            closing_sources: SourceClosing::default(),
             failure: None,
             source_failure: None,
             ready: None,
@@ -401,39 +399,8 @@ impl<S: SerialAttemptInitialization> InitializationProgress<S> {
     }
 
     async fn close_accepted(&mut self) -> Result<(), StatementBackendHealthFailure> {
-        if self.close_job.is_none() {
-            self.state.close_in(&mut self.close_job);
-        }
-        if let Some(job) = &mut self.close_job {
-            if self.close_outcome.is_none() {
-                job.finish_in(&mut self.close_outcome).await;
-            }
-            check_source_close(job, self.close_outcome.as_ref().unwrap())?;
-            self.close_job = None;
-            self.close_outcome = None;
-        }
-        Ok(())
-    }
-}
-
-pub(super) fn check_source_close(
-    job: &ConnectorBlockingIoJob<()>,
-    outcome: &Result<(), ConnectorBlockingIoError>,
-) -> Result<(), StatementBackendHealthFailure> {
-    if let Some(error) = job.source_close_failure() {
-        // Primary typed error was installed in the original job before any
-        // later source Drop/callback. A secondary JoinError stays in outcome.
-        return Err(StatementBackendHealthFailure::actual_exit_unproven(
-            "attempt source-close returned an original connector failure",
-            error,
-        ));
-    }
-    match outcome {
-        Ok(()) => Ok(()),
-        Err(error) => Err(StatementBackendHealthFailure::actual_exit_unproven(
-            "attempt source-close worker failed before a proven exit",
-            error.health_cause(),
-        )),
+        let state = &mut self.state;
+        self.closing_sources.run(|| state.start_close()).await
     }
 }
 
@@ -476,6 +443,7 @@ struct ProductionSourceRecipe {
         Option<Weak<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>>,
     cancellation: novarocks_workload_control::CancellationView,
     runtime: tokio::runtime::Handle,
+    feedback: Arc<RuntimeFilterFeedbackState>,
     blocking_io: ConnectorBlockingIoSupervisor,
 }
 
@@ -489,12 +457,9 @@ impl crate::wake::StatusIntakeWake for SourcePreparationWake {
 
 /// The presence endpoint installed by the original scheduled Scope author.
 /// Empty is legal only after every exact producer's clean, empty terminal report.
-/// The implementation must register the original waker before reading its state.
+/// The answer can change only while a feedback is admitted.
 pub(crate) trait AttemptScopePresence: Send + Sync {
-    fn poll_presence(
-        &self,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<ScopePresence, DistributedQueryError>>;
+    fn presence(&self) -> Option<Result<ScopePresence, DistributedQueryError>>;
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -525,15 +490,13 @@ impl DeferredScopeBinding {
 
 pub(crate) struct DeferredRoundSplitSource {
     binding: DeferredScopeBinding,
-    present_authorized: bool,
     original: ProductionSourceOpening,
-    outcome: Option<AttemptSourceOpenOutcome<OpenedRoundSplitSource>>,
+    outcome: Option<AttemptSourceOpenOutcome<OwnedSource>>,
 }
 
 pub(crate) enum DeferredSourceProgress {
-    Opened(RoundSplitSource),
+    Opened(OwnedSource),
     Failed(DistributedQueryError),
-    ExitUnproven(StatementBackendHealthFailure),
 }
 
 impl DeferredRoundSplitSource {
@@ -551,111 +514,78 @@ impl DeferredRoundSplitSource {
             .encoder()
     }
 
-    pub(crate) fn join_pin(
-        &self,
-    ) -> Option<crate::task_execution::blocking_io::ConnectorBlockingIoJoinPin> {
-        self.original
-            .responsibility
+    pub(crate) fn work(&self) -> Option<&ConnectorBlockingIoResponsibility> {
+        self.original.responsibility.as_ref()
+    }
+
+    pub(crate) fn feedback(&self) -> &RuntimeFilterFeedbackState {
+        &self.recipe().feedback
+    }
+
+    pub(crate) fn inquiry(&self) -> ScanInquiry {
+        ScanInquiry::new(
+            self.binding.scan,
+            self.recipe().source.dynamic_filters(),
+            Some(Arc::clone(&self.binding.presence)),
+        )
+    }
+
+    fn recipe(&self) -> &ProductionSourceRecipe {
+        &self
+            .original
+            .recipe
             .as_ref()
-            .map(ConnectorBlockingIoResponsibility::join_pin)
+            .expect("deferred split opening owns its original recipe")
+            .recipe
     }
 
     pub(crate) fn has_begun_connector_open(&self) -> bool {
         self.original.open_started
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_metadata_preparation(&self) -> bool {
-        self.original.preparation.is_some()
-    }
-
-    fn poll_original_open(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        feedback: &Arc<RuntimeFilterFeedbackState>,
-    ) -> std::task::Poll<DeferredSourceProgress> {
-        use std::task::Poll;
-        std::task::ready!(self.original.poll_in(cx, &mut self.outcome));
-        if let Some(health) = self.original.raw_health.clone() {
-            return Poll::Ready(DeferredSourceProgress::ExitUnproven(health));
-        }
-        let progress = match self
-            .outcome
-            .take()
-            .expect("original completed open outcome")
-        {
-            Ok(Ok(opened)) => DeferredSourceProgress::Opened(
-                opened.opened.into_round_source(Arc::clone(feedback)),
-            ),
-            Ok(Err(error)) => DeferredSourceProgress::Failed(error),
-            Err(error) => DeferredSourceProgress::ExitUnproven(
-                StatementBackendHealthFailure::actual_exit_unproven(
-                    "deferred split source-open worker exit is unproven",
-                    error.health_cause(),
-                ),
-            ),
-        };
-        Poll::Ready(progress)
-    }
-
-    /// Poll only the original gate. A pending scan retains its frozen access
-    /// without occupying the one Connector opening lane.
-    pub(crate) fn poll_gate(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<ScopePresence, DistributedQueryError>> {
-        use std::task::Poll;
-        assert!(!self.present_authorized);
-        self.check_original_control()?;
-        match std::task::ready!(self.binding.presence.poll_presence(cx)) {
-            Ok(ScopePresence::Present) => {
-                self.present_authorized = true;
-                Poll::Ready(Ok(ScopePresence::Present))
-            }
-            Ok(ScopePresence::Empty) => Poll::Ready(Ok(ScopePresence::Empty)),
-            Err(error) => Poll::Ready(Err(error)),
-        }
-    }
-
     fn check_original_control(&self) -> Result<(), DistributedQueryError> {
-        self.original
-            .recipe
-            .as_ref()
-            .expect("deferred split opening owns its original recipe")
-            .recipe
+        self.recipe()
             .connector_context
             .original_operation_control()
             .check_active()
             .map_err(failed_connector)
     }
 
+    /// Only a scan known to have rows is opened.
     pub(crate) fn poll_live_open(
         &mut self,
         cx: &mut std::task::Context<'_>,
-        feedback: &Arc<RuntimeFilterFeedbackState>,
     ) -> std::task::Poll<DeferredSourceProgress> {
-        assert!(self.present_authorized);
+        use std::task::Poll;
         if !self.has_begun_connector_open()
             && let Err(error) = self.check_original_control()
         {
-            return std::task::Poll::Ready(DeferredSourceProgress::Failed(error));
+            return Poll::Ready(DeferredSourceProgress::Failed(error));
         }
-        self.poll_original_open(cx, feedback)
-    }
-
-    /// The close caller tests has_begun_connector_open before entering this method.
-    pub(crate) fn poll_started_close(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        feedback: &Arc<RuntimeFilterFeedbackState>,
-    ) -> std::task::Poll<DeferredSourceProgress> {
-        assert!(self.has_begun_connector_open());
-        self.poll_original_open(cx, feedback)
+        std::task::ready!(self.original.poll_in(cx, &mut self.outcome));
+        if let Some(health) = &self.original.raw_health {
+            return Poll::Ready(DeferredSourceProgress::Failed(failed(format!(
+                "{}: {}",
+                health.detail(),
+                health.cause()
+            ))));
+        }
+        let outcome = self
+            .outcome
+            .take()
+            .expect("original completed open outcome");
+        Poll::Ready(match outcome {
+            Ok(Ok(opened)) => DeferredSourceProgress::Opened(opened.opened),
+            Ok(Err(error)) => DeferredSourceProgress::Failed(error),
+            Err(error) => DeferredSourceProgress::Failed(failed(format!(
+                "deferred split source-open worker failed: {error}"
+            ))),
+        })
     }
 }
 
 enum InitializedProductionSource {
-    Opened(OpenedRoundSplitSource),
+    Opened(OwnedSource),
     Deferred(Box<DeferredRoundSplitSource>),
 }
 
@@ -881,7 +811,7 @@ impl ProductionSourceOpening {
     fn poll_in(
         &mut self,
         cx: &mut std::task::Context<'_>,
-        outcome: &mut Option<AttemptSourceOpenOutcome<OpenedRoundSplitSource>>,
+        outcome: &mut Option<AttemptSourceOpenOutcome<OwnedSource>>,
     ) -> std::task::Poll<()> {
         use std::task::Poll;
         if outcome.is_some() || self.raw_health.is_some() {
@@ -958,6 +888,7 @@ impl ProductionSourceOpening {
         let opened = recipe.source.finish_open(
             raw,
             self.capabilities.take().unwrap(),
+            recipe.feedback,
             self.responsibility.take().unwrap(),
         );
         *outcome = Some(Ok(Ok(OpenedAttemptSource { identity, opened })));
@@ -1025,6 +956,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                 metadata_preparation: self.metadata_preparation.clone(),
                 cancellation: self.cancellation.clone(),
                 runtime: self.runtime.clone(),
+                feedback: Arc::clone(&self.feedback),
                 blocking_io: self.blocking_io.clone(),
             },
         }))
@@ -1096,7 +1028,6 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                 identity,
                 opened: InitializedProductionSource::Deferred(Box::new(DeferredRoundSplitSource {
                     binding,
-                    present_authorized: false,
                     original: opening.take().unwrap(),
                     outcome: None,
                 })),
@@ -1125,8 +1056,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
     fn accept_opened(&mut self, opened: Self::Opened) -> Result<(), DistributedQueryError> {
         match opened {
             InitializedProductionSource::Opened(opened) => {
-                self.sources
-                    .push(opened.into_round_source(Arc::clone(&self.feedback)));
+                self.sources.push(opened);
             }
             InitializedProductionSource::Deferred(deferred) => self.sources.push_deferred(deferred),
         }
@@ -1163,7 +1093,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                 self.initial_dynamic_filter_wait_cap,
                 self.blocking_io.clone(),
             )
-            .with_deferred_sources(deferred, Arc::clone(&self.feedback))
+            .with_deferred_sources(deferred)
         });
         *ready = Some(AttemptReady {
             execution_id: self.execution_id,
@@ -1173,14 +1103,13 @@ impl SerialAttemptInitialization for ProductionInitializationState {
             split_assignment_plan,
             credential_leases: Some(credential_leases),
             closed_split_remainder: None,
-            close_job: None,
-            close_outcome: None,
+            closing_sources: SourceClosing::default(),
         });
         Ok(())
     }
 
-    fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>) {
-        self.sources.close_in(job);
+    fn start_close(&mut self) -> Result<Option<SourceCloseJob>, ElasticPublishRefusal> {
+        self.sources.start_close()
     }
 }
 
@@ -1397,8 +1326,7 @@ pub(crate) struct AttemptReady {
     // controlled final destruction; closing it never drops it on a poller.
     closed_split_remainder: Option<RoundSplitAssignmentPlan>,
     credential_leases: Option<QueryCredentialLeases>,
-    close_job: Option<ConnectorBlockingIoJob<()>>,
-    close_outcome: Option<Result<(), ConnectorBlockingIoError>>,
+    closing_sources: SourceClosing,
 }
 
 impl AttemptReady {
@@ -1417,8 +1345,7 @@ impl AttemptReady {
             split_assignment_plan: Some(plan),
             closed_split_remainder: None,
             credential_leases: None,
-            close_job: None,
-            close_outcome: None,
+            closing_sources: SourceClosing::default(),
         }
     }
 
@@ -1451,7 +1378,7 @@ impl AttemptReady {
     pub(crate) async fn close_empty_split_remainder(
         &mut self,
     ) -> Result<(), StatementBackendHealthFailure> {
-        if self.close_job.is_some()
+        if self.closing_sources.is_running()
             || self
                 .split_assignment_plan
                 .as_ref()
@@ -1470,20 +1397,10 @@ impl AttemptReady {
     }
 
     pub(crate) async fn close(&mut self) -> Result<(), StatementBackendHealthFailure> {
-        if self.close_job.is_none()
-            && let Some(plan) = self.split_assignment_plan.as_mut()
-        {
-            plan.close_in(&mut self.close_job);
-        }
-        if let Some(job) = &mut self.close_job {
-            if self.close_outcome.is_none() {
-                job.finish_in(&mut self.close_outcome).await;
-            }
-            check_source_close(job, self.close_outcome.as_ref().unwrap())?;
-            self.close_job = None;
-            self.close_outcome = None;
-        }
-        Ok(())
+        let plan = self.split_assignment_plan.as_mut();
+        self.closing_sources
+            .run(|| plan.map_or(Ok(None), RoundSplitAssignmentPlan::start_close))
+            .await
     }
 }
 

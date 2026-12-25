@@ -34,6 +34,7 @@ use novarocks_execution_types::{AttemptId, QueryId};
 use novarocks_secret::SecretValue;
 
 use super::*;
+use crate::task_execution::blocking_io::ConnectorIoJob;
 use novarocks_workload_control::{
     CancellationReason, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
 };
@@ -86,6 +87,7 @@ struct Probe {
     child: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     actual_context: Mutex<Option<spi::ConnectorRequestContext>>,
     close_error: Option<novarocks_connector_types::ConnectorError>,
+    first_wait: Duration,
 }
 impl Probe {
     fn release_drop(&self) {
@@ -139,6 +141,9 @@ impl spi::ConnectorMetadataCpuSource for OriginalOpen {
 }
 struct Source(Arc<Probe>);
 impl TypedConnectorSplitSource<Connector> for Source {
+    fn initial_dynamic_filter_wait_request(&self) -> Duration {
+        self.0.first_wait
+    }
     fn next_batch(
         &mut self,
         _: usize,
@@ -502,7 +507,6 @@ struct State {
     execution: QueryExecutionId,
     recipes: std::vec::IntoIter<AttemptSourceRecipe<ProductionSourceRecipe>>,
     sources: OpenRoundSplitSources,
-    feedback: Arc<RuntimeFilterFeedbackState>,
 }
 impl SerialAttemptInitialization for State {
     type Ready = ();
@@ -536,8 +540,7 @@ impl SerialAttemptInitialization for State {
     fn accept_opened(&mut self, opened: Self::Opened) -> Result<(), DistributedQueryError> {
         match opened {
             InitializedProductionSource::Opened(opened) => {
-                self.sources
-                    .push(opened.into_round_source(self.feedback.clone()));
+                self.sources.push(opened);
             }
             InitializedProductionSource::Deferred(opened) => self.sources.push_deferred(opened),
         }
@@ -547,12 +550,21 @@ impl SerialAttemptInitialization for State {
         *ready = Some(());
         Ok(())
     }
-    fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>) {
-        self.sources.close_in(job);
+    fn start_close(&mut self) -> Result<Option<SourceCloseJob>, ElasticPublishRefusal> {
+        self.sources.start_close()
     }
 }
 
 fn prepared_recipe(probe: &Arc<Probe>, plan_node_id: i32) -> RoundSplitSourceRecipe {
+    filtered_recipe(probe, plan_node_id, &[])
+}
+
+/// The scan's one column is constrained by each of these runtime filters.
+fn filtered_recipe(
+    probe: &Arc<Probe>,
+    plan_node_id: i32,
+    filters: &[u32],
+) -> RoundSplitSourceRecipe {
     let template = novarocks_catalog::test_support::test_control_binding_for(
         novarocks_connector_types::CatalogName::parse("opening-test").unwrap(),
         3,
@@ -622,7 +634,11 @@ fn prepared_recipe(probe: &Arc<Probe>, plan_node_id: i32) -> RoundSplitSourceRec
         crate::query_execution::preparation::ConnectorAttemptAccessEntry::for_initializer_test(
             properties, planning, access,
         );
-    RoundSplitSourceRecipe::for_initializer_test(1, plan_node_id, entry)
+    let filters = filters
+        .iter()
+        .map(|filter| (*filter, adapter.wrap_column(Column)))
+        .collect();
+    RoundSplitSourceRecipe::for_initializer_test(1, plan_node_id, filters, entry)
 }
 
 #[test]
@@ -773,13 +789,12 @@ struct FixtureSourceRecipe {
 
 impl FixtureInitializationState {
     fn open_fixture_source(
-        input: &mut Option<AttemptSourceRecipe<FixtureSourceRecipe>>,
-        _: &crate::task_execution::blocking_io::ConnectorSourceCloseResult<'_>,
-    ) -> Option<Result<OpenedAttemptSource<ProtectedCleanup>, DistributedQueryError>> {
+        input: AttemptSourceRecipe<FixtureSourceRecipe>,
+    ) -> Result<OpenedAttemptSource<ProtectedCleanup>, DistributedQueryError> {
         let AttemptSourceRecipe {
             identity,
             mut recipe,
-        } = input.take().expect("one original fixture source recipe");
+        } = input;
         if let Some(started) = recipe.started.take() {
             started.send(()).expect("publish source-open start");
         }
@@ -788,24 +803,10 @@ impl FixtureInitializationState {
         }
         drop(recipe.connector_context.take());
         let identity = recipe.reported_identity.take().unwrap_or(identity);
-        Some(Ok(OpenedAttemptSource {
+        Ok(OpenedAttemptSource {
             identity,
             opened: recipe.cleanup,
-        }))
-    }
-
-    fn close_fixture_sources(
-        accepted: &mut Vec<ProtectedCleanup>,
-        _: &crate::task_execution::blocking_io::ConnectorSourceCloseResult<'_>,
-    ) -> Option<()> {
-        for mut cleanup in accepted.drain(..) {
-            if let Some(closed) = cleanup.closed.take() {
-                closed
-                    .send(())
-                    .expect("publish actual original source close");
-            }
-        }
-        Some(())
+        })
     }
 }
 
@@ -813,9 +814,8 @@ impl SerialAttemptInitialization for FixtureInitializationState {
     type Ready = usize;
     type Recipe = FixtureSourceRecipe;
     type Opened = ProtectedCleanup;
-    type Opening = ConnectorBlockingIoJob<
-        Result<OpenedAttemptSource<ProtectedCleanup>, DistributedQueryError>,
-    >;
+    type Opening =
+        ConnectorIoJob<Result<OpenedAttemptSource<ProtectedCleanup>, DistributedQueryError>>;
 
     fn execution_id(&self) -> QueryExecutionId {
         self.execution_id
@@ -837,7 +837,9 @@ impl SerialAttemptInitialization for FixtureInitializationState {
         recipe: AttemptSourceRecipe<Self::Recipe>,
         supervisor: &ConnectorBlockingIoSupervisor,
     ) -> Self::Opening {
-        supervisor.prepare_split_enumeration(Vec::new(), Some(recipe), Self::open_fixture_source)
+        supervisor
+            .start(&mut Some(recipe), Self::open_fixture_source)
+            .expect("a connector-io thread")
     }
     fn poll_open_in(
         opening: &mut Self::Opening,
@@ -849,17 +851,9 @@ impl SerialAttemptInitialization for FixtureInitializationState {
             >,
         >,
     ) -> std::task::Poll<()> {
-        match opening.poll_progress(cx) {
-            std::task::Poll::Pending => std::task::Poll::Pending,
-            std::task::Poll::Ready(Err(error)) => {
-                *outcome = Some(Err(error));
-                std::task::Poll::Ready(())
-            }
-            std::task::Poll::Ready(Ok(())) => {
-                *outcome = opening.try_take();
-                std::task::Poll::Ready(())
-            }
-        }
+        opening
+            .poll_finish(cx)
+            .map(|finished| *outcome = Some(Ok(finished.expect("the fixture opening returns"))))
     }
 
     fn accept_opened(&mut self, opened: Self::Opened) -> Result<(), DistributedQueryError> {
@@ -873,18 +867,24 @@ impl SerialAttemptInitialization for FixtureInitializationState {
         Ok(())
     }
 
-    fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>) {
-        assert!(job.is_none());
-        if self.accepted.is_empty() {
-            return;
-        }
-        let supervisor = self.accepted[0].supervisor.clone();
-        let accepted = std::mem::take(&mut self.accepted);
-        *job = Some(supervisor.prepare_split_source_close(
-            Vec::new(),
-            accepted,
-            Self::close_fixture_sources,
-        ));
+    fn start_close(&mut self) -> Result<Option<SourceCloseJob>, ElasticPublishRefusal> {
+        let Some(first) = self.accepted.first() else {
+            return Ok(None);
+        };
+        let supervisor = first.supervisor.clone();
+        let mut accepted = Some(std::mem::take(&mut self.accepted));
+        supervisor
+            .start(&mut accepted, |mut accepted| {
+                for closed in accepted
+                    .iter_mut()
+                    .filter_map(|source| source.closed.take())
+                {
+                    closed.send(()).expect("publish the source close");
+                }
+                drop(accepted);
+                None
+            })
+            .map(Some)
     }
 }
 

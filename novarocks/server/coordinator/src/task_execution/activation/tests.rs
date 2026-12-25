@@ -20,20 +20,41 @@
 use super::*;
 use crate::query_execution::{
     attempt_initialization::AttemptReady, lifecycle_plan::QueryCredentialLeases,
-    split_assignment_round::failure_observation_plan_with_close,
+    split_assignment_round::RoundSplitAssignmentPlan,
+};
+use crate::{
+    coordination::writer::splits::SplitSupply,
+    fixtures::{
+        recipe::HoldGate,
+        splits::{ScriptedSource, Splits, owned_source},
+    },
+    query_execution::split_assignment::ScanNodeKey,
 };
 use novarocks_attempt::start::PayloadRef;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use novarocks_query::api::StatementBackendHealthFailure;
 use release::Release;
-use std::{
-    sync::{atomic::Ordering, mpsc},
-    time::Instant,
-};
+use std::time::Instant;
 use tokio::sync::Mutex as AsyncMutex;
 
 fn execution() -> QueryExecutionId {
     QueryExecutionId::new(QueryId::new(41, 42), AttemptId::new(1).unwrap()).unwrap()
+}
+
+/// One opened source and no statement resources.
+fn plan(source: ScriptedSource, data: &CoordinatorDataRuntime) -> RoundSplitAssignmentPlan {
+    let source = owned_source(
+        execution(),
+        ScanNodeKey::new(1, 7),
+        Box::new(source),
+        Splits::new(8).encoder(),
+    );
+    RoundSplitAssignmentPlan::new(
+        Default::default(),
+        vec![source],
+        Duration::ZERO,
+        data.connector_blocking_io().clone(),
+    )
 }
 
 async fn drain(mut data: CoordinatorDataRuntime) {
@@ -46,12 +67,9 @@ async fn drain(mut data: CoordinatorDataRuntime) {
 #[tokio::test]
 async fn dormant_owner_closes_opened_sources_after_activation_panics() {
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
-    let (plan, reads, closes) = failure_observation_plan_with_close(
-        execution(),
-        data.connector_blocking_io().clone(),
-        None,
-        false,
-    );
+    let source = ScriptedSource::new([]);
+    let log = source.log();
+    let plan = plan(source, &data);
     let mut pending = None;
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         pending = Some(AttemptReady::with_open_sources(execution(), plan));
@@ -60,8 +78,7 @@ async fn dormant_owner_closes_opened_sources_after_activation_panics() {
     assert!(result.is_err());
     let mut original = pending.take().unwrap();
     original.close().await.unwrap();
-    assert_eq!(reads.load(Ordering::SeqCst), 0);
-    assert_eq!(closes.load(Ordering::SeqCst), 1);
+    assert_eq!(log.counts(), (0, 1, 1));
     drop(original);
     drain(data).await;
 }
@@ -69,34 +86,29 @@ async fn dormant_owner_closes_opened_sources_after_activation_panics() {
 #[tokio::test]
 async fn release_awaits_dormant_split_before_dropping_captures_and_waits_for_node_settlement() {
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
-    let (tx, rx) = mpsc::channel();
-    let (plan, reads, closes) = failure_observation_plan_with_close(
+    let gate = Arc::<HoldGate>::default();
+    let _release = gate.release_guard();
+    let mut source = ScriptedSource::new([]);
+    source.close_gate = Some(gate.clone());
+    let log = source.log();
+    let split = SplitSupply::prepare(
         execution(),
-        data.connector_blocking_io().clone(),
-        Some(rx),
-        false,
-    );
-    let split = SplitPump::prepare(
-        PayloadRef(NonZeroU64::MIN),
-        execution(),
-        plan,
+        plan(source, &data),
         Default::default(),
-        data.clone(),
-        Arc::default(),
-    )
-    .unwrap();
+        &data,
+        (PayloadRef(NonZeroU64::MIN), Arc::default()),
+    );
     let credentials = QueryCredentialLeases::empty().into_storage();
     let observed = Arc::downgrade(&credentials);
     let mut inputs = ReleaseInputs::default();
     inputs.originals.credentials = Some(credentials);
-    inputs.split = Some(split);
     let inputs = Arc::new(AsyncMutex::new(inputs));
     let exit = ResourceExit::new();
     let mut progress = Release::default();
     assert!(progress.begin());
-    let job = tokio::spawn(ReleaseInputs::run(inputs.clone()));
+    let job = tokio::spawn(ReleaseInputs::run(inputs.clone(), Some(split)));
     tokio::time::timeout(Duration::from_secs(3), async {
-        while closes.load(Ordering::SeqCst) == 0 {
+        while !gate.entered() {
             tokio::task::yield_now().await;
         }
     })
@@ -104,12 +116,10 @@ async fn release_awaits_dormant_split_before_dropping_captures_and_waits_for_nod
     .unwrap();
     assert!(!job.is_finished());
     assert!(observed.upgrade().is_some());
-    tx.send(()).unwrap();
+    gate.release();
     let report = job.await.unwrap();
-    assert!(report.close_error.is_none());
     assert!(report.health.is_ok());
-    assert_eq!(reads.load(Ordering::SeqCst), 0);
-    assert_eq!(closes.load(Ordering::SeqCst), 1);
+    assert_eq!(log.counts(), (0, 1, 1));
     assert!(observed.upgrade().is_none());
     progress.joined(&exit, report.health);
     assert!(futures::poll!(Box::pin(exit.wait())).is_pending());
@@ -129,13 +139,10 @@ async fn release_panic_leaves_remaining_originals_after_the_exit_error() {
     let exit = ResourceExit::new();
     let mut progress = Release::default();
     assert!(progress.begin());
-    let job = tokio::spawn(ReleaseInputs::close_and_release(
-        slot.clone(),
-        |originals| {
-            drop(originals.inputs.take());
-            panic!("original destructor panicked");
-        },
-    ));
+    let job = tokio::spawn(ReleaseInputs::release_with(slot.clone(), |originals| {
+        drop(originals.inputs.take());
+        panic!("original destructor panicked");
+    }));
     let Err(failure) = job.await else {
         panic!("release must fail")
     };

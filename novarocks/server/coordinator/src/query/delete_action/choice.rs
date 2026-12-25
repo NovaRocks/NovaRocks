@@ -231,7 +231,7 @@ impl DeleteChoice {
                 let mut completed = None;
                 let _ = job.take_completed_value_in(&mut completed);
                 let closed = if job.actual_exit_observed() {
-                    !job.source_drop_unproven() && !job.input_or_value_retained()
+                    !job.input_or_value_retained()
                 } else {
                     job.withdraw_unpublished()
                 };

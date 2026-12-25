@@ -15,13 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Scans 1 and 2 over several targets behind one controlled port.
-use std::collections::BTreeMap;
+//! Scans 1 and 2 over several targets. Each test decides which verdicts and
+//! which queue snapshots the scheduler sees.
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use super::super::*;
 pub(super) use crate::fixtures::splits::*;
-use novarocks_execution_types::AttemptId;
+use crate::query_execution::split_assignment::installed_test_progress;
+use novarocks_attempt::split_delivery::AcceptedPlanNode;
+use novarocks_execution_types::{AttemptId, SplitProgress, TaskId, TaskIdentity};
 
 pub(super) fn scan(node: i32) -> ScanNodeKey {
     ScanNodeKey::new(FragmentId::from(1u32), node)
@@ -38,11 +41,133 @@ pub(super) fn query(low: i64) -> QueryExecutionId {
     QueryExecutionId::new(QueryId::new(1, low), AttemptId::new(1).unwrap()).unwrap()
 }
 
+pub(super) enum Answer {
+    NoDemand,
+    Reject,
+    Malformed,
+    Finished,
+}
+
+/// What the backends hold and what they were sent.
+#[derive(Default)]
+pub(super) struct Targets {
+    sent: Vec<(usize, Sent)>,
+    unanswered: BTreeMap<usize, Sent>,
+    held: BTreeSet<usize>,
+    answers: BTreeMap<usize, Answer>,
+    progress: BTreeMap<usize, TaskSplitSnapshot>,
+}
+
+impl Targets {
+    /// Installed targets with empty queues for these scans.
+    fn installed(targets: usize, scans: &[i32], operation_limit: usize) -> Self {
+        let mut all = Self::default();
+        for target in 0..targets {
+            let mut progress = installed_test_progress(scans[0]);
+            progress.task = TaskIdentity::new(
+                progress.task.query_execution_id(),
+                progress.task.stage_id(),
+                TaskId::new(target as u32 + 1).unwrap(),
+                progress.task.worker_process_id(),
+            );
+            progress.operation_limit = operation_limit;
+            progress.queues = scans
+                .iter()
+                .map(|node| installed_test_progress(*node).queues[0])
+                .collect();
+            all.install(target, progress);
+        }
+        all
+    }
+
+    /// Withholds this target's verdicts.
+    pub(super) fn hold(&mut self, target: usize) {
+        self.held.insert(target);
+    }
+
+    pub(super) fn release(&mut self, target: usize) {
+        self.held.remove(&target);
+    }
+
+    pub(super) fn answer(&mut self, target: usize, answer: Answer) {
+        self.answers.insert(target, answer);
+    }
+
+    pub(super) fn uninstall(&mut self, target: usize) -> TaskSplitSnapshot {
+        self.progress.remove(&target).expect("installed target")
+    }
+
+    pub(super) fn install(&mut self, target: usize, progress: TaskSplitSnapshot) {
+        self.progress.insert(target, progress);
+    }
+
+    pub(super) fn change(&mut self, target: usize, f: impl FnOnce(&mut TaskSplitSnapshot)) {
+        f(self.progress.get_mut(&target).expect("installed target"));
+    }
+
+    pub(super) fn queue(&mut self, target: usize, node: i32, f: impl FnOnce(&mut SplitProgress)) {
+        self.change(target, |progress| {
+            let queue = Arc::make_mut(&mut progress.queues)
+                .iter_mut()
+                .find(|queue| queue.plan_node_id.get() == node)
+                .unwrap();
+            f(queue);
+        });
+    }
+
+    /// The target reports everything through `sequence` received and dequeued.
+    pub(super) fn dequeue(&mut self, target: usize, node: i32, sequence: u64) {
+        self.queue(target, node, |queue| {
+            queue.received_through = queue.received_through.max(Some(sequence));
+            queue.dequeued_through = Some(sequence);
+        });
+    }
+
+    pub(super) fn sent(&self, target: usize) -> Vec<Sent> {
+        self.sent
+            .iter()
+            .filter(|(to, _)| *to == target)
+            .map(|(_, sent)| sent.clone())
+            .collect()
+    }
+
+    /// The sizes this target received for one scan, in order.
+    pub(super) fn received(&self, target: usize, node: i32) -> Vec<u64> {
+        self.sent(target)
+            .into_iter()
+            .filter(|sent| sent.node == node)
+            .flat_map(|sent| sent.sizes)
+            .collect()
+    }
+
+    fn verdict(&mut self, target: usize, sent: &Sent) -> SplitDeliverySettlement {
+        let answer = self.answers.remove(&target);
+        match answer {
+            None | Some(Answer::NoDemand) => SplitDeliverySettlement::Accepted(AcceptedPlanNode {
+                plan_node_id: sent.node,
+                accepted_through_sequence: sent.sequences.last().copied().unwrap_or(0),
+                no_more_splits: sent.sealed,
+                no_demand: answer.is_some(),
+            }),
+            Some(Answer::Reject) => SplitDeliverySettlement::Rejected {
+                reason: "split_sequence_gap".into(),
+                detail: "expected 1, received 2".into(),
+            },
+            Some(Answer::Malformed) => {
+                SplitDeliverySettlement::Local("malformed original acknowledgement".into())
+            }
+            Some(Answer::Finished) => {
+                SplitDeliverySettlement::DestinationFinished("task already finished".into())
+            }
+        }
+    }
+}
+
 /// Scans 1 and 2 read on every target. All targets are installed with empty
 /// queues unless a test says otherwise.
 pub(super) struct Bench {
     pub(super) scheduler: SplitAssignmentScheduler,
-    pub(super) port: Arc<Port>,
+    pub(super) targets: Targets,
     pub(super) splits: Splits,
 }
 
@@ -63,19 +188,16 @@ impl Bench {
         operation_limit: usize,
     ) -> Self {
         let splits = Splits::new(body);
-        let port = Port::installed(targets, &[1, 2], operation_limit);
         let all: Vec<_> = (0..targets).map(target).collect();
         let encoder = splits.encoder();
         let scheduler = SplitAssignmentScheduler::new(
             execution,
-            port.clone(),
             BTreeMap::from([(scan(1), all.clone()), (scan(2), all)]),
             BTreeMap::from([(scan(1), encoder.clone()), (scan(2), encoder)]),
-            SplitAssignmentStop::default(),
         );
         Self {
             scheduler,
-            port,
+            targets: Targets::installed(targets, &[1, 2], operation_limit),
             splits,
         }
     }
@@ -84,21 +206,60 @@ impl Bench {
     pub(super) fn give(&mut self, node: i32, splits: &[(u64, u64)], ended: bool) {
         let splits = splits
             .iter()
-            .map(|&(weight, bytes)| Split::new(self.splits.split(weight, bytes)))
+            .map(|&(weight, bytes)| self.splits.measured(weight, bytes))
             .collect();
         self.scheduler
             .accept_batch(scan(node), splits, ended)
             .unwrap();
     }
 
+    /// Passes on every verdict and snapshot that is not withheld, then places
+    /// and sends. Returns whether a verdict arrived or an update left.
+    pub(super) fn drive(&mut self) -> Result<bool, SplitAssignmentSchedulerError> {
+        let mut moved = false;
+        let answered: Vec<_> = self
+            .targets
+            .unanswered
+            .keys()
+            .copied()
+            .filter(|index| !self.targets.held.contains(index))
+            .collect();
+        for index in answered {
+            let sent = self.targets.unanswered.remove(&index).unwrap();
+            let verdict = self.targets.verdict(index, &sent);
+            self.scheduler.settle(&target(index), verdict)?;
+            moved = true;
+        }
+        for (index, progress) in &self.targets.progress {
+            self.scheduler.adopt(&target(*index), progress)?;
+        }
+        for update in self.scheduler.advance()? {
+            let index = update.task().task_id().get() as usize - 1;
+            let sent = Sent::of(&update);
+            let earlier = self.targets.unanswered.insert(index, sent.clone());
+            assert!(earlier.is_none(), "one unsettled update for each task");
+            self.targets.sent.push((index, sent));
+            moved = true;
+        }
+        Ok(moved)
+    }
+
     /// Runs rounds until one moves nothing.
     pub(super) fn settle(&mut self) {
         for _ in 0..64 {
-            if !self.scheduler.drive_delivery().unwrap() {
+            if !self.drive().unwrap() {
                 return;
             }
         }
         panic!("the scheduler never came to rest")
+    }
+
+    /// Whether some task still has an unsettled update.
+    pub(super) fn is_waiting(&self) -> bool {
+        self.scheduler
+            .tasks
+            .values()
+            .any(|task| task.in_flight.is_some())
     }
 
     pub(super) fn suffix(&self, node: i32) -> usize {

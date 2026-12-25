@@ -19,7 +19,43 @@
 use crate::error::TaskExecutionError;
 use crate::input::{AckPayload, OperationReply, UpdateAdmission};
 use crate::operation::{CoordinatorAction, coordinator_action};
-use novarocks_execution_types::{SplitSequence, TaskDomainReceipt, TaskIdentity};
+use crate::start::PayloadRef;
+use novarocks_execution_types::{
+    MaxWait, PlanNodeId, SplitOffer, SplitProgressSnapshot, SplitSequence, TaskDomainReceipt,
+    TaskIdentity, TaskStatusVersion,
+};
+
+/// One frozen split update for one Task. A Task holds at most one of these
+/// until its [`SplitOutcome`].
+#[derive(Clone, Copy, Debug)]
+pub struct SplitSubmission {
+    pub task: TaskIdentity,
+    pub node: PlanNodeId,
+    pub offer: SplitOffer,
+    pub payload: PayloadRef,
+    pub queued_bytes: usize,
+}
+
+/// The single final verdict of a submission. No later send can read its
+/// payload, so the host may release it.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct SplitOutcome {
+    pub task: TaskIdentity,
+    pub payload: PayloadRef,
+    pub settlement: SplitDeliverySettlement,
+}
+
+/// The latest accepted queue facts of one installed or finished Task. The
+/// operation limit is net of the response limit field.
+#[derive(Clone, Debug)]
+pub struct TaskSplitSnapshot {
+    pub task: TaskIdentity,
+    pub version: TaskStatusVersion,
+    pub queues: SplitProgressSnapshot,
+    pub terminal: bool,
+    pub operation_limit: usize,
+    pub update_wait: MaxWait,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AcceptedPlanNode {

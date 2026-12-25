@@ -26,11 +26,13 @@ mod cores;
 mod exits;
 mod logical;
 mod run;
+pub(super) mod split_turn;
+pub(crate) mod splits;
 pub(super) use run::{Execution, Registry, run};
 mod tails;
 
 use super::{
-    jobs::{AttemptJob, JobKey, Request, Running, StatementJob, Work},
+    jobs::{AttemptJob, JobKey, Request, Running, SplitJobId, SplitJobKind, StatementJob, Work},
     message::{Applied, Inbox, Message, Readiness},
 };
 use crate::{
@@ -89,6 +91,7 @@ pub(super) struct Output {
 pub(super) struct Jobs {
     pub(super) statement: BTreeMap<LogicalActionId, Running<StatementJob>>,
     pub(super) attempt: BTreeMap<AttemptActionId, Running<AttemptJob>>,
+    pub(super) split: BTreeMap<SplitJobId, Running<SplitJobKind>>,
     pub(super) sends: BTreeMap<AttemptActionId, SendState>,
     pub(super) exits: VecDeque<JobExit<JobKey, ()>>,
     pub(super) release: Option<Box<ReleaseReport>>,
@@ -200,7 +203,11 @@ impl Writer {
     pub(super) fn next_deadline(&self) -> Option<MonotonicInstant> {
         let logical = self.logical.as_ref()?.next_deadline();
         let attempt = self.active.as_ref().and_then(|a| a.core.next_deadline());
-        logical.into_iter().chain(attempt).min()
+        let first_wait = self
+            .active
+            .as_ref()
+            .and_then(|a| a.split.as_ref()?.next_deadline());
+        logical.into_iter().chain(attempt).chain(first_wait).min()
     }
 
     pub(super) fn step(&mut self, now: MonotonicInstant, close: Option<RegistryClose>) -> Result {
@@ -221,6 +228,9 @@ impl Writer {
                     Action::Attempt(effect) => self.attempt_action(effect)?,
                 }
             }
+            if let Some(mut splits) = self.split_turn() {
+                splits.step()?;
+            }
             self.release_if_ready()?;
             if !self.attempt_dirty && self.actions.is_empty() {
                 return Ok(());
@@ -240,9 +250,9 @@ impl Writer {
             return Ok(());
         }
         self.stopped = true;
-        if let Some(active) = &self.active {
-            if let Some(split) = &active.split {
-                split.request_stop();
+        if let Some(active) = &mut self.active {
+            if let Some(splits) = &mut active.split {
+                splits.stop();
             }
             if let Some(filters) = &active.filters {
                 filters.close();
@@ -270,6 +280,7 @@ impl Writer {
         for id in pending {
             self.skip_send(id)?;
         }
+        split_turn::withdraw_queued(&mut self.output.jobs);
         Ok(())
     }
 
@@ -299,7 +310,7 @@ impl Writer {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 #[cfg(test)]
 use super::supervision::probe::{Fault, Step};

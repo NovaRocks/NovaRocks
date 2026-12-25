@@ -19,9 +19,6 @@
 
 use std::sync::Arc;
 
-#[cfg(test)]
-use std::sync::atomic::{AtomicUsize, Ordering};
-
 /// Wakes the owner when an original input or result becomes ready.
 pub trait StatusIntakeWake: std::fmt::Debug + Send + Sync {
     fn wake(&self);
@@ -68,27 +65,5 @@ impl NotifyWake {
 impl StatusIntakeWake for NotifyWake {
     fn wake(&self) {
         self.0.notify_one();
-    }
-}
-
-/// Counts wakes instead of parking anything.
-///
-/// It exists so a test can assert that a callback woke the runner exactly
-/// once per publish without waiting on a task scheduler.
-#[derive(Debug, Default)]
-#[cfg(test)]
-pub struct CountingWake(AtomicUsize);
-
-#[cfg(test)]
-impl CountingWake {
-    pub fn count(&self) -> usize {
-        self.0.load(Ordering::Acquire)
-    }
-}
-
-#[cfg(test)]
-impl StatusIntakeWake for CountingWake {
-    fn wake(&self) {
-        self.0.fetch_add(1, Ordering::AcqRel);
     }
 }

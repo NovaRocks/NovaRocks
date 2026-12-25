@@ -22,6 +22,9 @@
 //! sent to and sealed independently, with at most one update in flight each.
 //! Every admitted task — including one that receives no work at all — is told
 //! no-more-splits so it can finish.
+//!
+//! The writer owns the scheduler. It passes in verdicts and queue facts and
+//! submits the updates that come back.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::fmt;
@@ -29,23 +32,27 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::query_execution::artifact::FragmentId;
+use novarocks_attempt::split_delivery::{SplitDeliverySettlement, TaskSplitSnapshot};
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::QueryId;
-use novarocks_rpc_codec::connector_read::{
-    ConnectorReadCodecError, ConnectorReadEncoder, quote_target,
-};
+use novarocks_rpc_codec::connector_read::{ConnectorReadCodecError, quote_target};
 use novarocks_rpc_codec::lifecycle::QueryExecutionId;
 
 use novarocks_connector_api::connector::ConnectorReadWireEncoder;
 
 use super::super::connector_domain::{
-    PlanNodeAssignmentState, Split, SplitAssignmentError, TaskSplitAssignment,
+    MeasuredSplit, PlanNodeAssignmentState, SplitAssignmentError, SplitUpdateSource,
 };
-use super::transport::{TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransport};
+
+#[cfg(novarocks_dev_controls)]
+use super::window::{WindowDecision, WindowObserver, WindowSend};
 
 mod target;
 
 use target::{Seal, TargetScan};
+
+/// Splits nobody will send any more, in the containers they were held in.
+pub(crate) type DiscardedSplits = Vec<VecDeque<MeasuredSplit>>;
 
 /// Which scan of a plan a split source, its admitted tasks and its encoder
 /// belong to.
@@ -69,6 +76,11 @@ impl ScanNodeKey {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) const fn fragment_id(&self) -> FragmentId {
+        self.fragment_id
+    }
+
     /// The node id this scan carries inside its own fragment, which is what a
     /// task update names.
     pub(crate) const fn plan_node_id(&self) -> i32 {
@@ -86,8 +98,8 @@ impl fmt::Display for ScanNodeKey {
     }
 }
 
-/// The one round-owned stop authority. Its atomic keeps every event-driven
-/// owner on the same monotonic stop fact without adding a blocking waiter.
+/// Tells the jobs of one execution that its split assignment stopped. A job
+/// that sees it closes its source instead of asking for more splits.
 #[derive(Clone, Default)]
 pub(crate) struct SplitAssignmentStop {
     stopped: Arc<AtomicBool>,
@@ -112,8 +124,6 @@ pub(crate) struct AssignmentTarget {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum SplitAssignmentSchedulerError {
-    /// The scheduler was closed; a caller must not keep assigning.
-    Closed,
     DeferredOpen {
         scan: ScanNodeKey,
         cause: crate::query_execution::contract::DistributedQueryError,
@@ -180,7 +190,6 @@ impl fmt::Display for SplitAssignmentSchedulerError {
                 detail.as_str()
             ),
             Self::Executor(cause) => write!(formatter, "split executor: {cause}"),
-            Self::Closed => formatter.write_str("split assignment scheduler is closed"),
             Self::NoAdmittedTask { scan } => write!(
                 formatter,
                 "scan at {scan} has no admitted task to receive splits"
@@ -268,7 +277,7 @@ struct ScanAssignment {
     /// Admitted tasks, frozen before the first round.
     targets: Vec<AssignmentTarget>,
     /// Enumerated splits that no target had room for yet.
-    suffix: VecDeque<Split>,
+    suffix: VecDeque<MeasuredSplit>,
     /// The source is exhausted and its close succeeded.
     source_ended: bool,
     /// Where the search for the lightest target starts, so ties rotate.
@@ -282,7 +291,6 @@ impl ScanAssignment {
 }
 
 struct InFlight {
-    ticket: TaskUpdateTicket,
     scan: ScanNodeKey,
     sealed: bool,
 }
@@ -300,21 +308,21 @@ struct TaskSplitState {
 }
 
 impl TaskSplitState {
-    fn retire(&mut self, scan: ScanNodeKey) {
+    fn retire(&mut self, scan: ScanNodeKey, discarded: &mut DiscardedSplits) {
         let state = self.scans.get_mut(&scan).expect("frozen target scan");
-        self.outstanding_weight -= state.retire();
+        self.outstanding_weight -= state.retire(discarded);
     }
 
-    fn retire_all(&mut self) {
+    fn retire_all(&mut self, discarded: &mut DiscardedSplits) {
         for state in self.scans.values_mut() {
-            self.outstanding_weight -= state.retire();
+            self.outstanding_weight -= state.retire(discarded);
         }
     }
 
     fn place(
         &mut self,
         scan: ScanNodeKey,
-        split: Split,
+        split: MeasuredSplit,
     ) -> Result<&mut TargetScan, SplitAssignmentSchedulerError> {
         let state = self.scans.get_mut(&scan).expect("frozen target scan");
         self.outstanding_weight += state.place(split)?;
@@ -347,21 +355,19 @@ impl TaskSplitState {
 /// The coordinator-side scheduler for one execution round.
 pub(crate) struct SplitAssignmentScheduler {
     execution_id: QueryExecutionId,
-    transport: Arc<dyn TaskUpdateTransport>,
     scans: BTreeMap<ScanNodeKey, ScanAssignment>,
     tasks: BTreeMap<AssignmentTarget, TaskSplitState>,
     encoders: BTreeMap<ScanNodeKey, Arc<dyn ConnectorReadWireEncoder>>,
-    closed: bool,
-    stop: SplitAssignmentStop,
+    discarded: DiscardedSplits,
+    #[cfg(novarocks_dev_controls)]
+    window: Option<WindowObserver>,
 }
 
 impl SplitAssignmentScheduler {
     pub(crate) fn new(
         execution_id: QueryExecutionId,
-        transport: Arc<dyn TaskUpdateTransport>,
         targets: BTreeMap<ScanNodeKey, Vec<AssignmentTarget>>,
         encoders: BTreeMap<ScanNodeKey, Arc<dyn ConnectorReadWireEncoder>>,
-        stop: SplitAssignmentStop,
     ) -> Self {
         let mut tasks = BTreeMap::<_, TaskSplitState>::new();
         for (scan, targets) in &targets {
@@ -387,13 +393,18 @@ impl SplitAssignmentScheduler {
             .collect();
         Self {
             execution_id,
-            transport,
             scans,
             tasks,
             encoders,
-            closed: false,
-            stop,
+            discarded: Vec::new(),
+            #[cfg(novarocks_dev_controls)]
+            window: None,
         }
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn observe_windows(&mut self, observer: Option<WindowObserver>) {
+        self.window = observer;
     }
 
     fn target_scans(&self, scan: ScanNodeKey) -> impl Iterator<Item = &TargetScan> {
@@ -404,26 +415,9 @@ impl SplitAssignmentScheduler {
             .map(move |target| &self.tasks[target].scans[&scan])
     }
 
-    /// Whether an update is in flight or a scan still holds something to place,
-    /// send or seal. A source that is merely quiet does not count.
-    pub(crate) fn delivery_in_progress(&self) -> bool {
-        self.tasks.values().any(|task| task.in_flight.is_some())
-            || self.scans.keys().any(|scan| self.has_undelivered(*scan))
-    }
-
-    fn has_undelivered(&self, scan: ScanNodeKey) -> bool {
-        let Some(assignment) = self.scans.get(&scan) else {
-            return false;
-        };
-        !assignment.suffix.is_empty()
-            || self
-                .target_scans(scan)
-                .any(|state| !state.pending().is_empty())
-            || (assignment.source_ended && !self.is_terminal_for(scan))
-    }
-
     /// Whether every target of this scan confirmed its seal or stopped needing
-    /// the scan, so there is nothing left to pump.
+    /// the scan.
+    #[cfg(test)]
     pub(crate) fn is_terminal_for(&self, scan: ScanNodeKey) -> bool {
         self.scans
             .get(&scan)
@@ -450,19 +444,6 @@ impl SplitAssignmentScheduler {
                 .is_none_or(|assignment| assignment.suffix.is_empty() && !assignment.source_ended)
     }
 
-    pub(crate) fn install_deferred_encoder(
-        &mut self,
-        scan: ScanNodeKey,
-        encoder: Arc<dyn ConnectorReadWireEncoder>,
-    ) {
-        assert!(
-            self.scans
-                .get(&scan)
-                .is_some_and(|assignment| !assignment.targets.is_empty())
-        );
-        assert!(self.encoders.insert(scan, encoder).is_none());
-    }
-
     pub(crate) fn start_empty_scope_delivery(
         &mut self,
         scan: ScanNodeKey,
@@ -485,12 +466,9 @@ impl SplitAssignmentScheduler {
     pub(crate) fn accept_batch(
         &mut self,
         scan: ScanNodeKey,
-        splits: Vec<Split>,
+        splits: Vec<MeasuredSplit>,
         source_ended: bool,
     ) -> Result<(), SplitAssignmentSchedulerError> {
-        if self.closed {
-            return Err(SplitAssignmentSchedulerError::Closed);
-        }
         let assignment = self
             .scans
             .get_mut(&scan)
@@ -507,179 +485,174 @@ impl SplitAssignmentScheduler {
         Ok(())
     }
 
-    /// Runs one round without blocking and reports whether anything moved.
-    ///
-    /// Accepted progress matters even when nothing is outstanding: it frees
-    /// window space and reveals targets that stopped needing a scan.
-    pub(crate) fn drive_delivery(&mut self) -> Result<bool, SplitAssignmentSchedulerError> {
-        if self.closed || self.stop.is_stopped() {
-            return Err(SplitAssignmentSchedulerError::Closed);
-        }
-        let settled = self.settle_updates()?;
-        let progressed = self.adopt_progress()?;
-        let placed = self.place_suffixes()?;
-        let sent = self.send_updates()?;
+    /// Places what the scans hold and returns the updates to submit, at most
+    /// one for each task without an unsettled update.
+    pub(crate) fn advance(
+        &mut self,
+    ) -> Result<Vec<Arc<SplitUpdateSource>>, SplitAssignmentSchedulerError> {
+        self.place_suffixes()?;
+        let updates = self.issue_updates()?;
         #[cfg(novarocks_dev_controls)]
         self.report_pauses();
-        Ok(settled || progressed || placed || sent)
+        Ok(updates)
     }
 
-    fn settle_updates(&mut self) -> Result<bool, SplitAssignmentSchedulerError> {
-        let mut changed = false;
-        for (target, task) in &mut self.tasks {
-            // The attempt still owns an unsettled update. Its submission may be
-            // queued or backing off before any RPC is active.
-            let Some(outcome) = task
-                .in_flight
-                .as_ref()
-                .and_then(|update| self.transport.poll(update.ticket, &self.stop))
-            else {
+    /// Applies the final verdict of this task's one submitted update.
+    pub(crate) fn settle(
+        &mut self,
+        target: &AssignmentTarget,
+        settlement: SplitDeliverySettlement,
+    ) -> Result<(), SplitAssignmentSchedulerError> {
+        let task = self.tasks.get_mut(target).expect("frozen target");
+        let update = task.in_flight.take().expect("the submitted update");
+        match settlement {
+            SplitDeliverySettlement::Accepted(answer) if answer.no_demand => {
+                task.retire(update.scan, &mut self.discarded);
+            }
+            SplitDeliverySettlement::Accepted(_) => {
+                if update.sealed {
+                    task.scans
+                        .get_mut(&update.scan)
+                        .expect("frozen target scan")
+                        .seal = Seal::Confirmed;
+                }
+            }
+            SplitDeliverySettlement::Rejected { reason, detail } => {
+                return Err(SplitAssignmentSchedulerError::Rejected {
+                    target: target.clone(),
+                    reason,
+                    detail,
+                });
+            }
+            SplitDeliverySettlement::DestinationFinished(detail) => {
+                tracing::debug!(
+                    target = ?target,
+                    detail = %detail,
+                    "split delivery stopped for a destination that already finished"
+                );
+                task.retire_all(&mut self.discarded);
+            }
+            SplitDeliverySettlement::Local(detail) => {
+                return Err(SplitAssignmentSchedulerError::Transport {
+                    target: target.clone(),
+                    detail,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Adopts one task's latest queue facts. They free window space and reveal
+    /// scans the task stopped needing, even when nothing is outstanding.
+    pub(crate) fn adopt(
+        &mut self,
+        target: &AssignmentTarget,
+        progress: &TaskSplitSnapshot,
+    ) -> Result<(), SplitAssignmentSchedulerError> {
+        #[cfg(novarocks_dev_controls)]
+        if let Some(window) = &self.window {
+            window.adopted(progress);
+        }
+        let Some(task) = self.tasks.get_mut(target) else {
+            return Ok(());
+        };
+        if progress.terminal {
+            task.retire_all(&mut self.discarded);
+            return Ok(());
+        }
+        for (scan, state) in &mut task.scans {
+            if !state.is_needed() {
                 continue;
+            }
+            let queue = *progress
+                .queues
+                .iter()
+                .find(|queue| queue.plan_node_id.get() == scan.plan_node_id())
+                .ok_or_else(|| SplitAssignmentSchedulerError::SplitSource {
+                    scan: Some(*scan),
+                    detail: "installed split target omitted a bound scan node".into(),
+                })?;
+            task.outstanding_weight -= if queue.closed {
+                state.retire(&mut self.discarded)
+            } else {
+                state.release_through(queue.dequeued_through)
             };
-            let update = task.in_flight.take().expect("the polled update");
-            changed = true;
-            match outcome {
-                Ok(TaskUpdateOutcome::Accepted(answer)) if answer.no_demand => {
-                    task.retire(update.scan);
-                }
-                Ok(TaskUpdateOutcome::Accepted(_)) => {
-                    if update.sealed {
-                        task.scans
-                            .get_mut(&update.scan)
-                            .expect("frozen target scan")
-                            .seal = Seal::Confirmed;
-                    }
-                }
-                Ok(TaskUpdateOutcome::Rejected { reason, detail }) => {
-                    return Err(SplitAssignmentSchedulerError::Rejected {
-                        target: target.clone(),
-                        reason,
-                        detail,
-                    });
-                }
-                Ok(TaskUpdateOutcome::DestinationFinished { detail }) => {
-                    tracing::debug!(
-                        target = ?target,
-                        detail = %detail,
-                        "split delivery stopped for a destination that already finished"
-                    );
-                    task.retire_all();
-                }
-                Err(error) => {
-                    return Err(SplitAssignmentSchedulerError::Transport {
-                        target: target.clone(),
-                        detail: error.detail().to_owned(),
-                    });
-                }
-            }
+            state.latest = Some((progress.clone(), queue));
         }
-        Ok(changed)
-    }
-
-    fn adopt_progress(&mut self) -> Result<bool, SplitAssignmentSchedulerError> {
-        let mut changed = false;
-        for (target, task) in &mut self.tasks {
-            let mut finished = false;
-            for (scan, state) in &mut task.scans {
-                if !state.is_needed() {
-                    continue;
-                }
-                let node = scan.plan_node_id();
-                let Some(progress) = self.transport.progress(target, node) else {
-                    continue;
-                };
-                if progress.terminal {
-                    finished = true;
-                    break;
-                }
-                let queue = *progress
-                    .queues
-                    .iter()
-                    .find(|queue| queue.plan_node_id.get() == node)
-                    .ok_or_else(|| SplitAssignmentSchedulerError::SplitSource {
-                        scan: Some(*scan),
-                        detail: "installed split target omitted a bound scan node".into(),
-                    })?;
-                let released = if queue.closed {
-                    changed = true;
-                    state.retire()
-                } else {
-                    state.release_through(queue.dequeued_through)
-                };
-                changed |= released > 0;
-                task.outstanding_weight -= released;
-                state.latest = Some((progress, queue));
-            }
-            if finished {
-                task.retire_all();
-                changed = true;
-            }
-        }
-        Ok(changed)
+        Ok(())
     }
 
     /// Gives each split of every suffix to the target with the least
     /// outstanding weight among those with room. A target whose update is
     /// unacknowledged stays eligible: the query needs it to finish anyway.
-    fn place_suffixes(&mut self) -> Result<bool, SplitAssignmentSchedulerError> {
-        let mut changed = false;
+    fn place_suffixes(&mut self) -> Result<(), SplitAssignmentSchedulerError> {
         for (scan, assignment) in &mut self.scans {
             if assignment.suffix.is_empty() {
                 continue;
             }
             let count = assignment.targets.len();
-            if !assignment
-                .targets
-                .iter()
-                .any(|target| self.tasks[target].scans[scan].is_needed())
-            {
-                assignment.suffix.clear();
-                changed = true;
+            let mut needed = false;
+            // Placement only changes the entry it picks, so the weights are
+            // read once here instead of once per split.
+            let mut candidates = Vec::with_capacity(count);
+            for (index, target) in assignment.targets.iter().enumerate() {
+                let task = &self.tasks[target];
+                let state = &task.scans[scan];
+                needed |= state.is_needed();
+                if state.is_needed() && state.has_room() {
+                    candidates.push((task.outstanding_weight, index));
+                }
+            }
+            if !needed {
+                self.discarded.push(std::mem::take(&mut assignment.suffix));
                 continue;
             }
             while !assignment.suffix.is_empty() {
-                let lightest = (0..count)
-                    .map(|offset| (assignment.next_target + offset) % count)
-                    .filter_map(|index| {
-                        let task = &self.tasks[&assignment.targets[index]];
-                        let state = &task.scans[scan];
-                        (state.is_needed() && state.has_room())
-                            .then_some((task.outstanding_weight, index))
-                    })
-                    // The first of equal weights wins, which rotates ties.
-                    .min_by_key(|(weight, _)| *weight);
-                let Some((_, index)) = lightest else {
+                let next = assignment.next_target;
+                let lightest = candidates
+                    .iter()
+                    .enumerate()
+                    // Equal weights go to the first one at or after the start.
+                    .min_by_key(|(_, (weight, index))| (*weight, *index < next, *index))
+                    .map(|(position, _)| position);
+                let Some(position) = lightest else {
                     break;
                 };
+                let index = candidates[position].1;
                 let split = assignment.suffix.pop_front().expect("nonempty suffix");
-                let state = self
+                let task = self
                     .tasks
                     .get_mut(&assignment.targets[index])
-                    .expect("frozen target")
-                    .place(*scan, split)?;
+                    .expect("frozen target");
+                let state = task.place(*scan, split)?;
                 #[cfg(novarocks_dev_controls)]
                 if std::mem::take(&mut state.pause_reported) {
                     observe_wait(
-                        &*self.transport,
+                        self.window.as_ref(),
                         novarocks_observation_markers::TASK_SPLIT_WINDOW_RESUME,
                         state,
                         assignment.suffix.len(),
                     );
                 }
-                #[cfg(not(novarocks_dev_controls))]
-                let _ = state;
+                if state.has_room() {
+                    candidates[position].0 = task.outstanding_weight;
+                } else {
+                    candidates.swap_remove(position);
+                }
                 assignment.next_target = (index + 1) % count;
-                changed = true;
             }
         }
-        Ok(changed)
+        Ok(())
     }
 
-    /// Starts one update on every task whose slot is free. The window was
-    /// already applied at placement, so only the message limit cuts a prefix.
-    fn send_updates(&mut self) -> Result<bool, SplitAssignmentSchedulerError> {
-        let mut changed = false;
-        for (target, task) in &mut self.tasks {
+    /// Freezes one update for every task without an unsettled one. The window
+    /// was already applied at placement, so only the message limit cuts a
+    /// prefix.
+    fn issue_updates(
+        &mut self,
+    ) -> Result<Vec<Arc<SplitUpdateSource>>, SplitAssignmentSchedulerError> {
+        let mut updates = Vec::new();
+        for task in self.tasks.values_mut() {
             if task.in_flight.is_some() {
                 continue;
             }
@@ -709,45 +682,42 @@ impl SplitAssignmentScheduler {
                 queue.plan_node_id,
                 progress.operation_limit,
                 progress.update_wait,
-                state.pending().iter().enumerate().map(|(offset, split)| {
-                    encoder.encode_scheduled_split(first + offset as u64, node, split.split())
-                }),
+                first,
+                state.pending().iter().map(MeasuredSplit::encoded_len),
                 self.scans[&scan].is_exhausted(),
             )
             .map_err(SplitAssignmentSchedulerError::Codec)?;
             #[cfg(novarocks_dev_controls)]
-            self.transport.observe_window(
-                novarocks_observation_markers::TASK_SPLIT_WINDOW_SEND,
-                progress,
-                *queue,
-                Some(&super::transport::WindowDecision {
-                    occupancy: state.occupancy(self.scans[&scan].suffix.len()),
-                    send: Some(super::transport::WindowSend::new(first, &quote)),
-                }),
-            );
-            let assignment = task.sequences.freeze(quote.assignment)?;
-            let sealed = assignment.no_more_splits();
-            state.issue(first, assignment.splits().len());
+            if let Some(window) = &self.window {
+                window.decided(
+                    novarocks_observation_markers::TASK_SPLIT_WINDOW_SEND,
+                    progress,
+                    *queue,
+                    &WindowDecision {
+                        occupancy: state.occupancy(self.scans[&scan].suffix.len()),
+                        send: Some(WindowSend::new(first, &quote, state.pending())),
+                    },
+                );
+            }
+            let (identity, node) = (progress.task, queue.plan_node_id);
+            let sealed = quote.sealed;
+            let offer = task.sequences.issue(node, first, quote.splits, sealed)?;
+            let splits = state.issue(first, quote.splits);
             if sealed {
                 state.seal = Seal::Sent;
             }
-            let request = TaskSplitAssignment::new(target.task_key, assignment);
-            let ticket = self
-                .transport
-                .begin(self.execution_id, target, &request)
-                .map_err(|error| SplitAssignmentSchedulerError::Transport {
-                    target: target.clone(),
-                    detail: error.detail().to_owned(),
-                })?;
-            task.in_flight = Some(InFlight {
-                ticket,
-                scan,
-                sealed,
-            });
+            updates.push(Arc::new(SplitUpdateSource::new(
+                identity,
+                node,
+                offer,
+                splits,
+                quote.assignment_bytes,
+                Arc::clone(encoder),
+            )));
+            task.in_flight = Some(InFlight { scan, sealed });
             task.last_sent = Some(scan);
-            changed = true;
         }
-        Ok(changed)
+        Ok(updates)
     }
 
     /// Reports each installed target that holds a suffix back, once per wait. A
@@ -773,7 +743,7 @@ impl SplitAssignmentScheduler {
                 }
                 state.pause_reported = true;
                 observe_wait(
-                    &*self.transport,
+                    self.window.as_ref(),
                     novarocks_observation_markers::TASK_SPLIT_WINDOW_PAUSE,
                     state,
                     assignment.suffix.len(),
@@ -782,14 +752,21 @@ impl SplitAssignmentScheduler {
         }
     }
 
-    /// Close the round.
-    ///
-    /// Idempotent. No assignment may be produced or sent after close.
-    pub(crate) fn close(&mut self) {
-        self.closed = true;
-        self.scans.clear();
-        self.tasks.clear();
-        self.stop.stop();
+    /// Gives up everything that has not left yet.
+    pub(crate) fn stop(&mut self) {
+        for assignment in self.scans.values_mut() {
+            self.discarded.push(std::mem::take(&mut assignment.suffix));
+        }
+        for task in self.tasks.values_mut() {
+            task.retire_all(&mut self.discarded);
+        }
+    }
+
+    /// Splits that will not be sent. A caller with a deadline drops them
+    /// elsewhere.
+    pub(crate) fn take_discarded(&mut self) -> Option<DiscardedSplits> {
+        self.discarded.retain(|splits| !splits.is_empty());
+        (!self.discarded.is_empty()).then(|| std::mem::take(&mut self.discarded))
     }
 }
 
@@ -817,20 +794,23 @@ fn first_target(query: QueryId, scan: ScanNodeKey, targets: usize) -> usize {
 
 #[cfg(novarocks_dev_controls)]
 fn observe_wait(
-    transport: &dyn TaskUpdateTransport,
+    window: Option<&WindowObserver>,
     marker: &'static str,
     state: &TargetScan,
     suffix: usize,
 ) {
+    let Some(window) = window else {
+        return;
+    };
     let (progress, queue) = state.latest.as_ref().expect("an installed target");
-    transport.observe_window(
+    window.decided(
         marker,
         progress,
         *queue,
-        Some(&super::transport::WindowDecision {
+        &WindowDecision {
             occupancy: state.occupancy(suffix),
             send: None,
-        }),
+        },
     );
 }
 

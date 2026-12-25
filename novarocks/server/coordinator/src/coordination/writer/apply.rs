@@ -21,8 +21,8 @@ use super::super::message::Received;
 use super::*;
 use crate::task_execution::subscription::failure::OriginalSubscriptionFailure;
 use crate::task_execution::{
+    filters::FilterResult,
     publish::PublicationResult,
-    split::SplitEvent,
     statement,
     subscription::read_record::{FrameContent, SubscriptionEvent},
 };
@@ -134,15 +134,35 @@ impl Writer {
                 Ok(())
             }
             Message::Subscription(event) => self.subscription(event),
-            Message::Supply(id, event) => self.supply(id, event),
+            Message::Split(id, result) => self
+                .split_turn()
+                .expect("split jobs require assignment")
+                .finish(id, *result),
+            Message::SplitWake(scan, job) => {
+                #[cfg(test)]
+                self.slot.probe.stop_at(Fault::SplitWoken);
+                if let Some(mut splits) = self.split_turn() {
+                    splits.wake(scan, job);
+                }
+                Ok(())
+            }
             Message::Filter(id, result) => {
                 self.jobs.attempt.get_mut(&id).unwrap().reported = true;
-                if let Some((reference, error)) = result.cause {
+                let FilterResult {
+                    fact,
+                    cause,
+                    answers,
+                } = *result;
+                if let Some((reference, error)) = cause {
                     self.failures
                         .originals
                         .insert(reference, error.preparation_input());
                 }
-                self.fact(result.fact)
+                self.fact(fact)?;
+                match self.split_turn() {
+                    Some(mut splits) => splits.answer(answers),
+                    None => Ok(()),
+                }
             }
             Message::Diagnostic(id, fact) => {
                 self.jobs.attempt.get_mut(&id).unwrap().reported = true;
@@ -163,10 +183,12 @@ impl Writer {
         // Preparation can fail after handing off the open sources but
         // before the query accepts activation. No protocol work started.
         self.release.nodes_settled(&self.slot.exit);
-        if let Some(material) = self.slot.take_material() {
+        let mut splits = None;
+        if let Some(mut material) = self.slot.take_material() {
+            splits = material.split.take();
             self.dispose(move || drop(material));
         }
-        self.schedule_release()
+        self.schedule_release(splits)
     }
 
     fn activated(&mut self, action: LogicalActionId, fact: BackendFact) -> Result {
@@ -211,47 +233,6 @@ impl Writer {
         let id = PayloadRef(*next);
         *next = next.checked_add(1).expect("payload identity exhausted");
         id
-    }
-
-    fn supply(&mut self, id: AttemptActionId, event: SplitEvent) -> Result {
-        match event {
-            SplitEvent::Fact(result) => {
-                if let Some((reference, error)) = result.cause {
-                    self.failures
-                        .originals
-                        .insert(reference, error.preparation_input());
-                }
-                if matches!(result.fact, ExecutorFact::PumpFinished { .. }) {
-                    self.jobs.attempt.get_mut(&id).unwrap().reported = true;
-                }
-                self.fact(result.fact)
-            }
-            SplitEvent::Update(delivery) => {
-                let reference = self.payload();
-                let (task, assignment, fact) = delivery.bind(reference);
-                self.active()
-                    .requests
-                    .install_split_payload(reference, task, assignment)
-                    .map_err(|error| {
-                        super::logical::infrastructure(format!(
-                            "split payload binding failed: {error:?}"
-                        ))
-                    })?;
-                self.fact(fact)
-            }
-            SplitEvent::Retire(reference) => {
-                let payload = self.active().requests.take_split_payload(reference);
-                self.dispose(move || drop(payload));
-                Ok(())
-            }
-            SplitEvent::Unresolved(unresolved) => {
-                self.unproven = Some(StatementBackendHealthFailure::actual_exit_unproven(
-                    "split source close did not exit normally",
-                    Arc::new(unresolved),
-                ));
-                Ok(())
-            }
-        }
     }
 
     fn subscription(&mut self, event: SubscriptionEvent) -> Result {

@@ -33,7 +33,6 @@ use crate::{
     },
 };
 use novarocks_attempt::{
-    effect::PumpKind,
     publication::{
         DiagnosticPublication, DiagnosticSources, RuntimeFilterDiagnostic,
         SplitDiagnosticObservation,
@@ -129,11 +128,8 @@ impl AttemptDiagnosticSources {
     pub(crate) fn new(start: &AttemptStart, split: Option<SplitProfileLookup>) -> Arc<Self> {
         let plan = &start.plan;
         let observe_lifecycle = start.observe_lifecycle_diagnostics;
-        let expected_split = plan.pumps.iter().find_map(|&(reference, kind)| {
-            (kind == PumpKind::SplitAssignment).then_some(reference)
-        });
         assert_eq!(
-            expected_split,
+            plan.split_profile,
             split.as_ref().map(|(reference, _)| *reference)
         );
         let node_executions: Box<_> = plan.headers.keys().copied().collect();

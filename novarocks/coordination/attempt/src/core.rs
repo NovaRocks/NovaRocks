@@ -40,6 +40,7 @@ use crate::{
         protocol_cursor::{ProtocolPublicationCursor, PublicationApplyDisposition},
     },
     root_control::{RootControl, RootSealRefusal},
+    split_delivery::{SplitOutcome, TaskSplitSnapshot},
     start::*,
     terminal::{TerminalController, TerminalDirective, TerminalFacts, TerminalWake},
 };
@@ -158,7 +159,8 @@ impl Core {
             statement_deadline,
             transport,
             retry,
-            pumps,
+            split_profile,
+            dynamic_filters,
             require_all_task_terminals,
         } = plan;
         let graph = TaskGraph::from_frozen(graph)?;
@@ -173,20 +175,7 @@ impl Core {
                 "registration differs from the frozen attempt plan",
             ));
         }
-        let mut split_sources = pumps.iter().filter_map(|(source, kind)| {
-            matches!(kind, crate::effect::PumpKind::SplitAssignment).then_some(*source)
-        });
-        let split_source = split_sources.next();
-        if split_sources.next().is_some() {
-            return Err(schedule("more than one original split profile Source"));
-        }
-        let mut dynamic_sources = pumps.iter().filter_map(|(source, kind)| {
-            matches!(kind, crate::effect::PumpKind::DynamicFilters).then_some(*source)
-        });
-        let dynamic_source = dynamic_sources.next();
-        if dynamic_sources.next().is_some()
-            || dynamic_source.is_some() && dynamic_source == split_source
-        {
+        if dynamic_filters.is_some() && dynamic_filters == split_profile {
             return Err(schedule(
                 "dynamic filter feedback differs from its original Source",
             ));
@@ -214,7 +203,7 @@ impl Core {
             initial_now,
             OperationIds::new(ids),
             wait_caps,
-            split_source,
+            split_profile,
             transport
                 .ordinary_request_max_bytes
                 .checked_sub(transport.ordinary_response_limit_field_bytes)
@@ -224,8 +213,7 @@ impl Core {
             execution.require_all_task_terminals();
         }
         execution.bind_diagnostic_collector(diagnostics);
-        execution.bind_split_pump(split_source);
-        execution.bind_dynamic_feedback(dynamic_source);
+        execution.bind_dynamic_feedback(dynamic_filters);
         let mut projected = BTreeMap::new();
         for (p, material) in headers {
             let pending = execution
@@ -284,6 +272,31 @@ impl Core {
             wake: TerminalWake::Continuation,
         })
     }
+    /// Whether splits may be fetched and submitted. False before the attempt
+    /// runs, while a failure is being decided and for good once it stops.
+    pub fn split_supply_allowed(&self) -> bool {
+        self.execution.split_supply_allowed()
+    }
+
+    /// The next final verdict of a submitted split update, in decision order.
+    pub fn next_split_outcome(&mut self) -> Option<SplitOutcome> {
+        self.execution.next_split_outcome()
+    }
+
+    /// The next Task whose queue facts changed since they were last taken.
+    pub fn next_split_progress(&mut self) -> Option<TaskSplitSnapshot> {
+        self.execution.next_split_progress()
+    }
+
+    /// An identity for a cause the host is about to register. It comes from
+    /// the action numbers, so no other registered cause can have it.
+    pub fn issue_failure(&mut self) -> Result<crate::failure::HostFailureRef, Error> {
+        let (id, _) = self.issue()?;
+        Ok(crate::failure::HostFailureRef(
+            NonZeroU64::new(id.get()).expect("positive action"),
+        ))
+    }
+
     fn issue(&mut self) -> Result<(Action, Token), Error> {
         self.next = self
             .next

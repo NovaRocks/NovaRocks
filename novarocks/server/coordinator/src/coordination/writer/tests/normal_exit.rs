@@ -70,9 +70,10 @@ async fn a_pending_statement_job_does_not_hold_local_release_after_the_last_atte
     let wait = exit.wait();
     tokio::pin!(wait);
     assert!(release.begin());
-    let report = tokio::spawn(ReleaseInputs::run(Arc::new(Mutex::new(
-        ReleaseInputs::default(),
-    ))))
+    let report = tokio::spawn(ReleaseInputs::run(
+        Arc::new(Mutex::new(ReleaseInputs::default())),
+        None,
+    ))
     .await
     .unwrap();
     assert!(futures::poll!(wait.as_mut()).is_pending());
