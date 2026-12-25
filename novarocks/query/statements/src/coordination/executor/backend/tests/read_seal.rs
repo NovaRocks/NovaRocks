@@ -180,6 +180,7 @@ impl Fixture {
             .unwrap(),
             window: window.retain_alias(),
             max_wait: Duration::from_millis(1),
+            error_window: Duration::from_secs(60),
         };
         let mut reservation = handle
             .reserve_active_backend_owner(&registration, execution(1), schedule.node_executions())

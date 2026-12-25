@@ -1556,6 +1556,7 @@ impl ProductionManifestAttemptProjection {
                     frontier,
                     window: window.clone(),
                     max_wait: Duration::from_millis(250),
+                    error_window: request.max_error_duration,
                 }
             }
         };

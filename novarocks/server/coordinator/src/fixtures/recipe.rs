@@ -1097,6 +1097,7 @@ impl DormantAttemptOwner for RecipeDormant {
                     .unwrap(),
                     window: self.window.clone(),
                     max_wait: Duration::from_millis(10),
+                    error_window: request.max_error_duration,
                 },
             ))
         })

@@ -68,6 +68,8 @@ pub struct RootRelayBinding {
     pub frontier: super::RootRelayFrontier,
     pub window: novarocks_workload_control::ResultWindowAlias,
     pub max_wait: std::time::Duration,
+    /// How long consecutive transient read failures may last.
+    pub error_window: std::time::Duration,
 }
 
 /// Minted only after this original pump consumed Root End, drained its

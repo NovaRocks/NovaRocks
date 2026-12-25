@@ -356,8 +356,13 @@ async fn run_original(scenario: Scenario) {
         })
         .collect::<Vec<_>>();
     let topology = OriginalPeers::new(distributed, descriptors.clone(), catalog_manifest);
+    // The relay asks again until this window has passed, in real time.
+    let error_window = match scenario {
+        Scenario::Disconnect => Duration::from_secs(1),
+        Scenario::Cancel | Scenario::Distributed => Duration::from_secs(5),
+    };
     let config = LogicalExecutionSupervisorConfig::new(
-        std::time::Duration::from_secs(5),
+        error_window,
         novarocks_execution_types::OperationWaitCaps::DEFAULT,
         LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
     )

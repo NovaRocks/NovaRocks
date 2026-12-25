@@ -2339,6 +2339,7 @@ async fn original_rows_stay_in_same_original_return_slot_after_dormant_drop_pani
         .unwrap(),
         window: window.retain_alias(),
         max_wait: Duration::from_millis(1),
+        error_window: Duration::from_secs(60),
     };
     let calls = Arc::new(AtomicUsize::new(0));
     let owner_drops = Arc::new(AtomicUsize::new(0));

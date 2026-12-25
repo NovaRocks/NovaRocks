@@ -16,8 +16,12 @@
 // under the License.
 
 //! Ordered Root reads and original consumer receipts. Authorization comes
-//! exclusively from the logical owner; transport outcomes do not choose retry.
+//! exclusively from the logical owner. A failed read asks for the same segment
+//! again when whoever observed the failure called it transient.
 
+mod read_errors;
+
+use self::read_errors::ReadErrors;
 use super::ExecutorStep;
 use super::{
     backend::BackendExecutor,
@@ -401,6 +405,7 @@ impl RelayExecutor {
             mut frontier,
             window,
             max_wait,
+            error_window,
         } = binding;
         let root = frontier.root();
         let resident = RootRelayResidentWindow::default();
@@ -410,6 +415,7 @@ impl RelayExecutor {
         )> = None;
         let mut reading: Option<InFlightRead> = None;
         let mut retry: Option<ReadRetry> = None;
+        let mut errors = ReadErrors::new(root, error_window);
         let mut visible = consumer.is_internal();
         let mut summary = DeliverySummary::default();
         let lifecycle = async {
@@ -522,6 +528,7 @@ impl RelayExecutor {
                 frontier.sent(read);
                 reading = Some(InFlightRead {
                     deadline: tokio::time::Instant::now() + request.max_wait(),
+                    wanted: read.wanted,
                     consumed: request.consumed(),
                     reply: port.read(request, window.clone()),
                 });
@@ -569,13 +576,24 @@ impl RelayExecutor {
                 }
                 Event::Read(result) => {
                     let sent = reading.take().expect("reply from the original read");
-                    let reply = (*result).map_err(fetch_report)?;
+                    let reply = match *result {
+                        Ok(reply) => reply,
+                        Err(failure) => {
+                            // Only the backoff ends this wait. A delivery
+                            // receipt says nothing about the connection.
+                            retry = Some(ReadRetry {
+                                deadline: errors.failed(sent.wanted, failure)?,
+                                advance_after: None,
+                            });
+                            continue;
+                        }
+                    };
                     let client_rows = frontier.client_rows();
                     let body = match reply.outcome() {
                         RootReplyView::Data { body, .. } => Some(body),
                         _ => None,
                     };
-                    match frontier.accept(reply.response(), body).map_err(|error| {
+                    let step = frontier.accept(reply.response(), body).map_err(|error| {
                         report(QueryExecutionError::from_execution(
                             novarocks_coordination_types::ExecutionFailureInput::new(
                                 error.failure_fact(),
@@ -585,7 +603,11 @@ impl RelayExecutor {
                                 },
                             ),
                         ))
-                    })? {
+                    })?;
+                    // Any valid answer proves the path works again, also one
+                    // that carries no data yet.
+                    errors.recovered(sent.wanted);
+                    match step {
                         RootRelayStep::Deliver { sequence, rows, .. } => {
                             summary.accepted_packets =
                                 summary.accepted_packets.checked_add(1).ok_or_else(|| {
@@ -827,6 +849,7 @@ fn fetch_report(
 }
 struct InFlightRead {
     deadline: tokio::time::Instant,
+    wanted: Option<NonZeroU64>,
     consumed: u64,
     reply: LogicalFuture<'static, Result<RetainedRootReply, RootResultFetchFailure>>,
 }
