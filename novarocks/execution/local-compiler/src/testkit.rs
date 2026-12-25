@@ -35,9 +35,7 @@ pub mod writer;
 
 use crate::LocalCompileOptions;
 use novarocks_local_program::KernelAbiVersion;
-use novarocks_physical_plan::{
-    FragmentPackageAdmission, PlanLimits, PropertyProofProjectionLimits,
-};
+use novarocks_physical_plan::{FragmentPackageAdmission, PropertyProofProjectionLimits};
 use std::num::NonZeroUsize;
 
 // Small fragment limits are test inputs, independent of production defaults.
@@ -63,7 +61,6 @@ pub fn options() -> LocalCompileOptions {
     }
 }
 pub const ADMISSION: FragmentPackageAdmission = FragmentPackageAdmission {
-    plan_limits: PlanLimits::FROZEN,
     source_retained_bytes: 64 * 1024 * 1024,
     property_projection_limits: PropertyProofProjectionLimits {
         max_request_bytes: 16 * 1024 * 1024,

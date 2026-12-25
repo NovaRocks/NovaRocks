@@ -31,7 +31,6 @@ use novarocks_physical_plan::*;
 use std::sync::Mutex;
 
 pub(super) const FILTER: RuntimeFilterId = RuntimeFilterId::new(31);
-const WITNESS: RuntimeFilterWitnessId = RuntimeFilterWitnessId::new(51);
 
 pub(super) fn physical_filter(
     fragment: FragmentId,
@@ -45,18 +44,8 @@ pub(super) fn physical_filter(
     null_ordering: NullOrdering,
     limit: u64,
 ) -> RuntimeFilter {
-    let bound = RuntimeFilterCoverage {
-        nodes: Box::from([
-            RuntimeFilterCoverageNode::Witness(WITNESS),
-            RuntimeFilterCoverageNode::AllOf {
-                children: Box::from([0]),
-            },
-        ]),
-        root: 1,
-    };
     RuntimeFilter {
         id: FILTER,
-        kind: RuntimeFilterKind::MinMax,
         domain: RuntimeFilterDomain::Ordered {
             key: RuntimeFilterOrderKey {
                 ty,
@@ -66,28 +55,13 @@ pub(super) fn physical_filter(
             inclusive: true,
             comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        lifecycle: RuntimeFilterLifecycle::MonotonicUpdates,
-        reduction: RuntimeFilterReduction::TightenOrderedBound,
-        availability_coverage: bound.clone(),
-        terminal_coverage: bound,
-        equality_witnesses: Box::default(),
-        producers: Box::from([RuntimeFilterProducer {
-            witness: WITNESS,
+        producer: RuntimeFilterProducer {
             endpoint: RuntimeFilterEndpoint {
                 fragment,
                 node: aggregate,
                 values: Box::from([value]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 },
-            contribution_kinds: Box::from([
-                RuntimeFilterContributionKind::OrderedBoundUpdate,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            completion: RuntimeFilterCompletion::ProducerClosed,
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::default(),
-                non_build_edges: Box::default(),
-            },
             target: RuntimeFilterProducerTarget::AggregateTopNKey {
                 group_key_ordinal: 0,
                 topn,
@@ -98,7 +72,7 @@ pub(super) fn physical_filter(
                 direction,
                 null_ordering,
             },
-        }]),
+        },
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: RuntimeFilterEndpoint {
                 fragment,
@@ -110,13 +84,11 @@ pub(super) fn physical_filter(
             activation: RuntimeFilterConsumerActivation::NonBlockingLive {
                 late_apply: LateApplyGranularity::Batch,
             },
-            target: RuntimeFilterConsumerTarget::AggregateTopNScanField { producer: WITNESS },
+            target: RuntimeFilterConsumerTarget::AggregateTopNScan,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 1024,
-            deadline_ms: 100,
-            max_retries: 1,
         },
     }
 }
@@ -249,15 +221,6 @@ impl rf::RuntimeFilterSession for Session {
         _: rf::RuntimeFilterSubscriptionRequest,
     ) -> Result<
         rf::RuntimeFilterBindOutcome<rf::RuntimeFilterSubscriptionPin>,
-        rf::RuntimeFilterContractViolation,
-    > {
-        Err(refused())
-    }
-    fn open_final_domain_completion(
-        &self,
-        _: rf::RuntimeFilterFinalDomainOpenRequest,
-    ) -> Result<
-        rf::RuntimeFilterBindOutcome<rf::SharedRuntimeFilterFinalDomainCompletion>,
         rf::RuntimeFilterContractViolation,
     > {
         Err(refused())

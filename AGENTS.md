@@ -453,9 +453,10 @@ SQL client
 - `novarocks/execution/worker/src/worker_task_execution/{compiled_package.rs,execution_host.rs}`
   解码 package、验证 connector recipes，经 LocalCompiler 产生 `LocalProgram`；
   再绑定本 Task 的 scan、writer、exchange、sink 与 RF endpoints，准备 compiled pipeline。
-  FE 在完整计划上核对 RF 覆盖条件，按 `RuntimeFilterBindingIndex` 统一编号。
-  片段包只带本地端点、编号和本地见证。Worker 核对原 Task 的实际部署，见
-  [ADR-0371](docs/adr/ADR-0371-bind-runtime-filters-on-fragment-endpoints.md)。
+  FE 在完整计划上核对 RF 端点与 Join 键，按 `RuntimeFilterBindingIndex` 统一编号，由 Join 分布推导
+  等一个完整副本还是全部生产 Task。片段包只带本地端点和编号。Worker 核对原 Task 的实际部署，见
+  [ADR-0371](docs/adr/ADR-0371-bind-runtime-filters-on-fragment-endpoints.md) 和
+  [ADR-0391](docs/adr/ADR-0391-derive-runtime-filter-completion-from-join-distribution.md)。
   `compiled_scan_binding.rs`、`compiled_writer_binding.rs` 和 `compiled_runtime_filter.rs`
   分别承接这些角色本地投影；`type_decode.rs` 是 RF 等消费者共用的类型解码 owner。
 

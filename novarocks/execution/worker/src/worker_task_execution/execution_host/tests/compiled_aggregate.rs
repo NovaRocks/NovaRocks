@@ -326,7 +326,6 @@ fn grouped_body(with_count: bool) -> (Body, u64) {
                     max: 2,
                     requires_power_of_two: false,
                 },
-                PlanLimits::FROZEN,
                 &Control,
                 StagePlacementPolicy::Singleton,
             )

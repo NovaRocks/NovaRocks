@@ -659,10 +659,6 @@ pub(crate) fn compose_coordinator_role_config(
     let trino_settings = &config.query_settings;
     let default_time_zone = trino_settings.process_time_zone;
     let runtime_config = &config.runtime;
-    let runtime_filter_worker_count = NonZeroUsize::new(runtime_config.actual_exec_threads())
-        .ok_or_else(|| {
-            anyhow::anyhow!("coordinator runtime-filter worker count must be nonzero")
-        })?;
     let deployment = config.require_prepared_catalogs()?;
     let catalog_source = match deployment.static_desired_state_snapshot()? {
         Some(snapshot) => novarocks_catalog::CatalogDesiredStateSourceInput::StaticFile(snapshot),
@@ -690,7 +686,6 @@ pub(crate) fn compose_coordinator_role_config(
     // The coordinator freezes packages under the same structural admission
     // the backend receiver uses.
     let execution = CoordinatorExecutionConfig::new(
-        runtime_filter_worker_count,
         function_catalog,
         logical_runtime,
         novarocks_functions::ConstantValidation::INPUT_DERIVED,

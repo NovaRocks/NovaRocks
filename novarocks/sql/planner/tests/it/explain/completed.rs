@@ -213,8 +213,10 @@ fn completed_renderer_preserves_hash_join_shape_tokens() {
     assert!(rendered.contains("SINK stream edge=edge"), "{rendered}");
     assert!(!completed.plan().runtime_filters().is_empty(), "{rendered}");
     assert!(rendered.contains("RUNTIME FILTER GRAPH"), "{rendered}");
-    assert!(rendered.contains("availability-coverage="), "{rendered}");
-    assert!(rendered.contains("producer binding witness="), "{rendered}");
+    assert!(
+        rendered.contains("producer binding fragment="),
+        "{rendered}"
+    );
     assert!(
         rendered.contains("consumer binding fragment="),
         "{rendered}"

@@ -25,13 +25,9 @@ pub fn participant_for_test(
             participant_id: 1,
             lifecycle: Some(
                 novarocks_proto::filter::RuntimeFilterQueryLifecycleOptions {
-                    delivery_expire_ms: 1,
-                    query_expire_ms: 1,
                     transport_retry_interval_ms: 1,
                     transport_max_attempts: 1,
                     transport_deadline_ms: 1,
-                    transport_max_pending_entries: 1,
-                    transport_max_pending_bytes: 1,
                 },
             ),
             install: Some(novarocks_proto::filter::RuntimeFilterParticipantInstall::default()),

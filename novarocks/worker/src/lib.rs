@@ -85,7 +85,6 @@ mod lifecycle;
 mod local_activity;
 pub mod read_attempt;
 mod receipt;
-mod reliable_transport;
 pub mod root_result_channel;
 mod runtime_filter_error;
 
@@ -116,7 +115,6 @@ pub mod runtime_filter {
     pub mod connector_scan;
     pub mod domain;
     pub mod execution_session;
-    pub mod final_domain;
     pub mod fixture;
     pub mod materializer;
     pub mod observation;
@@ -170,11 +168,6 @@ pub use novarocks_execution_types::OperationWaitCaps;
 pub use receipt::{
     CancelTaskOutcome, CreateTaskOutcome, DynamicFilterReadOutcome, FinalTaskInfoOutcome,
     NodeExecutionOutcome, OperationReceipt, TaskDynamicFilterRead, UpdateTaskOutcome,
-};
-pub use reliable_transport::{
-    ReliableTransportAckOutcome, ReliableTransportFailOpenReason, ReliableTransportFailureOutcome,
-    ReliableTransportPolicy, ReliableTransportResourceLimit, ReliableTransportSendOutcome,
-    ReliableTransportState, ReliableTransportStateError, ReliableTransportTick,
 };
 pub use runtime_filter_error::{RuntimeFilterContractError, RuntimeFilterContractErrorCode};
 

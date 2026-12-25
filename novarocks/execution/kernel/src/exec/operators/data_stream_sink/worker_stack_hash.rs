@@ -26,9 +26,8 @@ use novarocks_physical_plan::{
     EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource, Fragment, FragmentBuilder,
     FragmentCuts, FragmentId, FragmentOutputPort, FragmentPackage, FragmentPackageAdmission,
     FragmentPackageInput, FragmentSink, NodeId, OutputRole, PipelineDopDomain, PlanBuilder,
-    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort,
-    ResultValueDomain, RowMultiplicity, StagePlacementPolicy, ValueOrigin,
-    extract_fragment_packages,
+    PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, ResultValueDomain,
+    RowMultiplicity, StagePlacementPolicy, ValueOrigin, extract_fragment_packages,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl, SemanticParameters,
@@ -59,7 +58,6 @@ impl PureCompileControl for Control {
 }
 fn admission() -> FragmentPackageAdmission {
     FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,

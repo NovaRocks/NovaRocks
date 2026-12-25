@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::fmt;
 
 use arrow::datatypes::DataType;
@@ -49,91 +49,6 @@ impl fmt::Display for ReducerError {
 
 impl std::error::Error for ReducerError {}
 
-#[derive(Clone, Debug)]
-pub struct MembershipReducer {
-    data_type: DataType,
-    null_semantics: RuntimeFilterNullSemantics,
-    /// Backend-owned mutable union state. Execution supplies canonical deltas;
-    /// it never owns this participant-local reduction or its retained bytes.
-    domain: ValueDomainDelta,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ReducerProjection {
-    retained_growth: usize,
-}
-
-impl ReducerProjection {
-    pub const fn retained_growth(self) -> usize {
-        self.retained_growth
-    }
-}
-
-impl MembershipReducer {
-    pub fn try_new(
-        data_type: DataType,
-        null_semantics: RuntimeFilterNullSemantics,
-    ) -> Result<Self, ReducerError> {
-        let values = empty_membership_values(&data_type).ok_or(ReducerError::UnsupportedType)?;
-        Ok(Self {
-            data_type,
-            null_semantics,
-            domain: ValueDomainDelta::new(values, false),
-        })
-    }
-
-    pub fn preflight(&self, delta: &ValueDomainDelta) -> Result<ReducerProjection, ReducerError> {
-        if !delta.matches_data_type(&self.data_type) {
-            return Err(ReducerError::TypeMismatch);
-        }
-        let value_growth = projected_value_growth(self.domain.values(), delta.values())?;
-        let null_growth = usize::from(
-            delta.contains_null()
-                && self.null_semantics == RuntimeFilterNullSemantics::NullSafeEqual
-                && !self.domain.contains_null(),
-        );
-        Ok(ReducerProjection {
-            retained_growth: value_growth
-                .checked_add(null_growth)
-                .ok_or(ReducerError::SizeOverflow)?,
-        })
-    }
-
-    #[cfg(test)]
-    pub fn commit_preflighted(&mut self, delta: &ValueDomainDelta) -> Result<(), ReducerError> {
-        self.domain = self.prepare_delta(delta)?;
-        Ok(())
-    }
-
-    pub(super) fn prepare_delta(
-        &self,
-        delta: &ValueDomainDelta,
-    ) -> Result<ValueDomainDelta, ReducerError> {
-        let mut values = self.domain.values().clone();
-        union_membership_values(&mut values, delta.values())?;
-        let contains_null = self.domain.contains_null()
-            || (delta.contains_null()
-                && self.null_semantics == RuntimeFilterNullSemantics::NullSafeEqual);
-        Ok(ValueDomainDelta::new(values, contains_null))
-    }
-
-    pub(super) fn publish_delta(&mut self, domain: ValueDomainDelta) {
-        self.domain = domain;
-    }
-
-    pub const fn domain(&self) -> &ValueDomainDelta {
-        &self.domain
-    }
-
-    #[allow(
-        dead_code,
-        reason = "Retained for staged backend runtime-filter domain and materialization integration."
-    )]
-    pub fn into_domain(self) -> ValueDomainDelta {
-        self.domain
-    }
-}
-
 fn empty_membership_values(data_type: &DataType) -> Option<MembershipValues> {
     Some(match data_type {
         DataType::Boolean => MembershipValues::boolean([]),
@@ -158,163 +73,6 @@ fn empty_membership_values(data_type: &DataType) -> Option<MembershipValues> {
         }
         _ => return None,
     })
-}
-
-fn union_membership_values(
-    current: &mut MembershipValues,
-    incoming: &MembershipValues,
-) -> Result<(), ReducerError> {
-    macro_rules! union {
-        ($left:expr, $right:expr) => {{
-            $left.extend($right.iter().copied());
-            Ok(())
-        }};
-    }
-    match (current, incoming) {
-        (MembershipValues::Boolean(left), MembershipValues::Boolean(right)) => union!(left, right),
-        (MembershipValues::Int8(left), MembershipValues::Int8(right)) => union!(left, right),
-        (MembershipValues::Int16(left), MembershipValues::Int16(right)) => union!(left, right),
-        (MembershipValues::Int32(left), MembershipValues::Int32(right)) => union!(left, right),
-        (MembershipValues::Int64(left), MembershipValues::Int64(right)) => union!(left, right),
-        (MembershipValues::LargeInt(left), MembershipValues::LargeInt(right)) => {
-            union!(left, right)
-        }
-        (
-            MembershipValues::Temporal {
-                carrier_width: left_width,
-                values: left,
-            },
-            MembershipValues::Temporal {
-                carrier_width: right_width,
-                values: right,
-            },
-        ) if left_width == right_width => union!(left, right),
-        (MembershipValues::Float32(left), MembershipValues::Float32(right)) => union!(left, right),
-        (MembershipValues::Float64(left), MembershipValues::Float64(right)) => union!(left, right),
-        (MembershipValues::Utf8(left), MembershipValues::Utf8(right)) => {
-            left.extend(right.iter().cloned());
-            Ok(())
-        }
-        (MembershipValues::Date32(left), MembershipValues::Date32(right)) => union!(left, right),
-        (
-            MembershipValues::Timestamp {
-                unit: left_unit,
-                timezone: left_timezone,
-                values: left,
-            },
-            MembershipValues::Timestamp {
-                unit: right_unit,
-                timezone: right_timezone,
-                values: right,
-            },
-        ) if left_unit == right_unit && left_timezone == right_timezone => union!(left, right),
-        (
-            MembershipValues::Decimal128 {
-                precision: left_precision,
-                scale: left_scale,
-                values: left,
-            },
-            MembershipValues::Decimal128 {
-                precision: right_precision,
-                scale: right_scale,
-                values: right,
-            },
-        ) if left_precision == right_precision && left_scale == right_scale => union!(left, right),
-        _ => Err(ReducerError::TypeMismatch),
-    }
-}
-
-fn missing_fixed_bytes<T: Ord>(
-    current: &BTreeSet<T>,
-    incoming: &BTreeSet<T>,
-    width: usize,
-) -> Result<usize, ReducerError> {
-    incoming
-        .iter()
-        .filter(|value| !current.contains(*value))
-        .count()
-        .checked_mul(width)
-        .ok_or(ReducerError::SizeOverflow)
-}
-
-fn projected_value_growth(
-    current: &MembershipValues,
-    incoming: &MembershipValues,
-) -> Result<usize, ReducerError> {
-    match (current, incoming) {
-        (MembershipValues::Boolean(left), MembershipValues::Boolean(right)) => {
-            missing_fixed_bytes(left, right, size_of::<bool>())
-        }
-        (MembershipValues::Int8(left), MembershipValues::Int8(right)) => {
-            missing_fixed_bytes(left, right, size_of::<i8>())
-        }
-        (MembershipValues::Int16(left), MembershipValues::Int16(right)) => {
-            missing_fixed_bytes(left, right, size_of::<i16>())
-        }
-        (MembershipValues::Int32(left), MembershipValues::Int32(right))
-        | (MembershipValues::Date32(left), MembershipValues::Date32(right)) => {
-            missing_fixed_bytes(left, right, size_of::<i32>())
-        }
-        (MembershipValues::Int64(left), MembershipValues::Int64(right)) => {
-            missing_fixed_bytes(left, right, size_of::<i64>())
-        }
-        (MembershipValues::LargeInt(left), MembershipValues::LargeInt(right)) => {
-            missing_fixed_bytes(left, right, size_of::<i128>())
-        }
-        (
-            MembershipValues::Temporal {
-                carrier_width: left_width,
-                values: left,
-            },
-            MembershipValues::Temporal {
-                carrier_width: right_width,
-                values: right,
-            },
-        ) if left_width == right_width => missing_fixed_bytes(left, right, 12),
-        (MembershipValues::Float32(left), MembershipValues::Float32(right)) => {
-            missing_fixed_bytes(left, right, size_of::<u32>())
-        }
-        (MembershipValues::Float64(left), MembershipValues::Float64(right)) => {
-            missing_fixed_bytes(left, right, size_of::<u64>())
-        }
-        (MembershipValues::Utf8(left), MembershipValues::Utf8(right)) => right
-            .iter()
-            .filter(|value| !left.contains(*value))
-            .try_fold(0usize, |total, value| {
-                total
-                    .checked_add(value.len())
-                    .ok_or(ReducerError::SizeOverflow)
-            }),
-        (
-            MembershipValues::Timestamp {
-                unit: left_unit,
-                timezone: left_timezone,
-                values: left,
-            },
-            MembershipValues::Timestamp {
-                unit: right_unit,
-                timezone: right_timezone,
-                values: right,
-            },
-        ) if left_unit == right_unit && left_timezone == right_timezone => {
-            missing_fixed_bytes(left, right, size_of::<i64>())
-        }
-        (
-            MembershipValues::Decimal128 {
-                precision: left_precision,
-                scale: left_scale,
-                values: left,
-            },
-            MembershipValues::Decimal128 {
-                precision: right_precision,
-                scale: right_scale,
-                values: right,
-            },
-        ) if left_precision == right_precision && left_scale == right_scale => {
-            missing_fixed_bytes(left, right, size_of::<i128>())
-        }
-        _ => Err(ReducerError::TypeMismatch),
-    }
 }
 
 /// The installed exact artifact and FE feedback have independent wire budgets.
@@ -822,122 +580,134 @@ fn ordered_values<'a>(
 
 #[cfg(test)]
 mod tests {
-    use arrow::datatypes::DataType;
+    use super::*;
 
-    use novarocks_execution::runtime_filter::{
-        RuntimeFilterNullSemantics,
-        contribution::{MembershipValues, ValueDomainDelta},
-    };
+    fn reducer(
+        data_type: &DataType,
+        null_semantics: RuntimeFilterNullSemantics,
+    ) -> BoundedMembershipReducer {
+        reducer_for(RuntimeFilterMembershipSchema::new(data_type, null_semantics).unwrap())
+    }
 
-    use super::MembershipReducer;
+    fn reducer_for(schema: RuntimeFilterMembershipSchema) -> BoundedMembershipReducer {
+        BoundedMembershipReducer::new(
+            schema,
+            BoundedMembershipLimits {
+                artifact_budget: Some(4096),
+                accepts_empty_artifact: true,
+                coordinator_budget: None,
+            },
+        )
+        .unwrap()
+    }
+
+    /// Whether the batch changed the reduced set.
+    fn accept(reducer: &mut BoundedMembershipReducer, delta: ValueDomainDelta) -> bool {
+        let prepared = reducer
+            .prepare(delta)
+            .unwrap()
+            .expect("an open reducer accepts batches");
+        let changed = prepared.changed();
+        reducer.apply(prepared);
+        changed
+    }
+
+    fn completed(reducer: &BoundedMembershipReducer) -> ValueDomainDelta {
+        reducer
+            .prepare_completion(true)
+            .and_then(|completed| completed.artifact)
+            .expect("the whole set fits the artifact budget")
+    }
 
     #[test]
     fn value_domain_union_accepts_unseen_out_of_order_deltas() {
-        let mut reducer =
-            MembershipReducer::try_new(DataType::Int64, RuntimeFilterNullSemantics::NeverMatches)
-                .unwrap();
-        let first = ValueDomainDelta::new(MembershipValues::int64([30]), false);
-        assert_eq!(reducer.preflight(&first).unwrap().retained_growth(), 8);
-        reducer.commit_preflighted(&first).unwrap();
-        let second = ValueDomainDelta::new(MembershipValues::int64([10, 20]), false);
-        assert_eq!(reducer.preflight(&second).unwrap().retained_growth(), 16);
-        reducer.commit_preflighted(&second).unwrap();
-
-        assert_eq!(
-            reducer.domain().values(),
-            &MembershipValues::int64([10, 20, 30])
-        );
+        let batches = [vec![30], vec![10, 20]];
+        for order in [[0, 1], [1, 0]] {
+            let mut reducer = reducer(&DataType::Int64, RuntimeFilterNullSemantics::NeverMatches);
+            for batch in order {
+                assert!(accept(
+                    &mut reducer,
+                    ValueDomainDelta::new(MembershipValues::int64(batches[batch].clone()), false),
+                ));
+            }
+            assert_eq!(
+                completed(&reducer).values(),
+                &MembershipValues::int64([10, 20, 30])
+            );
+        }
     }
 
     #[test]
     fn reducer_deduplicates_values_and_retains_null_only_for_null_safe_equal() {
-        let mut reducer =
-            MembershipReducer::try_new(DataType::Int64, RuntimeFilterNullSemantics::NullSafeEqual)
-                .unwrap();
-        let first = ValueDomainDelta::new(MembershipValues::int64([1, 1]), true);
-        assert_eq!(reducer.preflight(&first).unwrap().retained_growth(), 9);
-        reducer.commit_preflighted(&first).unwrap();
-        let second = ValueDomainDelta::new(MembershipValues::int64([1, 2]), true);
-        assert_eq!(reducer.preflight(&second).unwrap().retained_growth(), 8);
-        reducer.commit_preflighted(&second).unwrap();
-
-        assert_eq!(reducer.domain().values(), &MembershipValues::int64([1, 2]));
-        assert!(reducer.domain().contains_null());
+        for (semantics, keeps_null) in [
+            (RuntimeFilterNullSemantics::NullSafeEqual, true),
+            (RuntimeFilterNullSemantics::NeverMatches, false),
+        ] {
+            let mut reducer = reducer(&DataType::Int64, semantics);
+            for values in [[1, 1], [1, 2]] {
+                accept(
+                    &mut reducer,
+                    ValueDomainDelta::new(MembershipValues::int64(values), true),
+                );
+            }
+            let completed = completed(&reducer);
+            assert_eq!(completed.values(), &MembershipValues::int64([1, 2]));
+            assert_eq!(completed.contains_null(), keeps_null);
+        }
     }
 
     #[test]
     fn reducer_rejects_type_mismatch_before_mutation() {
-        let reducer =
-            MembershipReducer::try_new(DataType::Int64, RuntimeFilterNullSemantics::NeverMatches)
-                .unwrap();
-        assert!(
-            reducer
-                .preflight(&ValueDomainDelta::new(MembershipValues::int32([1]), false))
-                .is_err()
+        let mut reducer = reducer(&DataType::Int64, RuntimeFilterNullSemantics::NeverMatches);
+        accept(
+            &mut reducer,
+            ValueDomainDelta::new(MembershipValues::int64([7]), false),
         );
-        assert!(reducer.domain().values().is_empty());
+        assert_eq!(
+            reducer
+                .prepare(ValueDomainDelta::new(MembershipValues::int32([1]), false))
+                .err(),
+            Some(ReducerError::TypeMismatch)
+        );
+        assert_eq!(completed(&reducer).values(), &MembershipValues::int64([7]));
     }
 
     #[test]
-    fn duplicate_value_projection_has_zero_growth() {
-        let mut reducer =
-            MembershipReducer::try_new(DataType::Int64, RuntimeFilterNullSemantics::NeverMatches)
-                .unwrap();
-        let delta = ValueDomainDelta::new(MembershipValues::int64([1]), false);
-        reducer.commit_preflighted(&delta).unwrap();
-        assert_eq!(reducer.preflight(&delta).unwrap().retained_growth(), 0);
+    fn duplicate_values_add_no_keys_or_bytes() {
+        let mut reducer = reducer(&DataType::Utf8, RuntimeFilterNullSemantics::NeverMatches);
+        let delta = ValueDomainDelta::new(MembershipValues::utf8(["a", "bc"]), false);
+        assert!(accept(&mut reducer, delta.clone()));
+        assert!(!accept(&mut reducer, delta));
+        assert_eq!(reducer.keys.as_ref().map(HashSet::len), Some(2));
+        assert_eq!(reducer.utf8_bytes, 3);
     }
 
     #[test]
     fn reducer_uses_port_owned_empty_largeint_construction() {
         let data_type = MembershipValues::large_int([]).data_type();
-        let reducer =
-            MembershipReducer::try_new(data_type.clone(), RuntimeFilterNullSemantics::NeverMatches)
-                .unwrap();
-
-        assert_eq!(reducer.domain().data_type(), data_type);
-        assert!(reducer.domain().values().is_empty());
+        let reducer = reducer(&data_type, RuntimeFilterNullSemantics::NeverMatches);
+        let empty = completed(&reducer);
+        assert_eq!(empty.data_type(), data_type);
+        assert!(empty.values().is_empty());
     }
 
     #[test]
     fn backend_union_preserves_timestamp_and_decimal_contracts() {
-        let timestamp_type = DataType::Timestamp(arrow::datatypes::TimeUnit::Microsecond, None);
-        let mut timestamps =
-            MembershipReducer::try_new(timestamp_type, RuntimeFilterNullSemantics::NeverMatches)
-                .unwrap();
-        timestamps
-            .commit_preflighted(&ValueDomainDelta::new(
-                MembershipValues::timestamp(
-                    arrow::datatypes::TimeUnit::Microsecond,
-                    None::<String>,
-                    [7],
-                ),
-                false,
-            ))
-            .unwrap();
-        assert_eq!(
-            timestamps.domain().values(),
-            &MembershipValues::timestamp(
-                arrow::datatypes::TimeUnit::Microsecond,
-                None::<String>,
-                [7],
-            )
-        );
-
-        let decimal_type = DataType::Decimal128(12, 3);
-        let mut decimals =
-            MembershipReducer::try_new(decimal_type, RuntimeFilterNullSemantics::NeverMatches)
-                .unwrap();
-        decimals
-            .commit_preflighted(&ValueDomainDelta::new(
+        let unit = arrow::datatypes::TimeUnit::Microsecond;
+        for (data_type, values) in [
+            (
+                DataType::Timestamp(unit, None),
+                MembershipValues::timestamp(unit, None::<String>, [7]),
+            ),
+            (
+                DataType::Decimal128(12, 3),
                 MembershipValues::decimal128(12, 3, [42]).unwrap(),
-                false,
-            ))
-            .unwrap();
-        assert_eq!(
-            decimals.domain().values(),
-            &MembershipValues::decimal128(12, 3, [42]).unwrap()
-        );
+            ),
+        ] {
+            let mut reducer = reducer(&data_type, RuntimeFilterNullSemantics::NeverMatches);
+            accept(&mut reducer, ValueDomainDelta::new(values.clone(), false));
+            assert_eq!(completed(&reducer).values(), &values);
+        }
     }
 
     #[test]
@@ -955,8 +725,8 @@ mod tests {
         };
         use novarocks_execution::runtime_filter::{
             FunctionValueType, LogicalVersion, RuntimeFilterArtifactQuery, RuntimeFilterBindingId,
-            RuntimeFilterChannelId, RuntimeFilterExecutionContract, RuntimeFilterMembershipSchema,
-            RuntimeFilterProducerContract, RuntimeFilterRowEvaluation,
+            RuntimeFilterChannelId, RuntimeFilterExecutionContract, RuntimeFilterProducerContract,
+            RuntimeFilterRowEvaluation,
             contribution::{
                 ContributionCodecExpectation, MembershipContributionEncodingOutcome,
                 RuntimeFilterContribution, decode_contribution, encode_membership_contributions,
@@ -1002,8 +772,7 @@ mod tests {
             )
             .unwrap(),
         );
-        let mut reducer =
-            MembershipReducer::try_new(schema.data_type().clone(), semantics).unwrap();
+        let mut reducer = reducer_for(schema.clone());
         for input in [&view, &dictionary] {
             let MembershipContributionEncodingOutcome::Contributions(parts) =
                 encode_membership_contributions(&producer, input, 4096).unwrap()
@@ -1020,10 +789,9 @@ mod tests {
             .unwrap() else {
                 panic!("the original member bytes decode as a value domain");
             };
-            reducer.preflight(&delta).unwrap();
-            reducer.commit_preflighted(&delta).unwrap();
+            accept(&mut reducer, delta);
         }
-        let domain = reducer.into_domain();
+        let domain = completed(&reducer);
         assert_eq!(
             domain.values(),
             &MembershipValues::utf8(["Brighton Marina", "Oslo Harbour"])

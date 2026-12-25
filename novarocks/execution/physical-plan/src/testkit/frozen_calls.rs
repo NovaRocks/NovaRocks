@@ -716,7 +716,6 @@ pub fn special_fixture_with_rows(
             table,
             FragmentSink::Noop,
             dop(),
-            PlanLimits::FROZEN,
             &Control::default(),
             StagePlacementPolicy::Singleton,
         )
@@ -861,7 +860,6 @@ pub fn wide_relation_fixture(count: usize) -> Fixture {
             aggregate,
             FragmentSink::Noop,
             dop(),
-            PlanLimits::FROZEN,
             &Control::default(),
             StagePlacementPolicy::Singleton,
         )

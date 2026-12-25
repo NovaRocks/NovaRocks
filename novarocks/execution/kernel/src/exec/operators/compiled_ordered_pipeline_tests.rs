@@ -48,15 +48,6 @@ impl rf::RuntimeFilterSession for BothPorts {
     > {
         rf::RuntimeFilterSession::subscribe(self.consumer.as_ref(), request)
     }
-    fn open_final_domain_completion(
-        &self,
-        _: rf::RuntimeFilterFinalDomainOpenRequest,
-    ) -> Result<
-        rf::RuntimeFilterBindOutcome<rf::SharedRuntimeFilterFinalDomainCompletion>,
-        rf::RuntimeFilterContractViolation,
-    > {
-        panic!("this checked ordered-bound fixture has no FinalDomain route")
-    }
 }
 
 #[test]

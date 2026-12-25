@@ -2839,7 +2839,7 @@ mod compiled_fixture {
         AggregateBinding, AggregatePhase, Distribution, Edge, EdgeDestination, EdgeId, EdgeKind,
         EdgePartitioning, EdgeSource, FragmentId, FragmentPackageAdmission, FragmentSink, NodeId,
         NodeKind, OutputPort, PhysicalCallSite, PhysicalNode, PhysicalPlan, PhysicalProperties,
-        PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
+        PipelineDopDomain, PlanVersionId, PropertyProofProjectionLimits,
         ROOT_WRITE_RESULT_SCHEMA_REVISION, ResultField, ResultPort, RowMultiplicity,
         SetOperationKind, StaticFunctionArgument, ValueOrigin, WRITER_MULTIPLEX_SCHEMA_REVISION,
         WriterAggregateCall, WriterDerivedKind, WriterFinishSpec, WriterRelationField,
@@ -3291,7 +3291,6 @@ mod compiled_fixture {
                         writer,
                         FragmentSink::Stream { edge },
                         dop(),
-                        PlanLimits::FROZEN,
                         &FixtureControl,
                         novarocks_physical_plan::StagePlacementPolicy::Singleton,
                     )
@@ -3501,7 +3500,6 @@ mod compiled_fixture {
                     finish,
                     FragmentSink::Result,
                     dop(),
-                    PlanLimits::FROZEN,
                     &FixtureControl,
                     novarocks_physical_plan::StagePlacementPolicy::Singleton,
                 )
@@ -3716,7 +3714,6 @@ mod compiled_fixture {
             admissions.insert(
                 id,
                 FragmentPackageAdmission {
-                    plan_limits: PlanLimits::FROZEN,
                     source_retained_bytes: 64 * 1024 * 1024,
                     property_projection_limits: PropertyProofProjectionLimits {
                         max_request_bytes: 16 * 1024 * 1024,

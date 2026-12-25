@@ -1498,7 +1498,6 @@ pub(crate) use tests::{
 mod tests {
     mod reconciliation;
     use novarocks_query::api::ExecutionFailurePresentation;
-    use std::num::NonZeroUsize;
     use std::sync::{Arc, Mutex};
     use std::time::{Duration, Instant};
 
@@ -1612,7 +1611,6 @@ mod tests {
         let mut host = CoordinatorApplicationHost::open_with_role_factories(
             &mut receiving,
             CoordinatorExecutionConfig::new_for_test(
-                NonZeroUsize::new(1).unwrap(),
                 identity_function_catalog(),
                 crate::application::test_constant_policy(),
             )
@@ -1761,7 +1759,6 @@ mod tests {
     ) {
         run_statement_service(
             CoordinatorExecutionConfig::new_for_test(
-                std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
                 identity_function_catalog(),
                 crate::application::test_constant_policy(),
             )
@@ -1790,7 +1787,6 @@ mod tests {
         };
         run_statement_service(
             CoordinatorExecutionConfig::new_for_test(
-                std::num::NonZeroUsize::MIN,
                 identity_function_catalog(),
                 crate::application::test_constant_policy(),
             )
@@ -2036,7 +2032,6 @@ mod tests {
         let mut host = CoordinatorApplicationHost::open_with_role_factories(
             &mut host_receiving_9,
             CoordinatorExecutionConfig::new_for_test(
-                std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
                 identity_function_catalog(),
                 crate::application::test_constant_policy(),
             )
@@ -2221,7 +2216,6 @@ mod tests {
         let mut host = CoordinatorApplicationHost::open_with_role_factories(
             &mut host_receiving_7,
             CoordinatorExecutionConfig::new_for_test(
-                std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
                 identity_function_catalog(),
                 crate::application::test_constant_policy(),
             ),
@@ -2295,7 +2289,6 @@ mod tests {
         let mut host = CoordinatorApplicationHost::open_with_role_factories(
             &mut host_receiving_6,
             CoordinatorExecutionConfig::new_for_test(
-                std::num::NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
                 identity_function_catalog(),
                 crate::application::test_constant_policy(),
             ),
@@ -2431,7 +2424,6 @@ mod tests {
         let mut host = CoordinatorApplicationHost::open_with_role_factories(
             &mut host_receiving_5,
             CoordinatorExecutionConfig::new_for_test(
-                NonZeroUsize::new(1).unwrap(),
                 identity_function_catalog(),
                 crate::application::test_constant_policy(),
             ),
@@ -2505,7 +2497,6 @@ mod tests {
         CoordinatorApplicationHost::open_with_role_factories(
             &mut receiving,
             CoordinatorExecutionConfig::new_for_test(
-                NonZeroUsize::new(1).unwrap(),
                 identity_function_catalog(),
                 crate::application::test_constant_policy(),
             ),
@@ -2735,7 +2726,6 @@ mod tests {
 
         fn complete_empty_connector_execution_config() -> Result<CoordinatorExecutionConfig> {
             CoordinatorExecutionConfig::new_for_test(
-                NonZeroUsize::new(1).unwrap(),
                 identity_function_catalog(),
                 crate::application::test_constant_policy(),
             )

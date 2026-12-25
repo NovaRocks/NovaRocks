@@ -1983,9 +1983,8 @@ fn ordered_aggregate_topn_compile_preserves_exact_endpoints() {
                 assert!(*inclusive);
                 assert_eq!(key.ty.data_type(), &DataType::Utf8);
                 assert!(key.ty.nullable());
-                assert_eq!(filter.producers.len(), 1);
                 assert_eq!(filter.consumers.len(), 1);
-                let producer = &filter.producers[0];
+                let producer = &filter.producer;
                 let fragment = &plan.fragments()[&producer.endpoint.fragment];
                 let aggregate = &fragment.nodes()[&producer.endpoint.node];
                 let NodeKind::Aggregate {
@@ -2024,7 +2023,7 @@ fn ordered_aggregate_topn_compile_preserves_exact_endpoints() {
                 let consumer = &filter.consumers[0];
                 assert!(matches!(
                     consumer.target,
-                    RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
+                    RuntimeFilterConsumerTarget::AggregateTopNScan
                 ));
                 let scan_fragment = &plan.fragments()[&consumer.endpoint.fragment];
                 let scan = &scan_fragment.nodes()[&consumer.endpoint.node];

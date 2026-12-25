@@ -194,13 +194,11 @@ fn naa_runtime_filter_ordinals_name_value_keys_and_never_scope_keys() {
         producer: StaticFilterProducer::try_new(
             7,
             8,
-            FilterProducerKind::Membership,
             StaticFilterContract::membership(
                 &FunctionValueType::new(DataType::Int64, false),
                 FilterNullSemantics::NeverMatches,
             )
             .unwrap(),
-            FilterReduction::SetUnion,
         )
         .unwrap(),
     };

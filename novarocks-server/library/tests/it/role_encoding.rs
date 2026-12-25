@@ -22,7 +22,7 @@ use arrow::{
 };
 use novarocks_coordinator::test_encoding;
 use novarocks_physical_plan as p;
-use novarocks_plan_codec::physical_package_v2::{PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits};
+use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
 use novarocks_scalar_types::{FunctionValueType, SemanticParameters, ValueTypeStorageLifetime};
 use novarocks_sql::compiler::SqlCompileControl;
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
@@ -235,7 +235,6 @@ fn round_trip(rows: usize, padding_bytes: usize) {
     .unwrap();
 
     let carrier = novarocks_coordinator::CompiledPackageCarrier::new(
-        PACKAGE_ADMISSION_FIXTURE.plan_limits,
         Arc::new(
             novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel::try_new(
                 &control,

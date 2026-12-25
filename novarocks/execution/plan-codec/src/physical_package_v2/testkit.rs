@@ -56,7 +56,6 @@ const WORK: usize = usize::MAX / 4;
 
 const fn package_admission_fixture() -> p::FragmentPackageAdmission {
     p::FragmentPackageAdmission {
-        plan_limits: p::PlanLimits::FROZEN,
         source_retained_bytes: SOURCE,
         property_projection_limits: p::PropertyProofProjectionLimits {
             max_request_bytes: REQUEST,
@@ -78,7 +77,6 @@ pub fn decode_limits() -> PackageDecodeLimits {
             max_initialization_bytes: 512 << 20,
             max_wire_depth: 100,
         },
-        plan_limits: p::PlanLimits::FROZEN,
     }
 }
 

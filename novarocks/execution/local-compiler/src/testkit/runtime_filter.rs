@@ -79,15 +79,8 @@ impl FixtureFinish for FragmentBuilder {
         placement: StagePlacementPolicy,
     ) -> Fragment {
         seal_fixture_units(&mut self);
-        self.finish_structure(
-            root,
-            sink,
-            dop,
-            PlanLimits::FROZEN,
-            &FixtureControl,
-            placement,
-        )
-        .unwrap()
+        self.finish_structure(root, sink, dop, &FixtureControl, placement)
+            .unwrap()
     }
 }
 
@@ -107,8 +100,6 @@ pub const TOPN: NodeId = NodeId::new(16);
 pub const RECEIVER: NodeId = NodeId::new(20);
 pub const VALUES: NodeId = NodeId::new(30);
 pub const FILTER: RuntimeFilterId = RuntimeFilterId::new(31);
-const EQUALITY: RuntimeFilterEqualityWitnessId = RuntimeFilterEqualityWitnessId::new(41);
-pub const WITNESS: RuntimeFilterWitnessId = RuntimeFilterWitnessId::new(51);
 
 pub fn dop() -> PipelineDopDomain {
     PipelineDopDomain {
@@ -344,36 +335,60 @@ fn frozen_read_declared_typed(
     FrozenConnectorRead::try_new(scan, public).unwrap()
 }
 
+/// Build rows of a join on one key.
+const ONE_KEY: &[&[i64]] = &[&[7], &[8], &[20]];
+/// Build rows of a join on two keys of one type. The columns share no value.
+const TWO_KEYS: &[&[i64]] = &[&[1, 7], &[2, 19]];
+
 /// `VALUES (7), (8), (20)` as the one-column build source of `edge`.
 pub fn build_fragment(edge: EdgeId, nullable: bool) -> (Fragment, ValueId, ConstantPools) {
+    let (fragment, columns, constants) = build_fragment_rows(edge, nullable, ONE_KEY);
+    (fragment, columns[0], constants)
+}
+
+fn build_fragment_rows(
+    edge: EdgeId,
+    nullable: bool,
+    rows: &[&[i64]],
+) -> (Fragment, Vec<ValueId>, ConstantPools) {
     let mut constants = ConstantPools::empty();
     let mut build = FragmentBuilder::new(BUILD);
-    let column = build
-        .add_value(
-            nullable_int64(nullable),
-            ValueOrigin::NodeOutput {
-                node: VALUES,
-                output_ordinal: 0,
-            },
-        )
-        .unwrap();
-    let rows = [7, 8, 20]
-        .map(|value| {
-            Box::from([zero_port_root(
-                &mut build,
-                VALUES,
-                nullable_int64(nullable),
-                crate::testkit::constants::i64(
-                    &mut constants,
-                    &nullable_int64(nullable),
-                    value,
-                    options(None).constants,
-                ),
-            )])
+    let columns = (0..rows[0].len())
+        .map(|ordinal| {
+            build
+                .add_value(
+                    nullable_int64(nullable),
+                    ValueOrigin::NodeOutput {
+                        node: VALUES,
+                        output_ordinal: u32::try_from(ordinal).unwrap(),
+                    },
+                )
+                .unwrap()
         })
-        .into_iter()
+        .collect::<Vec<_>>();
+    let rows = rows
+        .iter()
+        .map(|row| {
+            row.iter()
+                .map(|&value| {
+                    zero_port_root(
+                        &mut build,
+                        VALUES,
+                        nullable_int64(nullable),
+                        crate::testkit::constants::i64(
+                            &mut constants,
+                            &nullable_int64(nullable),
+                            value,
+                            options(None).constants,
+                        ),
+                    )
+                })
+                .collect()
+        })
         .collect();
-    build.add_values(VALUES, rows, Box::from([column])).unwrap();
+    build
+        .add_values(VALUES, rows, columns.clone().into_boxed_slice())
+        .unwrap();
     let fragment = build
         .finish_fixture_definition(
             VALUES,
@@ -382,7 +397,7 @@ pub fn build_fragment(edge: EdgeId, nullable: bool) -> (Fragment, ValueId, Const
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    (fragment, column, constants)
+    (fragment, columns, constants)
 }
 
 pub fn receive(
@@ -468,29 +483,49 @@ pub fn add_join(
     distribution: JoinDistribution,
     null_safe: bool,
 ) {
-    let key_type = |builder: &FragmentBuilder, value| builder.value(value).unwrap().ty.clone();
-    let left_type = key_type(builder, probe.1[0]);
-    let right_type = key_type(builder, build.1);
-    let key = JoinKey {
-        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
-        left: builder
-            .fixture_value_root(JOIN, left_type, ExprKind::input(probe.1[0]))
-            .unwrap(),
-        right: {
-            let definition = builder
-                .fixture_definition(JOIN, right_type, ExprKind::input(build.1))
-                .unwrap();
-            builder
-                .fixture_occurrence(
-                    JOIN,
-                    definition,
-                    EvaluationDemand::Value,
-                    RootScope::Port(1),
-                )
-                .unwrap()
-        },
+    add_join_on(
+        builder,
+        probe,
+        (build.0, &[build.1]),
+        distribution,
         null_safe,
-    };
+    );
+}
+
+/// One equality key for each build column, against the probe column at the
+/// same position.
+fn add_join_on(
+    builder: &mut FragmentBuilder,
+    probe: (NodeId, &[ValueId]),
+    build: (NodeId, &[ValueId]),
+    distribution: JoinDistribution,
+    null_safe: bool,
+) {
+    let mut keys = Vec::new();
+    for (&left, &right) in probe.1.iter().zip(build.1) {
+        let left_type = builder.value(left).unwrap().ty.clone();
+        let right_type = builder.value(right).unwrap().ty.clone();
+        keys.push(JoinKey {
+            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
+            left: builder
+                .fixture_value_root(JOIN, left_type, ExprKind::input(left))
+                .unwrap(),
+            right: {
+                let definition = builder
+                    .fixture_definition(JOIN, right_type, ExprKind::input(right))
+                    .unwrap();
+                builder
+                    .fixture_occurrence(
+                        JOIN,
+                        definition,
+                        EvaluationDemand::Value,
+                        RootScope::Port(1),
+                    )
+                    .unwrap()
+            },
+            null_safe,
+        });
+    }
     let probe_properties = builder.node_output_properties(probe.0).unwrap().clone();
     let build_properties = builder.node_output_properties(build.0).unwrap().clone();
     let output_distribution = probe_properties.distribution.clone();
@@ -507,40 +542,12 @@ pub fn add_join(
                 distribution,
                 null_extended: Box::default(),
                 condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-                    keys: Box::from([key]),
+                    keys: keys.into_boxed_slice(),
                     residual: None,
                 },
             },
         )
         .unwrap();
-}
-
-/// The single-producer coverage each join mode requires.
-fn coverage(distribution: JoinDistribution) -> RuntimeFilterCoverage {
-    match distribution {
-        JoinDistribution::BroadcastBuild => RuntimeFilterCoverage {
-            nodes: Box::from([
-                RuntimeFilterCoverageNode::Witness(WITNESS),
-                RuntimeFilterCoverageNode::AnyOf {
-                    children: Box::from([0]),
-                },
-            ]),
-            root: 1,
-        },
-        JoinDistribution::Partitioned => RuntimeFilterCoverage {
-            nodes: Box::from([
-                RuntimeFilterCoverageNode::Witness(WITNESS),
-                RuntimeFilterCoverageNode::AllOf {
-                    children: Box::from([0]),
-                },
-            ]),
-            root: 1,
-        },
-        JoinDistribution::Colocated | JoinDistribution::Singleton => RuntimeFilterCoverage {
-            nodes: Box::from([RuntimeFilterCoverageNode::Witness(WITNESS)]),
-            root: 0,
-        },
-    }
 }
 
 /// Which consumer the join's filter has.
@@ -562,15 +569,12 @@ pub enum Consumer {
 pub struct Rf {
     pub null_safe: bool,
     pub consumer: Consumer,
-    /// An ordered-hull domain instead of a membership domain.
-    pub ordered: bool,
 }
 impl Rf {
     pub const fn blocking() -> Self {
         Self {
             null_safe: false,
             consumer: Consumer::BlockingScan,
-            ordered: false,
         }
     }
     const fn scan_consumer(self) -> bool {
@@ -582,17 +586,37 @@ impl Rf {
 }
 
 /// The filter of the build-key producer at `JOIN` in `producer_fragment`
-/// and its one consumer, built from the build-side equality witness.
+/// and its one consumer, built from the join's first key.
 pub fn join_filter(
     rf: Rf,
-    distribution: JoinDistribution,
     producer_fragment: FragmentId,
     build_value: ValueId,
-    progress: RuntimeFilterProducerProgress,
+    consumer_fragment: FragmentId,
+    consumer_value: ValueId,
+) -> RuntimeFilter {
+    join_filter_on(
+        0,
+        rf,
+        producer_fragment,
+        build_value,
+        consumer_fragment,
+        consumer_value,
+    )
+}
+
+fn join_filter_on(
+    key: usize,
+    rf: Rf,
+    producer_fragment: FragmentId,
+    build_value: ValueId,
     consumer_fragment: FragmentId,
     consumer_value: ValueId,
 ) -> RuntimeFilter {
     let late_apply = LateApplyGranularity::Batch;
+    let capabilities = Box::from([
+        RuntimeFilterArtifactCapability::Membership,
+        RuntimeFilterArtifactCapability::EmptyDomain,
+    ]);
     let consumer = match rf.consumer {
         Consumer::ProbeKey | Consumer::StartUnfilteredProbe | Consumer::LiveProbe => {
             RuntimeFilterConsumer {
@@ -602,7 +626,7 @@ pub fn join_filter(
                     values: Box::from([consumer_value]),
                 },
                 apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 },
-                capabilities: Box::default(),
+                capabilities,
                 activation: match rf.consumer {
                     Consumer::StartUnfilteredProbe => {
                         RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
@@ -614,7 +638,7 @@ pub fn join_filter(
                     }
                     _ => RuntimeFilterConsumerActivation::BlockingSnapshot,
                 },
-                target: RuntimeFilterConsumerTarget::JoinProbeKey { equality: EQUALITY },
+                target: RuntimeFilterConsumerTarget::JoinProbeKey,
             }
         }
         other => RuntimeFilterConsumer {
@@ -624,7 +648,7 @@ pub fn join_filter(
                 values: Box::from([consumer_value]),
             },
             apply_point: RuntimeFilterApplyPoint::ScanSource,
-            capabilities: Box::default(),
+            capabilities,
             activation: match other {
                 Consumer::LiveScan => {
                     RuntimeFilterConsumerActivation::NonBlockingLive { late_apply }
@@ -639,96 +663,34 @@ pub fn join_filter(
                 }
                 _ => RuntimeFilterConsumerActivation::BlockingSnapshot,
             },
-            target: RuntimeFilterConsumerTarget::ScanField { equality: EQUALITY },
+            target: RuntimeFilterConsumerTarget::ScanField,
         },
     };
-    let (domain, reduction, contributions, completion, capabilities, coverage) = if rf.ordered {
-        let all_of = coverage(JoinDistribution::Partitioned);
-        (
-            RuntimeFilterDomain::Ordered {
-                key: RuntimeFilterOrderKey {
-                    ty: int64(),
-                    direction: SortDirection::Ascending,
-                    null_ordering: NullOrdering::Last,
-                },
-                inclusive: true,
-                comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
-            },
-            RuntimeFilterReduction::UnionOrderedHull,
-            [
-                RuntimeFilterContributionKind::FinalOrderedHullShard,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ],
-            RuntimeFilterCompletion::FencedCommittedDomain,
-            [
-                RuntimeFilterArtifactCapability::OrderedRange,
-                RuntimeFilterArtifactCapability::EmptyDomain,
-            ],
-            all_of,
-        )
-    } else {
-        (
-            RuntimeFilterDomain::Membership {
-                ty: nullable_int64(rf.null_safe),
-                null_semantics: if rf.null_safe {
-                    RuntimeFilterNullSemantics::NullSafeEqual
-                } else {
-                    RuntimeFilterNullSemantics::NeverMatches
-                },
-            },
-            RuntimeFilterReduction::SetUnion,
-            [
-                RuntimeFilterContributionKind::ValueDomainDelta,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ],
-            RuntimeFilterCompletion::ProducerClosed,
-            [
-                RuntimeFilterArtifactCapability::Membership,
-                RuntimeFilterArtifactCapability::EmptyDomain,
-            ],
-            coverage(distribution),
-        )
-    };
-    let mut consumer = consumer;
-    consumer.capabilities = Box::from(capabilities);
     RuntimeFilter {
         id: FILTER,
-        kind: if rf.ordered {
-            RuntimeFilterKind::MinMax
-        } else {
-            RuntimeFilterKind::InList
+        domain: RuntimeFilterDomain::Membership {
+            ty: nullable_int64(rf.null_safe),
+            null_semantics: if rf.null_safe {
+                RuntimeFilterNullSemantics::NullSafeEqual
+            } else {
+                RuntimeFilterNullSemantics::NeverMatches
+            },
         },
-        domain,
-        lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-        reduction,
-        availability_coverage: coverage.clone(),
-        terminal_coverage: coverage,
-        equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
-            id: EQUALITY,
-            fragment: producer_fragment,
-            join: JOIN,
-            key_ordinal: 0,
-            domain_side: JoinSide::Right,
-        }]),
-        producers: Box::from([RuntimeFilterProducer {
-            witness: WITNESS,
+        producer: RuntimeFilterProducer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: producer_fragment,
                 node: JOIN,
                 values: Box::from([build_value]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-            contribution_kinds: Box::from(contributions),
-            completion,
-            progress,
-            target: RuntimeFilterProducerTarget::JoinBuildKey { equality: EQUALITY },
-        }]),
+            target: RuntimeFilterProducerTarget::JoinBuildKey {
+                key_ordinal: u32::try_from(key).unwrap(),
+            },
+        },
         consumers: Box::from([consumer]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 1024,
-            deadline_ms: 100,
-            max_retries: 1,
         },
     }
 }
@@ -760,29 +722,44 @@ pub fn packages_with_reads(
 }
 
 pub fn dynamic_filter() -> StaticScanDynamicFilter {
-    StaticScanDynamicFilter::new(FILTER.get(), Arc::from("v0"))
+    dynamic_filter_on(0)
+}
+
+fn dynamic_filter_on(column: usize) -> StaticScanDynamicFilter {
+    StaticScanDynamicFilter::new(FILTER.get(), Arc::from(["v0", "v1"][column]))
 }
 
 /// `SELECT v0, v1 FROM t JOIN broadcast(VALUES (7), (8), (20)) ON v0 = c0`
 /// in one fragment that streams to a gather. The join produces the filter
 /// and, unless `rf` names another consumer, its probe scan consumes it.
 pub fn broadcast(rf: Rf) -> Arc<FragmentPackage> {
+    broadcast_on(rf, ONE_KEY)
+}
+
+/// The same fragment joined on both scan columns. The second key builds the
+/// filter.
+pub fn broadcast_on_second_key(rf: Rf) -> Arc<FragmentPackage> {
+    broadcast_on(rf, TWO_KEYS)
+}
+
+fn broadcast_on(rf: Rf, rows: &[&[i64]]) -> Arc<FragmentPackage> {
+    let key = rows[0].len() - 1;
     let mut builder = FragmentBuilder::new(PROBE);
     let scan = add_scan(&mut builder, Distribution::Unconstrained);
-    let (build, build_column, constants) = build_fragment(BUILD_EDGE, rf.null_safe);
+    let (build, build_columns, constants) = build_fragment_rows(BUILD_EDGE, rf.null_safe, rows);
     let imported = receive(
         &mut builder,
         BUILD_RECEIVER,
         BUILD_EDGE,
-        &[build_column],
+        &build_columns,
         nullable_int64(rf.null_safe),
         |_| Distribution::Broadcast,
         RowMultiplicity::Replicated,
-    )[0];
-    add_join(
+    );
+    add_join_on(
         &mut builder,
         (SCAN, &scan),
-        (BUILD_RECEIVER, imported),
+        (BUILD_RECEIVER, &imported),
         JoinDistribution::BroadcastBuild,
         rf.null_safe,
     );
@@ -824,8 +801,8 @@ pub fn broadcast(rf: Rf) -> Arc<FragmentPackage> {
     plan.add_fragment(build).unwrap();
     plan.add_edge(edge(
         BUILD_EDGE,
-        (BUILD, &[build_column]),
-        (PROBE, BUILD_RECEIVER, &[imported]),
+        (BUILD, &build_columns),
+        (PROBE, BUILD_RECEIVER, &imported),
         Distribution::Broadcast,
         Distribution::Broadcast,
     ))
@@ -840,24 +817,20 @@ pub fn broadcast(rf: Rf) -> Arc<FragmentPackage> {
     .unwrap();
     plan.set_result_port(result_port(GATHER, RECEIVER, &received))
         .unwrap();
-    plan.add_runtime_filter(join_filter(
+    plan.add_runtime_filter(join_filter_on(
+        key,
         rf,
-        JoinDistribution::BroadcastBuild,
         PROBE,
-        imported,
-        RuntimeFilterProducerProgress {
-            build_edges: Box::from([BUILD_EDGE]),
-            non_build_edges: Box::default(),
-        },
+        imported[key],
         PROBE,
-        scan[0],
+        scan[key],
     ))
     .unwrap();
     let plan = plan
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the broadcast runtime-filter plan validates: {error:?}"));
     let dynamic = if rf.scan_consumer() {
-        vec![dynamic_filter()]
+        vec![dynamic_filter_on(key)]
     } else {
         vec![]
     };
@@ -905,18 +878,8 @@ pub fn ordered_filter(
     null_ordering: NullOrdering,
     limit: u64,
 ) -> RuntimeFilter {
-    let bound = RuntimeFilterCoverage {
-        nodes: Box::from([
-            RuntimeFilterCoverageNode::Witness(WITNESS),
-            RuntimeFilterCoverageNode::AllOf {
-                children: Box::from([0]),
-            },
-        ]),
-        root: 1,
-    };
     RuntimeFilter {
         id: FILTER,
-        kind: RuntimeFilterKind::MinMax,
         domain: RuntimeFilterDomain::Ordered {
             key: RuntimeFilterOrderKey {
                 ty,
@@ -926,28 +889,13 @@ pub fn ordered_filter(
             inclusive: true,
             comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        lifecycle: RuntimeFilterLifecycle::MonotonicUpdates,
-        reduction: RuntimeFilterReduction::TightenOrderedBound,
-        availability_coverage: bound.clone(),
-        terminal_coverage: bound,
-        equality_witnesses: Box::default(),
-        producers: Box::from([RuntimeFilterProducer {
-            witness: WITNESS,
+        producer: RuntimeFilterProducer {
             endpoint: RuntimeFilterEndpoint {
                 fragment,
                 node: aggregate,
                 values: Box::from([value]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 },
-            contribution_kinds: Box::from([
-                RuntimeFilterContributionKind::OrderedBoundUpdate,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            completion: RuntimeFilterCompletion::ProducerClosed,
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::default(),
-                non_build_edges: Box::default(),
-            },
             target: RuntimeFilterProducerTarget::AggregateTopNKey {
                 group_key_ordinal: 0,
                 topn,
@@ -958,7 +906,7 @@ pub fn ordered_filter(
                 direction,
                 null_ordering,
             },
-        }]),
+        },
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: RuntimeFilterEndpoint {
                 fragment,
@@ -970,13 +918,11 @@ pub fn ordered_filter(
             activation: RuntimeFilterConsumerActivation::NonBlockingLive {
                 late_apply: LateApplyGranularity::Batch,
             },
-            target: RuntimeFilterConsumerTarget::AggregateTopNScanField { producer: WITNESS },
+            target: RuntimeFilterConsumerTarget::AggregateTopNScan,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 1024,
-            deadline_ms: 100,
-            max_retries: 1,
         },
     }
 }
@@ -1085,6 +1031,17 @@ const PROBE_RECEIVER: NodeId = NodeId::new(14);
 /// A scan and a literal build stream into one partitioned join. Its
 /// runtime filter travels from the join back to the scan.
 pub fn partitioned_packages() -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
+    partitioned_on(ONE_KEY)
+}
+
+/// The same fragments joined on both scan columns. The second key builds the
+/// filter.
+pub fn partitioned_packages_on_second_key() -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
+    partitioned_on(TWO_KEYS)
+}
+
+fn partitioned_on(rows: &[&[i64]]) -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
+    let keys = rows[0].len();
     let mut builder = FragmentBuilder::new(PROBE);
     let scan = add_scan(&mut builder, Distribution::Unconstrained);
     builder.attach_runtime_filter(FILTER).unwrap();
@@ -1096,7 +1053,7 @@ pub fn partitioned_packages() -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
         .unwrap();
-    let (build, build_column, constants) = build_fragment(BUILD_EDGE, false);
+    let (build, build_sources, constants) = build_fragment_rows(BUILD_EDGE, false, rows);
 
     let mut joiner = FragmentBuilder::new(JOINER);
     let probe_columns = receive(
@@ -1105,22 +1062,22 @@ pub fn partitioned_packages() -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
         PROBE_EDGE,
         &scan,
         int64(),
-        |imports| hash(&imports[..1]),
+        |imports| hash(&imports[..keys]),
         RowMultiplicity::SingleCopy,
     );
     let build_columns = receive(
         &mut joiner,
         BUILD_RECEIVER,
         BUILD_EDGE,
-        &[build_column],
+        &build_sources,
         int64(),
-        |imports| hash(&imports[..1]),
+        |imports| hash(&imports[..keys]),
         RowMultiplicity::SingleCopy,
     );
-    add_join(
+    add_join_on(
         &mut joiner,
         (PROBE_RECEIVER, &probe_columns),
-        (BUILD_RECEIVER, build_columns[0]),
+        (BUILD_RECEIVER, &build_columns),
         JoinDistribution::Partitioned,
         false,
     );
@@ -1145,35 +1102,35 @@ pub fn partitioned_packages() -> BTreeMap<FragmentId, Arc<FragmentPackage>> {
         PROBE_EDGE,
         (PROBE, &scan),
         (JOINER, PROBE_RECEIVER, &probe_columns),
-        hash(&scan[..1]),
-        hash(&probe_columns[..1]),
+        hash(&scan[..keys]),
+        hash(&probe_columns[..keys]),
     ))
     .unwrap();
     plan.add_edge(edge(
         BUILD_EDGE,
-        (BUILD, &[build_column]),
+        (BUILD, &build_sources),
         (JOINER, BUILD_RECEIVER, &build_columns),
-        hash(&[build_column]),
+        hash(&build_sources),
         hash(&build_columns),
     ))
     .unwrap();
     plan.set_result_port(result_port(JOINER, JOIN, &probe_columns))
         .unwrap();
-    plan.add_runtime_filter(join_filter(
+    let key = keys - 1;
+    plan.add_runtime_filter(join_filter_on(
+        key,
         Rf::blocking(),
-        JoinDistribution::Partitioned,
         JOINER,
-        build_columns[0],
-        RuntimeFilterProducerProgress {
-            build_edges: Box::from([BUILD_EDGE]),
-            non_build_edges: Box::from([PROBE_EDGE]),
-        },
+        build_columns[key],
         PROBE,
-        scan[0],
+        scan[key],
     ))
     .unwrap();
     let plan = plan
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the partitioned runtime-filter plan validates: {error:?}"));
-    packages(&plan, Some(frozen_read(false, vec![dynamic_filter()])))
+    packages(
+        &plan,
+        Some(frozen_read(false, vec![dynamic_filter_on(key)])),
+    )
 }

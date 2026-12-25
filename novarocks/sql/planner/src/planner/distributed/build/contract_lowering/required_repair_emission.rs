@@ -117,45 +117,18 @@ impl RequiredRepairEmission {
         Ok((join, &self.scans))
     }
 
-    pub(super) fn materialize(
-        &self,
-        fragments: &BTreeMap<FragmentId, Fragment>,
-    ) -> Result<RuntimeFilter, ContractLoweringError> {
+    pub(super) fn materialize(&self) -> Result<RuntimeFilter, ContractLoweringError> {
         let ((join_fragment, join_node), scans) = self.addresses()?;
         let id = self
             .filter
             .ok_or_else(|| invalid_write("Required scope has no attached channel".into()))?;
-        let producer = fragments
-            .get(&join_fragment)
-            .ok_or_else(|| invalid_write("Required scope join fragment is absent".into()))?;
-        let join = producer
-            .nodes()
-            .get(&join_node)
-            .ok_or_else(|| invalid_write("Required scope join node is absent".into()))?;
-        let [_, build] = join.inputs.as_ref() else {
-            return Err(invalid_write("Required scope lost its right input".into()));
-        };
-        let build_edges = subtree_inbound_edges(producer, *build);
-        let non_build_edges = fragment_inbound_edges(producer)
-            .difference(&build_edges)
-            .copied()
-            .collect();
-        let witness = RuntimeFilterWitnessId::new(id.get());
-        let coverage = all_of_runtime_filter_witness(witness);
         Ok(RuntimeFilter {
             id,
-            kind: RuntimeFilterKind::InList,
             domain: RuntimeFilterDomain::Membership {
                 ty: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
                 null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
             },
-            lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-            reduction: RuntimeFilterReduction::SetUnion,
-            availability_coverage: coverage.clone(),
-            terminal_coverage: coverage,
-            equality_witnesses: Box::default(),
-            producers: Box::new([RuntimeFilterProducer {
-                witness,
+            producer: RuntimeFilterProducer {
                 endpoint: RuntimeFilterEndpoint {
                     fragment: join_fragment,
                     node: join_node,
@@ -164,17 +137,8 @@ impl RequiredRepairEmission {
                 apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
                     input_ordinal: 1,
                 },
-                contribution_kinds: Box::new([
-                    RuntimeFilterContributionKind::ValueDomainDelta,
-                    RuntimeFilterContributionKind::ProducerClosed,
-                ]),
-                completion: RuntimeFilterCompletion::ProducerClosed,
-                progress: RuntimeFilterProducerProgress {
-                    build_edges: build_edges.into_iter().collect(),
-                    non_build_edges,
-                },
                 target: RuntimeFilterProducerTarget::JoinBuildPresence,
-            }]),
+            },
             consumers: scans
                 .values()
                 .map(|&(scan_fragment, scan_node)| RuntimeFilterConsumer {
@@ -189,14 +153,12 @@ impl RequiredRepairEmission {
                         RuntimeFilterArtifactCapability::EmptyDomain,
                     ]),
                     activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-                    target: RuntimeFilterConsumerTarget::RequiredScopeScan { producer: witness },
+                    target: RuntimeFilterConsumerTarget::RequiredScopeScan,
                 })
                 .collect(),
             policy: RuntimeFilterPolicy {
                 max_contribution_bytes: 1024,
                 max_artifact_bytes: crate::planner::distributed::RUNTIME_FILTER_ARTIFACT_BYTES,
-                deadline_ms: 30_000,
-                max_retries: 3,
             },
         })
     }

@@ -82,7 +82,7 @@ fn input_cut(fragment: &Fragment, node: NodeId, peer: FragmentId) -> InboundFrag
 // Retain the original inputs, content columns and verification summary. A
 // verification-only root needs no writer configuration to test its input cut.
 fn verification_root(fragment: &Fragment, filter: &RuntimeFilter) -> Fragment {
-    let mut apply = fragment.nodes()[&filter.producers[0].endpoint.node].clone();
+    let mut apply = fragment.nodes()[&filter.producer.endpoint.node].clone();
     let NodeKind::ContentApply(spec) = &mut apply.kind else {
         unreachable!()
     };
@@ -253,7 +253,7 @@ fn content_demand_checks_the_same_ordinal_on_both_sides_of_the_target_stream() {
     wrong.consumers[0].endpoint.values[0] = values[2];
     assert_mismatch(&wrong, &edges);
     let mut wrong = filter.clone();
-    wrong.producers[0].target = RuntimeFilterProducerTarget::ContentDemand { content_ordinal: 2 };
+    wrong.producer.target = RuntimeFilterProducerTarget::ContentDemand { content_ordinal: 2 };
     assert_mismatch(&wrong, &edges);
     let mut wrong = edges.clone();
     wrong[1].source.projection[0] = values[2];

@@ -20,7 +20,7 @@ use novarocks_physical_plan::testkit::plan::{dop, version};
 use novarocks_physical_plan::testkit::runtime_filter_wait::{
     EdgeEndpoints, acyclic_cross_fragment_fixture, add_edge, add_edge_with_kind,
     append_broadcast_join, append_cte_exchange, append_exchange, append_single_copy_literal,
-    blocking_consumer, broadcast, equality, filter, producer,
+    blocking_consumer, broadcast, filter, producer,
 };
 use novarocks_physical_plan::testkit::unit_fixture::DefinitionFixture;
 use novarocks_physical_plan::wait_graph::{WaitGraph, WaitGraphError};
@@ -34,7 +34,7 @@ fn content_demand_waits_only_on_the_weighted_input() {
     let mut constants = novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let (apply, mut filter) =
         novarocks_physical_plan::testkit::content_apply::runtime_filter_content_apply_fixture();
-    let application = &apply.nodes()[&filter.producers[0].endpoint.node];
+    let application = &apply.nodes()[&filter.producer.endpoint.node];
     let mut fragments = BTreeMap::new();
     let mut edges = BTreeMap::new();
     let mut sources = Vec::new();
@@ -171,20 +171,11 @@ fn blocking_runtime_filter_rejects_multicast_backpressure_cycle() {
         )
         .unwrap();
 
-    let mut filter = filter(
+    let filter = filter(
         filter_id,
-        Box::from([equality(420, probe_fragment_id, join)]),
-        Box::from([producer(
-            420,
-            420,
-            probe_fragment_id,
-            join,
-            build.1,
-            Box::from([join_build_edge]),
-        )]),
-        Box::from([blocking_consumer(420, probe_fragment_id, join, probe.1)]),
+        producer(probe_fragment_id, join, build.1),
+        Box::from([blocking_consumer(probe_fragment_id, join, probe.1)]),
     );
-    filter.producers[0].progress.non_build_edges = Box::from([probe_branch]);
 
     let finish = |filter: RuntimeFilter, retained: Option<EdgeId>| {
         let mut plan = PlanBuilder::new(version());
@@ -260,12 +251,11 @@ fn blocking_runtime_filter_rejects_multicast_backpressure_cycle() {
 
 #[derive(Clone, Copy)]
 struct NestedJoinFacts {
-    equality: u32,
+    filter: u32,
     fragment: FragmentId,
     join: NodeId,
     probe: ValueId,
     build: ValueId,
-    build_edge: EdgeId,
 }
 
 fn nested_unicast_plan(
@@ -306,20 +296,18 @@ fn nested_unicast_plan(
     let outer_join = append_broadcast_join(&mut outer_builder, outer_probe, outer_build);
     let filters = make_filters(
         NestedJoinFacts {
-            equality: 400,
+            filter: 400,
             fragment: inner_fragment_id,
             join: inner_join,
             probe: inner_probe.1,
             build: inner_build.1,
-            build_edge,
         },
         NestedJoinFacts {
-            equality: 401,
+            filter: 401,
             fragment: outer_fragment_id,
             join: outer_join,
             probe: outer_probe.1,
             build: outer_build.1,
-            build_edge: nested_build_edge,
         },
     );
     for filter in &filters {
@@ -327,10 +315,7 @@ fn nested_unicast_plan(
             (inner_fragment_id, &mut inner_builder),
             (outer_fragment_id, &mut outer_builder),
         ] {
-            if filter
-                .producers
-                .iter()
-                .any(|producer| producer.endpoint.fragment == fragment)
+            if filter.producer.endpoint.fragment == fragment
                 || filter
                     .consumers
                     .iter()
@@ -394,31 +379,15 @@ fn nested_unicast_plan(
 }
 
 #[test]
-fn nested_runtime_filter_consumer_cannot_borrow_another_joins_equality_witness() {
+fn nested_runtime_filter_consumer_cannot_borrow_another_joins_producer() {
     let mut fixture_constants =
         novarocks_physical_plan::testkit::constant_fixture::ConstantFixture::new();
     let error = nested_unicast_plan(
         |inner, outer| {
             let mut filter = filter(
                 RuntimeFilterId::new(400),
-                Box::from([
-                    equality(inner.equality, inner.fragment, inner.join),
-                    equality(outer.equality, outer.fragment, outer.join),
-                ]),
-                Box::from([producer(
-                    outer.equality,
-                    outer.equality,
-                    outer.fragment,
-                    outer.join,
-                    outer.build,
-                    Box::from([outer.build_edge]),
-                )]),
-                Box::from([blocking_consumer(
-                    inner.equality,
-                    inner.fragment,
-                    inner.join,
-                    inner.probe,
-                )]),
+                producer(outer.fragment, outer.join, outer.build),
+                Box::from([blocking_consumer(inner.fragment, inner.join, inner.probe)]),
             );
             // This is a same-key contract negative, not an executable RF cycle.
             // Disable the optional wait so no dependency diagnostic can mask it.
@@ -440,7 +409,7 @@ fn nested_runtime_filter_consumer_cannot_borrow_another_joins_equality_witness()
     assert_eq!(diagnostic.path(), "runtime_filters[400]");
     assert_eq!(
         diagnostic.message(),
-        "runtime filter consumer equality witness has no producer for the same join key"
+        "runtime filter consumer does not match its producer's join key"
     );
 }
 
@@ -455,22 +424,9 @@ fn nested_unicast_joins_keep_their_own_blocking_or_late_runtime_filter_contracts
                     .into_iter()
                     .map(|join| {
                         let mut filter = filter(
-                            RuntimeFilterId::new(join.equality),
-                            Box::from([equality(join.equality, join.fragment, join.join)]),
-                            Box::from([producer(
-                                join.equality,
-                                join.equality,
-                                join.fragment,
-                                join.join,
-                                join.build,
-                                Box::from([join.build_edge]),
-                            )]),
-                            Box::from([blocking_consumer(
-                                join.equality,
-                                join.fragment,
-                                join.join,
-                                join.probe,
-                            )]),
+                            RuntimeFilterId::new(join.filter),
+                            producer(join.fragment, join.join, join.build),
+                            Box::from([blocking_consumer(join.fragment, join.join, join.probe)]),
                         );
                         filter.consumers[0].activation = activation;
                         filter
@@ -479,7 +435,7 @@ fn nested_unicast_joins_keep_their_own_blocking_or_late_runtime_filter_contracts
             },
             &mut fixture_constants,
         )
-        .expect("each nested join owns one exact producer, consumer, and coverage witness")
+        .expect("each nested join owns one exact producer and consumer")
     };
     let blocking = make(RuntimeFilterConsumerActivation::BlockingSnapshot);
     let late = make(
@@ -497,28 +453,16 @@ fn nested_unicast_joins_keep_their_own_blocking_or_late_runtime_filter_contracts
             validate_fragment(fragment, &cuts).unwrap();
         }
         for filter in plan.runtime_filters().values() {
-            assert_eq!(filter.producers.len(), 1);
             assert_eq!(filter.consumers.len(), 1);
-            let producer = &filter.producers[0];
+            let producer = &filter.producer;
             let consumer = &filter.consumers[0];
             assert_eq!(producer.endpoint.fragment, consumer.endpoint.fragment);
             assert_eq!(producer.endpoint.node, consumer.endpoint.node);
-            assert_eq!(filter.equality_witnesses.len(), 1);
-            let witness = filter.equality_witnesses[0];
-            assert_eq!(witness.fragment, producer.endpoint.fragment);
-            assert_eq!(witness.join, producer.endpoint.node);
             assert_eq!(
                 producer.target,
-                RuntimeFilterProducerTarget::JoinBuildKey {
-                    equality: witness.id,
-                }
+                RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 }
             );
-            assert_eq!(
-                consumer.target,
-                RuntimeFilterConsumerTarget::JoinProbeKey {
-                    equality: witness.id,
-                }
-            );
+            assert_eq!(consumer.target, RuntimeFilterConsumerTarget::JoinProbeKey);
         }
     }
     assert!(

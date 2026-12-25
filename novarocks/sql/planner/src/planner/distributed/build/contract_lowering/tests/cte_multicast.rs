@@ -543,7 +543,7 @@ fn multicast_with_independent_builds_keeps_blocking_runtime_filters() {
     }));
     for id in [82, 83] {
         let filter = &plan.runtime_filters()[&RuntimeFilterId::new(id)];
-        let producer = &filter.producers[0];
+        let producer = &filter.producer;
         let fragment = &plan.fragments()[&producer.endpoint.fragment];
         let join = &fragment.nodes()[&producer.endpoint.node];
         assert!(

@@ -224,7 +224,6 @@ fn fragment(sink: p::FragmentSink, wide: bool) -> p::Fragment {
             root,
             sink,
             dop(),
-            p::PlanLimits::FROZEN,
             &Control::default(),
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )

@@ -488,7 +488,6 @@ fn failed_projection_releases_earlier_outputs_and_restarts_from_the_original_pla
             &plan,
             &BTreeMap::new(),
             &BTreeMap::new(),
-            PlanLimits::FROZEN,
             &Control,
             |package| {
                 let id = package.fragment().id();

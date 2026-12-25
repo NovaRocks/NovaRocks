@@ -4576,7 +4576,6 @@ dependencies = [
  "recursive",
  "serde",
  "sha2 0.10.9",
- "tracing",
 ]
 
 [[package]]

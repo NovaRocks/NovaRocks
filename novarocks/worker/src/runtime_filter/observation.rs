@@ -548,15 +548,11 @@ impl RuntimeFilterObservationStore {
         let mut transport_routes = BTreeMap::new();
         let mut consumers = BTreeMap::new();
         for channel in install.channels().values() {
-            let transport_binding_id = channel
-                .producers()
-                .keys()
-                .next()
-                .copied()
-                .or_else(|| channel.consumers().keys().next().copied());
-            for (binding_id, producer) in channel.producers() {
+            let transport_binding_id = channel.binding_ids().next();
+            if let Some(producer) = channel.producer() {
+                let binding_id = producer.contract().binding_id();
                 let identity =
-                    BackendChannelIdentity::new(participant, *binding_id, channel.channel_id());
+                    BackendChannelIdentity::new(participant, binding_id, channel.channel_id());
                 channels.insert(identity, channel_observation(identity));
                 for task_key in producer.expected_tasks() {
                     producer_instances.insert(
@@ -577,7 +573,7 @@ impl RuntimeFilterObservationStore {
                     if let Ok(decision) =
                         install
                             .routing()
-                            .route_producer(channel.channel_id(), *binding_id, kind)
+                            .route_producer(channel.channel_id(), binding_id, kind)
                     {
                         for route_edge_id in decision
                             .loopback_route_edge_ids()
@@ -1609,9 +1605,8 @@ mod tests {
     use super::*;
     use crate::runtime_filter::artifact::{ArtifactKind, ConsumerArtifactProfile};
     use crate::runtime_filter::domain::{
-        BackendAcceptStatus, BackendChannelInstall, BackendChannelLifecycle,
-        BackendConsumerInstall, BackendCoverageWitnessId, BackendMaterializationPolicy,
-        BackendProducerInstall, BackendRouteEdgeId, BackendRoutingShard,
+        BackendAcceptStatus, BackendChannelInstall, BackendConsumerInstall, BackendProducerInstall,
+        BackendRouteEdgeId, BackendRoutingShard,
     };
     use crate::runtime_filter::fixture::WorkerRuntimeFilterFixture;
 
@@ -1644,20 +1639,11 @@ mod tests {
         let channel = BackendChannelInstall::new(
             producer.channel_id(),
             producer.contract().clone(),
-            BackendChannelLifecycle::CompleteOnce,
-            fixture.coverage(),
-            fixture.coverage(),
-            BackendMaterializationPolicy::new(8, 3, 5, 1, 4096, 4096, 1)
-                .expect("materialization policy"),
             4096,
-            4096,
-            [BackendProducerInstall::new(
-                producer.clone(),
-                BackendCoverageWitnessId::new(29),
-                [producer_instance],
-                4096,
-            )
-            .expect("producer install")],
+            Some(
+                BackendProducerInstall::new(producer.clone(), [producer_instance], 4096)
+                    .expect("producer install"),
+            ),
             [BackendConsumerInstall::new(
                 consumer_contract.clone(),
                 profile,

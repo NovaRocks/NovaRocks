@@ -2068,9 +2068,7 @@ fn validate_relationships(
                 else {
                     return Err(LocalProgramError::InvalidRequirement.into());
                 };
-                if producer.kind() != crate::FilterProducerKind::Membership
-                    || producer.reduction() != crate::FilterReduction::SetUnion
-                    || canonical.null_semantics() != crate::FilterNullSemantics::NullSafeEqual
+                if canonical.null_semantics() != crate::FilterNullSemantics::NullSafeEqual
                     || ty.value_type() != value_type.value_type()
                 {
                     return Err(LocalProgramError::InvalidRequirement.into());

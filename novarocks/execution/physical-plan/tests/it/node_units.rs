@@ -283,7 +283,6 @@ fn window_fragment(count: u32) -> Fragment {
                 max: 1,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &Control,
             StagePlacementPolicy::Singleton,
         )
@@ -595,7 +594,6 @@ fn window_request_keeps_logical_arguments_separate_from_function_order_channels(
                 max: 1,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &Control,
             StagePlacementPolicy::Singleton,
         )
@@ -723,7 +721,6 @@ fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
                 max: 1,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &Control,
             StagePlacementPolicy::Singleton,
         )
@@ -1098,7 +1095,6 @@ fn aggregate_filter(
             max: 1,
             requires_power_of_two: false,
         },
-        PlanLimits::FROZEN,
         &Control,
         StagePlacementPolicy::Singleton,
     )

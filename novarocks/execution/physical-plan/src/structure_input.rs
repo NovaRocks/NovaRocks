@@ -20,8 +20,8 @@
 use crate::validation::{ValidationContext, validate_fragment_construction_after_admission};
 use crate::{
     Fragment, FragmentId, FragmentParts, FragmentSink, FragmentStructureError, NodeId,
-    PhysicalNode, PipelineDopDomain, PlanLimits, RuntimeFilterId, ValidationError,
-    ValidationErrors, ValueDef, ValueId,
+    PhysicalNode, PipelineDopDomain, RuntimeFilterId, ValidationError, ValidationErrors, ValueDef,
+    ValueId,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::collections::BTreeMap;
@@ -52,11 +52,10 @@ impl Fragment {
     /// these boundaries do not attest its internal cooperative work or MEM grant.
     pub fn try_from_structure_observed(
         input: FragmentStructureInput,
-        limits: PlanLimits,
         control: &dyn PureCompileControl,
     ) -> Result<Self, FragmentStructureError> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
-        let result = Self::try_from_structure_in(input, limits, &mut work);
+        let result = Self::try_from_structure_in(input, &mut work);
         if matches!(&result, Err(FragmentStructureError::Control(_))) {
             return result;
         }
@@ -70,10 +69,9 @@ impl Fragment {
     /// request fallback. Full Package publication remains mandatory.
     pub fn try_from_structure_in(
         input: FragmentStructureInput,
-        limits: PlanLimits,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, FragmentStructureError> {
-        let mut errors = ValidationContext::for_construction(limits);
+        let mut errors = ValidationContext::for_construction();
         // Public maps preserve sparse keys, but each key must still name
         // its original definition. Mutable builders established this while
         // inserting; receiving ownership establishes it here before use.
@@ -132,7 +130,7 @@ impl Fragment {
             ));
         }
         work.flush()?;
-        let validation = validate_fragment_construction_after_admission(&fragment, limits);
+        let validation = validate_fragment_construction_after_admission(&fragment);
         work.step()?;
         work.flush()?;
         validation?;

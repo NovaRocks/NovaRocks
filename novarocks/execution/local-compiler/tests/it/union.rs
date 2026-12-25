@@ -28,8 +28,8 @@ use novarocks_local_program::{
 };
 use novarocks_physical_plan::{
     BuildError, Distribution, FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage,
-    FragmentPackageInput, FragmentSink, NodeId, PipelineDopDomain, PlanLimits, PlanVersionId,
-    RequiredInputs, ResultField, ResultPort, SetOperationKind, ValueDef, ValueId, ValueOrigin,
+    FragmentPackageInput, FragmentSink, NodeId, PipelineDopDomain, PlanVersionId, RequiredInputs,
+    ResultField, ResultPort, SetOperationKind, ValueDef, ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, ControlShape, EvaluationDemand, FunctionArgumentType,
@@ -360,7 +360,6 @@ fn finish_package(
                 max: 1,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &Control,
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )

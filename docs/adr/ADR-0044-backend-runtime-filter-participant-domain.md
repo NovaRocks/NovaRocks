@@ -5,6 +5,10 @@ domain: [runtime-filter]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0391
+    scope: "Coverage witnesses as participant state. Backend ownership of the participant lifecycle remains active."
+    link: "ADR-0391-derive-runtime-filter-completion-from-join-distribution.md"
 date: 2026-08-09
 provenance:
   - "PR: #848 https://github.com/NovaRocks/NovaRocks/pull/848"

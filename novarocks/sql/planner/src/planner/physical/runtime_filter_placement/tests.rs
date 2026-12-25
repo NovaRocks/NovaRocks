@@ -253,7 +253,6 @@ fn guard_rejects_preexisting_runtime_filter_intents() {
             build_expr: col_ref(2, "b"),
             probe_expr: col_ref(1, "a"),
             expr_order: 0,
-            execution_mode: JoinExecutionMode::Broadcast,
             null_semantics: NullSemantics::NeverMatches,
         });
     join.children[0]
@@ -292,7 +291,6 @@ fn guard_rejects_preexisting_runtime_filter_intents_when_rule_disabled() {
             build_expr: col_ref(2, "b"),
             probe_expr: col_ref(1, "a"),
             expr_order: 0,
-            execution_mode: JoinExecutionMode::Broadcast,
             null_semantics: NullSemantics::NeverMatches,
         });
 
@@ -601,7 +599,7 @@ fn inner_broadcast_join_emits_one_build_intent() {
     let rf = &join_kind.build_runtime_filters[0];
     assert_eq!(rf.filter_id, 0);
     assert_eq!(rf.expr_order, 0);
-    assert_eq!(rf.execution_mode, JoinExecutionMode::Broadcast);
+    assert_eq!(join_kind.execution_mode, Some(JoinExecutionMode::Broadcast));
     assert_column_ref(&rf.build_expr, 2);
     assert_column_ref(&rf.probe_expr, 1);
     assert_eq!(nid, 1);
@@ -1429,7 +1427,10 @@ fn shuffle_build_gate_uses_key_width_not_full_row_width() {
     assert_eq!(join_kind.build_runtime_filters.len(), 1);
     let rf = &join_kind.build_runtime_filters[0];
     assert_eq!(rf.filter_id, 0);
-    assert_eq!(rf.execution_mode, JoinExecutionMode::Partitioned);
+    assert_eq!(
+        join_kind.execution_mode,
+        Some(JoinExecutionMode::Partitioned)
+    );
     assert_column_ref(&rf.build_expr, 2);
     assert_column_ref(&rf.probe_expr, 1);
     assert_eq!(nid, 1);
@@ -1483,10 +1484,7 @@ fn execution_mode_overrides_unknown_distribution_for_build_intents() {
 
     let join_kind = expect_hash_join(&join);
     assert_eq!(join_kind.build_runtime_filters.len(), 1);
-    assert_eq!(
-        join_kind.build_runtime_filters[0].execution_mode,
-        JoinExecutionMode::Broadcast
-    );
+    assert_eq!(join_kind.execution_mode, Some(JoinExecutionMode::Broadcast));
     assert_eq!(nid, 1);
 }
 

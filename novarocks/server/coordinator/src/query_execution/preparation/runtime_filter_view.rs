@@ -68,64 +68,6 @@ pub struct RuntimeFilterOrderKeyFacts {
     pub null_order: RuntimeFilterNullOrder,
 }
 
-pub enum RuntimeFilterReductionFacts {
-    SetUnion,
-    TightenOrderedBound,
-    MergeTopKSummary { k: u32 },
-}
-
-impl RuntimeFilterReductionFacts {
-    fn from_attempt(value: attempt_facts::AttemptRuntimeFilterReductionFacts) -> Self {
-        match value {
-            attempt_facts::AttemptRuntimeFilterReductionFacts::SetUnion => Self::SetUnion,
-            attempt_facts::AttemptRuntimeFilterReductionFacts::TightenOrderedBound => {
-                Self::TightenOrderedBound
-            }
-            attempt_facts::AttemptRuntimeFilterReductionFacts::MergeTopKSummary { k } => {
-                Self::MergeTopKSummary { k }
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub enum RuntimeFilterContributionKind {
-    ValueDomainDelta,
-    FinalDomainShard,
-    OrderedBoundUpdate,
-    TopKSummary,
-    ProducerClosed,
-}
-
-impl RuntimeFilterContributionKind {
-    fn from_attempt(value: attempt_facts::AttemptRuntimeFilterContributionKind) -> Self {
-        use attempt_facts::AttemptRuntimeFilterContributionKind as ContributionKind;
-        match value {
-            ContributionKind::ValueDomainDelta => Self::ValueDomainDelta,
-            ContributionKind::FinalDomainShard => Self::FinalDomainShard,
-            ContributionKind::OrderedBoundUpdate => Self::OrderedBoundUpdate,
-            ContributionKind::TopKSummary => Self::TopKSummary,
-            ContributionKind::ProducerClosed => Self::ProducerClosed,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-pub enum RuntimeFilterCompletionRequirement {
-    ProducerClosed,
-    FencedCommittedDomainFrozen,
-}
-
-impl RuntimeFilterCompletionRequirement {
-    fn from_attempt(value: attempt_facts::AttemptRuntimeFilterCompletionRequirement) -> Self {
-        use attempt_facts::AttemptRuntimeFilterCompletionRequirement as CompletionRequirement;
-        match value {
-            CompletionRequirement::ProducerClosed => Self::ProducerClosed,
-            CompletionRequirement::FencedCommittedDomainFrozen => Self::FencedCommittedDomainFrozen,
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 pub enum RuntimeFilterArtifactCapability {
     Membership,
@@ -277,36 +219,8 @@ impl RuntimeFilterChannelDeploymentFacts<'_> {
         RuntimeFilterLogicalDomainFacts::from_attempt(&self.channel.logical_domain)
     }
 
-    pub fn lifecycle(self) -> RuntimeFilterDeploymentLifecycleFacts {
-        match self.channel.lifecycle {
-            attempt_facts::AttemptRuntimeFilterLifecycleFacts::CompleteOnce => {
-                RuntimeFilterDeploymentLifecycleFacts::CompleteOnce
-            }
-            attempt_facts::AttemptRuntimeFilterLifecycleFacts::MonotonicUpdates => {
-                RuntimeFilterDeploymentLifecycleFacts::MonotonicUpdates
-            }
-        }
-    }
-
-    pub fn availability_coverage(self) -> RuntimeFilterCoverageFacts {
-        RuntimeFilterCoverageFacts::from_attempt(&self.channel.availability_coverage)
-    }
-
-    pub fn terminal_coverage(self) -> RuntimeFilterCoverageFacts {
-        RuntimeFilterCoverageFacts::from_attempt(&self.channel.terminal_coverage)
-    }
-
-    pub fn reduction(self) -> RuntimeFilterReductionFacts {
-        RuntimeFilterReductionFacts::from_attempt(self.channel.reduction)
-    }
-
-    pub fn allowed_contribution_kinds(self) -> Vec<RuntimeFilterContributionKind> {
-        self.channel
-            .allowed_contribution_kinds
-            .iter()
-            .copied()
-            .map(RuntimeFilterContributionKind::from_attempt)
-            .collect()
+    pub(crate) fn producer_wait(self) -> attempt_facts::RuntimeFilterProducerWait {
+        self.channel.producer_wait
     }
 
     pub fn required_consumer_capabilities(self) -> Vec<RuntimeFilterArtifactCapability> {
@@ -322,8 +236,6 @@ impl RuntimeFilterChannelDeploymentFacts<'_> {
         RuntimeFilterPolicyFacts {
             max_contribution_bytes: self.channel.policy.max_contribution_bytes,
             max_artifact_bytes: self.channel.policy.max_artifact_bytes,
-            deadline_ms: self.channel.policy.deadline_ms,
-            max_retries: self.channel.policy.max_retries,
         }
     }
 }
@@ -344,39 +256,9 @@ impl RuntimeFilterNullSemantics {
 }
 
 #[derive(Clone, Copy)]
-pub enum RuntimeFilterDeploymentLifecycleFacts {
-    CompleteOnce,
-    MonotonicUpdates,
-}
-
-pub enum RuntimeFilterCoverageFacts {
-    LeafWitnessId(u32),
-    AllOf(Vec<RuntimeFilterCoverageFacts>),
-    AnyOf(Vec<RuntimeFilterCoverageFacts>),
-}
-
-impl RuntimeFilterCoverageFacts {
-    fn from_attempt(coverage: &attempt_facts::AttemptRuntimeFilterCoverageFacts) -> Self {
-        match coverage {
-            attempt_facts::AttemptRuntimeFilterCoverageFacts::LeafWitnessId(witness) => {
-                Self::LeafWitnessId(*witness)
-            }
-            attempt_facts::AttemptRuntimeFilterCoverageFacts::AllOf(children) => {
-                Self::AllOf(children.iter().map(Self::from_attempt).collect())
-            }
-            attempt_facts::AttemptRuntimeFilterCoverageFacts::AnyOf(children) => {
-                Self::AnyOf(children.iter().map(Self::from_attempt).collect())
-            }
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
 pub struct RuntimeFilterPolicyFacts {
     pub max_contribution_bytes: u64,
     pub max_artifact_bytes: u64,
-    pub deadline_ms: u64,
-    pub max_retries: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -401,10 +283,6 @@ impl RuntimeFilterDeploymentBindingFacts<'_> {
         self.binding.node_id
     }
 
-    pub fn coverage_witness_id(self) -> Option<u32> {
-        self.binding.coverage_witness_id
-    }
-
     pub(crate) fn feedback_wait(
         self,
     ) -> Option<attempt_facts::CoordinatorRuntimeFilterFeedbackWaitEligibility> {
@@ -421,14 +299,9 @@ impl RuntimeFilterDeploymentBindingFacts<'_> {
 
     pub fn role(self) -> RuntimeFilterDeploymentBindingRoleFacts {
         match &self.binding.role {
-            attempt_facts::AttemptRuntimeFilterBindingRoleFacts::Producer {
-                completion_requirement,
-                ..
-            } => RuntimeFilterDeploymentBindingRoleFacts::Producer {
-                completion_requirement: RuntimeFilterCompletionRequirement::from_attempt(
-                    *completion_requirement,
-                ),
-            },
+            attempt_facts::AttemptRuntimeFilterBindingRoleFacts::Producer => {
+                RuntimeFilterDeploymentBindingRoleFacts::Producer
+            }
             attempt_facts::AttemptRuntimeFilterBindingRoleFacts::Consumer {
                 capabilities,
                 activation,
@@ -448,9 +321,7 @@ impl RuntimeFilterDeploymentBindingFacts<'_> {
 }
 
 pub enum RuntimeFilterDeploymentBindingRoleFacts {
-    Producer {
-        completion_requirement: RuntimeFilterCompletionRequirement,
-    },
+    Producer,
     Consumer {
         capabilities: Vec<RuntimeFilterArtifactCapability>,
         activation: RuntimeFilterConsumerActivation,

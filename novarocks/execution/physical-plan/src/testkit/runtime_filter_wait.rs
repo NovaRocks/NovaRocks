@@ -46,23 +46,6 @@ pub fn single_copy() -> PhysicalProperties {
     }
 }
 
-pub fn any_of(witnesses: &[RuntimeFilterWitnessId]) -> RuntimeFilterCoverage {
-    let mut nodes = witnesses
-        .iter()
-        .copied()
-        .map(RuntimeFilterCoverageNode::Witness)
-        .collect::<Vec<_>>();
-    nodes.push(RuntimeFilterCoverageNode::AnyOf {
-        children: (0..u32::try_from(witnesses.len()).unwrap())
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-    });
-    RuntimeFilterCoverage {
-        root: u32::try_from(nodes.len() - 1).unwrap(),
-        nodes: nodes.into_boxed_slice(),
-    }
-}
-
 pub fn append_single_copy_literal(
     builder: &mut FragmentBuilder,
     fixture_constants: &mut crate::testkit::constant_fixture::ConstantFixture,
@@ -235,49 +218,19 @@ pub fn append_broadcast_join(
     node
 }
 
-pub fn equality(id: u32, fragment: FragmentId, join: NodeId) -> RuntimeFilterEqualityWitness {
-    RuntimeFilterEqualityWitness {
-        id: RuntimeFilterEqualityWitnessId::new(id),
-        fragment,
-        join,
-        key_ordinal: 0,
-        domain_side: JoinSide::Right,
-    }
-}
-
-pub fn producer(
-    witness: u32,
-    equality: u32,
-    fragment: FragmentId,
-    join: NodeId,
-    build_value: ValueId,
-    build_edges: Box<[EdgeId]>,
-) -> RuntimeFilterProducer {
+pub fn producer(fragment: FragmentId, join: NodeId, build_value: ValueId) -> RuntimeFilterProducer {
     RuntimeFilterProducer {
-        witness: RuntimeFilterWitnessId::new(witness),
         endpoint: RuntimeFilterEndpoint {
             fragment,
             node: join,
             values: Box::from([build_value]),
         },
         apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-        contribution_kinds: Box::from([
-            RuntimeFilterContributionKind::ValueDomainDelta,
-            RuntimeFilterContributionKind::ProducerClosed,
-        ]),
-        completion: RuntimeFilterCompletion::ProducerClosed,
-        progress: RuntimeFilterProducerProgress {
-            build_edges,
-            non_build_edges: Box::default(),
-        },
-        target: RuntimeFilterProducerTarget::JoinBuildKey {
-            equality: RuntimeFilterEqualityWitnessId::new(equality),
-        },
+        target: RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 },
     }
 }
 
 pub fn blocking_consumer(
-    equality: u32,
     fragment: FragmentId,
     join: NodeId,
     probe_value: ValueId,
@@ -294,42 +247,26 @@ pub fn blocking_consumer(
             RuntimeFilterArtifactCapability::EmptyDomain,
         ]),
         activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-        target: RuntimeFilterConsumerTarget::JoinProbeKey {
-            equality: RuntimeFilterEqualityWitnessId::new(equality),
-        },
+        target: RuntimeFilterConsumerTarget::JoinProbeKey,
     }
 }
 
 pub fn filter(
     id: RuntimeFilterId,
-    equalities: Box<[RuntimeFilterEqualityWitness]>,
-    producers: Box<[RuntimeFilterProducer]>,
+    producer: RuntimeFilterProducer,
     consumers: Box<[RuntimeFilterConsumer]>,
 ) -> RuntimeFilter {
-    let witnesses = producers
-        .iter()
-        .map(|producer| producer.witness)
-        .collect::<Vec<_>>();
-    let coverage = any_of(&witnesses);
     RuntimeFilter {
         id,
-        kind: RuntimeFilterKind::InList,
         domain: RuntimeFilterDomain::Membership {
             ty: ty(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-        reduction: RuntimeFilterReduction::SetUnion,
-        availability_coverage: coverage.clone(),
-        terminal_coverage: coverage,
-        equality_witnesses: equalities,
-        producers,
+        producer,
         consumers,
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 1024,
-            deadline_ms: 100,
-            max_retries: 1,
         },
     }
 }
@@ -459,16 +396,8 @@ pub fn acyclic_cross_fragment_fixture(
 
     let filter = filter(
         filter_id,
-        Box::from([equality(410, target_fragment, join)]),
-        Box::from([producer(
-            410,
-            410,
-            target_fragment,
-            join,
-            build.1,
-            Box::from([direct_build_edge]),
-        )]),
-        Box::from([blocking_consumer(410, target_fragment, join, probe.1)]),
+        producer(target_fragment, join, build.1),
+        Box::from([blocking_consumer(target_fragment, join, probe.1)]),
     );
 
     let mut plan = PlanBuilder::new(version());

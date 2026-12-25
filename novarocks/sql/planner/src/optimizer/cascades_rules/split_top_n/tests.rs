@@ -355,29 +355,26 @@ fn grouped_topn_completion_keeps_state_and_row_budgets_on_their_actual_producers
         // demand that optional capability. Mandatory UTF-8 publication is
         // covered by the actual ordered-aggregate completion regression.
         for filter in plan.runtime_filters().values() {
-            assert!(!filter.producers.is_empty());
             assert!(!filter.consumers.is_empty());
-            for producer in &filter.producers {
-                let fragment = &plan.fragments()[&producer.endpoint.fragment];
-                let aggregate = &fragment.nodes()[&producer.endpoint.node];
-                let NodeKind::Aggregate { grouping, .. } = &aggregate.kind else {
-                    panic!("AggregateTopN filter must keep its aggregate producer");
+            let producer = &filter.producer;
+            let fragment = &plan.fragments()[&producer.endpoint.fragment];
+            let aggregate = &fragment.nodes()[&producer.endpoint.node];
+            let NodeKind::Aggregate { grouping, .. } = &aggregate.kind else {
+                panic!("AggregateTopN filter must keep its aggregate producer");
+            };
+            let RuntimeFilterProducerTarget::AggregateTopNKey { topn, .. } = producer.target else {
+                panic!("the grouped fixture has only AggregateTopN producers");
+            };
+            assert_eq!(fragment.nodes()[&topn].inputs.as_ref(), &[aggregate.id]);
+            if *grouping == AggregateGrouping::Partial {
+                let RuntimeFilterDomain::Ordered { key, .. } = &filter.domain else {
+                    panic!("AggregateTopN uses an ordered domain");
                 };
-                let RuntimeFilterProducerTarget::AggregateTopNKey { topn, .. } = producer.target
-                else {
-                    panic!("the grouped fixture has only AggregateTopN producers");
-                };
-                assert_eq!(fragment.nodes()[&topn].inputs.as_ref(), &[aggregate.id]);
-                if *grouping == AggregateGrouping::Partial {
-                    let RuntimeFilterDomain::Ordered { key, .. } = &filter.domain else {
-                        panic!("AggregateTopN uses an ordered domain");
-                    };
-                    assert_eq!(
-                        key.ty.data_type(),
-                        &arrow::datatypes::DataType::Utf8,
-                        "a numeric Partial producer is outside the compiled RF frontier"
-                    );
-                }
+                assert_eq!(
+                    key.ty.data_type(),
+                    &arrow::datatypes::DataType::Utf8,
+                    "a numeric Partial producer is outside the compiled RF frontier"
+                );
             }
             assert!(filter.consumers.iter().all(|consumer| matches!(
                 consumer.activation,

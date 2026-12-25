@@ -7,14 +7,11 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::query_execution::artifact::RuntimeFilterScheduledView;
-use crate::query_execution::contract::{
-    DistributedQueryError, DistributedQueryErrorKind, RuntimeFilterLifecycleView,
-};
+use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::query_execution::preparation::runtime_filter_view::{
-    RuntimeFilterArtifactCapability, RuntimeFilterCompletionRequirement,
-    RuntimeFilterConsumerActivation, RuntimeFilterContributionKind, RuntimeFilterCoverageFacts,
+    RuntimeFilterArtifactCapability, RuntimeFilterConsumerActivation,
     RuntimeFilterDeploymentBindingRoleFacts, RuntimeFilterDeploymentFactsView,
-    RuntimeFilterDeploymentLifecycleFacts, RuntimeFilterLateApplyGranularity,
+    RuntimeFilterLateApplyGranularity,
 };
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
 use novarocks_proto::{common, filter, plan};
@@ -26,52 +23,12 @@ use super::install_encoder::{
     CoordinatorRuntimeFilterFeedbackScanBinding, CoordinatorRuntimeFilterFeedbackWaitEligibility,
     EncodedRuntimeFilterDeployment, encode_install_contributions,
 };
-use super::model::{
-    CoordinatorRuntimeFilterDeployment, CoordinatorRuntimeFilterDeploymentPolicy,
-    CoordinatorRuntimeFilterLifecycle, CoordinatorRuntimeFilterParticipant,
-    RuntimeFilterChannelPolicy,
-};
+use super::model::{CoordinatorRuntimeFilterDeployment, CoordinatorRuntimeFilterParticipant};
 use super::semantic_encoder;
-use crate::query_execution::attempt_runtime_filter_facts::feedback_value_type_supported;
+use crate::query_execution::attempt_runtime_filter_facts::{
+    RuntimeFilterProducerWait, feedback_value_type_supported,
+};
 use crate::query_execution::split_assignment::ScanNodeKey;
-
-/// Owner-local query configuration captured before the schedule is sealed.
-/// The lifecycle is still validated for RF-off queries so enabling channels
-/// later cannot introduce an unchecked transport policy.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct CoordinatorRuntimeFilterDeploymentCompilerConfig {
-    lifecycle: CoordinatorRuntimeFilterLifecycle,
-    runtime_worker_count: usize,
-}
-
-impl CoordinatorRuntimeFilterDeploymentCompilerConfig {
-    pub(crate) const fn new(
-        lifecycle: CoordinatorRuntimeFilterLifecycle,
-        runtime_worker_count: usize,
-    ) -> Self {
-        Self {
-            lifecycle,
-            runtime_worker_count,
-        }
-    }
-
-    pub(crate) fn from_query_lifecycle(
-        lifecycle: RuntimeFilterLifecycleView,
-        runtime_worker_count: usize,
-    ) -> Result<Self, DistributedQueryError> {
-        let delivery_expire_ms =
-            u64::try_from(lifecycle.delivery_expire().as_millis()).map_err(|_| {
-                compilation_error("runtime filter delivery expiry exceeds wire milliseconds")
-            })?;
-        let query_expire_ms =
-            u64::try_from(lifecycle.query_expire().as_millis()).map_err(|_| {
-                compilation_error("runtime filter query expiry exceeds wire milliseconds")
-            })?;
-        CoordinatorRuntimeFilterLifecycle::for_query(delivery_expire_ms, query_expire_ms)
-            .map(|lifecycle| Self::new(lifecycle, runtime_worker_count))
-            .map_err(|error| compilation_error(error.to_string()))
-    }
-}
 
 fn compilation_error(message: impl Into<String>) -> DistributedQueryError {
     DistributedQueryError::new(DistributedQueryErrorKind::ContractViolation, message)
@@ -84,17 +41,15 @@ fn compilation_error(message: impl Into<String>) -> DistributedQueryError {
 /// explicitly empty install when that backend carries no filter role.
 pub(crate) fn compile_scheduled_runtime_filter_deployment(
     view: RuntimeFilterScheduledView<'_>,
-    config: CoordinatorRuntimeFilterDeploymentCompilerConfig,
 ) -> Result<EncodedRuntimeFilterDeployment, DistributedQueryError> {
     if view.clone().has_runtime_filter_channels() {
-        return compile_nonempty_deployment(view, config);
+        return compile_nonempty_deployment(view);
     }
 
     let deployment = CoordinatorRuntimeFilterDeployment::new(
         view.clone().artifact_id(),
         view.clone().query_id_wire(),
         view.clone().deployment_epoch(),
-        config.lifecycle,
         view.scheduled_backend_ids(),
         std::iter::empty(),
     )
@@ -111,11 +66,7 @@ struct ChannelSpec {
     channel_id: u32,
     logical_domain: filter::RuntimeFilterLogicalDomain,
     membership_schema_digest: Option<[u8; 32]>,
-    lifecycle: i32,
-    availability_coverage: filter::RuntimeFilterCoverage,
-    terminal_coverage: filter::RuntimeFilterCoverage,
-    reduction: plan::RuntimeFilterReductionContract,
-    contribution_kinds: Vec<i32>,
+    producer_wait: RuntimeFilterProducerWait,
     required_capabilities: BTreeSet<Capability>,
     policy: filter::RuntimeFilterPolicyRequirement,
 }
@@ -126,7 +77,6 @@ struct BindingSpec {
     channel_id: u32,
     fragment_id: u32,
     node_id: i32,
-    witness: Option<u32>,
     role: BindingRole,
     feedback_wait: Option<CoordinatorRuntimeFilterFeedbackWaitEligibility>,
     content_demand: bool,
@@ -135,9 +85,7 @@ struct BindingSpec {
 
 #[derive(Clone)]
 enum BindingRole {
-    Producer {
-        completion: i32,
-    },
+    Producer,
     Consumer {
         capabilities: BTreeSet<Capability>,
         activation: plan::RuntimeFilterConsumerActivation,
@@ -189,10 +137,11 @@ struct Route {
 
 #[derive(Default)]
 struct RoleChannel {
-    producers: BTreeMap<u32, BTreeSet<u32>>,
+    producer_binding: u32,
+    /// Participants that host a producer task.
+    producers: BTreeSet<u32>,
     consumers: BTreeMap<u32, BTreeSet<u32>>,
     aggregator: Option<u32>,
-    completions: BTreeSet<i32>,
     producer_instances: BTreeMap<(u32, UniqueId), u32>,
     required_scope_producer: Option<(u32, UniqueId)>,
     routes: Vec<Route>,
@@ -247,7 +196,6 @@ type Instances = BTreeMap<(u32, u32, u32), BTreeSet<UniqueId>>;
 struct DeploymentInput {
     topology: BTreeMap<usize, ParticipantTopology>,
     channels: BTreeMap<u32, ChannelSpec>,
-    policies: Vec<RuntimeFilterChannelPolicy>,
     bindings: BTreeMap<u32, BindingSpec>,
     instances: Instances,
 }
@@ -256,12 +204,11 @@ impl DeploymentInput {
     fn from_sealed(view: RuntimeFilterScheduledView<'_>) -> Result<Self, DistributedQueryError> {
         let topology = sealed_topology(view.clone())?;
         let facts = view.deployment_facts();
-        let (channels, policies) = materialize_channels(facts)?;
+        let channels = materialize_channels(facts)?;
         let (bindings, instances) = materialize_bindings(facts, &channels, &topology)?;
         Ok(Self {
             topology,
             channels,
-            policies,
             bindings,
             instances,
         })
@@ -270,7 +217,6 @@ impl DeploymentInput {
 
 fn compile_nonempty_deployment(
     view: RuntimeFilterScheduledView<'_>,
-    config: CoordinatorRuntimeFilterDeploymentCompilerConfig,
 ) -> Result<EncodedRuntimeFilterDeployment, DistributedQueryError> {
     let input = DeploymentInput::from_sealed(view.clone())?;
     if input.channels.is_empty() {
@@ -280,32 +226,17 @@ fn compile_nonempty_deployment(
     }
     let grouped = bindings_by_channel(&input.bindings);
     validate_channel_bindings(&input.channels, &grouped)?;
-    let roles = build_roles(
-        &input.channels,
-        &grouped,
-        &input.instances,
-        input.topology.len(),
-    )?;
+    let roles = build_roles(&input.channels, &grouped, &input.instances)?;
     let feedback =
         compile_feedback_declaration(&input.channels, &grouped, &roles, &input.topology)?;
-
-    let lifecycle_input = config.lifecycle.to_wire();
-    let deployment_policy = CoordinatorRuntimeFilterDeploymentPolicy::derive(
-        input.policies,
-        input.topology.len(),
-        config.runtime_worker_count,
-        lifecycle_input.delivery_expire_ms,
-        lifecycle_input.query_expire_ms,
-    )
-    .map_err(|error| compilation_error(error.to_string()))?;
 
     let mut local_roles: BTreeMap<u32, Vec<(u32, &RoleChannel)>> = BTreeMap::new();
     for (&channel, role) in &roles {
         // Aggregators also host a producer. Visit each participant once per channel.
-        for participant in role.producers.keys().chain(
+        for participant in role.producers.iter().chain(
             role.consumers
                 .keys()
-                .filter(|id| !role.producers.contains_key(*id)),
+                .filter(|id| !role.producers.contains(*id)),
         ) {
             local_roles
                 .entry(*participant)
@@ -326,7 +257,6 @@ fn compile_nonempty_deployment(
                 .map(Vec::as_slice)
                 .unwrap_or_default(),
             &input.topology,
-            deployment_policy,
             &feedback.publications,
         )?;
         // A backend can host a task whose fragment has no filter binding. That
@@ -346,16 +276,12 @@ fn compile_nonempty_deployment(
         view.clone().artifact_id(),
         view.clone().query_id_wire(),
         view.clone().deployment_epoch(),
-        deployment_policy.lifecycle,
         input.topology.keys().copied(),
         participants,
     )
     .map_err(|error| compilation_error(error.to_string()))?;
     let mut encoded = encode_install_contributions(&deployment, feedback.declaration)?;
-    encoded.pad_to_frozen_live_backends(
-        view.frozen_live_backend_ids(),
-        deployment_policy.lifecycle.to_wire(),
-    )?;
+    encoded.pad_to_frozen_live_backends(view.frozen_live_backend_ids())?;
     Ok(encoded)
 }
 
@@ -424,9 +350,8 @@ fn sealed_topology(
 
 fn materialize_channels(
     facts: RuntimeFilterDeploymentFactsView<'_>,
-) -> Result<(BTreeMap<u32, ChannelSpec>, Vec<RuntimeFilterChannelPolicy>), DistributedQueryError> {
+) -> Result<BTreeMap<u32, ChannelSpec>, DistributedQueryError> {
     let mut channels = BTreeMap::new();
-    let mut policies = Vec::new();
     for fact in facts.channels() {
         let channel_id = require_nonzero(fact.channel_id(), "channel id")?;
         let encoded_domain = semantic_encoder::encode_logical_domain(fact.logical_domain())?;
@@ -436,43 +361,22 @@ fn materialize_channels(
 
             execution_types: Some(encoded_domain.execution_types()),
         };
-        let lifecycle = match fact.lifecycle() {
-            RuntimeFilterDeploymentLifecycleFacts::CompleteOnce => {
-                filter::RuntimeFilterLifecycle::CompleteOnce as i32
-            }
-            RuntimeFilterDeploymentLifecycleFacts::MonotonicUpdates => {
-                filter::RuntimeFilterLifecycle::MonotonicUpdates as i32
-            }
-        };
-        let availability_coverage = coverage(fact.availability_coverage())?;
-        let terminal_coverage = coverage(fact.terminal_coverage())?;
-        let reduction = encoded_domain.encode_reduction(fact.reduction())?;
-        let contribution_kinds = unique_contribution_kinds(fact.allowed_contribution_kinds())?;
         let required_capabilities = unique_capabilities(fact.required_consumer_capabilities())?;
         let policy = fact.policy();
-        if policy.max_contribution_bytes == 0
-            || policy.max_artifact_bytes == 0
-            || policy.deadline_ms == 0
-        {
+        if policy.max_contribution_bytes == 0 || policy.max_artifact_bytes == 0 {
             return Err(compilation_error(format!(
-                "runtime filter channel {channel_id} has a zero resource or deadline limit"
+                "runtime filter channel {channel_id} has a zero resource limit"
             )));
         }
         let spec = ChannelSpec {
             channel_id,
             logical_domain,
             membership_schema_digest: encoded_domain.membership_schema_digest(),
-            lifecycle,
-            availability_coverage,
-            terminal_coverage,
-            reduction,
-            contribution_kinds,
+            producer_wait: fact.producer_wait(),
             required_capabilities,
             policy: filter::RuntimeFilterPolicyRequirement {
                 max_contribution_bytes: policy.max_contribution_bytes,
                 max_artifact_bytes: policy.max_artifact_bytes,
-                deadline_ms: policy.deadline_ms,
-                max_retries: policy.max_retries,
             },
         };
         if channels.insert(channel_id, spec).is_some() {
@@ -480,14 +384,8 @@ fn materialize_channels(
                 "runtime filter repeats channel {channel_id}"
             )));
         }
-        policies.push(RuntimeFilterChannelPolicy {
-            max_contribution_bytes: policy.max_contribution_bytes,
-            max_artifact_bytes: policy.max_artifact_bytes,
-            deadline_ms: policy.deadline_ms,
-            max_retries: policy.max_retries,
-        });
     }
-    Ok((channels, policies))
+    Ok(channels)
 }
 
 fn materialize_bindings(
@@ -537,45 +435,23 @@ fn materialize_bindings(
             )));
         }
         let role = match fact.role() {
-            RuntimeFilterDeploymentBindingRoleFacts::Producer {
-                completion_requirement,
-                ..
-            } => {
-                require_nonzero(
-                    fact.coverage_witness_id().ok_or_else(|| {
-                        compilation_error(format!(
-                            "runtime filter producer binding {binding_id} has no coverage witness"
-                        ))
-                    })?,
-                    "coverage witness id",
-                )?;
-                let completion = completion(completion_requirement);
-                BindingRole::Producer { completion }
-            }
+            RuntimeFilterDeploymentBindingRoleFacts::Producer => BindingRole::Producer,
             RuntimeFilterDeploymentBindingRoleFacts::Consumer {
                 capabilities,
                 activation,
                 feedback_scan_type,
                 ..
-            } => {
-                if fact.coverage_witness_id().is_some() {
-                    return Err(compilation_error(format!(
-                        "runtime filter consumer binding {binding_id} unexpectedly carries a coverage witness"
-                    )));
-                }
-                BindingRole::Consumer {
-                    capabilities: unique_capabilities(capabilities)?,
-                    activation: activation_wire(activation),
-                    feedback_scan_type,
-                }
-            }
+            } => BindingRole::Consumer {
+                capabilities: unique_capabilities(capabilities)?,
+                activation: activation_wire(activation),
+                feedback_scan_type,
+            },
         };
         let spec = BindingSpec {
             binding_id,
             channel_id,
             fragment_id: fact.fragment_id(),
             node_id: fact.node_id(),
-            witness: fact.coverage_witness_id(),
             role,
             feedback_wait: fact.feedback_wait(),
             content_demand: fact.content_demand(),
@@ -601,13 +477,10 @@ fn validate_channel_bindings(
     bindings: &ChannelBindings<'_>,
 ) -> Result<(), DistributedQueryError> {
     for (&channel_id, channel) in channels {
-        let mut producers = BTreeSet::new();
-        let mut consumers = BTreeSet::new();
+        let (mut producers, mut consumers) = (0_usize, 0_usize);
         for binding in bindings.get(&channel_id).into_iter().flatten() {
             match &binding.role {
-                BindingRole::Producer { .. } => {
-                    producers.insert(binding.witness.expect("producer witness validated"));
-                }
+                BindingRole::Producer => producers += 1,
                 BindingRole::Consumer { capabilities, .. } => {
                     if !channel.required_capabilities.is_subset(capabilities) {
                         return Err(compilation_error(format!(
@@ -615,27 +488,13 @@ fn validate_channel_bindings(
                             binding.binding_id
                         )));
                     }
-                    consumers.insert(binding.binding_id);
+                    consumers += 1;
                 }
             }
         }
-        if producers.is_empty() || consumers.is_empty() {
+        if producers != 1 || consumers == 0 {
             return Err(compilation_error(format!(
-                "runtime filter channel {channel_id} lacks a producer or consumer binding"
-            )));
-        }
-        let mut leaves = BTreeSet::new();
-        coverage_leaves(&channel.availability_coverage, &mut leaves)?;
-        if leaves != producers {
-            return Err(compilation_error(format!(
-                "runtime filter channel {channel_id} availability coverage does not match producer witnesses"
-            )));
-        }
-        let mut terminal = BTreeSet::new();
-        coverage_leaves(&channel.terminal_coverage, &mut terminal)?;
-        if !terminal.is_subset(&producers) {
-            return Err(compilation_error(format!(
-                "runtime filter channel {channel_id} terminal coverage references an unknown witness"
+                "runtime filter channel {channel_id} needs one producer and at least one consumer binding, found {producers} and {consumers}"
             )));
         }
     }
@@ -646,7 +505,6 @@ fn build_roles(
     channels: &BTreeMap<u32, ChannelSpec>,
     bindings: &ChannelBindings<'_>,
     instances: &Instances,
-    replica_redundancy: usize,
 ) -> Result<BTreeMap<u32, RoleChannel>, DistributedQueryError> {
     let mut all = BTreeMap::new();
     let mut next_edge = 1u32;
@@ -656,7 +514,6 @@ fn build_roles(
         let bindings = &bindings[&channel_id];
         let requires_scope = bindings.iter().any(|binding| binding.required_scope);
         // Binding order followed by participant order is also the edge allocation order.
-        let mut producers = Vec::new();
         let mut consumers = Vec::new();
         for binding in bindings {
             let id = binding.binding_id;
@@ -664,10 +521,9 @@ fn build_roles(
                 instances.range((channel_id, id, 0)..=(channel_id, id, u32::MAX))
             {
                 match binding.role {
-                    BindingRole::Producer { completion } => {
-                        role.completions.insert(completion);
-                        role.producers.entry(participant).or_default().insert(id);
-                        producers.push((id, participant));
+                    BindingRole::Producer => {
+                        role.producer_binding = id;
+                        role.producers.insert(participant);
                         for &task in tasks {
                             role.producer_instances.insert((id, task), participant);
                         }
@@ -682,22 +538,15 @@ fn build_roles(
         }
         if requires_scope {
             role.required_scope_producer =
-                Some(required_scope_producer(channel_id, &producers, instances)?);
+                Some(required_scope_producer(channel_id, &role, instances)?);
             all.insert(channel_id, role);
             continue;
         }
-        let local = role.producers.len() == 1 && role.producers.keys().eq(role.consumers.keys());
-        if local || coverage_is_any_of(&channel.availability_coverage) {
-            let senders = role
-                .producers
-                .keys()
-                .copied()
-                .take(replica_redundancy.max(1))
-                .collect::<BTreeSet<_>>();
-            for (producer, sender) in producers {
-                if !senders.contains(&sender) {
-                    continue;
-                }
+        let producer = role.producer_binding;
+        let producers = role.producers.clone();
+        let local = producers.len() == 1 && producers.iter().eq(role.consumers.keys());
+        if local || channel.producer_wait == RuntimeFilterProducerWait::AnyReplica {
+            for sender in producers {
                 for &(consumer, participant) in &consumers {
                     role.add_route(Route {
                         edge_id: allocate_edge(&mut next_edge)?,
@@ -710,13 +559,13 @@ fn build_roles(
                 }
             }
         } else {
-            let aggregator = *role.producers.keys().next().ok_or_else(|| {
+            let aggregator = *producers.first().ok_or_else(|| {
                 compilation_error(format!(
                     "runtime filter channel {channel_id} has no producer participant"
                 ))
             })?;
             role.aggregator = Some(aggregator);
-            for (producer, participant) in producers {
+            for participant in producers {
                 role.add_route(Route {
                     edge_id: allocate_edge(&mut next_edge)?,
                     kind: RouteKind::ToAggregator,
@@ -773,29 +622,15 @@ fn compile_feedback_declaration(
             }
             continue;
         };
-        if channel.lifecycle != filter::RuntimeFilterLifecycle::CompleteOnce as i32 {
-            if required_scope {
-                return Err(required_error());
-            }
-            continue;
-        }
         let content_demand = bindings.iter().any(|binding| binding.content_demand);
         let required_scope_producer = roles[&channel_id].required_scope_producer;
         let (owner, participants) = if let Some((participant, _)) = required_scope_producer {
-            if !matches!(
-                channel.terminal_coverage.kind,
-                Some(filter::runtime_filter_coverage::Kind::AllOf(_))
-            ) {
-                return Err(required_error());
-            }
             (
                 CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
                 vec![participant],
             )
         } else {
-            let Some(publishers) =
-                feedback_publishers(channel, roles.get(&channel_id), content_demand)?
-            else {
+            let Some(publishers) = feedback_publishers(&roles[&channel_id]) else {
                 continue;
             };
             publishers
@@ -920,11 +755,11 @@ fn compile_feedback_declaration(
 /// The required physical stage guarantees one task for the complete R stream.
 fn required_scope_producer(
     channel_id: u32,
-    producers: &[(u32, u32)],
+    role: &RoleChannel,
     instances: &Instances,
 ) -> Result<(u32, UniqueId), DistributedQueryError> {
-    let mut producers = producers.iter().flat_map(|&(binding, participant)| {
-        instances[&(channel_id, binding, participant)]
+    let mut producers = role.producers.iter().flat_map(|&participant| {
+        instances[&(channel_id, role.producer_binding, participant)]
             .iter()
             .map(move |&task| (participant, task))
     });
@@ -995,68 +830,26 @@ fn membership_feedback_contract_digest(
     .map(Some)
 }
 
+/// Whoever sends consumers a complete result also reports it to the FE. A
+/// participant that only contributes to the aggregator never does.
 fn feedback_publishers(
-    channel: &ChannelSpec,
-    role: Option<&RoleChannel>,
-    content_demand: bool,
-) -> Result<Option<(CoordinatorRuntimeFilterFeedbackPublisherOwner, Vec<u32>)>, DistributedQueryError>
-{
-    let Some(role) = role else {
-        return Ok(None);
-    };
-    match channel.terminal_coverage.kind.as_ref() {
-        Some(filter::runtime_filter_coverage::Kind::AllOf(_)) => {
-            if content_demand && role.aggregator.is_none() {
-                let mut producers = role.producers.keys().copied();
-                if let (Some(source), None) = (producers.next(), producers.next())
-                    && role.routes.iter().any(|route| {
-                        matches!(route.kind, RouteKind::Direct)
-                            && route.from_participant == source
-                            && route.to_participant == source
-                    })
-                {
-                    return Ok(Some((
-                        CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
-                        vec![source],
-                    )));
-                }
-            }
-            let Some(aggregator) = role.aggregator else {
-                return Ok(None);
-            };
-            if !role.routes.iter().any(|route| {
-                route.from_participant == aggregator
-                    && matches!(route.kind, RouteKind::FromAggregator)
-            }) {
-                return Ok(None);
-            }
-            Ok(Some((
-                CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
-                vec![aggregator],
-            )))
-        }
-        Some(filter::runtime_filter_coverage::Kind::AnyOf(_)) => {
-            if role.aggregator.is_some() {
-                return Ok(None);
-            }
-            let publishers = role
-                .routes
-                .iter()
-                .filter(|route| matches!(route.kind, RouteKind::Direct))
-                .map(|route| route.from_participant)
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect::<Vec<_>>();
-            if publishers.is_empty() {
-                return Ok(None);
-            }
-            Ok(Some((
-                CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
-                publishers,
-            )))
-        }
-        Some(filter::runtime_filter_coverage::Kind::LeafWitnessId(_)) | None => Ok(None),
+    role: &RoleChannel,
+) -> Option<(CoordinatorRuntimeFilterFeedbackPublisherOwner, Vec<u32>)> {
+    let senders = role
+        .routes
+        .iter()
+        .filter(|route| !matches!(route.kind, RouteKind::ToAggregator))
+        .map(|route| route.from_participant)
+        .collect::<BTreeSet<_>>();
+    if senders.is_empty() {
+        return None;
     }
+    let owner = if role.aggregator.is_some() {
+        CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator
+    } else {
+        CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource
+    };
+    Some((owner, senders.into_iter().collect()))
 }
 
 fn participant_install(
@@ -1066,7 +859,6 @@ fn participant_install(
     instances: &Instances,
     roles: &[(u32, &RoleChannel)],
     topology: &BTreeMap<usize, ParticipantTopology>,
-    deployment_policy: CoordinatorRuntimeFilterDeploymentPolicy,
     publications: &BTreeMap<(u32, u32), filter::RuntimeFilterCoordinatorFeedbackPublication>,
 ) -> Result<filter::RuntimeFilterParticipantInstall, DistributedQueryError> {
     let mut core_channels = Vec::new();
@@ -1079,7 +871,6 @@ fn participant_install(
             bindings,
             instances,
             role,
-            deployment_policy,
             publications.get(&(participant, channel_id)),
         )?);
         routing_channels.push(routing_channel(participant, channel_id, role, topology)?);
@@ -1096,53 +887,29 @@ fn core_channel(
     bindings: &BTreeMap<u32, BindingSpec>,
     instances: &Instances,
     role: &RoleChannel,
-    policy: CoordinatorRuntimeFilterDeploymentPolicy,
     coordinator_feedback_publication: Option<&filter::RuntimeFilterCoordinatorFeedbackPublication>,
 ) -> Result<filter::RuntimeFilterChannelDeployment, DistributedQueryError> {
-    let mut producer_ids = role
-        .producers
-        .get(&participant)
-        .cloned()
-        .unwrap_or_default();
-    if role.aggregator == Some(participant) {
-        producer_ids.extend(role.producers.values().flatten().copied());
-    }
-    let mut producers = Vec::new();
-    for binding_id in producer_ids {
-        let binding = bindings
-            .get(&binding_id)
-            .expect("role bindings come from sealed bindings");
-        let witness = binding.witness.ok_or_else(|| {
-            compilation_error(format!(
-                "runtime filter producer binding {binding_id} lacks a witness"
-            ))
-        })?;
-        let mut expected = BTreeSet::new();
-        if role.aggregator == Some(participant) {
-            for (_, tasks) in instances.range(
-                (channel.channel_id, binding_id, 0)..=(channel.channel_id, binding_id, u32::MAX),
-            ) {
-                expected.extend(tasks.iter().copied());
-            }
-        } else {
-            expected.extend(
-                instances
-                    .get(&(channel.channel_id, binding_id, participant))
-                    .cloned()
-                    .unwrap_or_default(),
-            );
-        }
-        if expected.is_empty() {
-            return Err(compilation_error(format!(
-                "runtime filter producer binding {binding_id} has no expected fragment instance"
-            )));
-        }
-        producers.push(filter::RuntimeFilterProducerDeployment {
-            binding_id,
-            coverage_witness_id: witness,
-            expected_tasks: expected.into_iter().map(unique_id_wire).collect(),
-        });
-    }
+    // The aggregator waits for every producer task, a direct source for its own.
+    let binding_id = role.producer_binding;
+    let producer_tasks = if role.aggregator == Some(participant) {
+        Some(
+            instances
+                .range(
+                    (channel.channel_id, binding_id, 0)
+                        ..=(channel.channel_id, binding_id, u32::MAX),
+                )
+                .flat_map(|(_, tasks)| tasks.iter().copied())
+                .collect::<BTreeSet<_>>(),
+        )
+    } else {
+        instances
+            .get(&(channel.channel_id, binding_id, participant))
+            .cloned()
+    };
+    let producer = producer_tasks.map(|tasks| filter::RuntimeFilterProducerDeployment {
+        binding_id,
+        expected_tasks: tasks.into_iter().map(unique_id_wire).collect(),
+    });
     let mut consumers = Vec::new();
     let mut groups: BTreeMap<
         Vec<u8>,
@@ -1219,39 +986,11 @@ fn core_channel(
         }
         entry.2.insert(route.edge_id);
     }
-    let max_concurrent_jobs = if groups.is_empty() {
-        policy.max_concurrent_jobs
-    } else {
-        policy
-            .max_concurrent_jobs
-            .min(u64::try_from(groups.len()).map_err(|_| {
-                compilation_error("runtime filter materialization group count exceeds wire width")
-            })?)
-    };
-
     Ok(filter::RuntimeFilterChannelDeployment {
         channel_id: channel.channel_id,
         logical_domain: Some(channel.logical_domain.clone()),
-        lifecycle: channel.lifecycle,
-        availability_coverage: Some(channel.availability_coverage.clone()),
-        terminal_coverage: Some(channel.terminal_coverage.clone()),
-        reduction: Some(channel.reduction.clone()),
-        allowed_contribution_kinds: channel.contribution_kinds.clone(),
-        completion_requirement: channel_completion(&role.completions, channel.channel_id)?,
         policy: Some(channel.policy),
-        core_budget: Some(filter::RuntimeFilterCoreBudget {
-            max_reducer_bytes: policy.core_budget_bytes,
-        }),
-        materialization_policy: Some(filter::RuntimeFilterMaterializationPolicy {
-            bloom_bits_per_key: policy.bloom_bits_per_key,
-            bloom_hash_count: policy.bloom_hash_count,
-            bloom_seed: policy.bloom_seed,
-            bloom_algorithm_version: policy.bloom_algorithm_version,
-            max_total_retained_bytes: policy.max_total_retained_bytes,
-            max_scratch_bytes_per_job: policy.max_scratch_bytes_per_job,
-            max_concurrent_jobs,
-        }),
-        producers,
+        producer,
         consumers,
         outbound_materialization_groups: groups
             .into_values()
@@ -1277,10 +1016,7 @@ fn routing_channel(
     local_roles.extend(
         role.producers
             .get(&participant)
-            .into_iter()
-            .flatten()
-            .copied()
-            .map(RouteRole::Producer),
+            .map(|_| RouteRole::Producer(role.producer_binding)),
     );
     local_roles.extend(
         role.consumers
@@ -1393,112 +1129,6 @@ fn routing_edge(
     })
 }
 
-fn coverage(
-    value: RuntimeFilterCoverageFacts,
-) -> Result<filter::RuntimeFilterCoverage, DistributedQueryError> {
-    use filter::runtime_filter_coverage::Kind;
-    let kind = match value {
-        RuntimeFilterCoverageFacts::LeafWitnessId(id) => {
-            Kind::LeafWitnessId(require_nonzero(id, "coverage witness id")?)
-        }
-        RuntimeFilterCoverageFacts::AllOf(children) => {
-            if children.is_empty() {
-                return Err(compilation_error(
-                    "runtime filter AllOf coverage must be nonempty",
-                ));
-            }
-            Kind::AllOf(filter::RuntimeFilterCoverageAllOf {
-                children: children
-                    .into_iter()
-                    .map(coverage)
-                    .collect::<Result<_, _>>()?,
-            })
-        }
-        RuntimeFilterCoverageFacts::AnyOf(children) => {
-            if children.is_empty() {
-                return Err(compilation_error(
-                    "runtime filter AnyOf coverage must be nonempty",
-                ));
-            }
-            Kind::AnyOf(filter::RuntimeFilterCoverageAnyOf {
-                children: children
-                    .into_iter()
-                    .map(coverage)
-                    .collect::<Result<_, _>>()?,
-            })
-        }
-    };
-    Ok(filter::RuntimeFilterCoverage { kind: Some(kind) })
-}
-
-fn coverage_leaves(
-    coverage: &filter::RuntimeFilterCoverage,
-    output: &mut BTreeSet<u32>,
-) -> Result<(), DistributedQueryError> {
-    match coverage
-        .kind
-        .as_ref()
-        .ok_or_else(|| compilation_error("runtime filter coverage is missing its kind"))?
-    {
-        filter::runtime_filter_coverage::Kind::LeafWitnessId(id) => {
-            if !output.insert(require_nonzero(*id, "coverage witness id")?) {
-                return Err(compilation_error(format!(
-                    "runtime filter coverage repeats witness {id}"
-                )));
-            }
-        }
-        filter::runtime_filter_coverage::Kind::AllOf(all) => {
-            for child in &all.children {
-                coverage_leaves(child, output)?;
-            }
-        }
-        filter::runtime_filter_coverage::Kind::AnyOf(any) => {
-            for child in &any.children {
-                coverage_leaves(child, output)?;
-            }
-        }
-    }
-    Ok(())
-}
-
-fn coverage_is_any_of(coverage: &filter::RuntimeFilterCoverage) -> bool {
-    matches!(
-        coverage.kind,
-        Some(filter::runtime_filter_coverage::Kind::AnyOf(_))
-    )
-}
-
-fn unique_contribution_kinds(
-    values: Vec<RuntimeFilterContributionKind>,
-) -> Result<Vec<i32>, DistributedQueryError> {
-    let values = values
-        .into_iter()
-        .map(|value| match value {
-            RuntimeFilterContributionKind::ValueDomainDelta => {
-                plan::RuntimeFilterContributionKind::ValueDomainDelta as i32
-            }
-            RuntimeFilterContributionKind::FinalDomainShard => {
-                plan::RuntimeFilterContributionKind::FinalDomainShard as i32
-            }
-            RuntimeFilterContributionKind::OrderedBoundUpdate => {
-                plan::RuntimeFilterContributionKind::OrderedBoundUpdate as i32
-            }
-            RuntimeFilterContributionKind::TopKSummary => {
-                plan::RuntimeFilterContributionKind::TopkSummary as i32
-            }
-            RuntimeFilterContributionKind::ProducerClosed => {
-                plan::RuntimeFilterContributionKind::ProducerClosed as i32
-            }
-        })
-        .collect::<BTreeSet<_>>();
-    if values.is_empty() {
-        return Err(compilation_error(
-            "runtime filter allowed contribution kinds must be nonempty",
-        ));
-    }
-    Ok(values.into_iter().collect())
-}
-
 fn unique_capabilities(
     values: Vec<RuntimeFilterArtifactCapability>,
 ) -> Result<BTreeSet<Capability>, DistributedQueryError> {
@@ -1516,17 +1146,6 @@ fn unique_capabilities(
         ));
     }
     Ok(values)
-}
-
-fn completion(value: RuntimeFilterCompletionRequirement) -> i32 {
-    match value {
-        RuntimeFilterCompletionRequirement::ProducerClosed => {
-            plan::RuntimeFilterCompletionRequirement::ProducerClosed as i32
-        }
-        RuntimeFilterCompletionRequirement::FencedCommittedDomainFrozen => {
-            plan::RuntimeFilterCompletionRequirement::FencedCommittedDomainFrozen as i32
-        }
-    }
 }
 
 fn activation_wire(
@@ -1556,22 +1175,6 @@ fn activation_wire(
         }
     };
     plan::RuntimeFilterConsumerActivation { kind: Some(kind) }
-}
-
-fn channel_completion(
-    completions: &BTreeSet<i32>,
-    channel_id: u32,
-) -> Result<i32, DistributedQueryError> {
-    if completions.len() > 1 {
-        return Err(compilation_error(format!(
-            "runtime filter channel {channel_id} has incompatible producer completion requirements"
-        )));
-    }
-    completions.first().copied().ok_or_else(|| {
-        compilation_error(format!(
-            "runtime filter channel {channel_id} has no producer completion requirement"
-        ))
-    })
 }
 
 fn artifact_profile(
@@ -1732,31 +1335,17 @@ mod tests {
                 execution_types: None,
             },
             membership_schema_digest,
-            lifecycle: filter::RuntimeFilterLifecycle::CompleteOnce as i32,
-            availability_coverage: filter::RuntimeFilterCoverage::default(),
-            terminal_coverage: filter::RuntimeFilterCoverage::default(),
-            reduction: plan::RuntimeFilterReductionContract::default(),
-            contribution_kinds: Vec::new(),
+            producer_wait: RuntimeFilterProducerWait::AllTasks,
             required_capabilities: BTreeSet::new(),
             policy: filter::RuntimeFilterPolicyRequirement::default(),
         }
     }
 
     fn broadcast_channel(id: u32) -> ChannelSpec {
-        use filter::{
-            RuntimeFilterCoverage, RuntimeFilterCoverageAnyOf, runtime_filter_coverage::Kind,
-        };
         let mut channel = membership_channel(Some([9; 32]));
         channel.channel_id = id;
         channel.policy.max_contribution_bytes = 4096;
-        channel.terminal_coverage = RuntimeFilterCoverage {
-            kind: Some(Kind::AnyOf(RuntimeFilterCoverageAnyOf {
-                children: vec![RuntimeFilterCoverage {
-                    kind: Some(Kind::LeafWitnessId(7)),
-                }],
-            })),
-        };
-        channel.availability_coverage = channel.terminal_coverage.clone();
+        channel.producer_wait = RuntimeFilterProducerWait::AnyReplica;
         channel
     }
 
@@ -1766,9 +1355,8 @@ mod tests {
             channel_id,
             fragment_id: binding_id,
             node_id: 1,
-            witness: producer.then_some(7),
             role: if producer {
-                BindingRole::Producer { completion: 1 }
+                BindingRole::Producer
             } else {
                 BindingRole::Consumer {
                     capabilities: BTreeSet::from([Capability::Membership]),
@@ -1812,7 +1400,7 @@ mod tests {
         let compile = |bindings: &BTreeMap<u32, BindingSpec>| {
             let grouped = bindings_by_channel(bindings);
             validate_channel_bindings(&channels, &grouped)?;
-            let roles = build_roles(&channels, &grouped, &instances, 1)?;
+            let roles = build_roles(&channels, &grouped, &instances)?;
             compile_feedback_declaration(&channels, &grouped, &roles, &topology(1))
         };
         let feedback = compile(&bindings).unwrap();
@@ -1865,9 +1453,6 @@ mod tests {
 
     #[test]
     fn temporal_scan_wait_is_checked_only_for_required_scope() {
-        use filter::{
-            RuntimeFilterCoverage, RuntimeFilterCoverageAllOf, runtime_filter_coverage::Kind,
-        };
         use novarocks_scalar_types::{
             FunctionValueType, TemporalPrecision, TemporalType, ValueKind, ValueLayout,
             ValueTypeRef, ValueTypeStorageLifetime,
@@ -1899,7 +1484,7 @@ mod tests {
             let channels = BTreeMap::from([(7, channel)]);
             let bindings = BTreeMap::from([(7, binding(7, 7, true)), (10, scan)]);
             let grouped = bindings_by_channel(&bindings);
-            let roles = build_roles(&channels, &grouped, &instances, 1)?;
+            let roles = build_roles(&channels, &grouped, &instances)?;
             compile_feedback_declaration(&channels, &grouped, &roles, &topology(1))
         };
         assert_eq!(
@@ -1913,14 +1498,7 @@ mod tests {
 
         scan.required_scope = true;
         let mut channel = broadcast_channel(7);
-        channel.terminal_coverage = RuntimeFilterCoverage {
-            kind: Some(Kind::AllOf(RuntimeFilterCoverageAllOf {
-                children: vec![RuntimeFilterCoverage {
-                    kind: Some(Kind::LeafWitnessId(7)),
-                }],
-            })),
-        };
-        channel.availability_coverage = channel.terminal_coverage.clone();
+        channel.producer_wait = RuntimeFilterProducerWait::AllTasks;
         assert!(
             compile(channel.clone(), scan.clone())
                 .err()
@@ -1941,18 +1519,8 @@ mod tests {
 
     #[test]
     fn direct_and_aggregated_routes_project_only_the_participants_actual_edges() {
-        use filter::{
-            RuntimeFilterCoverage, RuntimeFilterCoverageAllOf, runtime_filter_coverage::Kind,
-        };
         let mut aggregate = broadcast_channel(13);
-        aggregate.availability_coverage = RuntimeFilterCoverage {
-            kind: Some(Kind::AllOf(RuntimeFilterCoverageAllOf {
-                children: vec![RuntimeFilterCoverage {
-                    kind: Some(Kind::LeafWitnessId(7)),
-                }],
-            })),
-        };
-        aggregate.terminal_coverage = aggregate.availability_coverage.clone();
+        aggregate.producer_wait = RuntimeFilterProducerWait::AllTasks;
         let channels = BTreeMap::from([(7, broadcast_channel(7)), (13, aggregate)]);
         let mut bindings = BTreeMap::new();
         let mut instances = Instances::new();
@@ -1972,21 +1540,8 @@ mod tests {
         }
         let grouped = bindings_by_channel(&bindings);
         validate_channel_bindings(&channels, &grouped).unwrap();
-        let roles = build_roles(&channels, &grouped, &instances, 3).unwrap();
+        let roles = build_roles(&channels, &grouped, &instances).unwrap();
         let topology = topology(3);
-        let policy = CoordinatorRuntimeFilterDeploymentPolicy::derive(
-            [RuntimeFilterChannelPolicy {
-                max_contribution_bytes: 4096,
-                max_artifact_bytes: 4096,
-                deadline_ms: 900,
-                max_retries: 4,
-            }],
-            3,
-            8,
-            100,
-            1000,
-        )
-        .unwrap();
         let install = |participant| {
             participant_install(
                 participant,
@@ -1995,7 +1550,6 @@ mod tests {
                 &instances,
                 &[(7, &roles[&7]), (13, &roles[&13])],
                 &topology,
-                policy,
                 &BTreeMap::new(),
             )
             .unwrap()
@@ -2095,50 +1649,540 @@ mod tests {
         );
         assert_eq!(second.core_channels[0].consumers[0].route_edge_ids, [1, 3]);
         assert_eq!(third.core_channels[0].consumers[0].route_edge_ids, [2, 4]);
-        assert_eq!(first.core_channels[1].producers[0].expected_tasks.len(), 2);
+        assert_eq!(
+            first.core_channels[1]
+                .producer
+                .as_ref()
+                .unwrap()
+                .expected_tasks
+                .len(),
+            2
+        );
     }
 
     #[test]
-    fn content_demand_authorizes_direct_feedback_only_for_its_full_local_coverage() {
-        use filter::{
-            RuntimeFilterCoverage, RuntimeFilterCoverageAllOf, runtime_filter_coverage::Kind,
-        };
-
-        let mut channel = membership_channel(Some([9; 32]));
-        channel.terminal_coverage = RuntimeFilterCoverage {
-            kind: Some(Kind::AllOf(RuntimeFilterCoverageAllOf {
-                children: vec![RuntimeFilterCoverage {
-                    kind: Some(Kind::LeafWitnessId(7)),
-                }],
-            })),
-        };
-        let mut role = RoleChannel::default();
-        role.producers.insert(1, BTreeSet::from([7]));
-        role.add_route(Route {
-            edge_id: 1,
-            kind: RouteKind::Direct,
-            from_participant: 1,
-            from_binding: 7,
-            to_participant: 1,
-            to_binding: 8,
-        });
-        assert!(
-            feedback_publishers(&channel, Some(&role), false)
-                .unwrap()
-                .is_none()
-        );
+    fn each_channel_deploys_its_own_byte_budgets() {
+        let budgets = [(7, (64, 128)), (13, (32, 256))];
+        let mut channels = BTreeMap::new();
+        let mut bindings = BTreeMap::new();
+        let mut instances = Instances::new();
+        for (id, (max_contribution_bytes, max_artifact_bytes)) in budgets {
+            let mut channel = broadcast_channel(id);
+            channel.policy = filter::RuntimeFilterPolicyRequirement {
+                max_contribution_bytes,
+                max_artifact_bytes,
+            };
+            channels.insert(id, channel);
+            for (binding_id, producer) in [(id * 10, true), (id * 10 + 1, false)] {
+                bindings.insert(binding_id, binding(id, binding_id, producer));
+                instances.insert(
+                    (id, binding_id, 1),
+                    BTreeSet::from([UniqueId::new(binding_id.into(), 1)]),
+                );
+            }
+        }
+        let grouped = bindings_by_channel(&bindings);
+        validate_channel_bindings(&channels, &grouped).unwrap();
+        let roles = build_roles(&channels, &grouped, &instances).unwrap();
+        let install = participant_install(
+            1,
+            &channels,
+            &bindings,
+            &instances,
+            &[(7, &roles[&7]), (13, &roles[&13])],
+            &topology(1),
+            &BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(
-            feedback_publishers(&channel, Some(&role), true).unwrap(),
+            install
+                .core_channels
+                .iter()
+                .map(|channel| {
+                    let policy = channel.policy.unwrap();
+                    (
+                        channel.channel_id,
+                        (policy.max_contribution_bytes, policy.max_artifact_bytes),
+                    )
+                })
+                .collect::<Vec<_>>(),
+            budgets
+        );
+    }
+
+    #[derive(Clone, Copy, Debug)]
+    enum Source {
+        PartitionedJoin,
+        ColocatedJoin,
+        BroadcastJoin,
+        SingletonJoin,
+        ContentDemand,
+        RequiredScope,
+        AggregateTopN,
+    }
+
+    const PRODUCER: u32 = 11;
+    const CONSUMER: u32 = 19;
+
+    /// One filter as `materialize_channels` and `materialize_bindings` state it.
+    fn sourced_channel(source: Source) -> (ChannelSpec, BindingSpec, BindingSpec) {
+        let mut channel = broadcast_channel(7);
+        if !matches!(source, Source::BroadcastJoin) {
+            channel.producer_wait = RuntimeFilterProducerWait::AllTasks;
+        }
+        let producer = binding(7, PRODUCER, true);
+        let mut consumer = binding(7, CONSUMER, false);
+        match source {
+            Source::AggregateTopN => {
+                channel.logical_domain.contract.as_mut().unwrap().kind = Some(
+                    plan::runtime_filter_contract::Kind::Ordered(Default::default()),
+                );
+                channel.membership_schema_digest = None;
+            }
+            Source::ContentDemand => consumer.content_demand = true,
+            Source::RequiredScope => consumer.required_scope = true,
+            _ => {}
+        }
+        if matches!(source, Source::SingletonJoin | Source::RequiredScope) {
+            let BindingRole::Consumer {
+                feedback_scan_type, ..
+            } = &mut consumer.role
+            else {
+                unreachable!()
+            };
+            *feedback_scan_type = None;
+        }
+        if matches!(source, Source::SingletonJoin) {
+            consumer.feedback_wait = None;
+        }
+        (channel, producer, consumer)
+    }
+
+    fn expected_tasks(channel: &filter::RuntimeFilterChannelDeployment) -> Vec<common::UniqueId> {
+        channel
+            .producer
+            .iter()
+            .flat_map(|producer| producer.expected_tasks.iter().cloned())
+            .collect()
+    }
+
+    fn cycle_wait() -> CoordinatorRuntimeFilterFeedbackWaitEligibility {
+        use novarocks_physical_plan::wait_graph::{CycleWitness, WaitEdgeKind, WaitNode};
+        let filter = WaitNode::Filter(novarocks_physical_plan::RuntimeFilterId::new(7));
+        CoordinatorRuntimeFilterFeedbackWaitEligibility::IneligibleCycle {
+            witness: std::sync::Arc::new(CycleWitness {
+                nodes: Box::from([filter, filter]),
+                edges: Box::from([BTreeSet::from([WaitEdgeKind::SplitFeedbackWait])]),
+            }),
+        }
+    }
+
+    /// Edge id, sending participant, receiving participant.
+    type Edges = Vec<(u32, u32, u32)>;
+
+    fn edges(role: &RoleChannel) -> Edges {
+        role.routes
+            .iter()
+            .map(|route| (route.edge_id, route.from_participant, route.to_participant))
+            .collect()
+    }
+
+    type Publisher = (CoordinatorRuntimeFilterFeedbackPublisherOwner, Vec<u32>);
+
+    fn publisher(channel: &CoordinatorRuntimeFilterFeedbackChannel) -> Publisher {
+        (
+            channel.publishers[0].owner,
+            channel
+                .publishers
+                .iter()
+                .inspect(|slot| assert_eq!(slot.owner, channel.publishers[0].owner))
+                .map(|slot| slot.participant_id)
+                .collect(),
+        )
+    }
+
+    struct RouteCase {
+        source: Source,
+        /// Producer tasks with the participant that hosts each.
+        producers: Vec<(u32, UniqueId)>,
+        consumers: Vec<u32>,
+        aggregator: Option<u32>,
+        routes: Edges,
+        /// Tasks each producing participant waits for.
+        tasks: Vec<(u32, Vec<UniqueId>)>,
+        publisher: Option<Publisher>,
+        wait: CoordinatorRuntimeFilterFeedbackWaitEligibility,
+    }
+
+    #[test]
+    fn every_producer_kind_keeps_its_routes_expected_tasks_and_publishers() {
+        use CoordinatorRuntimeFilterFeedbackPublisherOwner::{Aggregator, DirectSource};
+        use CoordinatorRuntimeFilterFeedbackWaitEligibility::Eligible;
+        let t1 = UniqueId::new(5, 1);
+        let t2 = UniqueId::new(5, 2);
+        let two = vec![(1, t1), (2, t2)];
+        let gathered = vec![(1, 1, 1), (2, 2, 1), (3, 1, 2), (4, 1, 3)];
+        let gathered_tasks = vec![(1, vec![t1, t2]), (2, vec![t2])];
+        let one = vec![(1, t1)];
+        let one_task = vec![(1, vec![t1])];
+
+        let rows = vec![
+            RouteCase {
+                source: Source::PartitionedJoin,
+                producers: two.clone(),
+                consumers: vec![2, 3],
+                aggregator: Some(1),
+                routes: gathered.clone(),
+                tasks: gathered_tasks.clone(),
+                publisher: Some((Aggregator, vec![1])),
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::ColocatedJoin,
+                producers: two.clone(),
+                consumers: vec![2, 3],
+                aggregator: Some(1),
+                routes: gathered.clone(),
+                tasks: gathered_tasks.clone(),
+                publisher: Some((Aggregator, vec![1])),
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::BroadcastJoin,
+                producers: two.clone(),
+                consumers: vec![2, 3],
+                aggregator: None,
+                routes: vec![(1, 1, 2), (2, 1, 3), (3, 2, 2), (4, 2, 3)],
+                tasks: vec![(1, vec![t1]), (2, vec![t2])],
+                publisher: Some((DirectSource, vec![1, 2])),
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::PartitionedJoin,
+                producers: vec![(1, t1), (1, t2)],
+                consumers: vec![1],
+                aggregator: None,
+                routes: vec![(1, 1, 1)],
+                tasks: vec![(1, vec![t1, t2])],
+                publisher: Some((DirectSource, vec![1])),
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::SingletonJoin,
+                producers: one.clone(),
+                consumers: vec![1],
+                aggregator: None,
+                routes: vec![(1, 1, 1)],
+                tasks: one_task.clone(),
+                publisher: None,
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::BroadcastJoin,
+                producers: one.clone(),
+                consumers: vec![1],
+                aggregator: None,
+                routes: vec![(1, 1, 1)],
+                tasks: one_task.clone(),
+                publisher: Some((DirectSource, vec![1])),
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::ContentDemand,
+                producers: two.clone(),
+                consumers: vec![2, 3],
+                aggregator: Some(1),
+                routes: gathered.clone(),
+                tasks: gathered_tasks.clone(),
+                publisher: Some((Aggregator, vec![1])),
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::ContentDemand,
+                producers: one.clone(),
+                consumers: vec![1],
+                aggregator: None,
+                routes: vec![(1, 1, 1)],
+                tasks: one_task.clone(),
+                publisher: Some((DirectSource, vec![1])),
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::RequiredScope,
+                producers: one,
+                consumers: vec![1],
+                aggregator: None,
+                routes: vec![],
+                tasks: one_task,
+                publisher: Some((DirectSource, vec![1])),
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::AggregateTopN,
+                producers: two.clone(),
+                consumers: vec![2, 3],
+                aggregator: Some(1),
+                routes: gathered.clone(),
+                tasks: gathered_tasks.clone(),
+                publisher: None,
+                wait: Eligible,
+            },
+            RouteCase {
+                source: Source::PartitionedJoin,
+                producers: two,
+                consumers: vec![2, 3],
+                aggregator: Some(1),
+                routes: gathered,
+                tasks: gathered_tasks,
+                publisher: Some((Aggregator, vec![1])),
+                wait: cycle_wait(),
+            },
+        ];
+        let topology = topology(3);
+        for (index, row) in rows.into_iter().enumerate() {
+            let RouteCase {
+                source,
+                producers,
+                consumers,
+                aggregator,
+                routes,
+                tasks,
+                publisher: published,
+                wait,
+            } = row;
+            let label = format!("row {index}: {source:?}");
+            let (channel, producer, mut consumer) = sourced_channel(source);
+            if consumer.feedback_wait.is_some() {
+                consumer.feedback_wait = Some(wait.clone());
+            }
+            let channels = BTreeMap::from([(7, channel)]);
+            let bindings = BTreeMap::from([(PRODUCER, producer), (CONSUMER, consumer)]);
+            let mut instances = Instances::new();
+            for &(participant, task) in &producers {
+                instances
+                    .entry((7, PRODUCER, participant))
+                    .or_default()
+                    .insert(task);
+            }
+            for &participant in &consumers {
+                instances
+                    .entry((7, CONSUMER, participant))
+                    .or_default()
+                    .insert(UniqueId::new(9, participant.into()));
+            }
+            let grouped = bindings_by_channel(&bindings);
+            validate_channel_bindings(&channels, &grouped).unwrap();
+            let roles = build_roles(&channels, &grouped, &instances).unwrap();
+            let role = &roles[&7];
+            assert_eq!(role.aggregator, aggregator, "{label}");
+            assert_eq!(edges(role), routes, "{label}");
+
+            let feedback =
+                compile_feedback_declaration(&channels, &grouped, &roles, &topology).unwrap();
+            let installed = role
+                .producers
+                .iter()
+                .map(|&participant| {
+                    let install = participant_install(
+                        participant,
+                        &channels,
+                        &bindings,
+                        &instances,
+                        &[(7, role)],
+                        &topology,
+                        &feedback.publications,
+                    )
+                    .unwrap();
+                    (participant, expected_tasks(&install.core_channels[0]))
+                })
+                .collect::<Vec<_>>();
+            let tasks = tasks
+                .into_iter()
+                .map(|(participant, tasks)| {
+                    (
+                        participant,
+                        tasks.into_iter().map(unique_id_wire).collect::<Vec<_>>(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(installed, tasks, "{label}");
+
+            let declared = feedback.declaration.channels().collect::<Vec<_>>();
+            assert_eq!(
+                declared
+                    .iter()
+                    .map(|channel| publisher(channel))
+                    .collect::<Vec<_>>(),
+                published.into_iter().collect::<Vec<_>>(),
+                "{label}"
+            );
+            if let [declared] = declared.as_slice() {
+                assert_eq!(declared.wait_eligibility, wait, "{label}");
+                assert_eq!(
+                    declared.required_scope_task_key,
+                    matches!(source, Source::RequiredScope).then_some(t1),
+                    "{label}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_required_scope_with_two_producer_tasks_is_refused() {
+        let (channel, producer, consumer) = sourced_channel(Source::RequiredScope);
+        let bindings = BTreeMap::from([(PRODUCER, producer), (CONSUMER, consumer)]);
+        let instances = Instances::from([
+            (
+                (7, PRODUCER, 1),
+                BTreeSet::from([UniqueId::new(5, 1), UniqueId::new(5, 2)]),
+            ),
+            ((7, CONSUMER, 1), BTreeSet::from([UniqueId::new(9, 1)])),
+        ]);
+        assert!(
+            build_roles(
+                &BTreeMap::from([(7, channel)]),
+                &bindings_by_channel(&bindings),
+                &instances,
+            )
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("has no unique local producer task")
+        );
+    }
+
+    #[test]
+    fn a_completed_plan_deploys_its_partitioned_and_broadcast_filters() {
+        use crate::query_execution::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts;
+        use crate::query_execution::schedule::{SchedulingPlan, TaskPlacement};
+        use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
+        use novarocks_physical_plan::{
+            FragmentCutDerivation,
+            testkit::runtime_filter_binding::{
+                BROADCAST_FILTER, BROADCAST_FRAGMENT, PARTITIONED_CONSUMER_FRAGMENT,
+                PARTITIONED_FILTER, PARTITIONED_PRODUCER_FRAGMENT, numbered_plan,
+            },
+        };
+        use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
+        use novarocks_sql::compiler::SqlCompileControl;
+
+        let plan = numbered_plan();
+        let control = SqlCompileControl::unbounded();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        let index = FragmentCutDerivation::try_new_observed(&plan, &mut work).unwrap();
+        let facts =
+            AttemptRuntimeFilterFacts::from_completed(&plan, index.bindings(), &control).unwrap();
+        work.finish().unwrap();
+
+        let placement = |fragment: u32, worker_index: usize| TaskPlacement {
+            fragment_id: fragment,
+            instance_index: worker_index,
+            task_key: UniqueId::new(fragment.into(), worker_index as i64 + 1),
+            worker_index,
+            endpoint: RuntimeEndpoint::new("127.0.0.1", 9000 + worker_index as i32).unwrap(),
+            scan_nodes: Vec::new(),
+        };
+        let by_fragment = [
+            (PARTITIONED_PRODUCER_FRAGMENT, [0, 1]),
+            (PARTITIONED_CONSUMER_FRAGMENT, [1, 2]),
+            (BROADCAST_FRAGMENT, [0, 1]),
+        ]
+        .into_iter()
+        .map(|(fragment, workers)| {
+            (
+                fragment,
+                workers.map(|worker| placement(fragment, worker)).to_vec(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+        let schedule = SchedulingPlan {
+            root_fragment_id: BROADCAST_FRAGMENT,
+            root_task_key: by_fragment[&BROADCAST_FRAGMENT][0].task_key,
+            root_worker_index: 0,
+            by_fragment,
+        };
+        let view = RuntimeFilterDeploymentFactsView::new(&facts, &schedule);
+        let topology = topology(3);
+        let channels = materialize_channels(view).unwrap();
+        assert!(channels.values().all(|channel| {
+            channel.policy
+                == filter::RuntimeFilterPolicyRequirement {
+                    max_contribution_bytes: 1024,
+                    max_artifact_bytes: 1024,
+                }
+        }));
+        let (bindings, instances) = materialize_bindings(view, &channels, &topology).unwrap();
+        let grouped = bindings_by_channel(&bindings);
+        validate_channel_bindings(&channels, &grouped).unwrap();
+        let roles = build_roles(&channels, &grouped, &instances).unwrap();
+
+        assert_eq!(roles[&PARTITIONED_FILTER].aggregator, Some(1));
+        assert_eq!(
+            edges(&roles[&PARTITIONED_FILTER]),
+            [(1, 1, 1), (2, 2, 1), (3, 1, 2), (4, 1, 3)]
+        );
+        assert_eq!(roles[&BROADCAST_FILTER].aggregator, None);
+        assert_eq!(
+            edges(&roles[&BROADCAST_FILTER]),
+            [(5, 1, 1), (6, 1, 2), (7, 2, 1), (8, 2, 2)]
+        );
+        // The broadcast filter only reaches a join probe key, so only the
+        // partitioned filter's scan learns its domain through the FE.
+        let feedback =
+            compile_feedback_declaration(&channels, &grouped, &roles, &topology).unwrap();
+        assert_eq!(
+            feedback
+                .declaration
+                .channels()
+                .map(|channel| (channel.channel_id, publisher(channel)))
+                .collect::<Vec<_>>(),
+            [(
+                PARTITIONED_FILTER,
+                (
+                    CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
+                    vec![1]
+                )
+            )]
+        );
+    }
+
+    #[test]
+    fn only_the_participants_that_send_complete_results_report_feedback() {
+        let route = |edge_id, kind, from_participant, to_participant| Route {
+            edge_id,
+            kind,
+            from_participant,
+            from_binding: 7,
+            to_participant,
+            to_binding: 8,
+        };
+        let mut direct = RoleChannel::default();
+        assert_eq!(feedback_publishers(&direct), None);
+        direct.add_route(route(1, RouteKind::Direct, 2, 1));
+        direct.add_route(route(2, RouteKind::Direct, 1, 1));
+        direct.add_route(route(3, RouteKind::Direct, 1, 2));
+        assert_eq!(
+            feedback_publishers(&direct),
             Some((
                 CoordinatorRuntimeFilterFeedbackPublisherOwner::DirectSource,
-                vec![1]
+                vec![1, 2]
             ))
         );
-        role.producers.insert(2, BTreeSet::from([7]));
-        assert!(
-            feedback_publishers(&channel, Some(&role), true)
-                .unwrap()
-                .is_none()
+
+        let mut gathered = RoleChannel {
+            aggregator: Some(1),
+            ..Default::default()
+        };
+        gathered.add_route(route(1, RouteKind::ToAggregator, 1, 1));
+        gathered.add_route(route(2, RouteKind::ToAggregator, 2, 1));
+        assert_eq!(feedback_publishers(&gathered), None);
+        gathered.add_route(route(3, RouteKind::FromAggregator, 1, 3));
+        assert_eq!(
+            feedback_publishers(&gathered),
+            Some((
+                CoordinatorRuntimeFilterFeedbackPublisherOwner::Aggregator,
+                vec![1]
+            ))
         );
     }
 

@@ -31,7 +31,7 @@ use novarocks_local_compiler::{
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::{
-    FragmentPackage, FragmentPackageAdmission, NodeId, PipelineDopDomain, PlanLimits,
+    FragmentPackage, FragmentPackageAdmission, NodeId, PipelineDopDomain,
     PropertyProofProjectionLimits,
 };
 use novarocks_scalar_types::{
@@ -69,7 +69,6 @@ pub(in super::super) fn dop() -> PipelineDopDomain {
 // Explicit small-fixture admission; these are test inputs, not defaults.
 pub(in super::super) fn admission() -> FragmentPackageAdmission {
     FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,

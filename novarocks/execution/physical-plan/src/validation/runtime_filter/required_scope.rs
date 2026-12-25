@@ -23,33 +23,23 @@ use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, JoinKeyMat
 use crate::{
     EdgeId, EdgeKind, Fragment, FragmentId, FragmentOutputPort, FragmentSink, HashJoinCondition,
     JoinDistribution, JoinKind, JoinSide, NodeId, NodeKind, PhysicalNode, PhysicalPlan,
-    RuntimeFilter, RuntimeFilterApplyPoint, RuntimeFilterArtifactCapability,
-    RuntimeFilterCompletion, RuntimeFilterConsumer, RuntimeFilterConsumerActivation,
-    RuntimeFilterConsumerTarget, RuntimeFilterContributionKind, RuntimeFilterCoverage,
-    RuntimeFilterCoverageNode, RuntimeFilterDomain, RuntimeFilterKind, RuntimeFilterLifecycle,
-    RuntimeFilterNullSemantics, RuntimeFilterProducer, RuntimeFilterProducerTarget,
-    RuntimeFilterReduction, RuntimeFilterWitnessId, StagePlacementPolicy, ValueType,
+    RuntimeFilter, RuntimeFilterApplyPoint, RuntimeFilterArtifactCapability, RuntimeFilterConsumer,
+    RuntimeFilterConsumerActivation, RuntimeFilterDomain, RuntimeFilterNullSemantics,
+    RuntimeFilterProducer, RuntimeFilterProducerTarget, StagePlacementPolicy, ValueType,
 };
 
 use super::{RuntimeFilterIndexes, ValidationContext, ValidationError, node_has_exact_parent};
 
 pub(super) fn mentions_required_scope(filter: &RuntimeFilter) -> bool {
-    filter
-        .producers
-        .iter()
-        .any(|producer| producer.target == RuntimeFilterProducerTarget::JoinBuildPresence)
-        || filter.consumers.iter().any(|consumer| {
-            matches!(
-                consumer.target,
-                RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
-            )
-        })
+    filter.producer.target == RuntimeFilterProducerTarget::JoinBuildPresence
+        || filter
+            .consumers
+            .iter()
+            .any(RuntimeFilterConsumer::is_required_scope_scan)
 }
 
 fn endpoints(filter: &RuntimeFilter) -> Option<(&RuntimeFilterProducer, &[RuntimeFilterConsumer])> {
-    let [producer] = filter.producers.as_ref() else {
-        return None;
-    };
+    let producer = &filter.producer;
     (producer.target == RuntimeFilterProducerTarget::JoinBuildPresence
         && !filter.consumers.is_empty())
     .then_some((producer, filter.consumers.as_ref()))
@@ -63,11 +53,8 @@ pub(super) fn presence_domain(domain: &RuntimeFilterDomain) -> bool {
         }
 }
 
-pub(super) fn exact_consumer(
-    consumer: &RuntimeFilterConsumer,
-    witness: RuntimeFilterWitnessId,
-) -> bool {
-    consumer.target == (RuntimeFilterConsumerTarget::RequiredScopeScan { producer: witness })
+pub(super) fn exact_consumer(consumer: &RuntimeFilterConsumer) -> bool {
+    consumer.is_required_scope_scan()
         && consumer.endpoint.values.is_empty()
         && consumer.apply_point == RuntimeFilterApplyPoint::ScanSource
         && consumer.activation == RuntimeFilterConsumerActivation::BlockingSnapshot
@@ -78,34 +65,15 @@ pub(super) fn exact_consumer(
             ]
 }
 
-fn exact_all_of(coverage: &RuntimeFilterCoverage, witness: RuntimeFilterWitnessId) -> bool {
-    matches!(coverage.nodes.as_ref(), [RuntimeFilterCoverageNode::Witness(id), RuntimeFilterCoverageNode::AllOf { children }]
-        if *id == witness && children.as_ref() == [0] && coverage.root == 1)
-}
-
 pub(super) fn validate_matrix(filter: &RuntimeFilter, path: &str, errors: &mut ValidationContext) {
     let valid = endpoints(filter).is_some_and(|(producer, consumers)| {
-        filter.kind == RuntimeFilterKind::InList
-            && presence_domain(&filter.domain)
-            && filter.lifecycle == RuntimeFilterLifecycle::CompleteOnce
-            && filter.reduction == RuntimeFilterReduction::SetUnion
-            && filter.equality_witnesses.is_empty()
-            && exact_all_of(&filter.availability_coverage, producer.witness)
-            && exact_all_of(&filter.terminal_coverage, producer.witness)
+        presence_domain(&filter.domain)
             && producer.endpoint.values.is_empty()
             && producer.apply_point == (RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 })
-            && producer.completion == RuntimeFilterCompletion::ProducerClosed
-            && producer.contribution_kinds.as_ref()
-                == [
-                    RuntimeFilterContributionKind::ValueDomainDelta,
-                    RuntimeFilterContributionKind::ProducerClosed,
-                ]
-            && consumers
-                .iter()
-                .all(|consumer| exact_consumer(consumer, producer.witness))
+            && consumers.iter().all(exact_consumer)
     });
     if !valid {
-        errors.push(ValidationError::new(path, "required scope needs one fieldless Boolean presence producer and mandatory scans with identical complete AllOf coverage"));
+        errors.push(ValidationError::new(path, "required scope needs one fieldless Boolean presence producer and only its mandatory scans"));
     }
 }
 

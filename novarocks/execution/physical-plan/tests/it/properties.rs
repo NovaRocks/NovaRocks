@@ -118,7 +118,6 @@ fn run(
         derive_fragment_output_properties_in(
             fragment,
             &FragmentCuts::default(),
-            PlanLimits::FROZEN,
             SOURCE,
             PROJECTION,
             admit,
@@ -132,14 +131,7 @@ fn run(
             facts
         })
     } else {
-        validate_fragment_output_properties_in(
-            fragment,
-            PlanLimits::FROZEN,
-            SOURCE,
-            PROJECTION,
-            admit,
-            &mut work,
-        )
+        validate_fragment_output_properties_in(fragment, SOURCE, PROJECTION, admit, &mut work)
     };
     if matches!(&result, Err(FragmentPropertyError::Control(_))) {
         return result;
@@ -153,18 +145,11 @@ fn caller_graph_composition_matches_original_formulas_and_cumulative_prefix() {
     let fixture = fixture();
     let fragment = &fixture;
     let setup = SetupControl::default();
-    let original = validate_fragment_output_properties_observed(
-        fragment,
-        PlanLimits::FROZEN,
-        SOURCE,
-        PROJECTION,
-        &setup,
-    )
-    .unwrap();
+    let original =
+        validate_fragment_output_properties_observed(fragment, SOURCE, PROJECTION, &setup).unwrap();
     let derived = derive_fragment_output_properties_observed(
         fragment,
         &FragmentCuts::default(),
-        PlanLimits::FROZEN,
         SOURCE,
         PROJECTION,
         &setup,

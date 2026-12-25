@@ -752,10 +752,9 @@ fn validate_membership_consumer_contracts(
         if !matches!(
             contract.contract(),
             RuntimeFilterExecutionContract::Membership(_)
-        ) || contract.reduction() != execution::RuntimeFilterReduction::SetUnion
-        {
+        ) {
             return Err(contract_failure(format!(
-                "{owner} runtime-filter binding_id={} requires a membership SetUnion contract",
+                "{owner} runtime-filter binding_id={} requires a membership contract",
                 contract.binding_id().get()
             )));
         }
@@ -922,10 +921,10 @@ mod tests {
     use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort, RootScope};
     use novarocks_local_program::{
         BindingRequirement, BindingRequirements, CompiledProgramFacts, FilterConsumerActivation,
-        FilterConsumerAtExpr, FilterNullSemantics, FilterReduction, LocalOperatorId,
-        LocalOperatorOrigin, LocalOperatorProvenance, LocalProgram, LocalProgramGraph,
-        ProgramChannelLayoutRole, ProgramChannelSite, ProgramNode, ProgramNodeId, ProgramNodeKind,
-        ProgramRootRef, ProgramUnitId, StaticFilterConsumer, StaticFilterContract,
+        FilterConsumerAtExpr, FilterNullSemantics, LocalOperatorId, LocalOperatorOrigin,
+        LocalOperatorProvenance, LocalProgram, LocalProgramGraph, ProgramChannelLayoutRole,
+        ProgramChannelSite, ProgramNode, ProgramNodeId, ProgramNodeKind, ProgramRootRef,
+        ProgramUnitId, StaticFilterConsumer, StaticFilterContract,
     };
     use novarocks_scalar_types::{
         CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
@@ -1104,7 +1103,6 @@ mod tests {
             FilterConsumerActivation::BlockingSnapshot,
             StaticFilterContract::membership(&value_type, FilterNullSemantics::NeverMatches)
                 .unwrap(),
-            FilterReduction::SetUnion,
         )
         .unwrap();
         let sources = graph.nodes()[input.index()].physical_sources().to_vec();
@@ -1362,21 +1360,6 @@ mod tests {
                 }
             }
         }
-
-        fn open_final_domain_completion(
-            &self,
-            _: execution::RuntimeFilterFinalDomainOpenRequest,
-        ) -> Result<
-            execution::RuntimeFilterBindOutcome<
-                execution::SharedRuntimeFilterFinalDomainCompletion,
-            >,
-            execution::RuntimeFilterContractViolation,
-        > {
-            Err(execution::RuntimeFilterContractViolation::new(
-                execution::RuntimeFilterContractViolationKind::UnauthorizedBinding,
-                "consumer-only test session",
-            ))
-        }
     }
 
     fn membership_contract() -> RuntimeFilterConsumerContract {
@@ -1461,7 +1444,7 @@ mod tests {
     fn ordered_consumer_rejects_blocking_activation() {
         use novarocks_local_program::{
             FilterConsumerActivation, FilterNullOrder, FilterOrderKey, FilterOrderKeys,
-            FilterReduction, FilterSortDirection, StaticFilterConsumer, StaticFilterContract,
+            FilterSortDirection, StaticFilterConsumer, StaticFilterContract,
         };
         let contract = StaticFilterContract::Ordered {
             keys: FilterOrderKeys::from_legacy(Arc::from([FilterOrderKey {
@@ -1486,7 +1469,6 @@ mod tests {
             2,
             FilterConsumerActivation::BlockingSnapshot,
             contract,
-            FilterReduction::TightenOrderedBound,
         )
         .expect_err("ordered consumers are live only");
         assert!(matches!(

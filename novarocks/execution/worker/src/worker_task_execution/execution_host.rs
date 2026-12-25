@@ -7021,7 +7021,7 @@ pub(crate) mod tests {
         use novarocks_functions::{ConstantValidation, PureEngineFunctionCatalog};
         use novarocks_physical_plan::{
             FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, NodeKind,
-            PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
+            PipelineDopDomain, PlanVersionId, PropertyProofProjectionLimits,
             extract_fragment_packages,
         };
         use novarocks_plan_codec::physical_package_v2::encode_fragment_package;
@@ -7535,7 +7535,6 @@ pub(crate) mod tests {
                 admissions.insert(
                     id,
                     FragmentPackageAdmission {
-                        plan_limits: PlanLimits::FROZEN,
                         source_retained_bytes: 64 << 20,
                         property_projection_limits: PropertyProofProjectionLimits {
                             max_request_bytes: 16 << 20,

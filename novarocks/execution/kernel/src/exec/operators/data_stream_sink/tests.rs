@@ -3002,9 +3002,8 @@ mod conditional_compiled_selection {
     use novarocks_local_program::{KernelAbiVersion, ProgramNodeKind, ProgramRootRef};
     use novarocks_physical_plan::{
         FragmentCuts, FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentPackageInput,
-        FragmentSink, NodeId, PipelineDopDomain, PlanLimits, PlanVersionId,
-        PropertyProofProjectionLimits, ResultField, ResultPort, ResultValueDomain,
-        StagePlacementPolicy, ValueId, ValueOrigin,
+        FragmentSink, NodeId, PipelineDopDomain, PlanVersionId, PropertyProofProjectionLimits,
+        ResultField, ResultPort, ResultValueDomain, StagePlacementPolicy, ValueId, ValueOrigin,
     };
     use novarocks_scalar_types::{
         CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
@@ -3163,7 +3162,6 @@ mod conditional_compiled_selection {
                 },
                 // Explicit bounded fixture invoices; no production defaults.
                 FragmentPackageAdmission {
-                    plan_limits: PlanLimits::FROZEN,
                     source_retained_bytes: 64 * 1024 * 1024,
                     property_projection_limits: PropertyProofProjectionLimits {
                         max_request_bytes: 16 * 1024 * 1024,

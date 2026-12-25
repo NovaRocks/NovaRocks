@@ -27,7 +27,6 @@ pub use novarocks_connector_api::connector::ConnectorDeadline as InstalledQueryD
 pub struct QueryOptions {
     pub query_max_run_time_ms: Option<u64>,
     pub query_deadline: Option<InstalledQueryDeadline>,
-    pub query_delivery_timeout: Option<i32>,
     pub enable_profile: bool,
     pub runtime_profile_report_interval: Option<i64>,
     pub pipeline_dop: Option<i32>,
@@ -50,7 +49,6 @@ pub struct QueryOptions {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QueryOptionsParts {
     pub query_max_run_time_ms: Option<u64>,
-    pub query_delivery_timeout: Option<i32>,
     pub enable_profile: bool,
     pub runtime_profile_report_interval: Option<i64>,
     pub pipeline_dop: Option<i32>,
@@ -71,7 +69,6 @@ impl QueryOptions {
         Self {
             query_max_run_time_ms: parts.query_max_run_time_ms,
             query_deadline: None,
-            query_delivery_timeout: parts.query_delivery_timeout,
             enable_profile: parts.enable_profile,
             runtime_profile_report_interval: parts.runtime_profile_report_interval,
             pipeline_dop: parts.pipeline_dop,

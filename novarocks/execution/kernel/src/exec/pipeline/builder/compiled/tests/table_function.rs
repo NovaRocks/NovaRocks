@@ -44,7 +44,7 @@ use novarocks_physical_plan::{
     BoundTableFunction, ConstantPoolId, ConstantPools, ConstantReference, Distribution, EdgeId,
     ExprId, Fragment, FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink,
     FrozenPhysicalCall, NodeId, NodeKind, NullOrdering, OutputPort, PhysicalCallSite, PhysicalNode,
-    PhysicalPlan, PhysicalProperties, PipelineDopDomain, PlanLimits, PlanVersionId,
+    PhysicalPlan, PhysicalProperties, PipelineDopDomain, PlanVersionId,
     PropertyProofProjectionLimits, RequiredInputs, ResultField, ResultPort, SetOperationKind,
     SortDirection, SortExpr, SortMode, StaticFunctionArgument, TableFunctionOutput, ValueId,
     ValueOrigin, extract_fragment_packages, passthrough_requirement,
@@ -460,7 +460,6 @@ fn finish(
                 max: max_dop,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &FixtureControl,
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
@@ -624,7 +623,6 @@ fn finish(
 // Explicit small-fixture admission; these are test inputs, not defaults.
 fn admission() -> FragmentPackageAdmission {
     FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,

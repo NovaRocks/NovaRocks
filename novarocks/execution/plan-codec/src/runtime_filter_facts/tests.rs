@@ -127,3 +127,32 @@ fn ordered_runtime_filter_digest_includes_the_temporal_declaration() {
     let raw = FunctionValueType::new(DataType::FixedSizeBinary(14), false);
     assert!(runtime_filter_order_digests(&raw, direction, nulls).is_err());
 }
+
+#[test]
+fn comparator_digest_depends_on_direction_and_null_order() {
+    use novarocks_physical_plan::{
+        NullOrdering, RuntimeFilterDomain, RuntimeFilterNullSemantics, SortDirection,
+    };
+    let (_, mut filter) = novarocks_physical_plan::testkit::runtime_filter::aggregate_topn_filter();
+    let mut digests = std::collections::BTreeSet::new();
+    for direction in [SortDirection::Ascending, SortDirection::Descending] {
+        for null_ordering in [NullOrdering::First, NullOrdering::Last] {
+            let RuntimeFilterDomain::Ordered { key, .. } = &mut filter.domain else {
+                unreachable!("aggregate TopN filters are ordered");
+            };
+            key.direction = direction;
+            key.null_ordering = null_ordering;
+            digests.insert(runtime_filter_comparator_digest(&filter).unwrap().unwrap());
+        }
+    }
+    assert_eq!(digests.len(), 4);
+
+    let RuntimeFilterDomain::Ordered { key, .. } = &filter.domain else {
+        unreachable!("aggregate TopN filters are ordered");
+    };
+    filter.domain = RuntimeFilterDomain::Membership {
+        ty: key.ty.clone(),
+        null_semantics: RuntimeFilterNullSemantics::NeverMatches,
+    };
+    assert_eq!(runtime_filter_comparator_digest(&filter), Ok(None));
+}

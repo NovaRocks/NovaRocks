@@ -71,8 +71,6 @@ const SCAN: NodeId = NodeId::new(10);
 const JOIN: NodeId = NodeId::new(13);
 const VALUES: NodeId = NodeId::new(30);
 const FILTER: RuntimeFilterId = RuntimeFilterId::new(31);
-const EQUALITY: RuntimeFilterEqualityWitnessId = RuntimeFilterEqualityWitnessId::new(41);
-const WITNESS: RuntimeFilterWitnessId = RuntimeFilterWitnessId::new(51);
 /// The fragment's slice of the plan numbering: the producer, then the
 /// consumer.
 const PRODUCER_BINDING: u32 = 1;
@@ -322,48 +320,21 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
             .collect(),
     })
     .unwrap();
-    // A singleton join has one build, so one producer witness covers it.
-    let coverage = RuntimeFilterCoverage {
-        nodes: Box::from([RuntimeFilterCoverageNode::Witness(WITNESS)]),
-        root: 0,
-    };
     plan.add_runtime_filter(RuntimeFilter {
         id: FILTER,
-        kind: RuntimeFilterKind::InList,
         domain: RuntimeFilterDomain::Membership {
             ty: int64(),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-        reduction: RuntimeFilterReduction::SetUnion,
-        availability_coverage: coverage.clone(),
-        terminal_coverage: coverage,
-        equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
-            id: EQUALITY,
-            fragment: FRAGMENT,
-            join: JOIN,
-            key_ordinal: 0,
-            domain_side: JoinSide::Right,
-        }]),
-        producers: Box::from([RuntimeFilterProducer {
-            witness: WITNESS,
+        producer: RuntimeFilterProducer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: FRAGMENT,
                 node: JOIN,
                 values: Box::from([build]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-            contribution_kinds: Box::from([
-                RuntimeFilterContributionKind::ValueDomainDelta,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            completion: RuntimeFilterCompletion::ProducerClosed,
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::default(),
-                non_build_edges: Box::default(),
-            },
-            target: RuntimeFilterProducerTarget::JoinBuildKey { equality: EQUALITY },
-        }]),
+            target: RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 },
+        },
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: FRAGMENT,
@@ -376,13 +347,11 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
                 RuntimeFilterArtifactCapability::EmptyDomain,
             ]),
             activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: RuntimeFilterConsumerTarget::ScanField { equality: EQUALITY },
+            target: RuntimeFilterConsumerTarget::ScanField,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1 << 20,
             max_artifact_bytes: 1 << 20,
-            deadline_ms: 60_000,
-            max_retries: 1,
         },
     })
     .unwrap();
@@ -509,7 +478,6 @@ fn compile(dop: usize) -> Arc<LocalProgram> {
         admissions.insert(
             id,
             FragmentPackageAdmission {
-                plan_limits: PlanLimits::FROZEN,
                 source_retained_bytes: 64 * 1024 * 1024,
                 property_projection_limits: PropertyProofProjectionLimits {
                     max_request_bytes: 16 * 1024 * 1024,
@@ -739,18 +707,6 @@ impl execution::RuntimeFilterSession for LoopbackSession {
             execution::RuntimeFilterSubscriptionPin::Blocking(
                 Arc::clone(&self.subscription) as Arc<dyn execution::BlockingSnapshotSubscription>
             ),
-        ))
-    }
-
-    fn open_final_domain_completion(
-        &self,
-        _: execution::RuntimeFilterFinalDomainOpenRequest,
-    ) -> Result<
-        execution::RuntimeFilterBindOutcome<execution::SharedRuntimeFilterFinalDomainCompletion>,
-        execution::RuntimeFilterContractViolation,
-    > {
-        Err(unauthorized(
-            "the loopback session has no final-domain completion",
         ))
     }
 }

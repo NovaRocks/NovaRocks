@@ -269,14 +269,7 @@ fn run(
     ),
     FragmentPropertyError,
 > {
-    derive_fragment_output_properties_observed(
-        &fixture.fragment,
-        cuts,
-        PlanLimits::FROZEN,
-        SOURCE,
-        PROJECTION,
-        control,
-    )
+    derive_fragment_output_properties_observed(&fixture.fragment, cuts, SOURCE, PROJECTION, control)
 }
 fn prefixes(
     call: impl Fn(
@@ -540,13 +533,7 @@ fn all_derivation_values_anchor_effect_authority_and_foreign_proof_stay_exact() 
     let proof = fixture
         .fragment
         .calls()
-        .property_proof(
-            &fixture.fragment,
-            &PlanLimits::FROZEN,
-            SOURCE,
-            PROJECTION,
-            &control,
-        )
+        .property_proof(&fixture.fragment, SOURCE, PROJECTION, &control)
         .unwrap();
     let foreign = fixture.fragment.clone();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();

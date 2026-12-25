@@ -104,14 +104,7 @@ impl DefinitionFixture for FragmentBuilder {
                 seal_pure_unit(&mut self, node);
             }
         }
-        match self.finish_structure(
-            root,
-            sink,
-            dop,
-            crate::PlanLimits::FROZEN,
-            &Control,
-            placement,
-        ) {
+        match self.finish_structure(root, sink, dop, &Control, placement) {
             Ok(fragment) => Ok(fragment),
             Err(crate::FragmentStructureError::Structure(errors)) => Err(errors),
             Err(crate::FragmentStructureError::Control(cause)) => {

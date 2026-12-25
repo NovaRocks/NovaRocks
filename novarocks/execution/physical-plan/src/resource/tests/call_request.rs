@@ -194,7 +194,6 @@ fn checked_empty_requests(count: usize) -> crate::Fragment {
                 max: 1,
                 requires_power_of_two: false,
             },
-            crate::PlanLimits::FROZEN,
             &Control::default(),
             crate::StagePlacementPolicy::Singleton,
         )

@@ -33,8 +33,8 @@ use arrow::{
 use novarocks_expression_types::{BoundExprSetBuilder, ExprId, ExprKind, RootScope, ValueId};
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentId, FragmentSink, OutputPort, PipelineDopDomain, PlanBuilder,
-    PlanLimits, PlanVersionId, ResultField, ResultPort, ResultValueDomain, StagePlacementPolicy,
-    ValueOrigin, ValueType, extract_fragment_packages_input_derived,
+    PlanVersionId, ResultField, ResultPort, ResultValueDomain, StagePlacementPolicy, ValueOrigin,
+    ValueType, extract_fragment_packages_input_derived,
 };
 use novarocks_plan_codec::{
     physical_package_v2::{PackageDecodeLimits, decode_fragment_package, encode_fragment_package},
@@ -129,7 +129,6 @@ fn evaluate(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        PlanLimits::FROZEN,
         &Control,
     )
     .unwrap();

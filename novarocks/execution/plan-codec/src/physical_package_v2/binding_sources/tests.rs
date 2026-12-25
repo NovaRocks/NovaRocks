@@ -894,7 +894,6 @@ fn wide_package() -> p::FragmentPackage {
             },
             runtime_filters: Box::default(),
         },
-        p::PlanLimits::FROZEN,
         &Setup,
     )
     .unwrap()
@@ -919,7 +918,6 @@ fn wide_package() -> p::FragmentPackage {
             layouts: Default::default(),
         },
         p::FragmentPackageAdmission {
-            plan_limits: p::PlanLimits::FROZEN,
             source_retained_bytes: SOURCE,
             property_projection_limits: p::PropertyProofProjectionLimits {
                 max_request_bytes: 64 * 1024 * 1024,

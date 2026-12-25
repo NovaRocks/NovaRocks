@@ -34,8 +34,7 @@ use novarocks_local_program::{
 use novarocks_numeric_functions::NumericFunctions;
 use novarocks_physical_plan::{
     Distribution, EdgeKind, FragmentPackageAdmission, FragmentSink, NodeKind, PipelineDopDomain,
-    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, RowMultiplicity,
-    extract_fragment_packages,
+    PlanVersionId, PropertyProofProjectionLimits, RowMultiplicity, extract_fragment_packages,
 };
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
@@ -140,7 +139,6 @@ fn distributed_select_compiles_a_single_int32_gather_receiver() {
         admissions.insert(
             id,
             FragmentPackageAdmission {
-                plan_limits: PlanLimits::FROZEN,
                 source_retained_bytes: 64 << 20,
                 property_projection_limits: PropertyProofProjectionLimits {
                     max_request_bytes: 16 << 20,

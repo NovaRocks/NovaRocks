@@ -22,32 +22,32 @@ use std::{alloc::Layout, sync::Mutex};
 const B: usize = 1 << 20;
 
 #[test]
-fn content_demand_keeps_its_zero_ordinal_and_scan_witness() {
+fn content_demand_keeps_its_zero_ordinal() {
     let producer = p::RuntimeFilterProducerTarget::ContentDemand { content_ordinal: 0 };
     assert_eq!(
         read_producer_target(&encode_producer_target(&producer)).unwrap(),
         producer
     );
-    let consumer = p::RuntimeFilterConsumerTarget::ContentDemandScanField {
-        producer: p::RuntimeFilterWitnessId::new(31),
-    };
-    let wire = encode_consumer_target(&consumer);
-    assert_eq!(decode_consumer_target(&wire).unwrap(), consumer);
 }
 #[test]
-fn required_scope_wire_preserves_the_fieldless_targets() {
+fn filter_wire_preserves_the_fieldless_targets() {
     use prost::Message;
     let producer = p::RuntimeFilterProducerTarget::JoinBuildPresence;
     let bytes = encode_producer_target(&producer).encode_to_vec();
     let restored = wire::RuntimeFilterProducerTarget::decode(bytes.as_slice()).unwrap();
     assert_eq!(read_producer_target(&restored).unwrap(), producer);
 
-    let consumer = p::RuntimeFilterConsumerTarget::RequiredScopeScan {
-        producer: p::RuntimeFilterWitnessId::new(31),
-    };
-    let bytes = encode_consumer_target(&consumer).encode_to_vec();
-    let restored = wire::RuntimeFilterConsumerTarget::decode(bytes.as_slice()).unwrap();
-    assert_eq!(decode_consumer_target(&restored).unwrap(), consumer);
+    // An empty message still selects its case, so none of these reads back
+    // as an absent target or as another one.
+    for consumer in [
+        p::RuntimeFilterConsumerTarget::RequiredScopeScan,
+        p::RuntimeFilterConsumerTarget::AggregateTopNScan,
+        p::RuntimeFilterConsumerTarget::ContentDemandScan,
+    ] {
+        let bytes = encode_consumer_target(&consumer).encode_to_vec();
+        let restored = wire::RuntimeFilterConsumerTarget::decode(bytes.as_slice()).unwrap();
+        assert_eq!(decode_consumer_target(&restored).unwrap(), consumer);
+    }
 }
 const CAUSES: [CompileControlError; 3] = [
     CompileControlError::Cancelled,
@@ -399,27 +399,9 @@ fn filter() -> p::FragmentRuntimeFilter {
             inclusive: false,
             comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        lifecycle: p::RuntimeFilterLifecycle::MonotonicUpdates,
-        reduction: p::RuntimeFilterReduction::TightenOrderedBound,
-        equality_witnesses: Box::from([p::RuntimeFilterEqualityWitness {
-            id: p::RuntimeFilterEqualityWitnessId::new(0),
-            fragment: p::FragmentId::new(u32::MAX),
-            join: p::NodeId::new(0),
-            key_ordinal: 7,
-            domain_side: p::JoinSide::Right,
-        }]),
-        producers: Box::from([p::FragmentRuntimeFilterProducer {
-            witness: p::RuntimeFilterWitnessId::new(0),
+        producer: Some(p::FragmentRuntimeFilterProducer {
             endpoint: endpoint(),
             apply_point: p::RuntimeFilterApplyPoint::NodeInput { input_ordinal: 5 },
-            contribution_kinds: Box::from([
-                p::RuntimeFilterContributionKind::ValueDomainDelta,
-                p::RuntimeFilterContributionKind::FinalDomainShard,
-                p::RuntimeFilterContributionKind::OrderedBoundUpdate,
-                p::RuntimeFilterContributionKind::FinalOrderedHullShard,
-                p::RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            completion: p::RuntimeFilterCompletion::FencedCommittedDomain,
             binding_id: std::num::NonZeroU32::new(u32::MAX).unwrap(),
             target: p::RuntimeFilterProducerTarget::AggregateTopNKey {
                 group_key_ordinal: 4,
@@ -431,7 +413,7 @@ fn filter() -> p::FragmentRuntimeFilter {
                 direction: p::SortDirection::Ascending,
                 null_ordering: p::NullOrdering::First,
             },
-        }]),
+        }),
         consumers: Box::from([p::FragmentRuntimeFilterConsumer {
             binding_id: std::num::NonZeroU32::new(1 << 31).unwrap(),
             consumer: p::RuntimeFilterConsumer {
@@ -445,9 +427,7 @@ fn filter() -> p::FragmentRuntimeFilter {
                 activation: p::RuntimeFilterConsumerActivation::NonBlockingLive {
                     late_apply: p::LateApplyGranularity::File,
                 },
-                target: p::RuntimeFilterConsumerTarget::AggregateTopNScanField {
-                    producer: p::RuntimeFilterWitnessId::new(u32::MAX),
-                },
+                target: p::RuntimeFilterConsumerTarget::AggregateTopNScan,
             },
         }]),
     }
@@ -461,25 +441,30 @@ fn runtime_filter_endpoints_preserve_sparse_unsigned_binding_ids_and_targets() {
     };
     let (raw, _) = encode(&src, &c, limits()).unwrap();
     let f = &raw.runtime_filters[0];
-    assert_eq!(f.producers[0].binding_id, Some(u32::MAX));
+    assert_eq!(f.producer.as_ref().unwrap().binding_id, Some(u32::MAX));
     assert_eq!(f.consumers[0].binding_id, Some(1 << 31));
     assert_eq!(
         f.consumers[0].endpoint.as_ref().unwrap().value_ids,
         [0, u32::MAX, 0]
     );
-    let target = f.consumers[0].target.as_ref().unwrap();
-    let Some(wire::runtime_filter_consumer_target::Kind::AggregateTopnScanField(t)) = &target.kind
-    else {
-        panic!("wrong target")
-    };
-    assert_eq!(t.producer_witness_id, Some(u32::MAX));
+    assert!(matches!(
+        f.consumers[0].target.as_ref().unwrap().kind,
+        Some(wire::runtime_filter_consumer_target::Kind::AggregateTopnScan(_))
+    ));
     let Some(wire::runtime_filter_producer_target::Kind::AggregateTopnKey(t)) =
-        &f.producers[0].target.as_ref().unwrap().kind
+        &f.producer.as_ref().unwrap().target.as_ref().unwrap().kind
     else {
         panic!("wrong producer")
     };
     assert_eq!((t.limit, t.offset), (u64::MAX, u64::MAX - 1));
     assert_eq!(decode(&raw, &c, limits()).unwrap().0, src);
+
+    // A fragment that only consumes the filter has no producer on the wire.
+    let mut consumed = src;
+    consumed.runtime_filters[0].producer = None;
+    let (raw, _) = encode(&consumed, &c, limits()).unwrap();
+    assert!(raw.runtime_filters[0].producer.is_none());
+    assert_eq!(decode(&raw, &c, limits()).unwrap().0, consumed);
 }
 #[test]
 fn remaining_closed_options_preserve_authored_phase_and_activation() {
@@ -489,29 +474,21 @@ fn remaining_closed_options_preserve_authored_phase_and_activation() {
         ty: ty(),
         null_semantics: p::RuntimeFilterNullSemantics::NullSafeEqual,
     };
-    f.lifecycle = p::RuntimeFilterLifecycle::CompleteOnce;
-    f.reduction = p::RuntimeFilterReduction::SetUnion;
-    f.producers[0].target = p::RuntimeFilterProducerTarget::JoinBuildKey {
-        equality: p::RuntimeFilterEqualityWitnessId::new(u32::MAX),
-    };
-    f.producers[0].completion = p::RuntimeFilterCompletion::ProducerClosed;
-    f.producers[0].apply_point = p::RuntimeFilterApplyPoint::NodeOutput;
+    let producer = f.producer.as_mut().unwrap();
+    producer.target = p::RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 7 };
+    producer.apply_point = p::RuntimeFilterApplyPoint::NodeOutput;
     let base = f.consumers[0].consumer.clone();
     f.consumers = [
         p::RuntimeFilterConsumer {
             activation: p::RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: p::RuntimeFilterConsumerTarget::JoinProbeKey {
-                equality: p::RuntimeFilterEqualityWitnessId::new(0),
-            },
+            target: p::RuntimeFilterConsumerTarget::JoinProbeKey,
             ..base.clone()
         },
         p::RuntimeFilterConsumer {
             activation: p::RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
                 late_apply: p::LateApplyGranularity::Row,
             },
-            target: p::RuntimeFilterConsumerTarget::ScanField {
-                equality: p::RuntimeFilterEqualityWitnessId::new(0),
-            },
+            target: p::RuntimeFilterConsumerTarget::ScanField,
             ..base.clone()
         },
         p::RuntimeFilterConsumer {
@@ -546,18 +523,13 @@ fn remaining_closed_options_preserve_authored_phase_and_activation() {
     };
     let (raw, _) = encode(&source, &c, limits()).unwrap();
     let f = &raw.runtime_filters[0];
-    assert_eq!(
-        f.lifecycle,
-        wire::RuntimeFilterLifecycle::CompleteOnce as i32
-    );
-    assert_eq!(f.reduction, wire::RuntimeFilterReduction::SetUnion as i32);
     assert!(matches!(
         f.consumers[0].activation.as_ref().unwrap().kind,
         Some(wire::runtime_filter_consumer_activation::Kind::BlockingSnapshot(_))
     ));
     assert!(matches!(
         f.consumers[1].target.as_ref().unwrap().kind,
-        Some(wire::runtime_filter_consumer_target::Kind::ScanField(_))
+        Some(wire::runtime_filter_consumer_target::Kind::JoinKeyScan(_))
     ));
     assert_eq!(decode(&raw, &c, limits()).unwrap().0, source);
     for phase in [
@@ -585,7 +557,6 @@ fn remaining_closed_options_preserve_authored_phase_and_activation() {
         ty: ty(),
         null_semantics: p::RuntimeFilterNullSemantics::NeverMatches,
     };
-    source.runtime_filters[0].reduction = p::RuntimeFilterReduction::UnionOrderedHull;
     source.inbound = cut().inbound;
     source.inbound[0].kind = p::EdgeKind::ChangeStreamRouter;
     assert_eq!(
@@ -601,7 +572,7 @@ fn missing_closed_headers_and_remote_reference_presence_refuse_without_local_loo
     let mut src = cut();
     src.runtime_filters = Box::from([filter()]);
     let (raw, _) = encode(&src, &c, limits()).unwrap();
-    for case in 0..23 {
+    for case in 0..22 {
         let mut x = raw.clone();
         match case {
             0 => x.inbound[0].edge_id = None,
@@ -622,7 +593,7 @@ fn missing_closed_headers_and_remote_reference_presence_refuse_without_local_loo
             9 => raw_route_mut(&mut x.inbound[0]).write_target_ordinal = i32::MAX as u32 + 1,
             10 => raw_writer_mut(&mut x.inbound[1]).fields[0].role = i32::MAX,
             11 => x.runtime_filters[0].domain = None,
-            12 => x.runtime_filters[0].producers[0].binding_id = None,
+            12 => x.runtime_filters[0].producer.as_mut().unwrap().binding_id = None,
             13 => x.runtime_filters[0].consumers[0].binding_id = None,
             14 => {
                 x.runtime_filters[0].consumers[0]
@@ -631,13 +602,12 @@ fn missing_closed_headers_and_remote_reference_presence_refuse_without_local_loo
                     .unwrap()
                     .kind = None
             }
-            15 => x.runtime_filters[0].lifecycle = 0,
-            16 => x.runtime_filters[0].consumers[0].capabilities[0] = 0,
-            17 => x.inbound[0].payload = None,
-            18 => x.inbound[0].source_port = 0,
-            19 => x.inbound[0].source_port = i32::MAX,
-            20 => x.inbound[0].delivery = 0,
-            21 => x.inbound[0].delivery = i32::MAX,
+            15 => x.runtime_filters[0].consumers[0].capabilities[0] = 0,
+            16 => x.inbound[0].payload = None,
+            17 => x.inbound[0].source_port = 0,
+            18 => x.inbound[0].source_port = i32::MAX,
+            19 => x.inbound[0].delivery = 0,
+            20 => x.inbound[0].delivery = i32::MAX,
             _ => x.outbound[0].payload = None,
         }
         assert!(
@@ -1162,7 +1132,6 @@ fn lawful_original_checked_package_cuts_project_without_fake_topology() {
     let admitted = p::FragmentPackage::try_new(
         original_input,
         p::FragmentPackageAdmission {
-            plan_limits: p::PlanLimits::FROZEN,
             source_retained_bytes: 128 * B,
             property_projection_limits: p::PropertyProofProjectionLimits {
                 max_request_bytes: 64 * B,

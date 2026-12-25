@@ -996,6 +996,38 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_task_roster_changes_the_filter_contribution_fingerprint() {
+        // The Worker compares two installs of one version by this fingerprint
+        // alone, so a different roster must never look like a replay.
+        let contribution = |tasks: &[i64]| {
+            WireContent::new(
+                b"contribution",
+                novarocks::RuntimeFilterContribution {
+                    participant_id: 1,
+                    install: Some(filter::RuntimeFilterParticipantInstall {
+                        core_channels: vec![filter::RuntimeFilterChannelDeployment {
+                            channel_id: 11,
+                            producer: Some(filter::RuntimeFilterProducerDeployment {
+                                binding_id: 3,
+                                expected_tasks: tasks
+                                    .iter()
+                                    .map(|&lo| novarocks_proto::common::UniqueId { hi: 4, lo })
+                                    .collect(),
+                            }),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+        };
+        let installed = contribution(&[5, 6]);
+        assert_eq!(installed.fingerprint(), contribution(&[5, 6]).fingerprint());
+        assert_ne!(installed.fingerprint(), contribution(&[5, 7]).fingerprint());
+    }
+
+    #[test]
     fn an_advertised_filter_domain_projects_back_to_its_envelope() {
         let envelope = filter::RuntimeFilterEnvelope {
             channel_id: 9,

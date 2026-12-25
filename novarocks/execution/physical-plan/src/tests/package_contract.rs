@@ -931,7 +931,6 @@ fn package_window_fragment() -> Fragment {
             node,
             FragmentSink::Noop,
             dop(),
-            PlanLimits::FROZEN,
             &Control,
             crate::StagePlacementPolicy::Singleton,
         )

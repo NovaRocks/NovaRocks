@@ -24,8 +24,6 @@ pub fn decode_query_options(src: &novarocks::QueryOptions) -> QueryOptions {
     QueryOptions {
         query_max_run_time_ms: src.query_max_run_time_ms,
         query_deadline: None,
-        query_delivery_timeout: (src.query_delivery_timeout > 0)
-            .then_some(src.query_delivery_timeout),
         enable_profile: src.enable_profile,
         runtime_profile_report_interval: (src.runtime_profile_report_interval > 0)
             .then_some(src.runtime_profile_report_interval),

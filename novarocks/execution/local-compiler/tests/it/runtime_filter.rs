@@ -41,7 +41,7 @@ use novarocks_local_compiler::{
 };
 use novarocks_local_program::{
     BindingRequirement, FilterConsumerActivation, FilterNullSemantics, FilterProducerKind,
-    FilterReduction, LocalProgram, ProgramNodeId, ProgramNodeKind, StaticFilterContract,
+    LocalProgram, ProgramNodeId, ProgramNodeKind, StaticFilterContract,
 };
 use novarocks_physical_plan::{FragmentPackage, NodeId, *};
 use novarocks_scalar_types::{
@@ -155,7 +155,6 @@ fn assert_producer(program: &LocalProgram, binding: u32, null_semantics: FilterN
     assert_eq!(producer.producer.binding_id(), binding);
     assert_eq!(producer.producer.channel_id(), FILTER.get());
     assert_eq!(producer.producer.kind(), FilterProducerKind::Membership);
-    assert_eq!(producer.producer.reduction(), FilterReduction::SetUnion);
     assert_eq!(producer.producer.contract(), &membership(null_semantics));
     // The producer borrows the actual build-key root, with no extra scalar occurrence.
     let (unit, root) = crate::units::compiled_root(program, producer.expr_id);
@@ -199,7 +198,10 @@ fn assert_consumer_activation(
     assert_eq!(consumer.consumer.binding_id(), binding);
     assert_eq!(consumer.consumer.channel_id(), FILTER.get());
     assert_eq!(consumer.consumer.activation(), activation);
-    assert_eq!(consumer.consumer.reduction(), FilterReduction::SetUnion);
+    assert!(matches!(
+        consumer.consumer.contract(),
+        StaticFilterContract::Membership { .. }
+    ));
     assert_eq!(consumer.consumer.contract(), &membership(null_semantics));
     // The frozen dynamic filter stays with the compiled seal: it names the
     // consumer's channel over the column its key reads.
@@ -230,7 +232,7 @@ fn broadcast_join_produces_the_filter_its_probe_scan_consumes_in_one_fragment() 
     let package = broadcast(Rf::blocking());
     let filter = &package.cuts().runtime_filters[0];
     assert_eq!(filter.id, FILTER);
-    assert_eq!(filter.producers[0].binding_id.get(), 1);
+    assert_eq!(filter.producer.as_ref().unwrap().binding_id.get(), 1);
     assert_eq!(filter.consumers[0].binding_id.get(), 2);
     let program = compile(&package, None).unwrap();
     assert_producer(&program, 1, FilterNullSemantics::NeverMatches);
@@ -264,12 +266,8 @@ fn partitioned_producer_and_consumer_compile_in_their_own_fragments() {
     let join = &joiner.cuts().runtime_filters[0];
     assert_eq!((scan.id, join.id), (FILTER, FILTER));
     assert_eq!(scan.consumers[0].binding_id.get(), 1);
-    assert_eq!(join.producers[0].binding_id.get(), 2);
-    assert!(
-        scan.producers.is_empty()
-            && scan.equality_witnesses.is_empty()
-            && join.consumers.is_empty()
-    );
+    assert_eq!(join.producer.as_ref().unwrap().binding_id.get(), 2);
+    assert!(scan.producer.is_none() && join.consumers.is_empty());
 
     let consumer = compile(&probe, None).unwrap();
     assert_consumer(&consumer, 1, FilterNullSemantics::NeverMatches);
@@ -290,6 +288,58 @@ fn partitioned_producer_and_consumer_compile_in_their_own_fragments() {
         producer.scan_inputs().is_empty(),
         "the producer-only fragment has no consumer site"
     );
+}
+
+#[test]
+fn the_second_equality_key_binds_its_own_columns() {
+    let program = compile(
+        &broadcast_on_second_key(Rf {
+            consumer: Consumer::ProbeKey,
+            ..Rf::blocking()
+        }),
+        None,
+    )
+    .unwrap();
+    let join = node_of(&program, |kind| {
+        matches!(kind, ProgramNodeKind::Join { .. })
+    });
+    let ProgramNodeKind::Join {
+        condition,
+        runtime_filters,
+        runtime_filter_consumers,
+        ..
+    } = program.graph().nodes()[join.index()].kind()
+    else {
+        unreachable!()
+    };
+    assert_eq!(condition.keys().len(), 2);
+    let [producer] = runtime_filters.as_slice() else {
+        panic!("one producer: {runtime_filters:?}");
+    };
+    let [consumer] = runtime_filter_consumers.as_slice() else {
+        panic!("one probe consumer: {runtime_filter_consumers:?}");
+    };
+    assert_eq!((producer.key_ordinal, consumer.key_ordinal), (1, 1));
+    assert_eq!(producer.expr_id, condition.keys()[1].build);
+    assert_eq!(consumer.expr_id, condition.keys()[1].probe);
+
+    // The scan in another fragment reads the column of the same key.
+    let probe = partitioned_packages_on_second_key().remove(&PROBE).unwrap();
+    let program = compile(&probe, None).unwrap();
+    let scan = node_of(&program, |kind| {
+        matches!(kind, ProgramNodeKind::Scan { .. })
+    });
+    let ProgramNodeKind::Scan {
+        runtime_filters, ..
+    } = program.graph().nodes()[scan.index()].kind()
+    else {
+        unreachable!()
+    };
+    let [consumer] = runtime_filters.as_slice() else {
+        panic!("one scan consumer: {runtime_filters:?}");
+    };
+    let (unit, root) = crate::units::compiled_root(&program, consumer.expr_id);
+    assert_eq!(unit.input(root.use_id).unwrap().ordinal, 1);
 }
 
 // Admitting, keying and rooting runtime-filter sites is observed work: a
@@ -379,7 +429,10 @@ fn runtime_filter_shapes_outside_m1_are_refused_by_name() {
         consumer.consumer.activation(),
         FilterConsumerActivation::BlockingSnapshot
     );
-    assert_eq!(consumer.consumer.reduction(), FilterReduction::SetUnion);
+    assert!(matches!(
+        consumer.consumer.contract(),
+        StaticFilterContract::Membership { .. }
+    ));
     assert_eq!(
         consumer.consumer.contract(),
         &membership(FilterNullSemantics::NeverMatches)
@@ -409,18 +462,6 @@ fn runtime_filter_shapes_outside_m1_are_refused_by_name() {
             .nodes()
             .iter()
             .any(|node| matches!(node.kind(), ProgramNodeKind::RuntimeFilterConsumer { .. }))
-    );
-    // An ordered hull over the build key is refused at its producer, which
-    // the numbering lists first.
-    refused(
-        &broadcast(Rf {
-            ordered: true,
-            consumer: Consumer::StartUnfilteredScan,
-            ..Rf::blocking()
-        }),
-        None,
-        JOIN,
-        "ordered-domain runtime filter",
     );
     let program = compile(&aggregate_topn(), Some(1))
         .expect("Complete zero-call ordered aggregation is installed");
@@ -895,19 +936,8 @@ fn count_star_join_with(
         }]),
     })
     .unwrap();
-    plan.add_runtime_filter(join_filter(
-        Rf::blocking(),
-        JoinDistribution::BroadcastBuild,
-        PROBE,
-        imported,
-        RuntimeFilterProducerProgress {
-            build_edges: Box::from([BUILD_EDGE]),
-            non_build_edges: Box::default(),
-        },
-        PROBE,
-        scan[0],
-    ))
-    .unwrap();
+    plan.add_runtime_filter(join_filter(Rf::blocking(), PROBE, imported, PROBE, scan[0]))
+        .unwrap();
     let plan = plan
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the COUNT(*) runtime-filter plan validates: {error:?}"));
@@ -1023,7 +1053,10 @@ fn complete_once_downgraded_scan_and_probe_keep_their_original_sites() {
             assert_eq!(site.consumer.activation(), expected);
             assert_eq!(site.consumer.binding_id(), 2);
             assert_eq!(site.consumer.channel_id(), FILTER.get());
-            assert_eq!(site.consumer.reduction(), FilterReduction::SetUnion);
+            assert!(matches!(
+                site.consumer.contract(),
+                StaticFilterContract::Membership { .. }
+            ));
             assert_eq!(
                 site.consumer.contract(),
                 &membership(FilterNullSemantics::NeverMatches)

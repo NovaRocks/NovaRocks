@@ -349,13 +349,9 @@ fn the_composed_runtime_filter_ingress_reaches_a_task_protocol_participant() {
         protocol::RuntimeFilterContribution {
             participant_id: 1,
             lifecycle: Some(filter::RuntimeFilterQueryLifecycleOptions {
-                delivery_expire_ms: 1,
-                query_expire_ms: 1,
                 transport_retry_interval_ms: 1,
                 transport_max_attempts: 1,
                 transport_deadline_ms: 1,
-                transport_max_pending_entries: 1,
-                transport_max_pending_bytes: 1,
             }),
             install: Some(filter::RuntimeFilterParticipantInstall::default()),
         },

@@ -48,9 +48,8 @@ use {
     novarocks_expression_types::{BoundFunction, ExprId, ExprKind, RootOrdinal, RootScope},
     novarocks_physical_plan::{
         AggregateBinding, AggregatePhase, ConstantPoolId, ConstantPools, ConstantReference,
-        FragmentId, FragmentSink, NodeId, NodeKind, PipelineDopDomain, PlanLimits, ValueOrigin,
-        WindowBound, WindowCallSpec, WindowFrame, WindowFrameExclusion, WindowFrameUnits,
-        WindowSpec,
+        FragmentId, FragmentSink, NodeId, NodeKind, PipelineDopDomain, ValueOrigin, WindowBound,
+        WindowCallSpec, WindowFrame, WindowFrameExclusion, WindowFrameUnits, WindowSpec,
     },
 };
 const PHASE: CompilePhase = CompilePhase::FunctionSpecialization;
@@ -233,7 +232,6 @@ fn finish(mut builder: FragmentBuilder, root: NodeId, external: &ConstantPools) 
                 max: 1,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &Control::default(),
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )

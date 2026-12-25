@@ -15,12 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::{EdgeId, Fragment, FragmentId, NodeId, NodeKind, PhysicalNode, ValueId};
+use crate::{Fragment, FragmentId, NodeId, NodeKind, PhysicalNode, ValueId};
 
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ControlOwnedResourceFacts, ControlResourceCounter,
@@ -414,12 +412,6 @@ pub(crate) struct RuntimeFilterIndexes {
     pub(crate) apply_ports:
         BTreeMap<(FragmentId, NodeId, RuntimeFilterApplyPortKey), Option<ValuePortIndex>>,
     pub(crate) scan_connector_ports: BTreeMap<(FragmentId, NodeId), ValuePortIndex>,
-    pub(crate) build_frontiers: BTreeMap<(FragmentId, NodeId), RuntimeFilterFrontierIndex>,
-}
-
-pub(crate) struct RuntimeFilterFrontierIndex {
-    pub(crate) build: BTreeSet<EdgeId>,
-    pub(crate) non_build: BTreeSet<EdgeId>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -502,21 +494,6 @@ impl RuntimeFilterIndexes {
                 )
             })
             .contains(&value)
-    }
-
-    pub(crate) fn build_frontier(
-        &mut self,
-        fragment: &Fragment,
-        root: NodeId,
-        inbound_edges: &BTreeSet<EdgeId>,
-    ) -> &RuntimeFilterFrontierIndex {
-        self.build_frontiers
-            .entry((fragment.id(), root))
-            .or_insert_with(|| {
-                let build = collect_subtree_exchange_edges(fragment, root);
-                let non_build = inbound_edges.difference(&build).copied().collect();
-                RuntimeFilterFrontierIndex { build, non_build }
-            })
     }
 }
 

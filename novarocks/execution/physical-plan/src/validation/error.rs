@@ -17,8 +17,6 @@
 
 use std::fmt;
 
-use super::limits::PlanLimits;
-
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ControlOwnedResourceFacts, ControlResourceCounter,
     ControlResourceError, control_resource_add, control_resource_mul,
@@ -368,33 +366,21 @@ pub struct ValidationErrors {
 pub const MAX_VALIDATION_ERRORS: usize = 128;
 
 /// Everything a check needs besides the plan itself: where to report a
-/// failure, and the bounds it is being validated against.
-///
-/// Limits travel with the error sink because that is the one value already
-/// threaded through every check. It also keeps the two halves of a limit
-/// decision together: the bound that was applied, and the refusal it produced.
-/// A `ResourceLimit` error therefore cannot be raised against a number the
-/// caller did not supply.
+/// failure, and which obligations this stage already has to prove.
 #[derive(Default)]
 pub(crate) struct ValidationContext {
     errors: Vec<ValidationError>,
     observed_categories: u8,
     pub(crate) truncated: bool,
-    pub(crate) limits: PlanLimits,
     construction_only: bool,
 }
 
 impl ValidationContext {
     pub(crate) const fn new() -> Self {
-        Self::with_limits(PlanLimits::FROZEN)
-    }
-
-    pub(crate) const fn with_limits(limits: PlanLimits) -> Self {
         Self {
             errors: Vec::new(),
             observed_categories: 0,
             truncated: false,
-            limits,
             construction_only: false,
         }
     }
@@ -402,18 +388,14 @@ impl ValidationContext {
     /// The unpublished definition still has to prove every structural fact.
     /// Invocation effects and output-property derivation are separate, later
     /// obligations of the same fragment before package publication.
-    pub(crate) const fn for_construction(limits: PlanLimits) -> Self {
-        let mut context = Self::with_limits(limits);
+    pub(crate) const fn for_construction() -> Self {
+        let mut context = Self::new();
         context.construction_only = true;
         context
     }
 
     pub(crate) const fn checks_output_and_effect_proofs(&self) -> bool {
         !self.construction_only
-    }
-
-    pub(crate) const fn limits(&self) -> &PlanLimits {
-        &self.limits
     }
 
     pub(crate) fn push(&mut self, error: ValidationError) {

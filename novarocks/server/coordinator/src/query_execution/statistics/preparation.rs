@@ -375,18 +375,7 @@ impl StatisticsPlanCpuInput {
             functions: Arc::new(sealed.metadata().clone()),
             sealed_functions: sealed,
             constant_policy: crate::application::test_constant_policy(),
-            static_plan_carrier: CompiledPackageCarrier::for_test(
-                novarocks_physical_plan::FragmentPackageAdmission {
-                    plan_limits: novarocks_physical_plan::PlanLimits::FROZEN,
-                    source_retained_bytes: 64 << 20,
-                    property_projection_limits:
-                        novarocks_physical_plan::PropertyProofProjectionLimits {
-                            max_request_bytes: 16 << 20,
-                            max_coexisting_bytes: 256 << 20,
-                            max_projection_work: 16 << 20,
-                        },
-                },
-            ),
+            static_plan_carrier: CompiledPackageCarrier::for_test(),
             staged: None,
             started: false,
         }

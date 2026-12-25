@@ -105,7 +105,6 @@ fn properties() -> p::PhysicalProperties {
 }
 fn admission() -> p::FragmentPackageAdmission {
     p::FragmentPackageAdmission {
-        plan_limits: p::PlanLimits::FROZEN,
         source_retained_bytes: SOURCE,
         property_projection_limits: p::PropertyProofProjectionLimits {
             max_request_bytes: REQUEST_BYTES,
@@ -216,7 +215,6 @@ pub(in crate::physical_package_v2) fn checked_read(metadata: bool) -> p::Fragmen
             },
             runtime_filters: Box::default(),
         },
-        p::PlanLimits::FROZEN,
         &Setup,
     )
     .unwrap();

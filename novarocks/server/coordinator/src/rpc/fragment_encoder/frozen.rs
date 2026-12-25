@@ -676,9 +676,7 @@ pub(crate) mod tests {
         FragmentArtifact::freeze_package(
             &package,
             &edges,
-            &CompiledPackageCarrier::for_test(
-                novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-            ),
+            &CompiledPackageCarrier::for_test(),
             &control,
         )
         .expect("a genuine package freezes")
@@ -722,9 +720,7 @@ pub(crate) mod tests {
 
         let package = statement_package();
         let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
-        let carrier = CompiledPackageCarrier::for_test(
-            novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-        );
+        let carrier = CompiledPackageCarrier::for_test();
 
         let workload = WorkloadControl::try_new(
             WorkloadConfig::default(),
@@ -804,9 +800,7 @@ pub(crate) mod tests {
         let window = capacity.try_window_alias().unwrap();
         let before = window.retained_payload_bytes();
         let control = CancelDuringFreeze(AtomicUsize::new(0));
-        let carrier = CompiledPackageCarrier::for_test(
-            novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-        );
+        let carrier = CompiledPackageCarrier::for_test();
         let result = FragmentArtifact::freeze_statement_package(
             &root.owner.scope(),
             &package,

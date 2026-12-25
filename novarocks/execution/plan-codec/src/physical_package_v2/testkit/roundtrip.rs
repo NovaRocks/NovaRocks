@@ -74,7 +74,6 @@ pub fn plan_packages(plan: &p::PhysicalPlan) -> BTreeMap<p::FragmentId, p::Fragm
         admissions.insert(
             *id,
             p::FragmentPackageAdmission {
-                plan_limits: p::PlanLimits::FROZEN,
                 source_retained_bytes: 128 * 1024 * 1024,
                 property_projection_limits: p::PropertyProofProjectionLimits {
                     max_request_bytes: 64 * 1024 * 1024,

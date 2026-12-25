@@ -183,41 +183,23 @@ impl<'a> FragmentCutDerivation<'a> {
     }
 }
 
-fn copy_cut_items<T: Clone>(
-    items: &[T],
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Box<[T]>, CompileControlError> {
-    items
-        .iter()
-        .map(|item| {
-            work.step()?;
-            Ok(item.clone())
-        })
-        .collect()
-}
-
 pub(crate) fn local_filter(
     source: &crate::RuntimeFilter,
     bindings: &[RuntimeFilterBinding],
-    witnesses: &[crate::RuntimeFilterEqualityWitness],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<crate::FragmentRuntimeFilter, CompileControlError> {
-    let mut producers = Vec::new();
+    let mut producer = None;
     let mut consumers = Vec::new();
     for binding in bindings {
         work.step()?;
         let binding_id = binding.binding_id;
         match binding.role {
-            RuntimeFilterBindingRole::Producer(i) => {
-                let producer = &source.producers[i];
-                producers.push(crate::FragmentRuntimeFilterProducer {
+            RuntimeFilterBindingRole::Producer => {
+                producer = Some(crate::FragmentRuntimeFilterProducer {
                     binding_id,
-                    witness: producer.witness,
-                    endpoint: producer.endpoint.clone(),
-                    apply_point: producer.apply_point,
-                    contribution_kinds: producer.contribution_kinds.clone(),
-                    completion: producer.completion,
-                    target: producer.target,
+                    endpoint: source.producer.endpoint.clone(),
+                    apply_point: source.producer.apply_point,
+                    target: source.producer.target,
                 });
             }
             RuntimeFilterBindingRole::Consumer(i) => {
@@ -231,10 +213,7 @@ pub(crate) fn local_filter(
     Ok(crate::FragmentRuntimeFilter {
         id: source.id,
         domain: source.domain.clone(),
-        lifecycle: source.lifecycle,
-        reduction: source.reduction,
-        equality_witnesses: copy_cut_items(witnesses, work)?,
-        producers: producers.into_boxed_slice(),
+        producer,
         consumers: consumers.into_boxed_slice(),
     })
 }
@@ -332,8 +311,8 @@ fn fragment_cuts_from_edges(
         let Some(filter) = plan.runtime_filters().get(id) else {
             return Ok(None);
         };
-        let (bindings, witnesses) = derivation.filters.local(fragment_id, *id);
-        runtime_filters.push(local_filter(filter, bindings, witnesses, work)?);
+        let bindings = derivation.filters.local(fragment_id, *id);
+        runtime_filters.push(local_filter(filter, bindings, work)?);
     }
     Ok(Some(FragmentCuts {
         inbound: inbound.into_boxed_slice(),
@@ -1474,28 +1453,8 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 "runtime filter identity zero is reserved",
             ));
         }
-        validate_runtime_filter_domain(&filter.domain, filter.reduction, path, errors);
-        let mut witness_ids = BTreeSet::new();
-        let witnesses = runtime_filter_witness_index(&filter.equality_witnesses);
-        for witness in &filter.equality_witnesses {
-            work.step()?;
-            if witness.fragment != fragment.id() || !witness_ids.insert(witness.id) {
-                errors.push(ValidationError::new(
-                    path,
-                    "runtime filter equality witness must be local and unique",
-                ));
-            } else {
-                validate_runtime_filter_equality_witness(
-                    fragment,
-                    witness,
-                    &filter.domain,
-                    path,
-                    errors,
-                );
-            }
-        }
-
-        for producer in &filter.producers {
+        validate_runtime_filter_domain(&filter.domain, path, errors);
+        if let Some(producer) = &filter.producer {
             work.step()?;
             if !bindings.insert(producer.binding_id) {
                 errors.push(ValidationError::new(
@@ -1528,12 +1487,10 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 );
                 validate_runtime_filter_producer_target(
                     fragment,
-                    &witnesses,
                     &producer.endpoint,
                     producer.apply_point,
                     producer.target,
                     &filter.domain,
-                    filter.reduction,
                     path,
                     errors,
                     work,
@@ -1555,10 +1512,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                     "runtime filter consumer belongs to another fragment",
                 ));
             } else {
-                if matches!(
-                    consumer.target,
-                    crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
-                ) {
+                if consumer.is_required_scope_scan() {
                     if !scope_scans.insert(consumer.endpoint.node) {
                         errors.push(ValidationError::new(
                             path,
@@ -1584,8 +1538,10 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 );
                 validate_runtime_filter_consumer_semantics(
                     fragment,
-                    &witnesses,
-                    None,
+                    filter
+                        .producer
+                        .as_ref()
+                        .map(|producer| (&producer.endpoint, producer.target)),
                     &filter.domain,
                     consumer,
                     &mut indexes,
@@ -1594,7 +1550,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 );
             }
         }
-        if filter.producers.is_empty() && filter.consumers.is_empty() {
+        if filter.producer.is_none() && filter.consumers.is_empty() {
             errors.push(ValidationError::new(
                 path,
                 "attached runtime filter has no endpoint in this fragment",
@@ -1602,53 +1558,4 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
         }
     }
     work.flush()
-}
-
-pub(crate) fn validate_runtime_filter_join_coverage(
-    fragment: &Fragment,
-    filter: &crate::RuntimeFilter,
-    producer: &crate::RuntimeFilterProducer,
-    path: &str,
-    errors: &mut ValidationContext,
-) {
-    if !matches!(
-        producer.target,
-        crate::RuntimeFilterProducerTarget::JoinBuildKey { .. }
-    ) || producer.contribution_kinds.as_ref()
-        != [
-            crate::RuntimeFilterContributionKind::ValueDomainDelta,
-            crate::RuntimeFilterContributionKind::ProducerClosed,
-        ]
-    {
-        return;
-    }
-    let Some(node) = fragment.nodes().get(&producer.endpoint.node) else {
-        return;
-    };
-    let NodeKind::HashJoin { distribution, .. } = node.kind else {
-        return;
-    };
-    let matches_shape = |coverage: &crate::RuntimeFilterCoverage| match distribution {
-        crate::JoinDistribution::BroadcastBuild => matches!(
-            coverage.nodes.as_ref(),
-            [crate::RuntimeFilterCoverageNode::Witness(witness), crate::RuntimeFilterCoverageNode::AnyOf { children }]
-                if *witness == producer.witness && children.as_ref() == [0] && coverage.root == 1
-        ),
-        crate::JoinDistribution::Partitioned => matches!(
-            coverage.nodes.as_ref(),
-            [crate::RuntimeFilterCoverageNode::Witness(witness), crate::RuntimeFilterCoverageNode::AllOf { children }]
-                if *witness == producer.witness && children.as_ref() == [0] && coverage.root == 1
-        ),
-        crate::JoinDistribution::Colocated | crate::JoinDistribution::Singleton => matches!(
-            coverage.nodes.as_ref(),
-            [crate::RuntimeFilterCoverageNode::Witness(witness)]
-                if *witness == producer.witness && coverage.root == 0
-        ),
-    };
-    if !matches_shape(&filter.availability_coverage) || !matches_shape(&filter.terminal_coverage) {
-        errors.push(ValidationError::new(
-            path,
-            "runtime filter coverage shape differs from its exact join execution mode",
-        ));
-    }
 }

@@ -515,7 +515,7 @@ impl ScanMembershipKey {
 
     pub(crate) fn consumer(&self, binding_id: u32) -> FilterConsumerAtExpr {
         use novarocks_local_program::{
-            FilterConsumerActivation, FilterNullSemantics, FilterReduction, StaticFilterConsumer,
+            FilterConsumerActivation, FilterNullSemantics, StaticFilterConsumer,
             StaticFilterContract,
         };
         let compiled = self.unit.root(self.root.root).unwrap();
@@ -532,7 +532,6 @@ impl ScanMembershipKey {
                 FilterConsumerActivation::BlockingSnapshot,
                 StaticFilterContract::membership(ty, FilterNullSemantics::NeverMatches)
                     .expect("membership contract"),
-                FilterReduction::SetUnion,
             )
             .expect("blocking membership consumer"),
         }
@@ -1130,7 +1129,6 @@ pub(crate) fn scan_package_for(read: FrozenConnectorRead) -> (Vec<u8>, u32, u32)
         admissions.insert(
             id,
             FragmentPackageAdmission {
-                plan_limits: PlanLimits::FROZEN,
                 source_retained_bytes: source_bytes,
                 property_projection_limits: PropertyProofProjectionLimits {
                     max_request_bytes: source_bytes,

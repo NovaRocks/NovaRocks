@@ -176,7 +176,6 @@ fn finish_window(
             node,
             FragmentSink::Noop,
             dop(),
-            PlanLimits::FROZEN,
             &WindowConstantControl,
             crate::StagePlacementPolicy::Singleton,
         )

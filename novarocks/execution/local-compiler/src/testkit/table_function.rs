@@ -36,9 +36,8 @@ use novarocks_physical_plan::{
     BoundTableFunction, ConstantPoolId, ConstantPools, ConstantReference, Fragment,
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
     FrozenPhysicalCall, FunctionArgumentType, NodeId, NodeKind, OutputPort, PhysicalCallSite,
-    PhysicalNode, PhysicalProperties, PipelineDopDomain, PlanLimits, PlanVersionId, ResultField,
-    ResultPort, StaticFunctionArgument, TableFunctionOutput, ValueId, ValueOrigin,
-    passthrough_requirement,
+    PhysicalNode, PhysicalProperties, PipelineDopDomain, PlanVersionId, ResultField, ResultPort,
+    StaticFunctionArgument, TableFunctionOutput, ValueId, ValueOrigin, passthrough_requirement,
 };
 use novarocks_scalar_types::{
     CallProofScope, CompileControlError, CompilePhase, DecimalOverflowPolicy, ExpressionEffects,
@@ -337,7 +336,6 @@ pub fn fixture(shape: &Shape, catalog: &PureEngineFunctionCatalog) -> Fixture {
                 max: 1,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &Control,
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )

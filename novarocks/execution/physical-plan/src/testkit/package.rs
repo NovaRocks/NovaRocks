@@ -429,7 +429,6 @@ pub fn candidate_fixture_unit(
 /// Explicit source size and projection limits for small package test inputs.
 pub fn package_admission() -> crate::FragmentPackageAdmission {
     crate::FragmentPackageAdmission {
-        plan_limits: crate::PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: crate::PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,

@@ -39,7 +39,7 @@ use novarocks_iceberg_functions::{
 };
 use novarocks_local_program::KernelAbiVersion;
 use novarocks_physical_plan::{
-    AggregateBinding, AggregatePhase, PhysicalCallSite, PlanLimits, StaticFunctionArgument,
+    AggregateBinding, AggregatePhase, PhysicalCallSite, StaticFunctionArgument,
     WriterAggregateCall, WriterStatisticsTarget,
 };
 use novarocks_scalar_types::SemanticParameters;
@@ -472,7 +472,6 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)], layout: Channels) -> (Physica
                 writer,
                 FragmentSink::Stream { edge: EDGE },
                 dop(),
-                PlanLimits::FROZEN,
                 &FixtureControl,
                 novarocks_physical_plan::StagePlacementPolicy::Singleton,
             )
@@ -606,7 +605,6 @@ fn plan(target: u32, rows: &[(i64, Option<&str>)], layout: Channels) -> (Physica
                 finish,
                 FragmentSink::Result,
                 dop(),
-                PlanLimits::FROZEN,
                 &FixtureControl,
                 novarocks_physical_plan::StagePlacementPolicy::Singleton,
             )

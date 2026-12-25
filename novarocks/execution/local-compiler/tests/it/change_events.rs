@@ -29,8 +29,8 @@ use novarocks_local_compiler::{
 use novarocks_local_program::{ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
-    FragmentPackage, FragmentPackageInput, FragmentSink, NodeId, PipelineDopDomain, PlanLimits,
-    PlanVersionId, ResultField, ResultPort, ValueOrigin,
+    FragmentPackage, FragmentPackageInput, FragmentSink, NodeId, PipelineDopDomain, PlanVersionId,
+    ResultField, ResultPort, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
@@ -295,7 +295,6 @@ fn try_fixture(count: usize, downstream: bool) -> Result<Fixture, Box<dyn std::e
             max: 2,
             requires_power_of_two: false,
         },
-        PlanLimits::FROZEN,
         &Control,
         novarocks_physical_plan::StagePlacementPolicy::Singleton,
     )?;

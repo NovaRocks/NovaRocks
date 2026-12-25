@@ -243,7 +243,6 @@ fn source(input_type: FunctionValueType, label_bytes: usize) -> Vec<u8> {
                 max: 1,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &Control,
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
@@ -331,7 +330,6 @@ fn source(input_type: FunctionValueType, label_bytes: usize) -> Vec<u8> {
             layouts: Default::default(),
         },
         FragmentPackageAdmission {
-            plan_limits: PlanLimits::FROZEN,
             source_retained_bytes: 64 << 20,
             property_projection_limits: PropertyProofProjectionLimits {
                 max_request_bytes: 16 << 20,

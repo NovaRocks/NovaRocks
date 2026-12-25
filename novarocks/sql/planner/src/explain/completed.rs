@@ -2073,63 +2073,33 @@ fn render_runtime_filter(
             filter.id.get(),
         ))?;
     }
-    lines.push(format_args!(
-        "  RF{} kind={}, lifecycle={}, reduction={}",
-        filter.id.get(),
-        runtime_filter_kind(filter.kind),
-        runtime_filter_lifecycle(filter.lifecycle),
-        runtime_filter_reduction(filter.reduction)
-    ))?;
+    lines.push(format_args!("  RF{}", filter.id.get()))?;
     lines.push(format_args!(
         "    domain = {}",
         runtime_filter_domain(&filter.domain)
     ))?;
     lines.push(format_args!(
-        "    availability-coverage={}, terminal-coverage={}, policy={{contribution-bytes={}, artifact-bytes={}, deadline-ms={}, retries={}}}",
-        runtime_filter_coverage(&filter.availability_coverage),
-        runtime_filter_coverage(&filter.terminal_coverage),
-        filter.policy.max_contribution_bytes,
-        filter.policy.max_artifact_bytes,
-        filter.policy.deadline_ms,
-        filter.policy.max_retries
+        "    policy={{contribution-bytes={}, artifact-bytes={}}}",
+        filter.policy.max_contribution_bytes, filter.policy.max_artifact_bytes
     ))?;
-    for witness in &filter.equality_witnesses {
-        lines.push(format_args!(
-            "    equality-witness ew{} fragment={} join=n{} key-ordinal={} domain-side={}",
-            witness.id.get(),
-            witness.fragment.get(),
-            witness.join.get(),
-            witness.key_ordinal,
-            join_side(witness.domain_side)
-        ))?;
-    }
-    for producer in &filter.producers {
-        lines.push(format_args!(
-            "    producer binding witness=w{} fragment={} node={} apply={} values=[{}]",
-            producer.witness.get(),
-            producer.endpoint.fragment.get(),
-            producer.endpoint.node.get(),
-            runtime_filter_apply_point(producer.apply_point),
-            joined(
-                &producer.endpoint.values,
-                ", ",
-                |value: &ValueId, output: &mut fmt::Formatter<'_>| context
-                    .value_name(producer.endpoint.fragment, *value)
-                    .fmt(output)
-            )
-        ))?;
-        lines.push(format_args!(
-            "      target = {}",
-            runtime_filter_producer_target(producer.target)
-        ))?;
-        lines.push(format_args!(
-            "      contribution=[{}], completion={}, progress={{build-edges=[{}], non-build-edges=[{}]}}",
-            joined(&producer.contribution_kinds, ",", |kind: &novarocks_physical_plan::RuntimeFilterContributionKind, output: &mut fmt::Formatter<'_>| output.write_str(runtime_filter_contribution(*kind))),
-            runtime_filter_completion(producer.completion),
-            format_edge_ids(&producer.progress.build_edges),
-            format_edge_ids(&producer.progress.non_build_edges)
-        ))?;
-    }
+    let producer = &filter.producer;
+    lines.push(format_args!(
+        "    producer binding fragment={} node={} apply={} values=[{}]",
+        producer.endpoint.fragment.get(),
+        producer.endpoint.node.get(),
+        runtime_filter_apply_point(producer.apply_point),
+        joined(
+            &producer.endpoint.values,
+            ", ",
+            |value: &ValueId, output: &mut fmt::Formatter<'_>| context
+                .value_name(producer.endpoint.fragment, *value)
+                .fmt(output)
+        )
+    ))?;
+    lines.push(format_args!(
+        "      target = {}",
+        runtime_filter_producer_target(producer.target)
+    ))?;
     for consumer in &filter.consumers {
         lines.push(format_args!(
             "    consumer binding fragment={} node={} apply={} values=[{}]",
@@ -2196,35 +2166,6 @@ fn runtime_filter_domain(
     RuntimeFilterDomainDisplay(domain)
 }
 
-fn runtime_filter_kind(kind: novarocks_physical_plan::RuntimeFilterKind) -> &'static str {
-    match kind {
-        novarocks_physical_plan::RuntimeFilterKind::Bloom => "bloom",
-        novarocks_physical_plan::RuntimeFilterKind::MinMax => "min-max",
-        novarocks_physical_plan::RuntimeFilterKind::InList => "in-list",
-    }
-}
-
-fn runtime_filter_lifecycle(
-    lifecycle: novarocks_physical_plan::RuntimeFilterLifecycle,
-) -> &'static str {
-    match lifecycle {
-        novarocks_physical_plan::RuntimeFilterLifecycle::CompleteOnce => "complete-once",
-        novarocks_physical_plan::RuntimeFilterLifecycle::MonotonicUpdates => "monotonic-updates",
-    }
-}
-
-fn runtime_filter_reduction(
-    reduction: novarocks_physical_plan::RuntimeFilterReduction,
-) -> &'static str {
-    match reduction {
-        novarocks_physical_plan::RuntimeFilterReduction::SetUnion => "set-union",
-        novarocks_physical_plan::RuntimeFilterReduction::TightenOrderedBound => {
-            "tighten-ordered-bound"
-        }
-        novarocks_physical_plan::RuntimeFilterReduction::UnionOrderedHull => "union-ordered-hull",
-    }
-}
-
 fn runtime_filter_null_semantics(
     semantics: novarocks_physical_plan::RuntimeFilterNullSemantics,
 ) -> &'static str {
@@ -2234,60 +2175,12 @@ fn runtime_filter_null_semantics(
     }
 }
 
-struct RuntimeFilterCoverageDisplay<'a>(&'a novarocks_physical_plan::RuntimeFilterCoverage);
-
-impl fmt::Display for RuntimeFilterCoverageDisplay<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{{root=c{}, nodes=[", self.0.root)?;
-        for (index, node) in self.0.nodes.iter().enumerate() {
-            if index != 0 {
-                formatter.write_str(";")?;
-            }
-            match node {
-                novarocks_physical_plan::RuntimeFilterCoverageNode::Witness(witness) => {
-                    write!(formatter, "c{index}:w{}", witness.get())?;
-                }
-                novarocks_physical_plan::RuntimeFilterCoverageNode::AllOf { children }
-                | novarocks_physical_plan::RuntimeFilterCoverageNode::AnyOf { children } => {
-                    let operation = if matches!(
-                        node,
-                        novarocks_physical_plan::RuntimeFilterCoverageNode::AllOf { .. }
-                    ) {
-                        "all"
-                    } else {
-                        "any"
-                    };
-                    write!(
-                        formatter,
-                        "c{index}:{operation}({})",
-                        joined(
-                            children,
-                            ",",
-                            |child: &u32, output: &mut fmt::Formatter<'_>| write!(
-                                output,
-                                "c{child}"
-                            )
-                        )
-                    )?;
-                }
-            }
-        }
-        formatter.write_str("]}")
-    }
-}
-
-fn runtime_filter_coverage(
-    coverage: &novarocks_physical_plan::RuntimeFilterCoverage,
-) -> RuntimeFilterCoverageDisplay<'_> {
-    RuntimeFilterCoverageDisplay(coverage)
-}
-
 fn runtime_filter_producer_target(
     target: novarocks_physical_plan::RuntimeFilterProducerTarget,
 ) -> String {
     match target {
-        novarocks_physical_plan::RuntimeFilterProducerTarget::JoinBuildKey { equality } => {
-            format!("JoinBuildKey(equality={})", equality.get())
+        novarocks_physical_plan::RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal } => {
+            format!("JoinBuildKey(key-ordinal={key_ordinal})")
         }
         novarocks_physical_plan::RuntimeFilterProducerTarget::JoinBuildPresence => {
             "JoinBuildPresence".to_string()
@@ -2321,31 +2214,21 @@ struct RuntimeFilterConsumerTargetDisplay<'a>(
 impl fmt::Display for RuntimeFilterConsumerTargetDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey { equality } => {
-                write!(formatter, "JoinProbeKey(equality={})", equality.get())
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey => {
+                formatter.write_str("JoinProbeKey")
             }
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan {
-                producer,
-            } => {
-                write!(formatter, "RequiredScopeScan(producer={})", producer.get())
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan => {
+                formatter.write_str("RequiredScopeScan")
             }
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField { equality } => {
-                write!(formatter, "ScanField(equality={})", equality.get(),)
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField => {
+                formatter.write_str("ScanField")
             }
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScanField {
-                producer,
-            } => write!(
-                formatter,
-                "AggregateTopNScanField(producer={})",
-                producer.get(),
-            ),
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::ContentDemandScanField {
-                producer,
-            } => write!(
-                formatter,
-                "ContentDemandScanField(producer={})",
-                producer.get(),
-            ),
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScan => {
+                formatter.write_str("AggregateTopNScan")
+            }
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::ContentDemandScan => {
+                formatter.write_str("ContentDemandScan")
+            }
         }
     }
 }
@@ -2382,37 +2265,6 @@ fn runtime_filter_apply_point(point: novarocks_physical_plan::RuntimeFilterApply
         }
         novarocks_physical_plan::RuntimeFilterApplyPoint::NodeOutput => "node-output".to_string(),
         novarocks_physical_plan::RuntimeFilterApplyPoint::ScanSource => "scan-source".to_string(),
-    }
-}
-
-fn runtime_filter_contribution(
-    kind: novarocks_physical_plan::RuntimeFilterContributionKind,
-) -> &'static str {
-    match kind {
-        novarocks_physical_plan::RuntimeFilterContributionKind::ValueDomainDelta => {
-            "value-domain-delta"
-        }
-        novarocks_physical_plan::RuntimeFilterContributionKind::FinalDomainShard => {
-            "final-domain-shard"
-        }
-        novarocks_physical_plan::RuntimeFilterContributionKind::OrderedBoundUpdate => {
-            "ordered-bound-update"
-        }
-        novarocks_physical_plan::RuntimeFilterContributionKind::FinalOrderedHullShard => {
-            "final-ordered-hull-shard"
-        }
-        novarocks_physical_plan::RuntimeFilterContributionKind::ProducerClosed => "producer-closed",
-    }
-}
-
-fn runtime_filter_completion(
-    completion: novarocks_physical_plan::RuntimeFilterCompletion,
-) -> &'static str {
-    match completion {
-        novarocks_physical_plan::RuntimeFilterCompletion::ProducerClosed => "producer-closed",
-        novarocks_physical_plan::RuntimeFilterCompletion::FencedCommittedDomain => {
-            "fenced-committed-domain"
-        }
     }
 }
 

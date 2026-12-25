@@ -153,32 +153,12 @@ fn test_hash_scheme(seed: u8) -> novarocks_physical_plan::HashPartitionScheme {
     }
 }
 
-fn test_runtime_filter_coverage(
-    witness: novarocks_physical_plan::RuntimeFilterWitnessId,
-) -> novarocks_physical_plan::RuntimeFilterCoverage {
-    use novarocks_physical_plan::RuntimeFilterCoverageNode;
-
-    novarocks_physical_plan::RuntimeFilterCoverage {
-        nodes: Box::from([
-            RuntimeFilterCoverageNode::Witness(witness),
-            RuntimeFilterCoverageNode::AllOf {
-                children: Box::from([0]),
-            },
-        ]),
-        root: 1,
-    }
-}
-
-pub(super) fn finish_ordered_join_build_filter_plan() -> PhysicalPlan {
+pub(super) fn finish_join_build_filter_plan() -> PhysicalPlan {
     use novarocks_physical_plan::{
-        EdgeDestination, EdgePartitioning, EdgeSource, NullOrdering, OrderedComparisonAlgorithm,
-        RuntimeFilter, RuntimeFilterApplyPoint, RuntimeFilterArtifactCapability,
-        RuntimeFilterCompletion, RuntimeFilterConsumer, RuntimeFilterConsumerActivation,
-        RuntimeFilterConsumerTarget, RuntimeFilterContributionKind, RuntimeFilterDomain,
-        RuntimeFilterEqualityWitness, RuntimeFilterEqualityWitnessId, RuntimeFilterId,
-        RuntimeFilterKind, RuntimeFilterLifecycle, RuntimeFilterOrderKey, RuntimeFilterPolicy,
-        RuntimeFilterProducer, RuntimeFilterProducerProgress, RuntimeFilterProducerTarget,
-        RuntimeFilterReduction, RuntimeFilterWitnessId, SortDirection,
+        EdgeDestination, EdgePartitioning, EdgeSource, RuntimeFilter, RuntimeFilterApplyPoint,
+        RuntimeFilterArtifactCapability, RuntimeFilterConsumer, RuntimeFilterConsumerActivation,
+        RuntimeFilterConsumerTarget, RuntimeFilterDomain, RuntimeFilterId, RuntimeFilterPolicy,
+        RuntimeFilterProducer, RuntimeFilterProducerTarget,
     };
 
     let left_fragment = FragmentId::new(40);
@@ -375,50 +355,21 @@ pub(super) fn finish_ordered_join_build_filter_plan() -> PhysicalPlan {
         )
         .unwrap();
 
-    let witness = RuntimeFilterWitnessId::new(40);
-    let equality = RuntimeFilterEqualityWitnessId::new(40);
     let filter = RuntimeFilter {
         id: filter_id,
-        kind: RuntimeFilterKind::MinMax,
-        domain: RuntimeFilterDomain::Ordered {
-            key: RuntimeFilterOrderKey {
-                ty: ty.clone(),
-                direction: SortDirection::Ascending,
-                null_ordering: NullOrdering::Last,
-            },
-            inclusive: true,
-            comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
+        domain: RuntimeFilterDomain::Membership {
+            ty: ty.clone(),
+            null_semantics: novarocks_physical_plan::RuntimeFilterNullSemantics::NeverMatches,
         },
-        lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-        reduction: RuntimeFilterReduction::UnionOrderedHull,
-        availability_coverage: test_runtime_filter_coverage(witness),
-        terminal_coverage: test_runtime_filter_coverage(witness),
-        equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
-            id: equality,
-            fragment: join_fragment,
-            join,
-            key_ordinal: 0,
-            domain_side: JoinSide::Right,
-        }]),
-        producers: Box::from([RuntimeFilterProducer {
-            witness,
+        producer: RuntimeFilterProducer {
             endpoint: novarocks_physical_plan::RuntimeFilterEndpoint {
                 fragment: join_fragment,
                 node: join,
                 values: Box::from([right_value]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-            contribution_kinds: Box::from([
-                RuntimeFilterContributionKind::FinalOrderedHullShard,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            completion: RuntimeFilterCompletion::FencedCommittedDomain,
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::from([right_edge]),
-                non_build_edges: Box::from([left_edge]),
-            },
-            target: RuntimeFilterProducerTarget::JoinBuildKey { equality },
-        }]),
+            target: RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 },
+        },
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: novarocks_physical_plan::RuntimeFilterEndpoint {
                 fragment: join_fragment,
@@ -427,17 +378,15 @@ pub(super) fn finish_ordered_join_build_filter_plan() -> PhysicalPlan {
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 },
             capabilities: Box::from([
-                RuntimeFilterArtifactCapability::OrderedRange,
+                RuntimeFilterArtifactCapability::Membership,
                 RuntimeFilterArtifactCapability::EmptyDomain,
             ]),
             activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: RuntimeFilterConsumerTarget::JoinProbeKey { equality },
+            target: RuntimeFilterConsumerTarget::JoinProbeKey,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 1024,
-            deadline_ms: 100,
-            max_retries: 1,
         },
     };
 

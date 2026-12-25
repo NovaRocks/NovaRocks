@@ -1930,9 +1930,7 @@ mod tests {
             .unwrap_or_else(|(error, _access)| panic!("freeze the original root purpose: {error}"));
         let encoded = crate::query_execution::physical_encoding::encode_completed_plan_for_test(
             paired,
-            &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
-                novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-            ),
+            &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(),
             None,
             &novarocks_sql::compiler::SqlCompileControl::unbounded(),
         )

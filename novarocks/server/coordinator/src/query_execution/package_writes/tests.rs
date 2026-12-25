@@ -556,7 +556,6 @@ fn insert_values_plan_writing(written: u32, sealed: &[u32]) -> (p::PhysicalPlan,
 /// Explicit package extraction bounds for write fixtures.
 fn admission() -> p::FragmentPackageAdmission {
     p::FragmentPackageAdmission {
-        plan_limits: p::PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: p::PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,
@@ -594,9 +593,7 @@ pub(crate) fn frozen_write_fragments() -> (
             let artifact = crate::rpc::fragment_encoder::frozen::FragmentArtifact::freeze_package(
                 &package,
                 plan.edges(),
-                &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
-                    novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-                ),
+                &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(),
                 &control,
             )
             .expect("production frozen writer facts");
@@ -667,9 +664,7 @@ fn the_sealing_session_authors_the_written_recipe_the_package_carries() {
         let frozen = crate::rpc::fragment_encoder::frozen::FragmentArtifact::freeze_package(
             package,
             plan.edges(),
-            &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
-                novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-            ),
+            &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(),
             &control,
         )
         .expect("freeze the same checked write package");

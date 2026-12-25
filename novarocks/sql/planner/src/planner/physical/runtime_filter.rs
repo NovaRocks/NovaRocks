@@ -32,7 +32,6 @@ pub(crate) struct RuntimeFilterBuildIntent {
     pub build_expr: TypedExpr,
     pub probe_expr: TypedExpr,
     pub expr_order: usize,
-    pub execution_mode: JoinExecutionMode,
     pub null_semantics: NullSemantics,
 }
 

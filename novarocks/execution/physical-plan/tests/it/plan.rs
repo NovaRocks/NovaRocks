@@ -403,7 +403,7 @@ fn complete_plan_preserves_repeated_result_occurrences_and_exact_cuts() {
         &[destination_value, destination_value]
     );
 
-    validate_plan_with_limits(&plan, PlanLimits::FROZEN).expect("valid under the frozen bounds");
+    validate_plan(&plan).expect("valid plan");
     let cuts = fragment_cuts(&plan, FragmentId::new(2)).unwrap();
     assert_eq!(cuts.inbound.len(), 1);
     let all_cuts = derive_fragment_cuts(&plan).unwrap();

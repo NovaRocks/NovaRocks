@@ -85,20 +85,17 @@ use {
         PositionShardAggregation, PositionShardInput, PositionShardOutput,
         ROOT_WRITE_RESULT_SCHEMA_REVISION, Relation, RelationField, RequiredInputs, ResultField,
         ResultPort, RowCountAssertion, RowCountAssertionSpec, RowMultiplicity, RuntimeFilter,
-        RuntimeFilterArtifactCapability, RuntimeFilterCompletion, RuntimeFilterConsumer,
-        RuntimeFilterConsumerActivation, RuntimeFilterConsumerTarget,
-        RuntimeFilterContributionKind, RuntimeFilterCoverage, RuntimeFilterCoverageNode,
-        RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterEqualityWitness,
-        RuntimeFilterEqualityWitnessId, RuntimeFilterId, RuntimeFilterKind, RuntimeFilterLifecycle,
+        RuntimeFilterArtifactCapability, RuntimeFilterConsumer, RuntimeFilterConsumerActivation,
+        RuntimeFilterConsumerTarget, RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterId,
         RuntimeFilterNullSemantics, RuntimeFilterOrderKey, RuntimeFilterPolicy,
-        RuntimeFilterProducer, RuntimeFilterProducerProgress, RuntimeFilterProducerTarget,
-        RuntimeFilterReduction, RuntimeFilterWitnessId, SetOperationKind, SortDirection, SortExpr,
-        SortMode, TableFunctionOutput, TopNPhase as ContractTopNPhase, ValidationErrorCategory,
-        ValidationErrors, ValueId, ValueOrigin, ValueType, WRITER_MULTIPLEX_SCHEMA_REVISION,
-        WindowBound as ContractWindowBound, WindowCallSpec, WindowFrame as ContractWindowFrame,
-        WindowFrameExclusion, WindowFrameUnits, WindowSpec, WriterAggregateCall, WriterDerivedKind,
-        WriterFinishSpec, WriterRelationField, WriterRelationFieldRole, WriterRelationSchema,
-        WriterStatisticsTarget, WriterTarget, WriterTargetField,
+        RuntimeFilterProducer, RuntimeFilterProducerTarget, SetOperationKind, SortDirection,
+        SortExpr, SortMode, TableFunctionOutput, TopNPhase as ContractTopNPhase,
+        ValidationErrorCategory, ValidationErrors, ValueId, ValueOrigin, ValueType,
+        WRITER_MULTIPLEX_SCHEMA_REVISION, WindowBound as ContractWindowBound, WindowCallSpec,
+        WindowFrame as ContractWindowFrame, WindowFrameExclusion, WindowFrameUnits, WindowSpec,
+        WriterAggregateCall, WriterDerivedKind, WriterFinishSpec, WriterRelationField,
+        WriterRelationFieldRole, WriterRelationSchema, WriterStatisticsTarget, WriterTarget,
+        WriterTargetField,
     },
 };
 
@@ -680,7 +677,6 @@ enum PendingRuntimeFilterBuild {
         node: NodeId,
         key_ordinal: u32,
         build_side: ContractJoinSide,
-        execution_mode: crate::planner::physical::JoinExecutionMode,
         build_value: ValueId,
         probe_value: ValueId,
         null_semantics: RuntimeFilterNullSemantics,
@@ -775,85 +771,6 @@ fn runtime_filter_id(id: i32) -> Result<RuntimeFilterId, ContractLoweringError> 
         })
 }
 
-fn all_of_runtime_filter_witness(witness: RuntimeFilterWitnessId) -> RuntimeFilterCoverage {
-    RuntimeFilterCoverage {
-        nodes: Box::from([
-            RuntimeFilterCoverageNode::Witness(witness),
-            RuntimeFilterCoverageNode::AllOf {
-                children: Box::from([0]),
-            },
-        ]),
-        root: 1,
-    }
-}
-
-fn leaf_runtime_filter_witness(witness: RuntimeFilterWitnessId) -> RuntimeFilterCoverage {
-    RuntimeFilterCoverage {
-        nodes: Box::from([RuntimeFilterCoverageNode::Witness(witness)]),
-        root: 0,
-    }
-}
-
-fn any_of_runtime_filter_witness(witness: RuntimeFilterWitnessId) -> RuntimeFilterCoverage {
-    RuntimeFilterCoverage {
-        nodes: Box::from([
-            RuntimeFilterCoverageNode::Witness(witness),
-            RuntimeFilterCoverageNode::AnyOf {
-                children: Box::from([0]),
-            },
-        ]),
-        root: 1,
-    }
-}
-
-fn join_runtime_filter_coverage(
-    witness: RuntimeFilterWitnessId,
-    execution_mode: crate::planner::physical::JoinExecutionMode,
-) -> RuntimeFilterCoverage {
-    match execution_mode {
-        crate::planner::physical::JoinExecutionMode::Broadcast => {
-            any_of_runtime_filter_witness(witness)
-        }
-        crate::planner::physical::JoinExecutionMode::Partitioned => {
-            all_of_runtime_filter_witness(witness)
-        }
-        crate::planner::physical::JoinExecutionMode::Colocate
-        | crate::planner::physical::JoinExecutionMode::Singleton => {
-            leaf_runtime_filter_witness(witness)
-        }
-    }
-}
-
-fn fragment_inbound_edges(fragment: &Fragment) -> BTreeSet<EdgeId> {
-    fragment
-        .nodes()
-        .values()
-        .filter_map(|node| match node.kind {
-            NodeKind::ExchangeSource { edge, .. } => Some(edge),
-            _ => None,
-        })
-        .collect()
-}
-
-fn subtree_inbound_edges(fragment: &Fragment, root: NodeId) -> BTreeSet<EdgeId> {
-    let mut edges = BTreeSet::new();
-    let mut pending = vec![root];
-    let mut visited = BTreeSet::new();
-    while let Some(node_id) = pending.pop() {
-        if !visited.insert(node_id) {
-            continue;
-        }
-        let Some(node) = fragment.nodes().get(&node_id) else {
-            continue;
-        };
-        if let NodeKind::ExchangeSource { edge, .. } = node.kind {
-            edges.insert(edge);
-        }
-        pending.extend(node.inputs.iter().copied());
-    }
-    edges
-}
-
 fn direct_expression_value(
     fragment: &Fragment,
     node: NodeId,
@@ -872,12 +789,9 @@ fn materialize_runtime_filter(
 ) -> Result<RuntimeFilter, ContractLoweringError> {
     let id = runtime_filter_id(legacy_id)?;
     let placement = runtime_filter_placement(legacy_id, build, probes)?;
-    let witness = RuntimeFilterWitnessId::new(id.get());
     let policy = RuntimeFilterPolicy {
         max_contribution_bytes: 1024,
         max_artifact_bytes: crate::planner::distributed::RUNTIME_FILTER_ARTIFACT_BYTES,
-        deadline_ms: 30_000,
-        max_retries: 3,
     };
     let invalid = |detail: String| ContractLoweringError::InvalidRuntimeFilter {
         id: legacy_id,
@@ -899,27 +813,13 @@ fn materialize_runtime_filter(
                 ));
             };
             let producer = &fragments[fragment];
-            let weighted_input = producer.nodes()[node].inputs[0];
-            let build_edges = subtree_inbound_edges(producer, weighted_input);
-            let non_build_edges = fragment_inbound_edges(producer)
-                .difference(&build_edges)
-                .copied()
-                .collect();
-            let coverage = all_of_runtime_filter_witness(witness);
             Ok(RuntimeFilter {
                 id,
-                kind: RuntimeFilterKind::InList,
                 domain: RuntimeFilterDomain::Membership {
                     ty: producer.values()[weighted].ty.clone(),
                     null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
                 },
-                lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-                reduction: RuntimeFilterReduction::SetUnion,
-                availability_coverage: coverage.clone(),
-                terminal_coverage: coverage,
-                equality_witnesses: Box::default(),
-                producers: Box::new([RuntimeFilterProducer {
-                    witness,
+                producer: RuntimeFilterProducer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: *fragment,
                         node: *node,
@@ -928,19 +828,10 @@ fn materialize_runtime_filter(
                     apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
                         input_ordinal: 0,
                     },
-                    contribution_kinds: Box::new([
-                        RuntimeFilterContributionKind::ValueDomainDelta,
-                        RuntimeFilterContributionKind::ProducerClosed,
-                    ]),
-                    completion: RuntimeFilterCompletion::ProducerClosed,
-                    progress: RuntimeFilterProducerProgress {
-                        build_edges: build_edges.into_iter().collect(),
-                        non_build_edges,
-                    },
                     target: RuntimeFilterProducerTarget::ContentDemand {
                         content_ordinal: *content_ordinal,
                     },
-                }]),
+                },
                 consumers: Box::new([RuntimeFilterConsumer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: target.fragment,
@@ -953,9 +844,7 @@ fn materialize_runtime_filter(
                         RuntimeFilterArtifactCapability::EmptyDomain,
                     ]),
                     activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-                    target: RuntimeFilterConsumerTarget::ContentDemandScanField {
-                        producer: witness,
-                    },
+                    target: RuntimeFilterConsumerTarget::ContentDemandScan,
                 }]),
                 policy,
             })
@@ -965,7 +854,6 @@ fn materialize_runtime_filter(
             node,
             key_ordinal,
             build_side,
-            execution_mode,
             build_value,
             probe_value,
             null_semantics,
@@ -973,18 +861,6 @@ fn materialize_runtime_filter(
             let producer_fragment = fragments
                 .get(fragment)
                 .ok_or_else(|| invalid("producer fragment is absent".to_string()))?;
-            let join = producer_fragment
-                .nodes()
-                .get(node)
-                .ok_or_else(|| invalid("producer join is absent".to_string()))?;
-            let build_root = join.inputs[usize::try_from(build_side.input_ordinal()).unwrap()];
-            let build_edges = subtree_inbound_edges(producer_fragment, build_root);
-            let non_build_edges = fragment_inbound_edges(producer_fragment)
-                .difference(&build_edges)
-                .copied()
-                .collect::<BTreeSet<_>>();
-            let equality = RuntimeFilterEqualityWitnessId::new(id.get());
-            let coverage = join_runtime_filter_coverage(witness, *execution_mode);
             let mut consumers = Vec::new();
             for consumer in &placement.consumers {
                 let PendingRuntimeFilterConsumerPlacement::Scan(probe) = consumer else {
@@ -1003,7 +879,7 @@ fn materialize_runtime_filter(
                         RuntimeFilterArtifactCapability::EmptyDomain,
                     ]),
                     activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-                    target: RuntimeFilterConsumerTarget::ScanField { equality },
+                    target: RuntimeFilterConsumerTarget::ScanField,
                 });
             }
             if placement.consumers.iter().any(|consumer| {
@@ -1023,7 +899,7 @@ fn materialize_runtime_filter(
                         RuntimeFilterArtifactCapability::EmptyDomain,
                     ]),
                     activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-                    target: RuntimeFilterConsumerTarget::JoinProbeKey { equality },
+                    target: RuntimeFilterConsumerTarget::JoinProbeKey,
                 });
             }
             let ty = producer_fragment
@@ -1034,24 +910,11 @@ fn materialize_runtime_filter(
                 .clone();
             Ok(RuntimeFilter {
                 id,
-                kind: RuntimeFilterKind::InList,
                 domain: RuntimeFilterDomain::Membership {
                     ty,
                     null_semantics: *null_semantics,
                 },
-                lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-                reduction: RuntimeFilterReduction::SetUnion,
-                availability_coverage: coverage.clone(),
-                terminal_coverage: coverage,
-                equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
-                    id: equality,
-                    fragment: *fragment,
-                    join: *node,
-                    key_ordinal: *key_ordinal,
-                    domain_side: *build_side,
-                }]),
-                producers: Box::from([RuntimeFilterProducer {
-                    witness,
+                producer: RuntimeFilterProducer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: *fragment,
                         node: *node,
@@ -1060,17 +923,10 @@ fn materialize_runtime_filter(
                     apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
                         input_ordinal: build_side.input_ordinal(),
                     },
-                    contribution_kinds: Box::from([
-                        RuntimeFilterContributionKind::ValueDomainDelta,
-                        RuntimeFilterContributionKind::ProducerClosed,
-                    ]),
-                    completion: RuntimeFilterCompletion::ProducerClosed,
-                    progress: RuntimeFilterProducerProgress {
-                        build_edges: build_edges.into_iter().collect(),
-                        non_build_edges: non_build_edges.into_iter().collect(),
+                    target: RuntimeFilterProducerTarget::JoinBuildKey {
+                        key_ordinal: *key_ordinal,
                     },
-                    target: RuntimeFilterProducerTarget::JoinBuildKey { equality },
-                }]),
+                },
                 consumers: consumers.into_boxed_slice(),
                 policy,
             })
@@ -1084,7 +940,6 @@ fn materialize_runtime_filter(
             direction,
             null_ordering,
         } => {
-            let coverage = leaf_runtime_filter_witness(witness);
             let producer_fragment = fragments
                 .get(fragment)
                 .ok_or_else(|| invalid("producer fragment is absent".to_string()))?;
@@ -1148,11 +1003,6 @@ fn materialize_runtime_filter(
                 ));
             }
             work.flush()?;
-            let input_root = *aggregate
-                .inputs
-                .first()
-                .ok_or_else(|| invalid("producer aggregate has no input".to_string()))?;
-            let input_edges = subtree_inbound_edges(producer_fragment, input_root);
             let mut consumers = Vec::new();
             for consumer in &placement.consumers {
                 let PendingRuntimeFilterConsumerPlacement::Scan(probe) = consumer else {
@@ -1170,9 +1020,7 @@ fn materialize_runtime_filter(
                     activation: RuntimeFilterConsumerActivation::NonBlockingLive {
                         late_apply: novarocks_physical_plan::LateApplyGranularity::Batch,
                     },
-                    target: RuntimeFilterConsumerTarget::AggregateTopNScanField {
-                        producer: witness,
-                    },
+                    target: RuntimeFilterConsumerTarget::AggregateTopNScan,
                 });
             }
             let ty = producer_fragment
@@ -1183,7 +1031,6 @@ fn materialize_runtime_filter(
                 .clone();
             Ok(RuntimeFilter {
                 id,
-                kind: RuntimeFilterKind::MinMax,
                 domain: RuntimeFilterDomain::Ordered {
                     key: RuntimeFilterOrderKey {
                         ty,
@@ -1193,13 +1040,7 @@ fn materialize_runtime_filter(
                     inclusive: true,
                     comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
                 },
-                lifecycle: RuntimeFilterLifecycle::MonotonicUpdates,
-                reduction: RuntimeFilterReduction::TightenOrderedBound,
-                availability_coverage: coverage.clone(),
-                terminal_coverage: coverage,
-                equality_witnesses: Box::default(),
-                producers: Box::from([RuntimeFilterProducer {
-                    witness,
+                producer: RuntimeFilterProducer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: *fragment,
                         node: *node,
@@ -1207,15 +1048,6 @@ fn materialize_runtime_filter(
                     },
                     apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
                         input_ordinal: 0,
-                    },
-                    contribution_kinds: Box::from([
-                        RuntimeFilterContributionKind::OrderedBoundUpdate,
-                        RuntimeFilterContributionKind::ProducerClosed,
-                    ]),
-                    completion: RuntimeFilterCompletion::ProducerClosed,
-                    progress: RuntimeFilterProducerProgress {
-                        build_edges: input_edges.into_iter().collect(),
-                        non_build_edges: Box::default(),
                     },
                     target: RuntimeFilterProducerTarget::AggregateTopNKey {
                         group_key_ordinal: *group_key_ordinal,
@@ -1227,7 +1059,7 @@ fn materialize_runtime_filter(
                         direction: *direction,
                         null_ordering: *null_ordering,
                     },
-                }]),
+                },
                 consumers: consumers.into_boxed_slice(),
                 policy,
             })
@@ -2000,14 +1832,8 @@ impl<'a> ContractLoweringVisitor<'a> {
                 let transferred = requests.remove(&fragment_id).unwrap_or_default();
                 let authored = self.seal_node_units(&mut builder, &parameters, transferred)?;
                 builder.set_input_completion(self.input_completion);
-                let fragment = builder.finish_structure(
-                    root,
-                    sink,
-                    dop_domain,
-                    novarocks_physical_plan::PlanLimits::FROZEN,
-                    self.control,
-                    placement,
-                )?;
+                let fragment =
+                    builder.finish_structure(root, sink, dop_domain, self.control, placement)?;
                 let fragment =
                     fragment.with_call_requests_observed(authored.relations, self.control)?;
                 node_effects.insert(fragment_id, authored.effects);
@@ -2219,7 +2045,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             })
             .collect::<Result<Vec<_>, _>>()?;
         if let Some(scope) = &self.required_repair {
-            filters.push(scope.materialize(fragments)?);
+            filters.push(scope.materialize()?);
         }
         // Resolve retained CTEs and optional filters with the required scope in the graph.
         for annotation in resolve_waits_observed(
@@ -5877,12 +5703,6 @@ impl<'a> ContractLoweringVisitor<'a> {
             if self.unstatable_runtime_filters.contains(&intent.filter_id) {
                 continue;
             }
-            if join.execution_mode != Some(intent.execution_mode) {
-                return Err(ContractLoweringError::InvalidRuntimeFilter {
-                    id: intent.filter_id,
-                    detail: "producer execution mode differs from the frozen join mode".to_string(),
-                });
-            }
             let key_ordinal = u32::try_from(intent.expr_order).map_err(|_| {
                 ContractLoweringError::InvalidRuntimeFilter {
                     id: intent.filter_id,
@@ -5929,7 +5749,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                 node,
                 key_ordinal,
                 build_side,
-                execution_mode: intent.execution_mode,
                 build_value,
                 probe_value,
                 null_semantics: match intent.null_semantics {

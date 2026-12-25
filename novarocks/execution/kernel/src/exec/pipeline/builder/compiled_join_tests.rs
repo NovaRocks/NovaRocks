@@ -42,7 +42,7 @@ use novarocks_physical_plan::{
     DeliveryRequirement, Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning,
     EdgeSource, ExprId, FragmentId, FragmentInputCompletion, FragmentPackage,
     FragmentPackageAdmission, FragmentSink, JoinDistribution, JoinKey, JoinKind, JoinSide,
-    NestLoopJoinDistribution, NodeId, NodeKind, PhysicalPlan, PlanLimits, PlanVersionId,
+    NestLoopJoinDistribution, NodeId, NodeKind, PhysicalPlan, PlanVersionId,
     PropertyProofProjectionLimits, ResultField, ResultPort, RowMultiplicity, ValueId, ValueOrigin,
     extract_fragment_packages,
 };
@@ -322,7 +322,6 @@ fn literal_rows(rows: &[Row]) -> Vec<Vec<novarocks_functions::ConstantValue>> {
 fn admission() -> FragmentPackageAdmission {
     // Explicit small-fixture invoice and independent projection ceilings.
     FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,

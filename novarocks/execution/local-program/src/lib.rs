@@ -93,12 +93,12 @@ pub use resolved_calls::*;
 pub use runtime_filter::{
     AggregateTopNFilters, FilterConsumerActivation, FilterLateApplyGranularity,
     FilterMembershipSchema, FilterMembershipSchemaError, FilterNullOrder, FilterNullSemantics,
-    FilterOrderKey, FilterOrderKeys, FilterProducerKind, FilterReduction, FilterSortDirection,
-    ScanFilterConsumers, StaticFilterConsumer, StaticFilterContract, StaticFilterError,
-    StaticFilterProducer, encode_filter_key_type, is_aggregate_topn_key_carrier,
-    is_aggregate_topn_key_type, is_filter_key_type, is_ordered_filter_flat_payload_type,
-    is_semantic_filter_key_type, single_key_ordered_filter_digests_observed,
-    temporal_order_key_type_bytes, visit_filter_key_type, visit_ordered_filter_key_type,
+    FilterOrderKey, FilterOrderKeys, FilterProducerKind, FilterSortDirection, ScanFilterConsumers,
+    StaticFilterConsumer, StaticFilterContract, StaticFilterError, StaticFilterProducer,
+    encode_filter_key_type, is_aggregate_topn_key_carrier, is_aggregate_topn_key_type,
+    is_filter_key_type, is_ordered_filter_flat_payload_type, is_semantic_filter_key_type,
+    single_key_ordered_filter_digests_observed, temporal_order_key_type_bytes,
+    visit_filter_key_type, visit_ordered_filter_key_type,
 };
 pub use sink::{
     ProgramOutputRole, SinkCompileError, StaticMulticastInput, StaticRetainedOutput,

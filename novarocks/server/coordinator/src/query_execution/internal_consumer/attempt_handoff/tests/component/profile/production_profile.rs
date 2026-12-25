@@ -415,9 +415,7 @@ async fn run_original(scenario: Scenario) {
         }
     })
     .await;
-    let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
-        novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-    );
+    let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test();
     let (description, plan, encoded) = if distributed {
         distributed::description(&carrier)
     } else {
@@ -480,7 +478,6 @@ async fn run_original(scenario: Scenario) {
         topology.clone(),
         original.data.clone(),
         original.bootstrap.process.clone(),
-        NonZeroUsize::MIN,
         novarocks_attempt::config::TaskUpdateRetryPolicy::default(),
         Duration::from_millis(1),
         Arc::new(CoordinatorLifecycleDiagnostics::default()),

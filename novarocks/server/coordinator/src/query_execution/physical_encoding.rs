@@ -659,7 +659,6 @@ fn encode_static_packages(
         &candidate,
         encodings,
         &writes,
-        carrier.plan_limits(),
         control,
         |package| -> Result<_, novarocks_plan_codec::PhysicalEncodeError> {
             let mut work = CompileCheckpoints::try_new(control, CompilePhase::Encode)?;
@@ -1313,7 +1312,6 @@ mod tests {
             completed.candidate(),
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &test_package_admission(),
             &control,
         )
         .unwrap_or_else(|error| panic!("{sql}: checked v2 packages: {error}"));
@@ -1544,22 +1542,9 @@ mod tests {
         }
     }
 
-    /// Explicit package extraction bounds for component fixtures.
-    fn test_package_admission() -> novarocks_physical_plan::FragmentPackageAdmission {
-        novarocks_physical_plan::FragmentPackageAdmission {
-            plan_limits: novarocks_physical_plan::PlanLimits::FROZEN,
-            source_retained_bytes: 64 << 20,
-            property_projection_limits: novarocks_physical_plan::PropertyProofProjectionLimits {
-                max_request_bytes: 16 << 20,
-                max_coexisting_bytes: 256 << 20,
-                max_projection_work: 16 << 20,
-            },
-        }
-    }
-
     /// The compiled package carrier under test sizing.
     fn compiled_carrier() -> CompiledPackageCarrier {
-        CompiledPackageCarrier::for_test(test_package_admission())
+        CompiledPackageCarrier::for_test()
     }
 
     /// Complete one table-free statement with the production Coordinator
@@ -2174,8 +2159,7 @@ mod tests {
     #[test]
     fn wide_statistics_source_freezes_with_production_limits() {
         use novarocks_plan_codec::physical_package_v2::{
-            CONSTANT_POLICY_FIXTURE, PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits,
-            decode_fragment_package,
+            CONSTANT_POLICY_FIXTURE, PackageDecodeLimits, decode_fragment_package,
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 
@@ -2229,7 +2213,6 @@ mod tests {
             completed.candidate(),
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &PACKAGE_ADMISSION_FIXTURE,
             &control,
         )
         .unwrap_or_else(|error| panic!("wide statistics source package freeze: {error:#?}"));
@@ -2249,7 +2232,7 @@ mod tests {
     fn completed_values_receiver_refusal_freezes_no_artifact_and_keeps_its_cause() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
         use novarocks_plan_codec::physical_package_v2::{
-            PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits, encode_fragment_package,
+            PackageDecodeLimits, encode_fragment_package,
         };
         use novarocks_plan_codec::resource_preflight_v2::{
             FragmentDecodeResourceModel, ResourceModelError,
@@ -2264,7 +2247,6 @@ mod tests {
             completed.candidate(),
             &BTreeMap::new(),
             &BTreeMap::new(),
-            PACKAGE_ADMISSION_FIXTURE.plan_limits,
             &control,
         )
         .unwrap();
@@ -2283,8 +2265,7 @@ mod tests {
         receiver.max_field_occurrences = usage.field_occurrences.checked_sub(1).unwrap();
         let expected = model.preflight(&bytes, receiver, &control).unwrap_err();
         assert!(matches!(expected, ResourceModelError::Limit(_)));
-        let carrier =
-            CompiledPackageCarrier::new(PACKAGE_ADMISSION_FIXTURE.plan_limits, model, receiver);
+        let carrier = CompiledPackageCarrier::new(model, receiver);
         struct TailRefusal {
             decoded: std::sync::atomic::AtomicBool,
         }
@@ -2384,8 +2365,7 @@ mod tests {
     #[test]
     fn original_information_schema_scale_values_freeze_under_the_production_receiver() {
         use novarocks_plan_codec::physical_package_v2::{
-            CONSTANT_POLICY_FIXTURE, PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits,
-            decode_fragment_package,
+            CONSTANT_POLICY_FIXTURE, PackageDecodeLimits, decode_fragment_package,
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         let rows = (0..32)
@@ -2440,16 +2420,12 @@ mod tests {
             completed.candidate(),
             &BTreeMap::new(),
             &BTreeMap::new(),
-            PACKAGE_ADMISSION_FIXTURE.plan_limits,
             &control,
         )
         .unwrap();
         let model = Arc::new(FragmentDecodeResourceModel::try_new(&control).unwrap());
-        let carrier = CompiledPackageCarrier::new(
-            PACKAGE_ADMISSION_FIXTURE.plan_limits,
-            Arc::clone(&model),
-            PackageDecodeLimits::FROZEN.wire,
-        );
+        let carrier =
+            CompiledPackageCarrier::new(Arc::clone(&model), PackageDecodeLimits::FROZEN.wire);
         assert!(packages.values().any(|package| {
             package
                 .fragment()
@@ -2479,8 +2455,7 @@ mod tests {
         use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
         use novarocks_failure_types::{FailureClass, FailureProjection};
         use novarocks_plan_codec::physical_package_v2::{
-            CONSTANT_POLICY_FIXTURE, PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits,
-            decode_fragment_package,
+            CONSTANT_POLICY_FIXTURE, PackageDecodeLimits, decode_fragment_package,
         };
         use novarocks_plan_codec::resource_preflight_v2::{
             FragmentDecodeResourceModel, ResourceModelError,
@@ -2550,16 +2525,12 @@ mod tests {
             completed.candidate(),
             &BTreeMap::new(),
             &BTreeMap::new(),
-            PACKAGE_ADMISSION_FIXTURE.plan_limits,
             &control,
         )
         .unwrap();
         let model = Arc::new(FragmentDecodeResourceModel::try_new(&control).unwrap());
-        let carrier = CompiledPackageCarrier::new(
-            PACKAGE_ADMISSION_FIXTURE.plan_limits,
-            Arc::clone(&model),
-            PackageDecodeLimits::FROZEN.wire,
-        );
+        let carrier =
+            CompiledPackageCarrier::new(Arc::clone(&model), PackageDecodeLimits::FROZEN.wire);
         let mut values_nodes = 0;
         let mut expression_positions = 0;
         for package in packages.values() {
@@ -2599,11 +2570,7 @@ mod tests {
                 let mut receiver = PackageDecodeLimits::FROZEN.wire;
                 receiver.max_field_occurrences =
                     production.usage.field_occurrences.checked_sub(1).unwrap();
-                let limited_carrier = CompiledPackageCarrier::new(
-                    PACKAGE_ADMISSION_FIXTURE.plan_limits,
-                    Arc::clone(&model),
-                    receiver,
-                );
+                let limited_carrier = CompiledPackageCarrier::new(Arc::clone(&model), receiver);
                 let original = model
                     .preflight(&bytes, receiver, &control)
                     .expect_err("the explicit caller field limit must reject the full package");
@@ -2839,7 +2806,7 @@ mod tests {
         };
         use novarocks_connector_types::{ConnectorWriteBinding, ConnectorWriteRecipeDraft};
         use novarocks_plan_codec::physical_package_v2::{
-            PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits, decode_fragment_package,
+            PackageDecodeLimits, decode_fragment_package,
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         use novarocks_scalar_types::FunctionValueType;
@@ -2894,7 +2861,6 @@ mod tests {
             &candidate,
             &BTreeMap::new(),
             &BTreeMap::from([(ordinal, recipe)]),
-            PACKAGE_ADMISSION_FIXTURE.plan_limits,
             &control,
         )
         .unwrap_or_else(|error| panic!("wide INSERT checked package extraction: {error:#?}"));
@@ -2941,7 +2907,7 @@ mod tests {
         for (id, package) in &packages {
             let bytes = crate::query_execution::package_freeze::encode_checked_package(
                 package,
-                &CompiledPackageCarrier::for_test(PACKAGE_ADMISSION_FIXTURE),
+                &CompiledPackageCarrier::for_test(),
                 &control,
             )
             .unwrap_or_else(|error| panic!("wide INSERT fragment {id:?} encode: {error:#?}"));

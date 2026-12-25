@@ -32,7 +32,7 @@ fn structure_stage_consumes_sealed_effects_without_legacy_intrinsic_authority() 
         .unwrap()
         .intrinsic_row_error = FunctionIntrinsicRowError::NotRowEvaluated;
     let make = || builder_with_unit(function_unit(function.clone()).unwrap());
-    finish(make(), 0, PlanLimits::FROZEN, &Control::default()).unwrap();
+    finish(make(), 0, &Control::default()).unwrap();
     make()
         .finish_fixture_definition(
             NodeId::new(0),
@@ -190,7 +190,7 @@ fn exact_signature_keeps_full_types_and_sealed_calls_supply_effect_authority() {
     );
     assert!(exact.legacy_metadata.is_none());
     let make = || builder_with_unit(function_unit(exact.clone()).unwrap());
-    finish(make(), 0, PlanLimits::FROZEN, &Control::default()).unwrap();
+    finish(make(), 0, &Control::default()).unwrap();
     make()
         .finish_fixture_definition(
             NodeId::new(0),

@@ -24,7 +24,6 @@ mod graph;
 mod index;
 mod io_cuts;
 mod limit;
-mod limits;
 mod node;
 mod node_units;
 mod package;
@@ -41,7 +40,6 @@ pub(crate) use expr::*;
 pub(crate) use graph::*;
 pub(crate) use index::*;
 pub use io_cuts::*;
-pub use limits::*;
 pub(crate) use node::*;
 use node_units::validate_node_unit_in;
 pub(crate) use package::*;
@@ -64,10 +62,7 @@ use crate::{
 
 // Guard rails, not operational bounds: these fence off values no
 // legitimate plan produces. Counting them as structural protection would
-// overstate what is actually bounded. Real bounds live in `PlanLimits`.
-pub const MAX_RUNTIME_FILTER_ARTIFACT_BYTES: u64 = 1 << 30;
-pub const MAX_RUNTIME_FILTER_DEADLINE_MS: u64 = 86_400_000;
-pub const MAX_RUNTIME_FILTER_RETRIES: u32 = 100;
+// overstate what is actually bounded.
 pub const MAX_ARTIFACT_REFERENCE_BYTES: u32 = 16 * 1024 * 1024;
 pub const MAX_PARTITION_COUNT: u32 = 1 << 20;
 pub const MAX_PIPELINE_DOP: u32 = 1 << 20;
@@ -108,9 +103,8 @@ pub(crate) fn validate_fragment_definition(fragment: &Fragment) -> Result<(), Va
 /// that resource walk after the array has been installed.
 pub(crate) fn validate_fragment_construction_after_admission(
     fragment: &Fragment,
-    limits: PlanLimits,
 ) -> Result<(), ValidationErrors> {
-    let mut errors = ValidationContext::for_construction(limits);
+    let mut errors = ValidationContext::for_construction();
     validate_fragment_structure_into(fragment, &mut errors);
     validate_fragment_partition_identities(fragment, &FragmentCuts::default(), &mut errors);
     if errors.is_empty() {
@@ -124,14 +118,13 @@ pub(crate) fn validate_fragment_construction_after_admission(
 /// counter and meter. Other expression/type/diagnostic owners remain separate.
 pub(crate) fn validate_fragment_construction_after_admission_in(
     fragment: &Fragment,
-    limits: PlanLimits,
     resources: &mut novarocks_scalar_types::ControlResourceCounter,
     admit: &mut dyn FnMut(
         &novarocks_scalar_types::ControlOwnedResourceFacts,
     ) -> Result<(), novarocks_scalar_types::CompileControlError>,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), FragmentPropertyError> {
-    let mut errors = ValidationContext::for_construction(limits);
+    let mut errors = ValidationContext::for_construction();
     validate_fragment_structure_into_in(fragment, &mut errors, resources, admit, work)?;
     validate_fragment_partition_identities(fragment, &FragmentCuts::default(), &mut errors);
     if errors.is_empty() {
@@ -144,19 +137,8 @@ pub(crate) fn validate_fragment_construction_after_admission_in(
 }
 
 pub fn validate_plan(plan: &PhysicalPlan) -> Result<(), ValidationErrors> {
-    validate_plan_with_limits(plan, PlanLimits::FROZEN)
-}
-
-/// Validates against caller-supplied bounds.
-///
-/// A refused plan is a user-visible refusal, so the bounds that produce one
-/// are a deployment decision rather than a property of this build.
-pub fn validate_plan_with_limits(
-    plan: &PhysicalPlan,
-    limits: PlanLimits,
-) -> Result<(), ValidationErrors> {
     let mut work = plain_validation_work();
-    match validate_plan_with_limits_in(plan, limits, &mut work) {
+    match validate_plan_in(plan, &mut work) {
         Ok(()) => work
             .finish()
             .map_err(|_| unreachable!("plain validation control cannot refuse")),
@@ -185,12 +167,11 @@ impl novarocks_scalar_types::PureCompileControl for PlainValidationControl {
         Ok(())
     }
 }
-pub(crate) fn validate_plan_with_limits_in(
+pub(crate) fn validate_plan_in(
     plan: &PhysicalPlan,
-    limits: PlanLimits,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::PlanConstructionError> {
-    validate_plan_structure_in(plan, limits, CallValidation::Plain, work)
+    validate_plan_structure_in(plan, CallValidation::Plain, work)
 }
 
 #[derive(Clone, Copy)]
@@ -202,11 +183,10 @@ pub(crate) enum CallValidation {
 
 pub(crate) fn validate_plan_structure_in(
     plan: &PhysicalPlan,
-    limits: PlanLimits,
     calls: CallValidation,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::PlanConstructionError> {
-    let mut errors = ValidationContext::with_limits(limits);
+    let mut errors = ValidationContext::new();
     validate_plan_types(plan, &mut errors);
     if !errors.is_empty() {
         return Err(ValidationErrors::from_collector(errors).into());

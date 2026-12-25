@@ -226,13 +226,10 @@ impl AggregateTopNProducerSessionFactory {
             .map_err(|_| KernelFailure::ResourceExhausted)?;
         for producer in producers {
             control.checkpoint(1)?;
-            if producer.kind() != novarocks_local_program::FilterProducerKind::OrderedBound
-                || producer.reduction()
-                    != novarocks_local_program::FilterReduction::TightenOrderedBound
-            {
+            if producer.kind() != novarocks_local_program::FilterProducerKind::OrderedBound {
                 return Err(execution::RuntimeFilterContractViolation::new(
                     execution::RuntimeFilterContractViolationKind::ContractMismatch,
-                    "compiled aggregate TopN requires an ordered-bound tightening producer",
+                    "compiled aggregate TopN requires an ordered-bound producer",
                 )
                 .into());
             }
@@ -958,21 +955,6 @@ pub(crate) mod tests {
                 "recording producer session has no subscriptions",
             ))
         }
-
-        fn open_final_domain_completion(
-            &self,
-            _: execution::RuntimeFilterFinalDomainOpenRequest,
-        ) -> Result<
-            execution::RuntimeFilterBindOutcome<
-                execution::SharedRuntimeFilterFinalDomainCompletion,
-            >,
-            execution::RuntimeFilterContractViolation,
-        > {
-            Err(execution::RuntimeFilterContractViolation::new(
-                execution::RuntimeFilterContractViolationKind::UnauthorizedBinding,
-                "recording producer session has no final-domain completion",
-            ))
-        }
     }
 
     fn recording_session(state: Arc<RecordingState>) -> execution::RuntimeFilterSessionRef {
@@ -1440,14 +1422,8 @@ pub(crate) mod tests {
         };
         FixtureSpec {
             limit: NonZeroU32::new(1).unwrap(),
-            producer: StaticFilterProducer::try_new(
-                binding_id,
-                binding_id + 100,
-                FilterProducerKind::OrderedBound,
-                contract,
-                FilterReduction::TightenOrderedBound,
-            )
-            .unwrap(),
+            producer: StaticFilterProducer::try_new(binding_id, binding_id + 100, contract)
+                .unwrap(),
         }
     }
     pub(crate) fn recording_topn_factory(

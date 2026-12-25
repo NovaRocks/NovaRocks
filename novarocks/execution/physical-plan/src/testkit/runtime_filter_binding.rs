@@ -27,9 +27,9 @@ pub const BROADCAST_FILTER: u32 = 410;
 pub const BROADCAST_FRAGMENT: u32 = 412;
 
 /// One checked plan with both endpoint placements. Filter 101 is produced at
-/// a join in fragment 101 and consumed by a scan in fragment 900; filter 410
-/// is produced and consumed at one broadcast join in fragment 412. Fragments
-/// 410 and 411 attach nothing.
+/// a partitioned join in fragment 101 and consumed by a scan in fragment 900;
+/// filter 410 is produced and consumed at one broadcast join in fragment 412.
+/// Fragments 410, 411 and 901 attach nothing.
 pub fn numbered_plan() -> PhysicalPlan {
     let mut fixture_constants = crate::testkit::constant_fixture::ConstantFixture::new();
     let (partitioned, scan_fragment, join_fragment) =
@@ -114,15 +114,13 @@ pub fn legacy_v1_numbering(physical: &PhysicalPlan) -> Result<Vec<RuntimeFilterB
                     filter_id.get()
                 )
             })?;
-            for (index, producer) in filter.producers.iter().enumerate() {
-                if producer.endpoint.fragment == fragment.id() {
-                    mint(
-                        filter.id,
-                        fragment.id(),
-                        producer.endpoint.node,
-                        RuntimeFilterBindingRole::Producer(index),
-                    )?;
-                }
+            if filter.producer.endpoint.fragment == fragment.id() {
+                mint(
+                    filter.id,
+                    fragment.id(),
+                    filter.producer.endpoint.node,
+                    RuntimeFilterBindingRole::Producer,
+                )?;
             }
             for (index, consumer) in filter.consumers.iter().enumerate() {
                 if consumer.endpoint.fragment == fragment.id() {

@@ -5,21 +5,20 @@
 //! produces immutable Backend publication candidates.
 
 use std::cmp::Ordering;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 
 use novarocks_execution::runtime_filter::{
     LogicalVersion, ProducerSequence, RuntimeFilterContribution as EncodedContribution,
-    RuntimeFilterExecutionContract, RuntimeFilterProducerKind, RuntimeFilterReduction,
+    RuntimeFilterExecutionContract,
     contribution::{
         MembershipValues, OrderedTuple, RuntimeFilterContribution as TypedContribution,
-        TopKSummary, ValueDomainDelta,
     },
     feedback_domain::RuntimeFilterFeedbackDomain,
 };
 
 use super::{
     BackendInstallPolicy, BackendInstallPolicyError, BackendProducerStreamIdentity,
-    BackendReducedLogicalSnapshot, MembershipReducer, ReducerError,
+    BackendReducedLogicalSnapshot, ReducerError,
     reducer::{BoundedMembershipReducer, PreparedMembership, expanded_capacity},
 };
 
@@ -53,6 +52,8 @@ pub enum BackendReductionStateError {
 struct StreamReplay {
     highest: Option<ProducerSequence>,
     digest: Option<[u8; 32]>,
+    /// Batches accepted once each. Replayed and rejected batches do not count.
+    accepted: u64,
 }
 
 impl StreamReplay {
@@ -64,6 +65,7 @@ impl StreamReplay {
         let Some(highest) = self.highest else {
             self.highest = Some(sequence);
             self.digest = Some(digest);
+            self.accepted += 1;
             return Ok(None);
         };
         if sequence < highest {
@@ -78,6 +80,7 @@ impl StreamReplay {
         }
         self.highest = Some(sequence);
         self.digest = Some(digest);
+        self.accepted += 1;
         Ok(None)
     }
 }
@@ -88,40 +91,33 @@ impl StreamReplay {
 pub struct BackendReductionState {
     policy: BackendInstallPolicy,
     streams: HashMap<BackendProducerStreamIdentity, StreamReplay>,
-    membership: Option<MembershipReducer>,
-    bounded_membership: Option<BoundedMembershipReducer>,
-    ordered: Option<OrderedTuple>,
-    topk: BTreeMap<BackendProducerStreamIdentity, TopKSummary>,
+    reducer: ChannelReducer,
     version: Option<LogicalVersion>,
+}
+
+/// The filter's domain decides how its contributions combine.
+enum ChannelReducer {
+    Membership(Box<BoundedMembershipReducer>),
+    /// The tightest bound accepted so far.
+    Ordered(Option<OrderedTuple>),
 }
 
 pub(super) struct PreparedReduction {
     apply: BackendReductionApply,
     replay: Option<(BackendProducerStreamIdentity, StreamReplay)>,
     replay_growth: Option<HashMap<BackendProducerStreamIdentity, StreamReplay>>,
-    membership: Option<ValueDomainDelta>,
-    bounded_membership: Option<PreparedMembership>,
-    ordered: Option<OrderedTuple>,
-    topk: Option<BTreeMap<BackendProducerStreamIdentity, TopKSummary>>,
-    snapshot: Option<BackendReducedLogicalSnapshot>,
+    change: Option<PreparedChange>,
 }
 
-impl PreparedReduction {
-    fn new(apply: BackendReductionApply) -> Self {
-        Self {
-            apply,
-            replay: None,
-            replay_growth: None,
-            membership: None,
-            bounded_membership: None,
-            ordered: None,
-            topk: None,
-            snapshot: None,
-        }
-    }
+enum PreparedChange {
+    Membership(PreparedMembership),
+    Ordered {
+        bound: OrderedTuple,
+        snapshot: BackendReducedLogicalSnapshot,
+    },
 }
 
-/// One immutable conclusion at the original CompleteOnce coverage point.
+/// What a membership filter holds once every producer it needs has closed.
 pub(super) struct BoundedMembershipCompletion {
     pub(super) artifact: Option<BackendReducedLogicalSnapshot>,
     pub(super) artifact_over_limit: bool,
@@ -129,70 +125,46 @@ pub(super) struct BoundedMembershipCompletion {
 }
 
 impl BackendReductionState {
-    pub fn new(policy: BackendInstallPolicy) -> Result<Self, BackendReductionStateError> {
-        let membership = match policy.producer().contract() {
-            RuntimeFilterExecutionContract::Membership(schema) => Some(
-                MembershipReducer::try_new(schema.data_type().clone(), schema.null_semantics())
-                    .map_err(BackendReductionStateError::Reducer)?,
-            ),
-            RuntimeFilterExecutionContract::Ordered(_) => None,
+    /// `limits` bound the retained keys of a membership filter. An ordered
+    /// filter retains one bound and has no use for them.
+    pub(super) fn new(
+        policy: BackendInstallPolicy,
+        limits: BoundedMembershipLimits,
+    ) -> Result<Self, BackendReductionStateError> {
+        let reducer = match policy.producer().contract() {
+            RuntimeFilterExecutionContract::Membership(schema) => {
+                ChannelReducer::Membership(Box::new(
+                    BoundedMembershipReducer::new(schema.clone(), limits)
+                        .map_err(BackendReductionStateError::Reducer)?,
+                ))
+            }
+            RuntimeFilterExecutionContract::Ordered(_) => ChannelReducer::Ordered(None),
         };
         Ok(Self {
             policy,
             streams: HashMap::new(),
-            membership,
-            bounded_membership: None,
-            ordered: None,
-            topk: BTreeMap::new(),
+            reducer,
             version: None,
         })
     }
 
-    pub(super) fn enable_bounded_membership(
-        &mut self,
-        limits: BoundedMembershipLimits,
-    ) -> Result<(), BackendReductionStateError> {
-        let (
-            RuntimeFilterProducerKind::Membership,
-            RuntimeFilterReduction::SetUnion,
-            RuntimeFilterExecutionContract::Membership(schema),
-        ) = (
-            self.policy.producer().kind(),
-            self.policy.producer().reduction(),
-            self.policy.producer().contract(),
-        )
-        else {
-            return Err(BackendReductionStateError::Reducer(
-                ReducerError::TypeMismatch,
-            ));
-        };
-        let bounded = BoundedMembershipReducer::new(schema.clone(), limits)
-            .map_err(BackendReductionStateError::Reducer)?;
-        self.membership = None;
-        self.bounded_membership = Some(bounded);
-        Ok(())
-    }
-
-    pub(super) const fn is_bounded_membership(&self) -> bool {
-        self.bounded_membership.is_some()
+    pub(super) fn accepted_batches(&self, stream: &BackendProducerStreamIdentity) -> u64 {
+        self.streams.get(stream).map_or(0, |replay| replay.accepted)
     }
 
     pub(super) fn bounded_membership_sealed(&self) -> bool {
-        self.bounded_membership
-            .as_ref()
-            .is_some_and(BoundedMembershipReducer::sealed)
+        matches!(&self.reducer, ChannelReducer::Membership(reducer) if reducer.sealed())
     }
 
     pub(super) fn prepare_bounded_completion(
         &self,
         exact_empty_membership: bool,
     ) -> Result<Option<BoundedMembershipCompletion>, BackendReductionStateError> {
-        let reducer =
-            self.bounded_membership
-                .as_ref()
-                .ok_or(BackendReductionStateError::Reducer(
-                    ReducerError::TypeMismatch,
-                ))?;
+        let ChannelReducer::Membership(reducer) = &self.reducer else {
+            return Err(BackendReductionStateError::Reducer(
+                ReducerError::TypeMismatch,
+            ));
+        };
         Ok(reducer
             .prepare_completion(exact_empty_membership)
             .map(|completion| BoundedMembershipCompletion {
@@ -209,10 +181,10 @@ impl BackendReductionState {
     }
 
     pub(super) fn publish_bounded_completion(&mut self) {
-        self.bounded_membership
-            .as_mut()
-            .expect("only the bounded reducer seals a bounded completion")
-            .publish_completion();
+        let ChannelReducer::Membership(reducer) = &mut self.reducer else {
+            unreachable!("a prepared completion belongs to a membership filter")
+        };
+        reducer.publish_completion();
     }
 
     #[allow(
@@ -223,49 +195,17 @@ impl BackendReductionState {
         &self.policy
     }
 
+    /// The tightest bound of an ordered filter. A membership filter is usable
+    /// only as a whole, through its completion.
     pub fn latest_snapshot(&self) -> Option<BackendReducedLogicalSnapshot> {
-        if self.is_bounded_membership() {
+        let ChannelReducer::Ordered(bound) = &self.reducer else {
             return None;
-        }
-        let version = self.version?;
-        match self.policy.producer().contract() {
-            RuntimeFilterExecutionContract::Membership(_) => {
-                Some(BackendReducedLogicalSnapshot::membership(
-                    self.policy.channel().channel_id(),
-                    version,
-                    self.membership
-                        .as_ref()
-                        .expect("membership contract owns reducer")
-                        .domain()
-                        .clone(),
-                ))
-            }
-            RuntimeFilterExecutionContract::Ordered(_) => {
-                Some(BackendReducedLogicalSnapshot::ordered_bound(
-                    self.policy.channel().channel_id(),
-                    version,
-                    self.ordered.clone()?,
-                ))
-            }
-        }
-    }
-
-    /// The initial reducer domain is known only after the authorized demand's
-    /// entire producer coverage closes successfully.
-    pub(super) fn completed_membership_snapshot(
-        &self,
-        empty_content_demand: bool,
-    ) -> Option<BackendReducedLogicalSnapshot> {
-        self.latest_snapshot().or_else(|| {
-            if !empty_content_demand {
-                return None;
-            }
-            Some(BackendReducedLogicalSnapshot::membership(
-                self.policy.channel().channel_id(),
-                LogicalVersion::FIRST,
-                self.membership.as_ref()?.domain().clone(),
-            ))
-        })
+        };
+        Some(BackendReducedLogicalSnapshot::ordered_bound(
+            self.policy.channel().channel_id(),
+            self.version?,
+            bound.clone()?,
+        ))
     }
 
     #[cfg(test)]
@@ -305,32 +245,55 @@ impl BackendReductionState {
         let digest = contribution_digest(&decoded);
         let mut next_replay = self.streams.get(&stream).cloned().unwrap_or_default();
         if let Some(outcome) = next_replay.admit(sequence, digest)? {
-            return Ok(PreparedReduction::new(outcome));
+            return Ok(PreparedReduction {
+                apply: outcome,
+                replay: None,
+                replay_growth: None,
+                change: None,
+            });
         }
-        let mut prepared = PreparedReduction::new(BackendReductionApply::SequenceAdvancedEqual);
-        if let Some(reducer) = &self.bounded_membership {
-            let TypedContribution::Membership(delta) = decoded else {
+        let (apply, change) = match (&self.reducer, decoded) {
+            (ChannelReducer::Membership(reducer), TypedContribution::Membership(delta)) => {
+                let change = reducer
+                    .prepare(delta)
+                    .map_err(BackendReductionStateError::Reducer)?;
+                let apply = if change.as_ref().is_some_and(PreparedMembership::changed) {
+                    BackendReductionApply::Applied {
+                        version: self.next_version()?,
+                    }
+                } else if reducer.retained_exact_keys() {
+                    BackendReductionApply::SequenceAdvancedEqual
+                } else {
+                    // An accepted new sequence after loss of exact coverage
+                    // does not prove equality to the discarded logical set.
+                    BackendReductionApply::StreamAcceptedNoGlobalChange
+                };
+                (apply, change.map(PreparedChange::Membership))
+            }
+            (ChannelReducer::Ordered(current), TypedContribution::OrderedBound(update)) => {
+                if self.is_tighter(update.bound(), current.as_ref())? {
+                    let version = self.next_version()?;
+                    let bound = update.bound().clone();
+                    let snapshot = BackendReducedLogicalSnapshot::ordered_bound(
+                        self.policy.channel().channel_id(),
+                        version,
+                        bound.clone(),
+                    );
+                    (
+                        BackendReductionApply::Applied { version },
+                        Some(PreparedChange::Ordered { bound, snapshot }),
+                    )
+                } else {
+                    (BackendReductionApply::SequenceAdvancedEqual, None)
+                }
+            }
+            _ => {
                 return Err(BackendReductionStateError::Reducer(
                     ReducerError::TypeMismatch,
                 ));
-            };
-            if !reducer.retained_exact_keys() {
-                // An accepted new sequence after loss of exact coverage
-                // does not prove equality to the discarded logical set.
-                prepared.apply = BackendReductionApply::StreamAcceptedNoGlobalChange;
             }
-            prepared.bounded_membership = reducer
-                .prepare(delta)
-                .map_err(BackendReductionStateError::Reducer)?;
-            if prepared
-                .bounded_membership
-                .as_ref()
-                .is_some_and(PreparedMembership::changed)
-            {
-                prepared.apply = BackendReductionApply::Applied {
-                    version: self.next_version()?,
-                };
-            }
+        };
+        let replay_growth =
             if !self.streams.contains_key(&stream) && self.streams.len() == self.streams.capacity()
             {
                 // Reserve privately. Failed Work cannot leave a new stream or
@@ -343,67 +306,16 @@ impl BackendReductionState {
                 let mut next = HashMap::new();
                 next.try_reserve(capacity)
                     .map_err(|_| BackendReductionStateError::Reducer(ReducerError::SizeOverflow))?;
-                prepared.replay_growth = Some(next);
-            }
-            prepared.replay = Some((stream, next_replay));
-            return Ok(prepared);
-        }
-        match (&decoded, self.policy.producer().kind()) {
-            (TypedContribution::Membership(_), RuntimeFilterProducerKind::Membership)
-            | (TypedContribution::FinalDomain(_), RuntimeFilterProducerKind::FinalDomain) => {
-                let delta: &ValueDomainDelta = match &decoded {
-                    TypedContribution::Membership(delta) => delta,
-                    TypedContribution::FinalDomain(shard) => shard.domain(),
-                    _ => unreachable!(),
-                };
-                let reducer = self
-                    .membership
-                    .as_ref()
-                    .expect("membership contract owns reducer");
-                let projection = reducer
-                    .preflight(delta)
-                    .map_err(BackendReductionStateError::Reducer)?;
-                if projection.retained_growth() != 0 {
-                    prepared.membership = Some(
-                        reducer
-                            .prepare_delta(delta)
-                            .map_err(BackendReductionStateError::Reducer)?,
-                    );
-                }
-            }
-            (TypedContribution::OrderedBound(update), RuntimeFilterProducerKind::OrderedBound) => {
-                prepared.ordered = self.prepare_tighter_bound(update.bound())?;
-            }
-            (TypedContribution::TopKSummary(summary), RuntimeFilterProducerKind::TopKSummary) => {
-                let (topk, bound) = self.prepare_topk(stream, summary)?;
-                prepared.topk = Some(topk);
-                prepared.ordered = bound;
-            }
-            _ => return Err(BackendReductionStateError::OrderedContract),
-        }
-        if prepared.membership.is_some() || prepared.ordered.is_some() {
-            let version = self.next_version()?;
-            let channel = self.policy.channel().channel_id();
-            prepared.snapshot = if let Some(domain) = &prepared.membership {
-                Some(BackendReducedLogicalSnapshot::membership(
-                    channel,
-                    version,
-                    domain.clone(),
-                ))
+                Some(next)
             } else {
-                prepared.ordered.as_ref().map(|bound| {
-                    BackendReducedLogicalSnapshot::ordered_bound(channel, version, bound.clone())
-                })
+                None
             };
-            prepared.apply = BackendReductionApply::Applied { version };
-        }
-        // Reserve the collection, without installing a replay identity, so
-        // the original Work can settle the backing before publication.
-        if !self.streams.contains_key(&stream) {
-            self.streams.reserve(1);
-        }
-        prepared.replay = Some((stream, next_replay));
-        Ok(prepared)
+        Ok(PreparedReduction {
+            apply,
+            replay: Some((stream, next_replay)),
+            replay_growth,
+            change,
+        })
     }
 
     pub(super) fn validates_required_presence_close(
@@ -432,28 +344,25 @@ impl BackendReductionState {
         if let Some((stream, replay)) = prepared.replay {
             self.streams.insert(stream, replay);
         }
-        if let Some(domain) = prepared.membership {
-            self.membership
-                .as_mut()
-                .expect("membership contract owns reducer")
-                .publish_delta(domain);
-        }
-        if let Some(delta) = prepared.bounded_membership {
-            self.bounded_membership
-                .as_mut()
-                .expect("bounded candidate belongs to bounded membership reducer")
-                .apply(delta);
-        }
-        if let Some(bound) = prepared.ordered {
-            self.ordered = Some(bound);
-        }
-        if let Some(topk) = prepared.topk {
-            self.topk = topk;
-        }
         if let BackendReductionApply::Applied { version } = prepared.apply {
             self.version = Some(version);
         }
-        (prepared.apply, prepared.snapshot)
+        let snapshot = match (prepared.change, &mut self.reducer) {
+            (Some(PreparedChange::Membership(delta)), ChannelReducer::Membership(reducer)) => {
+                reducer.apply(delta);
+                None
+            }
+            (
+                Some(PreparedChange::Ordered { bound, snapshot }),
+                ChannelReducer::Ordered(current),
+            ) => {
+                *current = Some(bound);
+                Some(snapshot)
+            }
+            (None, _) => None,
+            _ => unreachable!("a change is prepared by the reducer it belongs to"),
+        };
+        (prepared.apply, snapshot)
     }
 
     fn next_version(&self) -> Result<LogicalVersion, BackendReductionStateError> {
@@ -464,10 +373,11 @@ impl BackendReductionState {
         })
     }
 
-    fn prepare_tighter_bound(
+    fn is_tighter(
         &self,
         incoming: &OrderedTuple,
-    ) -> Result<Option<OrderedTuple>, BackendReductionStateError> {
+        current: Option<&OrderedTuple>,
+    ) -> Result<bool, BackendReductionStateError> {
         let RuntimeFilterExecutionContract::Ordered(contract) = self.policy.producer().contract()
         else {
             return Err(BackendReductionStateError::OrderedContract);
@@ -475,117 +385,23 @@ impl BackendReductionState {
         contract
             .validate_tuple(incoming)
             .map_err(|_| BackendReductionStateError::OrderedContract)?;
-        let changed = self.ordered.as_ref().is_none_or(|current| {
+        Ok(current.is_none_or(|current| {
             contract
                 .compare(incoming, current)
                 .is_ok_and(|order| order == Ordering::Less)
-        });
-        Ok(changed.then(|| incoming.clone()))
+        }))
     }
-
-    fn prepare_topk(
-        &self,
-        stream: BackendProducerStreamIdentity,
-        incoming: &TopKSummary,
-    ) -> Result<
-        (
-            BTreeMap<BackendProducerStreamIdentity, TopKSummary>,
-            Option<OrderedTuple>,
-        ),
-        BackendReductionStateError,
-    > {
-        let RuntimeFilterExecutionContract::Ordered(order) = self.policy.producer().contract()
-        else {
-            return Err(BackendReductionStateError::OrderedContract);
-        };
-        let k = match self.policy.producer().reduction() {
-            novarocks_execution::runtime_filter::RuntimeFilterReduction::MergeTopKSummary {
-                k,
-                ..
-            } => k,
-            _ => return Err(BackendReductionStateError::OrderedContract),
-        };
-        if incoming.contract_digest() != order.digest() || incoming.candidates().len() > k as usize
-        {
-            return Err(BackendReductionStateError::OrderedContract);
-        }
-        if let Some(previous) = self.topk.get(&stream) {
-            validate_topk_transition(order, k, previous.candidates(), incoming.candidates())?;
-        }
-        // Validate and derive the aggregate from a prospective map first. A
-        // rejected contribution must not consume either its stream sequence or
-        // the stream's last accepted summary.
-        let mut next_topk = self.topk.clone();
-        next_topk.insert(stream, incoming.clone());
-        let mut candidates = next_topk
-            .values()
-            .flat_map(|summary| summary.candidates().iter().cloned())
-            .collect::<Vec<_>>();
-        candidates.sort_by(|left, right| order.compare(left, right).unwrap_or(Ordering::Equal));
-        let rank = usize::try_from(k)
-            .map_err(|_| BackendReductionStateError::OrderedContract)?
-            .saturating_sub(1);
-        let bound = match candidates.get(rank) {
-            Some(bound) => self.prepare_tighter_bound(bound)?,
-            None => None,
-        };
-        Ok((next_topk, bound))
-    }
-}
-
-fn validate_topk_transition(
-    order: &novarocks_execution::runtime_filter::contribution::RuntimeOrderContract,
-    k: u32,
-    previous: &[OrderedTuple],
-    next: &[OrderedTuple],
-) -> Result<(), BackendReductionStateError> {
-    if next.len() < previous.len() {
-        return Err(BackendReductionStateError::OrderedContract);
-    }
-    if next.len() < k as usize {
-        let mut next_index = 0;
-        for previous_candidate in previous {
-            loop {
-                let Some(next_candidate) = next.get(next_index) else {
-                    return Err(BackendReductionStateError::OrderedContract);
-                };
-                match order
-                    .compare(next_candidate, previous_candidate)
-                    .map_err(|_| BackendReductionStateError::OrderedContract)?
-                {
-                    Ordering::Less => next_index += 1,
-                    Ordering::Equal => {
-                        next_index += 1;
-                        break;
-                    }
-                    Ordering::Greater => return Err(BackendReductionStateError::OrderedContract),
-                }
-            }
-        }
-    } else if next.iter().zip(previous).any(|(next, previous)| {
-        matches!(
-            order.compare(next, previous),
-            Ok(Ordering::Greater) | Err(_)
-        )
-    }) {
-        return Err(BackendReductionStateError::OrderedContract);
-    }
-    Ok(())
 }
 
 fn contribution_digest(contribution: &TypedContribution) -> [u8; 32] {
     match contribution {
         TypedContribution::Membership(delta) => delta.fingerprint(),
         TypedContribution::OrderedBound(update) => update.replay_digest(),
-        TypedContribution::TopKSummary(summary) => summary.replay_digest(),
-        TypedContribution::FinalDomain(shard) => shard.replay_digest(),
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use arrow::datatypes::DataType;
     use novarocks_cluster_types::UniqueId;
     use novarocks_execution::runtime_filter::{
@@ -594,40 +410,36 @@ mod tests {
         RuntimeFilterExecutionContract, RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics,
         RuntimeFilterProducerContract,
         contribution::{
-            ContributionCodecExpectation, MembershipValues, OrderedScalar, OrderedTuple,
-            RuntimeFilterContribution as TypedContribution, RuntimeOrderContract, RuntimeOrderKey,
-            RuntimeTopKSummaryContract, TopKSummary, encode_contribution,
+            ContributionCodecExpectation, MembershipValues, OrderedScalar,
+            RuntimeFilterContribution as TypedContribution, ValueDomainDelta, encode_contribution,
         },
     };
 
     use super::*;
-    use crate::runtime_filter::domain::{
-        BackendCoverage, BackendCoverageWitnessId, BackendParticipantIdentity,
-        BackendReducedLogicalDomain,
-    };
+    use crate::runtime_filter::domain::{BackendParticipantIdentity, BackendReducedLogicalDomain};
+    use crate::runtime_filter::fixture::OrderedRuntimeFilterFixture;
 
     const CONTRIBUTION_BUDGET: usize = 4096;
 
-    fn topk_policy(k: u32) -> (BackendInstallPolicy, Arc<RuntimeOrderContract>) {
-        let order = Arc::new(RuntimeOrderContract::new(
-            [RuntimeOrderKey::new(DataType::Int64)],
-            [0xA1; 32],
-        ));
-        let producer = RuntimeFilterProducerContract::top_k_summary(
-            RuntimeFilterBindingId::new(7),
-            RuntimeFilterChannelId::new(11),
-            k,
-            RuntimeFilterExecutionContract::Ordered(Arc::clone(&order).into()),
-        )
-        .expect("TopK producer contract is valid");
-        let policy = BackendInstallPolicy::new(
+    fn policy(producer: RuntimeFilterProducerContract) -> BackendInstallPolicy {
+        BackendInstallPolicy::new(
             BackendParticipantIdentity::new(UniqueId::new(17, 19), 23),
             producer,
-            BackendCoverage::witness(BackendCoverageWitnessId::new(29)),
             CONTRIBUTION_BUDGET,
         )
-        .expect("Backend install policy is valid");
-        (policy, order)
+        .expect("Backend install policy is valid")
+    }
+
+    fn ordered(fixture: &OrderedRuntimeFilterFixture) -> BackendReductionState {
+        BackendReductionState::new(
+            policy(fixture.producer_contract()),
+            BoundedMembershipLimits {
+                artifact_budget: None,
+                accepts_empty_artifact: false,
+                coordinator_budget: None,
+            },
+        )
+        .expect("valid ordered state")
     }
 
     fn stream(policy: &BackendInstallPolicy, fragment: i64) -> BackendProducerStreamIdentity {
@@ -638,33 +450,8 @@ mod tests {
         )
     }
 
-    fn tuple(value: i64) -> OrderedTuple {
-        OrderedTuple::new([Some(OrderedScalar::Int64(value))])
-    }
-
-    fn contribution(
-        order: &RuntimeOrderContract,
-        contract_k: u32,
-        values: impl IntoIterator<Item = i64>,
-    ) -> RuntimeFilterContribution {
-        let contract = RuntimeTopKSummaryContract::new(order.clone(), contract_k, order.digest());
-        let summary = TopKSummary::try_new(&contract, values.into_iter().map(tuple))
-            .expect("test contribution is canonical");
-        let encoded = encode_contribution(
-            &TypedContribution::top_k_summary(summary),
-            ContributionCodecExpectation::TopKSummary(&contract),
-            CONTRIBUTION_BUDGET,
-        )
-        .expect("test contribution fits its budget");
-        RuntimeFilterContribution::new(
-            RuntimeFilterContributionKind::TopKSummary,
-            *encoded.schema_digest(),
-            encoded.into_parts().1,
-        )
-    }
-
-    fn ordered_bound(snapshot: BackendReducedLogicalSnapshot) -> i64 {
-        match snapshot.domain() {
+    fn ordered_bound(snapshot: Option<BackendReducedLogicalSnapshot>) -> i64 {
+        match snapshot.expect("a bound was published").domain() {
             BackendReducedLogicalDomain::OrderedBound(bound) => match bound.values() {
                 [Some(OrderedScalar::Int64(value))] => *value,
                 actual => panic!("expected one Int64 ordered bound, got {actual:?}"),
@@ -674,181 +461,82 @@ mod tests {
     }
 
     #[test]
-    fn topk_reduction_waits_for_k_then_tightens_the_global_bound() {
-        let (policy, order) = topk_policy(2);
-        let first = stream(&policy, 31);
-        let second = stream(&policy, 41);
-        let mut state = BackendReductionState::new(policy).expect("valid TopK state");
+    fn ordered_reduction_tracks_duplicate_stale_and_equal_updates_without_publication() {
+        let fixture = OrderedRuntimeFilterFixture::ascending_int64();
+        let mut state = ordered(&fixture);
+        let stream = stream(state.policy(), 31);
+        let (zero, one) = (ProducerSequence::new(0), ProducerSequence::new(1));
 
-        let (outcome, snapshot) = state
-            .submit(
-                first,
-                ProducerSequence::new(0),
-                contribution(&order, 2, [3]),
-            )
-            .expect("first shard is accepted");
-        assert_eq!(outcome, BackendReductionApply::SequenceAdvancedEqual);
-        assert!(
-            snapshot.is_none(),
-            "fewer than K candidates must not publish"
-        );
-
-        let (outcome, snapshot) = state
-            .submit(
-                second,
-                ProducerSequence::new(0),
-                contribution(&order, 2, [7]),
-            )
-            .expect("second shard reaches K");
+        let (outcome, snapshot) = state.submit(stream, zero, fixture.update(7)).unwrap();
         assert_eq!(
             outcome,
             BackendReductionApply::Applied {
                 version: LogicalVersion::FIRST
             }
         );
-        assert_eq!(ordered_bound(snapshot.expect("K candidates publish")), 7);
+        assert_eq!(ordered_bound(snapshot), 7);
+        assert_eq!(
+            state.submit(stream, zero, fixture.update(7)).unwrap(),
+            (BackendReductionApply::Duplicate, None)
+        );
+        assert_eq!(
+            state.submit(stream, one, fixture.update(7)).unwrap(),
+            (BackendReductionApply::SequenceAdvancedEqual, None)
+        );
+        assert_eq!(
+            state.submit(stream, zero, fixture.update(3)).unwrap(),
+            (BackendReductionApply::Stale, None)
+        );
+        assert_eq!(ordered_bound(state.latest_snapshot()), 7);
+    }
 
+    #[test]
+    fn ordered_reduction_rejects_invalid_updates_without_consuming_stream_state() {
+        let fixture = OrderedRuntimeFilterFixture::ascending_int64();
+        let mut state = ordered(&fixture);
+        let stream = stream(state.policy(), 31);
+        let zero = ProducerSequence::new(0);
+
+        let valid = fixture.update(5);
+        assert_eq!(
+            state.submit(
+                stream,
+                zero,
+                RuntimeFilterContribution::from_shared(
+                    RuntimeFilterContributionKind::OrderedBound,
+                    [0xF1; 32],
+                    valid.canonical_bytes().clone(),
+                ),
+            ),
+            Err(BackendReductionStateError::Install(
+                BackendInstallPolicyError::ContributionDigestMismatch
+            ))
+        );
+        // The refused update left its sequence free.
+        let (outcome, snapshot) = state.submit(stream, zero, valid).unwrap();
+        assert_eq!(
+            outcome,
+            BackendReductionApply::Applied {
+                version: LogicalVersion::FIRST
+            }
+        );
+        assert_eq!(ordered_bound(snapshot), 5);
+
+        assert_eq!(
+            state.submit(stream, zero, fixture.update(2)),
+            Err(BackendReductionStateError::ReplayConflict)
+        );
+        assert_eq!(ordered_bound(state.latest_snapshot()), 5);
         let (outcome, snapshot) = state
-            .submit(
-                first,
-                ProducerSequence::new(1),
-                contribution(&order, 2, [2, 3]),
-            )
-            .expect("monotonic shard replacement is accepted");
+            .submit(stream, ProducerSequence::new(1), fixture.update(2))
+            .unwrap();
         assert_eq!(
             outcome,
             BackendReductionApply::Applied {
                 version: LogicalVersion::new(2)
             }
         );
-        assert_eq!(
-            ordered_bound(snapshot.expect("a tighter global bound publishes")),
-            3
-        );
-    }
-
-    #[test]
-    fn topk_reduction_tracks_duplicate_stale_and_equal_replay_without_publication() {
-        let (policy, order) = topk_policy(2);
-        let stream = stream(&policy, 31);
-        let initial = contribution(&order, 2, [3, 7]);
-        let mut state = BackendReductionState::new(policy).expect("valid TopK state");
-
-        let (outcome, snapshot) = state
-            .submit(stream, ProducerSequence::new(0), initial.clone())
-            .expect("initial summary is accepted");
-        assert_eq!(
-            outcome,
-            BackendReductionApply::Applied {
-                version: LogicalVersion::FIRST
-            }
-        );
-        assert_eq!(ordered_bound(snapshot.expect("initial bound publishes")), 7);
-
-        assert_eq!(
-            state
-                .submit(stream, ProducerSequence::new(0), initial.clone())
-                .expect("identical replay is accepted"),
-            (BackendReductionApply::Duplicate, None)
-        );
-        assert_eq!(
-            state
-                .submit(stream, ProducerSequence::new(1), initial)
-                .expect("new sequence with equal bound is accepted"),
-            (BackendReductionApply::SequenceAdvancedEqual, None)
-        );
-        assert_eq!(
-            state
-                .submit(
-                    stream,
-                    ProducerSequence::new(0),
-                    contribution(&order, 2, [2, 3])
-                )
-                .expect("older sequence is ignored"),
-            (BackendReductionApply::Stale, None)
-        );
-        assert_eq!(
-            ordered_bound(
-                state
-                    .latest_snapshot()
-                    .expect("published snapshot is retained")
-            ),
-            7
-        );
-    }
-
-    #[test]
-    fn topk_reduction_rejects_invalid_contributions_without_consuming_stream_state() {
-        let (policy, order) = topk_policy(2);
-        let stream = stream(&policy, 31);
-        let mut state = BackendReductionState::new(policy.clone()).expect("valid TopK state");
-
-        let overfull = contribution(&order, 3, [1, 2, 3]);
-        assert!(matches!(
-            state.submit(stream, ProducerSequence::new(0), overfull),
-            Err(BackendReductionStateError::Install(
-                BackendInstallPolicyError::ContributionDecodeFailed(_)
-            ))
-        ));
-
-        let first = contribution(&order, 2, [2]);
-        assert_eq!(
-            state
-                .submit(stream, ProducerSequence::new(0), first.clone())
-                .expect("rejected contribution did not consume sequence"),
-            (BackendReductionApply::SequenceAdvancedEqual, None)
-        );
-
-        let digest_mismatch = RuntimeFilterContribution::from_shared(
-            RuntimeFilterContributionKind::TopKSummary,
-            [0xF1; 32],
-            first.canonical_bytes().clone(),
-        );
-        assert!(matches!(
-            state.submit(stream, ProducerSequence::new(1), digest_mismatch),
-            Err(BackendReductionStateError::Install(
-                BackendInstallPolicyError::ContributionDigestMismatch
-            ))
-        ));
-
-        let replay_conflict = contribution(&order, 2, [1]);
-        assert_eq!(
-            state.submit(stream, ProducerSequence::new(0), replay_conflict),
-            Err(BackendReductionStateError::ReplayConflict)
-        );
-        let (outcome, snapshot) = state
-            .submit(
-                stream,
-                ProducerSequence::new(1),
-                contribution(&order, 2, [1, 2]),
-            )
-            .expect("valid next sequence remains admissible");
-        assert_eq!(
-            outcome,
-            BackendReductionApply::Applied {
-                version: LogicalVersion::FIRST
-            }
-        );
-        assert_eq!(ordered_bound(snapshot.expect("valid summary publishes")), 2);
-
-        assert_eq!(
-            state.submit(
-                stream,
-                ProducerSequence::new(2),
-                contribution(&order, 2, [2, 3])
-            ),
-            Err(BackendReductionStateError::OrderedContract)
-        );
-        assert_eq!(
-            state
-                .submit(
-                    stream,
-                    ProducerSequence::new(2),
-                    contribution(&order, 2, [1, 2])
-                )
-                .expect("rejected non-monotonic replacement did not consume sequence"),
-            (BackendReductionApply::SequenceAdvancedEqual, None)
-        );
+        assert_eq!(ordered_bound(snapshot), 2);
     }
 
     fn bounded_membership(
@@ -866,16 +554,7 @@ mod tests {
             RuntimeFilterExecutionContract::Membership(schema),
         )
         .unwrap();
-        let policy = BackendInstallPolicy::new(
-            BackendParticipantIdentity::new(UniqueId::new(17, 19), 23),
-            producer,
-            BackendCoverage::witness(BackendCoverageWitnessId::new(29)),
-            CONTRIBUTION_BUDGET,
-        )
-        .unwrap();
-        let mut state = BackendReductionState::new(policy).unwrap();
-        state.enable_bounded_membership(limits).unwrap();
-        state
+        BackendReductionState::new(policy(producer), limits).unwrap()
     }
 
     fn encode_membership(

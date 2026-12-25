@@ -188,7 +188,6 @@ pub(super) fn attach_singleton_join_runtime_filter(
             build_expr: column_ref(&right_key),
             probe_expr: column_ref(&left_key),
             expr_order: 0,
-            execution_mode: JoinExecutionMode::Singleton,
             null_semantics: if null_safe {
                 crate::planner::runtime_filter::contract::NullSemantics::NullSafeEqual
             } else {
@@ -277,10 +276,7 @@ pub(super) fn assert_runtime_filter_attachments_match_endpoints(plan: &PhysicalP
         .runtime_filters()
         .values()
         .flat_map(|filter| {
-            filter
-                .producers
-                .iter()
-                .map(|producer| producer.endpoint.fragment)
+            std::iter::once(filter.producer.endpoint.fragment)
                 .chain(
                     filter
                         .consumers

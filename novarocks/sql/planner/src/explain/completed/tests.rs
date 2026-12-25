@@ -587,15 +587,6 @@ fn completed_renderer_exposes_final_runtime_filter_bindings() {
         .first_key_value()
         .expect("fragment");
     let value = fragment.nodes()[&fragment.root()].output.columns[0];
-    let witness = novarocks_physical_plan::RuntimeFilterWitnessId::new(1);
-    let coverage = novarocks_physical_plan::RuntimeFilterCoverage {
-        nodes: Box::from(
-            [novarocks_physical_plan::RuntimeFilterCoverageNode::Witness(
-                witness,
-            )],
-        ),
-        root: 0,
-    };
     let endpoint = novarocks_physical_plan::RuntimeFilterEndpoint {
         fragment: fragment_id,
         node: fragment.root(),
@@ -603,7 +594,6 @@ fn completed_renderer_exposes_final_runtime_filter_bindings() {
     };
     let filter = novarocks_physical_plan::RuntimeFilter {
         id: novarocks_physical_plan::RuntimeFilterId::new(7),
-        kind: novarocks_physical_plan::RuntimeFilterKind::MinMax,
         domain: novarocks_physical_plan::RuntimeFilterDomain::Ordered {
             key: novarocks_physical_plan::RuntimeFilterOrderKey {
                 ty: novarocks_physical_plan::ValueType::new(DataType::Int64, false),
@@ -613,24 +603,9 @@ fn completed_renderer_exposes_final_runtime_filter_bindings() {
             inclusive: true,
             comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        lifecycle: novarocks_physical_plan::RuntimeFilterLifecycle::MonotonicUpdates,
-        reduction: novarocks_physical_plan::RuntimeFilterReduction::TightenOrderedBound,
-        availability_coverage: coverage.clone(),
-        terminal_coverage: coverage,
-        equality_witnesses: Box::default(),
-        producers: Box::from([novarocks_physical_plan::RuntimeFilterProducer {
-            witness,
+        producer: novarocks_physical_plan::RuntimeFilterProducer {
             endpoint: endpoint.clone(),
             apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeOutput,
-            contribution_kinds: Box::from([
-                novarocks_physical_plan::RuntimeFilterContributionKind::OrderedBoundUpdate,
-                novarocks_physical_plan::RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            completion: novarocks_physical_plan::RuntimeFilterCompletion::ProducerClosed,
-            progress: novarocks_physical_plan::RuntimeFilterProducerProgress {
-                build_edges: Box::default(),
-                non_build_edges: Box::default(),
-            },
             target: novarocks_physical_plan::RuntimeFilterProducerTarget::AggregateTopNKey {
                 group_key_ordinal: 0,
                 topn: fragment.root(),
@@ -641,7 +616,7 @@ fn completed_renderer_exposes_final_runtime_filter_bindings() {
                 direction: novarocks_physical_plan::SortDirection::Ascending,
                 null_ordering: novarocks_physical_plan::NullOrdering::Last,
             },
-        }]),
+        },
         consumers: Box::from([novarocks_physical_plan::RuntimeFilterConsumer {
             endpoint,
             apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::ScanSource,
@@ -651,15 +626,11 @@ fn completed_renderer_exposes_final_runtime_filter_bindings() {
             activation: novarocks_physical_plan::RuntimeFilterConsumerActivation::NonBlockingLive {
                 late_apply: novarocks_physical_plan::LateApplyGranularity::Batch,
             },
-            target: novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScanField {
-                producer: witness,
-            },
+            target: novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScan,
         }]),
         policy: novarocks_physical_plan::RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 4096,
-            deadline_ms: 100,
-            max_retries: 1,
         },
     };
     let control = crate::compiler::SqlCompileControl::unbounded();
@@ -871,7 +842,7 @@ fn completed_renderer_defines_expression_dag_once_with_explicit_grouping() {
 }
 
 #[test]
-fn bounded_writer_rejects_large_single_fields_wide_hex_and_coverage() {
+fn bounded_writer_rejects_large_single_fields_and_wide_hex() {
     let huge = "x".repeat(1024 * 1024);
     let mut text =
         ExplainRenderOutput::new(ExplainRenderBudget::try_new(4, 128).expect("small budget"));
@@ -881,25 +852,6 @@ fn bounded_writer_rejects_large_single_fields_wide_hex_and_coverage() {
     let mut hex =
         ExplainRenderOutput::new(ExplainRenderBudget::try_new(4, 128).expect("small budget"));
     assert!(hex.push(format_args!("{}", format_hex(&bytes))).is_err());
-
-    let coverage = novarocks_physical_plan::RuntimeFilterCoverage {
-        nodes: (0..32_768)
-            .map(|index| {
-                novarocks_physical_plan::RuntimeFilterCoverageNode::Witness(
-                    novarocks_physical_plan::RuntimeFilterWitnessId::new(index),
-                )
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-        root: 32_767,
-    };
-    let mut coverage_output =
-        ExplainRenderOutput::new(ExplainRenderBudget::try_new(4, 128).expect("small budget"));
-    assert!(
-        coverage_output
-            .push(format_args!("{}", runtime_filter_coverage(&coverage)))
-            .is_err()
-    );
 }
 
 #[test]

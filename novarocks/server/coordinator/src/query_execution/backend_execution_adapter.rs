@@ -18,7 +18,6 @@
 //! Coordinator implementation of the process-wide Query Application backend-open
 //! boundary.
 
-use std::num::NonZeroUsize;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -70,9 +69,7 @@ use crate::rpc::fragment_encoder::submission::encode_rpc_submission;
 use crate::rpc::task_result_transport::{
     RpcBoundedRootReadPort, RpcTaskResultTransport, TaskReadGrace,
 };
-use crate::runtime_filter::compiler::{
-    CoordinatorRuntimeFilterDeploymentCompilerConfig, compile_scheduled_runtime_filter_deployment,
-};
+use crate::runtime_filter::compiler::compile_scheduled_runtime_filter_deployment;
 use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
 use crate::task_execution::manifest_projection::{
     AttemptPlanPolicy, ManifestAttemptInputs, PreparedManifestAttempt,
@@ -128,7 +125,6 @@ pub(crate) struct CoordinatorBackendLogicalExecutionRuntime {
     data_runtime: CoordinatorDataRuntime,
     attempt_runtime: Weak<crate::coordination::install::Process>,
     transport_budget: TransportBudget,
-    runtime_filter_worker_count: NonZeroUsize,
     task_update_retry_policy: TaskUpdateRetryPolicy,
     split_initial_wait_cap: Duration,
     lifecycle_diagnostics:
@@ -139,10 +135,6 @@ impl std::fmt::Debug for CoordinatorBackendLogicalExecutionRuntime {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("CoordinatorBackendLogicalExecutionRuntime")
-            .field(
-                "runtime_filter_worker_count",
-                &self.runtime_filter_worker_count,
-            )
             .field("transport_budget", &self.transport_budget())
             .finish_non_exhaustive()
     }
@@ -227,7 +219,6 @@ impl CoordinatorBackendLogicalExecutionRuntime {
         process_observation: WorkerProcessObservationService,
         data_runtime: CoordinatorDataRuntime,
         attempt_runtime: Arc<crate::coordination::install::Process>,
-        runtime_filter_worker_count: NonZeroUsize,
         task_update_retry_policy: TaskUpdateRetryPolicy,
         split_initial_wait_cap: Duration,
         lifecycle_diagnostics: Arc<
@@ -253,7 +244,6 @@ impl CoordinatorBackendLogicalExecutionRuntime {
             data_runtime,
             attempt_runtime: Arc::downgrade(&attempt_runtime),
             transport_budget,
-            runtime_filter_worker_count,
             task_update_retry_policy,
             split_initial_wait_cap,
             lifecycle_diagnostics,
@@ -1381,12 +1371,6 @@ impl ProductionManifestAttemptProjection {
             scheduled
                 .runtime_filter_scheduled_view()
                 .map_err(projection_failure)?,
-            CoordinatorRuntimeFilterDeploymentCompilerConfig::from_query_lifecycle(
-                self.options
-                    .runtime_filter_lifecycle(remaining.max(Duration::from_millis(1))),
-                self.runtime.runtime_filter_worker_count.get(),
-            )
-            .map_err(projection_failure)?,
         )
         .map_err(projection_failure)?;
         let feedback_declaration = deployment.feedback_declaration().clone();

@@ -54,7 +54,6 @@ novarocks-user-error.workspace = true
 recursive.workspace = true
 serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true
-tracing.workspace = true
 
 [dev-dependencies]
 novarocks-aggregate-functions.workspace = true

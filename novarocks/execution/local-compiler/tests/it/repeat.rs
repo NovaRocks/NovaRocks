@@ -27,8 +27,8 @@ use novarocks_local_program::{
 };
 use novarocks_physical_plan::{
     FragmentBuilder, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageInput, FragmentSink,
-    GroupingOutput, NodeId, PipelineDopDomain, PlanLimits, PlanVersionId, ResultField, ResultPort,
-    ValueId, ValueOrigin,
+    GroupingOutput, NodeId, PipelineDopDomain, PlanVersionId, ResultField, ResultPort, ValueId,
+    ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, SemanticParameters,
@@ -297,7 +297,6 @@ fn fixture(
             max: 1,
             requires_power_of_two: false,
         },
-        PlanLimits::FROZEN,
         &Control,
         novarocks_physical_plan::StagePlacementPolicy::Singleton,
     )?;

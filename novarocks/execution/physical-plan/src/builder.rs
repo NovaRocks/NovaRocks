@@ -1716,7 +1716,6 @@ pub fn validate_plan_observed(
     .map_err(crate::ConstantReferenceError::from)?;
     let result = crate::validation::validate_plan_structure_in(
         plan,
-        crate::PlanLimits::FROZEN,
         crate::validation::CallValidation::AlreadyObserved,
         &mut work,
     );

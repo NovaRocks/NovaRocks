@@ -119,7 +119,6 @@ fn assert_output_order(builder: FragmentBuilder, node: NodeId, expected: &[Order
         .unwrap();
     validate_fragment_output_properties_observed(
         &fragment,
-        PlanLimits::FROZEN,
         1 << 20,
         PropertyProofProjectionLimits {
             max_request_bytes: 1 << 20,
@@ -304,7 +303,6 @@ fn partitioned_join_cannot_publish_a_distribution_that_needs_a_hidden_key() {
             .and_then(|fragment| {
                 validate_fragment_output_properties_observed(
                     &fragment,
-                    PlanLimits::FROZEN,
                     1 << 20,
                     PropertyProofProjectionLimits {
                         max_request_bytes: 1 << 20,

@@ -199,15 +199,14 @@ impl WorkerRuntimeFilterParticipant {
                 .map_err(|error| RuntimeFilterContractError::invalid_contract(error.to_string()))?
                 .with_memory_delivery(memory_delivery.clone()),
             );
-            for binding_id in channel.producers().keys() {
-                if producer_sessions
-                    .insert(*binding_id, Arc::clone(&session))
+            if let Some(producer) = channel.producer()
+                && producer_sessions
+                    .insert(producer.contract().binding_id(), Arc::clone(&session))
                     .is_some()
-                {
-                    return Err(RuntimeFilterContractError::invalid_contract(
-                        "runtime filter producer binding is installed by multiple channels",
-                    ));
-                }
+            {
+                return Err(RuntimeFilterContractError::invalid_contract(
+                    "runtime filter producer binding is installed by multiple channels",
+                ));
             }
             for binding_id in channel.consumers().keys() {
                 if consumer_sessions

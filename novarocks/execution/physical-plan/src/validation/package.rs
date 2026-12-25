@@ -20,22 +20,20 @@ use crate::{FragmentPackageInput, FragmentSink};
 
 pub(crate) fn validate_package(
     input: &FragmentPackageInput,
-    limits: PlanLimits,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::FragmentPackageError> {
-    validate_package_core(input, limits, None, work)
+    validate_package_core(input, None, work)
 }
 
 pub(crate) fn validate_package_in(
     input: &FragmentPackageInput,
-    limits: PlanLimits,
     resources: &mut novarocks_scalar_types::ControlResourceCounter,
     admit: &mut dyn FnMut(
         &novarocks_scalar_types::ControlOwnedResourceFacts,
     ) -> Result<(), novarocks_scalar_types::CompileControlError>,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::FragmentPackageError> {
-    validate_package_core(input, limits, Some((resources, admit)), work)
+    validate_package_core(input, Some((resources, admit)), work)
 }
 
 type PackageScratch<'a> = (
@@ -47,11 +45,10 @@ type PackageScratch<'a> = (
 
 fn validate_package_core(
     input: &FragmentPackageInput,
-    limits: PlanLimits,
     mut scratch: Option<PackageScratch<'_>>,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), crate::FragmentPackageError> {
-    let mut errors = ValidationContext::for_construction(limits);
+    let mut errors = ValidationContext::for_construction();
     let fragment = &input.fragment;
     if let Some((resources, admit)) = scratch.as_mut() {
         crate::resource::validate_fragment_types_in(fragment, &mut errors, resources, *admit, work)

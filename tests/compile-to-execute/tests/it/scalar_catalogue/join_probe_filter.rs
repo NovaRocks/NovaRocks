@@ -72,10 +72,7 @@ fn join_probe_filter_actual_original_sql_full_target_contract() {
                     "original subquery query={} filter={id:?} consumer={consumer:?} contract={filter:?}",
                     query + 2
                 );
-                if matches!(
-                    consumer.target,
-                    RuntimeFilterConsumerTarget::JoinProbeKey { .. }
-                ) {
+                if matches!(consumer.target, RuntimeFilterConsumerTarget::JoinProbeKey) {
                     probes += 1;
                 }
             }
@@ -126,12 +123,10 @@ fn join_probe_owned_actual_sql_compiler_every_callback_preserves_three_causes() 
         .into_iter()
         .find(|(_, package)| {
             package.cuts().runtime_filters.iter().any(|filter| {
-                filter.consumers.iter().any(|c| {
-                    matches!(
-                        c.consumer.target,
-                        RuntimeFilterConsumerTarget::JoinProbeKey { .. }
-                    )
-                })
+                filter
+                    .consumers
+                    .iter()
+                    .any(|c| matches!(c.consumer.target, RuntimeFilterConsumerTarget::JoinProbeKey))
             })
         })
         .expect("the original SQL authors a local join probe consumer")

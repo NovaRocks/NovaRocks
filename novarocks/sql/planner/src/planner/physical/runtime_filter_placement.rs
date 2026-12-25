@@ -268,16 +268,6 @@ fn resolve_join_distribution(join: &PhysicalHashJoinNode) -> JoinDistribution {
     }
 }
 
-fn execution_mode_for(distribution: &JoinDistribution) -> JoinExecutionMode {
-    match distribution {
-        JoinDistribution::Broadcast => JoinExecutionMode::Broadcast,
-        JoinDistribution::Shuffle => JoinExecutionMode::Partitioned,
-        JoinDistribution::Colocate => JoinExecutionMode::Colocate,
-        JoinDistribution::Singleton => JoinExecutionMode::Singleton,
-        JoinDistribution::Unknown => unreachable!("Unknown distribution returns early"),
-    }
-}
-
 fn orient_rf_key(
     node: &PhysicalPlanNode,
     sides: JoinRfSides,
@@ -980,7 +970,6 @@ fn place_current_node(
     }
 
     let local = !matches!(distribution, JoinDistribution::Shuffle);
-    let execution_mode = execution_mode_for(&distribution);
     let mut descs = Vec::new();
 
     for (expr_order, eq) in eq_conditions.iter().enumerate() {
@@ -1001,7 +990,6 @@ fn place_current_node(
             build_expr: oriented.build_expr,
             probe_expr: oriented.probe_expr,
             expr_order: oriented.expr_order,
-            execution_mode,
             null_semantics: if eq.null_safe {
                 NullSemantics::NullSafeEqual
             } else {

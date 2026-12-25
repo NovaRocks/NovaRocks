@@ -102,13 +102,7 @@ fn run(
     source: usize,
     control: &FormulaControl,
 ) -> Result<PropertyProofProjectionFacts, FragmentPropertyError> {
-    validate_fragment_output_properties_observed(
-        &fixture.fragment,
-        PlanLimits::FROZEN,
-        source,
-        PROJECTION,
-        control,
-    )
+    validate_fragment_output_properties_observed(&fixture.fragment, source, PROJECTION, control)
 }
 fn edit(fixture: &mut Fixture, change: impl FnOnce(&mut crate::plan::FragmentParts)) {
     let mut parts = fixture.fragment.clone().into_parts();
@@ -338,7 +332,6 @@ fn table_source(
             table,
             FragmentSink::Noop,
             dop(),
-            PlanLimits::FROZEN,
             &Control::default(),
             StagePlacementPolicy::Singleton,
         )

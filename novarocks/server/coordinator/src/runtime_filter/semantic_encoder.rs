@@ -7,7 +7,7 @@
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
 use crate::query_execution::preparation::runtime_filter_view::{
     RuntimeFilterLogicalDomainFacts, RuntimeFilterNullOrder, RuntimeFilterNullSemantics,
-    RuntimeFilterReductionFacts, RuntimeFilterSortDirection,
+    RuntimeFilterSortDirection,
 };
 use arrow::datatypes::{DECIMAL128_MAX_PRECISION, DECIMAL128_MAX_SCALE, DataType, TimeUnit};
 use novarocks_execution::runtime_filter::{
@@ -24,14 +24,12 @@ use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 use sha2::{Digest, Sha256};
 
 const ORDER_CONTRACT_DOMAIN: &[u8] = b"novarocks.runtime-filter.order-contract";
-const TOPK_CONTRACT_DOMAIN: &[u8] = b"novarocks.runtime-filter.top-k-summary-contract";
 const CONTRACT_VERSION: u16 = 1;
 
 pub(crate) struct EncodedRuntimeFilterDomain {
     value_type: common::TypeDesc,
     execution_types: plan::ExecutionTypeTable,
     contract: plan::RuntimeFilterContract,
-    order_contract_digest: Option<[u8; 32]>,
     membership_schema_digest: Option<[u8; 32]>,
 }
 
@@ -54,50 +52,6 @@ impl EncodedRuntimeFilterDomain {
     /// without reviving a redundant digest field on the carrier.
     pub(crate) const fn membership_schema_digest(&self) -> Option<[u8; 32]> {
         self.membership_schema_digest
-    }
-
-    pub(crate) fn encode_reduction(
-        &self,
-        reduction: RuntimeFilterReductionFacts,
-    ) -> Result<plan::RuntimeFilterReductionContract, DistributedQueryError> {
-        use plan::runtime_filter_reduction_contract::Kind;
-
-        let kind = match reduction {
-            RuntimeFilterReductionFacts::SetUnion => {
-                if self.order_contract_digest.is_some() {
-                    return Err(contract_error(
-                        "runtime filter SetUnion reduction requires a membership domain",
-                    ));
-                }
-                Kind::SetUnion(true)
-            }
-            RuntimeFilterReductionFacts::TightenOrderedBound => {
-                if self.order_contract_digest.is_none() {
-                    return Err(contract_error(
-                        "runtime filter ordered-bound reduction requires an ordered domain",
-                    ));
-                }
-                Kind::TightenOrderedBound(true)
-            }
-            RuntimeFilterReductionFacts::MergeTopKSummary { k } => {
-                let order_contract_digest = self.order_contract_digest.ok_or_else(|| {
-                    contract_error("runtime filter TopK reduction requires an ordered domain")
-                })?;
-                if k == 0 {
-                    return Err(contract_error("runtime filter TopK reduction has zero k"));
-                }
-                let mut digest = Sha256::new();
-                digest.update(TOPK_CONTRACT_DOMAIN);
-                digest.update(CONTRACT_VERSION.to_be_bytes());
-                digest.update(order_contract_digest);
-                digest.update(k.to_be_bytes());
-                Kind::MergeTopkSummary(plan::RuntimeFilterTopKReduction {
-                    k,
-                    contract_digest: digest.finalize().to_vec(),
-                })
-            }
-        };
-        Ok(plan::RuntimeFilterReductionContract { kind: Some(kind) })
     }
 }
 
@@ -161,7 +115,6 @@ pub(crate) fn encode_logical_domain(
                         },
                     })),
                 },
-                order_contract_digest: None,
                 membership_schema_digest: Some(membership_schema_digest),
             })
         }
@@ -264,7 +217,6 @@ pub(crate) fn encode_logical_domain(
                         order_contract_digest: order_contract_digest.to_vec(),
                     })),
                 },
-                order_contract_digest: Some(order_contract_digest),
                 membership_schema_digest: None,
             })
         }
@@ -589,7 +541,7 @@ mod tests {
     }
 
     #[test]
-    fn ordered_and_topk_keep_the_v1_digest_fixtures() {
+    fn ordered_contract_keeps_the_v1_digest_fixture() {
         let comparator = digest("9e2c6e473c04c9113cb7bfe6c5a5d961fc086bc11e0b404764e27679fabc8afe");
         let source = novarocks_physical_plan::ValueType::new(DataType::Int64, true);
         let encoded = encode_logical_domain(RuntimeFilterLogicalDomainFacts::Ordered {
@@ -612,18 +564,6 @@ mod tests {
         assert_eq!(
             contract.order_contract_digest,
             digest("60347fb354b3d49b2aa393aaac71ba98f7d97bfd977e640a89d9e2d3ef0132b8").to_vec()
-        );
-        let reduction = encoded
-            .encode_reduction(RuntimeFilterReductionFacts::MergeTopKSummary { k: 7 })
-            .expect("TopK facts are encodable");
-        let Some(plan::runtime_filter_reduction_contract::Kind::MergeTopkSummary(topk)) =
-            reduction.kind
-        else {
-            panic!("TopK reduction")
-        };
-        assert_eq!(
-            topk.contract_digest,
-            digest("65b54aca8869cb0176e258f8a7bcf6dbf4090a9238f1a5f6c23b1bf115e0382a").to_vec()
         );
     }
 
@@ -675,9 +615,14 @@ mod tests {
             })
             .expect("text ordering must bind its exact carrier");
             assert_complete_domain(&ordered, &[value_type]);
+            let Some(plan::runtime_filter_contract::Kind::Ordered(contract)) =
+                ordered.contract().kind
+            else {
+                panic!("ordered contract")
+            };
             contracts.push((
                 membership.membership_schema_digest().unwrap(),
-                ordered.order_contract_digest.unwrap(),
+                contract.order_contract_digest,
             ));
         }
         assert_eq!(contracts[0], contracts[1]);
@@ -736,15 +681,5 @@ mod tests {
                 .to_string()
                 .contains("runtime filter type does not support Binary")
         );
-
-        let membership = encode_logical_domain(RuntimeFilterLogicalDomainFacts::Membership {
-            value_type: novarocks_physical_plan::ValueType::new(DataType::Int32, true),
-            null_semantics: RuntimeFilterNullSemantics::NeverMatches,
-        })
-        .expect("membership facts are encodable");
-        let err = membership
-            .encode_reduction(RuntimeFilterReductionFacts::MergeTopKSummary { k: 1 })
-            .expect_err("TopK requires ordered facts");
-        assert_eq!(err.kind(), DistributedQueryErrorKind::ContractViolation);
     }
 }

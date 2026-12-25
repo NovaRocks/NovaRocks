@@ -416,7 +416,7 @@ pub fn dispatch_producer_frame(
             "runtime filter ingress rejected [producer-binding]: producer binding is installed for a different channel",
         );
     }
-    let Some(channel_install) = session.channel().producers().get(&route.binding_id) else {
+    let Some(channel_install) = session.channel().producer() else {
         return rejected(
             "runtime filter ingress rejected [producer-binding]: producer binding is not installed in its channel",
         );
@@ -586,8 +586,6 @@ fn contribution_kind(kind: RuntimeFilterProducerKind) -> RuntimeFilterContributi
     match kind {
         RuntimeFilterProducerKind::Membership => RuntimeFilterContributionKind::Membership,
         RuntimeFilterProducerKind::OrderedBound => RuntimeFilterContributionKind::OrderedBound,
-        RuntimeFilterProducerKind::TopKSummary => RuntimeFilterContributionKind::TopKSummary,
-        RuntimeFilterProducerKind::FinalDomain => RuntimeFilterContributionKind::FinalDomain,
     }
 }
 

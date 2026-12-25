@@ -32,9 +32,8 @@ use novarocks_scalar_types::{
 use crate::validation::ValidationContext;
 use crate::{
     AggregateBinding, BoundFunction, BoundTableFunction, ExprKind, Fragment, FragmentCuts,
-    FunctionArgumentType, NodeKind, PhysicalPlan, Relation, RuntimeFilter, RuntimeFilterCoverage,
-    RuntimeFilterCoverageNode, RuntimeFilterDomain, ValidationError, ValueType, WriterFinishSpec,
-    WriterRelationSchema,
+    FunctionArgumentType, NodeKind, PhysicalPlan, Relation, RuntimeFilter, RuntimeFilterDomain,
+    ValidationError, ValueType, WriterFinishSpec, WriterRelationSchema,
 };
 
 pub(crate) fn validate_fragment_types(fragment: &Fragment, errors: &mut ValidationContext) {
@@ -620,53 +619,7 @@ fn validate_runtime_filter_types<P: TypeValidationPolicy>(
     policy: &mut P,
 ) -> Result<(), P::Error> {
     validate_filter_domain(&filter.domain, path, errors, policy)?;
-    validate_coverage_size(
-        &filter.availability_coverage,
-        &format!("{path}.availability_coverage"),
-        errors,
-    );
-
-    validate_coverage_size(
-        &filter.terminal_coverage,
-        &format!("{path}.terminal_coverage"),
-        errors,
-    );
-
     Ok(())
-}
-fn validate_coverage_size(
-    coverage: &RuntimeFilterCoverage,
-    path: &str,
-    errors: &mut ValidationContext,
-) {
-    if coverage.nodes.len() > errors.limits().runtime_filter_coverage_nodes {
-        errors.push(ValidationError::resource_limit(
-            path,
-            format!(
-                "contains more than {} arena nodes",
-                errors.limits().runtime_filter_coverage_nodes
-            ),
-        ));
-        return;
-    }
-    let mut child_references = 0_usize;
-    for node in &coverage.nodes {
-        if let RuntimeFilterCoverageNode::AllOf { children }
-        | RuntimeFilterCoverageNode::AnyOf { children } = node
-        {
-            child_references = child_references.saturating_add(children.len());
-            if child_references > errors.limits().runtime_filter_coverage_nodes {
-                errors.push(ValidationError::resource_limit(
-                    path,
-                    format!(
-                        "contains more than {} child references",
-                        errors.limits().runtime_filter_coverage_nodes
-                    ),
-                ));
-                return;
-            }
-        }
-    }
 }
 
 use crate::ValidationErrorCategory;

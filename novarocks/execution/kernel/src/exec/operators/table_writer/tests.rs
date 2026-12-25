@@ -1274,7 +1274,6 @@ pub(crate) fn compiled_projection(
             layouts: Default::default(),
         },
         FragmentPackageAdmission {
-            plan_limits: PlanLimits::FROZEN,
             source_retained_bytes: 64 * 1024 * 1024,
             property_projection_limits: PropertyProofProjectionLimits {
                 max_request_bytes: 16 * 1024 * 1024,

@@ -144,7 +144,6 @@ fn logical_package(original: p::FragmentPackage) -> p::FragmentPackage {
             fragment.root(),
             fragment.sink().clone(),
             fragment.dop_domain(),
-            p::PlanLimits::FROZEN,
             &FixtureControl,
             fragment.stage_placement().clone(),
         )
