@@ -62,25 +62,31 @@ impl<'a> CteWork<'a> {
     }
 }
 
+/// Count the references the query can reach. A definition is entered at its
+/// first reference, so what an unused definition reads does not count.
 pub(crate) fn collect_cte_counts(
     expr: &OptExpr,
     control: &dyn PureCompileControl,
 ) -> Result<CTEContext, SqlCompileError> {
     let mut work = CteWork::try_new(control)?;
     let mut ctx = CTEContext::default();
+    let mut definitions = HashMap::new();
     let mut pending = vec![expr];
     while let Some(expr) = pending.pop() {
         work.step()?;
         match &expr.op {
             Operator::LogicalCTEAnchor(node) => {
                 ctx.produces.insert(node.cte_id);
+                definitions.insert(node.cte_id, expr.child(0));
+                pending.push(expr.child(1));
+                continue;
             }
             Operator::LogicalCTEConsume(node) => {
                 let count = ctx.consume_count.entry(node.cte_id).or_insert(0);
                 *count = count
                     .checked_add(1)
                     .ok_or(SqlCompileError::ResourceExhausted)?;
-                // A consume is a leaf in the existing count contract.
+                pending.extend(definitions.remove(&node.cte_id));
                 continue;
             }
             Operator::LogicalImvDelta(_) | Operator::LogicalImvVersion(_) => {

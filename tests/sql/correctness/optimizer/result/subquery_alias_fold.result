@@ -105,12 +105,11 @@ PLAN FRAGMENT 2
     PARTITION: BROADCAST
 7:PROJECT [k] stats={rows=3}
   8:PROJECT [k] stats={rows=3}
-    9:FILTER stats={rows=3}
-      predicate: k IS NOT NULL
-      10:SCAN ${case_db}.oq6_alias_base stats={rows=3}
-           TABLE: ${case_db}.oq6_alias_base
-           connector-filter scan=cr1 disposition=pruning-only
-             connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,3) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
-           columns: k
-           min-max stats
-           predicates: k < 3
+    9:SCAN ${case_db}.oq6_alias_base stats={rows=3}
+         TABLE: ${case_db}.oq6_alias_base
+         connector-filter scan=cr1 disposition=pruning-only
+           connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,3) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+           connector-constraint occurrence=1 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+         columns: k
+         min-max stats
+         predicates: k < 3 AND k IS NOT NULL
