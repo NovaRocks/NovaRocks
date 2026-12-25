@@ -414,6 +414,7 @@
 | [`max_by`](aggregate.md#max_by) | aggregate | `V, K` | `V` |
 | [`md5`](binary.md#md5) | scalar | `varbinary` | `varbinary` |
 | [`merge`](statistics.md#merge) | aggregate | `HyperLogLog` | `HyperLogLog` |
+| [`merge`](statistics.md#merge) | aggregate | `qdigest(V)` | `qdigest(V)` |
 | [`millisecond`](datetime.md#millisecond) | scalar | `interval day to second` | `bigint` |
 | [`millisecond`](datetime.md#millisecond) | scalar | `time(p)` | `bigint` |
 | [`millisecond`](datetime.md#millisecond) | scalar | `time(p) with time zone` | `bigint` |
@@ -473,6 +474,18 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `bigint` | `qdigest(bigint)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `bigint, bigint` | `qdigest(bigint)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `bigint, bigint, double` | `qdigest(bigint)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `double` | `qdigest(double)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `double, bigint` | `qdigest(double)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `double, bigint, double` | `qdigest(double)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `real` | `qdigest(real)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `real, bigint` | `qdigest(real)` |
+| [`qdigest_agg`](statistics.md#qdigest_agg) | aggregate | `real, bigint, double` | `qdigest(real)` |
+| [`quantile_at_value`](statistics.md#quantile_at_value) | scalar | `qdigest(bigint), bigint` | `double` |
+| [`quantile_at_value`](statistics.md#quantile_at_value) | scalar | `qdigest(double), double` | `double` |
+| [`quantile_at_value`](statistics.md#quantile_at_value) | scalar | `qdigest(real), real` | `double` |
 | [`quarter`](datetime.md#quarter) | scalar | `date` | `bigint` |
 | [`quarter`](datetime.md#quarter) | scalar | `timestamp(p)` | `bigint` |
 | [`quarter`](datetime.md#quarter) | scalar | `timestamp(p) with time zone` | `bigint` |
@@ -664,6 +677,12 @@
 
 | 名称 | 类别 | 参数类型 | 返回类型 |
 |---|---|---|---|
+| [`value_at_quantile`](statistics.md#value_at_quantile) | scalar | `qdigest(bigint), double` | `bigint` |
+| [`value_at_quantile`](statistics.md#value_at_quantile) | scalar | `qdigest(double), double` | `double` |
+| [`value_at_quantile`](statistics.md#value_at_quantile) | scalar | `qdigest(real), double` | `real` |
+| [`values_at_quantiles`](statistics.md#values_at_quantiles) | scalar | `qdigest(bigint), array(double)` | `array(bigint)` |
+| [`values_at_quantiles`](statistics.md#values_at_quantiles) | scalar | `qdigest(double), array(double)` | `array(double)` |
+| [`values_at_quantiles`](statistics.md#values_at_quantiles) | scalar | `qdigest(real), array(double)` | `array(real)` |
 | [`var_pop`](statistics.md#var_pop) | aggregate | `double` | `double` |
 | [`var_samp`](statistics.md#var_samp) | aggregate | `double` | `double` |
 | [`variance`](statistics.md#variance) | aggregate | `double` | `double` |

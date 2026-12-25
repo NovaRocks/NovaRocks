@@ -1467,11 +1467,14 @@ struct ScalarHigherOrderOwner<O>(Arc<RegisteredOwner<O>>);
 struct AggregateOwner<O>(Arc<RegisteredOwner<O>>);
 struct AggregateWindowOwner<O>(Arc<RegisteredOwner<O>>);
 
+type AggregateWindowFactory =
+    dyn FnOnce(Arc<FunctionBindingDeclaration>) -> Arc<dyn InstalledPureOwner>;
+
 /// Carries an aggregate implementation without erasing its preparation checks.
 pub struct PureAggregateWindowRoute {
     implementation: PureImplementationDeclaration,
     declaration: Arc<FunctionBindingDeclaration>,
-    owner: Arc<dyn InstalledPureOwner>,
+    build: Box<AggregateWindowFactory>,
 }
 impl PureAggregateWindowRoute {
     pub fn try_new<O>(key: &FunctionOverloadId, owner: Arc<O>) -> Result<Self, PureCatalogError>
@@ -1492,7 +1495,15 @@ impl PureAggregateWindowRoute {
         Ok(Self {
             implementation,
             declaration: registered.declaration.clone(),
-            owner: Arc::new(AggregateWindowOwner(registered)),
+            // The checked loan uses pointer identity. Build the typed owner
+            // from the catalog's one declaration after coverage validation.
+            build: Box::new(move |declaration| {
+                Arc::new(AggregateWindowOwner(Arc::new(RegisteredOwner {
+                    owner: registered.owner.clone(),
+                    declaration,
+                    aggregate_admission: None,
+                })))
+            }),
         })
     }
 }
@@ -2853,7 +2864,12 @@ impl FunctionDefinition {
         }
         let routes = routes
             .into_iter()
-            .map(|route| (route.implementation.overload, route.owner))
+            .map(|route| {
+                (
+                    route.implementation.overload,
+                    (route.build)(registered.declaration.clone()),
+                )
+            })
             .collect();
         attach_definition(
             name,

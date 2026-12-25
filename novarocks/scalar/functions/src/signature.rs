@@ -1657,6 +1657,11 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
             ty.logical_type() == ValueLogicalType::HyperLogLog
                 && ty.data_type() == &DataType::Binary
         }
+        TypeSpec::QDigestBigint | TypeSpec::QDigestReal | TypeSpec::QDigestDouble
+            if matches!(mode, BindMode::TrinoCoercion) && ty.data_type() == &DataType::Null =>
+        {
+            true
+        }
         TypeSpec::QDigestBigint => {
             ty.logical_type() == ValueLogicalType::QDigestBigint
                 && ty.data_type() == &DataType::Binary
