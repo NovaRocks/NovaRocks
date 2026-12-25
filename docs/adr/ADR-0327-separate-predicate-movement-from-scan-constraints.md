@@ -5,7 +5,7 @@ domain: [sql-compiler]
 status: active
 supersedes: [ADR-0280]
 superseded-by: null
-partially-superseded-by: [ADR-0382]
+partially-superseded-by: [ADR-0382, ADR-0393]
 date: 2026-12-13
 provenance:
   - "design: NovaRocks/workflow/specs/2026-12-12-spd-01-trino-error-semantics-and-recursive-domain-extraction-design.md (v2, 7300a436c0cb702046cd9ec71043ff3d873a4f64)"

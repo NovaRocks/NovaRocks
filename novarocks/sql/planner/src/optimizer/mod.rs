@@ -27,6 +27,7 @@ pub(crate) mod estimate;
 pub(crate) mod extract;
 pub(crate) mod hash_join_key;
 pub(crate) mod join_graph;
+pub(crate) mod join_projection;
 pub(crate) mod join_reorder;
 pub(crate) mod logical_props;
 pub(crate) mod memo;
@@ -325,6 +326,13 @@ fn optimize_with_root_property(
     rewrite_ctx.set_function_catalog(Arc::clone(&function_catalog));
     rewrite_ctx.set_sealed_functions(Arc::clone(&sealed_functions));
     scalar_arena.bind_effect_environment(Arc::clone(&function_catalog), control)?;
+
+    // A CTE read once is planned like a derived table. Inline it before the
+    // rules run, so they see the joins and scans of its definition.
+    let cte_ctx = cte_rewrite::collect_cte_counts(&plan_expr, control)?;
+    let plan_expr =
+        cte_rewrite::inline_single_use_ctes(plan_expr, &cte_ctx, &mut scalar_arena, control)?;
+
     let arena = Rc::new(RefCell::new(scalar_arena));
     rewrite_ctx.set_scalar_arena(Rc::clone(&arena));
     let rewritten_expr =

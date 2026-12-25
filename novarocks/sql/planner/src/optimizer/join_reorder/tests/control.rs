@@ -35,10 +35,12 @@ impl PureCompileControl for StopAt {
     }
 }
 
-fn run(at: usize, error: CompileControlError) -> (Result<(), SqlCompileError>, usize, Memo) {
-    let mut arena = ScalarArena::new();
-    let plan = keyed(&mut arena, 4, &star(4));
-    let (mut memo, root) = memo_of(arena, &plan);
+fn run(
+    (arena, plan): &(ScalarArena, OptExpr),
+    at: usize,
+    error: CompileControlError,
+) -> (Result<(), SqlCompileError>, usize, Memo) {
+    let (mut memo, root) = memo_of(arena.clone(), plan);
     known_rows(&mut memo, 1000.);
     let control = StopAt {
         calls: AtomicUsize::new(0),
@@ -49,25 +51,29 @@ fn run(at: usize, error: CompileControlError) -> (Result<(), SqlCompileError>, u
     (result, control.calls.into_inner(), memo)
 }
 
+/// The second plan has two partitions, new inputs and a restored root.
 #[test]
-fn stop_requests_keep_their_kind_at_the_entry_in_the_middle_and_at_the_end() {
-    let (result, calls, _) = run(usize::MAX, CompileControlError::Cancelled);
-    result.unwrap();
-    assert!(calls > 20);
-    for error in [
-        CompileControlError::Cancelled,
-        CompileControlError::DeadlineExceeded,
-        CompileControlError::ResourceExhausted,
-    ] {
-        for at in [0, calls / 2, calls - 1] {
-            let (result, _, memo) = run(at, error.clone());
-            let expected = SqlCompileError::from(error.clone());
-            assert_eq!(
-                format!("{:?}", result.unwrap_err()),
-                format!("{expected:?}")
-            );
-            for group in &memo.groups {
-                if let Some(props) = &group.logical_props {
+fn stop_requests_keep_their_kind_at_every_checkpoint() {
+    let mut arena = ScalarArena::new();
+    let plan = keyed(&mut arena, 4, &star(4));
+    let (_, view_arena, view) = projection::views()
+        .into_iter()
+        .find(|(name, ..)| *name == "a filter between two views")
+        .unwrap();
+    for query in [(arena, plan), (view_arena, view)] {
+        let (result, calls, _) = run(&query, usize::MAX, CompileControlError::Cancelled);
+        result.unwrap();
+        assert!(calls > 20);
+        for error in [
+            CompileControlError::Cancelled,
+            CompileControlError::DeadlineExceeded,
+            CompileControlError::ResourceExhausted,
+        ] {
+            let expected = format!("{:?}", SqlCompileError::from(error.clone()));
+            for at in 0..calls {
+                let (result, _, memo) = run(&query, at, error.clone());
+                assert_eq!(format!("{:?}", result.unwrap_err()), expected, "{at}");
+                for props in memo.groups.iter().filter_map(|g| g.logical_props.as_ref()) {
                     assert!(props.row_count.is_finite());
                     assert!(!props.output_columns.is_empty());
                 }

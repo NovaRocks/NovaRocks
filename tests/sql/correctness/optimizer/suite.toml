@@ -175,6 +175,10 @@ session = { pipeline_dop = 5 }
 real_backends = 3
 session = { pipeline_dop = 5 }
 
+[case_conditions.join_projection_reordering_dist]
+real_backends = 3
+query_timeout_secs = 300
+
 [case_conditions.join_reordering_dist]
 real_backends = 3
 query_timeout_secs = 300
@@ -517,6 +521,7 @@ primary = "optimizer.aggregate"
 broadcast_grounded_build_dist = ["targeted"]
 cross_join_elimination_dist = ["targeted"]
 join_distribution_policy_dist = ["targeted"]
+join_projection_reordering_dist = ["targeted"]
 join_reordering_dist = ["targeted"]
 outer_join_filter_order = ["targeted"]
 aggregate_filter_left_outer_join = ["smoke", "targeted"]

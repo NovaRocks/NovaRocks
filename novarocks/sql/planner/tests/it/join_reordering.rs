@@ -158,3 +158,106 @@ fn keys_equal_to_one_column_connect_the_other_side() {
     assert_eq!(covered(&joins), ["ab", "abc"]);
     assert_eq!(joins.products, 0);
 }
+
+/// The large pair sits in a derived table that renames the key and may compute
+/// another column. A CTE that the query reads once is the same thing, even if
+/// an unused CTE names it again.
+const LARGE_PAIRS_IN_DERIVED_TABLES: [&str; 4] = [
+    "SELECT v.k, c.ck
+     FROM (SELECT b.bk AS k
+           FROM TABLE(sequence(1, 1000000)) AS a(ak)
+           JOIN TABLE(sequence(1, 900000)) AS b(bk) ON a.ak = b.bk) v
+     JOIN TABLE(sequence(1, 10)) AS c(ck) ON v.k = c.ck",
+    "SELECT v.k, v.r, c.ck
+     FROM (SELECT b.bk AS k, coalesce(b.bk, 0) AS r
+           FROM TABLE(sequence(1, 1000000)) AS a(ak)
+           JOIN TABLE(sequence(1, 900000)) AS b(bk) ON a.ak = b.bk) v
+     JOIN TABLE(sequence(1, 10)) AS c(ck) ON v.k = c.ck",
+    "WITH v AS (SELECT b.bk AS k
+                FROM TABLE(sequence(1, 1000000)) AS a(ak)
+                JOIN TABLE(sequence(1, 900000)) AS b(bk) ON a.ak = b.bk)
+     SELECT v.k, c.ck FROM v JOIN TABLE(sequence(1, 10)) AS c(ck) ON v.k = c.ck",
+    "WITH v AS (SELECT b.bk AS k
+                FROM TABLE(sequence(1, 1000000)) AS a(ak)
+                JOIN TABLE(sequence(1, 900000)) AS b(bk) ON a.ak = b.bk),
+          unused AS (SELECT k FROM v)
+     SELECT v.k, c.ck FROM v JOIN TABLE(sequence(1, 10)) AS c(ck) ON v.k = c.ck",
+];
+
+#[test]
+fn a_derived_table_is_reordered_like_the_flat_query() {
+    let flat = planned(LARGE_PAIR_FIRST, None, None);
+    for sql in LARGE_PAIRS_IN_DERIVED_TABLES {
+        let joins = planned(sql, None, None);
+        assert!(!joins.covered.contains("ab"), "{:?}", joins.covered);
+        assert_eq!(joins.products, 0);
+        for strategy in [
+            JoinReorderingStrategy::None,
+            JoinReorderingStrategy::EliminateCrossJoins,
+        ] {
+            let joins = planned(sql, Some(strategy), None);
+            assert_eq!(covered(&joins), ["ab", "abc"], "{strategy:?}");
+        }
+    }
+    for renamed in [0, 2, 3] {
+        let joins = planned(LARGE_PAIRS_IN_DERIVED_TABLES[renamed], None, None);
+        assert_eq!(covered(&joins), covered(&flat));
+    }
+}
+
+/// The aggregate asks the joins for a distribution on a renamed or computed
+/// column.
+#[test]
+fn an_aggregate_reads_a_reordered_derived_table() {
+    for key in ["k", "r"] {
+        let sql = format!(
+            "SELECT v.{key}, count(*)
+             FROM (SELECT b.bk AS k, coalesce(b.bk, 0) AS r
+                   FROM TABLE(sequence(1, 1000000)) AS a(ak)
+                   JOIN TABLE(sequence(1, 900000)) AS b(bk) ON a.ak = b.bk) v
+             JOIN TABLE(sequence(1, 10)) AS c(ck) ON v.k = c.ck
+             GROUP BY v.{key}"
+        );
+        let joins = planned(&sql, None, None);
+        assert!(!joins.covered.contains("ab"), "{key}: {:?}", joins.covered);
+        assert_eq!(joins.products, 0);
+    }
+}
+
+#[test]
+fn a_cte_read_twice_is_planned_once() {
+    let joins = planned(
+        "WITH v AS (SELECT b.bk AS k
+                    FROM TABLE(sequence(1, 1000000)) AS a(ak)
+                    JOIN TABLE(sequence(1, 900000)) AS b(bk) ON a.ak = b.bk)
+         SELECT v.k, w.k, c.ck
+         FROM v JOIN v AS w ON v.k = w.k JOIN TABLE(sequence(1, 10)) AS c(ck) ON v.k = c.ck",
+        None,
+        None,
+    );
+    assert!(joins.covered.contains("ab"), "{:?}", joins.covered);
+}
+
+#[test]
+fn a_product_in_a_derived_table_is_avoided() {
+    let sql = "
+        SELECT v.ak, v.bk
+        FROM (SELECT a.ak, b.bk
+              FROM TABLE(sequence(1, 1000)) AS a(ak)
+              CROSS JOIN TABLE(sequence(1, 900)) AS b(bk)) v
+        JOIN (SELECT ck, ck + 1 AS dk FROM TABLE(sequence(1, 800)) AS s(ck)) AS c
+          ON v.ak = c.ck AND v.bk = c.dk";
+    let written = planned(sql, Some(JoinReorderingStrategy::None), None);
+    assert_eq!(
+        (covered(&written), written.products),
+        (vec!["ab", "abc"], 1)
+    );
+    for strategy in [
+        JoinReorderingStrategy::EliminateCrossJoins,
+        JoinReorderingStrategy::Automatic,
+    ] {
+        let joins = planned(sql, Some(strategy), None);
+        assert!(!joins.covered.contains("ab"), "{:?}", joins.covered);
+        assert_eq!(joins.products, 0, "{strategy:?}");
+    }
+}

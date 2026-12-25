@@ -30,24 +30,32 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use self::partitions::{connected_subsets, splits};
-use self::region::{Region, find_regions};
+use self::region::{Input, Partition, PartitionKind, Region, find_regions, props};
 use super::join_graph::JoinGraph;
+use super::join_projection::{InputStep, Levels, input_steps};
 use super::logical_props;
 use super::memo::{GroupId, LogicalProperties, MExpr, Memo};
-use super::operator::{FilterOp, LogicalJoinOp, Operator};
+use super::operator::{FilterOp, LogicalJoinOp, Operator, ProjectOp, ScalarProjectItem};
 use super::rule::NewExpr;
-use super::scalar::ScalarId;
+use super::scalar::{ScalarId, ScalarNode};
 use super::scalar_expr;
-use super::statistics::{GroundedRows, Statistics};
+use super::statistics::Statistics;
 use super::stats::{self, JoinInput, SubsetEstimate};
 use super::stats_input::OptimizerStatsInput;
-use crate::common::JoinKind;
+use crate::column_id::ColumnId;
+use crate::common::{JoinKind, OutputColumn};
 use crate::compiler::SqlCompileError;
 
 /// What happened to one run of inner joins.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RegionReport {
     pub root: GroupId,
+    pub partitions: Vec<PartitionReport>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PartitionReport {
+    pub kind: PartitionKind,
     pub inputs: Vec<GroupId>,
     pub outcome: RegionOutcome,
 }
@@ -72,8 +80,27 @@ pub(crate) fn reorder_joins(
     stats_input: &OptimizerStatsInput,
     control: &dyn PureCompileControl,
 ) -> Result<Vec<RegionReport>, SqlCompileError> {
+    let kinds = [PartitionKind::Crossing, PartitionKind::AsWritten];
+    reorder_partitions(
+        memo,
+        root,
+        max_reordered_joins,
+        &kinds,
+        stats_input,
+        control,
+    )
+}
+
+fn reorder_partitions(
+    memo: &mut Memo,
+    root: GroupId,
+    max_reordered_joins: usize,
+    kinds: &[PartitionKind],
+    stats_input: &OptimizerStatsInput,
+    control: &dyn PureCompileControl,
+) -> Result<Vec<RegionReport>, SqlCompileError> {
     let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
-    let mut regions = find_regions(memo, root, max_reordered_joins, control, &mut work)?;
+    let mut regions = find_regions(memo, root, max_reordered_joins, kinds, control, &mut work)?;
     let mut reports = Vec::new();
     let mut updated = HashSet::new();
     // Inner regions come before the ones that use their results.
@@ -92,13 +119,15 @@ pub(crate) fn reorder_joins(
                     control,
                     work: &mut work,
                 };
-                let outcome = pass.run(&region)?;
+                let partitions = pass.run(&region)?;
+                let enumerated = partitions
+                    .iter()
+                    .any(|part| matches!(part.outcome, RegionOutcome::Enumerated { .. }));
                 reports.push(RegionReport {
                     root: group,
-                    inputs: region.inputs,
-                    outcome,
+                    partitions,
                 });
-                matches!(outcome, RegionOutcome::Enumerated { .. })
+                enumerated
             }
         };
         if stale && !enumerated {
@@ -167,47 +196,97 @@ struct Subset {
 }
 
 impl Pass<'_, '_> {
-    fn run(&mut self, region: &Region) -> Result<RegionOutcome, SqlCompileError> {
-        if region.inputs.len() < 3 {
-            return Ok(RegionOutcome::TooFewInputs);
+    /// Enumerate every partition of a region. The estimate of the root is the
+    /// smallest one of all of them, so it is written after the last.
+    fn run(&mut self, region: &Region) -> Result<Vec<PartitionReport>, SqlCompileError> {
+        let root = region.root;
+        let mut reports = Vec::new();
+        let mut estimate = SubsetEstimate::default();
+        let mut classes = props(self.memo, root).equivalence_classes.clone();
+        let mut enumerated = 0;
+        for partition in &region.partitions {
+            let outcome = match partition.obstacle(self.memo) {
+                Some(obstacle) => obstacle,
+                None => {
+                    let (outcome, result) = self.enumerate(root, partition)?;
+                    classes.extend_from(&result.equivalence_classes);
+                    estimate.add(result.statistics());
+                    enumerated += 1;
+                    outcome
+                }
+            };
+            reports.push(PartitionReport {
+                kind: partition.kind,
+                inputs: partition.inputs.iter().map(|input| input.group).collect(),
+                outcome,
+            });
         }
-        let missing = region
+        if let Some(mut stats) = estimate.finish() {
+            if enumerated > 1 {
+                // The evidence of one partition does not explain the others.
+                stats.filter = None;
+            }
+            let written = props(self.memo, root);
+            let mut merged =
+                LogicalProperties::from_statistics(written.output_columns.clone(), stats);
+            merged.unique_columns = written.unique_columns.clone();
+            merged.equivalence_classes = classes;
+            self.memo.groups[root].logical_props = Some(merged);
+        }
+        Ok(reports)
+    }
+
+    /// Register every split of one partition and return what they tell about
+    /// the root.
+    fn enumerate(
+        &mut self,
+        root: GroupId,
+        partition: &Partition,
+    ) -> Result<(RegionOutcome, LogicalProperties), SqlCompileError> {
+        let columns: Vec<_> = partition
             .inputs
             .iter()
-            .any(|&input| self.props(input).grounded_rows == GroundedRows::MissingBase);
-        if missing {
-            return Ok(RegionOutcome::MissingBaseRows);
-        }
-        let columns: Vec<_> = region
-            .inputs
-            .iter()
-            .map(|&input| region::output_ids(self.memo, input))
+            .map(|input| input.columns(self.memo))
             .collect();
-        let mut graph = JoinGraph::new(&self.memo.scalars, &columns, &region.terms, self.control)?
-            .expect("the terms of a region read only its inputs");
+        let mut graph =
+            JoinGraph::new(&self.memo.scalars, &columns, &partition.terms, self.control)?
+                .expect("the terms of a region read only its inputs");
         let functions = self.memo.function_catalog().snapshot();
 
+        let mut needed: HashSet<_> = partition.outputs.iter().map(|&(_, base)| base).collect();
+        for &term in &partition.terms {
+            needed.extend(
+                scalar_expr::collect_column_ids_strict(&self.memo.scalars, term)
+                    .expect("the terms of a region have known columns"),
+            );
+        }
         let mut done: HashMap<u64, Subset> = HashMap::new();
-        for (position, &input) in region.inputs.iter().enumerate() {
-            let guaranteed = self.props(input).equivalence_classes.clone();
+        for (position, input) in partition.inputs.iter().enumerate() {
+            let guaranteed = props(self.memo, input.group).equivalence_classes.clone();
+            let levels = Levels::new(&input.layers);
             let terms = graph.input_conditions(
                 functions.as_ref(),
                 &mut self.memo.scalars,
                 position,
                 &guaranteed,
+                |column| levels.of(column),
                 self.control,
             )?;
-            let group = self.filtered(input, terms)?;
+            let group = self.input(input, terms, &needed)?;
             done.insert(1 << position, self.subset(group));
         }
 
         let neighbors: Vec<u64> = (0..graph.len())
             .map(|input| graph.neighbors(input).iter().map(|&other| 1 << other).sum())
             .collect();
-        let whole = u64::MAX >> (64 - region.inputs.len());
+        let whole = u64::MAX >> (64 - graph.len());
+        // The splits belong to the root itself if they already return its rows.
+        let restored = self.restoring_items(root, partition, &done)?;
+        let direct = graph.top().is_empty() && restored.is_none();
+        let mut result = None;
         let (mut subset_count, mut split_count) = (0, 0);
         for subset in connected_subsets(&neighbors, self.work)? {
-            let mut group = (subset == whole && graph.top().is_empty()).then_some(region.root);
+            let mut group = (subset == whole && direct).then_some(root);
             let mut estimate = SubsetEstimate::default();
             for left in splits(&neighbors, subset, self.work)? {
                 let right = subset & !left;
@@ -253,29 +332,45 @@ impl Pass<'_, '_> {
             subset_count += 1;
             let group = group.expect("a connected subset has a split");
             let stats = estimate.finish().expect("a connected subset has a split");
-            self.publish(region, subset, group, stats)?;
-            done.insert(subset, self.subset(group));
+            if group == root {
+                result = Some(self.split_props(group, self.output_of(root), stats));
+            } else {
+                let members = || {
+                    (0..graph.len())
+                        .filter(|position| subset >> position & 1 == 1)
+                        .map(|position| props(self.memo, done[&(1 << position)].group))
+                };
+                let output = Output {
+                    layout: members()
+                        .flat_map(|props| props.row_layout.iter().copied())
+                        .collect(),
+                    columns: members()
+                        .flat_map(|props| props.output_columns.iter().cloned())
+                        .collect(),
+                };
+                let props = self.split_props(group, output, stats);
+                self.memo.groups[group].logical_props = Some(props);
+                done.insert(subset, self.subset(group));
+            }
+            self.work.step()?;
         }
 
-        if !graph.top().is_empty() {
-            let full = done[&whole].group;
-            self.add_top(region.root, full, graph.top().to_vec())?;
-        }
-        Ok(RegionOutcome::Enumerated {
+        let result = match result {
+            Some(result) => result,
+            None => {
+                let full = done[&whole].group;
+                self.finish_root(root, full, graph.top().to_vec(), restored)?
+            }
+        };
+        let outcome = RegionOutcome::Enumerated {
             subsets: subset_count,
             splits: split_count,
-        })
-    }
-
-    fn props(&self, group: GroupId) -> &LogicalProperties {
-        self.memo.groups[group]
-            .logical_props
-            .as_ref()
-            .expect("dependencies have properties before a region is enumerated")
+        };
+        Ok((outcome, result))
     }
 
     fn subset(&self, group: GroupId) -> Subset {
-        let props = self.props(group);
+        let props = props(self.memo, group);
         Subset {
             group,
             stats: props.statistics(),
@@ -288,74 +383,138 @@ impl Pass<'_, '_> {
         self.memo.new_group(MExpr { id, op, children })
     }
 
-    /// The input itself, or a new group that filters it.
-    fn filtered(
-        &mut self,
-        input: GroupId,
-        terms: Vec<ScalarId>,
-    ) -> Result<GroupId, SqlCompileError> {
-        let Some(predicate) =
-            scalar_expr::combine_conjuncts(&mut self.memo.scalars, terms, self.control)?
-        else {
-            return Ok(input);
-        };
-        let group = self.new_group(Operator::LogicalFilter(FilterOp { predicate }), vec![input]);
+    /// A new group with one operator over `input`.
+    fn above(&mut self, op: Operator, input: GroupId) -> Result<GroupId, SqlCompileError> {
+        let group = self.new_group(op, vec![input]);
         stats::derive_group_statistics_for(self.memo, group, self.stats_input, self.control)?;
         Ok(group)
     }
 
-    /// Fix the statistics of a subset. Its group is complete, so no later
-    /// expression changes them.
-    fn publish(
+    fn filter_op(&mut self, terms: Vec<ScalarId>) -> Result<Operator, SqlCompileError> {
+        let predicate =
+            scalar_expr::combine_conjuncts(&mut self.memo.scalars, terms, self.control)?
+                .expect("a filter has terms");
+        Ok(Operator::LogicalFilter(FilterOp { predicate }))
+    }
+
+    /// The input itself, or new groups that filter it and compute its columns.
+    fn input(
         &mut self,
-        region: &Region,
-        subset: u64,
-        group: GroupId,
-        mut stats: Statistics,
-    ) -> Result<(), SqlCompileError> {
-        let output_columns = if group == region.root {
-            let props = self.props(group);
-            stats.row_layout = props.row_layout.clone();
-            props.output_columns.clone()
-        } else {
-            let members = || {
-                region
-                    .inputs
-                    .iter()
-                    .enumerate()
-                    .filter(|(position, _)| subset >> position & 1 == 1)
-                    .map(|(_, &input)| self.props(input))
+        input: &Input,
+        terms: Vec<ScalarId>,
+        needed: &HashSet<ColumnId>,
+    ) -> Result<GroupId, SqlCompileError> {
+        let Output { layout, columns } = self.output_of(input.group);
+        let produced: Vec<_> = layout
+            .iter()
+            .filter_map(|id| columns.iter().find(|column| column.column_id == *id))
+            .cloned()
+            .collect();
+        let steps = input_steps(
+            &mut self.memo.scalars,
+            produced,
+            input.layers.clone(),
+            terms,
+            needed,
+            self.control,
+        )?;
+        let mut group = input.group;
+        for step in steps {
+            let op = match step {
+                InputStep::Filter(terms) => self.filter_op(terms)?,
+                InputStep::Project(items) => project_op(items),
             };
-            stats.row_layout = members()
-                .flat_map(|props| props.row_layout.iter().copied())
-                .collect();
-            members()
-                .flat_map(|props| props.output_columns.iter().cloned())
-                .collect()
-        };
-        // Every split joins the same classes, so any of them derives the same
-        // structural properties. The last one is never the original plan.
+            group = self.above(op, group)?;
+        }
+        Ok(group)
+    }
+
+    fn output_of(&self, group: GroupId) -> Output {
+        let props = props(self.memo, group);
+        Output {
+            layout: props.row_layout.clone(),
+            columns: props.output_columns.clone(),
+        }
+    }
+
+    /// Properties of a group from its splits. All of them join the same
+    /// classes, so any one derives the same structure. The last one is never
+    /// the original plan.
+    fn split_props(
+        &self,
+        group: GroupId,
+        output: Output,
+        mut stats: Statistics,
+    ) -> LogicalProperties {
+        stats.row_layout = output.layout;
         let expr = self.memo.groups[group]
             .logical_exprs
             .last()
             .expect("the subset has a split");
-        let props = logical_props::derive_for_expr(expr, self.memo, output_columns, stats);
-        self.memo.groups[group].logical_props = Some(props);
-        self.work.step()?;
-        Ok(())
+        logical_props::derive_for_expr(expr, self.memo, output.columns, stats)
     }
 
-    /// Terms that may fail run in one filter above the whole region.
-    fn add_top(
+    /// The projection that turns the joined inputs into the rows of the root,
+    /// or `None` if they are the same columns already.
+    fn restoring_items(
         &mut self,
         root: GroupId,
-        full: GroupId,
+        partition: &Partition,
+        inputs: &HashMap<u64, Subset>,
+    ) -> Result<Option<Vec<ScalarProjectItem>>, SqlCompileError> {
+        let joined: HashSet<_> = inputs
+            .values()
+            .flat_map(|input| input.stats.row_layout.iter().copied())
+            .collect();
+        let outputs = &partition.outputs;
+        if joined.len() == outputs.len()
+            && outputs
+                .iter()
+                .all(|(output, base)| output == base && joined.contains(output))
+        {
+            return Ok(None);
+        }
+        let columns = self.output_of(root).columns;
+        let mut items = Vec::with_capacity(outputs.len());
+        for &(output, base) in outputs {
+            let column = columns
+                .iter()
+                .find(|column| column.column_id == output)
+                .expect("the layout of a group lists its output columns");
+            let expr = self.memo.scalars.intern_observed(
+                ScalarNode::ColumnRef(base),
+                column.value_type.clone(),
+                self.control,
+            )?;
+            items.push(ScalarProjectItem {
+                expr,
+                output_name: column.name.clone(),
+                output_column_id: output,
+                expr_display: None,
+            });
+        }
+        Ok(Some(items))
+    }
+
+    /// Terms that may fail run in one filter above the whole region, below the
+    /// projection that restores its columns.
+    fn finish_root(
+        &mut self,
+        root: GroupId,
+        mut full: GroupId,
         terms: Vec<ScalarId>,
-    ) -> Result<(), SqlCompileError> {
-        let predicate =
-            scalar_expr::combine_conjuncts(&mut self.memo.scalars, terms, self.control)?
-                .expect("the region has terms above it");
-        let op = Operator::LogicalFilter(FilterOp { predicate });
+        restored: Option<Vec<ScalarProjectItem>>,
+    ) -> Result<LogicalProperties, SqlCompileError> {
+        let op = match restored {
+            None => self.filter_op(terms)?,
+            Some(items) => {
+                if !terms.is_empty() {
+                    let filter = self.filter_op(terms)?;
+                    full = self.above(filter, full)?;
+                }
+                project_op(items)
+            }
+        };
         let expr = MExpr {
             id: self.memo.next_expr_id(),
             op: op.clone(),
@@ -363,21 +522,26 @@ impl Pass<'_, '_> {
         };
         let mut stats =
             stats::derive_statistics(&expr, self.memo, self.stats_input, self.work, self.control)?;
-        let props = self.props(root);
-        stats.row_layout = props.row_layout.clone();
-        let output_columns = props.output_columns.clone();
-        let props = logical_props::derive_for_expr(&expr, self.memo, output_columns, stats);
-        self.memo.add_expr_to_group(
-            root,
-            NewExpr {
-                op,
-                children: vec![full],
-            },
-            self.work,
-        )?;
-        self.memo.groups[root].logical_props = Some(props);
-        Ok(())
+        let output = self.output_of(root);
+        stats.row_layout = output.layout;
+        let props = logical_props::derive_for_expr(&expr, self.memo, output.columns, stats);
+        let children = vec![full];
+        self.memo
+            .add_expr_to_group(root, NewExpr { op, children }, self.work)?;
+        Ok(props)
     }
+}
+
+fn project_op(items: Vec<ScalarProjectItem>) -> Operator {
+    Operator::LogicalProject(ProjectOp {
+        items,
+        output_qualifier: None,
+    })
+}
+
+struct Output {
+    layout: Vec<ColumnId>,
+    columns: Vec<OutputColumn>,
 }
 
 #[cfg(test)]

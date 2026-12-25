@@ -17,6 +17,7 @@
 //! Regions, registered splits, fixed statistics and the refresh above them.
 
 mod control;
+mod projection;
 
 use super::partitions::{connected_subsets, splits};
 use super::*;
@@ -26,7 +27,7 @@ use crate::optimizer::operator::{CTEAnchorOp, CTEConsumeOp, CTEProduceOp};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::options::JoinReorderingStrategy;
 use crate::optimizer::scalar::ScalarArena;
-use crate::optimizer::statistics::{ColumnStatistic, Confidence, GroundedColumn};
+use crate::optimizer::statistics::{ColumnStatistic, Confidence, GroundedColumn, GroundedRows};
 use crate::optimizer::stats_input::StatsSource;
 use crate::optimizer::test_optimizer_control;
 use std::collections::HashMap;
@@ -88,6 +89,14 @@ fn with_facts(memo: &mut Memo, facts: &[Facts<'_>]) {
             .unwrap();
         }
     }
+}
+
+/// The only partition of a region without projections between its joins.
+fn only(report: &RegionReport) -> &PartitionReport {
+    let [partition] = report.partitions.as_slice() else {
+        panic!("{report:?}")
+    };
+    partition
 }
 
 fn reorder(memo: &mut Memo, root: GroupId, max_joins: usize) -> Vec<RegionReport> {
@@ -185,7 +194,7 @@ fn enumerated(
     let (mut memo, root) = memo_of(arena, &plan);
     known_rows(&mut memo, 1000.);
     let reports = reorder(&mut memo, root, max_joins);
-    (memo, root, reports.last().unwrap().outcome)
+    (memo, root, only(reports.last().unwrap()).outcome)
 }
 
 /// Scans below a group, as a bit set over tables.
@@ -322,8 +331,8 @@ fn a_long_left_deep_tree_keeps_its_bottom_joins_as_one_input() {
         known_rows(&mut memo, 1000.);
         let reports = reorder(&mut memo, root, 8);
         assert_eq!(reports.len(), 2);
-        assert_eq!(reports[0].outcome, RegionOutcome::TooFewInputs);
-        let tables: Vec<_> = reports[1]
+        assert_eq!(only(&reports[0]).outcome, RegionOutcome::TooFewInputs);
+        let tables: Vec<_> = only(&reports[1])
             .inputs
             .iter()
             .map(|&g| members(&memo, g))
@@ -423,7 +432,9 @@ fn every_split_returns_the_same_rows() {
     let (mut memo, root) = memo_of(arena, &plan);
     known_rows(&mut memo, 10.);
     let reports = reorder(&mut memo, root, 8);
-    assert!(matches!(reports[0].outcome, RegionOutcome::Enumerated { splits, .. } if splits > 6));
+    assert!(
+        matches!(only(&reports[0]).outcome, RegionOutcome::Enumerated { splits, .. } if splits > 6)
+    );
     assert_eq!(tables.run_group(&memo, root, &mut HashMap::new()), expected);
 }
 
@@ -621,13 +632,15 @@ fn a_region_without_base_rows_is_skipped_and_another_is_not() {
     let before = memo.groups.len();
     let outcomes: BTreeSet<_> = reorder(&mut memo, root, 8)
         .iter()
-        .map(|report| format!("{:?}", report.outcome))
+        .map(|report| format!("{:?}", only(report).outcome))
         .collect();
     assert_eq!(
         outcomes,
         BTreeSet::from([
             "Enumerated { subsets: 3, splits: 4 }".to_string(),
             "MissingBaseRows".to_string(),
+            // What is left on the side without rows.
+            "TooFewInputs".to_string(),
         ])
     );
     assert_eq!(memo.groups.len(), before + 2);
@@ -720,7 +733,7 @@ fn an_outer_region_uses_the_estimate_of_the_region_inside() {
     let reports = reorder(&mut memo, root, 8);
     assert_eq!(reports.len(), 2);
     assert_eq!(reports[1].root, root);
-    let limited = reports[1].inputs[0];
+    let limited = only(&reports[1]).inputs[0];
     let inside = memo.groups[limited].logical_exprs[0].children[0];
     assert_eq!(reports[0].root, inside);
     let rows = |group: GroupId| memo.groups[group].logical_props.as_ref().unwrap().row_count;

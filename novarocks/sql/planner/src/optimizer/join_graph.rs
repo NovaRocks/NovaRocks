@@ -302,22 +302,28 @@ impl JoinGraph {
 
     /// Filters one input applies before it is joined. `guaranteed` holds the
     /// equalities its rows already satisfy. A filter it applied otherwise is
-    /// for the caller to drop.
+    /// for the caller to drop. `level` counts the projections that must run
+    /// before a column exists. Every equality of a class names a column of the
+    /// lowest level, so it can be checked as early as its other column allows.
     pub(crate) fn input_conditions(
         &mut self,
         catalog: &dyn SqlFunctionCatalog,
         arena: &mut ScalarArena,
         input: usize,
         guaranteed: &EquivalenceClasses,
+        level: impl Fn(ColumnId) -> usize,
         control: &dyn PureCompileControl,
     ) -> Result<Vec<ScalarId>, SqlCompileError> {
         let mut pairs = Vec::new();
         for class in &self.classes {
             let mut proven = guaranteed.clone();
-            let mut members = class
+            let mut members: Vec<_> = class
                 .iter()
                 .filter(|(_, owner)| *owner == input)
-                .map(|(id, _)| *id);
+                .map(|(id, _)| *id)
+                .collect();
+            members.sort_by_key(|&id| (level(id), id));
+            let mut members = members.into_iter();
             let Some(first) = members.next() else {
                 continue;
             };
@@ -326,7 +332,7 @@ impl JoinGraph {
                     .class_containing(first)
                     .is_some_and(|class| class.contains(member));
                 if !equal {
-                    pairs.push([first, member]);
+                    pairs.push([first.min(member), first.max(member)]);
                     proven.merge_pair(first, member);
                 }
             }
