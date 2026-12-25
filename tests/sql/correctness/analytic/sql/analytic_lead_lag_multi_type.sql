@@ -89,7 +89,7 @@ SELECT c0, lead(c4, 5, 1) OVER (ORDER BY c0) AS lead_result FROM ${case_db}.t_ll
 
 -- query 14
 -- REAL and VARCHAR have no implicit common type.
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+-- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT c0, lag(c4, 5, '6') OVER (ORDER BY c0) AS lag_result FROM ${case_db}.t_ll_types;
 
 -- query 15

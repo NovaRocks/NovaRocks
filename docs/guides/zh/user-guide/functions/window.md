@@ -206,7 +206,7 @@ ORDER BY id;
 
 `lag(T) → T`、`lag(T, bigint) → T`、`lag(T, bigint, D) → T`
 
-向前找给定偏移量的行，默认为 1。分区外取第三项或 NULL，行存在但值为空时保留 NULL。
+向前找给定偏移量的行，默认为 1。分区外取第三项或 NULL，行存在但值为空时保留 NULL。如果值与默认值没有共同类型，例如整数列搭配 VARCHAR 默认值，调用会在分析时报 `FUNCTION_NOT_FOUND`。
 
 `SELECT lag(x,1,0) OVER (ORDER BY x) FROM (VALUES 1,2) t(x) ORDER BY x` 得到 `[[0],[1]]`。
 
