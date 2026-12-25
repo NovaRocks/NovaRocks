@@ -297,17 +297,24 @@ pub enum NestedLoopJoinType {
     LeftMark,
 }
 
+pub use novarocks_scalar_types::WindowFrameUnits as WindowType;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WindowType {
-    Rows,
-    Range,
+pub enum WindowOffset {
+    Count(ProgramRootRef),
+    Range {
+        boundary: ProgramRootRef,
+        comparison_key: ProgramRootRef,
+        ascending: bool,
+        nulls_first: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WindowBoundary {
     CurrentRow,
-    Preceding(i64),
-    Following(i64),
+    Preceding(WindowOffset),
+    Following(WindowOffset),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -315,6 +322,52 @@ pub struct WindowFrame {
     pub start: Option<WindowBoundary>,
     pub end: Option<WindowBoundary>,
     pub window_type: WindowType,
+    pub exclusion: novarocks_scalar_types::WindowFrameExclusion,
+}
+
+impl WindowFrame {
+    pub fn offsets(&self) -> impl Iterator<Item = WindowOffset> {
+        [self.start, self.end]
+            .into_iter()
+            .filter_map(|bound| match bound {
+                Some(WindowBoundary::Preceding(offset) | WindowBoundary::Following(offset)) => {
+                    Some(offset)
+                }
+                _ => None,
+            })
+    }
+    pub fn roots(&self) -> impl Iterator<Item = ProgramRootRef> {
+        self.offsets()
+            .flat_map(|offset| match offset {
+                WindowOffset::Count(root) => [Some(root), None],
+                WindowOffset::Range {
+                    boundary,
+                    comparison_key,
+                    ..
+                } => [Some(boundary), Some(comparison_key)],
+            })
+            .flatten()
+    }
+    pub fn shape(&self) -> novarocks_scalar_types::WindowFrame<()> {
+        use novarocks_scalar_types::WindowBound;
+        let bound = |b| match b {
+            WindowBoundary::CurrentRow => WindowBound::CurrentRow,
+            WindowBoundary::Preceding(_) => WindowBound::Preceding(()),
+            WindowBoundary::Following(_) => WindowBound::Following(()),
+        };
+        novarocks_scalar_types::WindowFrame {
+            units: self.window_type,
+            exclusion: self.exclusion,
+            start: self
+                .start
+                .map(bound)
+                .unwrap_or(WindowBound::UnboundedPreceding),
+            end: self
+                .end
+                .map(bound)
+                .unwrap_or(WindowBound::UnboundedFollowing),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -968,8 +1021,14 @@ impl ProgramNodeKind {
                 }
                 for function in functions {
                     visit(None, Value)?;
-                    for id in function.args.iter().chain(&function.function_order_by) {
-                        visit(Some(*id), Value)?;
+                    for id in function
+                        .args
+                        .iter()
+                        .chain(&function.function_order_by)
+                        .copied()
+                        .chain(function.frame.iter().flat_map(WindowFrame::roots))
+                    {
+                        visit(Some(id), Value)?;
                     }
                 }
             }

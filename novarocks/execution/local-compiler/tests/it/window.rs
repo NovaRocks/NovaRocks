@@ -44,9 +44,19 @@ fn frame(
         start,
         end,
         window_type,
+        exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
     })
 }
 
+fn count_after(
+    root: novarocks_local_program::ProgramRootRef,
+    n: u32,
+) -> novarocks_local_program::WindowOffset {
+    novarocks_local_program::WindowOffset::Count(novarocks_local_program::ProgramRootRef::new(
+        root.unit,
+        novarocks_expression_types::RootOrdinal::new(root.root.get() + n),
+    ))
+}
 fn mixed() -> Shape {
     use WindowBound::{CurrentRow, Following, Preceding, UnboundedFollowing};
     let x = Arg::Column(X);
@@ -110,7 +120,11 @@ fn every_window_call_lowers_to_a_prepared_call_with_its_own_explicit_frame() {
         frames,
         vec![
             default,
-            frame(WindowType::Rows, Some(Preceding(1)), Some(Following(2))),
+            frame(
+                WindowType::Rows,
+                Some(Preceding(count_after(functions[1].args[0], 1))),
+                Some(Following(count_after(functions[1].args[0], 2)))
+            ),
             frame(WindowType::Range, Some(CurrentRow), None),
             default,
             default,
@@ -232,7 +246,7 @@ fn window_call_occurrences_retire_and_their_arguments_become_window_input_roots(
         let unit = program.unit(reference.unit).unwrap();
         assert!(unit.root(reference.root).is_some());
     }
-    // Relational calls and frame offsets have no scalar definitions or uses.
+    // Literal frame roots require no scalar calls.
     assert!(program.units().iter().all(|unit| unit.calls().is_empty()));
     let NodeKind::Window(spec) = &source.fragment().nodes()[&WINDOW].kind else {
         unreachable!()
@@ -242,7 +256,15 @@ fn window_call_occurrences_retire_and_their_arguments_become_window_input_roots(
         + spec
             .calls
             .iter()
-            .map(|call| call.arguments.len() + call.order_by.len())
+            .map(|call| {
+                call.arguments.len()
+                    + call.order_by.len()
+                    + call
+                        .frame
+                        .iter()
+                        .flat_map(novarocks_physical_plan::window_frame_roots)
+                        .count()
+            })
             .sum::<usize>();
     assert_eq!(source_unit.roots().len(), logical_roots);
 }
@@ -327,14 +349,23 @@ fn unsupported_window_shapes_are_refused_by_feature() {
     let mut ordered = Call::aggregate("count", &[x]);
     ordered.function_order = true;
     assert_eq!(feature(refused(ordered)), "window function ORDER BY");
-    assert_eq!(
-        feature(refused(Call::window("first_value", &[x]).framed(
-            WindowFrameUnits::Groups,
-            WindowBound::UnboundedPreceding,
-            WindowBound::CurrentRow,
-        ))),
-        "GROUPS window frame"
-    );
+    let program = try_compile(
+        FUNCTIONS.relational_metadata(),
+        &Shape {
+            partitioned: true,
+            ordered: true,
+            calls: vec![Call::window("first_value", &[x]).framed(
+                WindowFrameUnits::Groups,
+                WindowBound::Preceding(1),
+                WindowBound::CurrentRow,
+            )],
+        },
+    )
+    .unwrap();
+    let ProgramNodeKind::Analytic { functions, .. } = analytic(&program).1 else {
+        unreachable!()
+    };
+    assert_eq!(functions[0].frame.unwrap().window_type, WindowType::Groups);
 }
 
 #[test]
@@ -365,9 +396,17 @@ fn sum_min_max_over_prepare_through_their_installed_window_kernels() {
         functions.iter().map(|call| call.frame).collect::<Vec<_>>(),
         vec![
             frame(WindowType::Range, None, Some(Current)),
-            frame(WindowType::Rows, Some(Before(1)), Some(After(1))),
+            frame(
+                WindowType::Rows,
+                Some(Before(count_after(functions[1].args[0], 1))),
+                Some(After(count_after(functions[1].args[0], 2)))
+            ),
             frame(WindowType::Range, None, None),
-            frame(WindowType::Rows, Some(Current), Some(After(2))),
+            frame(
+                WindowType::Rows,
+                Some(Current),
+                Some(After(count_after(functions[3].args[0], 1)))
+            ),
         ]
     );
     let calls = program.resolved_calls().calls();

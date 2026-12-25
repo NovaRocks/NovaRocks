@@ -376,7 +376,8 @@ pub fn aggregate_fragment() -> Fragment {
     finish_relation(builder, node, claims)
 }
 
-// Valid aggregate OVER: one logical input and a separate function ORDER input.
+// One logical input, one internal ORDER input and two distinct frame roots.
+// Each occurrence has its own root even when it reads the same source column.
 pub fn ordered_window_fragment() -> Fragment {
     let mut builder = crate::FragmentBuilder::new(FragmentId::new(1));
     let input = NodeId::new(0);
@@ -386,6 +387,7 @@ pub fn ordered_window_fragment() -> Fragment {
     let draft = builder.unit(node).unwrap();
     let roots = values
         .iter()
+        .chain(values.iter())
         .map(|value| {
             let definition = draft
                 .add(None, ty.clone(), ExprKind::input(*value))
@@ -448,7 +450,16 @@ pub fn ordered_window_fragment() -> Fragment {
                         null_ordering: crate::NullOrdering::Last,
                     }]),
                     distinct: false,
-                    frame: None,
+                    frame: Some(crate::WindowFrame {
+                        units: crate::WindowFrameUnits::Rows,
+                        start: crate::WindowBound::Preceding(crate::WindowFrameOffset::Count(
+                            roots[2],
+                        )),
+                        end: crate::WindowBound::Following(crate::WindowFrameOffset::Count(
+                            roots[3],
+                        )),
+                        exclusion: crate::WindowFrameExclusion::CurrentRow,
+                    }),
                     ignore_nulls: false,
                     aggregate_binding: Some(Box::new(aggregate)),
                     output,

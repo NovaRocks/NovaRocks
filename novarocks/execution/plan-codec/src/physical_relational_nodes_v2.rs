@@ -79,6 +79,21 @@ fn expression_decode(
         ))
     }
 }
+// Price the root lookups before resolving references or validating the
+// receiving grammar. Both bounds are inline in the WindowCall.
+fn wire_frame_root_count(frame: &wire::WindowFrame) -> usize {
+    use wire::window_bound::Kind;
+    [frame.start.as_ref(), frame.end.as_ref()]
+        .into_iter()
+        .flatten()
+        .map(|bound| match bound.kind.as_ref() {
+            Some(Kind::PrecedingCountRoot(_) | Kind::FollowingCountRoot(_)) => 1,
+            Some(Kind::PrecedingRange(_) | Kind::FollowingRange(_)) => 2,
+            _ => 0,
+        })
+        .sum()
+}
+
 fn encode_join_kind(input: p::JoinKind) -> i32 {
     match input {
         p::JoinKind::Cross => wire::JoinKind::Cross as i32,
@@ -590,7 +605,11 @@ fn prepare_encode(
             model.refs = add(model.refs, v.calls.len())?;
             let mut occurrences = add(v.partition_by.len(), v.order_by.len())?;
             for call in &v.calls {
-                let nested = add(call.arguments.len(), call.order_by.len())?;
+                let frame_roots = call
+                    .frame
+                    .as_ref()
+                    .map_or(0, |frame| p::window_frame_roots(frame).count());
+                let nested = add(add(call.arguments.len(), call.order_by.len())?, frame_roots)?;
                 model.items = add(model.items, nested)?;
                 occurrences = add(occurrences, nested)?;
                 known = add(
@@ -721,6 +740,11 @@ fn prepare_encode(
                 }
                 for key in &call.order_by {
                     expression_encode(key.expr, expressions, w)?;
+                }
+                if let Some(frame) = &call.frame {
+                    for root in p::window_frame_roots(frame) {
+                        expression_encode(root, expressions, w)?;
+                    }
                 }
                 expressions
                     .functions()
@@ -875,7 +899,11 @@ fn prepare_decode(
             model.refs = add(model.refs, v.calls.len())?;
             let mut occurrences = add(v.partition_by.len(), v.order_by.len())?;
             for call in &v.calls {
-                let nested = add(call.argument_roots.len(), call.order_by.len())?;
+                let frame_roots = call.frame.as_ref().map_or(0, wire_frame_root_count);
+                let nested = add(
+                    add(call.argument_roots.len(), call.order_by.len())?,
+                    frame_roots,
+                )?;
                 model.items = add(model.items, nested)?;
                 occurrences = add(occurrences, nested)?;
                 known = add(
@@ -1015,7 +1043,10 @@ fn prepare_decode(
                 }
                 reference(required(call.output_value_id, w)?, values, w)?;
                 if let Some(frame) = &call.frame {
-                    crate::physical_expression_v2::decode_window_frame(frame)?;
+                    let frame = crate::physical_expression_v2::decode_window_frame(frame)?;
+                    for root in p::window_frame_roots(&frame) {
+                        expression_decode(root.get(), expressions, w)?;
+                    }
                 }
             }
         }

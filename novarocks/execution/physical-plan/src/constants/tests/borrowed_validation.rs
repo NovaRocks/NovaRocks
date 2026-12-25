@@ -197,39 +197,3 @@ fn borrowed_plan_closes_peer_pools_without_private_fragment_scopes() {
             .all(|(phase, _)| *phase == CompilePhase::Validate)
     );
 }
-
-#[test]
-fn borrowed_window_frame_owner_uses_exact_checked_offsets_and_original_current_row_rule() {
-    let backing = plain(Arc::new(Int64Array::from(vec![99, 7, 3, 0])), false);
-    let pools = table(&backing, &[u32::MAX]);
-    let ids = [
-        reference(u32::MAX, 1),
-        reference(u32::MAX, 2),
-        reference(u32::MAX, 3),
-    ];
-    let frame = crate::WindowFrame {
-        units: crate::WindowFrameUnits::Rows,
-        start: crate::WindowBound::Preceding(ids[0]),
-        end: crate::WindowBound::Preceding(ids[1]),
-        exclusion: crate::WindowFrameExclusion::NoOthers,
-    };
-    // Actual frame/constant owner component; this does not certify a Window kernel.
-    every_prefix(|w| validate_window_constants(&pools, &frame, w), Ok(()));
-    let reversed = crate::WindowFrame {
-        start: frame.end,
-        end: frame.start,
-        ..frame
-    };
-    every_prefix(
-        |w| validate_window_constants(&pools, &reversed, w),
-        Err(ConstantReferenceError::InvalidConsumer(
-            "window frame start follows its end after comparing exact constant offsets",
-        )),
-    );
-    every_prefix(
-        |w| window_offset_observed(&pools, ids[2], w).map(|_| ()),
-        Err(ConstantReferenceError::InvalidConsumer(
-            "window constant offset must be a non-negative non-null exact I64/U64; zero requires CURRENT ROW",
-        )),
-    );
-}

@@ -189,19 +189,6 @@ impl ConstantFixture {
                     }
                 }
             }
-            if let crate::NodeKind::Window(spec) = &node.kind {
-                for call in &spec.calls {
-                    if let Some(frame) = &call.frame {
-                        for bound in [&frame.start, &frame.end] {
-                            if let crate::WindowBound::Preceding(reference)
-                            | crate::WindowBound::Following(reference) = bound
-                            {
-                                references.push(*reference);
-                            }
-                        }
-                    }
-                }
-            }
         }
         for reference in references {
             if let Some(pool) = self.pools.entries().get(&reference.pool)

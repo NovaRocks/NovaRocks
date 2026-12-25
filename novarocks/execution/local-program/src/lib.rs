@@ -81,8 +81,9 @@ pub use program::{
     SetOpKind, SortExpression, StaticAggregateCall, StaticAggregateOrder,
     StaticAggregateTypeSignature, StaticWindowFunction, StaticWriterProjection,
     StreamingPreaggregationMode, TableFunctionOutputSlot, WindowBoundary, WindowFrame,
-    WindowFunctionKind, WindowType, WriterFinalAggregateCall, WriterFinalAggregatePlan,
-    WriterPartialAggregateCall, WriterStatisticsPlan, WriterStatisticsTarget,
+    WindowFunctionKind, WindowOffset, WindowType, WriterFinalAggregateCall,
+    WriterFinalAggregatePlan, WriterPartialAggregateCall, WriterStatisticsPlan,
+    WriterStatisticsTarget,
 };
 pub use provenance::*;
 pub use requirements::{

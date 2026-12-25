@@ -663,6 +663,13 @@ fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
     source(&mut builder, input, &[]);
     let node = builder.reserve_node_id().unwrap();
     let result = ValueType::new(DataType::Int64, false);
+    let draft = builder.unit(node).unwrap();
+    let definition = draft
+        .add(None, result.clone(), ExprKind::Constant(reference))
+        .unwrap();
+    let root = draft
+        .root(definition, EvaluationDemand::Value, RootScope::Port(0))
+        .unwrap();
     let output = builder
         .add_value(
             result.clone(),
@@ -701,7 +708,7 @@ fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
                     order_by: Box::default(),
                     frame: Some(WindowFrame {
                         units: WindowFrameUnits::Rows,
-                        start: WindowBound::Preceding(reference),
+                        start: WindowBound::Preceding(WindowFrameOffset::Count(root)),
                         end: WindowBound::CurrentRow,
                         exclusion: WindowFrameExclusion::NoOthers,
                     }),
@@ -712,6 +719,8 @@ fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
             }),
         })
         .unwrap();
+    let ports = builder.node_ports(node).unwrap();
+    install(&mut builder, node, ports);
     let source_fragment = builder
         .finish_structure(
             node,
@@ -744,11 +753,9 @@ fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
         .unwrap();
     validate_fragment(&fragment, &FragmentCuts::default()).unwrap();
     assert!(
-        fragment
-            .nodes()
-            .values()
-            .all(|node| node.expressions.is_none())
+        matches!(fragment.root_expression(node, root).unwrap().kind, ExprKind::Constant(id) if id == reference)
     );
+    assert!(fragment.nodes()[&input].expressions.is_none());
     let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
     let local = project_fragment_constants_observed(&pools, &fragment, &mut work).unwrap();
     work.finish().unwrap();
@@ -763,8 +770,7 @@ fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
     let mut plan =
         PlanBuilder::new(PlanVersionId::try_new([19; 16]).unwrap()).with_constant_pools(pools);
     plan.add_fragment(fragment.clone()).unwrap();
-    // Red before R1: PlanConstructionError::Constants(UnusedPools). The pool
-    // has one real consumer, the frame, even though no scalar unit names it.
+    // The distance root is the sole consumer of the original sparse pool.
     let plan = plan.finish_observed(&Control).unwrap();
     let admissions = novarocks_physical_plan::testkit::package::package_admissions(&plan);
     let packages = extract_fragment_packages(

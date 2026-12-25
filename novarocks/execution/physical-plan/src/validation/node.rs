@@ -3323,21 +3323,7 @@ fn validate_window_call(
         )),
     }
     if let Some(frame) = &item.frame {
-        validate_window_frame(fragment, frame, path, errors);
-        if frame_has_offset(frame) {
-            if frame.units == crate::WindowFrameUnits::Range && spec.order_by.len() != 1 {
-                errors.push(ValidationError::new(
-                    path,
-                    "RANGE window frame with an offset requires exactly one order key",
-                ));
-            }
-            if frame.units == crate::WindowFrameUnits::Groups && spec.order_by.is_empty() {
-                errors.push(ValidationError::new(
-                    path,
-                    "GROUPS window frame with an offset requires an order key",
-                ));
-            }
-        }
+        validate_window_frame(fragment, node.id, &spec.order_by, frame, path, errors);
     }
     match fragment.values().get(&item.output) {
         Some(output)

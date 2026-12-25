@@ -399,6 +399,15 @@ pub fn package(
                     ) else {
                         panic!("actual window offset constant");
                     };
+                    let root = builder
+                        .scoped_value_root(
+                            WINDOW,
+                            int64(false),
+                            ExprKind::Constant(literal),
+                            RootScope::Port(0),
+                        )
+                        .unwrap();
+                    let literal = novarocks_scalar_types::WindowFrameOffset::Count(root);
                     if matches!(bound, WindowBound::Preceding(_)) {
                         WindowBound::Preceding(literal)
                     } else {
@@ -581,8 +590,8 @@ pub fn package(
                     window: WindowCallOptions::try_new(
                         call.frame.map(|(units, start, end)| WindowFrame {
                             units,
-                            start,
-                            end,
+                            start: start.shape(),
+                            end: end.shape(),
                             exclusion: WindowFrameExclusion::NoOthers,
                         }),
                         ignore_nulls,
@@ -594,8 +603,8 @@ pub fn package(
         } else {
             let frame = call.frame.map(|(units, start, end)| WindowFrame {
                 units,
-                start,
-                end,
+                start: start.shape(),
+                end: end.shape(),
                 exclusion: WindowFrameExclusion::NoOthers,
             });
             PureCallPreparation::Window {

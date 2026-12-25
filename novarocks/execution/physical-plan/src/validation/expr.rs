@@ -20,40 +20,113 @@ use crate::{AggregatePhase, ExprKind, Fragment, NodeId, RootOrdinal};
 
 pub(crate) fn validate_window_frame(
     fragment: &Fragment,
+    node: NodeId,
+    order_by: &[crate::SortExpr],
     frame: &crate::WindowFrame,
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    if matches!(frame.start, crate::WindowBound::UnboundedFollowing)
-        || matches!(frame.end, crate::WindowBound::UnboundedPreceding)
-        || window_bound_position(fragment, &frame.start)
-            > window_bound_position(fragment, &frame.end)
+    use crate::{WindowBound, WindowFrameOffset, WindowFrameUnits};
+    use novarocks_scalar_types::ValueKind;
+    if matches!(frame.start, WindowBound::UnboundedFollowing)
+        || matches!(frame.end, WindowBound::UnboundedPreceding)
+        || window_bound_position(&frame.start) > window_bound_position(&frame.end)
     {
         errors.push(ValidationError::new(
             path,
             "window frame start follows its end",
         ));
     }
-    // Offset source/type/value checks belong to the exact constant-pool owner
-    // at package publication; offsets are checked references, not roots.
-    if frame.units == crate::WindowFrameUnits::Range && frame_has_offset(frame) {
-        errors.push(ValidationError::new(
-            path,
-            "RANGE window offsets require typed order-key arithmetic not represented by contract revision 1",
-        ));
+
+    // A same-direction pair may be empty on some rows. The Window operator
+    // resolves the actual distances and boundaries for each current row.
+    let root_type = |root| {
+        fragment
+            .root_expression(node, root)
+            .map(|expression| &expression.ty)
+    };
+    let mut has_offset = false;
+    for bound in [frame.start, frame.end] {
+        let (WindowBound::Preceding(offset) | WindowBound::Following(offset)) = bound else {
+            continue;
+        };
+        has_offset = true;
+        match (frame.units, offset) {
+            (WindowFrameUnits::Rows | WindowFrameUnits::Groups, WindowFrameOffset::Count(root)) => {
+                if !root_type(root).is_some_and(|ty| {
+                    matches!(
+                        ty.value_type().kind(),
+                        ValueKind::Scalar(arrow_schema::DataType::Int64)
+                    )
+                }) {
+                    errors.push(ValidationError::new(
+                        path,
+                        "window frame distance requires a BIGINT root",
+                    ));
+                }
+            }
+            (
+                WindowFrameUnits::Range,
+                WindowFrameOffset::Range {
+                    boundary,
+                    comparison_key,
+                },
+            ) => {
+                if !root_type(boundary)
+                    .zip(root_type(comparison_key))
+                    .is_some_and(|(value, key)| {
+                        range_key_type(value)
+                            && value.value_type().kind() == key.value_type().kind()
+                            && value.data_type() == key.data_type()
+                    })
+                {
+                    errors.push(ValidationError::new(
+                        path,
+                        "RANGE boundary and comparison key require the same orderable type",
+                    ));
+                }
+            }
+            _ => errors.push(ValidationError::new(
+                path,
+                "window frame offset does not match its unit",
+            )),
+        }
+    }
+    if has_offset {
+        match frame.units {
+            WindowFrameUnits::Range => match order_by {
+                [key] => {
+                    if !root_type(key.expr).is_some_and(range_key_type) {
+                        errors.push(ValidationError::new(
+                            path,
+                            "RANGE offset requires a numeric, datetime or interval order key",
+                        ));
+                    }
+                }
+                _ => errors.push(ValidationError::new(
+                    path,
+                    "RANGE window frame with an offset requires exactly one order key",
+                )),
+            },
+            WindowFrameUnits::Groups if order_by.is_empty() => errors.push(ValidationError::new(
+                path,
+                "GROUPS window frame with an offset requires an order key",
+            )),
+            _ => {}
+        }
     }
 }
 
-pub(crate) fn frame_has_offset(frame: &crate::WindowFrame) -> bool {
-    [&frame.start, &frame.end].iter().any(|bound| {
-        matches!(
-            bound,
-            crate::WindowBound::Preceding(_) | crate::WindowBound::Following(_)
+fn range_key_type(ty: &crate::ValueType) -> bool {
+    use novarocks_scalar_types::ValueKind;
+    novarocks_scalar_types::is_numeric_value_type(ty)
+        || matches!(
+            ty.value_type().kind(),
+            ValueKind::Temporal(_) | ValueKind::Scalar(arrow_schema::DataType::Date32)
         )
-    })
 }
 
-pub(crate) fn window_bound_position(_fragment: &Fragment, bound: &crate::WindowBound) -> u8 {
+fn window_bound_position(bound: &crate::WindowBound) -> u8 {
     match bound {
         crate::WindowBound::UnboundedPreceding => 0,
         crate::WindowBound::Preceding(_) => 1,

@@ -22,7 +22,7 @@ use super::{ExpressionCodecError, PreparedExpressionIds};
 use crate::allocation_exit_v2::reserve_exit;
 use novarocks_expression_types::{ExprKind, ExprNode, ValueAddress};
 use novarocks_physical_plan::{
-    ExprId, WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnits,
+    ExprId, WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameOffset, WindowFrameUnits,
 };
 use novarocks_proto::{physical_control_v2, physical_package_v2 as wire};
 use novarocks_scalar_types::CompileCheckpoints;
@@ -178,14 +178,26 @@ fn window_bound(
     use wire::window_bound::Kind;
     let kind = match bound {
         WindowBound::UnboundedPreceding => Kind::UnboundedPreceding(physical_control_v2::Empty {}),
-        WindowBound::Preceding(expr) => Kind::Preceding(wire::ConstantReference {
-            pool_id: Some(expr.pool.get()),
-            row_ordinal: expr.ordinal,
+        WindowBound::Preceding(WindowFrameOffset::Count(root)) => {
+            Kind::PrecedingCountRoot(root.get())
+        }
+        WindowBound::Preceding(WindowFrameOffset::Range {
+            boundary,
+            comparison_key,
+        }) => Kind::PrecedingRange(wire::WindowRangeOffset {
+            boundary_root: Some(boundary.get()),
+            comparison_key_root: Some(comparison_key.get()),
         }),
         WindowBound::CurrentRow => Kind::CurrentRow(physical_control_v2::Empty {}),
-        WindowBound::Following(expr) => Kind::Following(wire::ConstantReference {
-            pool_id: Some(expr.pool.get()),
-            row_ordinal: expr.ordinal,
+        WindowBound::Following(WindowFrameOffset::Count(root)) => {
+            Kind::FollowingCountRoot(root.get())
+        }
+        WindowBound::Following(WindowFrameOffset::Range {
+            boundary,
+            comparison_key,
+        }) => Kind::FollowingRange(wire::WindowRangeOffset {
+            boundary_root: Some(boundary.get()),
+            comparison_key_root: Some(comparison_key.get()),
         }),
         WindowBound::UnboundedFollowing => Kind::UnboundedFollowing(physical_control_v2::Empty {}),
     };

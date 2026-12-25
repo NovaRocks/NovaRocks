@@ -277,9 +277,76 @@ fn package_wire_validates_reachable_json_in_nullable_row_array_map() {
     }
 }
 
+fn ordered_window_package() -> p::FragmentPackage {
+    use p::testkit::call_requests::{integer, ordered_window_fragment, request, value};
+    let fragment = ordered_window_fragment();
+    let site = p::PhysicalCallSite::Window {
+        node: fragment.root(),
+        call: 0,
+    };
+    let mut original = request(vec![value(integer(false)), value(integer(false))]);
+    original.logical_argument_count = 1;
+    let control = Control::default();
+    let fragment = fragment
+        .with_call_requests_observed(vec![(site, original)], &control)
+        .unwrap();
+    let mut plan = p::PlanBuilder::new(p::PlanVersionId::try_new([19; 16]).unwrap());
+    plan.add_fragment(fragment).unwrap();
+    plan_packages(&plan.finish_observed(&control).unwrap())
+        .into_values()
+        .next()
+        .unwrap()
+}
+
+#[test]
+fn window_package_rejects_foreign_reused_and_misclassified_frame_roots() {
+    use wire::window_bound::Kind;
+    let package = ordered_window_package();
+    for bound in [
+        Kind::PrecedingCountRoot(u32::MAX),
+        Kind::PrecedingCountRoot(1),
+        Kind::PrecedingRange(wire::WindowRangeOffset {
+            boundary_root: Some(2),
+            comparison_key_root: Some(3),
+        }),
+    ] {
+        let bytes = mutated(&package, |dto| {
+            let window = dto
+                .fragment
+                .as_mut()
+                .unwrap()
+                .nodes
+                .iter_mut()
+                .find_map(|node| match node.kind.as_mut()? {
+                    wire::physical_node::Kind::Window(window) => Some(window),
+                    _ => None,
+                })
+                .unwrap();
+            let frame = window.calls[0].frame.as_mut().unwrap();
+            if matches!(bound, Kind::PrecedingRange(_)) {
+                // Keep every root present exactly once. Only the offset shape
+                // disagrees with ROWS.
+                frame.end.as_mut().unwrap().kind = Some(Kind::CurrentRow(Default::default()));
+            }
+            frame.start.as_mut().unwrap().kind = Some(bound);
+        });
+        let error = refused(&bytes);
+        assert!(
+            matches!(
+                error,
+                PackageDecodeError::Node(_)
+                    | PackageDecodeError::Structure(_)
+                    | PackageDecodeError::Package(_)
+            ),
+            "{error:?}"
+        );
+    }
+}
+
 fn fixtures() -> Vec<(&'static str, p::FragmentPackage)> {
     let mut fixtures = vec![
         ("rich", rich_package()),
+        ("ordered-window", ordered_window_package()),
         ("cv", cv_package()),
         ("writer", writer_constant_package()),
         ("finish", writer_finish_package()),
