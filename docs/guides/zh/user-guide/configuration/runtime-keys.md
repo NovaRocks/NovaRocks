@@ -479,4 +479,3 @@ FE 在生成 Connector 初始分片时等待动态过滤器的上限。0 不增�
 ## 结果保留
 
 每个 Root 按未确认数据段的实际容量与 `sink.max-buffer-size` 比较。结合[结果保留](../administration/resources.md#root-保留与大快照)检查慢客户端、快照和真实释放时间。
-
