@@ -1,5 +1,5 @@
 ---
-id: ADR-0396
+id: ADR-0398
 title: "Compute materialized views as their owners"
 domain: [frontend-mv, runtime-role, sql-compiler]
 status: active

@@ -5,11 +5,11 @@ domain: [runtime-role, distributed-query-lifecycle, configuration]
 status: active
 supersedes: []
 superseded-by: null
-related: [ADR-0010, ADR-0217, ADR-0357, ADR-0369, ADR-0396]
+related: [ADR-0010, ADR-0217, ADR-0357, ADR-0369, ADR-0398]
 partially-superseded-by:
-  - id: ADR-0396
+  - id: ADR-0398
     scope: "The role-wide materialized view refusal in decision 5. Keep original-operation checks, policy composition and authorization before rewrite discovery."
-    link: "ADR-0396-compute-materialized-views-as-their-owners.md"
+    link: "ADR-0398-compute-materialized-views-as-their-owners.md"
 partially-supersedes:
   - id: ADR-0102
     scope: "Replace same-principal control with effective owner and operation-specific grants. Preserve original cancellation and actual exit."
