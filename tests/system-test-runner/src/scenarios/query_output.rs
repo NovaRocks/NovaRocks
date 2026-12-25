@@ -1844,7 +1844,7 @@ fn deep_wide_pages(
     if let Some(selected) = selected {
         let source_fragment = plan_text
             .lines()
-            .find(|line| line.trim_start().starts_with("VALUES stats="))
+            .find(|line| line.trim_start().starts_with("VALUES [fragment="))
             .and_then(|line| line.split_once("[fragment="))
             .and_then(|(_, tail)| tail.split_once(','))
             .map(|(fragment, _)| fragment)
