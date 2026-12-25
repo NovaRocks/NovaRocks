@@ -123,12 +123,13 @@ impl Scenario for Sources {
                 Mode::Keys => "trino.protocol",
                 Mode::Mixed => "sql.session",
             },
-            secondary: &[
-                "role.configuration",
-                "worker.membership",
-                "query.cancel",
-                "coordinator.lifecycle",
-            ],
+            // Only domains this mode asserts for itself. `http::controls` checks
+            // who may stop a query, so it does not claim `query.cancel`.
+            secondary: match self.mode {
+                Mode::Bind | Mode::Keys => &["role.configuration"],
+                Mode::Concurrent => &[],
+                Mode::Mixed => &["role.configuration", "worker.membership"],
+            },
         }
     }
     fn declaration(&self) -> ScenarioDeclaration {
