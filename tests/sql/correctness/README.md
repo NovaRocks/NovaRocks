@@ -49,7 +49,7 @@ authoritative current list.
 | `aggregate` | `aggregate` | admission<br>catalogs: ice_rest |
 | `analytic` | `window` | admission / full<br>3 real BEs<br>catalogs: ice_rest<br>cost: Two exhaustive window frame matrices. |
 | `complex-type` | `collection.array` | admission<br>catalogs: ice_rest |
-| `cte` | `cte` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `cte` | `cte` | admission<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest |
 | `decimal` | `decimal` | admission<br>catalogs: ice_rest |
 | `filter` | `filter` | admission<br>catalogs: ice_rest |
 | `function` | `scalar-function` | admission<br>catalogs: ice_rest |
