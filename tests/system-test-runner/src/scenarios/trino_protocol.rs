@@ -2193,8 +2193,9 @@ fn lose_running_backend(
                 continue;
             }
             ensure!(
-                body["error"].is_object() && body["stats"].get("totalSplits").is_none(),
-                "lost Task was treated as fully measured or successful: {body}"
+                body["error"]["errorName"] == "REMOTE_HOST_GONE"
+                    && body["stats"].get("totalSplits").is_none(),
+                "lost Task was treated as fully measured, successful or another failure: {body}"
             );
             ensure!(
                 actor.get(uri)?.body == page.body,

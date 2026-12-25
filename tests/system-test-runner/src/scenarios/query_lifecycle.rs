@@ -30,6 +30,7 @@ mod coordinator_crash;
 mod data_outage;
 mod distributed_limit;
 mod limit_zero;
+mod root_data_outage;
 pub(super) mod single_attempt;
 mod task_protocol_fences;
 mod unreachable_peer;
@@ -83,6 +84,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(NoEffectReadAfterBackendExit::default()),
         Box::new(worker_partition::LiveWorkerPartition::default()),
         Box::new(data_outage::DataOutage::default()),
+        Box::new(root_data_outage::RootDataOutage::default()),
         Box::new(unreachable_peer::UnreachablePeerLocalExit::default()),
         Box::new(limit_zero::LimitZeroUnknownSender::default()),
         Box::new(distributed_limit::DistributedLimitStages::default()),
