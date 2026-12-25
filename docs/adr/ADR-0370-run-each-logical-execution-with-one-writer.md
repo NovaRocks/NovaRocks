@@ -9,6 +9,9 @@ partially-superseded-by:
   - id: ADR-0379
     scope: "Resolve only the deferred choice of merging node close records. Keep both cores, one writer, receive order, supervision and effective deadlines."
     link: "ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md"
+  - id: ADR-0392
+    scope: "Only the sentence of decision 4 about a panicking fetch loop. The source is dropped with its job and nothing is retained for it."
+    link: "ADR-0392-let-the-execution-writer-own-split-assignment.md"
 partially-supersedes:
   - id: ADR-0211
     scope: "Only the plan to run FE logical executions on the common control runtime. Worker scheduling, settlement and custody remain unchanged."

@@ -437,7 +437,8 @@ SQL client
 - `idl/novarocks/{service.proto,execution_shared.proto,physical_package_v2.proto}`
   `CreateTaskRequest` 分开携带共享物理包与逐 Task 部署。接管与安装分别观察。
   `novarocks/execution/worker/src/worker_task_execution/catalog_authority.rs` 在 Provider I/O 前核对实际编译出的目录子集。
-  `novarocks/server/coordinator/src/query_execution/split_assignment/round.rs` 按源关好再交末批。
+  `novarocks/server/coordinator/src/coordination/writer/splits.rs` 持有分配状态，每个源同时最多一个作业。
+  `novarocks/server/coordinator/src/query_execution/split_assignment/source.rs` 在作业里取批、量长度，关好源再交末批，见 [ADR-0392](docs/adr/ADR-0392-let-the-execution-writer-own-split-assignment.md)。
   同目录 `scheduler.rs` 按未取走的权重选址，各目标独立投递与封口，见 [ADR-0390](docs/adr/ADR-0390-place-splits-by-outstanding-weight-and-seal-targets-independently.md)。
   `novarocks/execution/kernel/src/connector/scan_queue.rs` 以入队前缀、封口和需求回答重放。
   `novarocks/coordination/attempt/src/port_projection.rs` 的 `worker_closure` 核对节点关闭回执。
@@ -946,6 +947,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    `novarocks/coordination/attempt/src/observation/retry.rs` 按节点计算连续失败时长。
    只有当前代首次追平或书签序号推进才能重置失败记录。
    写者按输出次序就地执行短动作，等待和慢析构交给登记在 `JobScope` 中的作业。
+   `coordination/writer/split_turn.rs` 在同一步把进展和结论交给 Split 分配，再为可推进的源各起一个作业。
+   Split 由发送作业在连接就绪后编码，写者只按量好的长度截取。
    停止业务时撤回未开始的业务发送，关闭操作有独立的作业作用域。失效时从消费端的交付记录
    判断末页是否已交出、Internal Ready 是否已被接受。交付后不重发。语句仍按首因和成功封定结算。
    Frontend Action 编排准备、领域发布和必要的最终确认。稳定 Source 在启动前接过原 Root 责任和访问能力。
