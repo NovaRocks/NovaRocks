@@ -114,6 +114,8 @@
 | [`optimizer.max-reordered-joins`](session-usage.md#optimizermax-reordered-joins) | coordinator | supported |
 | [`password-authenticator.config-files`](http-keys.md#password-authenticatorconfig-files) | coordinator, worker | supported |
 | [`plugin.config-dir`](node-keys.md#pluginconfig-dir) | coordinator, worker | supported |
+| [`query-manager.required-workers`](query-keys.md#query-managerrequired-workers) | coordinator | supported |
+| [`query-manager.required-workers-max-wait`](query-keys.md#query-managerrequired-workers-max-wait) | coordinator | supported |
 | [`query.client.timeout`](query-keys.md#queryclienttimeout) | coordinator | supported |
 | [`query.low-memory-killer.policy`](query-keys.md#querylow-memory-killerpolicy) | coordinator | supported |
 | [`query.max-concurrent-queries`](query-keys.md#querymax-concurrent-queries) | coordinator | supported |

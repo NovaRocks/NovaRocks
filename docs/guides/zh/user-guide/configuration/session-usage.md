@@ -87,6 +87,22 @@ DROP TABLE sales;
 
 `SET SESSION query_max_planning_time = '30s'` · `RESET SESSION query_max_planning_time`
 
+### `required_workers_count`
+
+<!-- doc:session 系统 -->
+
+`integer`，正整数。公开基准为 `1`，来源为部署 `query-manager.required-workers`。需要 BE 的语句在开始规划前，至少要有这么多台合格的 BE。只读系统表和不读表的语句最多等 1 台。普通 EXPLAIN、DDL 和只改元数据的 DELETE 不等待。设得比集群台数大时，语句会等满最长等待后报 `GENERIC_INSUFFICIENT_RESOURCES`。
+
+`SET SESSION required_workers_count = 3` · `RESET SESSION required_workers_count`
+
+### `required_workers_max_wait_time`
+
+<!-- doc:session 系统 -->
+
+`varchar`，非负时长文本。公开基准为 `5.00m`，来源为部署 `query-manager.required-workers-max-wait`。限制一条语句等待 BE 的时间，一条语句最多等一次。等待不计入规划时间，但计入 `query_max_run_time`。设为 `0s` 时台数不足立即报错，消息会写明等了多久、要求几台、当时有几台。
+
+`SET SESSION required_workers_max_wait_time = '30s'` · `RESET SESSION required_workers_max_wait_time`
+
 ### `query_max_run_time`
 
 <!-- doc:session 系统 -->

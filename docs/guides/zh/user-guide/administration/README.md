@@ -31,7 +31,7 @@ under the License.
 |---|---|---|
 | 连接被拒绝或连到 BE | 用 [launcher](launcher.md#管理进程) 核对实例，查看该目录的 `launcher.log`、`server.log` 与 READY 主端口 | 改用 FE 主监听，先读 `/v1/info`，再提交 SQL |
 | 探针正常，SQL 或管理请求返回 401、403 | 对照[身份与请求](../security/README.md)检查用户、认证方法、协议和入口 | 用允许的身份从同一客户端重试，检查当前用户和管理响应 |
-| 节点不足，或查询报 `NO_NODES_AVAILABLE` | 从 [workers](cluster.md#验证集群) 逐个对照 READY、公告时间、版本、Control 地址和资格。检查 FE 和对应 BE 的日志 | 修正发现地址和[节点信任](../security/internal-communication.md)，核对预期节点，再读目标表 |
+| 节点不足，或查询报 `NO_NODES_AVAILABLE`、worker 台数不足 | 从 [workers](cluster.md#验证集群) 逐个对照 READY、公告时间、版本、Control 地址和资格。检查 FE 和对应 BE 的日志 | 修正发现地址和[节点信任](../security/internal-communication.md)，核对预期节点，再读目标表 |
 | SQL 已接收但在排队，或长时间不结束 | 查 [cluster 和队列](resources.md#默认资源组与语句排队)、[查询详情](queries.md#查询详情与历史)及各进程资源 | 区分排队和运行，调整并发或定位阻塞点，在相同负载下重测 |
 | 常量查询成功，读表失败 | 分开检查 FE 的 Catalog、BE 的定义与凭据，以及 REST 和对象存储的错误 | [定位并恢复出错的 BE](replace-worker.md#已合格却不能读表)，用同一快照核对结果与实际参与节点 |
 | 提交写入后断连 | 暂停重提和清理，保存请求、表 UUID 与目标引用，按[不确定提交](../connectors/iceberg/lake-publication.md#不确定提交)查看证据 | 要把原请求与目标引用的发布记录对应起来。只有行数或时间接近时仍保留 Unknown |

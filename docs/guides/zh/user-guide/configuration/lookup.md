@@ -31,6 +31,8 @@ under the License.
 | 递归展开深度 | `max-recursion-depth` | `max_recursion_depth` |
 | 整条语句允许的运行时间，含排队 | `query.max-run-time` | `query_max_run_time` |
 | 一段规划允许的时间 | `query.max-planning-time` | `query_max_planning_time` |
+| 规划前要求的 BE 台数 | `query-manager.required-workers` | `required_workers_count` |
+| 等待 BE 的最长时间 | `query-manager.required-workers-max-wait` | `required_workers_max_wait_time` |
 | Iceberg 增量刷新 | `catalog/lake.properties` 中 `iceberg.incremental-refresh-enabled` | `lake.incremental_refresh_enabled` |
 | 每个写入器可处理的分区数 | `iceberg.max-partitions-per-writer` | `lake.max_partitions_per_writer` |
 | Parquet 读取批次行数、大小和页索引 | `parquet.max-read-block-row-count`、`parquet.max-read-block-size`、`parquet.use-column-index` | `lake.parquet_max_read_block_row_count`、`lake.parquet_max_read_block_size`、`lake.parquet_use_column_index` |

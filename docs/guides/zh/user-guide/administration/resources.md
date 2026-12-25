@@ -44,6 +44,22 @@ query.max-queued-queries=5000
 沿原 SQL 端点以有权操作该查询的身份调用 `PUT /v1/query/{id}/killed`（正文为原因）
 或 `DELETE /v1/query/{id}` 可以独立申请取消。不要据此推断所有远端工作已退出或已提交的写入已撤回。
 
+## 等待 worker 上线
+
+需要 worker 计算的语句会在规划之前确认可用台数。台数不够时语句等待，不立即失败。在 coordinator 的 `config.properties` 设置以下两个可选项，示例使用默认值。
+
+```properties
+query-manager.required-workers=1
+query-manager.required-workers-max-wait=5m
+```
+
+单个会话可以用[会话属性](../configuration/session.md) `required_workers_count` 和 `required_workers_max_wait_time` 覆盖它们。不想等待时，把最长等待设为 `0s`。
+
+- **报错。** 等满时长仍不够时返回 `GENERIC_INSUFFICIENT_RESOURCES`（131072），并写明要求台数和当时台数。等到之后 worker 又全部离开时返回 `NO_NODES_AVAILABLE`，重新提交即可。
+- **占用名额。** 等待发生在语句获准之后，会占用一个运行名额，也计入 `query.max-run-time`，但不计入规划时间。
+- **不等待的语句。** 普通 EXPLAIN、DDL、会话命令和只改元数据的语句不需要 worker。只查系统表、`information_schema` 或 Iceberg 元数据表的查询只要求 1 台。
+- **对计划的影响。** 优化器按等到时的台数估算代价。集群重启后先到的语句可能只看到 1 台。想让计划至少按几台估算，就把 `query-manager.required-workers` 设为几。
+
 ## 本地终止期限
 
 在 coordinator 和 worker 各自的 `config.properties` 中配置。下面是默认值。
