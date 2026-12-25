@@ -104,7 +104,7 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 ## 身份、管理读和映射
 
-先按[客户端入口](../security/README.md#选择客户端入口)选协议，再决定认证方式。显式文件路径要对服务进程可读。同一种认证方式的映射文件和正则至多选一个。变更后比较新连接的 current_user 与管理读，并验证错误身份的响应。
+先按[客户端入口](../security/README.md#选择客户端入口)选协议，再决定认证方式。显式文件路径要对服务进程可读。同一种认证方式的映射文件和正则至多选一个，规则见[用户映射规则](#用户映射规则)。变更后比较新连接的 current_user 与管理读，并验证错误身份的响应。
 
 ### `http-server.authentication.type`
 
@@ -126,7 +126,7 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 
 <!-- doc:config config.properties -->
 
-处理自报身份的映射规则，适用于要区分多条规则的情况。先用允许和拒绝的测试名核对。
+处理自报身份的[映射规则](#用户映射规则)，适用于要区分多条规则的情况。先用允许和拒绝的测试名核对。
 
 `config.properties` · FE、BE · 非空规则文件路径 · 没有默认值。示例为 `http-server.authentication.insecure.user-mapping.file=/etc/novarocks/insecure-mapping.json`。
 
@@ -153,6 +153,44 @@ HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名
 从通过密码验证的主体取用户名。比较认证使用的名称和 SQL 中的有效身份。
 
 `config.properties` · FE、BE · 正则文本 · 没有默认值。示例为 `http-server.authentication.password.user-mapping.pattern=([a-z]+)`。
+
+## 用户映射规则
+
+每种认证方式可以用 `user-mapping.pattern` 写一条正则，或用 `user-mapping.file` 指向 JSON 规则文件。只写正则时，替换文本固定为 `$1`，正则至少要有一个捕获组。两者都不设置时用户名不变。
+
+规则文件从上往下取第一条匹配的规则，没有匹配就拒绝登录。
+
+| 字段 | 含义 |
+|---|---|
+| `pattern` | 必填。匹配整个登录名，写法见[配置文件里的正则](patterns.md) |
+| `user` | 替换文本，默认 `$1`。`$1`、`${name}` 引用捕获组，`\$` 表示美元符号本身 |
+| `allow` | 设为 `false` 时拒绝匹配的登录名，默认 `true` |
+| `case` | `keep`、`lower` 或 `upper`，不区分大小写，默认 `keep` |
+
+下例拒绝 `test@example.com`，将 `alice@example.com` 映射为 `alice`，将 `bob@uk.example.com` 映射为 `bob_uk`，并把 `carol@uppercase.com` 映射为 `CAROL`。
+
+```json
+{
+  "rules": [
+    {"pattern": "test@example\\.com", "allow": false},
+    {"pattern": "(.+)@example\\.com"},
+    {"pattern": "(?<user>.+)@(?<region>.+)\\.example\\.com", "user": "${user}_${region}"},
+    {"pattern": "(.*)@uppercase.com", "case": "upper"}
+  ]
+}
+```
+
+**替换会作用于每一处匹配。** 规则匹配整个登录名后，再从头查找 `pattern` 并逐处替换，这与 Trino 相同。`(.*)` 在末尾还能匹配一次空串，因此带固定文字的替换文本会多出一份：
+
+| `pattern` | `user` | 登录名 | 结果 |
+|---|---|---|---|
+| `(.*)` | `$1_ops` | `alice` | `alice_ops_ops` |
+| `.*` | `guest` | `alice` | `guestguest` |
+| `(.+)` 或 `^(.*)$` | `$1_ops` | `alice` | `alice_ops` |
+
+替换文本含固定文字时，用 `+` 代替 `*`，或在两端写 `^` 和 `$`。
+
+错误会指出规则中的字段，例如 `rules[1].pattern`。先做[配置预检](roles.md)，再用允许、拒绝和不匹配的登录名各试一次，用 `current_user` 核对结果。
 
 ## JWT 验签和用户映射
 

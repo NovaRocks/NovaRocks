@@ -37,9 +37,8 @@ impl DurationValue {
         self.unit
     }
 
-    /// Airlift units 1.13 `roundTo(MILLISECONDS)`, including its signed
-    /// long boundary and the valid result of zero milliseconds.
-    pub fn round_millis(self) -> Result<u64, ValueParseFailure> {
+    /// Airlift units 1.13 `getValue(MILLISECONDS)`, which also orders durations.
+    pub fn millis(self) -> f64 {
         let factor = match self.unit {
             "ns" => 0.000_001,
             "us" => 0.001,
@@ -50,7 +49,13 @@ impl DurationValue {
             "d" => 86_400_000.0,
             _ => unreachable!("parsed duration unit"),
         };
-        let rounded = (self.value * factor + 0.5).floor();
+        self.value * factor
+    }
+
+    /// Airlift units 1.13 `roundTo(MILLISECONDS)`, including its signed
+    /// long boundary and the valid result of zero milliseconds.
+    pub fn round_millis(self) -> Result<u64, ValueParseFailure> {
+        let rounded = (self.millis() + 0.5).floor();
         // Long.MAX_VALUE rounds to 2^63 as a double. Java's narrowing
         // conversion accepts equality here and saturates it to Long.MAX_VALUE.
         if rounded > i64::MAX as f64 {

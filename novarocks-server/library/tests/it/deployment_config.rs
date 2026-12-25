@@ -923,6 +923,24 @@ fn selected_authentication_plugins_report_invalid_sources_without_reading_orphan
             DiagnosticKind::InvalidValue,
             Some("http-server.authentication.insecure.user-mapping.pattern"),
         );
+        fixture.write(
+            "mapping.json",
+            r#"{"rules":[{"pattern":"(.+)@corp"},{"pattern":"(hidden|.*)*"}]}"#,
+        );
+        fixture.config(
+            role,
+            "http-server.authentication.insecure.user-mapping.file=etc/mapping.json\n",
+        );
+        let refusal = fixture.refuses(
+            role,
+            DiagnosticKind::InvalidValue,
+            Some("http-server.authentication.insecure.user-mapping.file"),
+        );
+        let content = refusal.content.as_ref().unwrap();
+        assert_eq!(content.path.as_deref(), Some("rules[1].pattern"));
+        assert!(content.reason.contains("empty string"), "{refusal}");
+        assert!(refusal.to_string().contains("rules[1].pattern"));
+        assert!(!format!("{refusal:?}").contains("hidden"));
         fixture.config(role, "");
         fixture.write(
             "group-provider.properties",
@@ -930,6 +948,180 @@ fn selected_authentication_plugins_report_invalid_sources_without_reading_orphan
         );
         fixture.refuses(role, DiagnosticKind::InvalidValue, Some("file.group-file"));
     }
+}
+
+const GROUPS: &str = "resource-groups.properties";
+const MANAGER_KEY: &str = "resource-groups.configuration-manager";
+const GROUP_FILE_KEY: &str = "resource-groups.config-file";
+const UNSUPPORTED_GROUPS: DiagnosticKind =
+    DiagnosticKind::UnsupportedPlugin(Impact::ResourceProtection);
+
+#[test]
+fn only_a_selected_coordinator_file_is_a_resource_group_configuration() {
+    let worker = Directory::role("be");
+    worker.write(GROUPS, "not a = selected\\u00zz file\n");
+    worker.prepare("be").unwrap();
+
+    let coordinator = Directory::role("fe");
+    coordinator.write("resource-groups.json", "not JSON");
+    coordinator.prepare("fe").unwrap();
+    fs::create_dir(coordinator.path().join(GROUPS)).unwrap();
+    coordinator.refuses(
+        "fe",
+        DiagnosticKind::UnreadableFile(std::io::ErrorKind::IsADirectory),
+        None,
+    );
+}
+
+#[test]
+fn resource_group_properties_select_one_file_manager_and_one_file() {
+    use DiagnosticKind::{MissingFile, MissingValue, UnknownKey};
+    let fixture = Directory::role("fe");
+    let manager = format!("{MANAGER_KEY}=file\n");
+    for (text, kind, key, line) in [
+        (String::new(), MissingValue, MANAGER_KEY, None),
+        (
+            format!("{MANAGER_KEY}=\n"),
+            MissingValue,
+            MANAGER_KEY,
+            Some(1),
+        ),
+        (
+            format!("{MANAGER_KEY}=db\nresource-groups.config-db-url=hidden\n"),
+            UNSUPPORTED_GROUPS,
+            MANAGER_KEY,
+            Some(1),
+        ),
+        // The name is used before references are resolved.
+        (
+            format!("{MANAGER_KEY}=${{ENV:CFG_RG_NOT_LOOKED_UP}}\n"),
+            UNSUPPORTED_GROUPS,
+            MANAGER_KEY,
+            Some(1),
+        ),
+        (manager.clone(), MissingValue, GROUP_FILE_KEY, None),
+        (
+            format!("{manager}{GROUP_FILE_KEY}=\n"),
+            MissingValue,
+            GROUP_FILE_KEY,
+            Some(2),
+        ),
+        (
+            format!("{manager}{GROUP_FILE_KEY}=etc/absent.json\nresource-groups.refresh=1s\n"),
+            UnknownKey,
+            "resource-groups.refresh",
+            Some(3),
+        ),
+        (
+            format!(
+                "{manager}{GROUP_FILE_KEY}=etc/first.json\n\n{GROUP_FILE_KEY}=etc/absent.json\n"
+            ),
+            MissingFile,
+            GROUP_FILE_KEY,
+            Some(4),
+        ),
+    ] {
+        fixture.write(GROUPS, &text);
+        let refusal = fixture.refuses("fe", kind, Some(key));
+        assert_eq!(refusal.source.line, line, "{text}");
+        assert_eq!(refusal.content, None, "{text}");
+        assert!(!format!("{refusal:?}").contains("hidden"));
+    }
+}
+
+#[test]
+fn resource_group_file_paths_follow_the_role_directories() {
+    const VALID: &str =
+        r#"{"rootGroups":[{"name":"a","hardConcurrencyLimit":1}],"selectors":[{"group":"a"}]}"#;
+    let fixture = Directory::role("fe");
+    let select = |path: &str| {
+        fixture.write(
+            GROUPS,
+            format!("{MANAGER_KEY}=file\n{GROUP_FILE_KEY}={path}\n"),
+        )
+    };
+    let elsewhere = tempfile::tempdir().unwrap();
+    let absolute = elsewhere.path().join("groups.json");
+    fs::write(&absolute, VALID).unwrap();
+    fixture.write("groups.json", VALID);
+    for path in [
+        "etc/groups.json",
+        "./etc/groups.json",
+        absolute.to_str().unwrap(),
+    ] {
+        let origin = select(path);
+        let refusal = fixture.refuses("fe", UNSUPPORTED_GROUPS, None);
+        assert_eq!(refusal.source.path, origin.canonicalize().unwrap());
+        assert_eq!(refusal.content, None);
+    }
+    // Other relative paths belong to the data directory, which has no file.
+    select("groups.json");
+    fixture.refuses("fe", DiagnosticKind::MissingFile, Some(GROUP_FILE_KEY));
+
+    let data = tempfile::tempdir().unwrap();
+    fs::write(data.path().join("groups.json"), VALID).unwrap();
+    fixture.write(
+        "node.properties",
+        format!(
+            "node.environment=deployment_configuration\nnode.data-dir={}\nnode.bind-ip=127.0.0.1\nnode.internal-address=127.0.0.1\n",
+            data.path().display()
+        ),
+    );
+    fixture.refuses("fe", UNSUPPORTED_GROUPS, None);
+}
+
+#[test]
+fn resource_group_content_errors_name_the_property_and_the_field() {
+    let fixture = Directory::role("fe");
+    let broken = r#"{"rootGroups":[{"name":"a","hardConcurrencyLimit":1}],"selectors":[{"group":"a"},{"source":"(?=x)y","group":"a"}]}"#;
+    let file = fixture.write("groups.json", broken);
+    fixture.write(
+        GROUPS,
+        format!("{MANAGER_KEY}=file\n{GROUP_FILE_KEY}=etc/groups.json\n"),
+    );
+    let refusal = fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(GROUP_FILE_KEY));
+    assert_eq!(refusal.source.line, Some(2));
+    let content = refusal.content.as_ref().unwrap();
+    assert_eq!(content.path.as_deref(), Some("selectors[1].source"));
+    assert!(content.reason.contains("Lookahead"), "{refusal}");
+    assert_eq!(content.file, Some(file.canonicalize().unwrap()));
+
+    fixture.write("groups.json", "{\n  \"rootGroups\": [,]}");
+    let refusal = fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(GROUP_FILE_KEY));
+    let content = refusal.content.unwrap();
+    assert_eq!((content.path, content.line), (None, Some(2)));
+
+    // A referenced path is private, but the field inside the file is not.
+    let name = std::env::var("CARGO_PKG_NAME").expect("Cargo sets the package name for tests");
+    fixture.write(&format!("{name}.json"), broken);
+    fixture.write(
+        GROUPS,
+        format!("{MANAGER_KEY}=file\n{GROUP_FILE_KEY}=etc/${{ENV:CARGO_PKG_NAME}}.json\n"),
+    );
+    let refusal = fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(GROUP_FILE_KEY));
+    for text in [refusal.to_string(), format!("{refusal:?}")] {
+        assert!(text.contains("selectors[1].source"), "{text}");
+        assert!(
+            !text.contains("CARGO_PKG_NAME") && !text.contains(&name),
+            "{text}"
+        );
+    }
+}
+
+/// The complete example of the Trino documentation is correct, but its groups
+/// cannot run yet.
+#[test]
+fn documented_resource_groups_are_checked_and_still_refused() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../novarocks/resource/file-resource-groups/tests/it/fixtures/trino-484/resource-groups-example.json",
+    );
+    let fixture = Directory::role("fe");
+    fixture.write("groups.json", fs::read(example).unwrap());
+    fixture.write(
+        GROUPS,
+        format!("{MANAGER_KEY}=file\n{GROUP_FILE_KEY}=etc/groups.json\n"),
+    );
+    fixture.refuses("fe", UNSUPPORTED_GROUPS, None);
 }
 
 #[test]

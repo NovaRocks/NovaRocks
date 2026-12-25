@@ -1,5 +1,5 @@
 ---
-id: ADR-0394
+id: ADR-0396
 title: "Retry Root reads within one error window, and succeed only after End is delivered"
 domain: [distributed-query-lifecycle, runtime-role]
 status: active

@@ -55,6 +55,17 @@ fn airlift_duration_rounds_to_milliseconds_and_rejects_overflow() {
 }
 
 #[test]
+fn duration_milliseconds_keep_fractions_for_comparison() {
+    let millis = |text: &str| parse_duration(text).unwrap().millis();
+    assert_eq!(millis("0.3ms"), 0.3);
+    assert_eq!(millis("250us"), 0.25);
+    assert_eq!(millis("0d"), 0.0);
+    assert_eq!(millis("1h"), millis("60m"));
+    assert_eq!(millis("1d"), 86_400_000.0);
+    assert!(millis("1.0000000000001s") > millis("1s"));
+}
+
+#[test]
 fn airlift_boolean_and_enum_conversions_use_declared_spellings() {
     assert_eq!(parse_boolean("TrUE"), Ok(true));
     assert_eq!(parse_boolean("FALSE"), Ok(false));

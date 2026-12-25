@@ -31,6 +31,7 @@ mod store;
 pub mod tls;
 pub mod transport;
 pub use auth::{AuthenticationSource, PreparedAuthentication, RoleAuthentication};
+pub use mapping::MappingError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum DirectoryResult {

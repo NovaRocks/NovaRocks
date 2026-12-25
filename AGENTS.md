@@ -258,6 +258,15 @@ SQL client
   见 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 和
   [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md) 的纯核心分工。
 
+- `novarocks/config/java-pattern/src/{compiler,replacement}.rs`
+  用户映射、授权规则和资源组选择器共用的 Java 正则子集与替换文本。使用方在加载时用 `check_capture`
+  核对每个引用，不直接依赖 `regex`。见 [ADR-0394](docs/adr/ADR-0394-match-java-patterns-within-a-checked-subset.md)。
+
+- `novarocks/resource/file-resource-groups/src/lib.rs::FileConfiguration::parse`
+  把 Trino 资源组 JSON 解释为不可变的组模板和有序选择器，不读文件、不排队。
+  `novarocks-server/library/src/deployment_config/resource_groups.rs` 选文件并标明错误来源。
+  内容正确的文件目前仍拒绝启动，见 [ADR-0395](docs/adr/ADR-0395-interpret-resource-group-files-as-trino-does.md)。
+
 ### 4.2 SQL Frontend: Parse, Plan, Admit
 
 - `novarocks/sql/planner/src/system_table.rs` 与 `novarocks/query/statements/src/system_tables/**`
@@ -712,7 +721,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   Root Sink 所在的 Driver 用 `novarocks/execution/worker/src/root_result_writer.rs` 逐步编码，只在接手新输入时检查池限制。
   `novarocks/worker/src/root_result_channel.rs` 先取得真实发送位置，再按累计确认退队，未提供过的队尾段可以续写。
   `novarocks/query/statements/src/coordination/executor/relay.rs` 根据交付回执推进预取确认，暂时的读取失败由
-  `relay/read_errors.rs` 在错误窗口内重取同一段。End 放进客户端队列后才记成功，见 [ADR-0394](docs/adr/ADR-0394-retry-root-reads-and-succeed-after-delivering-end.md)。
+  `relay/read_errors.rs` 在错误窗口内重取同一段。End 放进客户端队列后才记成功，见 [ADR-0396](docs/adr/ADR-0396-retry-root-reads-and-succeed-after-delivering-end.md)。
   见 [ADR-0365](docs/adr/ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md) 和
   [ADR-0393](docs/adr/ADR-0393-encode-root-results-on-the-driver-and-decide-reads-in-the-channel.md)。
 

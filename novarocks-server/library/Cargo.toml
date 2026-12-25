@@ -39,6 +39,7 @@ novarocks-observation-markers.workspace = true
 novarocks-coordinator.workspace = true
 novarocks-catalog.workspace = true
 novarocks-functions.workspace = true
+novarocks-file-resource-groups.workspace = true
 novarocks-fs.workspace = true
 novarocks-memory.workspace = true
 novarocks-mv.workspace = true

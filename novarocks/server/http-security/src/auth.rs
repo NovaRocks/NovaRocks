@@ -22,7 +22,7 @@ use crate::{
     files::FileTasks,
     jwt::JwtAuthenticator,
     ldap::LdapAuthenticator,
-    mapping::UserMapping,
+    mapping::{MappingError, UserMapping},
     snapshot::Snapshot,
     store::{Groups, PasswordStore, load_groups},
 };
@@ -74,15 +74,23 @@ impl fmt::Debug for PreparedAuthentication {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthenticationSource {
     Methods,
     Password(usize),
     Groups,
-    InsecureMapping,
-    PasswordMapping,
+    InsecureMapping(MappingError),
+    PasswordMapping(MappingError),
     JwtKey,
-    JwtMapping,
+    JwtMapping(MappingError),
+}
+
+fn mapping_failure(
+    source: fn(MappingError) -> AuthenticationSource,
+    error: MappingError,
+) -> (AuthenticationSource, String) {
+    let message = error.to_string();
+    (source(error), message)
 }
 
 impl PreparedAuthentication {
@@ -110,7 +118,7 @@ impl PreparedAuthentication {
             .jwt
             .map(|mut config| {
                 let mapping = UserMapping::prepare(std::mem::take(&mut config.mapping))
-                    .map_err(|e| (JwtMapping, e))?;
+                    .map_err(|e| mapping_failure(JwtMapping, e))?;
                 let jwt = JwtAuthenticator::prepare(config).map_err(|e| (JwtKey, e))?;
                 Ok((jwt, mapping))
             })
@@ -150,9 +158,9 @@ impl PreparedAuthentication {
                 fixed: config.management_user,
                 fixed_https: config.management_https,
                 insecure_mapping: UserMapping::prepare(config.insecure_mapping)
-                    .map_err(|e| (InsecureMapping, e))?,
+                    .map_err(|e| mapping_failure(InsecureMapping, e))?,
                 password_mapping: UserMapping::prepare(config.password_mapping)
-                    .map_err(|e| (PasswordMapping, e))?,
+                    .map_err(|e| mapping_failure(PasswordMapping, e))?,
                 passwords,
                 jwt,
                 groups,
