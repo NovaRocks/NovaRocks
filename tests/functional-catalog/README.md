@@ -287,6 +287,7 @@ Array construction, indexing, ordering, coercion, and value comparison
 - `sql-case:complex-type/complex_test_array_sortby`
 - `sql-case:complex-type/complex_test_arrays_overlap`
 - `sql-case:complex-type/complex_test_arrays_zip`
+- `sql-case:complex-type/single_expression_depth63_map`
 - `sql-case:function/concat_array_family`
 
 ### `collection.lambda`
@@ -502,6 +503,7 @@ Predicate evaluation, coercion, and SQL three-valued filtering
 - `sql-case:filter/filter_region_group_by_threshold`
 - `sql-case:filter/test_clone_expr`
 - `sql-case:filter/test_scan_predicate_expr_reuse`
+- `sql-case:filter/wide_predicate_terms`
 
 ### `iceberg.ddl`
 
@@ -1535,6 +1537,8 @@ Output expression binding, naming, and row projection
 
 **SQL primary**
 
+- `sql-case:project/deep_expression_results`
+- `sql-case:project/output_alias_scope`
 - `sql-case:project/project_arithmetic_cast`
 - `sql-case:project/project_projection_and_limit_counts`
 - `sql-case:project/trino_output_column_naming`
@@ -1680,6 +1684,7 @@ Query deadlines, timeout reporting, and cleanup
 
 **SQL primary**
 
+- `sql-case:query-lifecycle/planning-timeout`
 - `sql-case:query-lifecycle/profile-timeout-cleanup`
 - `sql-case:query-lifecycle/timeout-cleanup`
 
@@ -1861,6 +1866,7 @@ Scalar function binding, admission, and general evaluation
 
 **SQL primary**
 
+- `sql-case:function/deep_reentry_results`
 - `sql-case:function/function_binary_functions`
 - `sql-case:function/function_binary_type`
 - `sql-case:function/function_call_visibility`
@@ -1980,6 +1986,8 @@ Ordering and ordered Top-N selection, including tie and null behavior
 **SQL primary**
 
 - `sql-case:sort/filter_project_sort_limit_combo`
+- `sql-case:sort/order_by_output_columns`
+- `sql-case:sort/order_by_window_and_distinct`
 - `sql-case:sort/sort_case_non_finite_float_null_semantics`
 - `sql-case:sort/sort_case_non_finite_math_null_semantics`
 - `sql-case:sort/sort_expression_distance`
