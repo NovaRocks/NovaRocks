@@ -27,3 +27,83 @@ _col0
 -- types	bigint
 _col0
 400
+
+-- query 18
+-- types	integer	integer
+l_partkey	l_quantity
+2	7
+
+-- query 19
+-- types	integer	integer
+l_partkey	l_quantity
+2	7
+
+-- query 20
+-- types	integer	integer
+l_partkey	l_quantity
+1	5
+2	7
+
+-- query 21
+-- types	integer	integer
+l_partkey	l_quantity
+1	5
+2	7
+
+-- query 22
+-- types	integer	integer
+l_partkey	l_quantity
+1	1
+1	1
+1	5
+
+-- query 23
+-- types	integer	integer
+l_partkey	l_quantity
+1	1
+1	1
+1	5
+
+-- query 24
+-- types	integer	integer
+l_partkey	l_quantity
+1	5
+1	50
+2	7
+2	8
+3	9
+
+-- query 25
+-- types	integer	integer
+l_partkey	l_quantity
+1	5
+1	50
+2	7
+2	8
+3	9
+
+-- query 26
+-- types	integer	integer
+l_partkey	l_quantity
+1	5
+1	5
+2	7
+
+-- query 27
+-- types	integer	integer
+l_partkey	l_quantity
+1	5
+1	5
+2	7
+
+-- query 28
+-- types	integer	integer
+l_partkey	l_quantity
+1	5
+1	5
+
+-- query 29
+-- types	integer	integer
+l_partkey	l_quantity
+1	5
+1	5
