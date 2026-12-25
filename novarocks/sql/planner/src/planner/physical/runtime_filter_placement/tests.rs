@@ -59,14 +59,21 @@ fn placement_observes_refusal_on_a_plan_without_scalar_evaluation() {
         ..test_effect_query()
     };
     let mut plan = leaf(vec![out_col(1, "key")]);
+    // The interrupted step still reaches the observer of the statement.
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let control =
+        SqlCompileControl::unbounded().with_rule_statistics_observer(Arc::new(move |statistics| {
+            let step = statistics.get(RUNTIME_FILTER_RULE).unwrap();
+            let counts = (step.checks, step.applied, step.failures);
+            sink.lock().unwrap().push(counts);
+        }));
+    let settings = SessionOptimizerSettings::default();
     assert!(matches!(
-        place_runtime_filters_for_compiled(
-            &mut plan,
-            &SessionOptimizerSettings::default(),
-            &effects
-        ),
+        place_runtime_filters_for_compiled(&mut plan, &settings, &effects, &control),
         Err(SqlCompileError::DeadlineExceeded)
     ));
+    assert_eq!(*seen.lock().unwrap(), [(1, 0, 0)]);
 }
 
 #[test]

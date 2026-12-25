@@ -42,7 +42,6 @@ use super::completion::{
 use super::completion_catalog::CatalogCompletionState;
 use super::completion_predicate::{ConnectorPredicateColumn, lower_connector_predicates};
 use super::mv_rewrite::{MvRewriteDefinitionIndex, SqlMvRewriteDefinitionFacts};
-use super::rule_statistics::RuleRecorder;
 use super::table_sequence::{
     TableSequenceArgumentFact, TableSequenceOccurrence, TableSequencePass,
 };
@@ -55,9 +54,6 @@ use crate::binding::SqlTableBindingId;
 use crate::catalog::TableLookupMode;
 use crate::planner::logical::{LogicalPlanKind, LogicalPlanNode};
 use crate::planner::physical::PhysicalPlanNode;
-use crate::planner::physical::runtime_filter_placement::{
-    RUNTIME_FILTER_RULE, RuntimeFilterPlacementConfig, place_runtime_filters_for_compiled,
-};
 use crate::planner::table::{ScanSource, TableDef};
 use crate::planning::dml::DmlStatisticsSnapshot;
 
@@ -1117,15 +1113,12 @@ fn connector_or_ready_step(
         functions: Some(common.functions.as_ref()),
         control,
     };
-    let settings = &common.session.optimizer_settings;
-    let recorder = RuleRecorder::default();
-    let placed = recorder.step(
-        RUNTIME_FILTER_RULE,
-        RuntimeFilterPlacementConfig::from_session(settings).enabled,
-        || place_runtime_filters_for_compiled(&mut physical, settings, &effects),
-    );
-    recorder.hand_over(control.rule_statistics_observer().map(Arc::as_ref));
-    placed?;
+    crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled(
+        &mut physical,
+        &common.session.optimizer_settings,
+        &effects,
+        control,
+    )?;
     let offer_predicates = common
         .session
         .optimizer_settings

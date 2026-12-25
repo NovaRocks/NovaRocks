@@ -818,6 +818,7 @@ pub fn begin_final_connector_write_plan(
         &mut physical,
         settings,
         &effects,
+        &control,
     )?;
     let (physical, needs, system_needs) = crate::compiler::collect_connector_inputs(
         physical,
@@ -968,6 +969,7 @@ fn complete_connector_write_plan(
             functions: Some(functions.as_ref()),
             control,
         },
+        control,
     )?;
     let (final_context, finalized_targets) = final_write.into_parts();
     let (version, dop_domain, reads) = final_context.into_parts();
@@ -1160,6 +1162,7 @@ pub fn begin_final_ctas_connector_write_plan(
         &mut physical,
         settings,
         &effects,
+        control,
     )?;
     let (physical, needs, system_needs) = crate::compiler::collect_connector_inputs(
         physical,
@@ -1553,6 +1556,7 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
         &mut physical,
         &settings,
         &effects,
+        control,
     )?;
     let (physical, needs) = crate::compiler::collect_connector_needs(
         physical,
@@ -1866,6 +1870,7 @@ pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
             functions: Some(functions.as_ref()),
             control,
         },
+        control,
     )?;
     let (final_context, finalized_targets) = context.final_write.into_parts();
     let (version, dop_domain, reads) = final_context.into_parts();
@@ -2946,6 +2951,7 @@ pub fn build_final_statistics_connector_plan(
             functions: Some(functions.as_ref()),
             control,
         },
+        control,
     )?;
     let draft = crate::planner::distributed::build::lower_final_physical_plan_with_connector_reads(
         &physical,
