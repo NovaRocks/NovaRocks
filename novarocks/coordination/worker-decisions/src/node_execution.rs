@@ -58,12 +58,13 @@ use std::{
 use task::TaskRecord;
 use updates::{SharedUpdates, TaskUpdates};
 
-/// Receiver cleanup is decided only after all application jobs have exited.
+/// How a Task's Exchange inputs close, decided only after all of its
+/// application jobs have exited.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TaskIngressRetirement {
-    Remove,
-    PreserveFailureStop,
-    PreserveNormalClose,
+    /// Late requests still learn how each stream ended.
+    NormalClose,
+    FailureStop,
 }
 
 #[derive(Debug, Default)]

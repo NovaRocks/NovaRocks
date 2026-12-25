@@ -532,7 +532,6 @@ fn execute(staged: bool, limit: usize) -> Vec<Output> {
     let inner = compile(packages.remove(&INNER).unwrap(), &catalog, 2, !staged);
     let outer = staged.then(|| compile(packages.remove(&OUTER).unwrap(), &catalog, 2, true));
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
     let transmitter = LoopbackTransmitter::new(fixture.transport.clone());
     let instances = if staged {
         &INNER_INSTANCES[..]
@@ -607,7 +606,6 @@ fn execute(staged: bool, limit: usize) -> Vec<Output> {
     let rows = read_final_rows(output.take_chunks());
     drop(source);
     drop(inner);
-    drop(port);
     drop(transmitter);
     assert!(tracker.peak() > 0);
     assert_eq!(

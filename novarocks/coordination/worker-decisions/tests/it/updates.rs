@@ -185,7 +185,10 @@ fn abort_keeps_the_original_pending_request_but_retirement_requires_its_actual_j
     assert_eq!(retirement(&result), None);
     assert_eq!(m.state(1), TaskState::Aborted);
     let joined = m.send(Input::ApplyExited { task: task(1) });
-    assert_eq!(retirement(&joined), Some(TaskIngressRetirement::Remove));
+    assert_eq!(
+        retirement(&joined),
+        Some(TaskIngressRetirement::FailureStop)
+    );
     assert!(matches!(
         m.send(exited(1)).last(),
         Some(Effect::ReleaseHost)
@@ -546,7 +549,7 @@ fn a_terminated_application_replies_with_its_original_task_rejection() {
     assert_eq!(m.state(1), TaskState::Aborted);
     assert_eq!(
         retirement(&m.send(Input::ApplyExited { task: task(1) })),
-        Some(TaskIngressRetirement::Remove)
+        Some(TaskIngressRetirement::FailureStop)
     );
 }
 

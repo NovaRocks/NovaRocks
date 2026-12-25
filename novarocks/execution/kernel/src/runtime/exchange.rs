@@ -14,12 +14,11 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-use std::collections::HashMap;
 use std::io::Write;
 #[cfg(test)]
 use std::io::{Cursor, Read};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
 
 /// A live, bounded test observation supplied by the exact application owner.
 /// This interface knows no action vocabulary and grants no authority itself.
@@ -57,7 +56,7 @@ use bytes::Bytes;
 use crate::exec::chunk::type_compatibility::{check_exact, retag_column};
 use crate::exec::chunk::{Chunk, ChunkSchemaRef};
 
-use novarocks_execution_types::{ExchangeSource, ExchangeStreamIdentity};
+use novarocks_execution_types::ExchangeSource;
 use novarocks_local_program::SlotId;
 
 pub(crate) mod endpoint;
@@ -112,96 +111,6 @@ fn should_log_exchange_ready() -> bool {
     EXCHANGE_READY_LOG_COUNT
         .fetch_add(1, Ordering::Relaxed)
         .is_multiple_of(EXCHANGE_READY_LOG_EVERY)
-}
-
-/// The process's receive endpoints by Task input. The RPC layer finds an
-/// endpoint here; the Task that built it publishes and withdraws it.
-pub struct ExecutionExchangeRegistry {
-    factory: ExchangeEndpointFactory,
-    endpoints: Mutex<HashMap<ExchangeKey, Arc<ExchangeReceiveEndpoint>>>,
-}
-
-impl Default for ExecutionExchangeRegistry {
-    fn default() -> Self {
-        Self::with_flow_limits(super::execution_runtime::ExchangeFlowLimits::default())
-    }
-}
-
-impl std::fmt::Debug for ExecutionExchangeRegistry {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("ExecutionExchangeRegistry")
-    }
-}
-
-impl ExecutionExchangeRegistry {
-    pub fn with_flow_limits(limits: super::execution_runtime::ExchangeFlowLimits) -> Self {
-        Self::with_observation(limits, None)
-    }
-
-    pub(super) fn with_observation(
-        limits: super::execution_runtime::ExchangeFlowLimits,
-        observation: Option<novarocks_memory::LaneShards>,
-    ) -> Self {
-        Self {
-            factory: ExchangeEndpointFactory::new(limits, observation),
-            endpoints: Mutex::default(),
-        }
-    }
-
-    pub fn factory(&self) -> &ExchangeEndpointFactory {
-        &self.factory
-    }
-
-    pub fn publish(&self, endpoint: Arc<ExchangeReceiveEndpoint>) {
-        let key = endpoint.key();
-        let previous = self
-            .endpoints
-            .lock()
-            .expect("exchange endpoints")
-            .insert(key, endpoint);
-        assert!(previous.is_none(), "one endpoint per Task input: {key:?}");
-    }
-
-    pub fn withdraw(&self, key: ExchangeKey) -> Option<Arc<ExchangeReceiveEndpoint>> {
-        self.endpoints
-            .lock()
-            .expect("exchange endpoints")
-            .remove(&key)
-    }
-
-    pub fn find(&self, key: ExchangeKey) -> Option<Arc<ExchangeReceiveEndpoint>> {
-        self.endpoints
-            .lock()
-            .expect("exchange endpoints")
-            .get(&key)
-            .cloned()
-    }
-
-    /// One page of open streams from `source`, in stream order.
-    pub fn open_streams(
-        &self,
-        source: novarocks_cluster_types::WorkerProcessId,
-        after: Option<ExchangeStreamIdentity>,
-        limit: usize,
-    ) -> Vec<super::task::io::exchange_unit::ExchangeStreamObservation> {
-        let endpoints: Vec<_> = self
-            .endpoints
-            .lock()
-            .expect("exchange endpoints")
-            .values()
-            .cloned()
-            .collect();
-        let mut page = std::collections::BTreeMap::new();
-        for endpoint in endpoints {
-            endpoint.visit_open_streams(source, after, |observation| {
-                page.insert(observation.stream, observation);
-                if page.len() > limit {
-                    page.pop_last();
-                }
-            });
-        }
-        page.into_values().collect()
-    }
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

@@ -56,7 +56,6 @@ pub struct WorkerMetricsRegistry {
     execution_quiescence_snapshot_available: IntGauge,
     protocol_retention_gauges: IntGaugeVec,
     protocol_retention_available: IntGaugeVec,
-    inbound_retention: Option<Arc<novarocks_worker::TaskInboundCapabilities>>,
     process_memory: Option<(ProcessMemoryObservation, ProcessMemoryGauges)>,
     transport_memory: Option<(novarocks_memory::LaneShards, IntGauge, IntGauge)>,
     memory_wait: MemoryWaitMetrics,
@@ -190,7 +189,7 @@ impl ExchangeFlowMetrics {
             self.available.set(0);
             return Ok(());
         };
-        let receivers = runtime.exchange_registry().factory().try_flow_snapshot();
+        let receivers = runtime.exchange_endpoint_factory().try_flow_snapshot();
         let sender = runtime.exchange_unit_scheduler().try_snapshot();
         let (Some(receivers), Some(sender)) = (receivers, sender) else {
             self.available.set(0);
@@ -1144,7 +1143,6 @@ impl WorkerMetricsRegistry {
             execution_quiescence_snapshot_available,
             protocol_retention_gauges,
             protocol_retention_available,
-            inbound_retention: None,
             process_memory: None,
             transport_memory: None,
             exchange_flow,
@@ -1267,15 +1265,6 @@ impl WorkerMetricsRegistry {
         self
     }
 
-    /// Composition supplies the same original inbound owner used by listeners.
-    pub fn with_inbound_retention(
-        mut self,
-        capabilities: Arc<novarocks_worker::TaskInboundCapabilities>,
-    ) -> Self {
-        self.inbound_retention = Some(capabilities);
-        self
-    }
-
     fn gather(&self) -> Result<Vec<prometheus::proto::MetricFamily>, String> {
         // Keep owner sampling, gauge projection and collection in one scrape order.
         let _scrape = self.scrape_lock.lock().expect("backend metric scrape lock");
@@ -1373,9 +1362,9 @@ impl WorkerMetricsRegistry {
             }
         }
         let inbound = self
-            .inbound_retention
+            .worker_node
             .as_ref()
-            .and_then(|owner| owner.try_inbound_retention_snapshot())
+            .and_then(|owner| owner.try_exchange_retention_snapshot())
             .and_then(inbound_retention_values);
         self.protocol_retention_available
             .with_label_values(&["inbound"])
@@ -1546,20 +1535,15 @@ fn protocol_retention_values(
     Some(rows)
 }
 fn inbound_retention_values(
-    snapshot: novarocks_worker::InboundRetentionSnapshot,
-) -> Option<Vec<(&'static str, i64)>> {
-    let mut rows = vec![
+    snapshot: novarocks_worker::ExchangeRetentionSnapshot,
+) -> Option<[(&'static str, i64); 4]> {
+    let bytes = i64::try_from(snapshot.metadata_bytes_estimate).ok()?;
+    Some([
         ("records", i64::try_from(snapshot.records).ok()?),
-        (
-            "metadata_bytes_estimate_available",
-            i64::from(snapshot.metadata_bytes_estimate.is_some()),
-        ),
+        ("metadata_bytes_estimate_available", 1),
+        ("metadata_bytes_estimate", bytes),
         ("indirect_backing_bytes_available", 0),
-    ];
-    if let Some(bytes) = snapshot.metadata_bytes_estimate {
-        rows.push(("metadata_bytes_estimate", i64::try_from(bytes).ok()?));
-    }
-    Some(rows)
+    ])
 }
 
 /// Pure scalar projection; the original owner supplied every field.

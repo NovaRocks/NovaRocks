@@ -33,14 +33,13 @@ use crate::exec::{
     },
 };
 use crate::runtime::{
-    exchange::{EndpointClose, ExchangeReceiveEndpoint, online_unit},
+    exchange::{EndpointClose, ExchangeKey, ExchangeReceiveEndpoint, online_unit},
     execution_runtime::{component_worker_runtime, test_execution_function_set},
     query_memory::QueryMemoryBinding,
     runtime_state::RuntimeState,
     task::{
         ExecutionResult,
         io::{
-            ExchangeReceiverKey,
             exchange::test_support::Fixture,
             exchange_unit::{
                 ExchangeBacklog, ExchangeDemandEntry, ExchangeDemandOperation, ExchangeEnd,
@@ -152,7 +151,7 @@ impl ExchangeCte {
         manager: &LocalMemoryManager,
         observe: impl FnMut(i32, u64) + Send + 'static,
     ) -> Self {
-        let receiver = ExchangeReceiverKey {
+        let receiver = ExchangeKey {
             task: fixture.task(UniqueId::new(87_100, 1)),
             node_id: 7,
         };

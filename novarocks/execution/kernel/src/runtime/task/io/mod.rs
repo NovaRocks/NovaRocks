@@ -6,7 +6,6 @@ pub mod events;
 pub mod exchange;
 pub mod exchange_edge;
 pub mod exchange_metrics;
-pub mod exchange_receiver;
 pub(crate) mod exchange_retained_payload;
 pub(crate) mod exchange_sender_group;
 pub mod exchange_stream_sender;
@@ -18,8 +17,5 @@ pub use events::{NoopTaskEventSink, TaskEvent, TaskEventSink, TaskProfileSnapsho
 pub use exchange::ExchangeFrameTransmitter;
 pub use exchange_edge::{
     EdgeSendGate, EdgeSendState, ExchangeDestinationKey, ExchangeEdgeGateError, ExchangeEdgeGates,
-};
-pub use exchange_receiver::{
-    ExchangeReceiverKey, ExchangeReceiverPort, ExecutionRuntimeExchangeReceiverPort,
 };
 pub use result::{RootInputGate, RootResultWriteSpec, RootResultWriter, RootWriterStep};

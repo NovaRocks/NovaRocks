@@ -15,8 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! What each request is answered in each endpoint state, and what a closed
-//! endpoint still holds.
+//! What the conclusion of the Task changes, and what a closed endpoint still
+//! holds. `tests/it/exchange_endpoint.rs` has the answers of each state.
 
 use super::*;
 use crate::runtime::task_control::test_support::Owner;
@@ -24,7 +24,7 @@ use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeBacklog, ExchangeEnd, ExchangeUnitSequence,
 };
 use novarocks_execution_types::{
-    AbortCause, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase, TaskIdentity,
+    AbortCause, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
 };
 
 struct Input {
@@ -106,113 +106,6 @@ fn assert_all_stopped(input: &Input) {
         let refusal = answer.unwrap_err();
         assert!(matches!(refusal, ExchangeRefusal::FailureStopped));
         assert_eq!(refusal.failure_fact(), EXCHANGE_ROUTE_FAILURE_STOP);
-    }
-}
-
-#[test]
-fn a_stranger_is_not_routed_in_any_state() {
-    let close: [fn(&ExchangeReceiveEndpoint); 3] = [
-        |_| {},
-        |endpoint| endpoint.shut(EndpointClose::Normal),
-        ExchangeReceiveEndpoint::fail_stop,
-    ];
-    for close in close {
-        let input = Input::new();
-        close(&input.endpoint);
-        let known = input.streams[0];
-        let other_task = |task: TaskIdentity| {
-            TaskIdentity::new(
-                task.query_execution_id(),
-                task.stage_id(),
-                novarocks_execution_types::TaskId::new(77).unwrap(),
-                task.worker_process_id(),
-            )
-        };
-        let source = known.source();
-        let stream = |source, destination, node| {
-            ExchangeStreamIdentity::try_new(source, destination, FragmentNodeId::new(node)).unwrap()
-        };
-        let source_of = novarocks_execution_types::ExchangeSource::new;
-        let strangers = [
-            stream(
-                source_of(other_task(source.task()), 0),
-                known.destination(),
-                NODE,
-            ),
-            stream(source_of(source.task(), 1), known.destination(), NODE),
-            stream(source, other_task(known.destination()), NODE),
-            stream(source, known.destination(), NODE + 1),
-        ];
-        let mut refusals = vec![
-            input
-                .endpoint
-                .deliver(ExchangeUnitReceiverFrame {
-                    sender_count: 3,
-                    ..unit(known, 1, 0, 3)
-                })
-                .unwrap_err(),
-        ];
-        for stranger in strangers {
-            refusals.push(input.endpoint.deliver(unit(stranger, 1, 0, 3)).unwrap_err());
-            refusals.push(input.endpoint.register(backlog(stranger)).unwrap_err());
-        }
-        for refusal in refusals {
-            assert_eq!(refusal.failure_fact(), EXCHANGE_ROUTE_NOT_HELD);
-        }
-        assert!(
-            input.task.accepted().is_none(),
-            "a stranger cannot fail the Task"
-        );
-    }
-}
-
-#[test]
-fn a_normally_closed_input_answers_every_request_with_its_final_facts() {
-    let input = Input::new();
-    input.endpoint.shut(EndpointClose::Normal);
-    let last = input.answers().swap_remove(0).unwrap();
-    assert_eq!(last.custody_through, 1);
-    assert_eq!(
-        last.receiver_closed,
-        Some(ExchangeUnitCloseDisposition::Withdrawn)
-    );
-    // The job's failure path after a normal close changes nothing.
-    input.endpoint.shut(EndpointClose::FailureStop);
-    for answer in input.answers() {
-        assert_eq!(answer.unwrap(), last);
-    }
-    let receipt = input
-        .endpoint
-        .deliver(unit(input.streams[0], 2, 3, 5))
-        .unwrap();
-    assert_eq!(receipt.verdict, ExchangeAdmissionVerdict::Idempotent);
-    assert!(input.task.accepted().is_none());
-    let mut listed = 0;
-    let process = input.streams[0].source().task().worker_process_id();
-    input
-        .endpoint
-        .visit_open_streams(process, None, |_| listed += 1);
-    assert_eq!(listed, 0);
-}
-
-#[test]
-fn a_stop_by_the_node_overrides_a_normal_close_and_refuses_every_request() {
-    let stopped: [fn(&ExchangeReceiveEndpoint); 3] = [
-        ExchangeReceiveEndpoint::fail_stop,
-        |endpoint| endpoint.shut(EndpointClose::FailureStop),
-        |endpoint| {
-            endpoint.shut(EndpointClose::Normal);
-            endpoint.fail_stop();
-        },
-    ];
-    for stop in stopped {
-        let input = Input::new();
-        stop(&input.endpoint);
-        assert!(!input.endpoint.is_normally_closed());
-        assert_all_stopped(&input);
-        input.endpoint.shut(EndpointClose::Normal);
-        assert_all_stopped(&input);
-        assert!(input.task.accepted().is_none());
     }
 }
 

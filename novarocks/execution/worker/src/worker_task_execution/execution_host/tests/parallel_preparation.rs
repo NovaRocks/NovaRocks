@@ -79,14 +79,11 @@ fn finish_count(task: TaskIdentity, prepared: Arc<dyn PreparedTask>, rows: u64) 
     });
     assert!(result.is_ok(), "{result:?}");
     let outcome = prepared.retire_execution(result);
-    assert!(outcome.normal_close_validated);
     assert!(matches!(
         outcome.intent,
         TaskTerminalIntent::SuccessfulProduction { .. }
     ));
-    prepared
-        .retire_receiver(TaskIngressRetirement::PreserveNormalClose)
-        .unwrap();
+    prepared.retire_receiver(TaskIngressRetirement::NormalClose);
     let delivery = runtime
         .block_on(channel.read(&bounded_read(task, RootOutputKind::CountOnly)))
         .unwrap();

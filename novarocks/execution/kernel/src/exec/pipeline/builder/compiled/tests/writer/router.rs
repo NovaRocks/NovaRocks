@@ -42,11 +42,12 @@ use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::exec::pipeline::executor::prepare_compiled_program_with_sink_materializer;
 use crate::runtime::endpoint::{RuntimeEndpoint, TaskDestination};
+use crate::runtime::exchange::ExchangeKey;
 use crate::runtime::exchange::ExchangePopResult;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::instance::TaskSinkAssignment;
 use crate::runtime::task::io::exchange::test_support::Fixture;
-use crate::runtime::task::io::{ExchangeFrameTransmitter, ExchangeReceiverKey, NoopTaskEventSink};
+use crate::runtime::task::io::{ExchangeFrameTransmitter, NoopTaskEventSink};
 use crate::runtime::task::sink::materialize_compiled_sink_for_pipeline;
 use novarocks_execution_types::ExchangeInputOrder;
 
@@ -589,7 +590,7 @@ fn run_source(fixture: Arc<Fixture>, rows: &[i64], from_exchange: bool, dop: usi
     let mut groups = Vec::new();
     for (index, branch) in program.graph().stream_branches().enumerate() {
         let instance = UniqueId::new(0x762, index as i64 + 1);
-        let key = ExchangeReceiverKey {
+        let key = ExchangeKey {
             task: fixture.task(instance),
             node_id: branch.dest_node_id(),
         };

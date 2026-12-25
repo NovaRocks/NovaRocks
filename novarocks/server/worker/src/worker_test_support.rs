@@ -57,12 +57,6 @@ impl novarocks_worker::SharedHostFactory for Unrouted {
     }
 }
 impl TaskPreparer for Unrouted {
-    fn close_node_execution_admission(&self, _: NodeExecutionRef) {}
-    fn abort_node_execution_admission(&self, _: NodeExecutionRef) {}
-    fn forget_node_execution_admission(&self, _: NodeExecutionRef) {}
-    fn retains_normal_close(&self, _: NodeExecutionRef) -> bool {
-        false
-    }
     fn prepare(
         self: Arc<Self>,
         _: PreparationWork,

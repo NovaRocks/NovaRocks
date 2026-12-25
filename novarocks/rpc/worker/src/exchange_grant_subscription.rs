@@ -34,12 +34,14 @@ use std::time::Duration;
 use bytes::Bytes;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-use novarocks_execution::runtime::task::io::ExchangeReceiverPort;
+use novarocks_execution::runtime::exchange::ExchangeEndpointFactory;
 use novarocks_execution::runtime::task::io::exchange_unit::{
     ExchangeGrantNotice, ExchangeGrantWake, ExchangeStreamObservation, ExchangeUnitStateListener,
 };
 use novarocks_execution_types::ExchangeStreamIdentity;
-use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureReason, domain};
+use novarocks_execution_types::failure::{
+    FailureClass, FailureFact, FailureProjection, FailureReason, domain,
+};
 use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeStreamFacts, ExchangeUnitCloseDisposition,
 };
@@ -49,6 +51,7 @@ use novarocks_proto::novarocks as wire;
 use novarocks_resource_api::stop::StopSource;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::exchange_unit_codec::{self as codec, ExchangeProcessPair};
+use novarocks_worker::ExchangeEndpoints;
 use prost::Message;
 use tokio::sync::Notify;
 use tonic::{Code, Status};
@@ -173,7 +176,7 @@ struct PeerFeed {
 }
 
 pub(crate) struct ExchangeGrantPublisher {
-    port: Arc<dyn ExchangeReceiverPort>,
+    endpoints: Arc<dyn ExchangeEndpoints>,
     peers: Mutex<BTreeMap<WorkerProcessId, PeerFeed>>,
     observation: Option<LaneShards>,
 }
@@ -203,19 +206,22 @@ impl ExchangeUnitStateListener for PublisherListener {
 }
 
 impl ExchangeGrantPublisher {
-    /// Called only when unit observation is installed, never on the legacy
-    /// startup path. A missing receiver capability remains an exact refusal.
+    /// The factory's endpoints report every change from here on, so the first
+    /// page a subscription reads cannot miss one.
     pub(crate) fn install(
-        port: Arc<dyn ExchangeReceiverPort>,
+        endpoints: Arc<dyn ExchangeEndpoints>,
+        factory: &ExchangeEndpointFactory,
         observation: Option<&LaneShards>,
     ) -> Result<Arc<Self>, FailureFact> {
         let install = || {
             let publisher = Arc::new(Self {
-                port: Arc::clone(&port),
+                endpoints,
                 peers: Mutex::default(),
                 observation: observation.cloned(),
             });
-            port.set_unit_state_listener(Arc::new(PublisherListener(Arc::downgrade(&publisher))))?;
+            factory
+                .set_listener(Arc::new(PublisherListener(Arc::downgrade(&publisher))))
+                .map_err(|error| error.failure_fact())?;
             Ok(publisher)
         };
         match observation {
@@ -236,11 +242,7 @@ impl ExchangeGrantPublisher {
         for (sender, generation) in candidates {
             // Empty observation only retires unused publisher metadata. It
             // never concludes that a Task failed or that any flow was closed.
-            if !self
-                .port
-                .unit_sender_states(sender, None, 1)
-                .is_ok_and(|states| states.is_empty())
-            {
+            if !self.endpoints.open_streams(sender, None, 1).is_empty() {
                 continue;
             }
             let mut peers = self.peers.lock().expect("exchange grant publishers");
@@ -429,17 +431,11 @@ impl tokio_stream::Stream for ExchangeGrantStream {
                 return Poll::Ready(Some(Err(status)));
             }
             if !this.snapshot_done {
-                let page = match this.publisher.port.unit_sender_states(
+                let page = this.publisher.endpoints.open_streams(
                     this.subscription.pair.sender,
                     this.after,
                     PAGE,
-                ) {
-                    Ok(states) => states,
-                    Err(fact) => {
-                        this.finished = true;
-                        return Poll::Ready(Some(Err(failure_status(fact))));
-                    }
-                };
+                );
                 if page.len() > PAGE
                     || page.windows(2).any(|pair| pair[0].stream >= pair[1].stream)
                     || page

@@ -55,6 +55,20 @@ pub fn endpoint(
         .iter()
         .map(|source| ExchangeStreamIdentity::try_new(*source, task, node).unwrap())
         .collect();
+    let factory = ExchangeEndpointFactory::default();
+    let endpoint = endpoint_from(&factory, task, node, sources, observer);
+    (endpoint, streams)
+}
+
+/// One open, demand-driven input of `task` with an empty row type that reads
+/// `sources` and reports to the listener of `factory`.
+pub fn endpoint_from(
+    factory: &ExchangeEndpointFactory,
+    task: TaskIdentity,
+    node: FragmentNodeId,
+    sources: Vec<ExchangeSource>,
+    observer: Option<Arc<dyn TestEventObserver>>,
+) -> Arc<ExchangeReceiveEndpoint> {
     let inbound =
         ExchangeInbound::try_new(node, sources, ExchangeDeliveryRequirement::DemandDriven).unwrap();
     let topology = ExchangeTopology::try_new(Vec::new(), vec![inbound]).unwrap();
@@ -62,7 +76,7 @@ pub fn endpoint(
     let schema = Arc::new(ChunkSchema::try_new_typed(Vec::new(), storage).unwrap());
     let layouts = LayoutProbe::new("exchange endpoint fixture");
     layouts.reject_above(64 * 1024 * 1024);
-    let endpoint = ExchangeEndpointFactory::default()
+    factory
         .create(ExchangeEndpointInput {
             key: ExchangeKey {
                 task,
@@ -85,6 +99,5 @@ pub fn endpoint(
                 origin: std::time::Instant::now(),
             }),
         })
-        .unwrap();
-    (endpoint, streams)
+        .unwrap()
 }

@@ -200,12 +200,10 @@ pub fn observe_original_worker_preparation(
     let context =
         Arc::new(NodeExecutionResources::try_new(binding.execution(), binding.clone()).unwrap());
     let facts = Arc::new(ClosedPreparationFacts(context));
-    let capabilities = TaskInboundCapabilities::new();
     let mut host = WorkerTaskExecutionHost::new(
         compiler,
         queries,
         facts.clone(),
-        capabilities.clone(),
         Arc::new(crate::execution_test_support::UnusedTransport),
         Arc::clone(&runtime),
         novarocks_worker::ScanStreamHost::new(

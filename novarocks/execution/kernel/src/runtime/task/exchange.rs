@@ -135,8 +135,7 @@ pub(crate) fn build_compiled_exchange_endpoints(
         })?;
         let runtime = runtime.ok_or(ConstructionFailure::MissingOwner)?;
         let endpoint = runtime
-            .exchange_registry()
-            .factory()
+            .exchange_endpoint_factory()
             .create(ExchangeEndpointInput {
                 key: ExchangeKey {
                     task,

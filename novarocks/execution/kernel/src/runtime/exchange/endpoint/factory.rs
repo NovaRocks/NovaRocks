@@ -84,7 +84,9 @@ impl FactoryCore {
     }
 }
 
-/// Builds receive endpoints for one execution runtime.
+/// Builds receive endpoints for one execution runtime. Clones share its
+/// listener and counters.
+#[derive(Clone)]
 pub struct ExchangeEndpointFactory {
     pub(super) core: Arc<FactoryCore>,
 }

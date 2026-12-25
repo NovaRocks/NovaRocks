@@ -44,7 +44,7 @@ async fn lost_supervisor_returns_the_entire_running_node_for_one_cleanup() {
     assert_eq!(f.host.drops.load(Ordering::Acquire), 1);
     assert_eq!(
         *f.host.retired.lock().unwrap(),
-        Some(TaskIngressRetirement::PreserveFailureStop)
+        Some(TaskIngressRetirement::FailureStop)
     );
     f.pool.join();
 }
@@ -94,7 +94,7 @@ async fn panic_fences_late_installation_before_stopping_an_installed_receiver() 
     f.writer.services.ingress_closed = tokio::sync::watch::channel(true).1;
     let guard = Guard::new(Box::new(f.writer), Recovery::default());
     tokio::join!(guard.supervise(), async {
-        while f.host.aborted.load(Ordering::Acquire) == 0 {
+        while route.published.closed.get().is_none() {
             tokio::task::yield_now().await;
         }
         assert_eq!(f.host.releases.load(Ordering::Acquire), 0);

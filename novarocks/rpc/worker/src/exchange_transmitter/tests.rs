@@ -73,31 +73,6 @@ pub(crate) fn unit_frame() -> ExchangeUnitFrame {
     }
 }
 
-pub(crate) fn unit_frame_descriptor(
-    stream: ExchangeStreamIdentity,
-) -> novarocks_execution_types::TaskDescriptor {
-    use novarocks_execution_types::{
-        ExchangeDeliveryRequirement, ExchangeInbound, ExchangeTopology, TaskDescriptor,
-    };
-    let other = TaskIdentity::new(
-        stream.source().task().query_execution_id(),
-        stream.source().task().stage_id(),
-        TaskId::new(3).unwrap(),
-        stream.source().task().worker_process_id(),
-    );
-    let input = ExchangeInbound::try_new(
-        stream.destination_node(),
-        vec![ExchangeSource::new(other, 0), stream.source()],
-        ExchangeDeliveryRequirement::MustDrain,
-    )
-    .unwrap();
-    TaskDescriptor::new(
-        stream.destination(),
-        novarocks_cluster_types::testkit::coordinator_process_id(),
-        std::num::NonZeroUsize::MIN,
-        ExchangeTopology::try_new(Vec::new(), vec![input]).unwrap(),
-    )
-}
 fn response(
     frame: &ExchangeUnitFrame,
     closed: ExchangeUnitCloseDisposition,

@@ -440,7 +440,6 @@ impl Job {
             .await
             .unwrap_or(ExecutionOutcome {
                 intent: TerminalIntent::FinishExistingTermination { output: None },
-                normal_close_validated: false,
                 final_memory: None,
                 final_split_progress: Default::default(),
                 final_statistics: None,
@@ -452,12 +451,10 @@ impl Job {
         });
         let retirement = mode.await.unwrap_or_else(|_| {
             self.disconnected();
-            TaskIngressRetirement::Remove
+            TaskIngressRetirement::FailureStop
         });
         self.step(Stage::Removing, move || {
-            if let Err(error) = prepared.retire_receiver(retirement) {
-                tracing::error!(%task,%error,"Task receiver cleanup failed");
-            }
+            prepared.retire_receiver(retirement)
         })
         .await;
         self.control.enter(Stage::Exited);

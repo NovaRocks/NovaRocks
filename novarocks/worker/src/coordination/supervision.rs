@@ -29,8 +29,7 @@ use futures::FutureExt;
 use novarocks_execution::runtime::task::ExecutionFailure;
 use novarocks_execution_types::{
     AbortCause, TaskConclusion, TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase,
-    TaskState, TaskStatus, TerminationDetail, failure::FailureFact,
-    root_lifetime::RootRetentionClose,
+    TaskState, TaskStatus, failure::FailureFact, root_lifetime::RootRetentionClose,
 };
 use novarocks_worker_decisions::{
     control::Report,
@@ -324,16 +323,7 @@ impl NodeTask {
                 let _ = ack.send(());
             }
             if let Some(mode) = waits.retirement.take() {
-                let failed = matches!(
-                    execution.control.cause(),
-                    Some(TerminationDetail::Failed(_))
-                );
-                let installed = row.binding.snapshot().is_ok_and(|s| s.status.installed());
-                let _ = mode.send(if installed && failed {
-                    TaskIngressRetirement::PreserveFailureStop
-                } else {
-                    TaskIngressRetirement::Remove
-                });
+                let _ = mode.send(TaskIngressRetirement::FailureStop);
             }
         }
     }

@@ -61,6 +61,7 @@ uuid = { workspace = true, features = ["v7"] }
 novarocks-local-compiler.workspace = true
 novarocks-physical-plan.workspace = true
 novarocks-local-program-testkit.workspace = true
+novarocks-execution-testkit.workspace = true
 novarocks-iceberg-functions.workspace = true
 
 [package.metadata.novarocks.test]

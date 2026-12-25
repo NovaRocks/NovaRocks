@@ -1161,14 +1161,11 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                 );
                 scans.push(op);
             }
-            let observations = fixture
-                .port
-                .unit_sender_states(
-                    fixture.task(PARTIAL_FINSTS[0]).worker_process_id(),
-                    None,
-                    PARTIAL_FINSTS.len() * receivers.len(),
-                )
-                .unwrap();
+            let sender = fixture.task(PARTIAL_FINSTS[0]).worker_process_id();
+            let mut observations = Vec::new();
+            for receiver in &receivers {
+                receiver.visit_open_streams(sender, None, |state| observations.push(state));
+            }
             for receiver in &receivers {
                 for (ordinal, source) in PARTIAL_FINSTS.into_iter().enumerate() {
                     let stream = fixture.stream(

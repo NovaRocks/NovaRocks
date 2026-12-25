@@ -189,12 +189,6 @@ impl Host {
     }
 }
 impl TaskPreparer for Host {
-    fn close_node_execution_admission(&self, _: NodeExecutionRef) {}
-    fn abort_node_execution_admission(&self, _: NodeExecutionRef) {}
-    fn forget_node_execution_admission(&self, _: NodeExecutionRef) {}
-    fn retains_normal_close(&self, _: NodeExecutionRef) -> bool {
-        false
-    }
     fn prepare(
         self: Arc<Self>,
         work: PreparationWork,
@@ -245,15 +239,12 @@ impl PreparedTask for ReaderTask {
             } else {
                 TaskTerminalIntent::FinishExistingTermination { output: None }
             },
-            normal_close_validated: false,
             final_memory: None,
             final_split_progress: Default::default(),
             final_statistics: None,
         }
     }
-    fn retire_receiver(&self, _: TaskIngressRetirement) -> Result<(), HostRejection> {
-        Ok(())
-    }
+    fn retire_receiver(&self, _: TaskIngressRetirement) {}
 }
 impl TaskEndpoints for Host {
     fn open_edges(

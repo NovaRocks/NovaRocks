@@ -170,12 +170,11 @@ fn claimed_exchange_unit(
     crate::runtime::node_memory::PoolNotificationPump,
 ) {
     use crate::exec::operators::compiled_expression::RuntimeKernelControl;
-    use crate::runtime::exchange::{ExchangeUnitPoll, online_unit};
+    use crate::runtime::exchange::{ExchangeKey, ExchangeUnitPoll, online_unit};
     use crate::runtime::execution_runtime::{
         component_worker_runtime, test_execution_function_set,
     };
     use crate::runtime::task::io::{
-        ExchangeReceiverKey,
         exchange::test_support::Fixture,
         exchange_unit::{ExchangeDemandEntry, ExchangeUnitReceiverFrame},
     };
@@ -184,7 +183,7 @@ fn claimed_exchange_unit(
     let fixture = Fixture::with_runtime(runtime);
     let source = UniqueId::new(42_101, 1);
     let task_key = UniqueId::new(42_101, 2);
-    let key = ExchangeReceiverKey {
+    let key = ExchangeKey {
         task: fixture.task(task_key),
         node_id: 7,
     };

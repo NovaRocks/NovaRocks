@@ -1132,9 +1132,9 @@ fn a_task_whose_second_receiver_cannot_be_built_keeps_no_endpoint() {
         )
     };
     let live = || {
-        let registry = fixture.runtime.exchange_registry();
-        registry
-            .factory()
+        fixture
+            .runtime
+            .exchange_endpoint_factory()
             .try_flow_snapshot()
             .unwrap()
             .live_instances

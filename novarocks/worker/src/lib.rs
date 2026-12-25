@@ -81,7 +81,6 @@ mod drain;
 mod failure_reason;
 pub mod guarded_bytes;
 mod host;
-mod inbound_capability;
 mod lifecycle;
 mod local_activity;
 pub mod read_attempt;
@@ -143,10 +142,6 @@ pub use host::{
     FinalNodeExecutionEvidence, FrozenCodecContent, HostRejection, NodeExecutionHostInstance,
     NodeExecutionMaterializationControl, PreparationControlLoan, PreparedTaskInstallation,
     SharedFactsRequest, TaskIngressRetirement,
-};
-pub use inbound_capability::{
-    InboundFrameAdmission, InboundFrameClaim, InboundRetentionSnapshot, NormalClosedInbound,
-    TaskInboundCapabilities,
 };
 pub use lifecycle::{
     LatchOutcome, NodeExecutionEvent, NodeExecutionOperationKind, NodeExecutionTransition,

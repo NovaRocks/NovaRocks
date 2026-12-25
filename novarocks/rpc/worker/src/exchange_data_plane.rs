@@ -14,24 +14,28 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! RPC Exchange Unit wire projection and Worker-owned route settlement.
+//! RPC Exchange Unit wire projection onto the receive endpoints that this
+//! process's node executions hold.
 
-use novarocks_execution::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverPort};
+use novarocks_execution::runtime::exchange::{
+    EXCHANGE_ROUTE_NOT_HELD, ExchangeEndpointFactory, ExchangeReceiveEndpoint,
+};
 use novarocks_execution_types::ExchangeStreamIdentity;
+use novarocks_execution_types::failure::FailureProjection;
 use novarocks_proto as proto;
-use novarocks_worker::{InboundFrameClaim, NormalClosedInbound, TaskInboundCapabilities};
+use novarocks_worker::ExchangeEndpoints;
 use std::sync::{Arc, OnceLock};
 
 /// RPC exchange ingress composition.
 ///
-/// This owns only wire-facing ports. Each route authority and the receiver it
-/// delegates to remain owned by their respective runtime domains.
+/// This owns only wire-facing ports. The node execution keeps the endpoint,
+/// and the endpoint alone decides how to answer a request.
 #[derive(Clone)]
 pub struct RpcExchangeDataPlane {
     #[cfg(novarocks_dev_controls)]
     pub(crate) controls: Option<Arc<novarocks_worker_execution::test_controls::RpcTestControls>>,
-    receiver_port: Arc<dyn ExchangeReceiverPort>,
-    unit_capabilities: Arc<TaskInboundCapabilities>,
+    endpoints: Arc<dyn ExchangeEndpoints>,
+    endpoint_factory: ExchangeEndpointFactory,
     unit_backend: novarocks_cluster_types::WorkerProcessId,
     transport_observation: Option<novarocks_memory::lane::LaneShards>,
     unit_publisher: Arc<
@@ -67,22 +71,22 @@ impl Drop for HeldDelivery {
 
 impl RpcExchangeDataPlane {
     pub fn new(
-        receiver_port: Arc<dyn ExchangeReceiverPort>,
-        capabilities: Arc<TaskInboundCapabilities>,
+        endpoints: Arc<dyn ExchangeEndpoints>,
+        endpoint_factory: ExchangeEndpointFactory,
         backend: novarocks_cluster_types::WorkerProcessId,
     ) -> Self {
-        Self::new_with_observation(receiver_port, capabilities, backend, None)
+        Self::new_with_observation(endpoints, endpoint_factory, backend, None)
     }
 
     pub(crate) fn new_with_observation(
-        receiver_port: Arc<dyn ExchangeReceiverPort>,
-        capabilities: Arc<TaskInboundCapabilities>,
+        endpoints: Arc<dyn ExchangeEndpoints>,
+        endpoint_factory: ExchangeEndpointFactory,
         backend: novarocks_cluster_types::WorkerProcessId,
         transport_observation: Option<novarocks_memory::lane::LaneShards>,
     ) -> Self {
         Self {
-            receiver_port,
-            unit_capabilities: capabilities,
+            endpoints,
+            endpoint_factory,
             unit_backend: backend,
             #[cfg(novarocks_dev_controls)]
             controls: None,
@@ -92,7 +96,7 @@ impl RpcExchangeDataPlane {
     }
 
     /// Installs the single change feed before any subscription enumerates the
-    /// authoritative state. No alternate route owner or transport is consulted.
+    /// authoritative state.
     pub(crate) fn initialize_unit_publications(
         &self,
     ) -> Result<
@@ -102,7 +106,8 @@ impl RpcExchangeDataPlane {
         self.unit_publisher
             .get_or_init(|| {
                 crate::exchange_grant_subscription::ExchangeGrantPublisher::install(
-                    Arc::clone(&self.receiver_port),
+                    Arc::clone(&self.endpoints),
+                    &self.endpoint_factory,
                     self.transport_observation.as_ref(),
                 )
             })
@@ -176,7 +181,7 @@ impl RpcExchangeDataPlane {
             held.record("entered");
             _held_delivery = Some(held);
             // This is already on the Data listener's blocking executor.
-            // No route, queue or receiver lock is held while waiting.
+            // No endpoint is looked up yet, and no lock is held while waiting.
             claim
                 .record_hit()
                 .map_err(tonic::Status::failed_precondition)?;
@@ -192,63 +197,32 @@ impl RpcExchangeDataPlane {
             }
         }
         crate::rpc_ingress::check_deadline(deadline)?;
-        let sender_count = frame.sender_count;
-        let outcome = {
-            let capabilities = &self.unit_capabilities;
-            let key = ExchangeReceiverKey {
-                task: stream.destination(),
-                node_id: stream.destination_node().get(),
-            };
-            let delivery = capabilities.with_claimed_stream(stream, |admission| {
-                if admission.sender_count() != frame.sender_count {
-                    return Err(unit_route_failure(460));
-                }
-                let receipt = self.receiver_port.receive_unit(
-                    key,
-                    ExchangeUnitReceiverFrame {
-                        stream,
-                        sender_count: frame.sender_count,
-                        units: frame
-                            .units
-                            .into_iter()
-                            .map(|unit| ExchangeUnitPayload {
-                                range: unit.range,
-                                payload: unit.payload,
-                            })
-                            .collect(),
-                        terminal_end: frame.terminal_end,
-                        backlog: frame.backlog,
-                    },
-                )?;
-                validate_unit_facts(stream, receipt.facts)?;
-                Ok(receipt)
-            });
-            match delivery {
-                Ok(Ok(receipt)) => codec::DecodedExchangeDeliveryOutcome::Observed {
-                    verdict: receipt.verdict,
-                    facts: receipt.facts,
-                },
-                Ok(Err(fact)) => codec::DecodedExchangeDeliveryOutcome::Refused(fact),
-                Err(InboundFrameClaim::NormallyClosed(proof)) => {
-                    match unit_normal_close_facts(proof, stream, Some(sender_count)) {
-                            Ok(facts) => codec::DecodedExchangeDeliveryOutcome::Observed {
-                                verdict: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeAdmissionVerdict::Idempotent,
-                                facts,
-                            },
-                            Err(fact) => codec::DecodedExchangeDeliveryOutcome::Refused(fact),
-                        }
-                }
-                Err(InboundFrameClaim::FailureStopped { sender_count: expected })
-                    if sender_count == expected =>
-                {
-                    codec::DecodedExchangeDeliveryOutcome::Refused(
-                        novarocks_execution::runtime::task::io::exchange_unit::EXCHANGE_ROUTE_FAILURE_STOP,
-                    )
-                }
-                Err(claim) => {
-                    codec::DecodedExchangeDeliveryOutcome::Refused(unit_claim_failure(claim))
-                }
-            }
+        let delivery = self.endpoint(stream).and_then(|endpoint| {
+            let receipt = endpoint
+                .deliver(ExchangeUnitReceiverFrame {
+                    stream,
+                    sender_count: frame.sender_count,
+                    units: frame
+                        .units
+                        .into_iter()
+                        .map(|unit| ExchangeUnitPayload {
+                            range: unit.range,
+                            payload: unit.payload,
+                        })
+                        .collect(),
+                    terminal_end: frame.terminal_end,
+                    backlog: frame.backlog,
+                })
+                .map_err(|refusal| refusal.failure_fact())?;
+            validate_unit_facts(stream, receipt.facts)?;
+            Ok(receipt)
+        });
+        let outcome = match delivery {
+            Ok(receipt) => codec::DecodedExchangeDeliveryOutcome::Observed {
+                verdict: receipt.verdict,
+                facts: receipt.facts,
+            },
+            Err(fact) => codec::DecodedExchangeDeliveryOutcome::Refused(fact),
         };
         let response = codec::encode_delivery_response(stream, request_range, outcome);
         #[cfg(novarocks_dev_controls)]
@@ -304,35 +278,23 @@ impl RpcExchangeDataPlane {
         let mut outcomes = Vec::with_capacity(batch.entries.len());
         for entry in batch.entries {
             let stream = entry.stream;
-            let outcome = match self.unit_capabilities.with_claimed_stream(stream, |_| {
-                let observation = self.receiver_port.register_unit_demand(
-                    ExchangeReceiverKey {
-                        task: stream.destination(),
-                        node_id: stream.destination_node().get(),
-                    },
-                    ExchangeDemandEntry {
+            let outcome = self.endpoint(stream).and_then(|endpoint| {
+                let observation = endpoint
+                    .register(ExchangeDemandEntry {
                         stream,
                         operation: match entry.operation {
-                            codec::ExchangeDemandOperation::Backlog(backlog) => ExchangeDemandOperation::Register(backlog),
-                            codec::ExchangeDemandOperation::TerminalEnd(end) => ExchangeDemandOperation::TerminalEnd(end),
+                            codec::ExchangeDemandOperation::Backlog(backlog) => {
+                                ExchangeDemandOperation::Register(backlog)
+                            }
+                            codec::ExchangeDemandOperation::TerminalEnd(end) => {
+                                ExchangeDemandOperation::TerminalEnd(end)
+                            }
                         },
-                    },
-                )?;
-                if observation.stream != stream {
-                    return Err(unit_route_failure(462));
-                }
+                    })
+                    .map_err(|refusal| refusal.failure_fact())?;
                 validate_unit_facts(stream, observation.facts)?;
                 Ok(observation.facts)
-            }) {
-                Ok(outcome) => outcome,
-                Err(InboundFrameClaim::NormallyClosed(proof)) => {
-                    unit_normal_close_facts(proof, stream, None)
-                }
-                Err(InboundFrameClaim::FailureStopped { .. }) => Err(
-                    novarocks_execution::runtime::task::io::exchange_unit::EXCHANGE_ROUTE_FAILURE_STOP,
-                ),
-                Err(claim) => Err(unit_claim_failure(claim)),
-            };
+            });
             outcomes.push(codec::DecodedExchangeDemandResult { stream, outcome });
         }
         Ok(codec::encode_demand_response(target_bytes, &outcomes))
@@ -357,6 +319,15 @@ impl RpcExchangeDataPlane {
             .initialize_unit_publications()
             .map_err(crate::exchange_grant_subscription::failure_status)?;
         publisher.subscribe(subscription, response_max_bytes)
+    }
+
+    fn endpoint(
+        &self,
+        stream: ExchangeStreamIdentity,
+    ) -> Result<Arc<ExchangeReceiveEndpoint>, novarocks_execution_types::failure::FailureFact> {
+        self.endpoints
+            .find(stream.destination(), stream.destination_node())
+            .ok_or(EXCHANGE_ROUTE_NOT_HELD)
     }
 
     fn check_unit_pair(
@@ -394,55 +365,7 @@ pub(crate) fn authenticated_unit_sender<T>(
     }
 }
 
-fn unit_route_failure(code: u16) -> novarocks_execution_types::failure::FailureFact {
-    crate::exchange_grant_subscription::exchange_failure(
-        novarocks_execution_types::failure::FailureClass::Invariant,
-        code,
-    )
-}
-
-/// Project only the Worker's retained, source-authored close fact. A close
-/// answers replay; it grants no authority to decode or accept another payload.
-fn unit_normal_close_facts(
-    proof: NormalClosedInbound,
-    stream: ExchangeStreamIdentity,
-    sender_count: Option<u32>,
-) -> Result<
-    novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts,
-    novarocks_execution_types::failure::FailureFact,
-> {
-    use novarocks_execution_types::ordered_retained_stream::exchange::{
-        ExchangeStreamFacts, ExchangeUnitCloseDisposition,
-    };
-    let close = proof.close();
-    if close.stream != stream
-        || proof.sender_count() == 0
-        || stream.source().sender_ordinal() >= proof.sender_count()
-        || sender_count.is_some_and(|count| count != proof.sender_count())
-    {
-        return Err(unit_route_failure(460));
-    }
-    let mut facts = ExchangeStreamFacts {
-        receiver_closed: Some(close.disposition),
-        ..Default::default()
-    };
-    if let ExchangeUnitCloseDisposition::Consumed { final_sequence } = close.disposition {
-        facts.custody_through = final_sequence.get();
-        facts.observed_end_sequence = Some(final_sequence);
-    }
-    validate_unit_facts(stream, facts)?;
-    Ok(facts)
-}
-
-fn unit_claim_failure(claim: InboundFrameClaim) -> novarocks_execution_types::failure::FailureFact {
-    match claim {
-        InboundFrameClaim::NormallyClosed(_)
-        | InboundFrameClaim::FailureStopped { .. }
-        | InboundFrameClaim::NotHeld
-        | InboundFrameClaim::Refused(_) => unit_route_failure(460),
-    }
-}
-
+/// The peer must be able to decode every answer this process encodes.
 fn validate_unit_facts(
     stream: ExchangeStreamIdentity,
     facts: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts,
@@ -453,8 +376,13 @@ fn validate_unit_facts(
         novarocks_rpc_codec::FieldPath::root("exchange_receiver_facts"),
     )
     .map(|_| ())
-    .map_err(|_| unit_route_failure(462))
+    .map_err(|_| {
+        crate::exchange_grant_subscription::exchange_failure(
+            novarocks_execution_types::failure::FailureClass::Invariant,
+            462,
+        )
+    })
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

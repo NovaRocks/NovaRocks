@@ -48,10 +48,7 @@ pub(crate) enum WorkerFailureReason {
     PreparedRootTask = 49,
     DomainAfterSeal = 62,
     CredentialLeaseRepeated = 65,
-    InboundNodeExecutionClosed = 74,
-    InboundKeyClosed = 75,
-    InboundKeyClaimed = 76,
-    InboundCloseContract = 78,
+    // 74-76 and 78 retired with the inbound capability table.
     CatalogConfiguration = 80,
     CatalogPropertiesConflict = 81,
     CatalogNotReadyAfterInstall = 82,

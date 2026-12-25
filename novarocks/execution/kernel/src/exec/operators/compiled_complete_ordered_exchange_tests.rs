@@ -22,10 +22,10 @@
 //! copied payload Buffer is also readable after that projection exits.
 use super::*;
 use crate::exec::operators::data_stream_sink::partition_chunk_by_hash_arrays_created;
+use crate::runtime::exchange::ExchangeKey;
 use crate::runtime::exchange::{EndpointClose, ExchangePopResult, online_unit};
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
-use crate::runtime::task::io::ExchangeReceiverKey;
 use crate::runtime::task::io::exchange::test_support::Fixture;
 use novarocks_cluster_types::UniqueId;
 
@@ -105,7 +105,7 @@ pub(super) fn retain_received_buffer(
         expected.slots()[1].typed_binding(),
         input.chunk_schema().slots()[1].typed_binding()
     );
-    let key = ExchangeReceiverKey {
+    let key = ExchangeKey {
         task: fixture.task(UniqueId::new(0xc28, 2)),
         node_id: 7,
     };

@@ -440,8 +440,7 @@ fn compiled_receiver_after_exchange_failure_keeps_the_primary_cause_and_leaves_n
         &["injected exchange registration cleanup failure".to_owned()]
     );
     let flow = runtime
-        .exchange_registry()
-        .factory()
+        .exchange_endpoint_factory()
         .try_flow_snapshot()
         .unwrap();
     assert_eq!(flow.live_instances, 0);

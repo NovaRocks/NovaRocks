@@ -15,6 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
+/// The change feed that this service's grant subscriptions read.
+pub(crate) fn grant_publisher(
+    service: &super::WorkerRpcService,
+) -> std::sync::Arc<crate::exchange_grant_subscription::ExchangeGrantPublisher> {
+    service
+        .exchange_data_plane
+        .initialize_unit_publications()
+        .unwrap()
+}
+
 /// Saturate the Data listener's actual blocking pool. Demand, its grant
 /// callback and replay must finish before that pool can deliver the unit.
 #[cfg(novarocks_dev_controls)]
@@ -48,12 +58,8 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
     .unwrap();
     let payload = Bytes::from(encode_declared_exchange_unit(&chunk));
     let unit = unit_range(1, 0, payload.len() as u64);
-    let (mut data, mut control, client, _capabilities) = start_real_unit_receiver_service(
-        stream,
-        fixture.port.clone(),
-        fixture.descriptor.clone(),
-        1,
-    );
+    let (mut data, mut control, client) =
+        start_real_unit_receiver_service(stream, &fixture.execution, fixture.endpoint.clone(), 1);
     let (entered, occupied) = tokio::sync::oneshot::channel();
     let (release, blocked) = std::sync::mpsc::channel::<()>();
     let jobs = data.data_jobs.clone().unwrap();
@@ -211,8 +217,7 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
         assert_eq!(credit.states[0].facts, facts(0, unit.wire_bytes));
         let flow = fixture
             .execution
-            .exchange_registry()
-            .factory()
+            .exchange_endpoint_factory()
             .try_flow_snapshot()
             .unwrap();
         assert_eq!(flow.granted_not_received_bytes, unit.wire_bytes);
@@ -235,8 +240,7 @@ async fn exchange_registration_and_grants_progress_while_data_is_blocked() {
         assert_eq!(
             fixture
                 .execution
-                .exchange_registry()
-                .factory()
+                .exchange_endpoint_factory()
                 .try_flow_snapshot()
                 .unwrap()
                 .granted_not_received_bytes,

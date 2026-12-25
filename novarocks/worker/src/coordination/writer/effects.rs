@@ -381,18 +381,6 @@ impl NodeTask {
         }
         self.local.begin_cleanup();
         self.observe_node_cleanup();
-        match close {
-            NodeExecutionClose::Release => self
-                .services
-                .execution
-                .preparer
-                .close_node_execution_admission(self.instance.node),
-            NodeExecutionClose::Abort(_) => self
-                .services
-                .execution
-                .preparer
-                .abort_node_execution_admission(self.instance.node),
-        }
         if first_close && abandoned {
             self.observe_lifecycle(crate::NodeExecutionLifecycleFact::LocalAbandoned);
         }

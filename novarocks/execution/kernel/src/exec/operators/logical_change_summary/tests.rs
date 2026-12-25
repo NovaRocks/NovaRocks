@@ -119,8 +119,7 @@ impl IngressFixture {
         let endpoint = state
             .execution_runtime()
             .expect("summary ingress fixture requires its actual execution runtime")
-            .exchange_registry()
-            .factory()
+            .exchange_endpoint_factory()
             .create(input)
             .unwrap();
         Self {

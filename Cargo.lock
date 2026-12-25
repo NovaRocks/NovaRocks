@@ -3664,6 +3664,7 @@ dependencies = [
  "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-execution-testkit",
  "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",

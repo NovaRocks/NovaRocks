@@ -107,28 +107,47 @@ pub(crate) mod test_support {
     use crate::exec::pipeline::binding::ExchangeBindings;
     #[cfg(test)]
     use crate::runtime::exchange::ExchangeEndpointInput;
-    use crate::runtime::exchange::ExchangeReceiveEndpoint;
+    use crate::runtime::exchange::{EXCHANGE_ROUTE_NOT_HELD, ExchangeKey, ExchangeReceiveEndpoint};
     use crate::runtime::execution_runtime::ExecutionRuntime;
     use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
     use crate::runtime::task::instance::ExchangeInputAssignments;
     use crate::runtime::task::io::exchange_unit::*;
-    use crate::runtime::task::io::{
-        ExchangeReceiverKey, ExchangeReceiverPort, ExecutionRuntimeExchangeReceiverPort,
-    };
     use novarocks_cluster_types::UniqueId;
     #[cfg(test)]
     use novarocks_execution_types::ExchangeInputOrder;
     use novarocks_execution_types::{
         ExchangeDeliveryRequirement, ExchangeInbound, ExchangeSource, ExchangeTopology,
-        FragmentNodeId, StageId, TaskId, TaskIdentity,
+        FragmentNodeId, StageId, TaskId, TaskIdentity, failure::FailureProjection,
     };
+    use novarocks_failure_types::FailureFact;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
+    /// Stands in for the node executions that hold a Worker's inputs.
+    #[derive(Default)]
+    struct Inputs(Mutex<HashMap<ExchangeKey, Arc<ExchangeReceiveEndpoint>>>);
+    impl Inputs {
+        fn hold(&self, endpoint: &Arc<ExchangeReceiveEndpoint>) {
+            let mut inputs = self.0.lock().unwrap();
+            let previous = inputs.insert(endpoint.key(), Arc::clone(endpoint));
+            assert!(previous.is_none(), "one endpoint per Task input");
+        }
+        fn find(
+            &self,
+            stream: ExchangeStreamIdentity,
+        ) -> Result<Arc<ExchangeReceiveEndpoint>, FailureFact> {
+            let key = ExchangeKey {
+                task: stream.destination(),
+                node_id: stream.destination_node().get(),
+            };
+            let inputs = self.0.lock().unwrap();
+            inputs.get(&key).cloned().ok_or(EXCHANGE_ROUTE_NOT_HELD)
+        }
+    }
+
     pub(crate) struct Fixture {
         pub(crate) runtime: Arc<ExecutionRuntime>,
-        #[cfg(test)]
-        pub(crate) port: Arc<dyn ExchangeReceiverPort>,
+        inputs: Arc<Inputs>,
         pub(crate) transport: Arc<UnitLoopback>,
         base: TaskIdentity,
         states: Mutex<HashMap<UniqueId, Arc<RuntimeState>>>,
@@ -139,16 +158,14 @@ pub(crate) mod test_support {
             Self::with_runtime(crate::runtime::execution_runtime::test_execution_runtime())
         }
         pub(crate) fn with_runtime(runtime: Arc<ExecutionRuntime>) -> Arc<Self> {
-            let port: Arc<dyn ExchangeReceiverPort> =
-                Arc::new(ExecutionRuntimeExchangeReceiverPort::new(runtime.clone()));
-            let transport = UnitLoopback::new(Arc::clone(&port));
+            let inputs = Arc::new(Inputs::default());
+            let transport = UnitLoopback::new(&runtime, inputs.clone());
             let base = crate::runtime::task_control::test_support::Owner::new()
                 .view(novarocks_execution_types::TaskFailurePhase::Execution)
                 .identity();
             Arc::new(Self {
                 runtime,
-                #[cfg(test)]
-                port,
+                inputs,
                 transport,
                 base,
                 states: Mutex::new(HashMap::new()),
@@ -296,7 +313,7 @@ pub(crate) mod test_support {
                 .expect("compiled receivers");
             let mut bindings = ExchangeBindings::default();
             for endpoint in endpoints {
-                self.publish(&endpoint);
+                self.inputs.hold(&endpoint);
                 bindings.insert(endpoint.key().node_id, endpoint);
             }
             bindings
@@ -305,7 +322,7 @@ pub(crate) mod test_support {
         #[cfg(test)]
         pub(crate) fn receiver(
             &self,
-            key: ExchangeReceiverKey,
+            key: ExchangeKey,
             sources: &[UniqueId],
             order: ExchangeInputOrder,
             layout: &novarocks_local_program::StaticLayout,
@@ -315,7 +332,7 @@ pub(crate) mod test_support {
         #[cfg(test)]
         pub(crate) fn receiver_with(
             &self,
-            key: ExchangeReceiverKey,
+            key: ExchangeKey,
             sources: &[UniqueId],
             layout: &novarocks_local_program::StaticLayout,
             configure: impl FnOnce(&mut ExchangeEndpointInput),
@@ -341,13 +358,10 @@ pub(crate) mod test_support {
                 observer: None,
             };
             configure(&mut input);
-            let registry = self.runtime.exchange_registry();
-            let endpoint = registry.factory().create(input).unwrap();
-            self.publish(&endpoint);
+            let factory = self.runtime.exchange_endpoint_factory();
+            let endpoint = factory.create(input).unwrap();
+            self.inputs.hold(&endpoint);
             endpoint
-        }
-        fn publish(&self, endpoint: &Arc<ExchangeReceiveEndpoint>) {
-            self.runtime.exchange_registry().publish(endpoint.clone());
         }
         pub(crate) fn destination(
             &self,
@@ -441,7 +455,7 @@ pub(crate) mod test_support {
     }
 
     pub(crate) struct UnitLoopback {
-        port: Arc<dyn ExchangeReceiverPort>,
+        inputs: Arc<Inputs>,
         watches: Arc<Mutex<HashMap<ExchangeStreamIdentity, ExchangeGrantWake>>>,
     }
     struct Listener(Arc<Mutex<HashMap<ExchangeStreamIdentity, ExchangeGrantWake>>>);
@@ -454,17 +468,13 @@ pub(crate) mod test_support {
         }
     }
     impl UnitLoopback {
-        pub(crate) fn new(port: Arc<dyn ExchangeReceiverPort>) -> Arc<Self> {
+        fn new(runtime: &ExecutionRuntime, inputs: Arc<Inputs>) -> Arc<Self> {
             let watches = Arc::new(Mutex::new(HashMap::new()));
-            port.set_unit_state_listener(Arc::new(Listener(watches.clone())))
+            runtime
+                .exchange_endpoint_factory()
+                .set_listener(Arc::new(Listener(watches.clone())))
                 .unwrap();
-            Arc::new(Self { port, watches })
-        }
-        fn key(stream: ExchangeStreamIdentity) -> ExchangeReceiverKey {
-            ExchangeReceiverKey {
-                task: stream.destination(),
-                node_id: stream.destination_node().get(),
-            }
+            Arc::new(Self { inputs, watches })
         }
     }
     impl ExchangeFrameTransmitter for UnitLoopback {
@@ -482,8 +492,13 @@ pub(crate) mod test_support {
             done: ExchangeDeliveryCallback,
         ) {
             let result = self
-                .port
-                .receive_unit(Self::key(frame.receiver.stream), frame.receiver);
+                .inputs
+                .find(frame.receiver.stream)
+                .and_then(|endpoint| {
+                    endpoint
+                        .deliver(frame.receiver)
+                        .map_err(|refusal| refusal.failure_fact())
+                });
             done(match result {
                 Ok(receipt) => ExchangeCallOutcome::Observed(receipt),
                 Err(failure) => ExchangeCallOutcome::Refused(failure),
@@ -501,12 +516,14 @@ pub(crate) mod test_support {
             let results = entries
                 .into_iter()
                 .map(|entry| {
-                    (
-                        entry.stream,
-                        self.port
-                            .register_unit_demand(Self::key(entry.stream), entry)
-                            .map(|observation| observation.facts),
-                    )
+                    let stream = entry.stream;
+                    let facts = self.inputs.find(stream).and_then(|endpoint| {
+                        endpoint
+                            .register(entry)
+                            .map(|observation| observation.facts)
+                            .map_err(|refusal| refusal.failure_fact())
+                    });
+                    (stream, facts)
                 })
                 .collect();
             done(ExchangeDemandCallOutcome::Observed(
@@ -522,16 +539,17 @@ pub(crate) mod test_support {
             wake: ExchangeGrantWake,
         ) -> Result<(), novarocks_failure_types::FailureFact> {
             self.watches.lock().unwrap().insert(stream, wake.clone());
-            let observations = self.port.unit_sender_states(
-                stream.source().task().worker_process_id(),
-                None,
-                usize::MAX,
-            )?;
-            if let Some(observation) = observations
-                .into_iter()
-                .find(|observation| observation.stream == stream)
-            {
-                wake(ExchangeGrantNotice::Facts(observation.facts));
+            let mut current = None;
+            if let Ok(endpoint) = self.inputs.find(stream) {
+                let source = stream.source().task().worker_process_id();
+                endpoint.visit_open_streams(source, None, |observation| {
+                    if observation.stream == stream {
+                        current = Some(observation.facts);
+                    }
+                });
+            }
+            if let Some(facts) = current {
+                wake(ExchangeGrantNotice::Facts(facts));
             }
             Ok(())
         }
@@ -619,7 +637,7 @@ pub(crate) fn discard_exchange_transmitter() -> std::sync::Arc<dyn ExchangeFrame
 #[cfg(test)]
 mod tests {
     use super::test_support::Fixture;
-    use crate::runtime::task::io::ExchangeReceiverKey;
+    use crate::runtime::exchange::ExchangeKey;
     use crate::runtime::task::io::exchange_unit::ExchangeDemandEntry;
     use novarocks_cluster_types::UniqueId;
     use novarocks_execution_types::ExchangeInputOrder;
@@ -627,8 +645,7 @@ mod tests {
     #[test]
     fn eos_uses_exact_source_identity_when_legacy_sender_fields_collide() {
         let fixture = Fixture::new();
-        let port = &fixture.port;
-        let key = ExchangeReceiverKey {
+        let key = ExchangeKey {
             task: fixture.task(UniqueId::new(50, 60)),
             node_id: 70,
         };
@@ -640,9 +657,8 @@ mod tests {
         );
         let endpoint = fixture.receiver(key, &sources, ExchangeInputOrder::Unordered, &layout);
         for (ordinal, source) in sources.into_iter().enumerate() {
-            port.register_unit_demand(
-                key,
-                ExchangeDemandEntry::test_end(
+            endpoint
+                .register(ExchangeDemandEntry::test_end(
                     fixture.stream(
                         source,
                         UniqueId::new(50, 60),
@@ -651,9 +667,8 @@ mod tests {
                     ),
                     1,
                     0,
-                ),
-            )
-            .unwrap();
+                ))
+                .unwrap();
         }
         assert_eq!(endpoint.snapshot().finished_senders, 2);
     }
