@@ -21,6 +21,7 @@
 
 use std::collections::HashMap;
 
+use crate::binding::SqlTableBindingId;
 use crate::column_id::ColumnId;
 use crate::optimizer::operator::{Operator, ScanOp};
 use crate::optimizer::opt_expr::OptExpr;
@@ -28,9 +29,10 @@ use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 use crate::planner::table::{ScanSource, SqlScanKind};
 use novarocks_scalar_types::OperatorFunction;
 
-/// Physical identity of a scanned table. Two scans of the same physical table
+/// Identity of the rows a scan reads. Two scans of the same table version
 /// (e.g. a self-join's two legs, or an outer table re-scanned in a subquery)
 /// share one `TableIdentity`, even though their output ColumnIds differ.
+/// The statement keeps one binding per version, so it tells versions apart.
 #[allow(dead_code)]
 #[derive(Clone, Debug, Eq, PartialEq, Hash)]
 pub(super) enum TableIdentity {
@@ -42,6 +44,7 @@ pub(super) enum TableIdentity {
         catalog: String,
         namespace: String,
         table: String,
+        binding: SqlTableBindingId,
         table_uuid: Option<String>,
     },
 }
@@ -55,6 +58,7 @@ impl TableIdentity {
                     catalog: format!("__mv__{}", source.table.catalog),
                     namespace: source.table.namespace.clone(),
                     table: source.table.table.clone(),
+                    binding: source.binding,
                     table_uuid: None,
                 },
                 SqlScanKind::MvContentTarget {
@@ -63,12 +67,14 @@ impl TableIdentity {
                     catalog: format!("__mv_content__{}", source.table.catalog),
                     namespace: source.table.namespace.clone(),
                     table: source.table.table.clone(),
+                    binding: source.binding,
                     table_uuid: Some(target_table_uuid.clone()),
                 },
                 _ => TableIdentity::Iceberg {
                     catalog: source.table.catalog.clone(),
                     namespace: source.table.namespace.clone(),
                     table: source.table.table.clone(),
+                    binding: source.binding,
                     table_uuid: None,
                 },
             },

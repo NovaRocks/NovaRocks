@@ -35,6 +35,7 @@ fn fixture_table_identity(table: &str) -> TableIdentity {
         catalog: "test_catalog".to_string(),
         namespace: "default".to_string(),
         table: table.to_string(),
+        binding: crate::compiler::mv_rewrite::test_target_binding(),
         table_uuid: None,
     }
 }
