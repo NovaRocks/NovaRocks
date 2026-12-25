@@ -273,7 +273,7 @@ impl TransformKernel for RepeatOperator {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         self.prepared_output()?;
         if chunk.is_empty() {
             return Ok(StepResult::new(None, NextStep::NeedInput, 0));

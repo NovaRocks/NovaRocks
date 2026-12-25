@@ -93,10 +93,9 @@ impl<R: FanoutRouter> InputPreparation<R> for FanoutPreparation {
     fn admission(
         &mut self,
         _: &mut DriverStep<'_>,
-        input: &RawInput,
+        _: &RawInput,
         _: &R,
     ) -> ExecutionResult<Option<AdmissionNext>> {
-        HydrateInput::validate_uncovered(input)?;
         Ok(None)
     }
     fn accept(&mut self, input: RawInput) -> AcceptedInput {
@@ -1112,7 +1111,7 @@ pub(crate) mod test_support {
             _: &dyn InputConstructionFactory,
             _: &mut DriverStep<'_>,
         ) -> ExecutionResult<Self::Cursor> {
-            Ok((input.into_uncovered_chunk()?, 0))
+            Ok((input.into_chunk(), 0))
         }
         fn advance(
             &mut self,

@@ -2275,7 +2275,7 @@ impl Driver {
                     if let Some(measurement) = &self.operators[downstream_idx].measurement {
                         measurement.output_rows(output.len() as u64);
                     }
-                    self.edge_chunks[downstream_idx] = Some(RawInput::new(output, None));
+                    self.edge_chunks[downstream_idx] = Some(RawInput::new(output));
                 }
                 *made_progress = true;
             }
@@ -2320,7 +2320,7 @@ impl Driver {
                     .map(crate::runtime::query_memory::QueryMemoryBinding::memory_context),
             );
         let admission = downstream.reserve_upstream(&mut context)?;
-        let admitted = matches!(admission, UpstreamPull::Uncovered | UpstreamPull::Root(_));
+        let admitted = matches!(admission, UpstreamPull::Uncovered);
         if e == 0 {
             self.source_output_refused = has_output && !admitted;
         }
@@ -2330,12 +2330,6 @@ impl Driver {
             *made_progress |= matches!(admission, UpstreamPull::Wait(_));
             return Ok(());
         }
-        // An unused position returns with this local owner, also when the
-        // producer fails or panics.
-        let mut permit = match admission {
-            UpstreamPull::Root(permit) => Some(permit),
-            _ => None,
-        };
 
         let (before_io, before_wait, before_recv_total, before_net) = if self.profiler.is_some() {
             (
@@ -2375,9 +2369,6 @@ impl Driver {
                 )
                 .with_source_drain(draining_source);
         let pulled = upstream.drive_edge(&mut context);
-        if !matches!(&pulled, Ok(step) if step.output.is_some()) {
-            release(&control, || drop(permit.take()));
-        }
         let elapsed = start.elapsed();
         if self.profiler.is_some() {
             let elapsed_ns = i64::try_from(elapsed.as_nanos()).unwrap_or(i64::MAX);
@@ -2449,7 +2440,7 @@ impl Driver {
                     .pull_row_num
                     .add(i64::try_from(rows).unwrap_or(i64::MAX));
             }
-            self.edge_chunks[e] = Some(RawInput::new(chunk, permit));
+            self.edge_chunks[e] = Some(RawInput::new(chunk));
             *made_progress = true;
         }
         // The rows are on the edge now, so the receiver may forget them.
@@ -2978,7 +2969,7 @@ mod terminal_signal_tests {
             _: &mut DriverStep<'_>,
             input: super::super::input::PreparedInput,
         ) -> ExecutionResult<StepResult> {
-            self.output = Some(input.into_uncovered_chunk()?);
+            self.output = Some(input.into_chunk());
             Ok(StepResult::new(None, NextStep::Runnable, 0))
         }
         fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
@@ -3018,7 +3009,7 @@ mod terminal_signal_tests {
             _: &mut DriverStep<'_>,
             input: super::super::input::PreparedInput,
         ) -> ExecutionResult<crate::exec::pipeline::shape::SinkStep> {
-            let _chunk = input.into_uncovered_chunk()?;
+            let _chunk = input.into_chunk();
             assert!(
                 self.ready.load(Ordering::Acquire),
                 "terminal consumed input while blocked"
@@ -3813,7 +3804,7 @@ mod terminal_signal_tests {
             _: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
             input: crate::exec::pipeline::input::PreparedInput,
         ) -> ExecutionResult<crate::exec::pipeline::shape::SinkStep> {
-            let chunk = input.into_uncovered_chunk()?;
+            let chunk = input.into_chunk();
             if self.1 == PipelineOperation::Push {
                 Err(self.0.clone())
             } else {
@@ -3862,7 +3853,7 @@ mod terminal_signal_tests {
                 driver.drive_set_finishing(&mut progress).unwrap();
                 driver.drive_terminal(&mut progress).unwrap_err()
             } else {
-                driver.edge_chunks[0] = Some(RawInput::new(Chunk::default(), None));
+                driver.edge_chunks[0] = Some(RawInput::new(Chunk::default()));
                 let error = if operation == PipelineOperation::Admission {
                     driver.drive_push_edges(&mut progress).unwrap_err()
                 } else {
@@ -4201,7 +4192,7 @@ mod terminal_signal_tests {
                 _: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
                 input: crate::exec::pipeline::input::PreparedInput,
             ) -> ExecutionResult<crate::exec::pipeline::shape::SinkStep> {
-                let chunk = input.into_uncovered_chunk()?;
+                let chunk = input.into_chunk();
                 let rows = chunk.len() as u64;
                 *self.received.lock().unwrap() = Some(chunk);
                 Ok(crate::exec::pipeline::shape::SinkStep::new(
@@ -4363,7 +4354,7 @@ mod terminal_signal_tests {
                 },
                 Some(factory),
             );
-            driver.edge_chunks[0] = Some(RawInput::new(source.clone(), None));
+            driver.edge_chunks[0] = Some(RawInput::new(source.clone()));
             let mut progress = false;
             // Desired plain/dictionary equivalence: inactive NULLs are not a
             // reason to reject an already validated immutable typed source.
@@ -4529,7 +4520,7 @@ mod terminal_signal_tests {
                 },
                 Some(factory.clone()),
             );
-            driver.edge_chunks[0] = Some(RawInput::new(source.clone(), None));
+            driver.edge_chunks[0] = Some(RawInput::new(source.clone()));
             let mut progress = false;
             driver.drive_push_edges(&mut progress).unwrap();
             driver.drive_terminal(&mut progress).unwrap();
@@ -4598,7 +4589,7 @@ mod terminal_signal_tests {
                 novarocks_functions::KernelFailure::DeadlineExceeded.into();
             let original = original.at_operator(7, PipelineOperation::Admission);
             error.set_error(original.clone());
-            driver.edge_chunks[0] = Some(RawInput::new(source(), None));
+            driver.edge_chunks[0] = Some(RawInput::new(source()));
             let mut progress = false;
             assert_eq!(
                 {
@@ -4631,7 +4622,7 @@ mod terminal_signal_tests {
                     },
                     Some(factory),
                 );
-                driver.edge_chunks[0] = Some(RawInput::new(source.clone(), None));
+                driver.edge_chunks[0] = Some(RawInput::new(source.clone()));
                 let mut progress = false;
                 driver.drive_push_edges(&mut progress).unwrap();
                 driver.drive_terminal(&mut progress).unwrap();
@@ -4646,551 +4637,6 @@ mod terminal_signal_tests {
                 assert_eq!(tracker.current(), 0);
                 drop(retained);
             }
-        }
-    }
-}
-
-#[cfg(test)]
-mod root_grant_retirement_tests {
-    use super::*;
-    use crate::runtime::exchange::{ExchangeHandoffObligation, ExchangeReceiverPin};
-    use crate::runtime::execution_health::ExecutionHealth;
-    use crate::runtime::task::io::{
-        RootInputAdmission, RootInputAuthority, RootResultWriteSpec, RootWorkExitProgress,
-    };
-    use std::sync::atomic::AtomicUsize;
-
-    struct Storage {
-        bytes: Vec<u8>,
-        drops: Arc<AtomicUsize>,
-    }
-    impl novarocks_scalar_types::ValueTypeStorageHold for Storage {}
-    impl Drop for Storage {
-        fn drop(&mut self) {
-            assert_eq!(self.bytes[0], 157);
-            self.drops.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    #[derive(Default)]
-    struct Counters {
-        pulls: AtomicUsize,
-        accepted: AtomicUsize,
-        source_drop: AtomicUsize,
-        sink_drop: AtomicUsize,
-        exits: AtomicUsize,
-    }
-    struct RootSource {
-        waiting: Option<WaitFact>,
-        counts: Arc<Counters>,
-        storage_drops: Arc<AtomicUsize>,
-        storage: Arc<Mutex<Vec<Weak<Storage>>>>,
-        arrays: Arc<Mutex<Vec<Weak<arrow::array::Int32Array>>>>,
-        exchange_handoff: Option<ExchangeHandoffObligation>,
-        output: bool,
-    }
-    impl Drop for RootSource {
-        fn drop(&mut self) {
-            self.counts.source_drop.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    impl OperatorLifecycle for RootSource {
-        fn name(&self) -> &str {
-            "REAL_ROOT_QUANTUM_SOURCE"
-        }
-        fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
-            self.counts.exits.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-    }
-    impl StepOperator for RootSource {
-        fn initial_step(&self) -> NextStep {
-            self.waiting
-                .clone()
-                .map_or(NextStep::Runnable, NextStep::Wait)
-        }
-        fn try_push(&mut self, _: &mut DriverStep<'_>, _: RawInput) -> InputResult {
-            panic!("source input")
-        }
-        fn drive(
-            &mut self,
-            ctx: &mut DriverStep<'_>,
-        ) -> ExecutionResult<super::super::step::StepResult> {
-            if let Some(wait) = &self.waiting {
-                assert!(ctx.drains_source());
-                assert!(!wait.is_ready());
-                self.counts.pulls.fetch_add(1, Ordering::SeqCst);
-                return Ok(super::super::step::StepResult::new(
-                    None,
-                    NextStep::Wait(wait.clone()),
-                    0,
-                ));
-            }
-            let quantum = self.counts.pulls.fetch_add(1, Ordering::SeqCst);
-            assert!(
-                quantum < 2,
-                "unknown quantum must not resume normal production"
-            );
-            let storage = Arc::new(Storage {
-                bytes: vec![157; 64 * 1024],
-                drops: self.storage_drops.clone(),
-            });
-            self.storage.lock().unwrap().push(Arc::downgrade(&storage));
-            let chunk = if self.output {
-                let array = Arc::new(arrow::array::Int32Array::from(vec![1, 2, 3]));
-                self.arrays.lock().unwrap().push(Arc::downgrade(&array));
-                let schema = Arc::new(arrow::datatypes::Schema::new(vec![
-                    arrow::datatypes::Field::new("value", arrow::datatypes::DataType::Int32, false),
-                ]));
-                let batch =
-                    arrow::record_batch::RecordBatch::try_new(schema.clone(), vec![array]).unwrap();
-                let chunk_schema =
-                    crate::exec::chunk::ChunkSchema::try_ref_from_schema_and_slot_ids(
-                        &schema,
-                        &[novarocks_local_program::SlotId::new(1)],
-                    )
-                    .unwrap();
-                let hold = novarocks_scalar_types::ValueTypeStorageLifetime::held(storage);
-                Some(Chunk::new_with_chunk_schema(batch, chunk_schema).retaining_array_type_storage_observed::<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>(&hold, |_| Ok(())).unwrap())
-            } else {
-                None
-            };
-            let mut step = super::super::step::StepResult::new(
-                chunk,
-                if quantum == 1 {
-                    NextStep::Finished
-                } else {
-                    NextStep::Runnable
-                },
-                0,
-            );
-            if let Some(handoff) = self.exchange_handoff.take() {
-                step = step.with_exchange_handoff(handoff);
-            }
-            Ok(step)
-        }
-        fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
-            panic!("source EOS")
-        }
-    }
-    struct RootReceiver {
-        authority: RootInputAuthority,
-        counts: Arc<Counters>,
-        finishing: bool,
-        generations: Arc<Mutex<Vec<u64>>>,
-        direct_root: bool,
-    }
-    impl Drop for RootReceiver {
-        fn drop(&mut self) {
-            self.counts.sink_drop.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-    impl OperatorLifecycle for RootReceiver {
-        fn name(&self) -> &str {
-            "REAL_ROOT_QUANTUM_RECEIVER"
-        }
-    }
-    impl StepOperator for RootReceiver {
-        fn initial_step(&self) -> NextStep {
-            NextStep::NeedInput
-        }
-        fn reserve_upstream(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<UpstreamPull> {
-            if !self.direct_root {
-                return Ok(UpstreamPull::Uncovered);
-            }
-            let RootInputAdmission::Granted(permit) = self.authority.try_acquire().unwrap() else {
-                return Ok(UpstreamPull::Busy);
-            };
-            self.generations.lock().unwrap().push(permit.generation());
-            Ok(UpstreamPull::Root(permit))
-        }
-        fn try_push(&mut self, _: &mut DriverStep<'_>, input: RawInput) -> InputResult {
-            assert!(
-                self.authority.owns_original(input.permit().unwrap()),
-                "output must retain its original unretired grant"
-            );
-            let (chunk, mut permit) = input.into_edge_parts();
-            drop(chunk);
-            assert_eq!(
-                permit.as_mut().unwrap().retire(),
-                RootWorkExitProgress::Exited
-            );
-            drop(permit);
-            self.counts.accepted.fetch_add(1, Ordering::SeqCst);
-            InputResult::Accepted(Ok(super::super::step::StepResult::new(
-                None,
-                NextStep::NeedInput,
-                0,
-            )))
-        }
-        fn drive(
-            &mut self,
-            _: &mut DriverStep<'_>,
-        ) -> ExecutionResult<super::super::step::StepResult> {
-            Ok(super::super::step::StepResult::new(
-                None,
-                if self.finishing {
-                    NextStep::Finished
-                } else {
-                    NextStep::NeedInput
-                },
-                0,
-            ))
-        }
-        fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
-            self.finishing = true;
-            Ok(())
-        }
-    }
-    struct Fixture {
-        driver: Driver,
-        counts: Arc<Counters>,
-        storage_drops: Arc<AtomicUsize>,
-        storage: Arc<Mutex<Vec<Weak<Storage>>>>,
-        arrays: Arc<Mutex<Vec<Weak<arrow::array::Int32Array>>>>,
-        health: Arc<ExecutionHealth>,
-        generations: Arc<Mutex<Vec<u64>>>,
-        authority: RootInputAuthority,
-    }
-    fn fixture(output: bool) -> Fixture {
-        build_fixture(output, None, None, true, Arc::new(RuntimeState::default()))
-    }
-
-    fn build_fixture(
-        output: bool,
-        exchange_handoff: Option<ExchangeHandoffObligation>,
-        waiting: Option<WaitFact>,
-        direct_root: bool,
-        state: Arc<RuntimeState>,
-    ) -> Fixture {
-        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-        let task = state.error_state().task_identity().unwrap_or_else(|| {
-            novarocks_execution_types::TaskIdentity::new(
-                QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
-                StageId::new(1).unwrap(),
-                TaskId::new(1).unwrap(),
-                novarocks_cluster_types::testkit::worker_process_id(),
-            )
-        });
-        let spec = RootResultWriteSpec {
-            task,
-            contract: Arc::new(novarocks_result_types::RootOutputContract::new(
-                novarocks_result_types::RootProfileId::V1,
-                novarocks_result_types::FrozenRootOutput::CountOnly,
-            )),
-        };
-        let health = Arc::new(ExecutionHealth::new());
-        let authority = RootInputAuthority::new(&spec, health.clone());
-        let counts = Arc::new(Counters::default());
-        let storage_drops = Arc::new(AtomicUsize::new(0));
-        let storage = Arc::new(Mutex::new(Vec::new()));
-        let arrays = Arc::new(Mutex::new(Vec::new()));
-        let generations = Arc::new(Mutex::new(Vec::new()));
-        let driver = Driver::new(
-            101,
-            vec![
-                Box::new(RootSource {
-                    waiting,
-                    counts: counts.clone(),
-                    storage_drops: storage_drops.clone(),
-                    storage: storage.clone(),
-                    arrays: arrays.clone(),
-                    exchange_handoff,
-                    output,
-                }),
-                Box::new(RootReceiver {
-                    authority: authority.clone(),
-                    counts: counts.clone(),
-                    finishing: false,
-                    generations: generations.clone(),
-                    direct_root,
-                }),
-            ],
-            None,
-            Vec::new(),
-            state,
-            None,
-        );
-        Fixture {
-            driver,
-            counts,
-            storage_drops,
-            storage,
-            arrays,
-            health,
-            generations,
-            authority,
-        }
-    }
-
-    #[test]
-    fn draining_an_unready_source_returns_the_grant_without_reporting_progress() {
-        let observable = Arc::new(Observable::new());
-        let wait = WaitFact {
-            reason: super::super::step::WaitReason::Input,
-            observed_generation: observable.generation(),
-            observable,
-            deadline: None,
-        };
-        let mut f = build_fixture(
-            false,
-            None,
-            Some(wait),
-            true,
-            Arc::new(RuntimeState::default()),
-        );
-        assert!(!f.driver.can_pull_edge(0));
-        f.driver.source_drains.push(Some(SourceDrain::Ready));
-        let mut progress = false;
-        f.driver.drive_pull_edge(0, &mut progress).unwrap();
-        assert!(!progress);
-        assert!(f.authority.is_available());
-        assert!(f.driver.edge_chunks[0].is_none());
-        assert_eq!(f.generations.lock().unwrap().as_slice(), &[1]);
-        assert_eq!(f.counts.pulls.load(Ordering::SeqCst), 1);
-        f.driver.refresh_source_drain(&mut progress).unwrap();
-        assert!(!f.driver.can_pull_edge(0));
-    }
-
-    fn claimed_exchange_unit(
-        rows: usize,
-        query_limit: Option<NonZeroU64>,
-    ) -> (
-        ExchangeReceiverPin,
-        ExchangeHandoffObligation,
-        Arc<RuntimeState>,
-        crate::runtime::node_memory::PoolNotificationPump,
-    ) {
-        use crate::exec::operators::compiled_expression::RuntimeKernelControl;
-        use crate::runtime::exchange::{ExchangeUnitPoll, online_unit};
-        use crate::runtime::execution_runtime::{
-            component_worker_runtime, test_execution_function_set,
-        };
-        use crate::runtime::task::io::{
-            ExchangeReceiverKey, ExchangeReceiverRegistration,
-            exchange::test_support::Fixture,
-            exchange_unit::{ExchangeDemandEntry, ExchangeUnitReceiverFrame},
-        };
-        use novarocks_memory::{AttemptMemoryLimit, ExternalRef, MemoryConsumer};
-        let (runtime, manager, pump) = component_worker_runtime(test_execution_function_set());
-        let fixture = Fixture::with_runtime(runtime);
-        let source = UniqueId::new(42_101, 1);
-        let task_key = UniqueId::new(42_101, 2);
-        let key = ExchangeReceiverKey {
-            task: fixture.task(task_key),
-            node_id: 7,
-        };
-        let factory = fixture.creation(task_key);
-        let arrow_schema = Arc::new(arrow::datatypes::Schema::empty());
-        let layout = crate::exec::chunk::typed_fixture::layout(arrow_schema.clone(), &[], &[]);
-        let schema = factory.create_compiled_chunk_schema(&layout).unwrap();
-        fixture
-            .port
-            .register(ExchangeReceiverRegistration {
-                key,
-                expected_senders: 1,
-                wire_chunk_schema: schema.clone(),
-                expected_chunk_schema: schema.clone(),
-                column_binding: crate::runtime::exchange::ExchangeColumnBinding::Positional,
-                creation_factory: factory.clone(),
-            })
-            .unwrap();
-        let state = fixture.state(task_key);
-        let stream = fixture.stream(source, task_key, key.node_id, 0);
-        let state = if let Some(query_limit) = query_limit {
-            let task = stream.destination();
-            let execution = task.query_execution_id();
-            let query = execution.query_id();
-            let context = manager
-                .open_query(
-                    ExternalRef::new(query.high() as u64, query.low() as u64),
-                    Some(query_limit.get()),
-                )
-                .unwrap();
-            let scope = context
-                .open_memory_context(
-                    &Arc::new(AttemptMemoryLimit::new()),
-                    MemoryConsumer::Stage(task.stage_id().get()),
-                )
-                .unwrap();
-            let memory = crate::runtime::query_memory::QueryMemoryBinding::for_worker_context(
-                execution, &manager, scope,
-            )
-            .unwrap();
-            fixture
-                .port
-                .bind_unit_receiver_with_memory(
-                    key,
-                    vec![stream],
-                    state.error_state(),
-                    fixture
-                        .runtime
-                        .exchange_flow_limits()
-                        .max_unit_payload_bytes() as u64,
-                    memory.clone(),
-                    novarocks_execution_types::ExchangeInputOrder::Unordered,
-                )
-                .unwrap();
-            Arc::new(
-                RuntimeState::new(
-                    None,
-                    None,
-                    None,
-                    Some(task_key),
-                    Some(fixture.runtime.clone()),
-                    state.error_state(),
-                )
-                .with_query_memory(Some(memory)),
-            )
-        } else {
-            fixture.bind(key, &[source]);
-            state
-        };
-        let control = RuntimeKernelControl::new(state.error_state());
-        let batch = arrow::record_batch::RecordBatch::try_new_with_options(
-            arrow_schema,
-            vec![],
-            &arrow::record_batch::RecordBatchOptions::new().with_row_count(Some(rows)),
-        )
-        .unwrap();
-        let recipe = online_unit::prepare_recipe(&schema, &[], factory.as_ref()).unwrap();
-        let payload = bytes::Bytes::from(
-            online_unit::encode(
-                &recipe,
-                &Chunk::new_with_chunk_schema(batch, schema),
-                factory.as_ref(),
-                &control,
-            )
-            .unwrap(),
-        );
-
-        fixture
-            .port
-            .register_unit_demand(
-                key,
-                ExchangeDemandEntry::test_backlog(stream, 1, 0, payload.len() as u64),
-            )
-            .unwrap();
-        let receipt = fixture
-            .port
-            .receive_unit(
-                key,
-                ExchangeUnitReceiverFrame::test_single_unit(stream, 1, 1, 0, payload, true),
-            )
-            .unwrap();
-        assert_eq!(receipt.facts.custody_through, 2);
-        let pin = fixture.port.receiver_pin(key, 1).unwrap();
-        let ExchangeUnitPoll::Unit(unit) = pin.poll_unit(1, None, &control).unwrap() else {
-            panic!("the exact data and End reached custody");
-        };
-        assert_eq!(unit.chunk.len(), rows);
-        let handoff = pin.handoff(vec![(unit.stream, unit.sequence)]).unwrap();
-        (pin, handoff, state, pump)
-    }
-
-    #[test]
-    fn exchange_output_publication_follows_edge_installation_or_unused_grant_return() {
-        use crate::exec::operators::compiled_expression::RuntimeKernelControl;
-        use crate::runtime::exchange::ExchangeUnitPoll;
-        for output in [true, false] {
-            let (pin, handoff, state, _pump) =
-                claimed_exchange_unit(if output { 3 } else { 0 }, None);
-            let control = RuntimeKernelControl::new(state.error_state());
-            assert!(pin.complete_input_consumption(1).is_err());
-            let mut f = build_fixture(output, Some(handoff), None, true, state.clone());
-            f.driver.drive_pull_edge(0, &mut false).unwrap();
-            assert_eq!(f.counts.accepted.load(Ordering::SeqCst), 0);
-            assert_eq!(f.driver.edge_chunks[0].is_some(), output);
-            assert!(matches!(
-                pin.poll_unit(1, None, &control).unwrap(),
-                ExchangeUnitPoll::Finished(_)
-            ));
-            pin.complete_input_consumption(1).unwrap();
-        }
-    }
-
-    #[test]
-    fn a_refused_exchange_output_is_dropped_without_advancing_its_stream() {
-        use novarocks_failure_types::{FailureClass, FailureProjection};
-        use novarocks_memory::attribution::{ATTRIBUTION_TOKEN_BYTES, AttributingAllocator};
-        use std::alloc::{GlobalAlloc, Layout, System};
-
-        const LIMIT: u64 = 16 * 1024 * 1024;
-        for direct_root in [false, true] {
-            let (pin, handoff, state, _pump) = claimed_exchange_unit(3, NonZeroU64::new(LIMIT));
-            let mut f = build_fixture(true, Some(handoff), None, direct_root, state.clone());
-            let scope = state.query_memory().unwrap().memory_context();
-            let sibling = scope
-                .open_peer(novarocks_memory::MemoryConsumer::Stage(1))
-                .unwrap();
-            let allocator = AttributingAllocator::new(System);
-            let layout = Layout::from_size_align(512, 8).unwrap();
-            let delta = (layout.size() + ATTRIBUTION_TOKEN_BYTES) as u64;
-            let before = LIMIT + 1 - delta;
-            let used = u64::try_from(scope.query().accounted_bytes()).unwrap();
-            let mut growth = sibling.growth();
-            growth.set_bytes(before - used).unwrap();
-            // SAFETY: the sibling keeps the unique allocation and its exact
-            // layout until the original driver has decided publication.
-            let backing = sibling.run(|| unsafe { allocator.alloc(layout) }).unwrap();
-            assert!(!backing.is_null());
-            let result = f.driver.drive_pull_edge(0, &mut false);
-            // SAFETY: this is the final release of the sibling's allocation.
-            unsafe { allocator.dealloc(backing, layout) };
-            let failure = result.unwrap_err();
-            let facts = failure.failure_fact();
-            assert_eq!(facts.class(), FailureClass::Resource);
-            let resource = facts.resource().unwrap();
-            assert_eq!(resource.limit, Some(LIMIT));
-            assert_eq!(resource.committed, Some(before));
-            assert_eq!(resource.requested, Some(delta));
-            assert!(state.error().unwrap().same_occurrence(&failure));
-            assert_eq!(f.counts.pulls.load(Ordering::SeqCst), 1);
-            assert_eq!(f.counts.accepted.load(Ordering::SeqCst), 0);
-            assert!(f.driver.edge_chunks[0].is_none());
-            assert!(f.arrays.lock().unwrap()[0].upgrade().is_none());
-            assert!(f.authority.is_available());
-            assert!(pin.complete_input_consumption(1).is_err());
-        }
-    }
-    #[test]
-    fn consecutive_pulls_retire_unused_or_delivered_grants() {
-        for output in [false, true] {
-            let mut f = fixture(output);
-            let mut state = DriverState::Ready;
-            for _ in 0..8 {
-                state = f.driver.process(Duration::from_secs(1));
-                if state == DriverState::Finished {
-                    break;
-                }
-            }
-            assert_eq!(state, DriverState::Finished);
-            assert_eq!(f.counts.pulls.load(Ordering::SeqCst), 2);
-            assert_eq!(
-                f.counts.accepted.load(Ordering::SeqCst),
-                if output { 2 } else { 0 }
-            );
-            assert_eq!(f.generations.lock().unwrap().as_slice(), &[1, 2]);
-            assert_eq!(f.storage_drops.load(Ordering::SeqCst), 2);
-            assert!(
-                f.storage
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .all(|data| data.upgrade().is_none())
-            );
-            assert!(
-                f.arrays
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .all(|data| data.upgrade().is_none())
-            );
-            assert!(f.authority.is_available());
-            assert!(f.driver.runtime_state.error().is_none());
-            assert!(f.health.is_healthy());
-            drop(f.driver);
-            assert_eq!(f.counts.source_drop.load(Ordering::SeqCst), 1);
-            assert_eq!(f.counts.sink_drop.load(Ordering::SeqCst), 1);
         }
     }
 }

@@ -167,7 +167,7 @@ impl TransformKernel for LimitOperator {
         _ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         if !self.prepared {
             return Err(ConstructionFailure::MissingOwner.into());
         }

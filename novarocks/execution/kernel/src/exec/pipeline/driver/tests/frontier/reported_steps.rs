@@ -111,7 +111,7 @@ impl StepOperator for Probe {
                 InputResult::Accepted(Ok(StepResult::new(None, self.next.clone(), 0)))
             }
             Role::Pass => {
-                let output = input.prepare_original().into_uncovered_chunk().unwrap();
+                let output = input.prepare_original().into_chunk();
                 InputResult::Accepted(Ok(StepResult::new(Some(output), NextStep::NeedInput, 0)))
             }
             _ => {
@@ -184,7 +184,7 @@ fn accepted_work_wait_survives_an_empty_source_and_another_raw_delivery() {
     assert_eq!(calls.load(Ordering::Acquire), 0);
     // A second original page may already be buffered while the first is owned
     // by its receiver. ResumeExisting must not discard the receiver's WaitFact.
-    driver.edge_chunks[0] = Some(RawInput::new(Chunk::default(), None));
+    driver.edge_chunks[0] = Some(RawInput::new(Chunk::default()));
     source_event.notify_observers();
     assert_eq!(
         event.generation(),
@@ -280,7 +280,7 @@ fn a_full_output_edge_waits_for_its_receiver_and_retires_the_old_admission_fact(
     let gate_ready = gate.ready.clone();
     let accepts = gate.accepts.clone();
     let mut driver = driver(vec![Box::new(source), Box::new(receiver), Box::new(gate)]);
-    driver.edge_chunks[1] = Some(RawInput::new(Chunk::default(), None));
+    driver.edge_chunks[1] = Some(RawInput::new(Chunk::default()));
     let (event, observed, _) = blocked(&mut driver, BlockedReason::OutputFull);
     assert_eq!(inactive_calls.load(Ordering::Acquire), 0);
     receiver_ready.store(true, Ordering::Release);

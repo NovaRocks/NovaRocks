@@ -312,7 +312,7 @@ impl TransformKernel for ProjectedInputObserver {
         _: &mut DriverStep<'_>,
         chunk: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = chunk.into_uncovered_chunk()?;
+        let chunk = chunk.into_chunk();
         let values = chunk
             .column_by_slot_id(self.value_slot)?
             .as_any()
@@ -337,7 +337,7 @@ impl crate::exec::pipeline::shape::SinkKernel for CollectSink {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<crate::exec::pipeline::shape::SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let rows = chunk.len() as u64;
         self.chunks.lock().expect("collected chunks").push(chunk);
         Ok(crate::exec::pipeline::shape::SinkStep::new(
@@ -397,7 +397,7 @@ impl TransformKernel for StreamingPartial {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         self.accepted_rows.fetch_add(chunk.len(), Ordering::Relaxed);
         self.outputs.push_back(self.output(10));
         self.outputs.push_back(self.output(20));

@@ -685,7 +685,7 @@ impl SinkKernel for ControlledTerminalSink {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         Ok(SinkStep::new(NextStep::NeedInput, chunk.len() as u64))
     }
 }
@@ -1087,7 +1087,7 @@ impl crate::exec::pipeline::shape::SinkKernel for CountingSink {
         _: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
         input: crate::exec::pipeline::input::PreparedInput,
     ) -> ExecutionResult<crate::exec::pipeline::shape::SinkStep> {
-        let rows = input.into_uncovered_chunk()?.len();
+        let rows = input.into_chunk().len();
         self.rows.fetch_add(rows, Ordering::AcqRel);
         Ok(crate::exec::pipeline::shape::SinkStep::new(
             crate::exec::pipeline::step::NextStep::NeedInput,
@@ -1237,7 +1237,7 @@ impl SinkKernel for FlushingLimitSink {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let rows = self.rows.fetch_add(chunk.len(), Ordering::AcqRel) + chunk.len();
         Ok(SinkStep::new(
             if rows >= self.limit {

@@ -123,7 +123,7 @@ impl SinkKernel for Branch {
             let rows = ctx.pages().rows();
             assert_eq!(ctx.step_work().take(rows, 1), 1);
         }
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let values = chunk.columns()[0]
             .as_any()
             .downcast_ref::<Int32Array>()

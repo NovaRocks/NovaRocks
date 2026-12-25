@@ -744,7 +744,7 @@ fn an_extended_tail_accounts_its_actual_allocation_within_one_segment() {
     let writable = channel.writable_observable().generation();
     let piece = vec![7_u8; 100 << 10];
     let mut expected = 0;
-    for published in 1..=30 {
+    for published in 1..=30_usize {
         let mut segment = piece.clone();
         channel.publish(&mut segment, None).unwrap();
         assert!(segment.is_empty());
@@ -752,7 +752,7 @@ fn an_extended_tail_accounts_its_actual_allocation_within_one_segment() {
         let (stream, queued) = channel.queue_snapshot();
         assert_eq!(stream.payload_bytes, expected);
         // Ten pieces of 100 KiB fit one segment.
-        assert_eq!(stream.data_positions, (published + 9) / 10);
+        assert_eq!(stream.data_positions, published.div_ceil(10));
         assert!(queued >= expected);
         assert!(queued <= stream.data_positions * RootProfileV1::SEGMENT_BYTES);
     }

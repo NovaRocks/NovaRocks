@@ -458,7 +458,7 @@ impl TransformKernel for GenerateSeriesOperator {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         self.alive()?;
         self.prepared_output()?;
         if self.accepted {

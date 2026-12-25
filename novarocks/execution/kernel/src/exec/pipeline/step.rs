@@ -92,12 +92,11 @@ pub enum NextStep {
     Finished,
 }
 
-/// Root capacity is acquired before invoking the upstream producer. Busy
-/// advances existing receiver work; Wait names the exact capacity event.
+/// Asked before invoking the upstream producer. Busy advances existing
+/// receiver work; Wait names the exact capacity event.
 pub enum UpstreamPull {
     Busy,
     Uncovered,
-    Root(crate::runtime::task::io::RootInputPermit),
     Wait(WaitFact),
 }
 

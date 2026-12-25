@@ -162,7 +162,7 @@ impl SinkKernel for LocalExchangeSinkOperator {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         if self.local_exchange.all_consumers_closed() {
             drop(chunk);
             self.finish_producer();

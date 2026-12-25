@@ -897,7 +897,7 @@ impl crate::exec::pipeline::shape::TransformKernel for CancellableWait {
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
         input: crate::exec::pipeline::input::PreparedInput,
     ) -> ExecutionResult<crate::exec::pipeline::step::StepResult> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let runtime_error = self.runtime_error.as_ref().ok_or_else(|| {
             ExecutionFailure::from_domain(
                 crate::runtime::runtime_state::RuntimeBindingFailure::MissingExecutionRuntime,

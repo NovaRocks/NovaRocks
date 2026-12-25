@@ -93,7 +93,7 @@ impl SinkKernel for OrdinaryReceiver {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         assert_eq!(chunk.columns()[0].data_type(), &DataType::Utf8);
         let mut slot = self.received.lock().unwrap();
         assert!(

@@ -346,8 +346,9 @@ impl RootSegmentWriter {
         if !task.is_task_restricted() {
             self.pool_wait = None;
         } else if self.pool_wait.is_none() {
+            let writable = self.channel.writable_observable();
             self.pool_wait =
-                TaskInputWait::watch(&self.node, task, &self.channel.writable_observable());
+                TaskInputWait::register(&self.node, task, move || writable.notify_observers());
         }
         let restricted = self.pool_wait.is_some();
         self.channel.observe_pool_wait(restricted);

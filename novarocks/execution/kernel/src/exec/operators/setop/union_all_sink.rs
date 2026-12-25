@@ -151,7 +151,7 @@ impl SinkKernel for UnionAllSinkOperator {
                 ),
             )
         })?;
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
         if !chunk.is_empty() {
             self.state.publish_chunk(chunk, Some(ctx))?;

@@ -526,7 +526,7 @@ impl TransformKernel for RepeatFixtureKernel {
         _ctx: &mut DriverStep<'_>,
         chunk: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = chunk.into_uncovered_chunk()?;
+        let chunk = chunk.into_chunk();
         let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
         self.validate_config()?;
         if self.input_layout.is_some() || self.declared_input.is_some() {

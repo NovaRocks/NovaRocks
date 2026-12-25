@@ -527,7 +527,7 @@ impl TransformKernel for PositionShardOperator {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        self.collect(input.into_uncovered_chunk()?, ctx)
+        self.collect(input.into_chunk(), ctx)
     }
 
     fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {

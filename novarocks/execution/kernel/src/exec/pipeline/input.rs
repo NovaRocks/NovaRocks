@@ -19,29 +19,23 @@
 
 use crate::{
     exec::chunk::Chunk,
-    runtime::task::{ExecutionFailure, ExecutionResult, io::RootInputPermit},
+    runtime::task::{ExecutionFailure, ExecutionResult},
 };
 use std::fmt;
 
-/// Field order is intentional: input storage exits before its original permit.
 pub struct RawInput {
     chunk: Chunk,
-    permit: Option<RootInputPermit>,
 }
 impl RawInput {
-    pub(super) fn new(chunk: Chunk, permit: Option<RootInputPermit>) -> Self {
-        Self { chunk, permit }
+    pub(super) fn new(chunk: Chunk) -> Self {
+        Self { chunk }
     }
     pub fn rows(&self) -> usize {
         self.chunk.len()
     }
     #[cfg(test)]
     pub(crate) fn for_test(chunk: Chunk) -> Self {
-        Self::new(chunk, None)
-    }
-    #[cfg(test)]
-    pub(crate) fn covered_for_test(chunk: Chunk, permit: RootInputPermit) -> Self {
-        Self::new(chunk, Some(permit))
+        Self::new(chunk)
     }
     #[cfg(test)]
     pub(crate) fn original_for_test(&self) -> &Chunk {
@@ -50,12 +44,6 @@ impl RawInput {
     #[cfg(test)]
     pub(super) fn original(&self) -> &Chunk {
         &self.chunk
-    }
-    pub(super) fn permit(&self) -> Option<&RootInputPermit> {
-        self.permit.as_ref()
-    }
-    pub(super) fn into_edge_parts(self) -> (Chunk, Option<RootInputPermit>) {
-        (self.chunk, self.permit)
     }
     pub(crate) fn into_chunk(self) -> Chunk {
         self.chunk
@@ -69,7 +57,6 @@ impl fmt::Debug for RawInput {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RawInput")
             .field("rows", &self.rows())
-            .field("precovered", &self.permit.is_some())
             .finish()
     }
 }
@@ -86,12 +73,8 @@ impl AcceptedInput {
     ) -> Result<PreparedInput, InputPreparationFailure> {
         match prepare(&self.raw.chunk) {
             Ok(chunk) => {
-                let RawInput {
-                    chunk: original,
-                    permit,
-                } = self.raw;
-                drop(original);
-                Ok(PreparedInput { chunk, permit })
+                drop(self);
+                Ok(PreparedInput { chunk })
             }
             Err(failure) => Err(InputPreparationFailure {
                 input: self,
@@ -99,16 +82,12 @@ impl AcceptedInput {
             }),
         }
     }
-    /// Cleanup takes original custody without claiming preparation completed.
-    /// The receiving owner must retain both parts before invoking destructors.
-    pub(super) fn into_exit_parts(self) -> (Chunk, Option<RootInputPermit>) {
-        self.raw.into_edge_parts()
-    }
-    /// An original-input consumer keeps its own finite carrier validation and
-    /// preparation policy. This does not add a driver hydration pass.
+    /// Hand over the batch without hydrating it.
+    #[cfg(test)]
     pub(super) fn prepare_original(self) -> PreparedInput {
-        let RawInput { chunk, permit } = self.raw;
-        PreparedInput { chunk, permit }
+        PreparedInput {
+            chunk: self.raw.into_chunk(),
+        }
     }
 }
 
@@ -119,37 +98,22 @@ pub struct InputPreparationFailure {
 
 pub struct PreparedInput {
     chunk: Chunk,
-    permit: Option<RootInputPermit>,
 }
 impl PreparedInput {
-    pub fn into_uncovered_chunk(self) -> ExecutionResult<Chunk> {
-        if self.permit.is_some() {
-            return Err(novarocks_functions::KernelFailure::InvalidProgram(
-                novarocks_functions::KernelDiagnostic::new(
-                    "ordinary kernel received a precovered root input",
-                ),
-            )
-            .into());
-        }
-        Ok(self.chunk)
+    pub fn into_chunk(self) -> Chunk {
+        self.chunk
     }
     #[cfg(test)]
     pub(crate) fn for_test(chunk: Chunk) -> Self {
-        Self {
-            chunk,
-            permit: None,
-        }
+        Self { chunk }
     }
     pub fn chunk(&self) -> &Chunk {
         &self.chunk
-    }
-    pub fn into_parts(self) -> (Chunk, Option<RootInputPermit>) {
-        (self.chunk, self.permit)
     }
 }
 
 /// A parent operation has accepted this derived branch output. Each child
 /// still performs its own admission and installed preparation policy.
 pub(crate) fn derived_raw_input(chunk: Chunk) -> RawInput {
-    RawInput::new(chunk, None)
+    RawInput::new(chunk)
 }

@@ -237,7 +237,7 @@ impl crate::exec::pipeline::shape::SinkKernel for CountingSink {
         _: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
         input: crate::exec::pipeline::input::PreparedInput,
     ) -> ExecutionResult<crate::exec::pipeline::shape::SinkStep> {
-        let rows = input.into_uncovered_chunk()?.len();
+        let rows = input.into_chunk().len();
         self.rows.fetch_add(rows, Ordering::AcqRel);
         Ok(crate::exec::pipeline::shape::SinkStep::new(
             crate::exec::pipeline::step::NextStep::NeedInput,

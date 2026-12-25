@@ -885,7 +885,7 @@ impl crate::exec::pipeline::shape::TransformKernel for WorkerRuntimeFilterOperat
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
         input: crate::exec::pipeline::input::PreparedInput,
     ) -> ExecutionResult<crate::exec::pipeline::step::StepResult> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
         let output = self
             .consumers
@@ -1881,7 +1881,7 @@ mod tests {
             _: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
             input: crate::exec::pipeline::input::PreparedInput,
         ) -> ExecutionResult<crate::exec::pipeline::shape::SinkStep> {
-            let chunk = input.into_uncovered_chunk()?;
+            let chunk = input.into_chunk();
             self.values
                 .lock()
                 .expect("values lock")

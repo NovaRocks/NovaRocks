@@ -139,7 +139,7 @@ impl TransformKernel for PersistentGroupingHashOperator {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let rows = chunk.len();
         if rows == 0 {
             return Ok(StepResult::new(None, NextStep::NeedInput, 0));
