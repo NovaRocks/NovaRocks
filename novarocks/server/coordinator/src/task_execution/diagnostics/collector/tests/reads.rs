@@ -222,7 +222,7 @@ async fn a_refused_detail_write_affects_neither_its_peers_nor_the_snapshot() {
     assert!(snapshot.complete());
     assert_eq!(run.details().missing(refused), Missing::Pending);
     run.details().available(accepted);
-    let writer = &run.details().writer;
+    let writer = run.details().writer();
     writer.close_operator_details(refused.query_execution_id());
     assert_eq!(run.details().missing(refused), Missing::Lost);
 }

@@ -25,15 +25,10 @@ fn original_error() -> QueryExecutionError {
     )
 }
 fn decoded() -> Fixture {
-    decode_with_profile(false)
+    decode_with_headers(true)
 }
-fn decode_with_profile(enabled: bool) -> Fixture {
-    decode_with_headers(enabled, true)
-}
-fn decode_with_headers(enabled: bool, ready: bool) -> Fixture {
-    let mut original = start(LogicalOutputMode::InternalResultStream);
-    original.policy.retain_diagnostics = enabled;
-    let mut f = Fixture::with_start(original);
+fn decode_with_headers(ready: bool) -> Fixture {
+    let mut f = Fixture::with_start(start(LogicalOutputMode::InternalResultStream));
     f.begin_pending();
     if ready {
         f.port(AttemptToLogicalBody::HeadersReady);
@@ -490,10 +485,6 @@ fn ready_handoff_retains_the_exact_full_cut_before_observation_or_actual_exit() 
     assert_eq!(cut.end, end(0, 27));
     assert_eq!(cut.cut, f.now);
     assert_eq!(
-        cut.diagnostic_deadline,
-        MonotonicInstant::from_origin(std::time::Duration::from_millis(27))
-    );
-    assert_eq!(
         cut.convergence_deadline,
         MonotonicInstant::from_origin(std::time::Duration::from_millis(97))
     );
@@ -522,10 +513,9 @@ fn ready_handoff_retains_the_exact_full_cut_before_observation_or_actual_exit() 
         &e.body,
         LogicalEffectBody::AttemptPort(p)
             if matches!(&p.body, LogicalToAttemptBody::BeginConvergence {
-                computation_ready: Some(original),
                 remote_deadline,
                 ..
-            } if *original == cut && *remote_deadline == cut.convergence_deadline)
+            } if *remote_deadline == cut.convergence_deadline)
     )));
     assert!(!f.core.facts().original_internal_consumer_exited());
     assert!(!f.core.facts().protocol_join_ready());
@@ -569,7 +559,7 @@ fn original_end_handoff_never_manufactures_missing_root_finished() {
 }
 #[test]
 fn internal_ready_needs_headers_but_neither_strict_drain_nor_closure() {
-    let mut f = decode_with_headers(false, false);
+    let mut f = decode_with_headers(false);
     proposal(&mut f);
     f.finished_root();
     f.seal();

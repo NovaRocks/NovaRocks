@@ -32,7 +32,6 @@ use crate::{
     remote_node_execution::RemoteNodeExecution,
     remote_task::{CreateSettlement, RemoteTask, TaskTerminalReport, UpdateSettlement},
     stage::{EdgeOpenTracker, StageExecution},
-    start::PayloadRef,
 };
 use novarocks_coordination_types::{
     AttemptRequestToken as AcceptedRootControlRequest, MonotonicInstant, StatusObservation,
@@ -93,8 +92,6 @@ pub struct QueryTaskExecution {
     stages: BTreeMap<StageId, StageExecution>,
     stage_of_task: BTreeMap<TaskId, StageId>,
     remote_node_executions: BTreeMap<NodeExecutionRef, RemoteNodeExecution>,
-    diagnostics: Option<crate::diagnostics::controller::DiagnosticCollector>,
-    pub(crate) diagnostic_sources: crate::diagnostics::sources::DiagnosticSourcesState,
     edges: EdgeOpenTracker,
     now: MonotonicInstant,
     ids: OperationIds,
@@ -131,13 +128,8 @@ impl QueryTaskExecution {
         now: MonotonicInstant,
         mut ids: OperationIds,
         wait_caps: OperationWaitCaps,
-        split_source: Option<PayloadRef>,
         split_operation_limit: usize,
     ) -> Result<Self, TaskExecutionError> {
-        let diagnostic_sources = crate::diagnostics::sources::DiagnosticSourcesState::new(
-            graph.node_executions().copied(),
-            split_source,
-        );
         let edges = EdgeOpenTracker::from_graph(&graph);
         let mut exchange_destinations = BTreeMap::<
             TaskId,
@@ -226,8 +218,6 @@ impl QueryTaskExecution {
             stages,
             stage_of_task,
             remote_node_executions,
-            diagnostics: None,
-            diagnostic_sources,
             edges,
             now,
             ids,
@@ -772,41 +762,6 @@ impl QueryTaskExecution {
         }
     }
 
-    pub(crate) fn bind_diagnostic_collector(
-        &mut self,
-        diagnostics: crate::diagnostics::controller::DiagnosticCollector,
-    ) {
-        self.diagnostics = Some(diagnostics);
-    }
-
-    pub(crate) fn diagnostics(&self) -> &crate::diagnostics::controller::DiagnosticCollector {
-        self.diagnostics
-            .as_ref()
-            .expect("registered original diagnostic collector")
-    }
-
-    pub(crate) fn with_diagnostics<T>(
-        &mut self,
-        apply: impl FnOnce(
-            &mut crate::diagnostics::controller::DiagnosticCollector,
-            &crate::diagnostics::sources::DiagnosticSourcesState,
-        ) -> T,
-    ) -> T {
-        apply(
-            self.diagnostics
-                .as_mut()
-                .expect("registered original diagnostic collector"),
-            &self.diagnostic_sources,
-        )
-    }
-
-    pub(crate) fn observe_split_diagnostic(
-        &mut self,
-        source: PayloadRef,
-        observation: crate::publication::SplitDiagnosticObservation,
-    ) -> Result<(), TaskExecutionError> {
-        self.diagnostic_sources.observe_split(source, observation)
-    }
     fn reconcile_destination_input(
         &mut self,
         destination: TaskIdentity,
@@ -964,9 +919,6 @@ impl QueryTaskExecution {
                     state.actual_stopped.insert(receipt.identity(), receipt);
                     self.counter_changes.push(receipt);
                     self.note_accepted_protocol_observation(receipt.identity())?;
-                    if let Some(diagnostics) = &mut self.diagnostics {
-                        diagnostics.observe_actual_stop(receipt)?;
-                    }
                 }
                 report.ignored += 1;
             }

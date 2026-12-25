@@ -89,8 +89,6 @@ pub struct FrozenAttemptPlan {
     pub statement_deadline: Option<MonotonicInstant>,
     pub transport: FrozenTransportLimits,
     pub retry: TaskUpdateRetryPolicy,
-    /// Identifies the enumeration profile when the attempt assigns splits.
-    pub split_profile: Option<PayloadRef>,
     /// Identifies the feedback collector when the attempt has dynamic filters.
     pub dynamic_filters: Option<PayloadRef>,
     /// The original result consumer needs a terminal status for each Task.

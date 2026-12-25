@@ -69,11 +69,7 @@ impl Core {
         }
         if !possible {
             self.convergence.observe(p, Evidence::NeverEstablished);
-            if self.headers[&p].material.has_runtime_filter {
-                self.execution
-                    .diagnostic_sources
-                    .observe_info(p, true, None)?;
-            }
+            self.info_candidates.insert(p);
             return Ok(());
         }
         let choice = if early {

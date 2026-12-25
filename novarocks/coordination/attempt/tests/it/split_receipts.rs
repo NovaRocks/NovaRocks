@@ -372,8 +372,6 @@ fn stopping_settles_a_waiting_split_without_another_send() {
             body: LogicalToAttemptBody::BeginConvergence {
                 mode: AttemptConvergenceMode::Cleanup,
                 remote_deadline: run.now.saturating_add(Duration::from_secs(1)),
-                computation_ready: None,
-                retain_diagnostics: false,
             },
         }));
         assert!(

@@ -237,46 +237,6 @@ impl TaskResultTransport for RpcTaskResultTransport {
         key: FinalTaskInfoKey,
         deadline: tokio::time::Instant,
     ) -> BoxFuture<'_, Result<FinalTaskInfoRead, FinalReadError>> {
-        #[cfg(novarocks_dev_controls)]
-        if let Ok((client, _)) = self.client_of(key.identity())
-            && let Some(control) = client.control_rpc()
-            && let Some((replay, dial_held)) = control.replay_for(key.identity())
-        {
-            return Box::pin(async move {
-                self.client_of(replay.identity())
-                    .and_then(|(client, _)| client.retire_short_probe_channel())
-                    .map_err(FinalReadError::Refused)?;
-                // Independent pool jobs can start in either order. Start the
-                // other read only once the replay's cold dial is actually held.
-                let mut replay_read = self.read_final_info(replay, deadline);
-                tokio::select! {
-                    _ = dial_held => {}
-                    early = &mut replay_read => {
-                        early?;
-                        return Err(FinalReadError::Refused(
-                            "statistics replay completed before its cold dial was held".into(),
-                        ));
-                    }
-                }
-                let (held, actual) = tokio::join!(replay_read, self.read_final_info(key, deadline));
-                if !matches!(held?, FinalTaskInfoRead::Available(_)) {
-                    return Err(FinalReadError::Refused(
-                        "retained statistics were unavailable on replay".into(),
-                    ));
-                }
-                actual
-            });
-        }
-        self.read_final_info(key, deadline)
-    }
-}
-
-impl RpcTaskResultTransport {
-    fn read_final_info(
-        &self,
-        key: FinalTaskInfoKey,
-        deadline: tokio::time::Instant,
-    ) -> BoxFuture<'_, Result<FinalTaskInfoRead, FinalReadError>> {
         Box::pin(async move {
             let identity = key.identity();
             let (client, address) = self.client_of(identity).map_err(FinalReadError::Refused)?;
@@ -285,7 +245,6 @@ impl RpcTaskResultTransport {
             if matches!(answer, FinalTaskInfoRead::Available(_))
                 && let Some(control) = client.control_rpc()
             {
-                control.remember_statistics(key);
                 control.read(identity, "statistics", 1);
             }
             Ok(answer)

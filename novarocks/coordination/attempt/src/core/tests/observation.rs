@@ -18,6 +18,7 @@
 //! Only accepted stop events on the current stream may move a Task counter.
 
 use super::*;
+use crate::publication::NodeInfo;
 use novarocks_execution_types::{
     TaskExecutionCounters, TaskFinalCounters, TaskOutputFacts, TaskState, TaskStatus,
     TaskStatusVersion, TaskStopVersion,
@@ -177,10 +178,8 @@ fn covered_convergence_publishes_final_counters_after_the_terminal_status() {
 
 #[test]
 fn computation_ready_starts_normal_drain_without_a_root_seal() {
-    use novarocks_coordination_types::{AttemptComputationCut, LogicalToAttempt};
-    use novarocks_execution_types::{
-        NodeExecutionReceipt, NodeExecutionState, root_result::RootResultEnd,
-    };
+    use novarocks_coordination_types::LogicalToAttempt;
+    use novarocks_execution_types::{NodeExecutionReceipt, NodeExecutionState};
     let mut input = start();
     for h in input.plan.headers.values_mut() {
         h.has_runtime_filter = true;
@@ -199,17 +198,6 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
     let root = core.execution.graph().root_identity();
     members.sort_by_key(|(_, t)| *t != root);
     let end = core.now.saturating_add(Duration::from_secs(3));
-    let cut = AttemptComputationCut {
-        activation: core.activation,
-        root,
-        cut: core.now,
-        diagnostic_deadline: core.now.saturating_add(Duration::from_secs(1)),
-        convergence_deadline: end,
-        end: RootResultEnd {
-            sequence: id(1),
-            output_rows: 1,
-        },
-    };
     let finish = |task| {
         TaskStatus::try_new_with_installed(
             task,
@@ -232,8 +220,6 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
         body: Command::BeginConvergence {
             mode: Mode::Normal,
             remote_deadline: end,
-            computation_ready: Some(cut),
-            retain_diagnostics: true,
         },
     };
     let step = core.turn(core.now, AttemptInput::Port(msg)).unwrap();
@@ -245,7 +231,6 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
     }
     core.execution.try_begin_normal_drain();
     assert!(core.execution.normal_drain_started());
-    assert!(core.execution.diagnostics().requires_snapshot());
     // An internal execution has no client counter consumer.
     core.close_counter_observation().unwrap();
     core.stop_business(true).unwrap();
@@ -285,7 +270,7 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
     core.receive(*send, op.operation_id(), Some(accepted))
         .unwrap();
     core.drive_observation().unwrap();
-    assert!(core.info_requests.is_empty());
+    assert!(node_facts(&core.effects).is_empty());
     let fact = TaskFinalCounters::actual_stopped(
         t,
         TaskStopVersion::FIRST,
@@ -294,36 +279,17 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
     observe(&mut core, p, ObservationFact::FinalCounters(fact)).unwrap();
     core.drive_observation().unwrap();
     core.drive_observation().unwrap();
-    assert_eq!(core.info_requests.len(), 1);
-    core.now = cut.diagnostic_deadline;
+    // Closed and counted: this node alone can be read, and it is told once.
+    assert_eq!(node_facts(&core.effects), [(p, NodeInfo::Readable)]);
+    core.now = end;
     core.drive_observation().unwrap();
+    let facts = node_facts(&core.effects);
+    assert_eq!(facts.len(), 3);
     assert!(
-        core.execution
-            .remote_node_execution(members[1].0)
-            .unwrap()
-            .observation_lost
+        facts[1..]
+            .iter()
+            .all(|&(node, info)| node != p && info == NodeInfo::Unreadable)
     );
-    assert_eq!(core.effects.iter().filter(|effect|matches!(effect.body,EffectBody::CollectNodeExecutionInfo{node_execution,deadline,..} if node_execution==p&&deadline<=cut.diagnostic_deadline)).count(),1);
-}
-
-#[test]
-fn a_diagnostic_receipt_settles_only_its_own_publication() {
-    let (mut core, _) = boot(start());
-    let (original, _) = core.issue().unwrap();
-    core.diagnostic_publication = Some(original);
-    let (foreign, _) = core.issue().unwrap();
-    for (id, pending) in [(foreign, true), (original, false), (original, false)] {
-        core.turn(
-            core.now,
-            AttemptInput::Executor(ExecutorFact::PublicationApplied {
-                effect: id,
-                result: Ok(PublicationApplied::Diagnostics),
-            }),
-        )
-        .unwrap();
-        assert_eq!(core.diagnostic_publication.is_some(), pending);
-        assert!(core.diagnostic_failure.is_none());
-    }
 }
 
 #[test]
@@ -403,115 +369,283 @@ fn split_installation_and_catch_up_use_original_nodes_and_released_ranges() {
     );
 }
 
-#[test]
-fn lifecycle_snapshot_does_not_report_local_exit_until_original_info_read_exits() {
-    let mut input = start();
-    input.observe_lifecycle_diagnostics = true;
-    let (mut core, _) = boot(input);
-    let (effect, _) = core.issue().unwrap();
-    core.info_flights.insert(effect);
-    core.stop_business(true).unwrap();
-    core.begin_convergence(core.now.saturating_add(Duration::from_secs(1)))
-        .unwrap();
-    core.drive_convergence().unwrap();
-    core.convergence.local_exited = true;
-    core.drive_convergence().unwrap();
-    assert!(!core.convergence.local_reported);
-    let step = core
-        .turn(
-            core.now,
-            AttemptInput::Executor(ExecutorFact::ActualExit { effect }),
-        )
-        .unwrap();
-    assert!(core.convergence.local_reported);
-    assert!(step.effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::ConvergenceProgress{local_exited:true,..}))));
+fn node_facts(effects: &[AttemptEffect]) -> Vec<(Part, NodeInfo)> {
+    effects
+        .iter()
+        .filter_map(|effect| match &effect.body {
+            EffectBody::Publish(Publication::Node(fact)) => Some((fact.node, fact.info)),
+            _ => None,
+        })
+        .collect()
+}
+fn lost_counters(effects: &[AttemptEffect]) -> Vec<Task> {
+    effects
+        .iter()
+        .filter_map(|effect| match &effect.body {
+            EffectBody::Publish(Publication::Counter(CounterObservation::Unavailable(task))) => {
+                Some(*task)
+            }
+            _ => None,
+        })
+        .collect()
+}
+fn closes_observations(effects: &[AttemptEffect]) -> bool {
+    effects
+        .iter()
+        .any(|effect| matches!(effect.body, EffectBody::CloseObservations))
 }
 
-#[test]
-fn completed_attempt_keeps_task_stops_until_the_requested_profile_cut() {
-    for requested in [false, true] {
-        let mut input = start();
-        input.activation.policy.retain_diagnostics = requested;
-        for header in input.plan.headers.values_mut() {
-            header.has_runtime_filter = false;
-        }
-        let (mut core, step) = boot(input);
-        let (send, batch) = batches(&step).next().unwrap();
+#[derive(Clone, Copy)]
+struct Demand {
+    profile: bool,
+    details: bool,
+    rollup: bool,
+    filters: bool,
+}
+
+/// Every node execution is confirmed and streaming. Each owns one Task.
+fn streaming(demand: Demand) -> (Core, Vec<(Part, Task)>) {
+    let mut input = start();
+    input.activation.policy.retain_diagnostics = demand.profile;
+    input.activation.policy.observe_task_summaries = demand.details;
+    input.observe_lifecycle_diagnostics = demand.rollup;
+    for header in input.plan.headers.values_mut() {
+        header.has_runtime_filter = demand.filters;
+    }
+    let (mut core, step) = boot(input);
+    let mut members = Vec::new();
+    for (send, batch) in batches(&step) {
         let p = core
             .execution
             .graph()
             .node_execution_on_backend(batch.backend)
             .unwrap();
         submit(&mut core, send, confirmed(batch.header().unwrap()));
-        core.close_counter_observation().unwrap();
-        core.terminal
-            .poll(
-                core.now,
-                TerminalFacts {
-                    success_ready: true,
-                    wake: TerminalWake::Round,
-                    selected_task: None,
-                },
-                None,
-            )
+        let tasks = core.execution.tasks_for_node_execution(p);
+        assert_eq!(tasks.len(), 1);
+        members.push((p, tasks[0]));
+    }
+    (core, members)
+}
+
+/// End the business and begin cleanup with a one second budget.
+fn finish(core: &mut Core, success: bool) -> (Time, AttemptStep) {
+    core.stop_business(success).unwrap();
+    let end = core.now.saturating_add(Duration::from_secs(1));
+    core.begin_convergence(end).unwrap();
+    (end, core.turn(core.now, AttemptInput::Timer).unwrap())
+}
+fn stopped(core: &mut Core, p: Part, task: Task) -> AttemptStep {
+    let counters = TaskFinalCounters::actual_stopped(
+        task,
+        TaskStopVersion::FIRST,
+        TaskExecutionCounters::no_work(),
+    );
+    observe(core, p, ObservationFact::FinalCounters(counters)).unwrap();
+    acknowledged_turn(core)
+}
+/// The host applies a protocol batch at once, and the core then continues.
+fn acknowledged_turn(core: &mut Core) -> AttemptStep {
+    let mut step = core.turn(core.now, AttemptInput::Timer).unwrap();
+    while let Some(effect) = step
+        .effects
+        .iter()
+        .find(|effect| core.publication.is_applying(effect.id))
+        .map(|effect| effect.id)
+    {
+        let applied = ExecutorFact::PublicationApplied {
+            effect,
+            result: Ok(PublicationApplied::ProtocolBatch { published: true }),
+        };
+        let next = core
+            .turn(core.now, AttemptInput::Executor(applied))
             .unwrap();
-        core.stop_business(true).unwrap();
-        core.drive_observation().unwrap();
-        let row = core.execution.remote_node_execution(p).unwrap();
-        assert_eq!(row.observation_lost, !requested);
-        assert_eq!(row.counts.is_empty(), !requested);
-        assert!(core.info_requests.is_empty());
-        if requested {
-            let task = core.execution.tasks_for_node_execution(p)[0];
-            let counters = TaskFinalCounters::actual_stopped(
-                task,
-                TaskStopVersion::FIRST,
-                TaskExecutionCounters::no_work(),
-            );
-            observe(&mut core, p, ObservationFact::FinalCounters(counters)).unwrap();
-            core.drive_observation().unwrap();
-            assert!(
-                !core
-                    .execution
-                    .remote_node_execution(p)
-                    .unwrap()
-                    .observation_lost
-            );
-            assert!(
-                core.execution
-                    .remote_node_execution(p)
-                    .unwrap()
-                    .counts
-                    .is_empty()
-            );
-            assert!(!core.execution.diagnostics().read_ready());
+        step.effects.extend(next.effects);
+    }
+    step
+}
+
+const EXPLAIN: Demand = Demand {
+    profile: true,
+    details: false,
+    rollup: false,
+    filters: true,
+};
+const PLAIN: Demand = Demand {
+    profile: false,
+    details: false,
+    rollup: false,
+    filters: true,
+};
+
+#[test]
+fn a_successful_explain_keeps_streams_until_late_stops_arrive() {
+    let (mut core, members) = streaming(EXPLAIN);
+    core.close_counter_observation().unwrap();
+    let (_, step) = finish(&mut core, true);
+    assert!(lost_counters(&step.effects).is_empty());
+    assert!(!closes_observations(&step.effects));
+    for &(p, task) in &members {
+        let step = stopped(&mut core, p, task);
+        assert!(step.effects.iter().any(|effect| matches!(
+            &effect.body,
+            EffectBody::Publish(Publication::Counter(CounterObservation::Stopped(fact)))
+                if fact.identity() == task
+        )));
+        assert!(
+            !core
+                .execution
+                .remote_node_execution(p)
+                .unwrap()
+                .observation_lost
+        );
+    }
+}
+
+#[test]
+fn success_without_a_snapshot_gives_up_with_the_counter_window() {
+    let (mut core, members) = streaming(PLAIN);
+    let (_, step) = finish(&mut core, true);
+    assert!(lost_counters(&step.effects).is_empty());
+    let step = core
+        .turn(
+            core.now,
+            AttemptInput::Executor(ExecutorFact::CounterObservationClosed),
+        )
+        .unwrap();
+    assert_eq!(lost_counters(&step.effects).len(), members.len());
+    assert!(closes_observations(&step.effects));
+    assert!(node_facts(&step.effects).is_empty());
+}
+
+#[test]
+fn a_failed_explain_has_no_snapshot_to_keep_streams_for() {
+    let (mut core, members) = streaming(EXPLAIN);
+    let (_, step) = finish(&mut core, false);
+    assert_eq!(lost_counters(&step.effects).len(), members.len());
+    assert!(node_facts(&step.effects).is_empty());
+    assert!(closes_observations(&step.effects));
+
+    // Statement details still want the stops, up to the cleanup deadline.
+    let (mut core, members) = streaming(Demand {
+        details: true,
+        ..EXPLAIN
+    });
+    let (end, step) = finish(&mut core, false);
+    assert!(lost_counters(&step.effects).is_empty());
+    assert!(!closes_observations(&step.effects));
+    let step = core.turn(end, AttemptInput::Timer).unwrap();
+    assert_eq!(lost_counters(&step.effects).len(), members.len());
+    assert!(node_facts(&step.effects).is_empty());
+    assert!(closes_observations(&step.effects));
+}
+
+#[test]
+fn the_cleanup_deadline_ends_every_observation_once() {
+    for success in [true, false] {
+        for profile in [true, false] {
+            let (mut core, members) = streaming(Demand {
+                profile,
+                details: true,
+                rollup: true,
+                filters: true,
+            });
+            let (first, first_task) = members[0];
+            let (end, _) = finish(&mut core, success);
+            stopped(&mut core, first, first_task);
+            // Nothing else has to happen for the core to wake up in time.
+            assert!(core.next_deadline().is_some_and(|wake| wake <= end));
+            let step = core.turn(end, AttemptInput::Timer).unwrap();
+            let lost = lost_counters(&step.effects);
+            assert_eq!(lost.len(), members.len() - 1);
+            assert!(!lost.contains(&first_task));
+            let facts = node_facts(&step.effects);
+            assert_eq!(facts.len(), members.len());
+            assert!(facts.iter().all(|(_, info)| *info == NodeInfo::Unreadable));
+            assert!(closes_observations(&step.effects));
+            let again = core.turn(end, AttemptInput::Timer).unwrap();
+            assert!(lost_counters(&again.effects).is_empty());
+            assert!(node_facts(&again.effects).is_empty());
+            assert!(!closes_observations(&again.effects));
+            // A deadline already served must not keep the writer spinning.
+            assert_ne!(core.next_deadline(), Some(end));
         }
     }
 }
 
 #[test]
-fn stop_before_the_lifecycle_deadline_keeps_only_requested_rf_sources() {
-    for (requested, has_rf) in [(true, true), (false, true), (true, false)] {
+fn observation_closes_with_its_last_fact() {
+    let (mut core, members) = streaming(Demand {
+        filters: false,
+        ..EXPLAIN
+    });
+    let (end, _) = finish(&mut core, true);
+    let (last, rest) = members.split_last().unwrap();
+    for &(p, task) in rest {
+        assert!(!closes_observations(&stopped(&mut core, p, task).effects));
+    }
+    let step = stopped(&mut core, last.0, last.1);
+    assert!(closes_observations(&step.effects));
+    assert!(node_facts(&step.effects).is_empty());
+    // Only the unconfirmed closures still need the cleanup deadline.
+    assert!(!core.convergence.reported);
+    core.turn(end, AttemptInput::Timer).unwrap();
+    assert_ne!(core.next_deadline(), Some(end));
+}
+
+#[test]
+fn a_node_reports_its_information_once() {
+    let rollup = Demand {
+        rollup: true,
+        ..PLAIN
+    };
+    // A lost stream leaves nothing to read.
+    let (mut core, members) = streaming(rollup);
+    let (p, _) = members[0];
+    core.unavailable(p).unwrap();
+    let step = core.turn(core.now, AttemptInput::Timer).unwrap();
+    assert_eq!(node_facts(&step.effects), [(p, NodeInfo::Unreadable)]);
+    core.info_candidates.insert(p);
+    let step = core.turn(core.now, AttemptInput::Timer).unwrap();
+    assert!(node_facts(&step.effects).is_empty());
+
+    // An attempt that never started has no record to miss.
+    for (demand, reported) in [(rollup, true), (PLAIN, false)] {
         let mut input = start();
-        input.observe_lifecycle_diagnostics = requested;
-        for h in input.plan.headers.values_mut() {
-            h.has_runtime_filter = has_rf;
+        input.activation.policy.retain_diagnostics = false;
+        input.observe_lifecycle_diagnostics = demand.rollup;
+        for header in input.plan.headers.values_mut() {
+            header.has_runtime_filter = true;
         }
-        let (mut core, step) = boot(input);
-        let (send, batch) = batches(&step).next().unwrap();
-        let p = core
-            .execution
-            .graph()
-            .node_execution_on_backend(batch.backend)
-            .unwrap();
-        submit(&mut core, send, confirmed(batch.header().unwrap()));
+        let mut core = Core::new(input, crate::test_support::test_budget().price).unwrap();
+        converge(&mut core, Mode::Cleanup);
+        let step = core.turn(core.now, AttemptInput::Timer).unwrap();
+        let facts = node_facts(&step.effects);
+        assert_eq!(facts.len(), if reported { core.headers.len() } else { 0 });
+        assert!(
+            facts
+                .iter()
+                .all(|(_, info)| *info == NodeInfo::NeverEstablished)
+        );
+        assert!(closes_observations(&step.effects));
+    }
+}
+
+#[test]
+fn a_rollup_keeps_only_the_nodes_it_covers_until_cleanup_ends() {
+    for (requested, filters) in [(true, true), (false, true), (true, false)] {
+        let (mut core, members) = streaming(Demand {
+            rollup: requested,
+            filters,
+            ..PLAIN
+        });
+        let (p, _) = members[0];
         core.stop_business(false).unwrap();
         core.drive_observation().unwrap();
-        let keep = requested && has_rf;
-        let remote_node_execution = core.execution.remote_node_execution(p).unwrap();
-        assert_eq!(remote_node_execution.observation_lost, !keep);
-        assert_eq!(remote_node_execution.counts.is_empty(), !keep);
-        assert!(core.info_requests.is_empty());
+        let keep = requested && filters;
+        let row = core.execution.remote_node_execution(p).unwrap();
+        assert_eq!(row.observation_lost, !keep);
+        assert_eq!(row.counts.is_empty(), !keep);
         let deadline = core.now.saturating_add(Duration::from_secs(1));
         core.begin_convergence(deadline).unwrap();
         core.drive_observation().unwrap();
@@ -530,52 +664,23 @@ fn stop_before_the_lifecycle_deadline_keeps_only_requested_rf_sources() {
                 .unwrap()
                 .observation_lost
         );
-        assert!(core.info_requests.is_empty());
     }
 }
 
 #[test]
-fn retained_failure_counters_end_with_the_original_cleanup_or_earlier_history_release() {
-    for release_history in [true, false] {
-        let mut input = start();
-        input.activation.policy.observe_task_summaries = true;
-        input.observe_lifecycle_diagnostics = true;
-        for header in input.plan.headers.values_mut() {
-            header.has_runtime_filter = true;
-        }
-        let (mut core, step) = boot(input);
-        let (send, batch) = batches(&step).next().unwrap();
-        let p = core
-            .execution
-            .graph()
-            .node_execution_on_backend(batch.backend)
-            .unwrap();
-        submit(&mut core, send, confirmed(batch.header().unwrap()));
-        core.stop_business(false).unwrap();
-        let deadline = core.now.saturating_add(Duration::from_secs(1));
-        core.begin_convergence(deadline).unwrap();
-        core.drive_observation().unwrap();
-        assert!(
-            !core
-                .execution
-                .remote_node_execution(p)
-                .unwrap()
-                .counts
-                .is_empty()
-        );
-        if release_history {
-            core.close_counter_observation().unwrap();
-        } else {
-            core.now = deadline;
-        }
-        core.drive_observation().unwrap();
-        assert!(
-            core.execution
-                .remote_node_execution(p)
-                .unwrap()
-                .observation_lost
-        );
-        assert!(core.info_requests.is_empty());
-        assert!(!core.failure_counters);
-    }
+fn a_closed_counter_window_ends_details_and_rollup_together() {
+    let (mut core, members) = streaming(Demand {
+        details: true,
+        rollup: true,
+        ..PLAIN
+    });
+    let (_, step) = finish(&mut core, false);
+    assert!(lost_counters(&step.effects).is_empty());
+    let step = core
+        .turn(
+            core.now,
+            AttemptInput::Executor(ExecutorFact::CounterObservationClosed),
+        )
+        .unwrap();
+    assert_eq!(lost_counters(&step.effects).len(), members.len());
 }

@@ -20,7 +20,6 @@
 //! Operation sends and their eventual outcomes are correlated within the activation.
 
 use crate::{AttemptActivationIdentity, MonotonicInstant, SelectedTaskTermination};
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::root_result::RootResultEnd;
 use novarocks_execution_types::{NodeExecutionRef, TaskIdentity, TaskStatus};
 use std::num::NonZeroU64;
@@ -61,12 +60,6 @@ pub struct AttemptLifecyclePolicy {
     pub observe_task_summaries: bool,
 }
 
-impl AttemptLifecyclePolicy {
-    pub const fn reads_final_task_info(self) -> bool {
-        self.retain_diagnostics || self.observe_task_summaries
-    }
-}
-
 /// Passive projection of the original accepted computation cut. It does not
 /// grant publication, cleanup, or a newly extended observation window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -74,7 +67,6 @@ pub struct AttemptComputationCut {
     pub activation: AttemptActivationIdentity,
     pub root: TaskIdentity,
     pub cut: MonotonicInstant,
-    pub diagnostic_deadline: MonotonicInstant,
     pub convergence_deadline: MonotonicInstant,
     pub end: RootResultEnd,
 }
@@ -136,12 +128,4 @@ pub enum AttemptRootFailure {
 pub struct AttemptRootProjection {
     pub status: TaskStatus,
     pub failure: AttemptRootFailure,
-}
-
-/// Exact contribution references selected by the original attempt Core.
-/// These references grant no authority to read or retain the original data.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeFilterDiagnostic {
-    pub contributions: Vec<(WorkerProcessId, NonZeroU64)>,
-    pub complete: bool,
 }

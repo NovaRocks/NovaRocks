@@ -24,6 +24,7 @@ mod retry;
 mod snapshot;
 
 use super::*;
+use crate::fixtures::statement::Details;
 use crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, AttemptComputationCut, MonotonicInstant,
@@ -32,15 +33,6 @@ use novarocks_execution_types::{
     AttemptId, QueryId, StageId, TaskExecutionCounters, TaskFinalCounters, TaskId, TaskStopVersion,
     root_result::RootResultEnd,
 };
-use novarocks_query::{
-    query_control::{
-        ClientQueryDetailLookup, ClientQueryLifecyclePort, ClientQueryRegistration,
-        ClientQueryStart, ClientQueryTime, QueryApplicationControl, StatementDetailOperators,
-        StatementStagePlan,
-    },
-    session_control::{QueryControlService, SessionIdentity},
-};
-use novarocks_workload_control::{ResultWindowAlias, WorkloadConfig, WorkloadControl};
 use std::{num::NonZeroU64, sync::Mutex};
 
 #[derive(Debug)]
@@ -148,107 +140,6 @@ impl Workers {
     }
 }
 
-/// A governed statement whose original writer registered every Task.
-struct Details {
-    control: Arc<QueryApplicationControl>,
-    registration: ClientQueryRegistration,
-    writer: StatementExecutionWriter,
-    _retained: Box<dyn std::any::Any>,
-}
-
-impl Details {
-    fn new(tasks: &[TaskIdentity]) -> Self {
-        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default()).unwrap();
-        workload.owner.mark_ready().unwrap();
-        let application = Arc::new(QueryApplicationControl::default());
-        let control = QueryControlService::new(application.clone());
-        let time = ClientQueryTime::now();
-        let identity = || novarocks_query::identity::StatementIdentity::declared("root").unwrap();
-        let registration = control
-            .register_client_query(control.mint_client_query_id(), identity(), None, None, time)
-            .unwrap();
-        let ClientQueryStart::Claimed(claim) = control.claim_client_query(&registration, time)
-        else {
-            panic!("the registered query enters its session")
-        };
-        let session = control
-            .register_claimed_session(
-                SessionIdentity::client_statement(registration.id().clone(), identity()),
-                claim,
-            )
-            .unwrap();
-        let mut statement = control
-            .begin_queued_governed_query_statement(
-                session.token(),
-                &workload.root_admission,
-                None,
-                None,
-                None,
-            )
-            .now_or_never()
-            .expect("available statement slot")
-            .unwrap();
-        let writer = control
-            .statement_execution_writer(statement.token())
-            .unwrap();
-        let window =
-            ResultWindowAlias::from_root_owner(statement.execution_owner_slot().as_ref().unwrap())
-                .unwrap();
-        let bytes =
-            StatementExecutionWriter::attempt_retention_bytes(1, [(tasks.len(), 0)]).unwrap();
-        writer
-            .register_retained_attempt(
-                tasks[0],
-                vec![StatementStagePlan {
-                    stage: tasks[0].stage_id(),
-                    tasks: tasks.into(),
-                    upstream: Box::new([]),
-                    table_scan: true,
-                }],
-                true,
-                None,
-                window.track_payload_bytes(bytes).unwrap(),
-            )
-            .unwrap();
-        Self {
-            control: application,
-            registration,
-            writer,
-            _retained: Box::new((workload, session, statement, window)),
-        }
-    }
-
-    fn operators(&self, task: TaskIdentity) -> StatementDetailOperators {
-        let now = ClientQueryTime::now();
-        let id = self.registration.id().as_str();
-        let (query, _) = self.control.query_owner(id, now).expect("a live query");
-        let ClientQueryDetailLookup::Found(detail) =
-            self.control.observe_client_query_detail(&query, false, now)
-        else {
-            panic!("the live query is visible")
-        };
-        let mut rows = detail.attempts[0].stages[0].tasks.iter();
-        rows.find(|row| row.identity == task)
-            .unwrap()
-            .operators
-            .clone()
-    }
-
-    fn missing(&self, task: TaskIdentity) -> StatementDetailMissingReason {
-        match self.operators(task) {
-            StatementDetailOperators::Missing(reason) => reason,
-            StatementDetailOperators::Available(_) => panic!("{task} has operator details"),
-        }
-    }
-
-    fn available(&self, task: TaskIdentity) -> Arc<FinalTaskInfo> {
-        match self.operators(task) {
-            StatementDetailOperators::Available(info) => info,
-            StatementDetailOperators::Missing(reason) => panic!("{task} is missing: {reason:?}"),
-        }
-    }
-}
-
 struct Demand {
     details: bool,
     snapshot: bool,
@@ -317,7 +208,7 @@ impl Running {
             nodes: nodes.clone().into(),
             transport: workers.clone(),
             clock: Arc::new(PausedClock(origin)),
-            details: details.as_ref().map(|details| details.writer.clone()),
+            details: details.as_ref().map(|details| details.writer().clone()),
             snapshot,
             rollup,
             split: split_source,
@@ -346,7 +237,7 @@ impl Running {
         let fact = CounterObservation::Stopped(stopped(task));
         if let Some(details) = &self.details {
             let execution = task.query_execution_id();
-            details.writer.observe_counter(execution, &fact).unwrap();
+            details.writer().observe_counter(execution, &fact).unwrap();
         }
         self.send(CollectorInput::Counter(fact));
     }
@@ -363,7 +254,6 @@ impl Running {
             activation: AttemptActivationIdentity::from_parts(5, root.query_execution_id(), 1),
             root,
             cut: now,
-            diagnostic_deadline: now,
             convergence_deadline: MonotonicInstant::from_origin(end),
             end: RootResultEnd {
                 sequence: NonZeroU64::MIN,

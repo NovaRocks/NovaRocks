@@ -777,8 +777,6 @@ fn require_cleanup(run: &mut Run, header: &OperationIntent) {
         body: LogicalToAttemptBody::BeginConvergence {
             mode: AttemptConvergenceMode::Cleanup,
             remote_deadline: deadline,
-            computation_ready: None,
-            retain_diagnostics: false,
         },
     }));
     let mut effects = run.apply(step);

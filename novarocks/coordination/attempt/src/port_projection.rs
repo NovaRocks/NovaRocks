@@ -461,7 +461,6 @@ pub fn project_attempt_message(
         In::ConvergenceProgress {
             local_exited,
             closure,
-            lifecycle_runtime_filters,
         } => lp::AttemptToLogicalBody::ConvergenceProgress {
             local_exited: *local_exited,
             closure: closure.as_deref().map(|v| match v {
@@ -472,7 +471,6 @@ pub fn project_attempt_message(
                     ..
                 } => lp::RemoteClosure::TrackingEnded,
             }),
-            lifecycle_runtime_filters: lifecycle_runtime_filters.clone(),
         },
     };
     Ok(lp::AttemptToLogical {

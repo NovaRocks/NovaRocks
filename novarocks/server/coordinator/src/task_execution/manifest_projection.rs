@@ -306,7 +306,6 @@ impl AttemptManifestProjection {
         creation_header: &mut CreationHeaderMaterialPreparation,
         activation: AttemptActivationInputs,
         policy: AttemptPlanPolicy,
-        split_profile: Option<PayloadRef>,
         dynamic_filters: Option<PayloadRef>,
         next_payload: &mut NonZeroU64,
     ) -> Result<Self, TaskExecutionError> {
@@ -362,7 +361,6 @@ impl AttemptManifestProjection {
                     control_response_limit_field_bytes: response_field(true),
                 },
                 retry: policy.retry,
-                split_profile,
                 dynamic_filters,
                 require_all_task_terminals,
                 wait_caps: policy.wait_caps,

@@ -123,19 +123,20 @@ impl Writer {
                                 BackendFact::Applied,
                             ) => {
                                 let ready = ComputationReadyToken::from_runtime_cut(*cut);
-                                if let Err(error) =
-                                    self.active().publications.register_computation_cut(ready)
-                                {
-                                    let input = error.preparation_input();
-                                    fact = BackendFact::Failed {
-                                        execution: cut.activation.execution(),
-                                        failure: FailureReport {
-                                            error: QueryExecutionError::from_execution(
-                                                input.clone(),
-                                            ),
-                                            original_attempt_failure: Some(Box::new(input)),
-                                        },
-                                    };
+                                match self.active().publications.register_computation_cut(ready) {
+                                    Ok(()) => self.collect(CollectorInput::Ready(ready)),
+                                    Err(error) => {
+                                        let input = error.preparation_input();
+                                        fact = BackendFact::Failed {
+                                            execution: cut.activation.execution(),
+                                            failure: FailureReport {
+                                                error: QueryExecutionError::from_execution(
+                                                    input.clone(),
+                                                ),
+                                                original_attempt_failure: Some(Box::new(input)),
+                                            },
+                                        };
+                                    }
                                 }
                             }
                             _ => {}

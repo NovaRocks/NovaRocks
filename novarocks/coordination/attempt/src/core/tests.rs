@@ -30,8 +30,6 @@ fn converge(core: &mut Core, mode: Mode) {
         body: Command::BeginConvergence {
             mode,
             remote_deadline: core.now.saturating_add(core.budget),
-            computation_ready: None,
-            retain_diagnostics: false,
         },
     })
     .unwrap();

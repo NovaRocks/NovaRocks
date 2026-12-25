@@ -365,8 +365,7 @@ async fn run_original(scenario: Scenario) {
         error_window,
         novarocks_execution_types::OperationWaitCaps::DEFAULT,
         LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
-    )
-    .with_diagnostic_timeout(Duration::from_secs(1));
+    );
     let bootstrap = prepare_original_recipe_process_with_policy(
         &data,
         descriptors[0].clone(),

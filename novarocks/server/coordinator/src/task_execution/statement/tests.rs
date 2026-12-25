@@ -90,16 +90,11 @@ fn failed_activation_closes_the_registered_graph_without_waiting_for_counters() 
 }
 
 #[test]
-fn only_committed_convergence_closes_local_observation_and_keeps_the_original_selection() {
+fn only_committed_convergence_closes_local_observation() {
     let start = start();
     let activation = start.activation.identity;
     let task = start.plan.graph.root;
     let node = *start.plan.headers.first_key_value().unwrap().0;
-    let observation = OriginalAttemptObservation::new(activation, true);
-    let selection = Arc::new(RuntimeFilterDiagnostic {
-        complete: true,
-        contributions: Vec::new(),
-    });
     let message = AttemptToLogical {
         activation,
         body: AttemptToLogicalBody::ConvergenceProgress {
@@ -108,20 +103,14 @@ fn only_committed_convergence_closes_local_observation_and_keeps_the_original_se
                 node,
                 AttemptNodeExecutionConvergence::NeverEstablished,
             )]))),
-            lifecycle_runtime_filters: Some(selection.clone()),
         },
     };
     let snapshot = with_statement(task, |writer| {
         let prepared = ConvergenceObservation::prepare(&message).unwrap();
         let mut window = Box::pin(counter_window(activation.execution(), Some(writer.clone())));
         assert!(window.as_mut().now_or_never().is_none());
-        assert!(observation.lifecycle_selection().is_none());
-        prepared.committed(Some(writer), &observation);
+        prepared.committed(Some(writer), activation);
         assert_eq!(window.as_mut().now_or_never(), Some(()));
-        assert!(Arc::ptr_eq(
-            &selection,
-            &observation.lifecycle_selection().unwrap()
-        ));
     });
     assert_eq!(snapshot.nodes, Some(0));
 }

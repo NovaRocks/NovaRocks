@@ -278,7 +278,6 @@ async fn run(case: Shortage) {
         &runtime.1,
         peer.descriptor(novarocks_cluster_types::testkit::worker_process_id()),
         Some(&mut cpu),
-        Duration::from_secs(1),
         Duration::from_secs(5),
     );
     let launcher = Arc::new(Launch {

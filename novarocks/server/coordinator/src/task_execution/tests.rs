@@ -1201,7 +1201,6 @@ fn original_manifest_and_passive_activation_form_one_attempt_projection() {
             max_error_duration: Duration::from_secs(30),
         },
         None,
-        None,
         &mut next,
     )
     .unwrap();
@@ -1367,7 +1366,6 @@ pub(crate) fn start() -> novarocks_attempt::start::AttemptStart {
                 }
             },
             retry: Default::default(),
-            split_profile: None,
             dynamic_filters: None,
             require_all_task_terminals: false,
         },

@@ -428,7 +428,6 @@ pub(super) fn assert_missing_rows_preserves_typed_failure_and_closing(
         body: AttemptToLogicalBody::ConvergenceProgress {
             local_exited: true,
             closure: Some(RemoteClosure::AllClosed),
-            lifecycle_runtime_filters: None,
         },
     })));
     let resolve = f.take(|body| matches!(body,
@@ -590,7 +589,6 @@ fn a_query_failure_closes_the_nodes_while_the_relay_is_still_reading() {
     f.port(AttemptToLogicalBody::ConvergenceProgress {
         closure: Some(RemoteClosure::AllClosed),
         local_exited: true,
-        lifecycle_runtime_filters: None,
     });
     let resolve = f.take(|b| {
         matches!(

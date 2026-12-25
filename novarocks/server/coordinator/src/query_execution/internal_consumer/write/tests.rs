@@ -1152,7 +1152,6 @@ async fn run_arrival_order_with_summary_source(
         &data,
         descriptor,
         Some(&mut cpu_owner),
-        Duration::from_secs(1),
         Duration::from_secs(5),
     );
     let (root, stage, retired) = crate::fixtures::recipe::admit_statistics_originals(&workload);

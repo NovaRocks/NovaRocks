@@ -272,7 +272,6 @@ fn resources_and_attempt_local_exit_remain_independent_until_retirement() {
     f.port(AttemptToLogicalBody::ConvergenceProgress {
         local_exited: true,
         closure: None,
-        lifecycle_runtime_filters: None,
     });
     assert!(!f.core.facts().attempt().cleanup_complete);
     f.exit(resources.action);

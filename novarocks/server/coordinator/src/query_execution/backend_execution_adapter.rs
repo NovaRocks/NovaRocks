@@ -74,7 +74,9 @@ use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
 use crate::task_execution::manifest_projection::{
     AttemptPlanPolicy, ManifestAttemptInputs, PreparedManifestAttempt,
 };
-use crate::task_execution::profile_diagnostics::TaskFinalInfoCollector;
+use crate::task_execution::profile_diagnostics::{
+    ProfileDiagnosticObserver, ProfileDiagnosticSnapshot,
+};
 use crate::task_execution::sources::{AttemptCreationHeaderFacts, SubmissionTaskPlans};
 use crate::task_execution::{
     activation::{Activation, release::BackendOriginals},
@@ -151,7 +153,6 @@ impl CoordinatorBackendLogicalExecutionRuntime {
     }
     fn logical_composition(
         &self,
-        retain_profile: bool,
     ) -> Result<
         (
             Arc<super::logical_binding::LogicalAttemptBindingCell>,
@@ -182,7 +183,6 @@ impl CoordinatorBackendLogicalExecutionRuntime {
             Arc::new(installer),
             binding.clone(),
             Some(binding.clone()),
-            retain_profile,
         );
         Ok((binding, composition))
     }
@@ -320,7 +320,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
                 carrier,
                 Some(capacity.window_alias()),
             )?);
-            let (logical_binding, composition) = self.runtime.logical_composition(false)?;
+            let (logical_binding, composition) = self.runtime.logical_composition()?;
             let identity = original
                 .operation_identity
                 .clone()
@@ -460,10 +460,7 @@ impl LogicalExecutionLauncher for CoordinatorBackendLogicalExecutionLauncher {
             })?;
             let delivery = ProductionRootDelivery::bind(carrier, Some(capacity.window_alias()))?;
             drop(delivery);
-            let (logical_binding, composition) = self.runtime.logical_composition(matches!(
-                prepared.diagnostics,
-                ComputationDiagnostics::Profile
-            ))?;
+            let (logical_binding, composition) = self.runtime.logical_composition()?;
             let identity = original
                 .operation_identity
                 .clone()
@@ -712,7 +709,7 @@ pub(crate) struct ProjectedManifestAttempt {
     _credential_storage:
         Option<Arc<crate::query_execution::lifecycle_plan::AttemptCredentialStorage>>,
     handoff: Option<AttemptHandoffProducer>,
-    profile_observer: Option<crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver>,
+    profile_observer: Option<ProfileDiagnosticObserver>,
 }
 
 struct DormantManifest {
@@ -727,11 +724,10 @@ struct DormantManifest {
     creation_header_preparation: CreationHeaderMaterialPreparation,
     node_executions: Box<[NodeExecutionRef]>,
     result_transport: Arc<RpcTaskResultTransport>,
-    profile: Option<TaskFinalInfoCollector>,
+    profile: Option<tokio::sync::watch::Sender<Option<Arc<ProfileDiagnosticSnapshot>>>>,
     dynamic: Option<Arc<RuntimeFilterFeedbackState>>,
     #[cfg(novarocks_dev_controls)]
     filter_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
-    retain_diagnostics: bool,
 }
 
 impl DormantManifest {
@@ -836,6 +832,9 @@ impl ProjectedManifestAttempt {
                 .map_err(|error| projection_message(error.to_string()))?,
             None => false,
         };
+        if observed && let Some(observation) = &host.statement {
+            assert!(slot.details.set(observation.writer.clone()).is_ok());
+        }
         let prepared = host.prepared.take().unwrap();
         #[cfg(novarocks_dev_controls)]
         let root_observer = host
@@ -854,7 +853,7 @@ impl ProjectedManifestAttempt {
                 initial_now,
                 lifecycle: AttemptLifecyclePolicy {
                     completion: AttemptCompletionPolicy::AcceptedRootSuccessSeal,
-                    retain_diagnostics: host.retain_diagnostics,
+                    retain_diagnostics: host.profile.is_some(),
                     observe_task_summaries: observed,
                 },
                 observe_dev_root,
@@ -880,9 +879,7 @@ impl ProjectedManifestAttempt {
             rpc: host.result_transport.clone(),
             feedback: host.dynamic.take(),
             profile: host.profile.take(),
-            observation: host
-                .logical_binding
-                .bind_writer_observation(activation, observe_dev_root),
+            observation: host.logical_binding.bind_writer_observation(activation),
             #[cfg(novarocks_dev_controls)]
             root_observer,
             #[cfg(novarocks_dev_controls)]
@@ -1569,16 +1566,10 @@ impl ProductionManifestAttemptProjection {
                 }
             }
         };
-        let retain_diagnostics = matches!(self.diagnostics, ComputationDiagnostics::Profile);
-        let (profile, profile_observer) = if retain_diagnostics {
-            let mut original = TaskFinalInfoCollector::for_profile(&inputs.graph);
-            let observer = original
-                .enable_profile_observation()
-                .map_err(|error| projection_message(error.to_string()))?;
-            (Some(original), Some(observer))
-        } else {
-            (None, None)
-        };
+        let (profile, profile_observer) =
+            matches!(self.diagnostics, ComputationDiagnostics::Profile)
+                .then(ProfileDiagnosticObserver::channel)
+                .unzip();
         let prepared = inputs
             .prepare_publications()
             .map_err(|error| projection_message(error.to_string()))?;
@@ -1599,7 +1590,6 @@ impl ProductionManifestAttemptProjection {
                 result_transport,
                 profile,
                 dynamic,
-                retain_diagnostics,
                 #[cfg(novarocks_dev_controls)]
                 filter_observer: self.attempt_observation.clone(),
             },

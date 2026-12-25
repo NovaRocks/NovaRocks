@@ -132,24 +132,11 @@ pub enum EffectClass {
 pub enum Publication {
     ProtocolBatch(crate::publication::ProtocolPublication),
     Counter(novarocks_coordination_types::CounterObservation),
-    TaskSummary(TaskSummaryPublication),
-    Diagnostics(crate::publication::DiagnosticPublication),
+    Node(crate::publication::NodeFact),
     DevRootObservation {
         task: TaskIdentity,
         status_version: TaskStatusVersion,
         installed: bool,
-    },
-}
-
-#[derive(Clone, Copy, Debug)]
-pub enum TaskSummaryPublication {
-    Available {
-        reference: crate::input::FinalTaskInfoRef,
-        retain_for_profile: bool,
-    },
-    Missing {
-        task: TaskIdentity,
-        reason: crate::publication::DiagnosticMissing,
     },
 }
 
@@ -197,24 +184,6 @@ pub enum EffectBody {
         task: TaskIdentity,
         version: DomainVersion,
         feedback: PayloadRef,
-    },
-    CollectNodeExecutionInfo {
-        request: AttemptRequestToken,
-        node_execution: NodeExecutionRef,
-        deadline: MonotonicInstant,
-    },
-    CollectDiagnostics {
-        request: AttemptRequestToken,
-        task: TaskIdentity,
-        stop_version: novarocks_execution_types::TaskStopVersion,
-        deadline: Option<MonotonicInstant>,
-    },
-    /// Resolve the original late/rejected diagnostic object for credentialed
-    /// disposal on its same Source. The object never enters the poller.
-    DisposeDiagnosticInfo {
-        request: AttemptRequestToken,
-        task: TaskIdentity,
-        information: crate::input::FinalTaskInfoRef,
     },
     ReleaseCreationPayload {
         task: TaskIdentity,

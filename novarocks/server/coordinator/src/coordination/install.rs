@@ -54,8 +54,6 @@ pub(crate) struct Binding {
     pub(crate) slot: Arc<ActivationSlot>,
     #[cfg(test)]
     pub(crate) consumer: Weak<novarocks_query::coordination::executor::ConsumerExecutor>,
-    #[cfg(all(test, novarocks_dev_controls))]
-    pub(crate) observation: novarocks_logical_execution::start::ObservationBudgets,
 }
 
 pub(crate) struct Installer {
@@ -109,8 +107,6 @@ impl LogicalRuntimeInstall for Installer {
                 slot: slot.clone(),
                 #[cfg(test)]
                 consumer: Arc::downgrade(&executors.consumer),
-                #[cfg(all(test, novarocks_dev_controls))]
-                observation: start.budgets.observation,
             })
             .map_err(|_| LogicalInstallRefusal::DuplicateExecution)?;
         let scopes = Scopes::new(

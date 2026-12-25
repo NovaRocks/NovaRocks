@@ -30,7 +30,7 @@ fn normal_drain_waits_for_both_sides_of_the_strict_input() {
     assert!(!e.root_seal_facts(false).normal_drain_can_start);
 }
 
-use crate::start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph};
+use crate::start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef};
 use novarocks_execution_types::{
     ExchangeDeliveryRequirement, ExchangeEdgeId, PlanNodeId, TaskOutputFacts, TaskStatusVersion,
     descriptor::FragmentNodeId,

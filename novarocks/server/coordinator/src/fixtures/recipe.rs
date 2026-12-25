@@ -105,13 +105,11 @@ pub(crate) struct RecipeObservation {
     /// Passive same-watch alias only; it never keeps an AP/LP Source alive.
     pub(crate) profile_observer:
         Mutex<Option<crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver>>,
+    /// The original statement that receives counters and operator details.
+    pub(crate) statement:
+        Mutex<Option<crate::query_execution::logical_execution::StatementExecutionProjection>>,
     pub(crate) graph_capture_requested: AtomicBool,
     pub(crate) graph_capture: Mutex<Option<RecipeGraphSnapshot>>,
-    // Optional component observer of the SAME frozen graph and transport.
-    // It grants no Source publication/selection or Ready authority.
-    pub(crate) profile_capture_requested: AtomicBool,
-    pub(crate) profile_capture:
-        Mutex<Option<crate::task_execution::profile_diagnostics::TaskFinalInfoCollector>>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) credentials_requested: AtomicBool,
     #[cfg(novarocks_dev_controls)]
@@ -875,11 +873,9 @@ impl DormantAttemptOwner for RecipeDormant {
                 None => credentials,
             };
             let (profile, profile_observer) = if retain_diagnostics {
-                let mut collector =
-                    crate::task_execution::profile_diagnostics::TaskFinalInfoCollector::for_profile(
-                        prepared.graph(),
+                let (profile, observer) =
+                    crate::task_execution::profile_diagnostics::ProfileDiagnosticObserver::channel(
                     );
-                let observer = collector.enable_profile_observation().unwrap();
                 assert!(
                     self.observation
                         .profile_observer
@@ -888,7 +884,7 @@ impl DormantAttemptOwner for RecipeDormant {
                         .replace(observer.clone_for_fixture())
                         .is_none()
                 );
-                (Some(collector), Some(observer))
+                (Some(profile), Some(observer))
             } else {
                 (None, None)
             };
@@ -972,25 +968,6 @@ impl DormantAttemptOwner for RecipeDormant {
                 assert!(target.is_none(), "the same original graph is captured once");
                 *target = Some(snapshot);
             }
-            if self
-                .observation
-                .profile_capture_requested
-                .load(Ordering::Acquire)
-            {
-                let collector =
-                    crate::task_execution::profile_diagnostics::TaskFinalInfoCollector::for_profile(
-                        prepared.graph(),
-                    );
-                assert!(
-                    self.observation
-                        .profile_capture
-                        .lock()
-                        .unwrap()
-                        .replace(collector)
-                        .is_none(),
-                    "the original graph collector is captured once before installation"
-                );
-            }
             let binding = self
                 .logical
                 .writer_binding()
@@ -1007,6 +984,12 @@ impl DormantAttemptOwner for RecipeDormant {
                 self.observation.hold(activation).await;
                 refuse_activation(&binding.slot.probe)?;
             }
+            let statement = self.observation.statement.lock().unwrap().take();
+            let statement_observed = statement.is_some_and(|statement| {
+                let observed = prepared.bind_statement_execution(&statement, None).unwrap();
+                assert!(observed && binding.slot.details.set(statement.writer.clone()).is_ok());
+                observed
+            });
             {
                 use crate::task_execution::{
                     activation::Activation, manifest_projection::AttemptActivationInputs,
@@ -1039,7 +1022,7 @@ impl DormantAttemptOwner for RecipeDormant {
                         lifecycle: AttemptLifecyclePolicy {
                             completion: AttemptCompletionPolicy::AcceptedRootSuccessSeal,
                             retain_diagnostics,
-                            observe_task_summaries: false,
+                            observe_task_summaries: statement_observed,
                         },
                         observe_dev_root: false,
                         observe_lifecycle_diagnostics: observed,
@@ -1059,7 +1042,7 @@ impl DormantAttemptOwner for RecipeDormant {
                     transport: diagnostic_results,
                     rpc: results,
                     feedback: None,
-                    observation: self.logical.bind_writer_observation(activation, observed),
+                    observation: self.logical.bind_writer_observation(activation),
                     profile,
                     #[cfg(novarocks_dev_controls)]
                     root_observer: None,
@@ -1305,7 +1288,6 @@ pub(crate) fn prepare_original_recipe_process_with_budgets(
     data: &CoordinatorDataRuntime,
     descriptor: WorkerProcessDescriptor,
     cpu: Option<&mut crate::query_execution::internal_result_cpu::InternalResultCpuOwner>,
-    diagnostics: Duration,
     remote: Duration,
 ) -> PreparedOriginalRecipeProcess {
     prepare_original_recipe_process_inner(
@@ -1313,7 +1295,7 @@ pub(crate) fn prepare_original_recipe_process_with_budgets(
         descriptor.clone(),
         cpu,
         OriginalRecipeProcessPolicy {
-            supervisor: original_recipe_supervisor_config(Some((diagnostics, remote))),
+            supervisor: original_recipe_supervisor_config(Some(remote)),
             namespace: novarocks_execution_types::QueryProcessNamespace::new(712),
         },
     )
@@ -1325,34 +1307,30 @@ pub(crate) fn prepare_original_recipe_process_with_namespace(
     descriptor: WorkerProcessDescriptor,
     cpu: Option<&mut crate::query_execution::internal_result_cpu::InternalResultCpuOwner>,
     namespace: novarocks_execution_types::QueryProcessNamespace,
-    observation: (Duration, Duration),
+    remote: Duration,
 ) -> PreparedOriginalRecipeProcess {
     prepare_original_recipe_process_inner(
         data,
         descriptor.clone(),
         cpu,
         OriginalRecipeProcessPolicy {
-            supervisor: original_recipe_supervisor_config(Some(observation)),
+            supervisor: original_recipe_supervisor_config(Some(remote)),
             namespace,
         },
     )
 }
 
 fn original_recipe_supervisor_config(
-    budgets: Option<(Duration, Duration)>,
+    remote: Option<Duration>,
 ) -> novarocks_query::coordination::LogicalExecutionSupervisorConfig {
     use novarocks_query::coordination::{
         LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig,
     };
-    let config = LogicalExecutionSupervisorConfig::new(
-        budgets.map_or(Duration::from_secs(60), |(_, remote)| remote),
+    LogicalExecutionSupervisorConfig::new(
+        remote.unwrap_or(Duration::from_secs(60)),
         novarocks_execution_types::OperationWaitCaps::DEFAULT,
         LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
-    );
-    match budgets {
-        Some((diagnostics, _)) => config.with_diagnostic_timeout(diagnostics),
-        None => config,
-    }
+    )
 }
 
 /// All caller policy and exact external observation ports freeze before
@@ -1607,7 +1585,6 @@ fn install_original_recipe_parts<O>(
     split: Option<Arc<split::OriginalSplitObservation>>,
 ) -> (ActualLogicalCase, O) {
     assert_eq!(reserved.is_some(), original_credentials.is_some());
-    let retain_diagnostics = diagnostics.is_some();
     let OriginalRecipeContext {
         fixture,
         process,
@@ -1681,7 +1658,6 @@ fn install_original_recipe_parts<O>(
             Arc::new(cell.writer_installer(process)),
             cell.clone(),
             Some(cell.clone()),
-            retain_diagnostics,
         ));
     let logical = ObservedLogicalRequest {
         client,

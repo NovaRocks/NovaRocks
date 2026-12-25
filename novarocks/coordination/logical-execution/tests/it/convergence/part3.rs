@@ -114,7 +114,6 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         assert!(f.core.facts().attempt().cleanup_path.is_none());
         f.port(AttemptToLogicalBody::ConvergenceProgress {
             local_exited: false,
-            lifecycle_runtime_filters: None,
             closure: Some(RemoteClosure::TrackingEnded),
         });
         let attempt = f.core.facts().attempt();
@@ -168,7 +167,6 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         f.port(AttemptToLogicalBody::ConvergenceProgress {
             local_exited: true,
             closure: None,
-            lifecycle_runtime_filters: None,
         });
         if !exit_first {
             assert!(!f.core.facts().attempt().cleanup_complete);
@@ -232,7 +230,6 @@ fn original_activation_is_checked_before_unknown_closure_members_without_mutatio
                     activation,
                     body: AttemptToLogicalBody::ConvergenceProgress {
                         local_exited: false,
-                        lifecycle_runtime_filters: None,
                         closure: Some(RemoteClosure::AllClosed),
                     },
                 })),

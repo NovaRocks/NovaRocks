@@ -26,14 +26,17 @@ use crate::{
         install_writer_recipe, prepare_original_recipe_process_with_budgets,
         split::OriginalSplitObservation,
     },
+    fixtures::statement::Details,
     query_execution::internal_consumer::profile::{
         ProfileComputationOutput, profile_computation_consumer,
     },
     rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Loopback},
+    task_execution::profile_diagnostics::ProfileDiagnosticObserver,
 };
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
     api::{QueryExecutionError, logical_runtime::LogicalExit},
+    query_control::StatementDetailMissingReason,
 };
 use novarocks_workload_control::{
     BusinessPermit, ResultWindowClass, ResultWindowGrant, WorkClass, WorkRequest, WorkScope,
@@ -112,7 +115,6 @@ impl Rig {
             &data,
             peer.descriptor(novarocks_cluster_types::testkit::worker_process_id()),
             None,
-            Duration::from_secs(1),
             Duration::from_secs(5),
         );
         let process = bootstrap.process.clone();
@@ -158,6 +160,25 @@ impl Rig {
             novarocks_result_types::RootOutputKind::ClientRows,
         );
         case
+    }
+
+    /// A statement that keeps query details, optionally with an EXPLAIN reader.
+    pub(crate) async fn start_observed(
+        &mut self,
+        split: Option<Arc<OriginalSplitObservation>>,
+        diagnostics: bool,
+    ) -> (Case, Details) {
+        let details = Details::open();
+        let case = self
+            .configured_case(
+                split,
+                diagnostics,
+                ResultWindowClass::Internal,
+                None,
+                |probe| *probe.statement.lock().unwrap() = Some(details.projection()),
+            )
+            .await;
+        (case, details)
     }
 
     pub(crate) async fn status_query(
@@ -425,6 +446,15 @@ impl Case {
         rows.begin_schema().unwrap().complete();
         (rows, handle)
     }
+
+    /// Watch the snapshot after the execution has left the test's hands.
+    pub(crate) fn snapshot(&self) -> ProfileDiagnosticObserver {
+        let observer = self.logical.probe.profile_observer.lock().unwrap();
+        observer
+            .as_ref()
+            .expect("requested snapshot")
+            .clone_for_fixture()
+    }
     pub(crate) fn launch(&self) {
         self.logical.probe.release_activation();
     }
@@ -461,10 +491,10 @@ pub(in crate::coordination) fn interrupt_job(
 ) -> super::Request {
     use super::{AttemptJob, JobKey, Work};
     let fault = match job.key {
+        JobKey::Diagnostics => Fault::Diagnostic,
         JobKey::Split(_) => Fault::Split,
         JobKey::Attempt(id) => match writer.jobs.attempt[&id].kind {
             AttemptJob::Reader(_) => Fault::Reader,
-            AttemptJob::NodeInfo(..) | AttemptJob::TaskInfo(..) => Fault::Diagnostic,
             _ => return job,
         },
         _ => return job,

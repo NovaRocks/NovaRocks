@@ -99,7 +99,6 @@ pub(super) fn start_graph(
                 control_response_limit_field_bytes: 5,
             },
             retry: Default::default(),
-            split_profile: None,
             dynamic_filters: None,
             require_all_task_terminals: false,
         },

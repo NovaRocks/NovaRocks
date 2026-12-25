@@ -401,8 +401,6 @@ async fn panic_during_readiness_materialization_or_submission_keeps_the_fe_cause
                 body: LogicalToAttemptBody::BeginConvergence {
                     mode: AttemptConvergenceMode::Cleanup,
                     remote_deadline: now.saturating_add(std::time::Duration::from_secs(1)),
-                    computation_ready: None,
-                    retain_diagnostics: false,
                 },
             }),
         )

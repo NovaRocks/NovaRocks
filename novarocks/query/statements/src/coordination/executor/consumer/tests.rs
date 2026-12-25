@@ -393,7 +393,6 @@ async fn exercise_original_ready_handoff(supervise: bool) {
         activation: a,
         root: r,
         cut: now,
-        diagnostic_deadline: now,
         convergence_deadline: now,
         end: end(),
     };
@@ -1915,7 +1914,6 @@ fn consumer_publications_are_immediate_except_diagnostics() {
         activation,
         root: root(activation),
         cut: now,
-        diagnostic_deadline: now,
         convergence_deadline: now,
         end: end(),
     };

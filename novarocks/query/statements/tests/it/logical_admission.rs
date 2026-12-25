@@ -351,12 +351,7 @@ impl Service {
         port: impl AttemptPreparationPort,
     ) -> QueryExecutionRequest {
         QueryExecutionRequest::bind(description, port).with_logical_runtime(
-            LogicalRuntimeComposition::new(
-                self.executions.clone(),
-                self.executions.clone(),
-                None,
-                false,
-            ),
+            LogicalRuntimeComposition::new(self.executions.clone(), self.executions.clone(), None),
         )
     }
     fn opened(&self) -> Vec<QueryExecutionId> {

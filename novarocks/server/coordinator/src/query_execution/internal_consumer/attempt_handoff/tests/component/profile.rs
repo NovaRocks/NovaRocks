@@ -141,9 +141,9 @@ async fn drive_original_profile_source_with_trace<F: Future>(
     result.expect("original profile publication or exit timed out")
 }
 
-/// Same actual recipe/consumer/Root/Source for both original named tests.
 /// The held transport is a component I/O stub, never a real BE/RPC claim.
-async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool) {
+#[tokio::test(flavor = "current_thread")]
+async fn fixed_profile_reaches_real_ready_while_original_final_info_is_held() {
     use crate::fixtures::recipe::{
         OriginalRecipeContext, OriginalRecipeDiagnostics, OriginalRecipeOperands,
         PreparedOriginalRecipeProcess, RecipeRoot, count_description,
@@ -162,10 +162,8 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     let mut data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let mut peer = Loopback::start().await;
     let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
-    // These are the original first-two fixture budgets, not defaults and not
-    // the independent pumps diagnostic case's 10ms/60s policy.
-    let diagnostic_budget = Duration::from_secs(1);
-    let remote_budget = Duration::from_secs(5);
+    // Cleanup ends before one read may time out, so the read is still pending.
+    let remote_budget = Duration::from_secs(1);
     let PreparedOriginalRecipeProcess {
         mut fixture,
         process,
@@ -175,13 +173,7 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         client,
         capacity,
         descriptor,
-    } = prepare_original_recipe_process_with_budgets(
-        &data,
-        descriptor,
-        None,
-        diagnostic_budget,
-        remote_budget,
-    );
+    } = prepare_original_recipe_process_with_budgets(&data, descriptor, None, remote_budget);
     let root_work = workload
         .try_begin_root(WorkRequest::new(WorkClass::Query))
         .unwrap();
@@ -265,10 +257,6 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     );
     assert_eq!(token.root(), root);
     assert_eq!(
-        token.diagnostic_deadline(),
-        token.cut().saturating_add(diagnostic_budget)
-    );
-    assert_eq!(
         token.convergence_deadline(),
         token.cut().saturating_add(remote_budget)
     );
@@ -301,20 +289,12 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         !installed.exit.confirmed(),
         "held original diagnostic work prevents an actual AP Scope exit"
     );
-    let mut release = Some(release);
-    if ready_on_deadline {
-        release.take().unwrap().send(()).unwrap();
-        // Current-thread execution: sending only wakes the SAME original job;
-        // no await/poll occurs before advancing its original FE clock.
-        assert!(!probe.completed.load(Ordering::SeqCst));
-        assert!(!probe.exited.load(Ordering::SeqCst));
-    }
     clock.advance(
         token
-            .diagnostic_deadline()
+            .convergence_deadline()
             .saturating_duration_since(clock.now()),
     );
-    assert_eq!(clock.now(), token.diagnostic_deadline());
+    assert_eq!(clock.now(), token.convergence_deadline());
     let first = drive_original_profile_source_with_trace(
         clock.as_ref(),
         false,
@@ -334,7 +314,7 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     )
     .await;
     assert_eq!(first.ready, token);
-    assert_eq!(first.selected_at, token.diagnostic_deadline());
+    assert_eq!(first.selected_at, token.convergence_deadline());
     assert_eq!(first.closure, ProfileDiagnosticClosure::ObservationDeadline);
     assert_eq!(first.tasks.len(), expected.len());
     assert!(first.tasks.iter().any(|(task, fact)| *task == root
@@ -351,12 +331,10 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         )));
     let observed = received.wait_diagnostics().await.unwrap();
     assert!(Arc::ptr_eq(&first, &observed));
-    if let Some(release) = release {
-        assert!(!probe.completed.load(Ordering::SeqCst));
-        assert!(!probe.exited.load(Ordering::SeqCst));
-        assert!(!installed.exit.confirmed());
-        release.send(()).unwrap();
-    }
+    assert!(!probe.completed.load(Ordering::SeqCst));
+    assert!(!probe.exited.load(Ordering::SeqCst));
+    assert!(!installed.exit.confirmed());
+    release.send(()).unwrap();
     drive_original_profile_source_with_trace(
         clock.as_ref(),
         false,
@@ -402,7 +380,7 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
     // the immutable snapshot even after the publisher actually exits.
     let after_actual_exit = observer.current(token).unwrap().unwrap();
     assert!(Arc::ptr_eq(&first, &after_actual_exit));
-    assert_eq!(after_actual_exit.selected_at, token.diagnostic_deadline());
+    assert_eq!(after_actual_exit.selected_at, token.convergence_deadline());
     assert!(
         !after_actual_exit
             .tasks
@@ -443,16 +421,6 @@ async fn original_profile_source_at_its_frozen_deadline(ready_on_deadline: bool)
         .unwrap();
     assert!(peer.settle().await);
     assert!(process.running.remaining().is_empty());
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn fixed_profile_reaches_real_ready_while_original_final_info_is_held() {
-    original_profile_source_at_its_frozen_deadline(false).await;
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn fixed_profile_deadline_freezes_pending_before_the_original_rpc_returns_on_that_poll() {
-    original_profile_source_at_its_frozen_deadline(true).await;
 }
 
 /// Explicit caller custody of one existing actual process/recipe. This groups
@@ -507,7 +475,7 @@ impl IndependentProfileSource {
             descriptor,
             None,
             namespace,
-            (Duration::from_secs(1), Duration::from_secs(5)),
+            Duration::from_secs(5),
         );
         let original = workload
             .try_begin_root(WorkRequest::new(WorkClass::Query))

@@ -57,8 +57,6 @@ fn begin(run: &mut Run, mode: Mode, end: Time) -> Vec<AttemptEffect> {
         Command::BeginConvergence {
             mode,
             remote_deadline: end,
-            computation_ready: None,
-            retain_diagnostics: false,
         },
     )
 }

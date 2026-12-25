@@ -19,25 +19,18 @@
 
 use super::*;
 use crate::task_execution::{
-    diagnostics::tests::fixtures::{Graph, TaskTransport, action, request},
-    profile_diagnostics::ProfileTaskDiagnostic,
     protocol_facts::AttemptProtocolFactsReceiver,
+    send::tests::action,
     statement::tests::fixtures::with_statement,
+    tests::{start, unstarted_chain_graph},
 };
-use novarocks_attempt::{
-    effect::TaskSummaryPublication,
-    input::DiagnosticRead,
-    publication::{
-        DiagnosticClosure, DiagnosticMissing, DiagnosticSources, DiagnosticTaskObservation,
-        ProtocolPublication, ProtocolTaskChange, RuntimeFilterDiagnostic,
-        SplitDiagnosticObservation,
-    },
-};
-use novarocks_coordination_types::CounterObservation;
+use novarocks_attempt::publication::{ProtocolPublication, ProtocolTaskChange};
+use novarocks_coordination_types::{AttemptComputationCut, CounterObservation, MonotonicInstant};
 use novarocks_execution_types::{
     TaskExecutionCounters, TaskFinalCounters, TaskIdentity, TaskOutputFacts, TaskState, TaskStatus,
-    TaskStatusVersion, TaskStopVersion,
+    TaskStatusVersion, TaskStopVersion, root_result::RootResultEnd,
 };
+use novarocks_physical_plan::PlanVersionId;
 use novarocks_query::api::PlanSeal;
 
 fn fixture() -> (
@@ -46,14 +39,31 @@ fn fixture() -> (
     TaskIdentity,
     PlanSeal,
 ) {
-    let Graph {
-        publications,
-        receiver,
-        cut,
+    let graph = unstarted_chain_graph();
+    let root = graph.root_identity();
+    let plan = PlanSeal::Version(PlanVersionId::try_new([192; 16]).unwrap());
+    let (protocol, receiver) = AttemptProtocolFactsPublisher::for_graph(
         plan,
-        ..
-    } = Graph::new(Arc::new(TaskTransport(None)), false);
-    (publications, receiver, cut.root, plan)
+        &graph,
+        &Default::default(),
+        &Default::default(),
+    )
+    .unwrap();
+    let activation = start().activation.identity;
+    assert_eq!(activation.execution(), root.query_execution_id());
+    let publications = Publications::new(
+        OriginalAttemptObservation::new(activation),
+        ManifestPublications {
+            protocol,
+            protocol_facts: None,
+            unobserved_statement: None,
+        },
+        #[cfg(novarocks_dev_controls)]
+        None,
+        #[cfg(novarocks_dev_controls)]
+        None,
+    );
+    (publications, receiver, root, plan)
 }
 fn batch(revision: u64, changes: Vec<ProtocolTaskChange>) -> Publication {
     Publication::ProtocolBatch(ProtocolPublication {
@@ -63,6 +73,27 @@ fn batch(revision: u64, changes: Vec<ProtocolTaskChange>) -> Publication {
         selected_failure: None,
         root_success_sealed: false,
     })
+}
+
+/// The original frozen slot author must reject a Task it does not know.
+fn unknown_task(root: TaskIdentity) -> Publication {
+    let foreign = TaskIdentity::new(
+        root.query_execution_id(),
+        root.stage_id(),
+        novarocks_execution_types::TaskId::new(u32::MAX).unwrap(),
+        root.worker_process_id(),
+    );
+    batch(
+        1,
+        vec![ProtocolTaskChange {
+            counters: None,
+            identity: foreign,
+            create_ownership_proven: false,
+            create_rejected: false,
+            status: None,
+            first_writer_witness: None,
+        }],
+    )
 }
 
 #[test]
@@ -144,24 +175,7 @@ fn protocol_publication_preserves_typed_error_without_readmodel_mutation() {
         .take_changes(activation, root, plan)
         .unwrap()
         .unwrap();
-    // An unknown Task must be rejected by the original frozen slot author.
-    let foreign = TaskIdentity::new(
-        root.query_execution_id(),
-        root.stage_id(),
-        novarocks_execution_types::TaskId::new(u32::MAX).unwrap(),
-        root.worker_process_id(),
-    );
-    let result = record.apply(&batch(
-        1,
-        vec![ProtocolTaskChange {
-            counters: None,
-            identity: foreign,
-            create_ownership_proven: false,
-            create_rejected: false,
-            status: None,
-            first_writer_witness: None,
-        }],
-    ));
+    let result = record.apply(&unknown_task(root));
     assert!(matches!(
         result,
         Err(PublicationError::Protocol(original)) if matches!(*original, TaskExecutionError::Schedule(_))
@@ -192,148 +206,63 @@ fn writer_returns_the_exact_publication_action_and_rich_failure() {
     assert!(matches!(result.fact,ExecutorFact::PublicationApplied {
         effect,result:Ok(PublicationApplied::ProtocolBatch{published:true})
     } if effect == action(34)));
-    let reference = FinalTaskInfoRef::new(request(3), root);
-    let summary = Publication::TaskSummary(TaskSummaryPublication::Available {
-        reference,
-        retain_for_profile: true,
-    });
-    let result = record.publish(action(35), &summary);
-    let Some((id, PublicationError::MissingInformation(missing))) = result.cause else {
+    let result = record.publish(action(35), &unknown_task(root));
+    let Some((id, PublicationError::Protocol(original))) = result.cause else {
         panic!("expected the original typed failure")
     };
-    assert_eq!(reference, missing);
+    assert!(matches!(*original, TaskExecutionError::Schedule(_)));
     assert_eq!(id.0.get(), 35);
     assert!(matches!(result.fact,ExecutorFact::PublicationApplied {
         effect,result:Err(AttemptFailure::Host(HostProjectedFailure{original,kind:HostFailureKind::Execution,site:AttemptFailureSite::Attempt,..}))
     } if effect==action(35) && original==id));
 }
 
-fn selected(graph: &Graph, reference: FinalTaskInfoRef) -> DiagnosticPublication {
-    DiagnosticPublication {
-        ready: graph.cut,
-        closure: DiagnosticClosure::FrontierSettled,
-        sources: DiagnosticSources {
-            selected_at: graph.cut.cut,
-            split: SplitDiagnosticObservation::Absent,
-            runtime_filters: RuntimeFilterDiagnostic {
-                complete: true,
-                contributions: Vec::new(),
-            },
+#[test]
+fn stopped_counters_reach_the_statement_and_only_the_original_cut_registers() {
+    let (mut record, _, root, _) = fixture();
+    let cut = AttemptComputationCut {
+        activation: record.activation,
+        root,
+        cut: MonotonicInstant::ORIGIN,
+        convergence_deadline: MonotonicInstant::ORIGIN
+            .saturating_add(std::time::Duration::from_secs(60)),
+        end: RootResultEnd {
+            sequence: NonZeroU64::MIN,
+            output_rows: 0,
         },
-        tasks: graph
-            .start
-            .plan
-            .graph
-            .tasks
-            .values()
-            .map(|task| {
-                let row = if task.identity == reference.task() {
-                    DiagnosticTaskObservation::Available(reference)
-                } else {
-                    DiagnosticTaskObservation::Missing(DiagnosticMissing::TaskNotTerminal)
-                };
-                (task.identity, row)
-            })
-            .collect(),
-    }
-}
-
-#[tokio::test]
-async fn stopped_counters_precede_task_summary_and_the_same_original_profile_row() {
-    let graph = Graph::new(Arc::new(TaskTransport(None)), true);
-    let root = graph.cut.root;
-    let ready = ComputationReadyToken::from_runtime_cut(graph.cut);
-    let read = graph
-        .reads
-        .read_task(action(1), request(2), root, TaskStopVersion::FIRST, None)
-        .await;
-    let ExecutorFact::DiagnosticsFinished {
-        result: DiagnosticRead::Available(row),
-        ..
-    } = read
-    else {
-        panic!("expected the requested Task details")
     };
-    let retained = graph.reads.information(row.reference, true).unwrap();
-    let profile = selected(&graph, row.reference);
-    let summary = Publication::TaskSummary(TaskSummaryPublication::Available {
-        reference: row.reference,
-        retain_for_profile: true,
-    });
+    let ready = ComputationReadyToken::from_runtime_cut(cut);
     let receipt = TaskFinalCounters::actual_stopped(
         root,
         TaskStopVersion::FIRST,
         TaskExecutionCounters::no_work(),
     );
-    let mut record = graph.publications;
     let snapshot = with_statement(root, |writer| {
         record.protocol.bind_statement_execution(writer.clone());
         assert!(record.writer().is_some());
-        assert_eq!(record.observation().activation(), ready.activation());
-        assert!(
-            matches!(record.apply(&summary),Err(PublicationError::Statement(StatementExecutionError::ConflictingFinalTaskInfo(task))) if task==root)
-        );
-        assert_eq!(
-            record
-                .apply(&Publication::Counter(CounterObservation::Stopped(receipt)))
-                .unwrap(),
-            PublicationApplied::Counter
-        );
-        assert_eq!(
-            record.apply(&summary).unwrap(),
-            PublicationApplied::TaskSummary
-        );
-        assert_eq!(
-            record.apply(&summary).unwrap(),
-            PublicationApplied::TaskSummary
-        );
+        for _ in 0..2 {
+            assert_eq!(
+                record
+                    .apply(&Publication::Counter(CounterObservation::Stopped(receipt)))
+                    .unwrap(),
+                PublicationApplied::Counter
+            );
+        }
         record.register_computation_cut(ready).unwrap();
         record.register_computation_cut(ready).unwrap();
-        let foreign = ComputationReadyToken::from_runtime_cut(
-            novarocks_coordination_types::AttemptComputationCut {
-                diagnostic_deadline: graph.cut.convergence_deadline,
-                ..graph.cut
+        let foreign = ComputationReadyToken::from_runtime_cut(AttemptComputationCut {
+            end: RootResultEnd {
+                output_rows: 1,
+                ..cut.end
             },
-        );
+            ..cut
+        });
         assert!(matches!(
             record.register_computation_cut(foreign),
             Err(PublicationError::ForeignOriginalComputationCut)
         ));
-        let job = record.prepare_profile(action(3), profile);
-        let result = job.run();
-        assert!(result.cause.is_none(), "{:?}", result.cause);
-        assert!(
-            matches!(result.fact,ExecutorFact::PublicationApplied {effect,result:Ok(PublicationApplied::Diagnostics)} if effect==action(3))
-        );
     });
     assert_eq!(snapshot.counters.physical_written_bytes, Some(0));
-    let published = graph.observer.unwrap().current(ready).unwrap().unwrap();
-    assert!(published.tasks.iter().any(|(task, row)| *task == root
-        && matches!(row,ProfileTaskDiagnostic::Available(info) if Arc::ptr_eq(info,&retained))));
-    assert!(graph.reads.discard_information(row.reference).is_none());
-}
-
-#[test]
-fn assembly_without_the_registered_cut_fails_before_resolving_a_task() {
-    let graph = Graph::new(Arc::new(TaskTransport(None)), true);
-    let profile = selected(&graph, FinalTaskInfoRef::new(request(1), graph.cut.root));
-    let mut record = graph.publications;
-    let result = record.prepare_profile(action(2), profile).run();
-    assert!(matches!(
-        result.cause,
-        Some((_, PublicationError::MissingOriginalComputationCut))
-    ));
-    assert!(
-        matches!(result.fact,ExecutorFact::PublicationApplied {effect,result: Err(AttemptFailure::Host(_))} if effect==action(2))
-    );
-    assert!(
-        graph
-            .observer
-            .unwrap()
-            .current(ComputationReadyToken::from_runtime_cut(graph.cut))
-            .unwrap()
-            .is_none()
-    );
 }
 
 #[test]

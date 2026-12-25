@@ -386,6 +386,8 @@ struct SingleRootLifecycle {
     root_data_gate: Option<Arc<SingleRootIoGate>>,
     root_end_gate: Option<Arc<SingleRootIoGate>>,
     release_gate: Option<Arc<SingleRootIoGate>>,
+    /// The root finishes, but its Worker never reports the actual stop.
+    stop_withheld: bool,
     root: TaskIdentity,
     kind: novarocks_result_types::RootOutputKind,
     result: SingleRootResult,
@@ -486,7 +488,9 @@ impl SingleRootLifecycle {
             self.failing_revision = Some(self.next_revision());
         }
         self.status_revision = Some(self.next_revision());
-        self.task_revision = Some(self.next_revision());
+        if !self.stop_withheld {
+            self.task_revision = Some(self.next_revision());
+        }
     }
     fn terminal_frames(&self) -> Vec<proto::TaskStatusStreamEvent> {
         let Some(terminal) = &self.terminal else {
@@ -513,6 +517,9 @@ impl SingleRootLifecycle {
             CoveredStatusStreamFact::Status(self.current_status()),
             self.status_revision,
         ));
+        if self.stop_withheld {
+            return frames;
+        }
         frames.push(self.frame(
             CoveredStatusStreamFact::FinalCounters(TaskFinalCounters::actual_stopped(
                 self.root,
@@ -1059,7 +1066,8 @@ impl TaskWirePeer {
                     revision_bookmark(generation, script.revision),
                 )?;
             }
-            if release {
+            // A Worker keeps the stream open while a stop is still owed.
+            if release && !script.stop_withheld {
                 // Real server EOF after the ordered facts and Bookmark.
                 held.clear();
             }
@@ -1173,7 +1181,7 @@ impl TaskWirePeer {
         sender
             .try_send(Ok(revision_bookmark(decoded.generation, script.revision)))
             .expect("fixed Bookmark fits the original channel");
-        if !script.released {
+        if !script.released || script.stop_withheld {
             held.push(sender);
         }
         drop(state);
@@ -1963,6 +1971,7 @@ impl Loopback {
             root_data_gate: None,
             root_end_gate: None,
             release_gate: None,
+            stop_withheld: false,
             snapshot: None,
             scans: Arc::default(),
             root,
@@ -2087,6 +2096,14 @@ impl Loopback {
         state.applied.clear();
         state.subscribed.clear();
         state.held.clear();
+    }
+
+    /// The root finishes and its node closes, yet its stop never arrives.
+    pub(crate) fn withhold_single_root_stop(&self) {
+        let mut state = self.peer.state.lock().expect("peer state");
+        let script = state.single_root.as_mut().expect("root is declared");
+        assert!(!script.created);
+        script.stop_withheld = true;
     }
 
     /// Configure before Create. This withholds only terminal publications,

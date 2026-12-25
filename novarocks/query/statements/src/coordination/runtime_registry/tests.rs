@@ -154,14 +154,12 @@ fn start(actor: LogicalExecutionActorId) -> LogicalStart {
             effect: ExecutionEffect::None,
             output: LogicalOutputMode::CompletionOnly,
             finish: LogicalFinishBoundary::TaskCompletion,
-            retain_diagnostics: false,
             root_carrier: None,
             internal_plan: None,
         },
         budgets: LogicalBudgets {
             remote_cleanup_timeout: Duration::from_secs(1),
             observation: ObservationBudgets {
-                diagnostics: Duration::from_secs(1),
                 convergence: Duration::from_secs(1),
             },
         },

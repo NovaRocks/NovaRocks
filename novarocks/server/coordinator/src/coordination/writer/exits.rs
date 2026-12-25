@@ -23,12 +23,11 @@ use super::{
     splits::SplitSupply,
 };
 use crate::task_execution::{
-    activation::release::ReleaseInputs, diagnostics::ProfileJob,
-    subscription::read_record::ReaderExit,
+    activation::release::ReleaseInputs, subscription::read_record::ReaderExit,
 };
 use novarocks_attempt::{
     failure::{AttemptFailure, AttemptFailureSite, HostFailureKind, HostProjectedFailure},
-    input::{DiagnosticRead, DiagnosticReadFailure, DynamicFilterRead},
+    input::DynamicFilterRead,
 };
 use novarocks_coordination_types::{ExecutionFailureSite, QueryFailureReason};
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
@@ -85,6 +84,7 @@ impl Writer {
                     self.jobs.disposals -= 1;
                     after_result(exit)?;
                 }
+                JobKey::Diagnostics => self.collector_exit(exit),
             }
         }
         Ok(())
@@ -121,13 +121,20 @@ impl Writer {
         } else {
             self.missing_attempt(id, job.kind, panicked)?;
         }
-        if matches!(
-            job.kind,
-            AttemptJob::NodeInfo(..) | AttemptJob::TaskInfo(..)
-        ) {
-            self.fact(ExecutorFact::ActualExit { effect: id })?;
-        }
         Ok(())
+    }
+
+    /// Losing the collector costs observation only. Release concludes the
+    /// details that it leaves behind.
+    pub(in crate::coordination) fn collector_exit(&mut self, exit: Exit) {
+        self.jobs.collecting = false;
+        if let Err(error) = exit {
+            tracing::error!(
+                execution = ?self.activation.execution(),
+                %error,
+                "Final statistics collector ended abnormally"
+            );
+        }
     }
 
     fn missing_attempt(&mut self, id: AttemptActionId, kind: AttemptJob, panicked: bool) -> Result {
@@ -154,28 +161,6 @@ impl Writer {
                 task,
                 result: Err(failure),
             },
-            AttemptJob::NodeInfo(request, node_execution) => {
-                ExecutorFact::NodeExecutionInfoFinished {
-                    request,
-                    node_execution,
-                    result: Err(DiagnosticReadFailure::Failed(reference)),
-                }
-            }
-            AttemptJob::TaskInfo(request, task) => ExecutorFact::DiagnosticsFinished {
-                request,
-                task,
-                result: DiagnosticRead::Failed(reference),
-            },
-            AttemptJob::Profile => {
-                ProfileJob::report_failure(
-                    self.active().publications.observation(),
-                    &"the profile job ended without a result",
-                );
-                ExecutorFact::PublicationApplied {
-                    effect: id,
-                    result: Err(failure),
-                }
-            }
             AttemptJob::Reader(_) | AttemptJob::Send { .. } => unreachable!(),
         };
         self.fact(fact)
@@ -189,10 +174,6 @@ impl Writer {
             && !self.awaiting_release
         {
             self.awaiting_release = true;
-            let active = self.active();
-            active
-                .diagnostics
-                .detach_lifecycle(active.publications.observation());
             #[cfg(test)]
             self.slot.probe.stop_at(Fault::BeforeRelease);
             self.schedule_release(None)?;
@@ -207,6 +188,11 @@ impl Writer {
     ) -> Result {
         if !self.release.begin() {
             return Ok(());
+        }
+        // Every path to release passes here once, after the collector exited.
+        // No operator detail can arrive any more.
+        if let Some(details) = self.slot.details.get() {
+            details.close_operator_details(self.activation.execution());
         }
         let slot = self.slot.release.clone();
         let sender = self.inbox.sender.clone();
@@ -268,6 +254,6 @@ pub(in crate::coordination) fn job_failure(panicked: bool) -> ExecutionFailureIn
 
 impl Jobs {
     pub(in crate::coordination) fn attempt_exited(&self) -> bool {
-        self.attempt.is_empty() && self.split.is_empty() && self.disposals == 0
+        self.attempt.is_empty() && self.split.is_empty() && self.disposals == 0 && !self.collecting
     }
 }

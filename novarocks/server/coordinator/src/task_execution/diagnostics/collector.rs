@@ -73,7 +73,7 @@ use tokio::{
 pub(crate) enum CollectorInput {
     Counter(CounterObservation),
     Node(NodeFact),
-    /// The computation of an EXPLAIN ANALYZE was recorded as ready.
+    /// The computation was recorded as ready. Only a snapshot waits for it.
     Ready(ComputationReadyToken),
 }
 

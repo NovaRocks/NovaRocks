@@ -146,7 +146,6 @@ impl Rig {
             Arc::new(cell.writer_installer(&self.process)),
             cell.clone(),
             None,
-            false,
         ));
         let mut input = Some(
             b.client

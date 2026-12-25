@@ -4,6 +4,7 @@
 use super::fixtures::*;
 use super::*;
 use crate::coordination::writer::splits::SplitSupply;
+use crate::task_execution::profile_diagnostics::ProfileSplitDiagnostic;
 use crate::{
     coordination::jobs::{SplitJob, SplitJobKind},
     fixtures::splits::{ScriptedSource, Sent, Splits, owned_source},
@@ -34,10 +35,11 @@ use novarocks_execution_types::{
     TaskId, TaskIdentity, TaskState, UpdateTaskReceipt, descriptor::FragmentNodeId,
     operation::OperationResult,
 };
-use std::{num::NonZeroU64, sync::OnceLock, time::Duration};
-use tokio::task::JoinHandle;
-
-const PROFILE: PayloadRef = PayloadRef(NonZeroU64::new(50).unwrap());
+use std::{cell::RefCell, num::NonZeroU64, time::Duration};
+use tokio::{
+    sync::oneshot::{self, error::TryRecvError},
+    task::JoinHandle,
+};
 
 /// How many Tasks a stage has, and the scans each of them reads.
 pub(crate) type StageLayout<'a> = (usize, &'a [i32]);
@@ -129,7 +131,6 @@ impl Layout {
                 (edge, frozen)
             })
             .collect();
-        start.plan.split_profile = Some(PROFILE);
         Self {
             start,
             stages: tasks,
@@ -184,6 +185,12 @@ impl Layout {
 
 type PickJob = fn(&SplitJob) -> bool;
 
+/// The counters can be received only once, but a test may ask again.
+struct PublishedProfile {
+    reader: oneshot::Receiver<ProfileSplitDiagnostic>,
+    seen: Option<Option<SplitSourceProfile>>,
+}
+
 /// An update the core sent and no Worker answered yet.
 pub(super) struct Outstanding {
     pub(super) task: TaskIdentity,
@@ -221,7 +228,7 @@ pub(crate) struct Bench {
     core_moved: bool,
     seen: usize,
     versions: BTreeMap<TaskIdentity, u64>,
-    pub(super) profile: Arc<OnceLock<SplitSourceProfile>>,
+    profile: RefCell<PublishedProfile>,
 }
 
 impl Bench {
@@ -272,14 +279,8 @@ impl Bench {
     ) -> Self {
         let tasks = layout.stages.iter().flatten().copied();
         let by_key = tasks.map(|task| (layout.key(task), task)).collect();
-        let profile = Arc::default();
-        let splits = SplitSupply::prepare(
-            layout.execution(),
-            plan,
-            by_key,
-            &data,
-            (PROFILE, Arc::clone(&profile)),
-        );
+        let (publish, profile) = oneshot::channel();
+        let splits = SplitSupply::prepare(layout.execution(), plan, by_key, &data, Some(publish));
         let mut script = Script::with_silent_worker(
             layout.start,
             NonZeroU64::new(100).unwrap(),
@@ -309,7 +310,10 @@ impl Bench {
             core_moved: false,
             seen: 0,
             versions: BTreeMap::new(),
-            profile,
+            profile: RefCell::new(PublishedProfile {
+                reader: profile,
+                seen: None,
+            }),
         }
     }
 
@@ -694,10 +698,18 @@ impl Bench {
         self.jobs.split.is_empty() && self.jobs.disposals == 0 && self.running.is_empty()
     }
 
-    /// What was published once the assignment gave its slot away. `Some(None)`
-    /// means the counters were lost.
+    /// What was published once the assignment gave its sender away.
+    /// `Some(None)` means the counters were lost.
     pub(super) fn published(&self) -> Option<Option<SplitSourceProfile>> {
-        (Arc::strong_count(&self.profile) == 1).then(|| self.profile.get().copied())
+        let mut profile = self.profile.borrow_mut();
+        if profile.seen.is_none() {
+            profile.seen = match profile.reader.try_recv() {
+                Ok(ProfileSplitDiagnostic::Available(counters)) => Some(Some(counters)),
+                Ok(ProfileSplitDiagnostic::Missing(_)) | Err(TryRecvError::Closed) => Some(None),
+                Err(TryRecvError::Empty) => None,
+            };
+        }
+        profile.seen
     }
 
     pub(crate) fn is_published(&self) -> bool {

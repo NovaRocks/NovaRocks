@@ -198,8 +198,6 @@ pub enum WithdrawalOutcome {
 pub enum PublicationApplied {
     Counter,
     ProtocolBatch { published: bool },
-    TaskSummary,
-    Diagnostics,
     DevRootObservation,
 }
 
@@ -232,11 +230,8 @@ pub enum ExecutorFact {
     /// work/capture exits. Individual effect completion cannot author this.
     LocalConvergenceExited,
     /// The original graph's counter consumer has closed its observation window.
-    /// This signal does not decide execution, diagnostics or local work exit.
+    /// This signal does not decide execution or local work exit.
     CounterObservationClosed,
-    ActualExit {
-        effect: AttemptActionId,
-    },
     SubscriptionProgress(SubscriptionPhaseSnapshot),
     /// Authored by the original open job's actual exit, independently of
     /// stream closure and CloseSubscription's effect completion.
@@ -259,12 +254,6 @@ pub enum ExecutorFact {
     SplitAssignmentFailed {
         failure: AttemptFailure,
     },
-    /// Original profile availability, separate from protocol completion and
-    /// actual exit. The Source retains any selected rich record.
-    SplitProfile {
-        source: PayloadRef,
-        observation: crate::publication::SplitDiagnosticObservation,
-    },
     SplitSubmitted(crate::split_delivery::SplitSubmission),
     DynamicFiltersRead {
         request: AttemptRequestToken,
@@ -275,16 +264,6 @@ pub enum ExecutorFact {
         request: AttemptRequestToken,
         task: TaskIdentity,
         result: Result<(), AttemptFailure>,
-    },
-    NodeExecutionInfoFinished {
-        request: AttemptRequestToken,
-        node_execution: NodeExecutionRef,
-        result: Result<PayloadRef, DiagnosticReadFailure>,
-    },
-    DiagnosticsFinished {
-        request: AttemptRequestToken,
-        task: TaskIdentity,
-        result: DiagnosticRead,
     },
 }
 
@@ -339,43 +318,6 @@ pub enum DynamicFilterRead {
     },
     Unavailable(HostFailureRef),
     Refused(AttemptFailure),
-}
-
-/// Reference to the original Source's retained final-info allocation. It is
-/// scoped to this activation's actual read; copying it grants no access,
-/// capacity, disposal authority, or additional result/exit leg.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct FinalTaskInfoRef {
-    request: AttemptRequestToken,
-    task: TaskIdentity,
-}
-impl FinalTaskInfoRef {
-    pub const fn new(request: AttemptRequestToken, task: TaskIdentity) -> Self {
-        Self { request, task }
-    }
-    pub const fn request(self) -> AttemptRequestToken {
-        self.request
-    }
-    pub const fn task(self) -> TaskIdentity {
-        self.task
-    }
-}
-/// Only the exact returned address crosses into the pure Core. Operator
-/// statistics and their actual destructor remain in the original Source.
-#[derive(Clone, Copy, Debug)]
-pub struct FinalTaskInfoProjection {
-    pub reference: FinalTaskInfoRef,
-    pub key: novarocks_execution_types::FinalTaskInfoKey,
-}
-
-/// Diagnostics remain observations. Read failure never becomes query failure.
-/// The core closes its diagnostic snapshot before applying a reply at or after
-/// the original deadline, while the host continues to retain the actual job.
-#[derive(Clone, Debug)]
-pub enum DiagnosticRead {
-    Available(FinalTaskInfoProjection),
-    Unavailable(novarocks_execution_types::OperationOutcome),
-    Failed(HostFailureRef),
 }
 
 impl OperationReply {
@@ -463,10 +405,4 @@ impl OperationReply {
             OperationReplyResult::Worker(_) => None,
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum DiagnosticReadFailure {
-    Unavailable(novarocks_execution_types::OperationOutcome),
-    Failed(HostFailureRef),
 }

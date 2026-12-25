@@ -151,12 +151,6 @@ impl LogicalExecutionCore {
     }
     fn notify_convergence(&mut self) {
         let cancelled = self.cancellation.map(cancellation_decision);
-        let cut = self
-            .ready
-            .as_ref()
-            .and_then(InternalReady::accepted)
-            .map(|a| a.cut);
-        let retain_diagnostics = self.start.policy.retain_diagnostics;
         let may_begin = self.may_begin_closing();
         let attempt = &mut self.attempt;
         if !attempt.activated || attempt.closing.is_none() {
@@ -198,8 +192,6 @@ impl LogicalExecutionCore {
                 LogicalToAttemptBody::BeginConvergence {
                     mode,
                     remote_deadline,
-                    computation_ready: cut.filter(|c| c.activation == activation),
-                    retain_diagnostics,
                 },
             );
         }

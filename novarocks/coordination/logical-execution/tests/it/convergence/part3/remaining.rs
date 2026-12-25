@@ -64,7 +64,6 @@ fn local_exit(f: &mut Fixture, activation: AttemptActivationIdentity) {
         AttemptToLogicalBody::ConvergenceProgress {
             local_exited: true,
             closure: None,
-            lifecycle_runtime_filters: None,
         },
     );
 }

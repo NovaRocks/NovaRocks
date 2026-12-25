@@ -296,7 +296,6 @@ impl InternalReady {
             activation: current,
             root: record.root,
             cut: now,
-            diagnostic_deadline: now.saturating_add(self.budgets.diagnostics),
             convergence_deadline: now.saturating_add(self.budgets.convergence),
             end: proposal.end,
         };

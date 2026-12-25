@@ -19,7 +19,7 @@
 //!
 //! Design: ADR-0198 (docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md).
 
-use std::{future::Future, num::NonZeroUsize, pin::Pin, sync::Arc, time::Duration};
+use std::{future::Future, num::NonZeroUsize, pin::Pin, sync::Arc};
 
 use novarocks_coordination_types::{AttemptActivationIdentity, MonotonicInstant};
 use novarocks_execution_types::{ResultPacketSequence, TaskIdentity, root_result::RootResultEnd};
@@ -42,43 +42,12 @@ pub(crate) struct InternalConsumerSeal {
     pub(crate) plan: PlanSeal,
 }
 
-/// Independent nonrenewable observation budgets established at the computation cut.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ComputationObservationBudgets {
-    diagnostics: Duration,
-    convergence: Duration,
-}
-
-impl ComputationObservationBudgets {
-    pub const fn new(diagnostics: Duration, convergence: Duration) -> Self {
-        assert!(
-            !diagnostics.is_zero(),
-            "diagnostic observation budget must be nonzero"
-        );
-        assert!(
-            !convergence.is_zero(),
-            "convergence observation budget must be nonzero"
-        );
-        Self {
-            diagnostics,
-            convergence,
-        }
-    }
-}
-
-impl Default for ComputationObservationBudgets {
-    fn default() -> Self {
-        Self::new(Duration::from_secs(5), Duration::from_secs(5))
-    }
-}
-
 /// An accepted computation cut. It grants no publication or object-deletion right.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ComputationReadyToken {
     activation: AttemptActivationIdentity,
     root: TaskIdentity,
     cut: MonotonicInstant,
-    diagnostic_deadline: MonotonicInstant,
     convergence_deadline: MonotonicInstant,
     end: RootResultEnd,
 }
@@ -93,7 +62,6 @@ impl ComputationReadyToken {
             activation: cut.activation,
             root: cut.root,
             cut: cut.cut,
-            diagnostic_deadline: cut.diagnostic_deadline,
             convergence_deadline: cut.convergence_deadline,
             end: cut.end,
         }
@@ -107,9 +75,6 @@ impl ComputationReadyToken {
     }
     pub const fn cut(&self) -> MonotonicInstant {
         self.cut
-    }
-    pub const fn diagnostic_deadline(&self) -> MonotonicInstant {
-        self.diagnostic_deadline
     }
     pub const fn convergence_deadline(&self) -> MonotonicInstant {
         self.convergence_deadline

@@ -41,7 +41,6 @@ fn registry_close_shortens_the_existing_remote_bound_without_claiming_local_exit
     assert!(!f.core.facts().attempt().remote_tracking_ended);
     f.port(AttemptToLogicalBody::ConvergenceProgress {
         local_exited: false,
-        lifecycle_runtime_filters: None,
         closure: Some(RemoteClosure::TrackingEnded),
     });
     let attempt = f.core.facts().attempt();

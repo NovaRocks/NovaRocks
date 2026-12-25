@@ -342,7 +342,6 @@ fn foreign_source_cannot_mutate_or_release_original_consumer() {
 fn convergence_publishes_at_its_deadline_and_never_delays_ready() {
     let mut state = pending(false);
     let accepted = accept(&mut state);
-    assert_eq!(accepted.cut.diagnostic_deadline, now(120));
     assert_eq!(accepted.cut.convergence_deadline, now(190));
     let unknown = ConvergenceSnapshot {
         all_node_executions_closed: false,

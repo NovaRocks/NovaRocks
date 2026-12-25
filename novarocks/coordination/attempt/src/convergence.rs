@@ -63,6 +63,9 @@ impl RemoteConvergence {
     pub(crate) fn resolved(&self, p: Part) -> bool {
         self.evidence.contains_key(&p)
     }
+    pub(crate) fn never_established(&self, p: Part) -> bool {
+        matches!(self.evidence.get(&p), Some(Evidence::NeverEstablished))
+    }
     pub(crate) fn take_closure(&mut self, now: Time) -> Option<Arc<Closure>> {
         let end = self.end?;
         if self.reported {

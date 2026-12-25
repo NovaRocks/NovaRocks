@@ -15,14 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Per-request access to the resource exit, convergence and lifecycle snapshot.
+//! Per-request access to the resource exit and convergence.
 
-use crate::query_execution::lifecycle_diagnostics::{
-    CoordinatorLifecycleDiagnostics, RuntimeFilterTerminalRollupSnapshot,
-};
+use crate::query_execution::lifecycle_diagnostics::CoordinatorLifecycleDiagnostics;
 use novarocks_coordination_types::{
     AttemptActivationIdentity, ExecutionFailureInput, ExecutionFailureSite, QueryExecutionError,
-    QueryFailureReason, RuntimeFilterDiagnostic,
+    QueryFailureReason,
 };
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_query::{
@@ -52,13 +50,10 @@ struct ReadyConvergencePublished {
 struct ObservationState {
     registered_cut: Option<ComputationReadyToken>,
     convergence: Option<ReadyConvergencePublished>,
-    lifecycle: Option<RuntimeFilterTerminalRollupSnapshot>,
-    lifecycle_selection: Option<Arc<RuntimeFilterDiagnostic>>,
 }
 
 pub(crate) struct OriginalAttemptObservation {
-    activation: AttemptActivationIdentity,
-    observe_lifecycle: bool,
+    pub(crate) activation: AttemptActivationIdentity,
     state: Mutex<ObservationState>,
     changed: Notify,
 }
@@ -91,9 +86,8 @@ impl LogicalAttemptBindingCell {
     pub(crate) fn bind_writer_observation(
         &self,
         activation: AttemptActivationIdentity,
-        observe_lifecycle: bool,
     ) -> Arc<OriginalAttemptObservation> {
-        let row = OriginalAttemptObservation::new(activation, observe_lifecycle);
+        let row = OriginalAttemptObservation::new(activation);
         assert!(self.writer_observation.set(row.clone()).is_ok());
         row
     }
@@ -120,50 +114,15 @@ impl LogicalAttemptBindingCell {
 }
 
 impl OriginalAttemptObservation {
-    pub(crate) fn new(activation: AttemptActivationIdentity, observe_lifecycle: bool) -> Arc<Self> {
+    pub(crate) fn new(activation: AttemptActivationIdentity) -> Arc<Self> {
         Arc::new(Self {
             activation,
-            observe_lifecycle,
             state: Mutex::new(ObservationState {
                 registered_cut: None,
                 convergence: None,
-                lifecycle: None,
-                lifecycle_selection: None,
             }),
             changed: Notify::new(),
         })
-    }
-    pub(crate) fn activation(&self) -> AttemptActivationIdentity {
-        self.activation
-    }
-    pub(crate) fn observes_lifecycle(&self) -> bool {
-        self.observe_lifecycle
-    }
-    pub(crate) fn select_lifecycle(
-        &self,
-        lifecycle_runtime_filters: Option<Arc<RuntimeFilterDiagnostic>>,
-    ) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(selection) = lifecycle_runtime_filters {
-            assert!(
-                state
-                    .lifecycle_selection
-                    .as_ref()
-                    .is_none_or(|previous| Arc::ptr_eq(previous, &selection)),
-                "one original lifecycle selection"
-            );
-            state.lifecycle_selection = Some(selection);
-        }
-        drop(state);
-        self.changed.notify_waiters();
-    }
-
-    pub(crate) fn lifecycle_selection(&self) -> Option<Arc<RuntimeFilterDiagnostic>> {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .lifecycle_selection
-            .clone()
     }
     pub(crate) fn commit_registered_cut(
         &self,
@@ -201,14 +160,6 @@ impl OriginalAttemptObservation {
                     .ok_or_else(||binding_error("original computation publisher exited without registering its cut")),
             }
         }
-    }
-    pub(crate) fn store_lifecycle(&self, rollup: RuntimeFilterTerminalRollupSnapshot) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.lifecycle = Some(rollup);
-    }
-    pub(crate) fn take_lifecycle(&self) -> Option<RuntimeFilterTerminalRollupSnapshot> {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.lifecycle.take()
     }
 }
 
