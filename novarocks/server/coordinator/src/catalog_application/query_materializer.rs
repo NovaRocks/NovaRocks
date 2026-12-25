@@ -46,7 +46,7 @@ use crate::catalog_application::quoted_metadata_qualification::{
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::compiler::CatalogRelationMissingKind;
 use novarocks_sql::planning::catalog::{
-    IcebergMetadataTableProvider, PlannerTableProvider, ResolvedAnalyzerTable, TableLookupMode,
+    IcebergMetadataTableProvider, PlannerTableProvider, ResolvedAnalyzerTable,
 };
 
 mod relation;
@@ -169,20 +169,6 @@ pub trait QueryTableBindingLoader: Send + Sync {
         })
     }
 
-    fn prepare_relation(
-        &self,
-        _need: &novarocks_sql::compiler::CatalogRelationNeed,
-    ) -> CatalogResolutionResult<
-        crate::catalog_application::query_catalog::relation::ConnectorQueryRelationMaterialization,
-    > {
-        Err(CatalogResolutionError::from_connector(
-            novarocks_connector_types::ConnectorError::new(
-                novarocks_connector_types::ConnectorErrorKind::Unsupported,
-                "ordinary relation loader is not injected",
-            ),
-        ))
-    }
-
     fn prepare_relation_async<'a>(
         &'a self,
         _need: &'a novarocks_sql::compiler::CatalogRelationNeed,
@@ -295,7 +281,6 @@ pub struct CatalogServiceMaterializer<'a> {
     /// shared memory catalog: SQL can only observe their projected tokenized
     /// scan after this materializer has admitted the exact connector lease.
     query_local_overlays: HashMap<(String, String, String), QueryLocalTableOverlay>,
-    restrict_mv_data: bool,
     mv_storage_for_definition:
         Option<Arc<dyn novarocks_connector_api::connector::MvStorageObservationPort>>,
 }
@@ -380,11 +365,6 @@ impl QueryLocalTableOverlay {
 }
 
 impl<'a> CatalogServiceMaterializer<'a> {
-    pub(crate) fn with_mv_restriction(mut self, restricted: bool) -> Self {
-        self.restrict_mv_data = restricted;
-        self
-    }
-
     pub(crate) fn with_mv_storage_for_definition(
         mut self,
         storage: Arc<dyn novarocks_connector_api::connector::MvStorageObservationPort>,
@@ -418,7 +398,6 @@ impl<'a> CatalogServiceMaterializer<'a> {
             local_views: None,
             system_relations: None,
             catalog_application: None,
-            restrict_mv_data: false,
             mv_storage_for_definition: None,
             query_local_overlays: overlays
                 .into_iter()
@@ -448,17 +427,6 @@ impl<'a> CatalogServiceMaterializer<'a> {
     ) -> Self {
         self.catalog_application = catalog_application;
         self
-    }
-
-    pub(crate) fn observe_catalog_qualifications(
-        &self,
-        candidates: &[novarocks_connector_types::CatalogName],
-    ) -> Result<
-        novarocks_sql::compiler::CatalogQualifications,
-        novarocks_sql::compiler::SqlCompileError,
-    > {
-        self.bindings
-            .observe_catalog_qualifications(candidates, self.catalog_application)
     }
 
     fn require_catalog_admission(
@@ -518,10 +486,6 @@ impl<'a> CatalogServiceMaterializer<'a> {
             ));
         }
         Ok(())
-    }
-
-    pub(crate) fn seal_catalog_observations(&self) {
-        futures::executor::block_on(self.bindings.seal_catalog_observations());
     }
 
     /// Publish one application-resolved table only after its scan has been
@@ -1199,59 +1163,11 @@ impl IcebergMetadataTableProvider for CatalogServiceMaterializer<'_> {
     }
 }
 
-/// Builds the request-local SQL materializer behind the Coordinator-owned catalog
-/// admission gate.
-///
-/// Every analyzer entry point passes the state's application port: an external
-/// table can only be materialized while its catalog is `Ready` in this
-/// process, and there is no ungated variant to fall back to.
-pub fn build_catalog_service_connector<'a>(
-    current_catalog: Option<&'a str>,
-    catalog_service: &'a QueryCatalogService,
-    controls: &'a dyn ConnectorControlResolver,
-    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
-    _lookup_mode: TableLookupMode,
-    catalog_application: Option<&'a dyn novarocks_catalog::CatalogApplicationPort>,
-) -> CatalogServiceMaterializer<'a> {
-    build_catalog_service_connector_with_query_local_overlays(
-        current_catalog,
-        catalog_service,
-        controls,
-        connector_context,
-        _lookup_mode,
-        Vec::new(),
-        catalog_application,
-    )
-}
-
-/// Build the application catalog facade for one admitted query, optionally
-/// supplying generated relations that are scoped to that request. These
-/// overlays are projected into SQL binding tokens before analysis and never
-/// enter the shared local catalog.
-pub fn build_catalog_service_connector_with_query_local_overlays<'a>(
-    current_catalog: Option<&'a str>,
-    catalog_service: &'a QueryCatalogService,
-    controls: &'a dyn ConnectorControlResolver,
-    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
-    _lookup_mode: TableLookupMode,
-    overlays: Vec<QueryLocalTableOverlay>,
-    catalog_application: Option<&'a dyn novarocks_catalog::CatalogApplicationPort>,
-) -> CatalogServiceMaterializer<'a> {
-    let bindings = Arc::new(
-        QueryTableBindingStore::try_new()
-            .expect("query table binding scope allocation must not fail"),
-    );
-    build_catalog_service_connector_with_bindings_and_query_local_overlays(
-        current_catalog,
-        catalog_service,
-        controls,
-        connector_context,
-        bindings,
-        overlays,
-        catalog_application,
-    )
-}
-
+/// Build the application catalog facade over one statement's bindings,
+/// optionally supplying generated relations that are scoped to that request.
+/// These overlays are projected into SQL binding tokens before analysis and
+/// never enter the shared local catalog. An external table can only be
+/// materialized while its catalog is `Ready` in this process.
 pub fn build_catalog_service_connector_with_bindings_and_query_local_overlays<'a>(
     current_catalog: Option<&'a str>,
     catalog_service: &'a QueryCatalogService,

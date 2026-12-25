@@ -277,6 +277,8 @@ fn invoker_view_names_do_not_collapse_same_value_outputs() {
 struct ViewChain {
     views: Vec<SqlViewDefinition>,
     owners: Vec<novarocks_access_control::AccessSubject>,
+    /// Materialized views whose data serves the read under their public name.
+    available: Vec<&'static str>,
     metadata: PartitionsLookupCatalog,
 }
 
@@ -315,6 +317,24 @@ impl ViewChain {
     }
 
     fn analyze(&self, reader: &str) -> Vec<AccessRecord> {
+        self.analyze_sql(reader, "SELECT x FROM v")
+    }
+
+    fn analyze_definition(&self, subject: CheckSubject, sql: &str) -> Vec<AccessRecord> {
+        crate::analyzer::analyze_mv_definition(
+            &parse_query(sql).unwrap(),
+            self,
+            "db",
+            subject,
+            sql_catalog![Value, Aggregate],
+            crate::constant::test_constant_policy(),
+            &crate::compiler::SqlCompileControl::unbounded(),
+        )
+        .unwrap()
+        .take_access()
+    }
+
+    fn analyze_sql(&self, reader: &str, sql: &str) -> Vec<AccessRecord> {
         let settings = SqlSemanticSettings::default().with_statement_session(Some(
             StatementSessionEnvironment::new(
                 novarocks_access_control::AccessSubject::new(reader, vec!["submitted".into()])
@@ -324,7 +344,7 @@ impl ViewChain {
             ),
         ));
         let (_, _, mut factory) = crate::analyzer::analyze_with_function_catalog_and_sql_semantics(
-            &parse_query("SELECT x FROM v").unwrap(),
+            &parse_query(sql).unwrap(),
             self,
             "db",
             sql_catalog![Value, Aggregate],
@@ -350,6 +370,13 @@ impl PlannerTableProvider for ViewChain {
         database: &str,
         table: &str,
     ) -> Result<ResolvedAnalyzerTable, String> {
+        if self.available.contains(&table) {
+            let mut resolved = TestCatalog.resolve_table_for_analysis(catalog, database, "t1")?;
+            resolved.catalog.identity.table = table.into();
+            resolved.catalog.columns[0].name = "x".into();
+            resolved.planner.columns[0].name = "x".into();
+            return Ok(resolved);
+        }
         TestCatalog.resolve_table_for_analysis(catalog, database, table)
     }
 
@@ -469,4 +496,164 @@ fn derived_metadata_view_preserves_the_definers_check_context() {
         );
         assert_eq!(record.span, records[0].span);
     }
+}
+
+#[test]
+fn materialized_view_reads_use_the_identity_that_entered_each_definition() {
+    const BASE: &str = "SELECT k1 AS x FROM t1";
+    const FROM_V: &str = "SELECT x FROM v";
+    const FROM_DAILY: &str = "SELECT x FROM daily";
+    let ordinary = |user| CheckContext {
+        subject: CheckSubject::Owner(owner(user)),
+        delegated: false,
+    };
+    let delegated = |user| CheckContext {
+        subject: CheckSubject::Owner(owner(user)),
+        delegated: true,
+    };
+    let statement = CheckContext::default;
+    // A refresh starts as the materialized view's owner. Without one, alice
+    // reads the SQL as an ordinary query or a new view's definition. `daily`
+    // is either served from its data or expanded as a stored definition.
+    for (refresh_owner, sql, views, available, expected) in [
+        (
+            Some("etl"),
+            BASE,
+            vec![],
+            vec![],
+            vec![("t1", "k1", ordinary("etl"))],
+        ),
+        (
+            Some("etl"),
+            FROM_V,
+            vec![("v", Some("etl"), BASE)],
+            vec![],
+            vec![("v", "x", ordinary("etl")), ("t1", "k1", ordinary("etl"))],
+        ),
+        (
+            Some("etl"),
+            FROM_V,
+            vec![("v", Some("dana"), BASE)],
+            vec![],
+            vec![("v", "x", ordinary("etl")), ("t1", "k1", delegated("dana"))],
+        ),
+        (
+            Some("etl"),
+            FROM_V,
+            vec![("v", None, BASE)],
+            vec![],
+            vec![("v", "x", ordinary("etl")), ("t1", "k1", ordinary("etl"))],
+        ),
+        (
+            Some("carol"),
+            FROM_DAILY,
+            vec![],
+            vec!["daily"],
+            vec![("daily", "x", ordinary("carol"))],
+        ),
+        (
+            Some("carol"),
+            FROM_DAILY,
+            vec![("daily", Some("etl"), BASE)],
+            vec![],
+            vec![
+                ("daily", "x", ordinary("carol")),
+                ("t1", "k1", delegated("etl")),
+            ],
+        ),
+        (
+            None,
+            FROM_V,
+            vec![("v", Some("dana"), FROM_DAILY)],
+            vec!["daily"],
+            vec![("v", "x", statement()), ("daily", "x", delegated("dana"))],
+        ),
+        (
+            None,
+            FROM_V,
+            vec![
+                ("v", Some("dana"), FROM_DAILY),
+                ("daily", Some("etl"), BASE),
+            ],
+            vec![],
+            vec![
+                ("v", "x", statement()),
+                ("daily", "x", delegated("dana")),
+                ("t1", "k1", delegated("etl")),
+            ],
+        ),
+        (
+            None,
+            FROM_DAILY,
+            vec![],
+            vec!["daily"],
+            vec![("daily", "x", statement())],
+        ),
+        (
+            None,
+            FROM_DAILY,
+            vec![("daily", Some("etl"), BASE)],
+            vec![],
+            vec![("daily", "x", statement()), ("t1", "k1", delegated("etl"))],
+        ),
+    ] {
+        let mut chain = ViewChain {
+            available,
+            ..ViewChain::default()
+        };
+        for (name, user, body) in &views {
+            chain.add(name, *user, body);
+        }
+        let records = match refresh_owner {
+            Some(user) => chain.analyze_definition(CheckSubject::Owner(owner(user)), sql),
+            None => chain.analyze_sql("alice", sql),
+        };
+        let reads = records
+            .iter()
+            .map(|record| {
+                let read = record.relation().unwrap();
+                (
+                    read.relation.table.as_str(),
+                    read.columns.clone(),
+                    record.context.clone(),
+                )
+            })
+            .collect::<Vec<_>>();
+        let expected = expected
+            .into_iter()
+            .map(|(table, column, context)| (table, names(&[column]), context))
+            .collect::<Vec<_>>();
+        assert_eq!(reads, expected, "{refresh_owner:?} {sql} {views:?}");
+    }
+}
+
+#[test]
+fn materialized_view_creation_through_the_users_own_view_is_not_delegated() {
+    let submitted =
+        novarocks_access_control::AccessSubject::new("etl", vec!["submitted".into()]).unwrap();
+    let mut chain = ViewChain::default();
+    chain.add("v", Some("etl"), "SELECT k1 AS x FROM t1");
+    let contexts = |subject| {
+        chain
+            .analyze_definition(subject, "SELECT x FROM v")
+            .into_iter()
+            .map(|record| record.context)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        contexts(CheckSubject::Owner(submitted.clone())),
+        [
+            CheckContext {
+                subject: CheckSubject::Owner(submitted),
+                delegated: false,
+            },
+            CheckContext {
+                subject: CheckSubject::Owner(owner("etl")),
+                delegated: false,
+            },
+        ]
+    );
+    // Definition analysis has no session, so the default subject has no user
+    // name to compare with the view owner. Creation must name its user.
+    assert!(contexts(CheckSubject::Statement)[1].delegated);
 }

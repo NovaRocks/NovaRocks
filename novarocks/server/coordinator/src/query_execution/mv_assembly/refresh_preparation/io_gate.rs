@@ -43,6 +43,7 @@ use novarocks_connector_types::{ConnectorError, ConnectorTableIdentity};
 use novarocks_connector_types::{StatisticsEvidence, StatisticsMetricRequest};
 
 use super::captured_sources::CapturedRefreshSources;
+use super::definition_access::DefinitionAccess;
 /// Concrete inputs only. There is no callback or caller-supplied future.
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
 use crate::mv::domain::staged_create::{
@@ -59,6 +60,7 @@ use novarocks_mv::activity::MvActivityRegistration;
 use novarocks_mv::persistence::keyed_documents::{
     MvKeyedDocumentProjection, MvKeyedObservedCurrentDocuments,
 };
+use novarocks_sql::compiler::SqlCompileError;
 
 #[expect(
     clippy::large_enum_variant,
@@ -70,6 +72,22 @@ enum Request {
         documents: ConnectorDocumentStorage,
         request: KeyedDocumentObservationRequest,
         public: Arc<novarocks_connector_types::ConnectorCurrentView>,
+    },
+    CompleteViewOwners {
+        facts: Vec<novarocks_sql::compiler::CatalogRelationFact>,
+        groups: Arc<dyn novarocks_access_control::UserGroups>,
+        stop: novarocks_resource_api::stop::StopToken,
+    },
+    ResolveOwner {
+        owner: Arc<str>,
+        groups: Arc<dyn novarocks_access_control::UserGroups>,
+        stop: novarocks_resource_api::stop::StopToken,
+    },
+    CheckAccess {
+        records: Box<[novarocks_sql::compiler::AccessRecord]>,
+        access: novarocks_access_control::StatementAccess,
+        refresh_owner: Option<Arc<str>>,
+        stop: novarocks_resource_api::stop::StopToken,
     },
     PreparePartitionRemoval {
         documents: ConnectorDocumentStorage,
@@ -153,6 +171,9 @@ enum Request {
 enum Response {
     AwaitWorkers(Result<NonZeroU32, WorkerWaitError>),
     ObserveCurrent(Box<Result<MvKeyedObservedCurrentDocuments, MvApplicationError>>),
+    CompleteViewOwners(Result<Vec<novarocks_sql::compiler::CatalogRelationFact>, SqlCompileError>),
+    ResolveOwner(Result<novarocks_access_control::AccessSubject, SqlCompileError>),
+    CheckAccess(Result<(), SqlCompileError>),
     PreparePartitionRemoval(Result<ConnectorMvPartitionRemoval, ConnectorError>),
     ObserveAggregateState(
         Box<
@@ -302,6 +323,7 @@ activity:Option<MvActivityRegistration>,
         Mutex<Option<Result<novarocks_connector_api::connector::ConnectorViewPreparation, ConnectorError>>>,
     source_result: Mutex<Option<SourceReceiving>>,
     sources: Arc<CapturedRefreshSources>,
+    definition_access: Mutex<Option<DefinitionAccess>>,
     #[cfg(novarocks_dev_controls)]
     source_window_control: Option<SourceWindowControl>,
 }
@@ -321,8 +343,10 @@ impl Drop for Loan<'_> {
     }
 }
 impl MvRefreshPreparationIo {
-    pub(super) fn view_owners(&self) -> &novarocks_query::admitted_query_context::ViewOwners {
-        &self.services.view_owners
+    pub(super) fn definition_access(&self) -> std::sync::MutexGuard<'_, Option<DefinitionAccess>> {
+        self.definition_access
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     /// The original statement that this preparation belongs to.
@@ -373,6 +397,7 @@ impl MvRefreshPreparationIo {
             view_result: Mutex::new(None),
             source_result: Mutex::new(None),
             sources: Arc::new(CapturedRefreshSources::default()),
+            definition_access: Mutex::new(None),
             #[cfg(novarocks_dev_controls)]
             source_window_control: None,
         }
@@ -579,6 +604,55 @@ impl MvRefreshPreparationIo {
                         .await
                         .map_err(document_error);
                         Response::ObserveCurrent(Box::new(result))
+                    }
+                    Request::CompleteViewOwners {
+                        mut facts,
+                        groups,
+                        stop,
+                    } => Response::CompleteViewOwners(
+                        crate::query_execution::completion_facts::complete_view_owners(
+                            &mut facts,
+                            &services.view_owners,
+                            groups.as_ref(),
+                            &stop,
+                        )
+                        .await
+                        .map(|()| facts),
+                    ),
+                    Request::ResolveOwner {
+                        owner,
+                        groups,
+                        stop,
+                    } => Response::ResolveOwner(
+                        crate::query_execution::completion_facts::wait_for_access(
+                            &stop,
+                            novarocks_sql_parser::SYNTHETIC,
+                            services.view_owners.resolve(groups.as_ref(), &owner),
+                        )
+                        .await,
+                    ),
+                    Request::CheckAccess {
+                        records,
+                        access,
+                        refresh_owner,
+                        stop,
+                    } => {
+                        use crate::query_execution::completion_facts::{
+                            check_access_record, check_refresh_access_record,
+                        };
+                        let mut result = Ok(());
+                        for record in &records {
+                            result = match &refresh_owner {
+                                Some(owner) => {
+                                    check_refresh_access_record(&stop, &access, record, owner).await
+                                }
+                                None => check_access_record(&stop, &access, record).await,
+                            };
+                            if result.is_err() {
+                                break;
+                            }
+                        }
+                        Response::CheckAccess(result)
                     }
                     Request::PreparePartitionRemoval {
                         documents,
@@ -1016,6 +1090,65 @@ impl MvRefreshPreparationIo {
             State::Requested(_) => unreachable!(),
             State::Poisoned => panic!("MV I/O factory did not complete"),
         }
+    }
+
+    pub(super) async fn complete_view_owners(
+        &self,
+        facts: Vec<novarocks_sql::compiler::CatalogRelationFact>,
+        groups: Arc<dyn novarocks_access_control::UserGroups>,
+        stop: novarocks_resource_api::stop::StopToken,
+    ) -> Result<Vec<novarocks_sql::compiler::CatalogRelationFact>, SqlCompileError> {
+        let Response::CompleteViewOwners(result) = self
+            .exchange(Request::CompleteViewOwners {
+                facts,
+                groups,
+                stop,
+            })
+            .await
+        else {
+            panic!("MV view owner response changed kind")
+        };
+        result
+    }
+
+    pub(super) async fn resolve_owner(
+        &self,
+        owner: Arc<str>,
+        groups: Arc<dyn novarocks_access_control::UserGroups>,
+        stop: novarocks_resource_api::stop::StopToken,
+    ) -> Result<novarocks_access_control::AccessSubject, SqlCompileError> {
+        let Response::ResolveOwner(result) = self
+            .exchange(Request::ResolveOwner {
+                owner,
+                groups,
+                stop,
+            })
+            .await
+        else {
+            panic!("MV definition owner response changed kind")
+        };
+        result
+    }
+
+    pub(super) async fn check_access(
+        &self,
+        records: Box<[novarocks_sql::compiler::AccessRecord]>,
+        access: novarocks_access_control::StatementAccess,
+        refresh_owner: Option<Arc<str>>,
+        stop: novarocks_resource_api::stop::StopToken,
+    ) -> Result<(), SqlCompileError> {
+        let Response::CheckAccess(result) = self
+            .exchange(Request::CheckAccess {
+                records,
+                access,
+                refresh_owner,
+                stop,
+            })
+            .await
+        else {
+            panic!("MV definition access response changed kind")
+        };
+        result
     }
 
     pub(crate) async fn observe_current(

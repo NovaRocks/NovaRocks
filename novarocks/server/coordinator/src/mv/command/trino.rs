@@ -39,7 +39,7 @@ impl TrinoMvPropertyPreparation<'_> {
         statement: TrinoCreateMaterializedView,
         policy: novarocks_query::sql::trino_admission::TrinoMvPolicy,
     ) -> Result<MvCreateStatement, QueryServiceError> {
-        let (_, target, binding) = self.target(&statement.name)?;
+        let (target, binding) = self.target(&statement.name)?;
         let storage = self.evaluate(&statement.properties, DdlPropertyEvaluationMode::Create)?;
         let properties = storage
             .into_iter()
@@ -72,7 +72,7 @@ impl TrinoMvPropertyPreparation<'_> {
         properties: novarocks_sql_parser::ast::AstVec<StatementProperty>,
     ) -> Result<(novarocks_sql::planning::mv::SqlMvTarget, MvAlterStatement), QueryServiceError>
     {
-        let (name_parts, target, owner) = self.target(&name)?;
+        let (target, owner) = self.target(&name)?;
         let storage = self.evaluate(&properties, DdlPropertyEvaluationMode::Alter)?;
         let action = MvAlterAction::Storage {
             owner,
@@ -83,15 +83,14 @@ impl TrinoMvPropertyPreparation<'_> {
             database: target.namespace,
             name: target.table,
         };
-        Ok((target, MvAlterStatement { name_parts, action }))
+        Ok((target, MvAlterStatement { action }))
     }
 
     fn target(
         &self,
         name: &ObjectName,
-    ) -> Result<(Vec<String>, IcebergMvTarget, LocalConnectorBindingKey), QueryServiceError> {
-        let (parts, target) =
-            resolve_trino_target(name, self.current_catalog, self.current_database)?;
+    ) -> Result<(IcebergMvTarget, LocalConnectorBindingKey), QueryServiceError> {
+        let (_, target) = resolve_trino_target(name, self.current_catalog, self.current_database)?;
         let binding = self.planning.binding();
         if binding.descriptor().catalog_name.as_str() != target.catalog {
             return Err(invariant(
@@ -109,7 +108,7 @@ impl TrinoMvPropertyPreparation<'_> {
             catalog_name: binding.descriptor().catalog_name.clone(),
             incarnation: binding.incarnation(),
         };
-        Ok((parts, target, owner))
+        Ok((target, owner))
     }
 
     fn evaluate(

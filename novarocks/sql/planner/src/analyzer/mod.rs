@@ -207,22 +207,30 @@ impl AdmittedMvDefinition {
     ) {
         (self.0, self.1, self.2, self.3)
     }
+
+    pub(crate) fn take_access(&mut self) -> Vec<access_columns::AccessRecord> {
+        self.2.access.take()
+    }
 }
 
 /// Analyze the defining query of a materialized view with its binding diagnostics.
+/// Reads outside view bodies are recorded for `subject`.
 pub(crate) fn analyze_mv_definition(
     query: &ast::Query,
     catalog: &dyn PlannerTableProvider,
     current_database: &str,
+    subject: access_columns::CheckSubject,
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     constant_policy: novarocks_functions::ConstantValidation,
     control: &crate::compiler::SqlCompileControl,
 ) -> Result<AdmittedMvDefinition, AnalyzeError> {
+    let mut factory = crate::column_id::ColumnRefFactory::new();
+    factory.access = Box::new(access_columns::AccessColumns::starting_as(subject));
     analyze_mv_definition_with_factory(
         query,
         catalog,
         current_database,
-        crate::column_id::ColumnRefFactory::new(),
+        factory,
         function_catalog,
         constant_policy,
         control,

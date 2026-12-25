@@ -33,5 +33,46 @@ hidden_backing_tables
 
 -- query 14
 -- types	bigint
+id
+1
+2
+
+-- query 22
+-- types	bigint
+id
+1
+2
+
+-- query 23
+-- types	varchar(7)	varchar(0)	varchar(0)	varchar(0)	varchar(6)	integer	boolean
+Column Name	Catalog	Schema	Table	Type	Type Size	Aliased
+next_id	""	""	""	bigint	8	true
+
+-- query 25
+-- types	bigint
+id
+1
+2
+3
+
+-- query 26
+-- types	varchar(7)	varchar(0)	varchar(0)	varchar(0)	varchar(6)	integer	boolean
+Column Name	Catalog	Schema	Table	Type	Type Size	Aliased
+next_id	""	""	""	bigint	8	true
+
+-- query 28
+-- types	varchar(7)	varchar(0)	varchar(0)	varchar(0)	varchar(6)	integer	boolean
+Column Name	Catalog	Schema	Table	Type	Type Size	Aliased
+next_id	""	""	""	bigint	8	true
+
+-- query 31
+-- types	varchar
+table_name
+lifecycle_expanded_view
+lifecycle_stored_view
+lifecycle_strict_view
+
+-- query 33
+-- types	bigint
 public_views
 0

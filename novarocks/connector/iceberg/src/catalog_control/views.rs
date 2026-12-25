@@ -557,11 +557,12 @@ use novarocks_connector_types::{
     ConnectorObjectKind, ConnectorViewDialect, ConnectorViewIdentity, ConnectorViewMetadataValue,
 };
 
+/// A materialized view without an owner also reads as `Invoker`. It has no
+/// invoker mode: its consumers decide what a missing owner allows.
 pub(super) fn execution_mode(metadata: &ViewMetadata) -> ViewExecutionMode {
-    if metadata.current_version().storage_table().is_none()
-        && let Some(owner) = metadata
-            .properties()
-            .get(crate::catalog::view_request::RUN_AS_OWNER)
+    if let Some(owner) = metadata
+        .properties()
+        .get(crate::catalog::view_request::RUN_AS_OWNER)
     {
         ViewExecutionMode::Definer {
             owner: owner.as_str().into(),
@@ -2073,32 +2074,28 @@ mod declaration_tests {
     }
 
     #[test]
-    fn ordinary_view_owner_is_literal_and_does_not_change_the_definition_version() {
-        let mut document =
-            metadata_json(prepared(FunctionValueType::new(DataType::Int32, true)), 1);
-        let original = load(&decode_test_metadata(document.clone())).unwrap();
-        assert_eq!(original.execution_mode, ViewExecutionMode::Invoker);
-        for owner in ["", "  ", " MixedCase "] {
-            document["properties"]["trino.run-as-owner"] = owner.into();
-            let observed = load(&decode_test_metadata(document.clone())).unwrap();
-            assert_eq!(
-                observed.execution_mode,
-                ViewExecutionMode::Definer {
-                    owner: owner.into()
-                }
-            );
-            assert_eq!(observed.iceberg_version, original.iceberg_version);
-            assert_eq!(observed.version, original.version);
-            assert_eq!(observed.definition, original.definition);
-        }
-        document["versions"][0]["storage-table"] =
+    fn view_owner_is_literal_and_does_not_change_the_definition_version() {
+        let ordinary = metadata_json(prepared(FunctionValueType::new(DataType::Int32, true)), 1);
+        let mut materialized = ordinary.clone();
+        materialized["versions"][0]["storage-table"] =
             serde_json::json!({"namespace":["db"],"name":"storage"});
-        assert_eq!(
-            load(&decode_test_metadata(document))
-                .unwrap()
-                .execution_mode,
-            ViewExecutionMode::Invoker
-        );
+        for mut document in [ordinary, materialized] {
+            let original = load(&decode_test_metadata(document.clone())).unwrap();
+            assert_eq!(original.execution_mode, ViewExecutionMode::Invoker);
+            for owner in ["", "  ", " MixedCase "] {
+                document["properties"]["trino.run-as-owner"] = owner.into();
+                let observed = load(&decode_test_metadata(document.clone())).unwrap();
+                assert_eq!(
+                    observed.execution_mode,
+                    ViewExecutionMode::Definer {
+                        owner: owner.into()
+                    }
+                );
+                assert_eq!(observed.iceberg_version, original.iceberg_version);
+                assert_eq!(observed.version, original.version);
+                assert_eq!(observed.definition, original.definition);
+            }
+        }
     }
 
     #[test]

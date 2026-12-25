@@ -50,7 +50,6 @@ pub(crate) struct MvRepartitionFields {
 /// Coordinator-owned request for altering one admitted materialized view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MvAlterStatement {
-    pub name_parts: Vec<String>,
     pub action: MvAlterAction,
 }
 

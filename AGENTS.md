@@ -293,6 +293,8 @@ SQL client
   经 `novarocks/query/statements/src/admitted_query_context.rs::ViewOwners::resolve` 按语句取得所有者当前组，
   同名读者也沿此路径。表函数参数与 `check_access_record` 共用检查身份，普通表达式沿用读者。
   见 [ADR-0369](docs/adr/ADR-0369-authorize-view-bodies-in-their-execution-context.md)。
+  物化视图的每次刷新分析都在 `query_execution/mv_assembly/refresh_preparation/definition_access.rs`
+  按所有者检查，存储结果可用的读取只检查读者。见 [ADR-0398](docs/adr/ADR-0398-compute-materialized-views-as-their-owners.md)。
 
 - `novarocks/sql/planner/src/optimizer/**`
   Logical/physical optimization: `rewrite/rules/**` and `cascades_rules/**` for
@@ -453,7 +455,7 @@ SQL client
   `CreateTaskRequest` 分开携带共享物理包与逐 Task 部署。接管与安装分别观察。
   `novarocks/execution/worker/src/worker_task_execution/catalog_authority.rs` 在 Provider I/O 前核对实际编译出的目录子集。
   `novarocks/server/coordinator/src/coordination/writer/splits.rs` 持有分配状态，每个源同时最多一个作业。
-  `novarocks/server/coordinator/src/query_execution/split_assignment/source.rs` 在作业里取批、量长度，关好源再交末批，见 [ADR-0398](docs/adr/ADR-0398-let-the-execution-writer-own-split-assignment.md)。
+  `novarocks/server/coordinator/src/query_execution/split_assignment/source.rs` 在作业里取批、量长度，关好源再交末批，见 [ADR-0399](docs/adr/ADR-0399-let-the-execution-writer-own-split-assignment.md)。
   同目录 `scheduler.rs` 按未取走的权重选址，各目标独立投递与封口，见 [ADR-0390](docs/adr/ADR-0390-place-splits-by-outstanding-weight-and-seal-targets-independently.md)。
   `novarocks/execution/kernel/src/connector/scan_queue.rs` 以入队前缀、封口和需求回答重放。
   `novarocks/coordination/attempt/src/port_projection.rs` 的 `worker_closure` 核对节点关闭回执。

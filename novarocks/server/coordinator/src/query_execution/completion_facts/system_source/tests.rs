@@ -274,7 +274,7 @@ async fn show_entry_checks_the_admitted_user_before_discovery_and_filters_catalo
     let mut owners = fixture.owners.clone();
     owners.connector_control = Arc::new(
         ConnectorControlHost::new()
-            .with_system_policies(vec![policy.clone()], false)
+            .with_system_policies(vec![policy.clone()])
             .unwrap(),
     );
     let catalogs = session_catalog_resolver(SessionCatalogPorts::new(

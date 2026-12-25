@@ -23,8 +23,9 @@ use crate::api::{CommandError, StatementExternalEffectDisposition};
 use crate::persisted_query_definition::{PersistedQueryDefinition, PersistedQueryDialect};
 use crate::view::ViewCommand;
 use crate::view::{
-    CreateExternalViewRequest, ResolvedExternalView, ViewColumnDefinition, ViewEngine, ViewObject,
-    ViewObservation, ViewRequestContext, ViewService, ViewStatementResult, ViewTarget,
+    CreateExternalViewRequest, PendingViewCreation, PreparedViewCreation, ResolvedExternalView,
+    ViewColumnDefinition, ViewEngine, ViewObject, ViewObservation, ViewRequestContext, ViewService,
+    ViewStatementResult, ViewTarget,
 };
 use crate::view_service::QueryViewService;
 use novarocks_connector_api::connector::{
@@ -181,48 +182,56 @@ impl ViewEngine for FakeViewEngine {
 
     fn analyze_view_definition(
         &self,
-        request: crate::view::ViewDefinitionAnalysisRequest<'_>,
-        _context: &ConnectorRequestContext,
+        preparation: novarocks_sql::compiler::SqlCapturedCatalogPreparation,
+        _statement_session: Option<&novarocks_sql::sql_mode::StatementSessionEnvironment>,
     ) -> Result<crate::view::ViewAnalysis, novarocks_sql::compiler::SqlCompileError> {
         *self.analyzed_count.lock().unwrap() += 1;
         if self.analyze_local_sql {
-            return declarations::analyze_local_definition(request)
+            return declarations::analyze_local_definition(preparation)
                 .map(|columns| (columns, vec![]));
         }
-        let width = match request.query.body.as_ref() {
-            SetExpr::Select(select) => select.projection.len(),
-            _ => 1,
-        };
         Ok((
-            (0..width)
-                .map(|index| ViewColumnDefinition {
-                    name: format!("c{}", index + 1).into(),
-                    value_type: novarocks_scalar_types::FunctionValueType::new(
-                        arrow::datatypes::DataType::Int64,
-                        true,
-                    ),
-                })
-                .collect(),
+            vec![ViewColumnDefinition {
+                name: "c1".into(),
+                value_type: novarocks_scalar_types::FunctionValueType::new(
+                    arrow::datatypes::DataType::Int64,
+                    true,
+                ),
+            }],
             vec![],
         ))
     }
 }
 
+/// Run the steps between admission and publication: resolve the definition
+/// against the snapshot the creation captured, then analyze it.
+fn analyze_create(
+    service: &QueryViewService,
+    engine: &FakeViewEngine,
+    pending: PendingViewCreation,
+) -> Result<PreparedViewCreation, CommandError> {
+    let preparation = if engine.analyze_local_sql {
+        declarations::resolve_local_definition(&pending)?
+    } else {
+        pending.capture_definition(
+            novarocks_sql::compiler::SqlCompileControl::unbounded(),
+            Default::default(),
+        )?
+    };
+    service.analyze_create(engine, pending, preparation, None)
+}
+
 fn execute_view(
     service: &QueryViewService,
-    engine: &dyn ViewEngine,
+    engine: &FakeViewEngine,
     source: &str,
     command: ViewCommand<'_>,
     context: ViewRequestContext<'_>,
 ) -> Result<ViewStatementResult, CommandError> {
     match service.execute_command(engine, command, context)? {
-        ViewStatementResult::PreparedCreate(prepared) => {
-            service.publish_create(
-                engine,
-                *prepared,
-                source,
-                context.connector_context.unwrap(),
-            )?;
+        ViewStatementResult::PendingCreate(pending) => {
+            let prepared = analyze_create(service, engine, *pending)?;
+            service.publish_create(engine, prepared, source, context.connector_context.unwrap())?;
             Ok(ViewStatementResult::Ok)
         }
         other => Ok(other),
@@ -245,7 +254,6 @@ fn context<'a>(catalog: Option<&'a str>, database: &'a str) -> ViewRequestContex
     ViewRequestContext {
         current_catalog: catalog,
         current_database: database,
-        statement_session: None,
         connector_context: Some(connector_context()),
     }
 }

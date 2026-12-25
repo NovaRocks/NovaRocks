@@ -33,7 +33,7 @@ use novarocks_query::{
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
 };
-use novarocks_sql::planning::mv::SqlMvTarget;
+use novarocks_sql::{analyze_error::AnalyzeError, planning::mv::SqlMvTarget};
 use source::{ControlSource, Phase, PhaseObligation};
 use std::{
     sync::Arc,
@@ -52,6 +52,12 @@ pub(crate) enum PublicMvDdl {
     CommentColumn {
         column: Arc<str>,
         value: Option<Arc<str>>,
+    },
+    SetOwner {
+        /// The requested user, or its refusal. The refusal is reported only
+        /// after the target is known to be a materialized view.
+        owner: Result<Arc<str>, Box<AnalyzeError>>,
+        span: novarocks_sql_parser::Span,
     },
 }
 

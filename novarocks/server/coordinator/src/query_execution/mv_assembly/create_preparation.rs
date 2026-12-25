@@ -185,24 +185,41 @@ async fn prepare_create_inner(
         io,
     )
     .await?;
+    // The caller becomes the owner. An MV definition has no session user, so the
+    // analyzer needs the explicit identity to recognize the caller's own views.
+    let owner = crate::query_execution::completion_facts::caller_access(
+        &input.context,
+        input.ports.connector_control_host().access_control(),
+    )?
+    .subject;
     let mut analysis =
         crate::mv::domain::analysis_adapter::analyze_mv_select_with_captured_catalog(
             input.current_catalog.as_deref(),
             &captured.catalog,
             &input.current_database,
             &canonical,
+            novarocks_sql::compiler::CheckSubject::Owner(owner.clone()),
             input.ports.function_catalog().as_ref(),
             input.ports.sealed_functions().clone(),
             input.ports.constant_policy(),
             control.clone(),
         )?;
+    io.check_definition_access(&input.ports, &analysis.access, None, &input.context)
+        .await?;
     let persistence = analysis
         .refresh_input
         .create_persistence_facts()
         .map_err(novarocks_sql::compiler::SqlCompileError::from)?;
     let public = Arc::new(
         names
-            .prepare_definition(&lease, &input, &persistence, replacement.as_ref(), io)
+            .prepare_definition(
+                &lease,
+                &input,
+                &persistence,
+                owner.user(),
+                replacement.as_ref(),
+                io,
+            )
             .await?,
     );
     let nested = captured.bindings.mv_nested_view_reads();
@@ -337,6 +354,7 @@ impl NamedCreate {
         planning: &ConnectorControlPlanningPin,
         input: &MvCreatePreparationInput,
         persistence: &novarocks_sql::planning::mv::SqlMvCreatePersistenceFacts,
+        owner: &Arc<str>,
         replacement: Option<&ObservedMvReplacement>,
         io: &MvRefreshPreparationIo,
     ) -> Result<PreparedMvPublicDefinition, ConnectorError> {
@@ -364,6 +382,7 @@ impl NamedCreate {
                 planning,
                 &replacement.public,
                 definition,
+                owner.clone(),
                 comment,
                 input.statement.policy,
                 input.context.clone(),
@@ -376,6 +395,7 @@ impl NamedCreate {
             self.view,
             self.storage,
             definition,
+            owner.clone(),
             comment,
             input.statement.policy,
             &input.context,

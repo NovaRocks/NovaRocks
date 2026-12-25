@@ -944,6 +944,7 @@ fn resolved_sketch_input(
         query,
         catalog,
         "db",
+        crate::compiler::CheckSubject::Statement,
         sql_catalog![Collection, Value, Mv, Aggregate],
         crate::constant::test_constant_policy(),
         control,

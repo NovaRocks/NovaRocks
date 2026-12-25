@@ -33,7 +33,6 @@ pub(crate) type CatalogPolicies = BTreeMap<CatalogHandle, Arc<dyn ConnectorAcces
 pub(crate) struct CoordinatorPolicies {
     pub systems: Vec<Arc<dyn SystemAccessControl>>,
     pub catalogs: CatalogPolicies,
-    pub restrictive: bool,
 }
 
 struct RoleReader {
@@ -147,7 +146,6 @@ impl RuleServices {
         role: RoleConfig,
     ) -> Result<(RoleConfig, CoordinatorPolicies)> {
         let (reader, systems) = self.systems(&role).await?;
-        let mut restrictive = role.http.access_control.iter().any(|p| p.restrictive());
         let mut catalogs = CatalogPolicies::new();
         if let PreparedCatalogDeployment::Static(entries) =
             role.config.require_prepared_catalogs()?
@@ -160,7 +158,6 @@ impl RuleServices {
                     .access_control
                     .as_ref()
                     .context("Missing coordinator Iceberg access control declaration")?;
-                restrictive |= policy.restrictive();
                 let loaded = policy
                     .load(reader.clone())
                     .await
@@ -174,14 +171,7 @@ impl RuleServices {
                 catalogs.insert(iceberg.handle.clone(), loaded);
             }
         }
-        Ok((
-            role,
-            CoordinatorPolicies {
-                systems,
-                catalogs,
-                restrictive,
-            },
-        ))
+        Ok((role, CoordinatorPolicies { systems, catalogs }))
     }
 
     pub async fn worker(&mut self, mut role: RoleConfig) -> Result<RoleConfig> {

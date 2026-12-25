@@ -723,8 +723,8 @@ mod tests {
         use novarocks_functions::{FunctionValueType, testkit};
         use novarocks_sql::{
             compiler::{
-                SqlCompileControl, SqlMvRefreshAnalysisContext, SqlPlannerTableSnapshot,
-                analyze_mv_refresh_input,
+                CheckSubject, SqlCompileControl, SqlMvRefreshAnalysisContext,
+                SqlPlannerTableSnapshot, analyze_mv_refresh_input,
             },
             mv_aggregate_layout::MvAggregateVisibleColumn,
             planning::catalog::{PlannerMemoryCatalog, register_test_connector_read_table},
@@ -750,8 +750,10 @@ mod tests {
             sealed_functions: functions.clone(),
             constant_policy: novarocks_sql_testkit::sql_fixture_constant_policy(),
             control: SqlCompileControl::unbounded(),
+            subject: CheckSubject::Statement,
         })
-        .unwrap();
+        .unwrap()
+        .refresh_input;
         let sql = input.create_persistence_facts().unwrap();
         let [star, value] = sql.aggregates() else {
             panic!("two COUNT calls")

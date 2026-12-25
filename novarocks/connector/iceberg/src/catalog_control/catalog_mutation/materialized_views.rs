@@ -95,7 +95,9 @@ async fn check_capability(
                 "Iceberg catalog does not declare view storage-table writes",
             )
         }
-        Mutation::PatchProperties { .. } | Mutation::SetColumnComment { .. } => {
+        Mutation::SetOwner { .. }
+        | Mutation::PatchProperties { .. }
+        | Mutation::SetColumnComment { .. } => {
             require_capability(commit, "Iceberg catalog does not support committing views")
         }
         Mutation::Drop { .. } | Mutation::CompensateCreate { .. } => {
@@ -163,17 +165,19 @@ fn replacement(
         definition,
         properties,
         storage_table,
+        owner,
         ..
     } = operation
     else {
         return Err(invalid("materialized view replacement requires a replace intent").into());
     };
-    let (definition, properties) = super::super::views::prepare_definition(
+    let (definition, mut properties) = super::super::views::prepare_definition(
         definition,
         None,
         &view_properties(properties)?,
         &request.context,
     )?;
+    properties.insert(RUN_AS_OWNER.to_owned(), owner.to_string());
     let storage = view_request::owned_storage_table(storage_table).map_err(PreparationFailure)?;
     let columns = current::declaration_columns(&definition.schema, &request.context)?;
     let validated = ValidatedViewReplace::validate_materialized(
@@ -273,6 +277,7 @@ async fn prepare(
         definition,
         storage_table,
         properties,
+        owner,
         policy,
         ..
     } = operation
@@ -302,12 +307,13 @@ async fn prepare(
                 }
             }
         }
-        let (definition, properties) = super::super::views::prepare_definition(
+        let (definition, mut properties) = super::super::views::prepare_definition(
             definition,
             None,
             &view_properties(properties)?,
             context,
         )?;
+        properties.insert(RUN_AS_OWNER.to_owned(), owner.to_string());
         let storage =
             view_request::owned_storage_table(storage_table).map_err(PreparationFailure)?;
         let creation = view_request::ViewCreate::validate(
@@ -382,6 +388,11 @@ async fn prepare(
                 &validated.with_write_marker(operation_id),
             ))
         }
+        Mutation::SetOwner { owner, .. } => super::view_authorization::owner_update(
+            crate::catalog::delegate::table_ident(&catalog_name(view))?,
+            &loaded,
+            owner,
+        ),
         Mutation::PatchProperties { changes, .. } => {
             let keys = changes
                 .iter()

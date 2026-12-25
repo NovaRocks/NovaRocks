@@ -102,7 +102,6 @@ pub(super) struct QueryActionInputs {
     pub(super) window: ResultWindowAlias,
     pub(super) parameters: Option<Arc<SqlPreparedParameters>>,
     pub(super) planning_cpu: Option<Arc<CoordinatorPlanningCpuSource>>,
-    pub(super) principal: Option<Arc<str>>,
     pub(super) timing: Option<ClientQueryTiming>,
     pub(super) statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     #[cfg(novarocks_dev_controls)]
@@ -127,7 +126,6 @@ struct ScopedQueryAction {
     source: TrinoStatementSource,
     planning_cpu: Arc<CoordinatorPlanningCpuSource>,
     action: Option<Box<dyn GovernedStatementAction>>,
-    principal: Arc<str>,
     statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     #[cfg(novarocks_dev_controls)]
     observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
@@ -205,7 +203,6 @@ impl GovernedStatementAction for ScopedQueryAction {
                 window,
                 parameters: prepared.parameters,
                 planning_cpu: Some(Arc::clone(&self.planning_cpu)),
-                principal: Some(Arc::clone(&self.principal)),
                 timing: owner.client_query_timing(),
                 statement_time: self.statement_time,
                 #[cfg(novarocks_dev_controls)]
@@ -371,7 +368,6 @@ impl CoordinatorQuerySession {
             source: statement_source,
             planning_cpu,
             action: None,
-            principal: Arc::clone(&self.principal),
             statement_time,
             #[cfg(novarocks_dev_controls)]
             observation,

@@ -108,7 +108,7 @@ ALTER TABLE IF EXISTS reject_ice.reject_ns.t ALTER COLUMN id DROP NOT NULL;
 
 -- query 23
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
-ALTER MATERIALIZED VIEW reject_ice.reject_ns.mv SET AUTHORIZATION ROLE reader;
+ALTER TABLE reject_ice.reject_ns.t SET AUTHORIZATION ROLE reader;
 
 -- query 24
 -- @expect_trino_error=INVALID_GRACE_PERIOD,USER_ERROR

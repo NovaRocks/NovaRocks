@@ -426,7 +426,7 @@ impl CoordinatorQueryCompiler {
             )),
         )
         .with_runtime_metadata(self.runtime_metadata.clone())
-        .with_mv_view_functions(Arc::clone(&self.functions), self.constant_policy, None);
+        .with_mv_view_functions(Arc::clone(&self.functions), self.constant_policy);
         #[cfg(test)]
         let owners = {
             let mut observed = owners;

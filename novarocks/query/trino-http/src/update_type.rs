@@ -57,7 +57,7 @@ pub(crate) fn update_type(kind: StatementKind) -> Option<&'static str> {
         RenameMaterializedView => "RENAME MATERIALIZED VIEW",
         RefreshMaterializedView => "REFRESH MATERIALIZED VIEW",
         CreateView => "CREATE VIEW",
-        SetViewAuthorization => "SET AUTHORIZATION",
+        SetViewAuthorization | SetMaterializedViewAuthorization => "SET AUTHORIZATION",
         DropView => "DROP VIEW",
         Insert => "INSERT",
         Delete => "DELETE",

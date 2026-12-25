@@ -242,9 +242,6 @@ pub(crate) fn prepare(
     execution: QueryExecutionContext,
     family: novarocks_result_types::ClientPresentationFamily,
 ) -> Result<Box<dyn GovernedStatementAction>, CommandError> {
-    crate::mv::domain::iceberg_guard::check_mv_data_operation(
-        request.ports.connector_control_host(),
-    )?;
     let capacity = execution.result_capacity().ok_or_else(|| {
         CommandError::new(
             CommandErrorKind::Failed,
@@ -670,4 +667,4 @@ impl GovernedStatementResidual for Residual {
 
 #[cfg(test)]
 #[path = "mv_read_action/tests.rs"]
-mod tests;
+pub(crate) mod tests;

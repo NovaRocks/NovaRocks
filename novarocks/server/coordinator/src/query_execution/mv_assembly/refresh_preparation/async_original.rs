@@ -437,14 +437,22 @@ pub(super) async fn capture_catalog_with_source_history(
             };
             facts.push(fact);
         }
-        crate::query_execution::completion_facts::complete_view_owners(
-            &mut facts,
-            io.view_owners(),
-            input.ports.connector_control_host().user_groups().as_ref(),
-            input.context.stop(),
-        )
-        .await
-        .map_err(MvApplicationError::from_compile)?;
+        // Most definitions read no DEFINER view and need no owner lookup.
+        if facts.iter().any(|fact| {
+            matches!(
+                fact.outcome(),
+                novarocks_sql::compiler::CatalogRelationOutcome::View(_)
+            )
+        }) {
+            facts = io
+                .complete_view_owners(
+                    facts,
+                    input.ports.connector_control_host().user_groups(),
+                    input.context.stop().clone(),
+                )
+                .await
+                .map_err(super::definition_access::access_failure)?;
+        }
         preparation = preparation
             .continue_catalog(facts.into_boxed_slice())
             .map_err(MvApplicationError::from_compile)?;

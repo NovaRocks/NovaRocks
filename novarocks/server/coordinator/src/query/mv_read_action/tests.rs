@@ -340,4 +340,4 @@ fn explain_domain_projection_preserves_actual_connector_cause_and_missing_pure_i
 }
 
 #[path = "tests/source_projection_tests.rs"]
-mod source_projection_tests;
+pub(crate) mod source_projection_tests;

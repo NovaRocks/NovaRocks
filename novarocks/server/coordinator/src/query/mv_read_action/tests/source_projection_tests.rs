@@ -34,13 +34,13 @@ use novarocks_connector_types::{
     ConnectorReadRelationVersion, ConnectorReadSelector, ConnectorReadSplitPayload,
     ConnectorTableColumnPlanningFact, ConnectorTableColumnRole, ConnectorTableColumnVisibility,
     ConnectorTableDefinitionFacts, ConnectorTableIdentity, ConnectorTableObjectId,
-    ConnectorTablePlanningFacts, ConnectorViewColumn, ConnectorViewIdentity,
-    ConnectorViewMetadataValue, Constraint, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
-    MvCurrentStorageMapping, MvObservedStorageMapping, MvStorageColumnDeclaration,
-    MvStorageColumnRequest, MvStoragePushdownClass, StatisticsDataVersion, StatisticsEvidence,
-    StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
-    StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,
-    StatisticsRowCoverage,
+    ConnectorTablePlanningFacts, ConnectorViewColumn, ConnectorViewDefinition,
+    ConnectorViewDialect, ConnectorViewIdentity, ConnectorViewMetadataValue, Constraint,
+    LocalConnectorBindingEpoch, LocalConnectorBindingKey, MvCurrentStorageMapping,
+    MvObservedStorageMapping, MvStorageColumnDeclaration, MvStorageColumnRequest,
+    MvStoragePushdownClass, StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision,
+    StatisticsMetric, StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
+    StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage, ViewExecutionMode,
 };
 use novarocks_connector_types::{
     ConnectorReadChangeWindow, ConnectorReadSourceProjection, ConnectorReadSourceSelection,
@@ -71,7 +71,16 @@ enum InitialSourceSchema {
     ReplacedObject,
 }
 
-pub(super) struct SourceFixture {
+/// The other names and access doubles used by the definition access tests.
+struct DefinitionAccessFixture {
+    execution_mode: ViewExecutionMode,
+    policy: Arc<novarocks_access_control_testkit::TestPolicy>,
+    groups: Arc<dyn novarocks_access_control::UserGroups>,
+    previews: AtomicUsize,
+}
+
+pub(crate) struct SourceFixture {
+    access: Option<DefinitionAccessFixture>,
     descriptor: CatalogConnectorBinding,
     epoch: LocalConnectorBindingEpoch,
     binding: novarocks_connector_types::ConnectorReadBinding,
@@ -157,6 +166,7 @@ impl SourceFixture {
         );
         let current = observed_current_keyed(&projection, catalog.clone());
         let mut source = Arc::new(Self {
+            access: None,
             descriptor: CatalogConnectorBinding {
                 connector_name: ConnectorName::parse("iceberg").unwrap(),
                 catalog_name: CatalogName::parse("ice").unwrap(),
@@ -279,6 +289,7 @@ impl SourceFixture {
             &catalog,
             "sales",
             &query,
+            novarocks_sql::compiler::CheckSubject::Statement,
             sealed.metadata(),
             sealed.clone(),
             crate::application::test_constant_policy(),
@@ -362,7 +373,79 @@ impl SourceFixture {
         .unwrap()
     }
 
-    pub(super) fn view_name(&self) -> &str {
+    /// A materialized view with the given owner. `ice.sales.orders_view` is a
+    /// DEFINER view of `ice.sales.orders` owned by `view_owner`.
+    pub(crate) fn with_access(
+        stored_sql: Option<&str>,
+        execution_mode: ViewExecutionMode,
+        policy: Arc<novarocks_access_control_testkit::TestPolicy>,
+        groups: Arc<dyn novarocks_access_control::UserGroups>,
+    ) -> Arc<Self> {
+        let mut source = Self::with_definition(false, stored_sql);
+        Arc::get_mut(&mut source).unwrap().access = Some(DefinitionAccessFixture {
+            execution_mode,
+            policy,
+            groups,
+            previews: AtomicUsize::new(0),
+        });
+        source
+    }
+
+    pub(crate) fn definition_previews(&self) -> usize {
+        self.access
+            .as_ref()
+            .unwrap()
+            .previews
+            .load(Ordering::SeqCst)
+    }
+
+    pub(crate) fn public_view(&self) -> ConnectorCurrentView {
+        self.original_public_view(&self.projection.public_view().identity)
+            .unwrap()
+    }
+
+    fn ordinary_view(&self, requested: &ConnectorViewIdentity) -> Option<ConnectorCurrentView> {
+        if self.access.is_none() || requested.view.as_ref() != "orders_view" {
+            return None;
+        }
+        let version = novarocks_connector_types::ConnectorIcebergViewVersion {
+            uuid: [9; 16],
+            version_id: 1,
+        };
+        Some(ConnectorCurrentView {
+            identity: requested.clone(),
+            version,
+            version_timestamp_ms: None,
+            kind: ConnectorObjectKind::View,
+            storage_catalog_present: false,
+            metadata: Ok(ConnectorViewMetadataValue {
+                execution_mode: ViewExecutionMode::Definer {
+                    owner: "view_owner".into(),
+                },
+                identity: requested.clone(),
+                definition: ConnectorViewDefinition {
+                    dialect: ConnectorViewDialect::Trino,
+                    raw_sql: "SELECT amount FROM ice.sales.orders".into(),
+                    default_catalog: Some("ice".into()),
+                    default_namespace: "sales".into(),
+                    columns: vec![ConnectorViewColumn {
+                        name: "amount".into(),
+                        value_type: novarocks_scalar_types::FunctionValueType::new(
+                            DataType::Float64,
+                            true,
+                        ),
+                    }]
+                    .into(),
+                },
+                version: "orders view".into(),
+                iceberg_version: Some(version),
+                comment: None,
+                properties: Vec::new(),
+            }),
+        })
+    }
+
+    pub(crate) fn view_name(&self) -> &str {
         &self.projection.public_view().identity.view
     }
 
@@ -411,8 +494,29 @@ impl SourceFixture {
                 }
             })
             .collect::<Vec<_>>();
-        public.metadata.as_mut().unwrap().definition.columns = columns.into();
+        let metadata = public.metadata.as_mut().unwrap();
+        metadata.definition.columns = columns.into();
+        metadata.execution_mode = self.access.as_ref().map_or_else(
+            || ViewExecutionMode::Definer {
+                owner: "mv_owner".into(),
+            },
+            |access| access.execution_mode.clone(),
+        );
         Some(public)
+    }
+
+    /// Names other than the base table and the storage table are not tables.
+    fn require_table(&self, table: &ConnectorTableIdentity) -> Result<(), ConnectorError> {
+        if self.access.is_some()
+            && *table != self.source_identity()
+            && *table != self.projection.source_revision().target
+        {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::NotFound,
+                "no table with this name",
+            ));
+        }
+        Ok(())
     }
 
     fn object(&self) -> ConnectorTableObjectId {
@@ -694,7 +798,14 @@ impl SourceFixture {
             ConnectorSessionDefault::Public(ConnectorSessionDefaultValue::Boolean(true)),
         )]));
         let adapter = Arc::new(ReadRuntimeAdapter::new(self.clone()));
-        let host = Arc::new(novarocks_catalog::ConnectorControlHost::new());
+        let mut host = novarocks_catalog::ConnectorControlHost::new();
+        if let Some(access) = &self.access {
+            host = host
+                .with_system_policies(vec![access.policy.clone()])
+                .unwrap()
+                .with_user_groups(access.groups.clone());
+        }
+        let host = Arc::new(host);
         host.register_role_binding(
             ConnectorControlRoleBinding::try_new(
                 std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
@@ -715,7 +826,7 @@ impl SourceFixture {
         host
     }
 
-    pub(super) fn ports(self: &Arc<Self>) -> IcebergMvCorePorts {
+    pub(crate) fn ports(self: &Arc<Self>) -> IcebergMvCorePorts {
         let host = self.control_host();
         {
             let trc_catalog =
@@ -789,6 +900,7 @@ impl ConnectorMetadata for SourceFixture {
         request: ConnectorTableRequest,
     ) -> ConnectorTablePreparationFuture<'_> {
         Box::pin(async move {
+            self.require_table(&request.table)?;
             assert_eq!(request.table, self.source_identity());
             *self.captured_context.lock().unwrap() = Some(request.context.clone());
             self.initial_observations.fetch_add(1, Ordering::SeqCst);
@@ -800,6 +912,14 @@ impl ConnectorMetadata for SourceFixture {
     }
     fn prepare_table(&self, request: ConnectorTableRequest) -> ConnectorTablePreparationFuture<'_> {
         Box::pin(async move {
+            self.require_table(&request.table)?;
+            if self.access.is_some() && request.table == self.source_identity() {
+                // CREATE reads its base table through the ordinary observation.
+                return Ok(ConnectorTablePreparation::new(
+                    self.descriptor.catalog_name.clone(),
+                    true,
+                ));
+            }
             assert_eq!(
                 request.table,
                 self.projection.source_revision().target,
@@ -925,10 +1045,10 @@ impl ConnectorMetadata for SourceFixture {
     }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-pub(super) struct Column;
+pub(crate) struct Column;
 impl ColumnHandle for Column {}
 #[derive(Debug)]
-pub(super) struct Split;
+pub(crate) struct Split;
 impl novarocks_connector_api::connector::read_stack::ConnectorSplit for Split {
     fn retained_size_in_bytes(&self) -> u64 {
         0
@@ -1469,11 +1589,49 @@ impl ConnectorViewMetadata for SourceFixture {
         self.epoch
     }
 
+    fn view_capabilities(
+        &self,
+        _: ConnectorRequestContext,
+    ) -> futures::future::BoxFuture<
+        '_,
+        Result<novarocks_connector_types::ConnectorViewCapabilities, ConnectorError>,
+    > {
+        Box::pin(async {
+            Ok(novarocks_connector_types::ConnectorViewCapabilities {
+                list: true,
+                load: true,
+                create: true,
+                commit: true,
+                drop: true,
+                rename: true,
+                storage_table: true,
+            })
+        })
+    }
+
+    fn preview_materialized_view_definition(
+        &self,
+        definition: &ConnectorViewDefinition,
+        _: &novarocks_connector_types::ConnectorStorageTableIdentifier,
+        _: &ConnectorRequestContext,
+    ) -> Result<Arc<[ConnectorViewColumn]>, ConnectorError> {
+        self.access
+            .as_ref()
+            .expect("only the access tests create a view")
+            .previews
+            .fetch_add(1, Ordering::SeqCst);
+        Ok(definition.columns.clone())
+    }
+
     fn current_view(
         &self,
         request: ConnectorViewRequest,
     ) -> futures::future::BoxFuture<'_, Result<Option<ConnectorCurrentView>, ConnectorError>> {
-        Box::pin(async move { Ok(self.original_public_view(&request.view)) })
+        Box::pin(async move {
+            Ok(self
+                .original_public_view(&request.view)
+                .or_else(|| self.ordinary_view(&request.view)))
+        })
     }
 
     fn view_exists(&self, request: ConnectorViewRequest) -> Result<bool, ConnectorError> {

@@ -18,8 +18,9 @@
 use std::sync::{Arc, Mutex};
 
 use novarocks_connector_api::connector::{
-    ConnectorCatalogMutation, ConnectorCatalogMutationOperation,
-    ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
+    ConnectorCatalogMutation, ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt,
+    ConnectorCatalogMutationReceiving, ConnectorCatalogMutationReconcileRequest,
+    ConnectorCatalogMutationRequest, ConnectorMaterializedViewMutation,
     ConnectorMutationFailureKind, ExternalMutationEffect, ExternalMutationOutcome,
 };
 use novarocks_connector_types::{ConnectorViewIdentity, LocalConnectorBindingKey};
@@ -27,7 +28,8 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use super::super::tests::{
-    complete_view_response, context, variant_definition_connector, view_request,
+    complete_view_response, context, document_control_planning_pin, variant_definition_connector,
+    view_request,
 };
 use crate::metadata::IcebergMetadata;
 use crate::rest_protocol::test_server::{Reply, Script, TestServer};
@@ -56,6 +58,44 @@ fn transfer(connector: &IcebergMetadata) -> ConnectorCatalogMutationRequest {
     }
 }
 
+/// Run the same transfer as a materialized view mutation.
+fn transfer_materialized(
+    executor: &tokio::runtime::Runtime,
+    connector: &IcebergMetadata,
+) -> ExternalMutationOutcome<ConnectorCatalogMutationReceipt> {
+    let mut request = transfer(connector);
+    let ConnectorCatalogMutationOperation::SetViewOwner {
+        view,
+        expected_uuid,
+        owner,
+    } = request.operation
+    else {
+        unreachable!()
+    };
+    request.operation = ConnectorCatalogMutationOperation::MaterializedView(
+        ConnectorMaterializedViewMutation::SetOwner {
+            view,
+            expected_uuid,
+            owner,
+        },
+    );
+    let lease = document_control_planning_pin(connector)
+        .derive_mutation_lease()
+        .unwrap();
+    let receiving = ConnectorCatalogMutationReceiving::new();
+    executor
+        .block_on(lease.execute_async_in(request, &receiving))
+        .unwrap();
+    let observation = receiving.observation();
+    observation.raw_outcome().unwrap().as_ref().unwrap().clone()
+}
+
+fn materialized(mut document: Value) -> Value {
+    document["metadata"]["versions"][0]["storage-table"] =
+        json!({"namespace":["db"],"name":"storage"});
+    document
+}
+
 fn definer() -> Value {
     let mut document = complete_view_response();
     document["metadata"]["properties"] = json!({"trino.run-as-owner":"alice","comment":"keep"});
@@ -70,8 +110,7 @@ fn script() -> Script {
 fn transfer_checks_the_observed_object_before_mode_and_skips_unchanged_owners() {
     let mut recreated = complete_view_response();
     recreated["metadata"]["view-uuid"] = json!(Uuid::from_u128(2));
-    let mut mv = definer();
-    mv["metadata"]["versions"][0]["storage-table"] = json!({"namespace":["db"],"name":"storage"});
+    let mv = materialized(definer());
     let mut unchanged = definer();
     unchanged["metadata"]["properties"][OWNER] = "Dana".into();
     use ConnectorMutationFailureKind::{Conflict, NotFound, Unsupported};
@@ -108,6 +147,46 @@ fn transfer_checks_the_observed_object_before_mode_and_skips_unchanged_owners() 
                 .requests()
                 .iter()
                 .all(|request| request.method == "GET")
+        );
+    }
+}
+
+#[test]
+fn materialized_view_transfer_writes_only_a_different_owner() {
+    // Owners compare literally, and a materialized view without one accepts
+    // its first owner.
+    for previous in [Some("Dana"), Some("dana"), None] {
+        let mut document = materialized(complete_view_response());
+        document["metadata"]["properties"]["comment"] = "keep".into();
+        if let Some(previous) = previous {
+            document["metadata"]["properties"][OWNER] = previous.into();
+        }
+        let server = TestServer::start(script().on("GET", VIEW, Reply::json(200, &document)).on(
+            "POST",
+            VIEW,
+            Reply::json(200, &document),
+        ));
+        let (executor, connector) = variant_definition_connector(&server.url());
+        let result = transfer_materialized(&executor, &connector);
+        let ExternalMutationOutcome::KnownCommitted { effect, .. } = result else {
+            panic!("Unexpected transfer from {previous:?}: {result:?}");
+        };
+        assert_eq!(server.count("GET", VIEW), 1);
+        let posts = server.requests_to("POST", VIEW);
+        if previous == Some("Dana") {
+            assert_eq!(effect, ExternalMutationEffect::NoOp);
+            assert!(posts.is_empty());
+            continue;
+        }
+        assert_eq!(effect, ExternalMutationEffect::Applied);
+        assert_eq!(posts.len(), 1);
+        assert_eq!(
+            serde_json::from_slice::<Value>(&posts[0].body).unwrap(),
+            json!({
+                "identifier":{"namespace":["db"],"name":"v"},
+                "requirements":[{"type":"assert-view-uuid","uuid":Uuid::from_u128(1)}],
+                "updates":[{"action":"set-properties","updates":{"trino.run-as-owner":"Dana"}}]
+            })
         );
     }
 }
@@ -224,33 +303,46 @@ fn replacement_and_transfer_cannot_modify_a_recreated_view() {
 
 #[test]
 fn matching_owner_after_an_unknown_transfer_is_not_operation_proof() {
-    let mut matching = definer();
-    matching["metadata"]["properties"][OWNER] = "Dana".into();
-    let server = TestServer::start(
-        script()
-            .on_sequence(
-                "GET",
-                VIEW,
-                vec![Reply::json(200, &definer()), Reply::json(200, &matching)],
-            )
-            .on("POST", VIEW, Reply::status(503)),
-    );
-    let (_executor, connector) = variant_definition_connector(&server.url());
-    let ExternalMutationOutcome::CommitUnknown { evidence, .. } =
-        connector.execute(transfer(&connector)).unwrap()
-    else {
-        panic!("A lost response cannot confirm the transfer");
-    };
-    assert_eq!(evidence.operation_kind(), "set-view-owner");
-    let result = connector
-        .reconcile(ConnectorCatalogMutationReconcileRequest {
-            evidence: evidence.clone(),
-            context: context(),
-        })
-        .unwrap();
-    assert!(
-        matches!(result, ExternalMutationOutcome::CommitUnknown { evidence: retained, .. } if retained == evidence)
-    );
-    assert_eq!(server.count("GET", VIEW), 1);
-    assert_eq!(server.count("POST", VIEW), 1);
+    for (mv, kind) in [
+        (false, "set-view-owner"),
+        (true, "set-materialized-view-owner"),
+    ] {
+        let current = if mv {
+            materialized(definer())
+        } else {
+            definer()
+        };
+        let mut matching = current.clone();
+        matching["metadata"]["properties"][OWNER] = "Dana".into();
+        let server = TestServer::start(
+            script()
+                .on_sequence(
+                    "GET",
+                    VIEW,
+                    vec![Reply::json(200, &current), Reply::json(200, &matching)],
+                )
+                .on("POST", VIEW, Reply::status(503)),
+        );
+        let (executor, connector) = variant_definition_connector(&server.url());
+        let result = if mv {
+            transfer_materialized(&executor, &connector)
+        } else {
+            connector.execute(transfer(&connector)).unwrap()
+        };
+        let ExternalMutationOutcome::CommitUnknown { evidence, .. } = result else {
+            panic!("A lost response cannot confirm the transfer: {result:?}");
+        };
+        assert_eq!(evidence.operation_kind(), kind);
+        let result = connector
+            .reconcile(ConnectorCatalogMutationReconcileRequest {
+                evidence: evidence.clone(),
+                context: context(),
+            })
+            .unwrap();
+        assert!(
+            matches!(result, ExternalMutationOutcome::CommitUnknown { evidence: retained, .. } if retained == evidence)
+        );
+        assert_eq!(server.count("GET", VIEW), 1);
+        assert_eq!(server.count("POST", VIEW), 1);
+    }
 }

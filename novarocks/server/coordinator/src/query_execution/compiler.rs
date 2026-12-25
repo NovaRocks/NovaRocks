@@ -39,7 +39,6 @@ macro_rules! impl_kernel_catalog_service_source {
 
 impl_kernel_catalog_service_source!(domain::QueryPreparationKernel);
 impl_kernel_catalog_service_source!(domain::DmlExecutionKernel);
-impl_kernel_catalog_service_source!(domain::ViewExecutionKernel);
 impl_kernel_catalog_service_source!(domain::MaintenanceExecutionKernel);
 
 /// Freeze the catalog source for one Coordinator-admitted query.  The returned
