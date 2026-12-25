@@ -153,9 +153,45 @@ FROM per_order ORDER BY region,day_no,id;
 
 只按日排序时，默认帧包含同日并列行，第一天两行都看到 35+10。加订单号并按 ROWS 截到当前行，才有明确的第一笔 35。排名按已知价格数计算。A 区保留所有第一名选 1 和 10，只取一笔用确定的 seq=1 选 1。若给 rank 也补唯一键就会拆散并列。先在子查询算排名，再在外层筛选。B 是否参与排名需由报表决定。
 
-### 不能直接替换的窗口
+### 按行、同伴组或键值划定帧
 
-前两句单独运行，均预期 NOT_SUPPORTED。后三句在同一输入上比较。
+同一分区内，按所有窗口排序键比较相等的行称为同伴。没有排序键时，整个分区都是同伴。下例中前两笔订单同一天，第三笔与它们相隔三天。
+
+```sql
+SELECT id,
+       sum(amount) OVER (ORDER BY d,id ROWS 1 PRECEDING) AS two_orders,
+       sum(amount) OVER (ORDER BY d GROUPS 1 PRECEDING) AS two_trading_days,
+       sum(amount) OVER (ORDER BY d RANGE INTERVAL '1' DAY PRECEDING) AS two_calendar_days
+FROM (VALUES (1,DATE '2024-03-01',10), (2,DATE '2024-03-01',20),
+             (3,DATE '2024-03-04',40)) t(id,d,amount)
+ORDER BY id;
+```
+
+| id | 最近两笔 | 最近两个有订单的日期 | 当天和前一天 |
+|---|---|---|---|
+| 1 | 10 | 30 | 30 |
+| 2 | 30 | 30 | 30 |
+| 3 | 60 | 70 | 40 |
+
+省略终点时，帧到 CURRENT ROW 为止。ROWS 按行数移动，GROUPS 按同伴组数移动。两者都可以用当前行的整数或小数位数为零的 DECIMAL 列作偏移。GROUPS 带偏移时必须排序。RANGE 带偏移时只能有一个排序键，数值键使用数值偏移，日期时间键使用相容的 INTERVAL。降序时 PRECEDING 指向较大的键值。排序键为 NULL 时，有界的 RANGE 端点落在 NULL 同伴组的边界。偏移为负数或 NULL 会报 INVALID_WINDOW_FRAME。
+
+### 从帧中排除行
+
+用 `(id,k)=(1,1),(2,1),(3,2)`，按 k 排序。下面的窗口覆盖整个分区。前两行互为同伴，第三行只有自己。
+
+```sql
+SELECT id,
+       count(*) OVER (ORDER BY k RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE GROUP) AS outside_group,
+       count(*) OVER (ORDER BY k RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) AS keep_self
+FROM (VALUES (1,1),(2,1),(3,2)) t(id,k)
+ORDER BY id;
+```
+
+EXCLUDE GROUP 删除当前同伴组，计数为 1、1、2。EXCLUDE TIES 在组内保留当前行，计数为 2、2、3。当前行原本就在帧外时不会加回。EXCLUDE CURRENT ROW 只删除当前行，本例计数均为 2。默认的 EXCLUDE NO OTHERS 保留整个帧。首尾值和第 N 项在排除后的行中取值。
+
+### 比较分组与逐行求和
+
+第一句按组计算，得到 2、2、4。第二句的 COUNT(DISTINCT ...) OVER 仍预期 NOT_SUPPORTED。后三句在同一输入上比较。
 
 ```sql
 SELECT n,sum(n) OVER (ORDER BY n GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW)

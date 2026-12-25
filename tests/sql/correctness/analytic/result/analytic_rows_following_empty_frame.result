@@ -5,3 +5,11 @@ A	1	10	40	1
 A	2	20	40	1
 A	3	NULL	NULL	0
 A	4	40	NULL	0
+
+-- query 4
+-- types	integer	integer	integer	bigint
+ts	head_ts	tail_v	n
+1	2	40	3
+2	1	40	3
+3	2	40	2
+4	3	NULL	1
