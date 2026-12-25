@@ -168,7 +168,6 @@ impl CoordinatorBackendLogicalExecutionRuntime {
             .clone()
         })?;
         let binding = super::logical_binding::LogicalAttemptBindingCell::new(
-            retain_profile,
             self.lifecycle_diagnostics.clone(),
         );
         let installer = binding.writer_installer(&process);

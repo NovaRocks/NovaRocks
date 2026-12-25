@@ -112,9 +112,6 @@ pub enum AttemptToLogicalBody {
         result: Result<(), ExecutionFailure>,
     },
     AttemptTerminal(AttemptTerminal),
-    /// The original computation profile has been published. Lifecycle RF
-    /// telemetry has its own observers and is not this acknowledgement.
-    DiagnosticsPublished,
     ConvergenceProgress {
         local_exited: bool,
         closure: Option<RemoteClosure>,

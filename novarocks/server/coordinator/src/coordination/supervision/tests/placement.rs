@@ -128,10 +128,8 @@ impl Rig {
             .unwrap();
         let material = Arc::new(());
         let calls = Arc::new(AtomicUsize::new(0));
-        let cell = LogicalAttemptBindingCell::new(
-            false,
-            Arc::new(CoordinatorLifecycleDiagnostics::default()),
-        );
+        let cell =
+            LogicalAttemptBindingCell::new(Arc::new(CoordinatorLifecycleDiagnostics::default()));
         let request = QueryExecutionRequest::bind(
             empty_description(true).0,
             Placement {

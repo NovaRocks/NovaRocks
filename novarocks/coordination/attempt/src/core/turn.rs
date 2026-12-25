@@ -408,9 +408,7 @@ impl Core {
         if self.diagnostic_publication == Some(effect) {
             self.diagnostic_publication = None;
             match result {
-                Ok(PublicationApplied::Diagnostics) => {
-                    self.port(Output::DiagnosticsPublished)?;
-                }
+                Ok(PublicationApplied::Diagnostics) => {}
                 Ok(_) => {
                     self.diagnostic_failure.get_or_insert_with(|| {
                         protocol(schedule("wrong diagnostic publication kind"))

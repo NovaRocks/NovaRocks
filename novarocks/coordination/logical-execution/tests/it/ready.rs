@@ -205,30 +205,6 @@ fn required_ready_custody_failure_preserves_cut_and_requests_supervised_isolatio
     assert_eq!(f.core.next_deadline(), None);
 }
 #[test]
-fn diagnostic_publication_failure_cannot_become_a_silent_inflight_wait() {
-    let mut f = accepted();
-    record_cut(&mut f);
-    let diagnostic = f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Consumer(ConsumerEffect::PublishDiagnostics { .. })
-        )
-    });
-    f.result(
-        diagnostic.action,
-        ActionResult::Consumer(ConsumerFact::Failed(original_error())),
-    );
-    assert_eq!(
-        f.core.facts().supervision_failure(),
-        Some(&original_error())
-    );
-    assert_eq!(
-        f.core.facts().conclusion(),
-        Some(LogicalConclusion::ComputationReady)
-    );
-    assert_eq!(f.core.next_deadline(), None);
-}
-#[test]
 fn convergence_publication_is_independent_and_failure_is_an_explicit_supervision_fact() {
     let mut f = accepted();
     record_cut(&mut f);
@@ -591,51 +567,6 @@ fn original_end_handoff_never_manufactures_missing_root_finished() {
     assert!(f.core.facts().ready_cut().is_some());
     assert!(f.began_closing());
 }
-#[test]
-fn profile_publication_and_lifecycle_filter_observations_are_independent() {
-    for profile_first in [true, false] {
-        let mut f = decode_with_profile(true);
-        proposal(&mut f);
-        f.finished_root();
-        f.seal();
-        record_cut(&mut f);
-        let count = |f: &Fixture| {
-            f.effects
-                .iter()
-                .filter(|effect| {
-                    matches!(
-                        effect.body,
-                        LogicalEffectBody::Consumer(ConsumerEffect::PublishDiagnostics { .. })
-                    )
-                })
-                .count()
-        };
-        let lifecycle = AttemptToLogicalBody::ConvergenceProgress {
-            local_exited: false,
-            closure: None,
-            lifecycle_runtime_filters: Some(std::sync::Arc::new(
-                novarocks_coordination_types::RuntimeFilterDiagnostic {
-                    contributions: Vec::new(),
-                    complete: true,
-                },
-            )),
-        };
-        assert_eq!(count(&f), 0);
-        if profile_first {
-            f.port(AttemptToLogicalBody::DiagnosticsPublished);
-            assert_eq!(count(&f), 1);
-            f.port(lifecycle);
-        } else {
-            f.port(lifecycle);
-            assert_eq!(count(&f), 0);
-            f.port(AttemptToLogicalBody::DiagnosticsPublished);
-        }
-        f.port(AttemptToLogicalBody::DiagnosticsPublished);
-        assert_eq!(count(&f), 1);
-        assert!(f.now < f.core.facts().ready_cut().unwrap().diagnostic_deadline);
-    }
-}
-
 #[test]
 fn internal_ready_needs_headers_but_neither_strict_drain_nor_closure() {
     let mut f = decode_with_headers(false, false);

@@ -36,7 +36,7 @@ use novarocks_attempt::{
 use novarocks_coordination_types::{AttemptActionId, AttemptActivationIdentity};
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_query::{
-    api::{ComputationReadyToken, QueryExecutionError},
+    api::ComputationReadyToken,
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
     query_control::{StatementExecutionError, StatementExecutionWriter},
 };
@@ -50,7 +50,6 @@ pub(crate) enum PublicationError {
     MissingInformation(FinalTaskInfoRef),
     Protocol(Box<TaskExecutionError>),
     Statement(StatementExecutionError),
-    Observation(QueryExecutionError),
 }
 
 impl std::fmt::Display for PublicationError {
@@ -58,7 +57,6 @@ impl std::fmt::Display for PublicationError {
         match self {
             Self::Protocol(error) => write!(f, "original attempt publication failed: {error}"),
             Self::Statement(error) => write!(f, "original statement publication failed: {error}"),
-            Self::Observation(error) => write!(f, "original observation receipt failed: {error}"),
             Self::MissingInformation(reference) => {
                 write!(f, "missing final Task information: {reference:?}")
             }
@@ -72,7 +70,6 @@ impl std::error::Error for PublicationError {
         match self {
             Self::Protocol(error) => Some(error.as_ref()),
             Self::Statement(error) => Some(error),
-            Self::Observation(error) => Some(error),
             _ => None,
         }
     }

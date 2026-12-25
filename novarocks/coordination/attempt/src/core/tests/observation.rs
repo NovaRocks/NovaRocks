@@ -307,22 +307,22 @@ fn computation_ready_starts_normal_drain_without_a_root_seal() {
 }
 
 #[test]
-fn diagnostic_snapshot_keeps_early_data_and_excludes_late_data_until_actual_exit() {
+fn a_diagnostic_receipt_settles_only_its_own_publication() {
     let (mut core, _) = boot(start());
     let (original, _) = core.issue().unwrap();
     core.diagnostic_publication = Some(original);
     let (foreign, _) = core.issue().unwrap();
-    for (id, expected) in [(foreign, false), (original, true), (original, false)] {
-        let step = core
-            .turn(
-                core.now,
-                AttemptInput::Executor(ExecutorFact::PublicationApplied {
-                    effect: id,
-                    result: Ok(PublicationApplied::Diagnostics),
-                }),
-            )
-            .unwrap();
-        assert_eq!(step.effects.iter().any(|e|matches!(&e.body,EffectBody::Port(m) if matches!(m.body,Output::DiagnosticsPublished))),expected);
+    for (id, pending) in [(foreign, true), (original, false), (original, false)] {
+        core.turn(
+            core.now,
+            AttemptInput::Executor(ExecutorFact::PublicationApplied {
+                effect: id,
+                result: Ok(PublicationApplied::Diagnostics),
+            }),
+        )
+        .unwrap();
+        assert_eq!(core.diagnostic_publication.is_some(), pending);
+        assert!(core.diagnostic_failure.is_none());
     }
 }
 

@@ -95,7 +95,7 @@ fn only_committed_convergence_closes_local_observation_and_keeps_the_original_se
     let activation = start.activation.identity;
     let task = start.plan.graph.root;
     let node = *start.plan.headers.first_key_value().unwrap().0;
-    let observation = OriginalAttemptObservation::new(activation, false, true);
+    let observation = OriginalAttemptObservation::new(activation, true);
     let selection = Arc::new(RuntimeFilterDiagnostic {
         complete: true,
         contributions: Vec::new(),

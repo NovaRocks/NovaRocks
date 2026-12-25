@@ -131,10 +131,6 @@ pub enum ConsumerEffect {
         token: LogicalRequestToken,
         cut: AttemptComputationCut,
     },
-    PublishDiagnostics {
-        activation: AttemptActivationIdentity,
-        deadline: MonotonicInstant,
-    },
     PublishConvergence {
         activation: AttemptActivationIdentity,
         all_node_executions_closed: bool,
@@ -232,7 +228,6 @@ impl LogicalEffect {
                 | ConsumerEffect::PublishAttemptFailure { .. }
                 | ConsumerEffect::InternalReply { .. }
                 | ConsumerEffect::PublishReady { .. }
-                | ConsumerEffect::PublishDiagnostics { .. }
                 | ConsumerEffect::PublishConvergence { .. },
             )
             | LogicalEffectBody::Governance(

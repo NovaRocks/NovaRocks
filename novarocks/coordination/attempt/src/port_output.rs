@@ -43,7 +43,6 @@ pub struct AttemptToLogical<F> {
 
 #[derive(Clone, Debug)]
 pub enum AttemptToLogicalBody<F> {
-    DiagnosticsPublished,
     HeadersReady,
     RootStatus(Box<AttemptRootProjection>),
     SealResult {

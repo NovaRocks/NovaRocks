@@ -32,11 +32,11 @@ pub(crate) use sources::{DiagnosticPayloadAddress, OriginalDiagnosticPayload};
 
 use super::{
     error::TaskExecutionError,
-    profile_diagnostics::{ProfileDiagnosticClosure, TaskFinalInfoCollector},
+    profile_diagnostics::TaskFinalInfoCollector,
     publish::{PublicationError, PublicationResult},
 };
 use crate::{
-    query_execution::logical_binding::{OriginalAttemptObservation, OriginalProfilePublication},
+    query_execution::logical_binding::OriginalAttemptObservation,
     rpc::task_result_transport::{
         FinalNodeExecutionInfoRead, FinalReadError, FinalTaskInfoRead, TaskResultTransport,
     },
@@ -47,20 +47,16 @@ use novarocks_attempt::{
         DiagnosticRead, DiagnosticReadFailure, ExecutorFact, FinalTaskInfoProjection,
         FinalTaskInfoRef, PublicationApplied,
     },
-    publication::{DiagnosticClosure, DiagnosticPublication},
+    publication::DiagnosticPublication,
     start::{AttemptStart, PayloadRef},
 };
 use novarocks_coordination_types::{
     AttemptActionId, AttemptRequestToken, MonotonicClock, MonotonicInstant,
 };
 use novarocks_execution_types::{
-    FinalTaskInfo, FinalTaskInfoKey, NodeExecutionRef, SafeDetail, TaskIdentity, TaskStopVersion,
-    failure::FailureProjection,
+    FinalTaskInfo, FinalTaskInfoKey, NodeExecutionRef, TaskIdentity, TaskStopVersion,
 };
-use novarocks_query::{
-    api::{ComputationReadyToken, QueryExecutionError},
-    execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
-};
+use novarocks_query::api::ComputationReadyToken;
 use std::{
     collections::BTreeMap,
     num::NonZeroU64,
@@ -303,22 +299,23 @@ pub(crate) struct ProfileJob {
 impl ProfileJob {
     pub(crate) fn run(mut self) -> PublicationResult {
         let result = self.assemble();
-        if result.is_err() {
-            Self::report_failure(&self.observation);
+        if let Err(error) = &result {
+            Self::report_failure(&self.observation, error);
         }
         self.reads.sources.publication_complete();
         PublicationResult::new(self.effect, result)
     }
 
     /// Also used when a join reports no result for the profile job.
-    pub(crate) fn report_failure(observation: &OriginalAttemptObservation) {
-        observation.profile_failed(QueryExecutionError::from_execution(
-            ExecutionFailureInput::new(
-                QueryFailureReason::PreparationProtocol.failure_fact(),
-                SafeDetail::truncating("the original profile publication failed"),
-                ExecutionFailureSite::Coordinator,
-            ),
-        ));
+    pub(crate) fn report_failure(
+        observation: &OriginalAttemptObservation,
+        error: &dyn std::fmt::Display,
+    ) {
+        tracing::warn!(
+            activation = ?observation.activation(),
+            %error,
+            "profile publication failed"
+        );
     }
 
     fn assemble(&mut self) -> Result<PublicationApplied, PublicationError> {
@@ -338,18 +335,6 @@ impl ProfileJob {
                     .map_err(|error| TaskExecutionError::Schedule(error.to_string()))
             })
             .map_err(|error| PublicationError::Protocol(Box::new(error)))?;
-        let closure = match self.cut.closure {
-            DiagnosticClosure::FrontierSettled => ProfileDiagnosticClosure::FrontierSettled,
-            DiagnosticClosure::ObservationDeadline => ProfileDiagnosticClosure::ObservationDeadline,
-            DiagnosticClosure::Cancelled => ProfileDiagnosticClosure::Cancelled,
-        };
-        self.observation
-            .profile_published(OriginalProfilePublication::Published {
-                cut: ready,
-                selected_at: self.cut.sources.selected_at,
-                closure,
-            })
-            .map_err(PublicationError::Observation)?;
         Ok(PublicationApplied::Diagnostics)
     }
 }

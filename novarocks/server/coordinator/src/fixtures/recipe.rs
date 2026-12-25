@@ -1638,7 +1638,7 @@ fn install_original_recipe_parts<O>(
             .unwrap();
     }
     let probe = Arc::new(RecipeObservation::default());
-    let cell = LogicalAttemptBindingCell::new(retain_diagnostics, probe.lifecycle.clone());
+    let cell = LogicalAttemptBindingCell::new(probe.lifecycle.clone());
     *probe.split.lock().unwrap() = split;
     let recipe = ProtocolRecipe::new(RecipeDormant {
         data: data.clone(),

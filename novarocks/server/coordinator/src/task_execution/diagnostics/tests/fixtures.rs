@@ -115,7 +115,7 @@ impl Graph {
         let reads = DiagnosticReads::new(&start, None, transport, clock.clone(), &mut next);
         let activation = start.activation.identity;
         assert_eq!(activation.execution(), root.query_execution_id());
-        let observation = OriginalAttemptObservation::new(activation, retain, false);
+        let observation = OriginalAttemptObservation::new(activation, false);
         let publications = Publications::new(
             observation,
             ManifestPublications {

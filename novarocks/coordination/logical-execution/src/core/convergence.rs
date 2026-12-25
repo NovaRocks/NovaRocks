@@ -363,20 +363,8 @@ impl LogicalExecutionCore {
             remote_tracking_ended: attempt.remote.tracking_complete,
             local_resources_exited: attempt.cleanup_complete(),
         };
-        let diagnostics_complete =
-            attempt.profile_published || !self.start.policy.retain_diagnostics;
         let ready = self.ready.as_mut().unwrap();
-        let diagnostics = ready.begin_diagnostics(self.now, diagnostics_complete);
-        let convergence = ready.begin_convergence(self.now, snapshot);
-        if diagnostics {
-            self.queue(LogicalEffectBody::Consumer(
-                ConsumerEffect::PublishDiagnostics {
-                    activation: accepted.cut.activation,
-                    deadline: accepted.cut.diagnostic_deadline,
-                },
-            ));
-        }
-        if convergence {
+        if ready.begin_convergence(self.now, snapshot) {
             self.queue(LogicalEffectBody::Consumer(
                 ConsumerEffect::PublishConvergence {
                     activation: accepted.cut.activation,
@@ -405,9 +393,7 @@ impl LogicalExecutionCore {
             }
         }
         if self.ready.as_ref().is_some_and(|r| {
-            r.accepted().is_some()
-                && (r.diagnostics() != crate::ready::PublicationState::Published
-                    || r.convergence() != crate::ready::PublicationState::Published)
+            r.accepted().is_some() && r.convergence() != crate::ready::PublicationState::Published
         }) {
             return;
         }

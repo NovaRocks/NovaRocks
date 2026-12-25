@@ -432,7 +432,6 @@ pub fn project_attempt_message(
     };
     let body = match &message.body {
         In::HeadersReady => lp::AttemptToLogicalBody::HeadersReady,
-        In::DiagnosticsPublished => lp::AttemptToLogicalBody::DiagnosticsPublished,
         In::RootStatus(original) => lp::AttemptToLogicalBody::RootStatus(original.clone()),
         In::SealResult { result } => lp::AttemptToLogicalBody::SealResult {
             result: match result {

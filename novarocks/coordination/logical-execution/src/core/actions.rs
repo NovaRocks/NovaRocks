@@ -52,7 +52,6 @@ impl LogicalExecutionCore {
                 | ConsumerEffect::PublishAttemptFailure { .. } => ConsumerAction::Failure,
                 ConsumerEffect::InternalReply { .. } => ConsumerAction::InternalReply,
                 ConsumerEffect::PublishReady { .. } => ConsumerAction::Ready,
-                ConsumerEffect::PublishDiagnostics { .. } => ConsumerAction::Diagnostics,
                 ConsumerEffect::PublishConvergence { .. } => ConsumerAction::Convergence,
             }),
             LogicalEffectBody::Relay(effect) => ActionTag::Relay(match effect {
@@ -333,15 +332,6 @@ impl LogicalExecutionCore {
             }
             (ConsumerAction::Output, ConsumerFact::OutputExposed) => self.output_exposed = true,
             (ConsumerAction::Ready, ConsumerFact::ReadyHandedOff) => {}
-            (ConsumerAction::Diagnostics, ConsumerFact::DiagnosticsPublished) => {
-                if !self
-                    .ready
-                    .as_mut()
-                    .is_some_and(InternalReady::diagnostics_published)
-                {
-                    return Err(CoreFault::UnexpectedInput);
-                }
-            }
             (ConsumerAction::Convergence, ConsumerFact::ConvergencePublished) => {
                 if !self
                     .ready
@@ -357,12 +347,7 @@ impl LogicalExecutionCore {
                     self.end_settled = true;
                 }
                 if self.business_closed()
-                    || matches!(
-                        kind,
-                        ConsumerAction::Output
-                            | ConsumerAction::Diagnostics
-                            | ConsumerAction::Convergence
-                    )
+                    || matches!(kind, ConsumerAction::Output | ConsumerAction::Convergence)
                 {
                     self.report_supervision_failure(error);
                 } else {

@@ -22,7 +22,7 @@ use super::ExecutorStep;
 use crate::api::*;
 use futures::{FutureExt, future::Shared};
 use novarocks_coordination_types::{
-    AttemptActivationIdentity, AttemptComputationCut, MonotonicInstant, QueryFailureReason,
+    AttemptActivationIdentity, AttemptComputationCut, QueryFailureReason,
 };
 use novarocks_execution_types::{
     ResultPacketSequence, SafeDetail, TaskIdentity, failure::FailureProjection,
@@ -55,11 +55,6 @@ struct SegmentState {
 /// A projection implemented by the original observation owner at composition.
 /// It may report only observations actually published by that owner.
 pub trait ConsumerObservationPort: Send + Sync {
-    fn diagnostics(
-        &self,
-        activation: AttemptActivationIdentity,
-        deadline: MonotonicInstant,
-    ) -> LogicalFuture<'_, Result<(), QueryExecutionError>>;
     fn convergence(
         &self,
         activation: AttemptActivationIdentity,
@@ -1234,10 +1229,8 @@ impl ConsumerExecutor {
         owner: impl std::ops::Deref<Target = Self> + Send + Sync + 'a,
         effect: ConsumerEffect,
     ) -> Result<ExecutorStep<'a, ConsumerFact>, QueryExecutionError> {
-        if !matches!(
-            effect,
-            ConsumerEffect::PublishDiagnostics { .. } | ConsumerEffect::PublishConvergence { .. }
-        ) && let Some(error) = owner.lock().supervision.clone()
+        if !matches!(effect, ConsumerEffect::PublishConvergence { .. })
+            && let Some(error) = owner.lock().supervision.clone()
         {
             return Err(error);
         }
@@ -1274,26 +1267,6 @@ impl ConsumerExecutor {
                         }
                         state.end_slot = Some(slot);
                         Ok(ConsumerFact::EndSlotReady)
-                    }
-                    .await;
-                    result.unwrap_or_else(ConsumerFact::Failed)
-                })));
-            }
-            ConsumerEffect::PublishDiagnostics {
-                activation,
-                deadline,
-            } => {
-                return Ok(ExecutorStep::Wait(Box::pin(async move {
-                    let result: Result<_, QueryExecutionError> = async {
-                        owner
-                            .observations
-                            .as_ref()
-                            .ok_or_else(|| {
-                                protocol("original diagnostic publication owner is not configured")
-                            })?
-                            .diagnostics(activation, deadline)
-                            .await?;
-                        Ok(ConsumerFact::DiagnosticsPublished)
                     }
                     .await;
                     result.unwrap_or_else(ConsumerFact::Failed)

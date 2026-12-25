@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Per-request access to the resource exit, diagnostic receipts and lifecycle snapshot.
+//! Per-request access to the resource exit, convergence and lifecycle snapshot.
 
 use crate::query_execution::lifecycle_diagnostics::{
     CoordinatorLifecycleDiagnostics, RuntimeFilterTerminalRollupSnapshot,
 };
 use novarocks_coordination_types::{
-    AttemptActivationIdentity, ExecutionFailureInput, ExecutionFailureSite, MonotonicInstant,
-    QueryExecutionError, QueryFailureReason, RuntimeFilterDiagnostic,
+    AttemptActivationIdentity, ExecutionFailureInput, ExecutionFailureSite, QueryExecutionError,
+    QueryFailureReason, RuntimeFilterDiagnostic,
 };
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 use novarocks_query::{
@@ -38,22 +38,7 @@ use tokio::sync::Notify;
 pub(crate) struct LogicalAttemptBindingCell {
     writer: Arc<OnceLock<crate::coordination::install::Binding>>,
     writer_observation: OnceLock<Arc<OriginalAttemptObservation>>,
-    retain_profile: bool,
     lifecycle: Arc<CoordinatorLifecycleDiagnostics>,
-}
-
-/// A small receipt of the original publisher, never a copy of its rich profile
-/// snapshot or an additional reader of canonical replies.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum OriginalProfilePublication {
-    NoProfile {
-        cut: ComputationReadyToken,
-    },
-    Published {
-        cut: ComputationReadyToken,
-        selected_at: MonotonicInstant,
-        closure: crate::task_execution::profile_diagnostics::ProfileDiagnosticClosure,
-    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -66,7 +51,6 @@ struct ReadyConvergencePublished {
 
 struct ObservationState {
     registered_cut: Option<ComputationReadyToken>,
-    profile: Option<Result<OriginalProfilePublication, QueryExecutionError>>,
     convergence: Option<ReadyConvergencePublished>,
     lifecycle: Option<RuntimeFilterTerminalRollupSnapshot>,
     lifecycle_selection: Option<Arc<RuntimeFilterDiagnostic>>,
@@ -74,21 +58,16 @@ struct ObservationState {
 
 pub(crate) struct OriginalAttemptObservation {
     activation: AttemptActivationIdentity,
-    retain_profile: bool,
     observe_lifecycle: bool,
     state: Mutex<ObservationState>,
     changed: Notify,
 }
 
 impl LogicalAttemptBindingCell {
-    pub(crate) fn new(
-        retain_profile: bool,
-        lifecycle: Arc<CoordinatorLifecycleDiagnostics>,
-    ) -> Arc<Self> {
+    pub(crate) fn new(lifecycle: Arc<CoordinatorLifecycleDiagnostics>) -> Arc<Self> {
         Arc::new(Self {
             writer: Arc::default(),
             writer_observation: OnceLock::new(),
-            retain_profile,
             lifecycle,
         })
     }
@@ -114,8 +93,7 @@ impl LogicalAttemptBindingCell {
         activation: AttemptActivationIdentity,
         observe_lifecycle: bool,
     ) -> Arc<OriginalAttemptObservation> {
-        let row =
-            OriginalAttemptObservation::new(activation, self.retain_profile, observe_lifecycle);
+        let row = OriginalAttemptObservation::new(activation, observe_lifecycle);
         assert!(self.writer_observation.set(row.clone()).is_ok());
         row
     }
@@ -142,18 +120,12 @@ impl LogicalAttemptBindingCell {
 }
 
 impl OriginalAttemptObservation {
-    pub(crate) fn new(
-        activation: AttemptActivationIdentity,
-        retain_profile: bool,
-        observe_lifecycle: bool,
-    ) -> Arc<Self> {
+    pub(crate) fn new(activation: AttemptActivationIdentity, observe_lifecycle: bool) -> Arc<Self> {
         Arc::new(Self {
             activation,
-            retain_profile,
             observe_lifecycle,
             state: Mutex::new(ObservationState {
                 registered_cut: None,
-                profile: None,
                 convergence: None,
                 lifecycle: None,
                 lifecycle_selection: None,
@@ -230,45 +202,6 @@ impl OriginalAttemptObservation {
             }
         }
     }
-    pub(crate) fn profile_published(
-        &self,
-        original: OriginalProfilePublication,
-    ) -> Result<(), QueryExecutionError> {
-        let cut = match original {
-            OriginalProfilePublication::NoProfile { cut }
-            | OriginalProfilePublication::Published { cut, .. } => cut,
-        };
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.registered_cut != Some(cut)
-            || matches!(original, OriginalProfilePublication::NoProfile { .. })
-                == self.retain_profile
-        {
-            return Err(binding_error(
-                "profile publication differs from its original cut or policy",
-            ));
-        }
-        if let Some(previous) = &state.profile {
-            return if *previous == Ok(original) {
-                Ok(())
-            } else {
-                Err(binding_error(
-                    "original profile publication cannot be replaced",
-                ))
-            };
-        }
-        state.profile = Some(Ok(original));
-        drop(state);
-        self.changed.notify_waiters();
-        Ok(())
-    }
-    pub(crate) fn profile_failed(&self, original: QueryExecutionError) {
-        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        if state.profile.is_none() {
-            state.profile = Some(Err(original));
-        }
-        drop(state);
-        self.changed.notify_waiters();
-    }
     pub(crate) fn store_lifecycle(&self, rollup: RuntimeFilterTerminalRollupSnapshot) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.lifecycle = Some(rollup);
@@ -299,48 +232,6 @@ impl BackendInstalledAttemptPort for LogicalAttemptBindingCell {
 }
 
 impl ConsumerObservationPort for LogicalAttemptBindingCell {
-    fn diagnostics(
-        &self,
-        activation: AttemptActivationIdentity,
-        deadline: MonotonicInstant,
-    ) -> LogicalFuture<'_, Result<(), QueryExecutionError>> {
-        Box::pin(async move {
-            let row = self.observation(activation)?;
-            let registered = row
-                .wait_registered_cut(self.resource_exit(activation)?)
-                .await?;
-            loop {
-                let changed = row.changed.notified();
-                tokio::pin!(changed);
-                changed.as_mut().enable();
-                let publication = row
-                    .state
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .profile
-                    .clone();
-                let cut = registered;
-                if cut.diagnostic_deadline() != deadline {
-                    return Err(binding_error(
-                        "diagnostic deadline differs from the original cut",
-                    ));
-                }
-                if let Some(original) = publication {
-                    return original.map(|_| ());
-                }
-                if !row.retain_profile {
-                    return row.profile_published(OriginalProfilePublication::NoProfile { cut });
-                }
-                tokio::select! {
-                    _=changed=>{},
-                    _=self.resource_exit(activation)?.wait()=> {
-                        return row.state.lock().unwrap_or_else(|e|e.into_inner()).profile.clone()
-                            .ok_or_else(||binding_error("original diagnostic publisher exited without a publication receipt"))?.map(|_|());
-                    }
-                }
-            }
-        })
-    }
     fn convergence(
         &self,
         activation: AttemptActivationIdentity,

@@ -436,7 +436,7 @@ async fn original_node_execution_read_shares_only_the_exact_diagnostic_alias_aft
 fn lifecycle_rollup_is_detached_once_after_the_last_job() {
     let mut start = start();
     start.observe_lifecycle_diagnostics = true;
-    let observation = OriginalAttemptObservation::new(start.activation.identity, false, true);
+    let observation = OriginalAttemptObservation::new(start.activation.identity, true);
     let reads = DiagnosticReads::new(
         &start,
         None,

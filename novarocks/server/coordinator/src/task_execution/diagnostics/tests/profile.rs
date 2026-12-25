@@ -20,7 +20,9 @@
 use super::*;
 use crate::task_execution::{
     manifest_projection::price_task,
-    profile_diagnostics::{ProfileDiagnosticMissing, ProfileTaskDiagnostic},
+    profile_diagnostics::{
+        ProfileDiagnosticClosure, ProfileDiagnosticMissing, ProfileTaskDiagnostic,
+    },
     publish::Publications,
     tests::accepted,
 };

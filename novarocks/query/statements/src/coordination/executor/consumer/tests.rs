@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use novarocks_coordination_types::MonotonicInstant;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_physical_plan::PlanVersionId;
 use novarocks_result_types::RootOutputKind;
@@ -288,16 +289,6 @@ async fn stopped_stream_cannot_reopen_with_a_foreign_activation() {
 #[tokio::test]
 async fn missing_original_observation_owner_is_a_typed_failure() {
     let owner = client();
-    let now = MonotonicInstant::from_origin(Duration::from_secs(1));
-    assert!(matches!(
-        owner
-            .execute(ConsumerEffect::PublishDiagnostics {
-                activation: activation(1),
-                deadline: now
-            })
-            .await,
-        ConsumerFact::Failed(_)
-    ));
     assert!(matches!(
         owner
             .execute(ConsumerEffect::PublishConvergence {
@@ -1954,13 +1945,6 @@ fn consumer_publications_are_immediate_except_diagnostics() {
     let owner = Arc::new(client());
     let failure = protocol("supervised");
     owner.begin_supervised_failure(failure.clone());
-    assert!(matches!(
-        owner.start(ConsumerEffect::PublishDiagnostics {
-            activation,
-            deadline: now
-        }),
-        ExecutorStep::Wait(_)
-    ));
     assert!(
         matches!(owner.start(ConsumerEffect::PublishConvergence { activation, all_node_executions_closed: false, remote_tracking_ended: true, local_resources_exited: false }), ExecutorStep::Done(ConsumerFact::Failed(error)) if error != failure)
     );

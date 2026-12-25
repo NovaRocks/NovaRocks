@@ -78,7 +78,6 @@ struct Attempt {
     stop_notified: bool,
     terminal_cut: Option<MonotonicInstant>,
     remote_deadline: Option<MonotonicInstant>,
-    profile_published: bool,
     relay_stopping: bool,
     ready_cut_recorded: bool,
 }
@@ -113,7 +112,6 @@ impl Attempt {
             stop_notified: false,
             terminal_cut: None,
             remote_deadline: None,
-            profile_published: false,
             relay_stopping: false,
             ready_cut_recorded: false,
         }
@@ -138,7 +136,6 @@ enum ConsumerAction {
     Failure,
     InternalReply,
     Ready,
-    Diagnostics,
     Convergence,
 }
 #[derive(Clone, Copy)]

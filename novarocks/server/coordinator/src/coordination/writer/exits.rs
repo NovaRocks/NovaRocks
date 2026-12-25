@@ -167,7 +167,10 @@ impl Writer {
                 result: DiagnosticRead::Failed(reference),
             },
             AttemptJob::Profile => {
-                ProfileJob::report_failure(self.active().publications.observation());
+                ProfileJob::report_failure(
+                    self.active().publications.observation(),
+                    &"the profile job ended without a result",
+                );
                 ExecutorFact::PublicationApplied {
                     effect: id,
                     result: Err(failure),

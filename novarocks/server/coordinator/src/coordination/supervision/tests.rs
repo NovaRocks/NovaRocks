@@ -58,7 +58,7 @@ const WAIT: Duration = Duration::from_secs(8);
 
 /// How the original execution is expected to leave.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(in crate::coordination) enum Retired {
+pub(crate) enum Retired {
     /// The writer settled everything and returned.
     ByWriter,
     /// The writer failed and the supervisor finished the cleanup.
@@ -67,9 +67,9 @@ pub(in crate::coordination) enum Retired {
     Unproven,
 }
 
-pub(in crate::coordination) struct Case {
+pub(crate) struct Case {
     cancel: novarocks_workload_control::WorkCancellationRequester,
-    logical: ActualLogicalCase,
+    pub(crate) logical: ActualLogicalCase,
     business: BusinessPermit,
     scope: WorkScope,
     window: ResultWindowGrant,
@@ -86,11 +86,11 @@ fn retain(original: impl std::any::Any + Send) {
         .push(Box::new(original));
 }
 
-pub(in crate::coordination) struct Rig {
+pub(crate) struct Rig {
     bootstrap: Option<Box<PreparedOriginalRecipeProcess>>,
     process: Arc<Process>,
     data: CoordinatorDataRuntime,
-    pub(in crate::coordination) peer: Loopback,
+    pub(crate) peer: Loopback,
 }
 impl Drop for Rig {
     fn drop(&mut self) {
@@ -101,16 +101,13 @@ impl Drop for Rig {
     }
 }
 impl Rig {
-    pub(in crate::coordination) async fn new() -> Self {
+    pub(crate) async fn new() -> Self {
         let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let peer = Loopback::start().await;
         Self::from_parts(data, peer)
     }
 
-    pub(in crate::coordination) fn from_parts(
-        data: CoordinatorDataRuntime,
-        peer: Loopback,
-    ) -> Self {
+    pub(crate) fn from_parts(data: CoordinatorDataRuntime, peer: Loopback) -> Self {
         let mut bootstrap = prepare_original_recipe_process_with_budgets(
             &data,
             peer.descriptor(novarocks_cluster_types::testkit::worker_process_id()),
@@ -136,10 +133,7 @@ impl Rig {
         }
     }
 
-    pub(in crate::coordination) async fn start(
-        &mut self,
-        split: Option<Arc<OriginalSplitObservation>>,
-    ) -> Case {
+    pub(crate) async fn start(&mut self, split: Option<Arc<OriginalSplitObservation>>) -> Case {
         self.start_with(split, false, ResultWindowClass::Internal)
             .await
     }
@@ -155,7 +149,7 @@ impl Rig {
     }
 
     /// A client query whose worker serves an empty result.
-    pub(in crate::coordination) async fn client_query(&mut self) -> Case {
+    pub(crate) async fn client_query(&mut self) -> Case {
         let case = self
             .start_with(None, false, ResultWindowClass::Client)
             .await;
@@ -166,7 +160,7 @@ impl Rig {
         case
     }
 
-    pub(in crate::coordination) async fn status_query(
+    pub(crate) async fn status_query(
         &mut self,
         peer: &Loopback,
         scans: Box<[novarocks_execution_types::PlanNodeId]>,
@@ -257,12 +251,12 @@ impl Rig {
         case
     }
 
-    pub(in crate::coordination) fn worker(&self, c: &Case) {
+    pub(crate) fn worker(&self, c: &Case) {
         let root = c.logical.probe.root.lock().unwrap().unwrap();
         self.peer
             .enable_single_root_lifecycle(root, novarocks_result_types::RootOutputKind::CountOnly);
     }
-    pub(in crate::coordination) async fn finish(&mut self, c: Case, expected: Retired) {
+    pub(crate) async fn finish(&mut self, c: Case, expected: Retired) {
         let unproven = expected == Retired::Unproven;
         let id = c.slot().activation.execution();
         let Case {
@@ -273,8 +267,9 @@ impl Rig {
             window,
             output,
         } = c;
-        let mut exit = logical.exit.take().unwrap();
-        if !unproven {
+        // A test may already have observed the exit itself.
+        let mut exit = logical.exit.take();
+        if !unproven && let Some(exit) = exit.as_mut() {
             let actual = crate::fixtures::drive_until_with_original_clock(
                 poll_fn(|cx| exit.poll_exit(cx)),
                 Instant::now() + WAIT,
@@ -321,6 +316,7 @@ impl Rig {
         .expect("original entry retired before shutdown");
         if unproven {
             assert!(self.process.reaper.retained_count() > 0);
+            let exit = exit.as_mut().unwrap();
             assert!(futures::poll!(poll_fn(|cx| exit.poll_exit(cx))).is_pending());
         }
         drop(exit);
@@ -331,7 +327,17 @@ impl Rig {
                 .expect("scope retired");
         }
     }
-    pub(in crate::coordination) async fn drain(mut self, unproven: bool) {
+    /// Drives one future together with the original clock.
+    pub(crate) async fn drive<F: Future>(&self, future: F) -> F::Output {
+        crate::fixtures::drive_until_with_original_clock(
+            future,
+            Instant::now() + WAIT,
+            Some(self.bootstrap.as_ref().unwrap().clock.as_ref()),
+        )
+        .await
+        .expect("in time")
+    }
+    pub(crate) async fn drain(mut self, unproven: bool) {
         let b = self.bootstrap.as_mut().unwrap();
         let end = Instant::now() + WAIT;
         assert!(self.process.running.shutdown_until(end).await.is_empty());
@@ -390,7 +396,7 @@ impl Rig {
 }
 
 impl Case {
-    pub(in crate::coordination) fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         assert_eq!(
             self.cancel
                 .request_with_outcome(novarocks_workload_control::CancellationReason::Requested)
@@ -398,11 +404,11 @@ impl Case {
             novarocks_workload_control::WorkCancellationRequestOutcome::Requested
         );
     }
-    pub(in crate::coordination) fn root(&self) -> novarocks_execution_types::TaskIdentity {
+    pub(crate) fn root(&self) -> novarocks_execution_types::TaskIdentity {
         self.logical.probe.root.lock().unwrap().unwrap()
     }
     /// The client's own stream, with its schema already accepted.
-    pub(in crate::coordination) async fn client_rows(
+    pub(crate) async fn client_rows(
         &mut self,
     ) -> (
         novarocks_query::api::QueryResultStream,
@@ -419,13 +425,13 @@ impl Case {
         rows.begin_schema().unwrap().complete();
         (rows, handle)
     }
-    pub(in crate::coordination) fn launch(&self) {
+    pub(crate) fn launch(&self) {
         self.logical.probe.release_activation();
     }
-    pub(in crate::coordination) async fn response(&mut self) -> Result<(), QueryExecutionError> {
+    pub(crate) async fn response(&mut self) -> Result<(), QueryExecutionError> {
         self.logical.ready.take().unwrap().await.map(drop)
     }
-    pub(in crate::coordination) fn slot(&self) -> &crate::coordination::install::Binding {
+    pub(crate) fn slot(&self) -> &crate::coordination::install::Binding {
         self.logical.binding.writer_binding().unwrap()
     }
     async fn outcome(&mut self, faults: &[Fault]) -> Result<(), QueryExecutionError> {
