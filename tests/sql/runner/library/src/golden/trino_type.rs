@@ -192,7 +192,7 @@ impl Parser<'_> {
         let name = self.word()?;
         let mut signature = TypeSignature::simple(name.clone());
         match name.as_str() {
-            "array" => {
+            "array" | "qdigest" => {
                 self.expect('(')?;
                 signature.arguments.push(TypeArgument::Type(self.ty()?));
                 self.expect(')')?;

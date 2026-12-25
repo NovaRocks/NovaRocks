@@ -122,6 +122,9 @@ impl OutputContract {
                         }
                         D::Json => complete == L::Json,
                         D::HyperLogLog => complete == L::HyperLogLog,
+                        D::QDigestBigint => complete == L::QDigestBigint,
+                        D::QDigestReal => complete == L::QDigestReal,
+                        D::QDigestDouble => complete == L::QDigestDouble,
                         D::Variant => complete == L::Variant,
                         D::Object => complete == L::Object,
                         D::Percentile => complete == L::Percentile,

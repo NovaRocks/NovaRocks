@@ -99,6 +99,21 @@ fn scalar_cells_have_typed_inverses_and_explicit_nulls() {
 }
 
 #[test]
+fn qdigest_retains_its_domain_and_raw_bytes_in_golden_cells() {
+    for ty in ["qdigest(bigint)", "qdigest(real)", "qdigest(double)"] {
+        check(ty, V::Binary(vec![0, 255]), "AP8=");
+        check(
+            &format!("array({ty})"),
+            V::Array(vec![V::Binary(vec![0]), V::Null]),
+            r#"["AA==",null]"#,
+        );
+    }
+    for invalid in ["qdigest", "qdigest(integer)", "qdigest(real, double)"] {
+        assert!(parse_type(invalid).is_err());
+    }
+}
+
+#[test]
 fn bare_strings_and_canonical_escapes_preserve_content_and_framing() {
     let samples = [
         ("", r#""""#),

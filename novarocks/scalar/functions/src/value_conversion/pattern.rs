@@ -18,6 +18,28 @@
 use super::{FunctionBindingError, FunctionValueType};
 use novarocks_scalar_types::{CompileCheckpoints, SemanticParameterKey};
 
+/// Nominal sketches whose public encoding can cross a VARBINARY boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SketchDomain {
+    HyperLogLog,
+    QDigestBigint,
+    QDigestReal,
+    QDigestDouble,
+}
+
+impl SketchDomain {
+    fn for_value(value: &novarocks_scalar_types::ValueLogicalType) -> Option<Self> {
+        use novarocks_scalar_types::ValueLogicalType as Type;
+        Some(match value {
+            Type::HyperLogLog => Self::HyperLogLog,
+            Type::QDigestBigint => Self::QDigestBigint,
+            Type::QDigestReal => Self::QDigestReal,
+            Type::QDigestDouble => Self::QDigestDouble,
+            _ => return None,
+        })
+    }
+}
+
 /// Parameterized conversion relations, independent of the installed catalogue.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Conversion {
@@ -46,19 +68,32 @@ pub enum Conversion {
     OperatorDecimalFloat,
     TextJsonPath,
     TryTextJsonPath,
-    BinaryHyperLogLog,
-    TryBinaryHyperLogLog,
-    HyperLogLogBinary,
-    TryHyperLogLogBinary,
+    BinaryToSketch(SketchDomain),
+    TryBinaryToSketch(SketchDomain),
+    SketchToBinary(SketchDomain),
+    TrySketchToBinary(SketchDomain),
 }
 
 impl Conversion {
     pub(crate) fn canonical(self) -> &'static str {
+        use SketchDomain::*;
         match self {
-            Self::BinaryHyperLogLog => "cast(varbinary)->hyperloglog",
-            Self::TryBinaryHyperLogLog => "try_cast(varbinary)->hyperloglog",
-            Self::HyperLogLogBinary => "cast(hyperloglog)->varbinary",
-            Self::TryHyperLogLogBinary => "try_cast(hyperloglog)->varbinary",
+            Self::BinaryToSketch(HyperLogLog) => "cast(varbinary)->hyperloglog",
+            Self::TryBinaryToSketch(HyperLogLog) => "try_cast(varbinary)->hyperloglog",
+            Self::SketchToBinary(HyperLogLog) => "cast(hyperloglog)->varbinary",
+            Self::TrySketchToBinary(HyperLogLog) => "try_cast(hyperloglog)->varbinary",
+            Self::BinaryToSketch(QDigestBigint) => "cast(varbinary)->qdigest(bigint)",
+            Self::TryBinaryToSketch(QDigestBigint) => "try_cast(varbinary)->qdigest(bigint)",
+            Self::SketchToBinary(QDigestBigint) => "cast(qdigest(bigint))->varbinary",
+            Self::TrySketchToBinary(QDigestBigint) => "try_cast(qdigest(bigint))->varbinary",
+            Self::BinaryToSketch(QDigestReal) => "cast(varbinary)->qdigest(real)",
+            Self::TryBinaryToSketch(QDigestReal) => "try_cast(varbinary)->qdigest(real)",
+            Self::SketchToBinary(QDigestReal) => "cast(qdigest(real))->varbinary",
+            Self::TrySketchToBinary(QDigestReal) => "try_cast(qdigest(real))->varbinary",
+            Self::BinaryToSketch(QDigestDouble) => "cast(varbinary)->qdigest(double)",
+            Self::TryBinaryToSketch(QDigestDouble) => "try_cast(varbinary)->qdigest(double)",
+            Self::SketchToBinary(QDigestDouble) => "cast(qdigest(double))->varbinary",
+            Self::TrySketchToBinary(QDigestDouble) => "try_cast(qdigest(double))->varbinary",
             Self::TextJsonPath => "cast(character(x))->jsonpath",
             Self::TryTextJsonPath => "try_cast(character(x))->jsonpath",
             Self::OpaqueBinary => "erase(opaque_tree)->binary_tree",
@@ -91,10 +126,10 @@ impl Conversion {
         !matches!(
             self,
             Self::TryTextJsonPath
-                | Self::BinaryHyperLogLog
-                | Self::TryBinaryHyperLogLog
-                | Self::HyperLogLogBinary
-                | Self::TryHyperLogLogBinary
+                | Self::BinaryToSketch(_)
+                | Self::TryBinaryToSketch(_)
+                | Self::SketchToBinary(_)
+                | Self::TrySketchToBinary(_)
                 | Self::TryTemporal
                 | Self::TryTemporalZone
                 | Self::TryTemporalClock
@@ -109,21 +144,18 @@ impl Conversion {
     }
 
     /// Only an explicit SQL cast may cross this nominal boundary.
-    pub fn hyperloglog(
+    pub fn sketch(
         source: &FunctionValueType,
         target: &FunctionValueType,
         safe: bool,
     ) -> Option<Self> {
-        use novarocks_scalar_types::{
-            ValueKind::{Binary, Nominal},
-            ValueLogicalType::HyperLogLog,
-        };
+        use novarocks_scalar_types::ValueKind::{Binary, Nominal};
         Some(
             match (source.value_type().kind(), target.value_type().kind(), safe) {
-                (Binary, Nominal(HyperLogLog), false) => Self::BinaryHyperLogLog,
-                (Binary, Nominal(HyperLogLog), true) => Self::TryBinaryHyperLogLog,
-                (Nominal(HyperLogLog), Binary, false) => Self::HyperLogLogBinary,
-                (Nominal(HyperLogLog), Binary, true) => Self::TryHyperLogLogBinary,
+                (Binary, Nominal(t), false) => Self::BinaryToSketch(SketchDomain::for_value(t)?),
+                (Binary, Nominal(t), true) => Self::TryBinaryToSketch(SketchDomain::for_value(t)?),
+                (Nominal(t), Binary, false) => Self::SketchToBinary(SketchDomain::for_value(t)?),
+                (Nominal(t), Binary, true) => Self::TrySketchToBinary(SketchDomain::for_value(t)?),
                 _ => return None,
             },
         )

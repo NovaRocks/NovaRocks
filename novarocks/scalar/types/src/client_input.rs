@@ -144,6 +144,9 @@ fn matches_field(
         | (N::LargeInt, ValueKind::Nominal(V::LargeInt))
         | (N::Uuid, ValueKind::Nominal(V::Uuid))
         | (N::HyperLogLog, ValueKind::Nominal(V::HyperLogLog))
+        | (N::QDigestBigint, ValueKind::Nominal(V::QDigestBigint))
+        | (N::QDigestReal, ValueKind::Nominal(V::QDigestReal))
+        | (N::QDigestDouble, ValueKind::Nominal(V::QDigestDouble))
         | (N::Opaque(O::Object), ValueKind::Nominal(V::Object))
         | (N::Opaque(O::Percentile), ValueKind::Nominal(V::Percentile)) => true,
         (N::Null, ValueKind::Scalar(D::Null))

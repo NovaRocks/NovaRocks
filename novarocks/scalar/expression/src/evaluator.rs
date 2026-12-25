@@ -124,6 +124,13 @@ impl KernelEvaluationControl for ObservedControl<'_> {
         }
         result
     }
+    fn monotonic_host_seconds(&self) -> Result<i64, KernelFailure> {
+        let result = self.original.monotonic_host_seconds();
+        if result.is_err() {
+            self.refused.store(true, Ordering::Relaxed);
+        }
+        result
+    }
     fn regexp_search_progress(&self, offset: usize) -> Result<(), KernelFailure> {
         let result = self.original.regexp_search_progress(offset);
         if result.is_err() {

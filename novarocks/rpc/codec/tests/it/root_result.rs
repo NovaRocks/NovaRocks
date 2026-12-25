@@ -98,6 +98,32 @@ fn hyperloglog_round_trips_without_opaque_metadata() {
 }
 
 #[test]
+fn qdigest_round_trips_three_distinct_render_domains() {
+    use wire::RenderTypeKind as K;
+    for (render, kind) in [
+        (RenderType::QDigestBigint, K::QDigestBigint),
+        (RenderType::QDigestReal, K::QDigestReal),
+        (RenderType::QDigestDouble, K::QDigestDouble),
+    ] {
+        let schema = scalar_and_list(render);
+        let encoded = root_result::encode_client_schema(&schema).encode_to_vec();
+        check_client_render_schema(&encoded).unwrap();
+        let decoded = wire::ClientRenderSchema::decode(encoded.as_slice()).unwrap();
+        assert!(
+            decoded
+                .field_nodes
+                .iter()
+                .filter_map(|node| node.render_type.as_ref())
+                .any(|ty| ty.kind == kind as i32)
+        );
+        assert_eq!(
+            root_result::decode_client_schema(&decoded, 2, FieldPath::root("schema")).unwrap(),
+            schema
+        );
+    }
+}
+
+#[test]
 fn purposes_are_closed_and_profiles_explicit() {
     use novarocks_result_types::{
         FrozenRootOutput, InternalResultDomain, RootOutputContract, RootProfileId,

@@ -293,6 +293,10 @@ impl novarocks_functions::KernelEvaluationControl for StepKernelControl<'_> {
             Ok(())
         }
     }
+    fn monotonic_host_seconds(&self) -> Result<i64, KernelFailure> {
+        self.checkpoint(0)?;
+        crate::runtime::host_clock::monotonic_seconds()
+    }
     fn wait(&self, duration: std::time::Duration) -> Result<(), KernelFailure> {
         if self.control.wait_until_stopped(duration) {
             Err(KernelFailure::Cancelled)

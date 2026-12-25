@@ -27,12 +27,12 @@ use novarocks_functions::{
         FunctionNullBehavior, ObservableEffects, PureCompileControl, ScalarFunctionFacts,
         ScalarImplementation, ScalarOverload, ScalarPartialDefinition,
         row::{
-            BorrowedBytes, Bytes, HyperLogLog, RowFailure, RowFunction, RowInputs,
-            RowKernelFactory, RowOutput, RowResult, RowWork,
+            BorrowedBytes, Bytes, HyperLogLog, QDigestBigint, QDigestDouble, QDigestReal,
+            RowFailure, RowFunction, RowInputs, RowKernelFactory, RowOutput, RowResult, RowWork,
         },
     },
     date_shift::preimage,
-    value_conversion::{Conversion, VALUE_CONVERSION_NAME},
+    value_conversion::{Conversion, SketchDomain, VALUE_CONVERSION_NAME},
 };
 
 // Every concrete body has one strict input. Keep the checked source reader,
@@ -80,16 +80,15 @@ mod temporal;
 mod temporal_assignment;
 
 // Trino casts preserve the entire payload. Only sketch consumers decode it.
-unary!(FromBinary, BorrowedBytes => HyperLogLog, (), |_contract| Ok(()),
-|bytes, _state, writer, _work| {
-    writer.append(bytes)?;
-    Ok(RowResult::Value(()))
-});
-unary!(ToBinary, HyperLogLog => Bytes, (), |_contract| Ok(()),
-|bytes, _state, writer, _work| {
-    writer.append(bytes)?;
-    Ok(RowResult::Value(()))
-});
+macro_rules! sketch_cast {
+    ($name:ident, $input:ty => $output:ty) => {
+        unary!($name, $input => $output, (), |_contract| Ok(()),
+        |bytes, _state, writer, _work| {
+            writer.append(bytes)?;
+            Ok(RowResult::Value(()))
+        });
+    };
+}
 
 fn invalid() -> KernelFailure {
     KernelFailure::InvalidProgram(KernelDiagnostic::new(
@@ -117,7 +116,7 @@ impl FunctionBundleContributor for ConversionFunctions {
                 );
                 let safe = matches!(
                     op,
-                    TryTextJsonPath | TryBinaryHyperLogLog | TryHyperLogLogBinary
+                    TryTextJsonPath | TryBinaryToSketch(_) | TrySketchToBinary(_)
                 ) || op.temporal_mode().is_some_and(|(_, safe)| safe);
                 overloads.push(ScalarOverload {
                     dependencies: Vec::new(),
@@ -188,12 +187,23 @@ impl FunctionBundleContributor for ConversionFunctions {
         add(TryTextJsonPath, NoRowError, Row(json_path::factory(true)))?;
 
         // These purposes require an explicit selection by their caller.
-        for op in [BinaryHyperLogLog, TryBinaryHyperLogLog] {
-            add(op, NoRowError, Row(RowKernelFactory::new(FromBinary)))?;
+        macro_rules! register_sketch {
+            ($domain:ident) => {{
+                sketch_cast!(FromBinary, BorrowedBytes => $domain);
+                sketch_cast!(ToBinary, $domain => Bytes);
+                let sketch = SketchDomain::$domain;
+                for op in [BinaryToSketch(sketch), TryBinaryToSketch(sketch)] {
+                    add(op, NoRowError, Row(RowKernelFactory::new(FromBinary)))?;
+                }
+                for op in [SketchToBinary(sketch), TrySketchToBinary(sketch)] {
+                    add(op, NoRowError, Row(RowKernelFactory::new(ToBinary)))?;
+                }
+            }};
         }
-        for op in [HyperLogLogBinary, TryHyperLogLogBinary] {
-            add(op, NoRowError, Row(RowKernelFactory::new(ToBinary)))?;
-        }
+        register_sketch!(HyperLogLog);
+        register_sketch!(QDigestBigint);
+        register_sketch!(QDigestReal);
+        register_sketch!(QDigestDouble);
         for op in [TryTemporal, TryTemporalZone, TryTemporalClock] {
             add(op, NoRowError, Row(temporal::factory(true)))?;
         }

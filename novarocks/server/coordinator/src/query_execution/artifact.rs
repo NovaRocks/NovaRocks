@@ -1610,6 +1610,9 @@ mod tests {
         let (render_type, presentation) = match domain {
             D::Object => (N::Opaque(O::Object), P::TrinoValue),
             D::HyperLogLog => (N::HyperLogLog, P::TrinoValue),
+            D::QDigestBigint => (N::QDigestBigint, P::TrinoValue),
+            D::QDigestReal => (N::QDigestReal, P::TrinoValue),
+            D::QDigestDouble => (N::QDigestDouble, P::TrinoValue),
             D::Percentile => (N::Opaque(O::Percentile), P::TrinoValue),
             D::Variant => (N::Variant, P::TrinoValue),
             D::Json => (N::Json, P::TrinoValue),
@@ -2032,6 +2035,9 @@ mod tests {
         for (domain, carrier) in [
             (D::Object, DataType::Binary),
             (D::HyperLogLog, DataType::Binary),
+            (D::QDigestBigint, DataType::Binary),
+            (D::QDigestReal, DataType::Binary),
+            (D::QDigestDouble, DataType::Binary),
             (D::Percentile, DataType::Binary),
             (D::Variant, DataType::LargeBinary),
             (D::Json, DataType::LargeBinary),

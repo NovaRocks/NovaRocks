@@ -27,6 +27,9 @@ pub enum ValueLogicalType {
     Object,
     Percentile,
     HyperLogLog,
+    QDigestBigint,
+    QDigestReal,
+    QDigestDouble,
     LargeInt,
     Uuid,
     Number,
@@ -45,6 +48,9 @@ impl ValueLogicalType {
             Self::Object => Some("object"),
             Self::Percentile => Some("percentile"),
             Self::HyperLogLog => Some("hyperloglog"),
+            Self::QDigestBigint => Some("qdigest(bigint)"),
+            Self::QDigestReal => Some("qdigest(real)"),
+            Self::QDigestDouble => Some("qdigest(double)"),
             Self::LargeInt => Some("largeint"),
             Self::Uuid => Some("uuid"),
             Self::Number => Some("number"),
@@ -59,6 +65,9 @@ impl ValueLogicalType {
             "object" => Ok(Self::Object),
             "percentile" => Ok(Self::Percentile),
             "hyperloglog" => Ok(Self::HyperLogLog),
+            "qdigest(bigint)" => Ok(Self::QDigestBigint),
+            "qdigest(real)" => Ok(Self::QDigestReal),
+            "qdigest(double)" => Ok(Self::QDigestDouble),
             "largeint" => Ok(Self::LargeInt),
             "uuid" => Ok(Self::Uuid),
             "number" => Ok(Self::Number),
@@ -74,6 +83,9 @@ impl ValueLogicalType {
                 matches!(data_type, DataType::LargeBinary)
             }
             Self::HyperLogLog => matches!(data_type, DataType::Binary),
+            Self::QDigestBigint => matches!(data_type, DataType::Binary),
+            Self::QDigestReal => matches!(data_type, DataType::Binary),
+            Self::QDigestDouble => matches!(data_type, DataType::Binary),
             Self::Object | Self::Percentile => {
                 matches!(data_type, DataType::Binary | DataType::LargeBinary)
             }
@@ -621,6 +633,9 @@ mod tests {
             (ValueLogicalType::Object, DataType::LargeBinary),
             (ValueLogicalType::Percentile, DataType::Binary),
             (ValueLogicalType::HyperLogLog, DataType::Binary),
+            (ValueLogicalType::QDigestBigint, DataType::Binary),
+            (ValueLogicalType::QDigestReal, DataType::Binary),
+            (ValueLogicalType::QDigestDouble, DataType::Binary),
             (ValueLogicalType::LargeInt, DataType::FixedSizeBinary(16)),
             (ValueLogicalType::Uuid, DataType::FixedSizeBinary(16)),
         ] {
