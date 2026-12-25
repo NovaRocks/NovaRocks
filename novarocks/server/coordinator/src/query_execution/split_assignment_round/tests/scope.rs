@@ -34,37 +34,10 @@ fn a_pending_close_allows_other_delivery_and_a_failure_discards_the_held_unit() 
 }
 
 fn deliver_held_unit(fail_close: bool, closed_target: Option<usize>) {
-    use novarocks_connector_api::connector as spi;
-    use spi::ConnectorReadWireEncoder;
-    use spi::read_stack::adapter::{ReadRuntimeAdapter, TypedConnectorReadRuntime};
-    use spi::read_stack::{ColumnHandle, ConnectorSplit};
+    use crate::fixtures::splits::{STANDARD, Splits, round_source};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::task::{Context, Poll};
 
-    #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
-    struct Column;
-    impl ColumnHandle for Column {}
-    #[derive(Debug)]
-    struct Unit;
-    impl ConnectorSplit for Unit {
-        fn retained_size_in_bytes(&self) -> u64 {
-            0
-        }
-    }
-    struct Connector {
-        binding: novarocks_connector_types::ConnectorReadBinding,
-    }
-    impl TypedConnectorReadRuntime for Connector {
-        type Table = ();
-        type Execution = ();
-        type Column = Column;
-        type Transaction = ();
-        type Split = Unit;
-        fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
-            &self.binding
-        }
-        fn transaction(&self) -> Self::Transaction {}
-    }
     struct UnitSource {
         split: Option<ConnectorReadSplit>,
         calls: Arc<AtomicUsize>,
@@ -108,78 +81,7 @@ fn deliver_held_unit(fail_close: bool, closed_target: Option<usize>) {
             }
         }
     }
-    struct Encoder {
-        payload: novarocks_connector_types::ConnectorEncodedPayload,
-    }
-    impl ConnectorReadWireEncoder for Encoder {
-        fn owner(&self) -> &str {
-            "single-unit-delivery-test"
-        }
-        fn encode_relation_payload(
-            &self,
-            value: &spi::read_stack::ConnectorReadRelation,
-        ) -> Result<
-            novarocks_connector_types::ConnectorReadRelationPayload,
-            novarocks_connector_types::ConnectorCodecError,
-        > {
-            CleanupTestEncoder.encode_relation_payload(value)
-        }
-        fn encode_column_payload(
-            &self,
-            value: &spi::read_stack::ConnectorReadColumnHandle,
-        ) -> Result<
-            novarocks_connector_types::ConnectorEncodedPayload,
-            novarocks_connector_types::ConnectorCodecError,
-        > {
-            CleanupTestEncoder.encode_column_payload(value)
-        }
-        fn encode_transaction_payload(
-            &self,
-            value: &spi::read_stack::ConnectorReadTransactionHandle,
-        ) -> Result<
-            novarocks_connector_types::ConnectorEncodedPayload,
-            novarocks_connector_types::ConnectorCodecError,
-        > {
-            CleanupTestEncoder.encode_transaction_payload(value)
-        }
-        fn encode_split_payload(
-            &self,
-            _: &ConnectorReadSplit,
-        ) -> Result<
-            novarocks_connector_types::ConnectorReadSplitPayload,
-            novarocks_connector_types::ConnectorCodecError,
-        > {
-            Ok(novarocks_connector_types::ConnectorReadSplitPayload::new(
-                novarocks_connector_types::ConnectorReadSplitCategory::SystemRelation,
-                self.payload.clone(),
-            ))
-        }
-    }
-    let selected_catalog_name =
-        novarocks_connector_types::CatalogName::parse("single.unit").unwrap();
-    let descriptor = novarocks_connector_types::CatalogConnectorBinding {
-        connector_name: novarocks_connector_types::ConnectorName::parse("single-unit-test")
-            .unwrap(),
-        catalog_name: selected_catalog_name.clone(),
-    };
-    let catalog = novarocks_connector_types::CatalogHandle::new(
-        selected_catalog_name,
-        novarocks_connector_types::CatalogVersion::from_bytes([11; 32]),
-    );
-    let payload = novarocks_connector_types::ConnectorEncodedPayload::new(
-        novarocks_connector_types::ConnectorEnvelopeHeader::new(
-            descriptor.connector_name.clone(),
-            catalog.clone(),
-            novarocks_connector_types::ConnectorCodecCategory::ReadSplit,
-        ),
-        vec![42u8].into(),
-    );
-    let adapter = ReadRuntimeAdapter::new(Arc::new(Connector {
-        binding: novarocks_connector_types::ConnectorReadBinding::new(
-            catalog,
-            descriptor.connector_name,
-        ),
-    }));
+    let splits = Splits::new(1);
     let calls = Arc::new(AtomicUsize::new(0));
     let closes = Arc::new(AtomicUsize::new(0));
     let (entered, pending) = mpsc::channel();
@@ -188,22 +90,14 @@ fn deliver_held_unit(fail_close: bool, closed_target: Option<usize>) {
         QueryExecutionId::new(QueryId::new(17, 19), AttemptId::new(1).unwrap()).unwrap();
     let scan = ScanNodeKey::new(1_u32, 7);
     let sibling = ScanNodeKey::new(1_u32, 8);
-    let source = RoundSplitSource {
-        scan,
-        source: SupervisedSplitSource::fixture(Box::new(UnitSource {
-            split: Some(adapter.wrap_split(Unit)),
-            calls: calls.clone(),
-            closes: closes.clone(),
-            entered: Some(entered),
-            release: gate,
-        })),
-        encoder: Arc::new(Encoder { payload }),
-        feedback: Arc::new(RuntimeFilterFeedbackState::new(execution, Default::default()).unwrap()),
-        feedback_bindings: Vec::new(),
-        initial_wait_initialized: true,
-        initial_wait_deadline: None,
-        _backing: None,
+    let source = UnitSource {
+        split: Some(splits.split(STANDARD, 0)),
+        calls: calls.clone(),
+        closes: closes.clone(),
+        entered: Some(entered),
+        release: gate,
     };
+    let source = round_source(execution, scan, Box::new(source), splits.encoder());
     let transport = Arc::new(AcknowledgedSplitUpdates {
         closed_queue: closed_target.map(|worker| (worker, scan.plan_node_id())),
         ..Default::default()
@@ -218,7 +112,6 @@ fn deliver_held_unit(fail_close: bool, closed_target: Option<usize>) {
         execution,
         transport.clone(),
         BTreeMap::from([(sibling, vec![targets[0].clone()]), (scan, targets)]),
-        4,
         vec![source],
         Duration::ZERO,
     );

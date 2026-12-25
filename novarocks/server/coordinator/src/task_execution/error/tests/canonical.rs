@@ -115,7 +115,6 @@ fn plain_split_failures_are_distinct_nonrecoverable_facts_with_fixed_safe_detail
     let raw = "BackendLost: private connector token must never be a recovery signal";
     for error in [
         SplitAssignmentSchedulerError::Closed,
-        SplitAssignmentSchedulerError::DeliveryInProgress,
         SplitAssignmentSchedulerError::NoAdmittedTask { scan },
         SplitAssignmentSchedulerError::Assignment(SplitAssignmentError::AlreadyTerminal {
             plan_node_id: 7,

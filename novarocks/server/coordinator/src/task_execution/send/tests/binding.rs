@@ -353,7 +353,7 @@ fn original_request(target: &AssignmentTarget, node: PlanNodeId) -> TaskSplitAss
             descriptor.connector_name,
         ),
     }));
-    let assignment = PlanNodeAssignmentState::new()
+    let assignment = PlanNodeAssignmentState::default()
         .assign(
             node.get(),
             vec![Split::new(adapter.wrap_split(Unit))],

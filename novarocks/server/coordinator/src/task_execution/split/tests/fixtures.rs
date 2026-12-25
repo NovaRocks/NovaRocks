@@ -118,7 +118,7 @@ impl Desk {
         node: i32,
     ) -> Result<TaskUpdateTicket, TaskUpdateTransportError> {
         let target = &self.targets[index];
-        let assignment = PlanNodeAssignmentState::new()
+        let assignment = PlanNodeAssignmentState::default()
             .assign(node, vec![], true, Arc::new(TerminalOnlyEncoder))
             .unwrap();
         let request = TaskSplitAssignment::new(target.task_key, assignment);

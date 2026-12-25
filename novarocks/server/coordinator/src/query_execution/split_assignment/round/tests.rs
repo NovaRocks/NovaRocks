@@ -24,6 +24,7 @@ use novarocks_connector_api::connector::read_stack::{
 use novarocks_connector_types::ConnectorError;
 use novarocks_execution_types::{AttemptId, QueryId};
 
+use crate::fixtures::splits::{Batches, Port, STANDARD, Splits, round_source};
 use crate::query_execution::connector_domain::TaskSplitAssignment;
 use crate::query_execution::split_assignment::{
     TaskUpdateOutcome, TaskUpdateTicket, TaskUpdateTransportError,
@@ -154,7 +155,6 @@ fn assignment_with_source(
         execution_id,
         Arc::new(NeverSend),
         BTreeMap::new(),
-        1,
         vec![RoundSplitSource {
             scan: crate::query_execution::split_assignment::ScanNodeKey::new(1u32, 7),
             source: super::super::SupervisedSplitSource::fixture(source),
@@ -385,4 +385,156 @@ fn terminal_poll_and_sync_batch_both_close_before_adoption_and_snapshot_once() {
         assert_eq!((profile.files_considered, profile.files_pruned), (7, 7));
         assert_eq!(calls.load(Ordering::SeqCst), 3);
     }
+}
+
+/// One scan over three controlled targets, fed by scripted batches.
+struct FetchBench {
+    round: RoundSplitAssignment,
+    port: Arc<Port>,
+    fetches: Arc<AtomicUsize>,
+}
+
+/// One split of this weight fills a window on its own.
+const FULL: u64 = 256 * STANDARD;
+
+impl FetchBench {
+    /// Splits are written as `(weight, bytes)`; the bytes double as their name.
+    fn new(batches: &[&[(u64, u64)]]) -> Self {
+        let splits = Splits::new(8);
+        let port = Port::installed(3, &[7], 64 << 20);
+        let fetches = Arc::new(AtomicUsize::new(0));
+        let scan = crate::query_execution::split_assignment::ScanNodeKey::new(1u32, 7);
+        let source = Batches {
+            batches: batches
+                .iter()
+                .map(|batch| {
+                    batch
+                        .iter()
+                        .map(|&(weight, bytes)| splits.split(weight, bytes))
+                        .collect()
+                })
+                .collect(),
+            fetches: fetches.clone(),
+            closes: Arc::default(),
+        };
+        let source = round_source(
+            fixture_execution(),
+            scan,
+            Box::new(source),
+            splits.encoder(),
+        );
+        let targets = (0..3)
+            .map(|worker_index| AssignmentTarget {
+                worker_index,
+                task_key: novarocks_cluster_types::UniqueId::new(9, worker_index as i64),
+            })
+            .collect();
+        Self {
+            round: RoundSplitAssignment::new(
+                fixture_execution(),
+                port.clone(),
+                BTreeMap::from([(scan, targets)]),
+                vec![source],
+                Duration::ZERO,
+            ),
+            port,
+            fetches,
+        }
+    }
+
+    /// Fetches while the round allows it, delivering in between.
+    fn run(&mut self) -> usize {
+        loop {
+            while self.round.drive_delivery().unwrap() {}
+            let RoundSplitEnumeration::Ready(request) = self.round.enumerate_once().unwrap() else {
+                return self.fetches.load(Ordering::SeqCst);
+            };
+            let result = RoundSplitAssignment::enumerate_source(*request);
+            let (scan, batch) = self.round.adopt_enumeration(result).unwrap().unwrap();
+            self.round.deliver(scan, batch).unwrap();
+        }
+    }
+
+    fn waits(&mut self) -> bool {
+        matches!(
+            self.round.enumerate_once().unwrap(),
+            RoundSplitEnumeration::WaitingForSource
+        )
+    }
+}
+
+#[test]
+fn a_withheld_receipt_does_not_stop_the_next_batch() {
+    let mut bench = FetchBench::new(&[
+        &[1, 2, 3].map(|id| (STANDARD, id)),
+        &[4, 5, 6].map(|id| (STANDARD, id)),
+    ]);
+    bench.port.hold(0);
+    assert_eq!(bench.run(), 2);
+    assert_eq!(bench.port.sent(0).len(), 1);
+    for target in [1, 2] {
+        let sent = bench.port.sent(target);
+        assert_eq!(
+            sent.iter().map(|sent| sent.sealed).collect::<Vec<_>>(),
+            [false, true]
+        );
+        assert_eq!(bench.port.received(target, 7).len(), 2);
+    }
+    // The source is done, and the slow target still owes its receipt.
+    assert!(bench.waits());
+    bench.port.release(0);
+    assert_eq!(bench.run(), 2);
+    assert!(bench.port.sent(0)[1].sealed);
+    let mut all: Vec<_> = (0..3).flat_map(|t| bench.port.received(t, 7)).collect();
+    all.sort_unstable();
+    assert_eq!(all, [1, 2, 3, 4, 5, 6]);
+    assert!(matches!(
+        bench.round.enumerate_once().unwrap(),
+        RoundSplitEnumeration::Finished
+    ));
+}
+
+#[test]
+fn full_windows_take_one_more_batch_and_then_wait_for_dequeues() {
+    let mut bench = FetchBench::new(&[
+        &[1, 2, 3].map(|id| (FULL, id)),
+        &[4, 5].map(|id| (FULL, id)),
+        &[(STANDARD, 6)],
+    ]);
+    // The first batch left no suffix, so a second one is fetched and held.
+    assert_eq!(bench.run(), 2);
+    assert!(bench.waits());
+    let received = |bench: &FetchBench| {
+        (0..3)
+            .map(|t| bench.port.received(t, 7).len())
+            .sum::<usize>()
+    };
+    assert_eq!(received(&bench), 3);
+    bench.port.dequeue(0, 7, 1);
+    assert_eq!(bench.run(), 2);
+    assert_eq!(received(&bench), 4);
+    // Only the last held split lets the source move again.
+    bench.port.dequeue(1, 7, 1);
+    assert_eq!(bench.run(), 3);
+    assert_eq!(received(&bench), 5);
+}
+
+#[test]
+fn a_target_that_is_not_installed_does_not_stop_the_source() {
+    let mut bench = FetchBench::new(&[
+        &[1, 2, 3].map(|id| (STANDARD, id)),
+        &[4, 5, 6].map(|id| (STANDARD, id)),
+    ]);
+    let late = bench.port.uninstall(0);
+    assert_eq!(bench.run(), 2);
+    assert!(bench.port.sent(0).is_empty());
+    assert!(bench.port.sent(1).last().unwrap().sealed);
+    assert!(bench.waits());
+    bench.port.install(0, late);
+    bench.run();
+    let sent = bench.port.sent(0);
+    assert_eq!(
+        (sent.len(), sent[0].sizes.len(), sent[0].sealed),
+        (1, 2, true)
+    );
 }

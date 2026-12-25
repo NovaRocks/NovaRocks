@@ -50,9 +50,6 @@ use crate::task_execution::error::TaskExecutionError;
 use crate::task_execution::pump_health::PumpCloseUnresolved;
 use crate::wake::StatusIntakeWake;
 
-/// How many splits one task may hold before the scheduler stops pulling for it.
-const DEFAULT_MAX_QUEUED_SPLITS_PER_TASK: u64 = 4096;
-
 /// The admitted tasks that will read each connector scan node.
 ///
 /// Derived from the schedule rather than from placed splits: with runtime
@@ -1087,17 +1084,16 @@ impl SplitAssignmentPump {
         {
             self.timer_at = None;
         }
-        // An outstanding Connector call does not own the delivery lane.
-        // A notification may release a different source's parked suffix.
+        // An outstanding Connector call does not own the delivery lane, and
+        // accepted progress is applied even with nothing left to deliver. It can
+        // free window space or show that no target needs a source any more.
         let assignment = self.assignment.as_mut().expect("live assignment");
-        if assignment.delivery_in_progress() {
-            match assignment.drive_delivery() {
-                Ok(true) => return Ok(1),
-                Ok(false) => {}
-                Err(error) => {
-                    self.start_close(Some(error));
-                    return Ok(1);
-                }
+        match assignment.drive_delivery() {
+            Ok(true) => return Ok(1),
+            Ok(false) => {}
+            Err(error) => {
+                self.start_close(Some(error));
+                return Ok(1);
             }
         }
         if self.enumeration_in_flight {
@@ -1314,7 +1310,6 @@ impl SplitAssignmentSourceGuard {
             execution_id,
             transport,
             tasks,
-            DEFAULT_MAX_QUEUED_SPLITS_PER_TASK,
             sources,
             plan.initial_dynamic_filter_wait_cap,
         );

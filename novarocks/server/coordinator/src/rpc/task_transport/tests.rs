@@ -41,8 +41,10 @@ use novarocks_execution::task_execution::{
     TaskState, TaskStatus, TaskStatusVersion, TaskStopVersion, UpdateTask,
 };
 use novarocks_execution_types::{AttemptId, QueryId};
+use novarocks_execution_types::{
+    PlanNodeSplitReceipt, SplitWatermark, TaskDomainReceipt, UpdateTaskReceipt,
+};
 use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
-use novarocks_execution_types::{TaskDomainReceipt, UpdateTaskReceipt};
 use novarocks_proto::{catalog, filter};
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::domain::{WireContent, WireCredential};
@@ -277,6 +279,7 @@ enum ApplyAnswer {
     DamagedDuplicate,
     /// Accept what the request actually carries.
     Matching,
+    MatchingAfter(Arc<tokio::sync::Notify>),
     Reject(tonic::Code),
     RejectWithMessage(tonic::Code, &'static str),
 }
@@ -627,11 +630,18 @@ fn matching_receipts(
                         destinations: destinations.clone(),
                     }
                 }
+                TaskDomainUpdate::SplitAssignment(split) => {
+                    TaskDomainReceipt::SplitAssignment(PlanNodeSplitReceipt::new(
+                        split.node(),
+                        SplitWatermark::empty().apply_offer(split.offer()),
+                        false,
+                    ))
+                }
                 _ => return Err(Status::invalid_argument("unexpected update")),
             };
             let ack =
                 codec::encode_update_task_ack(&UpdateTaskReceipt::new(update.identity(), receipt))
-                    .expect("exchange receipt");
+                    .expect("update receipt");
             Ok((
                 OperationOutcome::Accepted,
                 Some(proto::task_operation_verdict::Ack::UpdateTask(ack)),
@@ -756,6 +766,10 @@ impl TaskWirePeer {
             }
             ApplyAnswer::WithAck(items) => (items, false, false),
             ApplyAnswer::Matching => (matching_receipts(&request, control)?, false, false),
+            ApplyAnswer::MatchingAfter(release) => {
+                release.notified().await;
+                (matching_receipts(&request, control)?, false, false)
+            }
             ApplyAnswer::DelayAbort(node, release) => {
                 release.notified().await;
                 (
@@ -2327,6 +2341,11 @@ impl Loopback {
 
     pub(crate) fn expect_matching_receipts(&self) {
         self.peer.expect_apply(ApplyAnswer::Matching);
+    }
+
+    /// Record the next request at once and withhold its receipt until released.
+    pub(crate) fn expect_matching_receipts_after(&self, release: Arc<tokio::sync::Notify>) {
+        self.peer.expect_apply(ApplyAnswer::MatchingAfter(release));
     }
 
     pub(crate) fn applied_controls(&self) -> Vec<proto::ApplyTaskControlOperationsRequest> {

@@ -22,7 +22,7 @@ object LargeReadFixture {
     if (group != "replay") staticRead()
     if (group == "default") {
       dynamic("single", 1, 127, 49)
-      // Four equal-weight inputs per worker: two fit, one crosses, one waits.
+      // Twelve equal-weight inputs: three fill each window, three wait with the scan.
       dynamic("pressure", 12, 1025, 22)
     }
     if (group == "replay") dynamic("replay", 9, 63, 17)

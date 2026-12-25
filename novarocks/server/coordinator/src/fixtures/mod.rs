@@ -21,3 +21,4 @@ pub(crate) use logical::{CoordinatorFixture, drive_until, drive_until_with_origi
 pub(crate) mod facts;
 pub(crate) mod functions;
 pub(crate) mod recipe;
+pub(crate) mod splits;
