@@ -397,7 +397,6 @@ impl super::AnalyzerContext<'_> {
             projection.push(AnalyzedProjectItem {
                 expr: value,
                 output_name: field.name.clone(),
-                field_name: field.field_name.clone(),
                 output_column_id: column_id,
             });
         }

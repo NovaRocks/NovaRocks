@@ -538,3 +538,160 @@ async fn all_257_original_statements_can_hold_a_real_grant() {
     assert_eq!(control.snapshot().admitted_queries, 0);
     assert_eq!(control.snapshot().root_responsibilities, 0);
 }
+
+fn planning_limit(seconds: u64) -> PlanningTimeLimit {
+    PlanningTimeLimit::new(
+        Duration::from_secs(seconds),
+        format!("{}.00s", seconds).as_str(),
+    )
+}
+
+fn planning_reason(seconds: u64) -> CancellationReason {
+    CancellationReason::PlanningTimeExceeded {
+        limit: planning_limit(seconds),
+    }
+}
+
+fn statement_with_deadline(control: &WorkloadControl, seconds: u64) -> WorkOwner {
+    control
+        .try_begin_root(WorkRequest {
+            class: WorkClass::Query,
+            deadline: Some(Instant::now() + Duration::from_secs(seconds)),
+        })
+        .unwrap()
+        .owner
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_planning_limit_reaches_existing_children_and_wakes_their_waiters() {
+    let control = statement_control(2, 4);
+    let statement = root(&control, WorkClass::Query);
+    let child = statement
+        .owner
+        .scope()
+        .child(WorkRequest::new(WorkClass::Query))
+        .unwrap();
+    let grandchild = child
+        .scope()
+        .child(WorkRequest::new(WorkClass::Query))
+        .unwrap();
+    let requester = statement.owner.cancellation_requester();
+    let started = Instant::now();
+    requester.begin_planning(planning_limit(5)).unwrap();
+    assert_eq!(
+        control.next_deadline(),
+        Some(started + Duration::from_secs(5))
+    );
+
+    let view = grandchild.scope().cancellation().unwrap();
+    let mut waiting = Box::pin(view.cancelled());
+    assert!(poll(&mut waiting).is_pending());
+    advance(Duration::from_secs(5)).await;
+    // A checkpoint sees the limit before anybody has delivered it.
+    assert_eq!(view.check_reason(), Some(planning_reason(5)));
+    control.expire_deadlines();
+    assert_eq!(poll(&mut waiting), Poll::Ready(planning_reason(5)));
+    assert_eq!(
+        statement.owner.scope().cancellation().unwrap().decision(),
+        Some((planning_reason(5), started + Duration::from_secs(5)))
+    );
+    assert_eq!(
+        requester.finish_planning(),
+        Err(WorkError::Cancelled(planning_reason(5)))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_finished_planning_segment_no_longer_limits_the_statement() {
+    let control = statement_control(2, 4);
+    let statement = root(&control, WorkClass::Query);
+    let requester = statement.owner.cancellation_requester();
+    let view = statement.owner.scope().cancellation().unwrap();
+    for _ in 0..2 {
+        requester.begin_planning(planning_limit(5)).unwrap();
+        assert_eq!(
+            requester.begin_planning(planning_limit(5)),
+            Err(WorkError::Conflict),
+            "segments never nest"
+        );
+        advance(Duration::from_secs(4)).await;
+        requester.finish_planning().unwrap();
+    }
+    assert_eq!(control.next_deadline(), None);
+    advance(Duration::from_secs(60)).await;
+    control.expire_deadlines();
+    assert_eq!(view.reason(), None);
+    assert!(view.is_open());
+}
+
+#[tokio::test(start_paused = true)]
+async fn planning_that_ends_exactly_at_its_limit_still_times_out() {
+    let control = statement_control(2, 4);
+    let statement = root(&control, WorkClass::Query);
+    let requester = statement.owner.cancellation_requester();
+    let view = statement.owner.scope().cancellation().unwrap();
+    let mut waiting = Box::pin(view.cancelled());
+    assert!(poll(&mut waiting).is_pending());
+    requester.begin_planning(planning_limit(5)).unwrap();
+    advance(Duration::from_secs(5)).await;
+    assert_eq!(
+        requester.finish_planning(),
+        Err(WorkError::Cancelled(planning_reason(5)))
+    );
+    // The end of the segment delivers its own decision.
+    assert_eq!(poll(&mut waiting), Poll::Ready(planning_reason(5)));
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_recorded_reason_survives_a_later_planning_limit() {
+    let control = statement_control(2, 4);
+    let statement = root(&control, WorkClass::Query);
+    let requester = statement.owner.cancellation_requester();
+    requester.begin_planning(planning_limit(5)).unwrap();
+    requester
+        .request(CancellationReason::ClientCancelRequested)
+        .unwrap();
+    advance(Duration::from_secs(6)).await;
+    control.expire_deadlines();
+    assert_eq!(
+        requester.finish_planning(),
+        Err(WorkError::Cancelled(
+            CancellationReason::ClientCancelRequested
+        ))
+    );
+    assert_eq!(
+        requester.begin_planning(planning_limit(5)),
+        Err(WorkError::Cancelled(
+            CancellationReason::ClientCancelRequested
+        ))
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_earlier_of_the_statement_and_planning_limits_is_reported() {
+    for (statement_seconds, planning_seconds, expected) in [
+        (3, 5, CancellationReason::DeadlineExceeded),
+        (5, 3, planning_reason(3)),
+    ] {
+        let control = statement_control(2, 4);
+        let statement = statement_with_deadline(&control, statement_seconds);
+        let requester = statement.cancellation_requester();
+        requester
+            .begin_planning(planning_limit(planning_seconds))
+            .unwrap();
+        let child = statement
+            .scope()
+            .child(WorkRequest::new(WorkClass::Query))
+            .unwrap();
+        // Nobody observed either limit until both had passed.
+        advance(Duration::from_secs(9)).await;
+        assert_eq!(
+            child.scope().cancellation().unwrap().check_reason(),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            requester.finish_planning(),
+            Err(WorkError::Cancelled(expected))
+        );
+    }
+}

@@ -599,6 +599,7 @@ pub(super) fn cancelled(reason: QueryCancellationReason) -> QueryExecutionError 
     QueryExecutionError::from_execution(ExecutionFailureInput::new(
         match reason {
             QueryCancellationReason::DeadlineExceeded { .. }
+            | QueryCancellationReason::PlanningTimeExceeded { .. }
             | QueryCancellationReason::CoordinatorDrainDeadlineExceeded { .. } => {
                 QueryFailureReason::DeadlineExceeded
             }

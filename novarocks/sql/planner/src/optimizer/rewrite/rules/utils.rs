@@ -204,6 +204,7 @@ fn null_rejecting_columns(arena: &ScalarArena, predicate: ScalarId) -> Option<[S
     ])
 }
 
+#[recursive::recursive]
 pub(crate) fn nullable_source_column(arena: &ScalarArena, operand: ScalarId) -> Option<ScalarId> {
     match arena.node(operand) {
         ScalarNode::ColumnRef(_) => Some(operand),
@@ -235,6 +236,7 @@ mod typed_legacy {
     use arrow::datatypes::DataType;
 
     use super::{JoinSide, QualifiedRef};
+    use crate::analysis::walk::{Visit, walk_expression};
     use crate::analysis::{BinOp, ExprKind, TypedExpr};
     use crate::column_id::ColumnId;
     use crate::planner::logical::*;
@@ -288,82 +290,15 @@ mod typed_legacy {
 
     pub(crate) fn collect_column_id_refs(expr: &TypedExpr) -> HashSet<ColumnId> {
         let mut out = HashSet::new();
-        collect_column_id_refs_inner(expr, &mut out);
+        walk_expression(expr, &mut |expr| {
+            if let ExprKind::ColumnRef { column_id, .. } = &expr.kind
+                && *column_id != ColumnId::UNSET
+            {
+                out.insert(*column_id);
+            }
+            Visit::Continue
+        });
         out
-    }
-
-    fn collect_column_id_refs_inner(expr: &TypedExpr, out: &mut HashSet<ColumnId>) {
-        match &expr.kind {
-            ExprKind::ColumnRef { column_id, .. } => {
-                if *column_id != ColumnId::UNSET {
-                    out.insert(*column_id);
-                }
-            }
-            ExprKind::StaticMark
-            | ExprKind::LocalValue(_)
-            | ExprKind::LambdaParamRef { .. }
-            | ExprKind::Literal(_)
-            | ExprKind::Constant(_) => {}
-            ExprKind::BooleanConnective { left, right, .. }
-            | ExprKind::Let {
-                initializer: left,
-                body: right,
-                ..
-            } => {
-                collect_column_id_refs_inner(left, out);
-                collect_column_id_refs_inner(right, out);
-            }
-            ExprKind::Cast { expr, .. }
-            | ExprKind::IsNull { expr, .. }
-            | ExprKind::Nested(expr) => collect_column_id_refs_inner(expr, out),
-            ExprKind::FunctionCall { args, .. } | ExprKind::AggregateCall { args, .. } => {
-                for arg in args {
-                    collect_column_id_refs_inner(arg, out);
-                }
-                if let ExprKind::AggregateCall { order_by, .. } = &expr.kind {
-                    for item in order_by {
-                        collect_column_id_refs_inner(&item.expr, out);
-                    }
-                }
-            }
-            ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
-                collect_column_id_refs_inner(body, out);
-            }
-            ExprKind::Case {
-                operand,
-                when_then,
-                else_expr,
-                ..
-            } => {
-                if let Some(operand) = operand {
-                    collect_column_id_refs_inner(operand, out);
-                }
-                for (when, then) in when_then {
-                    collect_column_id_refs_inner(when, out);
-                    collect_column_id_refs_inner(then, out);
-                }
-                if let Some(else_expr) = else_expr {
-                    collect_column_id_refs_inner(else_expr, out);
-                }
-            }
-            ExprKind::WindowCall {
-                args,
-                partition_by,
-                order_by,
-                ..
-            } => {
-                for arg in args {
-                    collect_column_id_refs_inner(arg, out);
-                }
-                for expr in partition_by {
-                    collect_column_id_refs_inner(expr, out);
-                }
-                for item in order_by {
-                    collect_column_id_refs_inner(&item.expr, out);
-                }
-            }
-            ExprKind::SubqueryPlaceholder { .. } => {}
-        }
     }
 
     pub(crate) fn collect_output_ids_ordered(plan: &LogicalPlanNode) -> Vec<ColumnId> {

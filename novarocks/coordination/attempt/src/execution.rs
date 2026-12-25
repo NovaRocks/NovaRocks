@@ -97,7 +97,6 @@ pub struct QueryTaskExecution {
     diagnostics: Option<crate::diagnostics::controller::DiagnosticCollector>,
     pub(crate) diagnostic_sources: crate::diagnostics::sources::DiagnosticSourcesState,
     edges: EdgeOpenTracker,
-    stage_demand: crate::stage::demand::StageDemandObservations,
     now: MonotonicInstant,
     ids: OperationIds,
     covered_observation: BTreeMap<NodeExecutionRef, CoveredNodeExecutionObservation>,
@@ -119,7 +118,8 @@ pub struct QueryTaskExecution {
     accepted_protocol_dirty_tasks: BTreeSet<TaskId>,
     accepted_protocol_writer_evidence: BTreeMap<TaskId, Arc<TaskStatus>>,
     required_result_terminal_control_deadline: Option<MonotonicInstant>,
-    released_children_of: BTreeSet<StageId>,
+    /// Tasks whose output lost its last reader and still await that decision.
+    unneeded: BTreeSet<TaskIdentity>,
 
     dirty: BTreeSet<TaskIdentity>,
     pub(crate) retired_timers: Vec<crate::remote_task::RetiredTimer>,
@@ -154,7 +154,6 @@ impl QueryTaskExecution {
                 );
             }
         }
-        let root_task = graph.root_task();
         let mut remote_node_executions = BTreeMap::<NodeExecutionRef, RemoteNodeExecution>::new();
         let mut tasks_per_node_execution = BTreeMap::<NodeExecutionRef, usize>::new();
         let mut tasks_by_node_execution = BTreeMap::<NodeExecutionRef, Vec<TaskIdentity>>::new();
@@ -201,8 +200,7 @@ impl QueryTaskExecution {
             let node = graph.stage(stage_id).ok_or_else(|| {
                 TaskExecutionError::Schedule(format!("stage {stage_id} is absent"))
             })?;
-            let root = tasks.contains_key(&root_task).then_some(root_task);
-            stages.insert(stage_id, StageExecution::new(node.stage(), root, tasks)?);
+            stages.insert(stage_id, StageExecution::new(node.stage(), tasks)?);
         }
 
         let strict_pending = graph
@@ -222,7 +220,6 @@ impl QueryTaskExecution {
                 )
             })
             .collect();
-        let stage_demand = crate::stage::demand::StageDemandObservations::new(&graph);
 
         Ok(Self {
             graph,
@@ -232,7 +229,6 @@ impl QueryTaskExecution {
             diagnostics: None,
             diagnostic_sources,
             edges,
-            stage_demand,
             now,
             ids,
             covered_observation,
@@ -252,7 +248,7 @@ impl QueryTaskExecution {
             accepted_protocol_dirty_tasks: BTreeSet::new(),
             accepted_protocol_writer_evidence: BTreeMap::new(),
             required_result_terminal_control_deadline: None,
-            released_children_of: BTreeSet::new(),
+            unneeded: BTreeSet::new(),
 
             dirty: BTreeSet::new(),
             retired_timers: Vec::new(),
@@ -457,14 +453,9 @@ impl QueryTaskExecution {
     pub(crate) fn begin_terminal_cleanup(&mut self) {
         self.terminal_cleanup_started = true;
     }
-    pub(crate) fn task_by_identity(
-        &mut self,
-        identity: TaskIdentity,
-    ) -> Option<crate::stage::TaskMutation<'_>> {
+    pub(crate) fn task_by_identity(&mut self, identity: TaskIdentity) -> Option<&mut RemoteTask> {
         let (stage, id) = self.locate(identity)?;
-        self.stages
-            .get_mut(&stage)?
-            .task_mut_observed(id, &self.stage_demand)
+        self.stages.get_mut(&stage)?.task_mut(id)
     }
     pub(crate) fn remote_node_execution_mut(
         &mut self,
@@ -524,10 +515,10 @@ impl QueryTaskExecution {
         identity: TaskIdentity,
         budget: crate::dispatch::TaskBatchLimits,
     ) -> Result<Vec<(OperationIntent, crate::start::OperationSize)>, TaskExecutionError> {
-        let mut task = self
+        let task = self
             .stages
             .get_mut(&identity.stage_id())
-            .and_then(|s| s.task_mut_observed(identity.task_id(), &self.stage_demand))
+            .and_then(|s| s.task_mut(identity.task_id()))
             .ok_or(TaskExecutionError::UnknownOperation)?;
         let mut out = Vec::new();
         if task.normally_stood_down()
@@ -549,33 +540,26 @@ impl QueryTaskExecution {
         Ok(out)
     }
 
-    /// Only changed Stage predicates can release their direct producers.
+    /// Stop every Task whose output nobody reads any more. Stopping one closes
+    /// its own inputs, so the whole upstream chain settles in this call.
     pub(crate) fn propagate_demand(&mut self) -> Result<(), TaskExecutionError> {
-        while let Some(parent) = self.stage_demand.next_parent() {
-            if !self.stages[&parent].released_children()
-                || !self.released_children_of.insert(parent)
-            {
-                continue;
-            }
-            for producer in self.graph.producer_stages(parent).collect::<Vec<_>>() {
-                if !self
-                    .stage_demand
-                    .consumers_released(producer, |stage| self.stages[&stage].released_children())?
-                {
-                    continue;
-                }
-                let tasks = self.stages[&producer]
-                    .tasks()
-                    .map(|(_, t)| t.identity())
-                    .collect::<Vec<_>>();
-                for task in tasks {
-                    if task != self.graph.root_identity() && !self.edges.requires_drain(task) {
-                        self.stand_down_task_normally(task)?;
-                    }
-                }
+        while let Some(task) = self.unneeded.pop_first() {
+            if !self.edges.requires_drain(task) {
+                self.stand_down_task_normally(task)?;
             }
         }
         Ok(())
+    }
+    fn edge_unneeded(&self, edge: novarocks_execution_types::ExchangeEdgeId) -> bool {
+        self.graph.edge(edge).is_some_and(|definition| {
+            self.edges.closed_destinations(edge) == definition.destinations().len()
+        })
+    }
+    /// Whether every destination of every outbound edge has closed. A Task
+    /// without an outbound edge, such as the Root, always stays needed.
+    fn output_unneeded(&self, task: TaskIdentity) -> bool {
+        let outbound = self.graph.outbound(task);
+        !outbound.is_empty() && outbound.iter().all(|&edge| self.edge_unneeded(edge))
     }
     pub(crate) fn stand_down_task_normally(
         &mut self,
@@ -599,13 +583,12 @@ impl QueryTaskExecution {
         {
             self.close_destination_normally(identity)?;
         }
-        let mut task = self
+        let task = self
             .task_by_identity(identity)
             .ok_or(TaskExecutionError::UnknownOperation)?;
         let rejected = task.create_rejected();
         task.begin_normal_stand_down();
         let changed = task.create_rejected() != rejected;
-        drop(task);
         if changed {
             self.note_accepted_protocol_observation(identity)?;
         }
@@ -631,7 +614,17 @@ impl QueryTaskExecution {
         &mut self,
         destination: TaskIdentity,
     ) -> Result<(), TaskExecutionError> {
-        let effects = crate::stage::derivation::destination(&mut self.edges, destination, true);
+        use crate::stage::derivation::{DerivedEdgeEffect, destination as resolve};
+        let effects = resolve(&mut self.edges, destination, true);
+        for effect in &effects {
+            // Only the last reader of an edge can end the need for a producer.
+            if let DerivedEdgeEffect::Close { edge, producer, .. } = *effect
+                && self.edge_unneeded(edge)
+                && self.output_unneeded(producer)
+            {
+                self.unneeded.insert(producer);
+            }
+        }
         self.apply_edges(effects)
     }
     fn open_ready_edges(&mut self, destination: TaskIdentity) -> Result<(), TaskExecutionError> {
@@ -702,8 +695,8 @@ impl QueryTaskExecution {
             .stages
             .get_mut(&stage_id)
             .ok_or(TaskExecutionError::UnknownOperation)?;
-        let mut task = stage
-            .task_mut_observed(task_id, &self.stage_demand)
+        let task = stage
+            .task_mut(task_id)
             .ok_or(TaskExecutionError::UnknownOperation)?;
         let node_execution = task.node_execution();
         let identity = task.identity();
@@ -720,7 +713,6 @@ impl QueryTaskExecution {
                 let accepted_status_changed =
                     previous_status != task.status().map(TaskStatus::version);
                 if !matches!(result, Ok(CreateSettlement::Created)) {
-                    drop(task);
                     if became_owned || became_rejected {
                         self.note_accepted_protocol_observation(identity)?;
                     }
@@ -746,7 +738,6 @@ impl QueryTaskExecution {
                     // to be handed out again by the next pump.
                     return Ok(());
                 }
-                drop(task);
                 // An applied Create ACK can adopt its original TaskStatus;
                 // this path does not contribute to StatusReport.accepted.
                 if accepted_status_changed {
@@ -1083,9 +1074,7 @@ impl QueryTaskExecution {
             .stages
             .get_mut(&stage_id)
             .expect("the stage was just located");
-        let mut task = stage
-            .task_mut_observed(task_id, &self.stage_demand)
-            .expect("the task was just located");
+        let task = stage.task_mut(task_id).expect("the task was just located");
         let accepted = match task.observe_status(status)? {
             StatusObservation::Accept => {
                 report.accepted += 1;
@@ -1098,7 +1087,6 @@ impl QueryTaskExecution {
         };
         let installed = task.installed();
         let terminal = task.terminal_report();
-        drop(task);
         if accepted {
             self.note_accepted_protocol_task(identity)?;
         }
@@ -1136,7 +1124,7 @@ impl QueryTaskExecution {
 
     /// Publishes one task's drain facts to its node execution owner, once each.
     fn settle_task_drain(&mut self, stage_id: StageId, task_id: TaskId) {
-        if let Some(mut row) = self
+        if let Some(row) = self
             .stages
             .get_mut(&stage_id)
             .and_then(|s| s.task_mut(task_id))
@@ -1176,7 +1164,22 @@ impl QueryTaskExecution {
         {
             self.finish_stopped_split(operation);
         }
+        self.reconsider_after_custody(identity);
     }
+
+    /// A Task that still owes its terminal waits for the Worker to own it
+    /// before it can stop. That proof can arrive after its last reader left.
+    fn reconsider_after_custody(&mut self, identity: TaskIdentity) {
+        if self.strict_pending.contains(&identity)
+            && self
+                .task_by_identity_ref(identity)
+                .is_some_and(|task| task.create_ownership_proven() && !task.normally_stood_down())
+            && self.output_unneeded(identity)
+        {
+            self.unneeded.insert(identity);
+        }
+    }
+
     pub(crate) fn require_result_terminal_control(
         &mut self,
         root: TaskIdentity,

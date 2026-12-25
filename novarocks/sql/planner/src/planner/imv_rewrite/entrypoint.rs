@@ -26,6 +26,7 @@ use std::sync::Arc;
 
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
+use crate::analysis::walk::{Visit, walk_expression};
 use crate::analysis::{ExprKind, OutputColumn, SortItem, TypedExpr};
 use crate::column_id::{ColumnId, ColumnRefFactory};
 use crate::compiler::SqlCompileError;
@@ -142,7 +143,7 @@ pub(crate) fn run_imv_rewrite(
     // Boundary materialization for ImvRewriteOutcome: callers outside the
     // optimizer still consume LogicalPlanNode. This is the optimizer-to-engine
     // exit, not an internal optimizer rewrite round-trip.
-    let plan_out = to_logical_plan(opt_out, &scalars.borrow());
+    let plan_out = to_logical_plan(opt_out, &scalars.borrow(), control)?;
     // This is an IMV input contract, not an optional optimization rule.
     // Aggregate roots may omit their sign, but each Delta producer may not.
     crate::planner::imv_rewrite::action_column::validate_delta_producer_scans(
@@ -499,71 +500,12 @@ fn collect_sort_items(items: &[SortItem], max_id: &mut u32) {
 }
 
 fn collect_expr_column_ids(expr: &TypedExpr, max_id: &mut u32) {
-    match &expr.kind {
-        ExprKind::ColumnRef { column_id, .. } => collect_column_id(*column_id, max_id),
-        ExprKind::BooleanConnective { left, right, .. }
-        | ExprKind::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            collect_expr_column_ids(left, max_id);
-            collect_expr_column_ids(right, max_id);
+    walk_expression(expr, &mut |expr| {
+        if let ExprKind::ColumnRef { column_id, .. } = &expr.kind {
+            collect_column_id(*column_id, max_id);
         }
-        ExprKind::Cast { expr, .. }
-        | ExprKind::IsNull { expr, .. }
-        | ExprKind::Nested(expr)
-        | ExprKind::Lambda { body: expr, .. }
-        | ExprKind::LambdaFunction { body: expr, .. } => collect_expr_column_ids(expr, max_id),
-        ExprKind::FunctionCall { args, .. } => {
-            for arg in args {
-                collect_expr_column_ids(arg, max_id);
-            }
-        }
-        ExprKind::AggregateCall { args, order_by, .. } => {
-            for arg in args {
-                collect_expr_column_ids(arg, max_id);
-            }
-            collect_sort_items(order_by, max_id);
-        }
-        ExprKind::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            if let Some(operand) = operand {
-                collect_expr_column_ids(operand, max_id);
-            }
-            for (when_expr, then_expr) in when_then {
-                collect_expr_column_ids(when_expr, max_id);
-                collect_expr_column_ids(then_expr, max_id);
-            }
-            if let Some(else_expr) = else_expr {
-                collect_expr_column_ids(else_expr, max_id);
-            }
-        }
-        ExprKind::WindowCall {
-            args,
-            partition_by,
-            order_by,
-            ..
-        } => {
-            for arg in args {
-                collect_expr_column_ids(arg, max_id);
-            }
-            for expr in partition_by {
-                collect_expr_column_ids(expr, max_id);
-            }
-            collect_sort_items(order_by, max_id);
-        }
-        ExprKind::StaticMark
-        | ExprKind::LocalValue(_)
-        | ExprKind::LambdaParamRef { .. }
-        | ExprKind::Literal(_)
-        | ExprKind::Constant(_)
-        | ExprKind::SubqueryPlaceholder { .. } => {}
-    }
+        Visit::Continue
+    });
 }
 
 fn collect_column_id(column_id: ColumnId, max_id: &mut u32) {
@@ -1314,7 +1256,11 @@ pub(crate) mod tests {
             );
             assert_eq!(apply.route_keys.len(), visible.len());
             let optimized = optimize_logical_for_test(outcome.plan);
-            let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized).unwrap();
+            let physical = crate::planner::optimizer_bridge::to_physical_plan(
+                &optimized,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             assert!(matches!(
                 &physical.kind,
                 crate::planner::physical::PhysicalPlanKind::ContentApply { .. }
@@ -1362,7 +1308,11 @@ pub(crate) mod tests {
         );
         let optimized = optimize_logical_for_test(outcome.plan);
         assert_physical_project_refs_resolve_to_child_outputs(&optimized);
-        let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized).unwrap();
+        let physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let mut kinds = Vec::new();
         let mut joins = 0;
         physical_scan_kinds(&physical, &mut kinds, &mut joins);
@@ -1396,7 +1346,11 @@ pub(crate) mod tests {
         .unwrap();
         let optimized = optimize_logical_for_test(outcome.plan);
         assert_physical_project_refs_resolve_to_child_outputs(&optimized);
-        let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized).unwrap();
+        let physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let mut kinds = Vec::new();
         let mut joins = 0;
         physical_scan_kinds(&physical, &mut kinds, &mut joins);
@@ -1444,7 +1398,11 @@ pub(crate) mod tests {
         ));
         let outcome = run_imv_rewrite(make(TargetReadRequirement::ExistingRows)).unwrap();
         let optimized = optimize_logical_for_test(outcome.plan);
-        let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized).unwrap();
+        let physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let mut kinds = Vec::new();
         let mut joins = 0;
         physical_scan_kinds(&physical, &mut kinds, &mut joins);
@@ -3299,7 +3257,9 @@ pub(crate) mod tests {
         let rewritten = crate::planner::optimizer_bridge::logical::to_logical_plan(
             opt_out,
             &ctx.scalar_arena().borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
 
         assert_aggregate_change_stream_shape(&rewritten);
         let delta_input = find_signed_delta_project(&rewritten);

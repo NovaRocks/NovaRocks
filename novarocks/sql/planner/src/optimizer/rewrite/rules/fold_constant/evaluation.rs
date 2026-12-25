@@ -32,9 +32,7 @@ use novarocks_functions::{
     KernelDiagnostic, KernelFailure, PureEngineFunctionCatalog, ScalarInvocationActivation,
     ScalarInvocationScope, ScalarResourceError, Selection,
 };
-use novarocks_scalar_types::{
-    CompileCheckpoints, CompilePhase, ExpressionControlFlowError, PureCompileControl,
-};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
 use super::admission::{admit_result, compiled_unit_can_fold};
 use crate::binding::LogicalCallArgumentCaptureError;
@@ -77,7 +75,7 @@ pub(super) fn fold_node(
         .ok_or_else(|| invalid("constant folding has no sealed function catalog"))?;
     let control = ctx.control_view();
     control.checkpoint(CompilePhase::Validate, 0)?;
-    let expression = materialize(arena, input);
+    let expression = materialize(arena, input, &control)?;
     let source = lower_required_constant_unit(
         &expression,
         Arc::clone(ctx.function_catalog_arc()),
@@ -158,13 +156,11 @@ fn has_only_pure_constants(
 fn lower_for_fold(
     source: Result<StandaloneScalarEmission, ContractLoweringError>,
 ) -> Result<Option<StandaloneScalarEmission>, SqlCompileError> {
-    use ExpressionControlFlowError::{TooDeep, TooManyItems};
     use FunctionBindingError::UnavailableImplementation;
     match source {
         Ok(source) => Ok(Some(source)),
         Err(
             ContractLoweringError::UnsupportedExpression { .. }
-            | ContractLoweringError::Unit(UnitError::Flow(TooDeep | TooManyItems))
             | ContractLoweringError::Unit(UnitError::Binding(UnavailableImplementation(_)))
             | ContractLoweringError::FunctionBinding(UnavailableImplementation(_))
             | ContractLoweringError::LogicalCallSource(LogicalCallArgumentCaptureError::Binding(

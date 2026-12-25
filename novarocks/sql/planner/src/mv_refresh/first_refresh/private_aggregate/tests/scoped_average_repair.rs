@@ -85,8 +85,11 @@ fn private_scoped_bigint_average_replays_required_to_with_optional_filters_off()
         .unwrap()
         .into_optimized_output()
         .unwrap();
-        let mut physical =
-            crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+        let mut physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized.optimized_tree,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         scope.prepare_singleton(&mut physical, &control).unwrap();
         let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
             functions: Some(optimized.function_catalog.as_ref()),

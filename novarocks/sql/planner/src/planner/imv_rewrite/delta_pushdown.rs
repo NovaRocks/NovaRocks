@@ -338,7 +338,12 @@ mod tests {
         let RewriteResult::Changed(rewritten_expr) = result else {
             panic!("expected Changed(Project)");
         };
-        let rewritten = to_logical_plan(rewritten_expr, &arena.borrow());
+        let rewritten = to_logical_plan(
+            rewritten_expr,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Project(_) = &rewritten.kind else {
             panic!("expected Changed(Project), got {rewritten:?}");
         };
@@ -364,7 +369,12 @@ mod tests {
         let RewriteResult::Changed(rewritten_expr) = result else {
             panic!("expected Changed(Filter)");
         };
-        let rewritten = to_logical_plan(rewritten_expr, &arena.borrow());
+        let rewritten = to_logical_plan(
+            rewritten_expr,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Filter(_) = &rewritten.kind else {
             panic!("expected Changed(Filter), got {rewritten:?}");
         };
@@ -460,7 +470,12 @@ mod tests {
         else {
             panic!("expected Changed after first apply");
         };
-        let after1 = to_logical_plan(after1_expr, &arena.borrow());
+        let after1 = to_logical_plan(
+            after1_expr,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Project(_) = &after1.kind else {
             panic!("expected Project at root");
         };
@@ -478,7 +493,12 @@ mod tests {
         else {
             panic!("expected Changed after second apply");
         };
-        let after2 = to_logical_plan(after2_expr, &arena.borrow());
+        let after2 = to_logical_plan(
+            after2_expr,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Filter(_) = &after2.kind else {
             panic!("expected Filter");
         };
@@ -509,7 +529,12 @@ mod tests {
         else {
             panic!("expected Changed after first apply");
         };
-        let after1 = to_logical_plan(after1_expr, &arena.borrow());
+        let after1 = to_logical_plan(
+            after1_expr,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Project(_) = &after1.kind else {
             panic!("expected Project at root");
         };

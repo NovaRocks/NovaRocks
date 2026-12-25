@@ -19,9 +19,11 @@ mod chunk_reader;
 mod parquet;
 mod range_io;
 
+use std::sync::Arc;
+
 use crate::{
-    FileBatch, FileBatchReader, FileError, FileFormat, FileMetricsSnapshot, FileReadRequest,
-    FileResult,
+    FileBatch, FileBatchReader, FileError, FileFormat, FileMetricsSnapshot, FileProjection,
+    FileReadRequest, FileResult, ParquetLeafPredicate,
 };
 
 const ORC_SUSPENSION: &str = "ORC physical reads are suspended; restore support after orc-rust releases Arrow 60 and Zstd 0.14 support.";
@@ -62,6 +64,29 @@ pub async fn open_file_reader_async(
     })
 }
 
+/// Reads the footer of `request`'s Parquet file and stops there. The caller
+/// binds its projection and predicates against the footer and passes them to
+/// [`open_footer_read`]; the ones in `request` are not used.
+pub async fn read_parquet_footer_async(request: FileReadRequest) -> FileResult<ParquetFooterRead> {
+    let FileFormat::Parquet(policy) = request.format else {
+        return Err(FileError::invalid(
+            "reading a Parquet footer requires Parquet format",
+        ));
+    };
+    ParquetFooterRead::try_new(request, policy).await
+}
+
+/// Continue a footer read into its data.
+pub async fn open_footer_read(
+    footer: ParquetFooterRead,
+    projection: FileProjection,
+    predicates: Arc<[ParquetLeafPredicate]>,
+) -> FileResult<AsyncFileBatchReader> {
+    Ok(AsyncFileBatchReader {
+        inner: footer.open(projection, predicates).await?,
+    })
+}
+
 /// A physical reader whose input is awaited rather than fetched on a
 /// blocked thread; the awaited counterpart of a [`FileBatchReader`].
 pub struct AsyncFileBatchReader {
@@ -96,8 +121,8 @@ impl AsyncFileBatchReader {
 pub use parquet::{
     MAX_PARQUET_INSPECTION_PHYSICAL_COLUMNS, MAX_PARQUET_INSPECTION_ROW_GROUPS,
     MAX_PARQUET_INSPECTION_STATISTIC_CELLS, MAX_PARQUET_INSPECTION_STATISTIC_VALUE_BYTES,
-    ParquetColumnStatistics, ParquetMetadataInspection, ParquetPhysicalColumn, ParquetPhysicalType,
-    ParquetRowGroupLayout, ParquetStatisticsSortOrder, ParquetStatisticsValue,
+    ParquetColumnStatistics, ParquetFooterRead, ParquetMetadataInspection, ParquetPhysicalColumn,
+    ParquetPhysicalType, ParquetRowGroupLayout, ParquetStatisticsSortOrder, ParquetStatisticsValue,
     inspect_parquet_metadata, inspect_parquet_metadata_async,
     inspect_parquet_metadata_from_prepared, parquet_footer_range, plan_parquet_input_ranges,
 };

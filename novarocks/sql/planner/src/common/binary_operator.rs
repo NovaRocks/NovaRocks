@@ -151,10 +151,7 @@ pub(crate) fn scalar_inclusive_range(
 ) -> Option<(ScalarId, ScalarId, ScalarId)> {
     let ScalarNode::BooleanConnective {
         left,
-        op:
-            crate::common::BooleanOp::And
-            | crate::common::BooleanOp::ExpandedConjunction
-            | crate::common::BooleanOp::ExpandedNegatedConjunction,
+        op: crate::common::BooleanOp::And | crate::common::BooleanOp::ExpandedConjunction,
         right,
         ..
     } = arena.node(expression)
@@ -392,7 +389,12 @@ pub(crate) fn intern_test_predicate(
     operator: OperatorFunction,
     operands: Vec<ScalarId>,
 ) -> ScalarId {
-    let typed = crate::planner::optimizer_bridge::scalar::materialize_exprs(arena, &operands);
+    let typed = crate::planner::optimizer_bridge::scalar::materialize_exprs(
+        arena,
+        &operands,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     let typed = test_predicate(operator, typed);
     let ExprKind::FunctionCall {
         name,

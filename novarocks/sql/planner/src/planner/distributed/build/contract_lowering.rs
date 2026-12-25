@@ -11799,52 +11799,15 @@ fn bound_function_from_selection(
 }
 
 fn expression_is_replica_deterministic(expression: &TypedExpr) -> bool {
-    match &expression.kind {
-        ExprKind::ColumnRef { .. }
-        | ExprKind::Literal(_)
-        | ExprKind::Constant(_)
-        | ExprKind::StaticMark
-        | ExprKind::LocalValue(_)
-        | ExprKind::LambdaParamRef { .. } => true,
-        ExprKind::BooleanConnective { left, right, .. }
-        | ExprKind::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            expression_is_replica_deterministic(left) && expression_is_replica_deterministic(right)
-        }
-        ExprKind::Cast { expr, .. } | ExprKind::IsNull { expr, .. } | ExprKind::Nested(expr) => {
-            expression_is_replica_deterministic(expr)
-        }
-        ExprKind::FunctionCall { args, binding, .. } => {
-            binding.semantics.volatility == novarocks_physical_plan::FunctionVolatility::Immutable
-                && args.iter().all(expression_is_replica_deterministic)
-        }
-        ExprKind::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            operand
-                .as_deref()
-                .is_none_or(expression_is_replica_deterministic)
-                && when_then.iter().all(|(when, then)| {
-                    expression_is_replica_deterministic(when)
-                        && expression_is_replica_deterministic(then)
-                })
-                && else_expr
-                    .as_deref()
-                    .is_none_or(expression_is_replica_deterministic)
-        }
-        ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
-            expression_is_replica_deterministic(body)
+    !crate::analysis::any_expression(expression, &|expression| match &expression.kind {
+        ExprKind::FunctionCall { binding, .. } => {
+            binding.semantics.volatility != novarocks_physical_plan::FunctionVolatility::Immutable
         }
         ExprKind::AggregateCall { .. }
         | ExprKind::WindowCall { .. }
-        | ExprKind::SubqueryPlaceholder { .. } => false,
-    }
+        | ExprKind::SubqueryPlaceholder { .. } => true,
+        _ => false,
+    })
 }
 
 fn lower_aggregate_binding(
@@ -12047,13 +12010,15 @@ fn non_negative_row_count(context: &'static str, value: i64) -> Result<u64, Cont
     })
 }
 
-fn identity_column_ref(expression: &TypedExpr) -> Option<ColumnId> {
-    match &expression.kind {
-        ExprKind::ColumnRef { column_id, .. } => Some(*column_id),
-        ExprKind::Nested(inner) if expression_type(inner) == expression_type(expression) => {
-            identity_column_ref(inner)
+fn identity_column_ref(mut expression: &TypedExpr) -> Option<ColumnId> {
+    loop {
+        match &expression.kind {
+            ExprKind::ColumnRef { column_id, .. } => return Some(*column_id),
+            ExprKind::Nested(inner) if expression_type(inner) == expression_type(expression) => {
+                expression = inner;
+            }
+            _ => return None,
         }
-        _ => None,
     }
 }
 

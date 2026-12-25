@@ -88,9 +88,7 @@ pub struct CompiledExprSet {
 }
 #[path = "evaluator_view.rs"]
 pub mod evaluator_view;
-pub use crate::compiler::lambda::{
-    CompiledLambdaBody, CompiledLambdaCapture, LambdaCaptureSource, LambdaReuseScope,
-};
+pub use crate::compiler::lambda::{CompiledLambdaBody, LambdaReuseScope};
 
 fn publication<H>(e: ProgramCreationFailure<ProgramPrimitiveError, H>) -> ExprCompileFailure<H> {
     match e {
@@ -379,22 +377,13 @@ fn compile_core<H, F: ValueSchemaCreationFactory<H>>(
             arguments: u.arguments.clone(),
         })
         .collect();
-    struct Definitions<'a>(usize, &'a [Option<u32>]);
-    impl novarocks_scalar_types::ExpressionDefinitionMembership<CompiledExprId> for Definitions<'_> {
-        fn definition_count(&self) -> usize {
-            self.0
-        }
+    struct Definitions(usize);
+    impl novarocks_scalar_types::ExpressionDefinitionMembership<CompiledExprId> for Definitions {
         fn contains_definition(&self, id: CompiledExprId) -> bool {
             id.index() < self.0
         }
-        fn control_source_position(&self, id: CompiledExprId) -> Option<u32> {
-            self.1.get(id.index()).copied().flatten()
-        }
-        fn has_control_expansions(&self) -> bool {
-            !self.1.is_empty()
-        }
     }
-    let definitions = Definitions(lowered.arena.nodes().len(), &lowered.source_positions);
+    let definitions = Definitions(lowered.arena.nodes().len());
     let regions = unit.control_flow().regions().values().cloned().collect();
     let flow = match (
         crate::creation::borrow_scope(&mut temporary),
@@ -538,14 +527,6 @@ fn charge_structure<H>(
     let mut scratch = ProgramCreation {
         creator: crate::creation::borrow_scope(temporary),
     };
-    if !unit.control_expansions().records().is_empty() {
-        scratch
-            .request::<ProgramPrimitiveError>(
-                Layout::array::<Option<u32>>(n).map_err(resource)?,
-                work,
-            )
-            .map_err(publication)?;
-    }
     for layout in [
         Layout::array::<(ExprId, usize)>(n).map_err(resource)?,
         Layout::array::<ExpressionUseId>(m).map_err(resource)?,

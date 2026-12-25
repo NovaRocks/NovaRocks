@@ -15,25 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Semantic bounds for expression trees.
+//! Plan-wide semantic bounds.
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct PlanLimits {
-    /// Nesting depth of one expression, counted in contract terms.
-    ///
-    /// This is not protobuf nesting, and it is not the number of conditions a
-    /// query states: boolean connectives are n-ary precisely so that a wide
-    /// predicate stays shallow here.
-    pub expression_semantic_depth: usize,
-}
+pub struct PlanLimits {}
 
 impl PlanLimits {
     /// The bounds frozen by the design. Named so that a caller reading
     /// `PlanLimits::FROZEN` sees that the numbers are a decision, not a
     /// property of the code.
-    pub const FROZEN: Self = Self {
-        expression_semantic_depth: 256,
-    };
+    pub const FROZEN: Self = Self {};
 }
 
 impl Default for PlanLimits {

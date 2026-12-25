@@ -436,7 +436,6 @@ impl AnalyzerContext<'_> {
             projection.push(AnalyzedProjectItem {
                 expr: expression,
                 output_name: field.name.clone(),
-                field_name: field.field_name.clone(),
                 output_column_id: id,
             });
         }

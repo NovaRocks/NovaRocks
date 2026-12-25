@@ -188,11 +188,9 @@ pub(in crate::physical_package_v2) fn checked_fixture_unit(
     shape: ControlShape,
 ) -> Arc<novarocks_expression_types::BoundExprSet> {
     use novarocks_expression_types::{
-        BoundExprSetBuilder, DefinitionControl, ExpressionCallClaim, RootScope, UnitLimits,
+        BoundExprSetBuilder, DefinitionControl, ExpressionCallClaim, RootScope,
     };
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: p::PlanLimits::FROZEN.expression_semantic_depth,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     for _ in &definitions {
         builder.reserve().unwrap();
     }
@@ -203,13 +201,7 @@ pub(in crate::physical_package_v2) fn checked_fixture_unit(
             novarocks_expression_types::ExprKind::FunctionCall { .. }
         ) {
             builder
-                .definition_control(
-                    id,
-                    DefinitionControl {
-                        shape,
-                        temporal_sources: None,
-                    },
-                )
+                .definition_control(id, DefinitionControl { shape })
                 .unwrap();
         }
         builder
@@ -261,7 +253,6 @@ pub(in crate::physical_package_v2) fn checked_fixture_unit(
                     context: invocation.context,
                     effects,
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             ))
         })

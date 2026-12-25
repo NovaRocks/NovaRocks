@@ -35,6 +35,17 @@ pub(crate) struct AnalyzedOutputField {
 }
 
 impl AnalyzedOutputField {
+    pub(crate) fn column_ref(&self) -> TypedExpr {
+        TypedExpr {
+            kind: super::ExprKind::ColumnRef {
+                column_id: self.column_id,
+                qualifier: None,
+                column: self.name.clone(),
+            },
+            value_type: self.value_type.clone(),
+        }
+    }
+
     pub(crate) fn planner_column(&self) -> OutputColumn {
         OutputColumn {
             column_id: self.column_id,
@@ -49,7 +60,6 @@ impl AnalyzedOutputField {
 pub(crate) struct AnalyzedProjectItem {
     pub expr: TypedExpr,
     pub output_name: String,
-    pub field_name: Option<String>,
     pub output_column_id: ColumnId,
 }
 

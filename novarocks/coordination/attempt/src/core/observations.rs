@@ -69,6 +69,9 @@ impl Core {
         if losses.is_empty() || self.closed_business || self.terminal.terminal().is_some() {
             return Ok(());
         }
+        // A consumer that finished in this prefix may have ended the need to
+        // observe a lost node.
+        self.execution.propagate_demand()?;
         let root = self.execution.root_seal_facts(false);
         for ex in losses {
             let p = ex.node_execution;

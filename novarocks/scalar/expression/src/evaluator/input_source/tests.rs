@@ -505,3 +505,202 @@ fn compiled_canonical_empty_result_keeps_its_own_creator_independent_of_equal_so
     assert_eq!(canonical_drops.load(Ordering::SeqCst), 1);
     assert_eq!(tracker.outstanding(), 0);
 }
+
+#[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "The test releases the result on a small stack and joins the thread."
+)]
+fn combined_sources_of_many_layers_release_once_on_a_small_stack() {
+    use super::ArrayContinuation;
+    use novarocks_scalar_types::ValueLayout;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    const LAYERS: usize = 10_000;
+    struct Source(Arc<Vec<AtomicUsize>>, usize);
+    impl ValueTypeStorageHold for Source {}
+    impl Drop for Source {
+        fn drop(&mut self) {
+            self.0[self.1].fetch_add(1, Ordering::SeqCst);
+        }
+    }
+    let drops = Arc::new(
+        (0..=LAYERS)
+            .map(|_| AtomicUsize::new(0))
+            .collect::<Vec<_>>(),
+    );
+    let released = || {
+        drops
+            .iter()
+            .map(|count| count.load(Ordering::SeqCst))
+            .collect::<Vec<_>>()
+    };
+    let tracker = Arc::new(CountingAllocator::new(usize::MAX));
+    let host: Arc<dyn novarocks_functions::AggregateStateAllocator> = tracker.clone();
+    let input: ArrayRef = Arc::new(Int32Array::from(vec![7, 11]));
+    let source = |index: usize| {
+        let ty = FunctionValueType::try_from_value(
+            FunctionValueType::new(DataType::Int32, true)
+                .value_type()
+                .clone(),
+            ValueLayout::try_new(
+                &DataType::Int32,
+                ValueTypeStorageLifetime::held(Arc::new(Source(drops.clone(), index))),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        super::retain_result_type_with_creator(input.clone(), &ty, Some(&host), &Control)
+            .unwrap()
+            .1
+            .unwrap()
+    };
+    // Every layer joins its own source to all earlier ones, by the child
+    // source list and by the result creator pair in turn.
+    let mut chain = source(0);
+    for layer in 1..=LAYERS {
+        let own = source(layer);
+        chain = if layer.is_multiple_of(2) {
+            ArrayContinuation::combine(vec![chain, own], Some(&host), &Control)
+                .unwrap()
+                .unwrap()
+        } else {
+            own.retaining_previous(Some(chain), &Control).unwrap()
+        };
+    }
+    let result = chain.retain(input.clone(), &Control).unwrap();
+    drop((chain, input));
+    assert_eq!(released(), vec![0; LAYERS + 1]);
+    assert_eq!(result.as_ref(), &Int32Array::from(vec![7, 11]));
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(move || drop(result))
+        .unwrap()
+        .join()
+        .unwrap();
+    assert_eq!(released(), vec![1; LAYERS + 1]);
+    assert_eq!(tracker.outstanding(), 0);
+}
+
+#[test]
+fn nested_passthrough_results_keep_one_custody_layer() {
+    use crate::testkit::{
+        constant_policy,
+        expression_text::{TextColumn, TextContext, type_expression_text},
+    };
+    use arrow::array::{BooleanArray, Int64Array};
+    use novarocks_scalar_types::DecimalOverflowPolicy;
+
+    let columns = [
+        ("flag", DataType::Boolean),
+        ("x", DataType::Int64),
+        ("y", DataType::Int64),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (name, ty))| TextColumn {
+        name: name.into(),
+        value: ValueId::new(u32::try_from(index).unwrap()),
+        value_type: FunctionValueType::new(ty, true),
+    })
+    .collect::<Vec<_>>();
+    let functions = crate::test_catalogue::installed(&[
+        &crate::test_catalogue::Numeric,
+        &crate::test_catalogue::Value,
+    ]);
+    let parameters = SemanticParameters::default();
+    let context = TextContext {
+        functions: &functions,
+        constant_policy: constant_policy(),
+        decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+        parameters: &parameters,
+    };
+    // Return the result bytes that stay reserved after everything else is gone.
+    let retained = |text: &str| {
+        let typed = type_expression_text(text, &columns, &context, &HarnessControl).unwrap();
+        let layout = typed.layout().unwrap();
+        let unit = compile_fixture_unit(
+            typed.unit(),
+            typed.environment(),
+            ScopeLayouts {
+                ports: std::slice::from_ref(layout),
+                all_ports: None,
+            },
+            constant_policy(),
+            &functions,
+        );
+        let arrays = layout
+            .schema()
+            .fields()
+            .iter()
+            .map(|field| -> ArrayRef {
+                match field.name().as_str() {
+                    "flag" => Arc::new(BooleanArray::from(vec![true; 3])),
+                    "x" => Arc::new(Int64Array::from(vec![Some(3), None, Some(5)])),
+                    _ => Arc::new(Int64Array::from(vec![9; 3])),
+                }
+            })
+            .collect::<Vec<_>>();
+        let batch = RecordBatch::try_new(layout.schema().clone(), arrays).unwrap();
+        let source_tracker = Arc::new(CountingAllocator::new(usize::MAX));
+        let reservation = OpaqueRetainedCharge::try_new(source_tracker.clone())
+            .unwrap()
+            .reserve_operation(64)
+            .unwrap();
+        let storage =
+            TestInputSourceStorage::new(ValueTypeStorageLifetime::held(Arc::new(SourceHold {
+                _reservation: reservation,
+            })));
+        let host = Arc::new(CountingAllocator::new(usize::MAX));
+        let mut instance = CompiledExpressionInstance::try_new_with_allocator(
+            unit.clone(),
+            RootOrdinal::new(0),
+            &Control,
+            Some(host.clone()),
+        )
+        .unwrap();
+        let output = evaluate(
+            &mut instance,
+            EvaluationInput::Batch {
+                batch: &batch,
+                source: Some(&storage),
+            },
+            Selection::all(3),
+        )
+        .unwrap();
+        assert!(output.errors().is_empty(), "{text}");
+        let result = output.values().clone();
+        drop((output, instance, unit, batch, storage));
+        let value = |row| {
+            let values = result.as_any().downcast_ref::<Int64Array>().unwrap();
+            values.is_valid(row).then(|| values.value(row))
+        };
+        assert_eq!(
+            [value(0), value(1), value(2)],
+            [Some(3), None, Some(5)],
+            "{text}"
+        );
+        assert_eq!(source_tracker.outstanding(), 64, "{text}");
+        let retained = host.outstanding();
+        assert!(retained > 0, "{text}");
+        std::thread::scope(|scope| scope.spawn(move || drop(result)).join().unwrap());
+        assert_eq!(host.outstanding(), 0, "{text}");
+        assert_eq!(source_tracker.outstanding(), 0, "{text}");
+        retained
+    };
+    let nest = |layers: usize, open: &str, close: &str| {
+        format!("{}x{}", open.repeat(layers), close.repeat(layers))
+    };
+    for (open, close) in [
+        ("TRY(", ")"),
+        ("IF(flag, ", ", y)"),
+        ("IF(flag IS NULL, y, ", ")"),
+        ("TRY(IF(flag, ", ", y))"),
+    ] {
+        assert_eq!(
+            retained(&nest(1, open, close)),
+            retained(&nest(2_000, open, close)),
+            "{open}"
+        );
+    }
+}

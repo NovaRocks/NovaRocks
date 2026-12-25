@@ -321,7 +321,6 @@ fn source_fixture() -> SourceFixture {
                 definition,
                 DefinitionControl {
                     shape: ControlShape::OrderedNull,
-                    temporal_sources: None,
                 },
             )
             .unwrap();
@@ -397,7 +396,6 @@ fn source_fixture() -> SourceFixture {
                 context,
                 effects: token.call_contract().effects().clone(),
                 decimal_overflow_policy: POLICY,
-                temporal_source: None,
             },
         );
     }

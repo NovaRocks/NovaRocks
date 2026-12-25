@@ -67,29 +67,16 @@ fn collect_conjuncts(
     eq_pairs: &mut Vec<ScalarHashJoinEqCondition>,
     others: &mut Vec<ScalarId>,
 ) {
-    match arena.node(expr) {
-        // Unwrap parenthesized expressions transparently.
-        ScalarNode::Nested(inner) => {
-            collect_conjuncts(arena, *inner, eq_pairs, others);
-        }
-        ScalarNode::BooleanConnective {
-            left,
-            op: crate::common::BooleanOp::And,
-            right,
-            ..
-        } => {
-            collect_conjuncts(arena, *left, eq_pairs, others);
-            collect_conjuncts(arena, *right, eq_pairs, others);
-        }
-        _ => match comparison_key(arena, expr) {
+    for conjunct in crate::optimizer::scalar_expr::conjuncts(arena, expr) {
+        match comparison_key(arena, conjunct) {
             Some(pair)
                 if expr_has_column_ref(arena, pair.left)
                     && expr_has_column_ref(arena, pair.right) =>
             {
                 eq_pairs.push(pair)
             }
-            _ => others.push(expr),
-        },
+            _ => others.push(conjunct),
+        }
     }
 }
 

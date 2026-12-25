@@ -24,7 +24,4 @@ pub struct ExpressionCallClaim {
     /// Authored by this call's SQL scope, independently of effect claims and
     /// environment parameters. Compilation must not infer a package default.
     pub decimal_overflow_policy: DecimalOverflowPolicy,
-    /// Exact original emitted source roles and independent use occurrences.
-    /// Required only by nominal TemporalSource controls; absence is no fact.
-    pub temporal_source: Option<novarocks_scalar_types::TemporalSourcePlan<crate::ExprId>>,
 }

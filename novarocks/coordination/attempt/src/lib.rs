@@ -57,7 +57,6 @@ pub trait AttemptCore: Sized {
 }
 
 pub mod completion;
-pub mod completion_facts;
 pub mod conclusion;
 pub mod domain_tracker;
 pub mod error;

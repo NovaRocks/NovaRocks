@@ -441,13 +441,11 @@ where
         &spec.path,
         spec.length,
         FileProjection::FieldIds(group.fields().iter().map(|(id, _)| *id).collect()),
-        Vec::new(),
         context.clone(),
-        (sizing, Default::default()),
+        sizing,
         |batch| visit(batch.batch),
     )
     .await
-    .map(|_| ())
 }
 
 #[cfg(test)]

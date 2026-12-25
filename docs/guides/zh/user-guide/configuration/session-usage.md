@@ -79,6 +79,14 @@ DROP TABLE sales;
 
 `SET SESSION max_recursion_depth = 6` · `RESET SESSION max_recursion_depth`
 
+### `query_max_planning_time`
+
+<!-- doc:session 系统 -->
+
+`varchar`，非负时长文本。公开基准为 `10.00m`，来源为部署 `query.max-planning-time`。限制每一段规划的时间，从名称解析和权限检查完成后开始，到计划或 EXPLAIN 文本生成为止，包括等待元数据和统计信息。排队、解析和执行的时间不计入。CTAS、物化视图刷新和 OPTIMIZE 一条语句有多段规划，每段单独计时。到期后语句报 `EXCEEDED_TIME_LIMIT`，消息中带有本次限制，例如 `Query exceeded the maximum planning time limit of 30.00s`。规划很慢的语句先用 EXPLAIN 单独试，再决定简化 SQL 还是调高限制。
+
+`SET SESSION query_max_planning_time = '30s'` · `RESET SESSION query_max_planning_time`
+
 ### `query_max_run_time`
 
 <!-- doc:session 系统 -->

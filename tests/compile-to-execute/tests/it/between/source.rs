@@ -38,14 +38,14 @@ fn between_sql_source_original_required_case_retains_actual_bound_decimal_domain
             let Some(unit) = node.expressions.as_deref() else {
                 continue;
             };
-            for expansion in unit.control_expansions().records() {
+            for range in unit.definitions() {
+                let ExprKind::Conjunction { args: branches } = &range.kind else {
+                    continue;
+                };
                 count += 1;
-                assert_eq!(expansion.root, expansion.positive);
-                assert_eq!(
-                    unit.definition(expansion.root).unwrap().ty.data_type(),
-                    &DataType::Boolean
-                );
-                for branch in expansion.branches {
+                assert_eq!(range.ty.data_type(), &DataType::Boolean);
+                assert_eq!(branches.len(), 2);
+                for &branch in branches {
                     let ExprKind::FunctionCall { function, args } =
                         &unit.definition(branch).unwrap().kind
                     else {

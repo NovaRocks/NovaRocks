@@ -42,6 +42,7 @@ use novarocks_execution::task_execution::{
 };
 use novarocks_execution_types::{AttemptId, QueryId};
 use novarocks_execution_types::{QueryExecutionId, StageId, TaskId};
+use novarocks_execution_types::{TaskDomainReceipt, UpdateTaskReceipt};
 use novarocks_proto::{catalog, filter};
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::domain::{WireContent, WireCredential};
@@ -274,6 +275,8 @@ enum ApplyAnswer {
     DelayAbort(NodeExecutionRef, Arc<tokio::sync::Notify>),
     IdentityMismatchAfter(Arc<tokio::sync::Notify>),
     DamagedDuplicate,
+    /// Accept what the request actually carries.
+    Matching,
     Reject(tonic::Code),
     RejectWithMessage(tonic::Code, &'static str),
 }
@@ -552,6 +555,7 @@ struct PeerState {
     single_root: Option<SingleRootLifecycle>,
     node_execution_only: Option<node_execution_recipe::NodeExecutionOnly>,
     applied: Vec<proto::ApplyTaskOperationsRequest>,
+    controls: Vec<proto::ApplyTaskControlOperationsRequest>,
     control_requests: usize,
     heartbeat: Option<HeartbeatFixture>,
     heartbeats: Vec<proto::HeartbeatRequest>,
@@ -587,6 +591,53 @@ fn abort_ack(node: NodeExecutionRef) -> proto::task_operation_verdict::Ack {
         )
         .unwrap(),
     )
+}
+
+fn matching_receipts(
+    request: &proto::ApplyTaskOperationsRequest,
+    control: Option<Vec<codec::DecodedOperation>>,
+) -> Result<Vec<(OperationOutcome, Option<proto::task_operation_verdict::Ack>)>, Status> {
+    let operations = match control {
+        Some(operations) => operations,
+        None => {
+            codec::decode_ordinary_operation_batch(
+                request,
+                novarocks_rpc_codec::TransportBudget::DEFAULT,
+                FieldPath::root("test_peer"),
+                std::time::Instant::now(),
+            )
+            .map_err(|_| Status::invalid_argument("invalid ordinary batch"))?
+            .operations
+        }
+    };
+    operations
+        .iter()
+        .map(|operation| {
+            let codec::DecodedOperation::UpdateTask(update) = operation else {
+                return Ok((OperationOutcome::Accepted, None));
+            };
+            let receipt = match update.domain() {
+                TaskDomainUpdate::OpenExchangeEdges { edges } => {
+                    TaskDomainReceipt::OpenExchangeEdges {
+                        opened: edges.clone(),
+                    }
+                }
+                TaskDomainUpdate::CloseExchangeDestination { destinations } => {
+                    TaskDomainReceipt::CloseExchangeDestination {
+                        destinations: destinations.clone(),
+                    }
+                }
+                _ => return Err(Status::invalid_argument("unexpected update")),
+            };
+            let ack =
+                codec::encode_update_task_ack(&UpdateTaskReceipt::new(update.identity(), receipt))
+                    .expect("exchange receipt");
+            Ok((
+                OperationOutcome::Accepted,
+                Some(proto::task_operation_verdict::Ack::UpdateTask(ack)),
+            ))
+        })
+        .collect()
 }
 
 fn accept_header(
@@ -704,6 +755,7 @@ impl TaskWirePeer {
                 }));
             }
             ApplyAnswer::WithAck(items) => (items, false, false),
+            ApplyAnswer::Matching => (matching_receipts(&request, control)?, false, false),
             ApplyAnswer::DelayAbort(node, release) => {
                 release.notified().await;
                 (
@@ -1221,6 +1273,11 @@ impl WorkerService for TaskWirePeer {
             state.control_requests += 1;
         }
         let request = request.into_inner();
+        self.state
+            .lock()
+            .expect("peer state")
+            .controls
+            .push(request.clone());
         let decoded = codec::decode_control_operation_batch(
             &request,
             novarocks_rpc_codec::TransportBudget::DEFAULT,
@@ -2266,6 +2323,14 @@ impl Loopback {
 
     pub(crate) fn expect_duplicate_receipts(&self) {
         self.peer.expect_apply(ApplyAnswer::DamagedDuplicate);
+    }
+
+    pub(crate) fn expect_matching_receipts(&self) {
+        self.peer.expect_apply(ApplyAnswer::Matching);
+    }
+
+    pub(crate) fn applied_controls(&self) -> Vec<proto::ApplyTaskControlOperationsRequest> {
+        self.peer.state.lock().unwrap().controls.clone()
     }
 
     pub(crate) fn expect_transport_unknown(&self) {

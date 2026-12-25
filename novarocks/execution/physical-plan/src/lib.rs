@@ -34,7 +34,6 @@ mod node_roots;
 mod package;
 
 mod plan;
-mod predicate;
 mod relation;
 mod resource;
 mod runtime_filter_binding;
@@ -73,7 +72,6 @@ pub use novarocks_scalar_types::{
 pub use package::*;
 
 pub use plan::*;
-pub use predicate::*;
 pub use relation::*;
 pub use runtime_filter_binding::*;
 pub use structure_input::FragmentStructureInput;
@@ -153,7 +151,7 @@ mod tests;
 // ExprId/ValueId remain re-exported by the plan's identity vocabulary.
 use novarocks_expression_types::{
     BoundExprSet, BoundExprSetBuilder, BoundFunction, ExprKind, ExprNode, ExprPort, ExprRoot,
-    MissingLegacyBindingMetadata, PhysicalCallRequest, RootOrdinal, RootScope, UnitLimits,
+    MissingLegacyBindingMetadata, PhysicalCallRequest, RootOrdinal, RootScope,
 };
 
 // Internal fixtures name the same neutral expression vocabulary directly.

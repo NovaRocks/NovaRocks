@@ -15,6 +15,7 @@ novarocks-expression-types.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-result-types.workspace = true
 arrow-schema.workspace = true
+recursive.workspace = true
 arrow-array.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-scalar-types.workspace = true

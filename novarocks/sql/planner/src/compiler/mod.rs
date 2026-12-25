@@ -1260,6 +1260,12 @@ impl SqlCompileControl {
         }
     }
 
+    /// The planning owner reports the end after it has encoded the package or
+    /// rendered the text, because the compiler never sees that work.
+    pub fn observe_planning_finished(&self) {
+        self.observe_final_plan(SqlFinalPlanEvent::PlanningFinished);
+    }
+
     pub(crate) fn fold_dependency_observer(&self) -> Option<&Arc<dyn SqlFoldDependencyObserver>> {
         self.fold_dependency_observer.as_ref()
     }
@@ -2312,11 +2318,14 @@ impl SqlBoundQuery {
     }
 
     pub fn plan(self) -> Result<SqlAnalyzedQuery, SqlCompileError> {
+        self.control
+            .observe_final_plan(SqlFinalPlanEvent::PlanningStarted);
         SqlCompiler::plan_bound(self, None, None, None)?.into_pending()
     }
 
     pub fn explain(self, level: ExplainLevel) -> Result<Vec<String>, SqlCompileError> {
         let control = self.control.clone();
+        control.observe_final_plan(SqlFinalPlanEvent::PlanningStarted);
         SqlCompiler::plan_bound(self, None, None, None)?
             .into_complete()?
             .into_explain_lines(level, true, &control)
@@ -3798,9 +3807,11 @@ mod tests {
                 .unwrap()
                 .into_optimized_output()
                 .unwrap();
-            let physical =
-                crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree)
-                    .unwrap();
+            let physical = crate::planner::optimizer_bridge::to_physical_plan(
+                &optimized.optimized_tree,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             let plan = crate::planner::distributed::build::lower_final_physical_plan(
                 &physical,
                 novarocks_physical_plan::PlanVersionId::try_new([41; 16]).unwrap(),
@@ -3974,8 +3985,11 @@ mod tests {
             .unwrap()
             .into_optimized_output()
             .unwrap();
-        let physical =
-            crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+        let physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized.optimized_tree,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let authored = crate::planner::distributed::build::lower_final_physical_plan(
             &physical,
             novarocks_physical_plan::PlanVersionId::try_new([41; 16]).unwrap(),
@@ -4149,9 +4163,11 @@ mod tests {
             .expect("write source compiles")
             .into_optimized_output()
             .expect("write source is optimized");
-        let physical =
-            crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree)
-                .expect("write source lowers");
+        let physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized.optimized_tree,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .expect("write source lowers");
         assert!(
             !matches!(
                 physical.kind,
@@ -4413,9 +4429,11 @@ mod tests {
             .unwrap()
             .into_optimized_output()
             .unwrap();
-            let physical =
-                crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree)
-                    .unwrap();
+            let physical = crate::planner::optimizer_bridge::to_physical_plan(
+                &optimized.optimized_tree,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             fn projection_retains_cast(node: &crate::planner::physical::PhysicalPlanNode) -> bool {
                 use crate::analysis::ExprKind;
                 use crate::planner::physical::PhysicalPlanKind;

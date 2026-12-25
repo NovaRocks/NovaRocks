@@ -251,6 +251,7 @@ fn output_id_set(output_columns: &[OutputColumn]) -> ColumnIdSet {
     ColumnIdSet::from_columns(output_columns.iter().map(|column| column.column_id))
 }
 
+#[recursive::recursive]
 pub(crate) fn column_id_from_scalar(scalars: &ScalarArena, expr: ScalarId) -> Option<ColumnId> {
     match scalars.node(expr) {
         ScalarNode::ColumnRef(column_id) if *column_id != ColumnId::UNSET => Some(*column_id),
@@ -263,9 +264,17 @@ pub(crate) fn collect_strict_column_equalities(
     scalars: &ScalarArena,
     expr: ScalarId,
 ) -> Vec<(ColumnId, ColumnId)> {
-    let mut out = Vec::new();
-    collect_strict_column_equalities_inner(scalars, expr, &mut out);
-    out
+    crate::optimizer::scalar_expr::conjuncts(scalars, expr)
+        .into_iter()
+        .filter_map(|conjunct| {
+            let (BinOp::Eq, [left, right]) =
+                crate::common::binary_operator::scalar_comparison(scalars, conjunct)?
+            else {
+                return None;
+            };
+            substitutable_columns(scalars, left, right)
+        })
+        .collect()
 }
 
 pub(crate) fn substitutable_columns(
@@ -282,33 +291,6 @@ pub(crate) fn substitutable_columns(
         column_id_from_scalar(scalars, left)?,
         column_id_from_scalar(scalars, right)?,
     ))
-}
-
-fn collect_strict_column_equalities_inner(
-    scalars: &ScalarArena,
-    expr: ScalarId,
-    out: &mut Vec<(ColumnId, ColumnId)>,
-) {
-    if let Some((BinOp::Eq, [left, right])) =
-        crate::common::binary_operator::scalar_comparison(scalars, expr)
-        && let Some((left_id, right_id)) = substitutable_columns(scalars, left, right)
-    {
-        out.push((left_id, right_id));
-        return;
-    }
-    match scalars.node(expr) {
-        ScalarNode::Nested(inner) => collect_strict_column_equalities_inner(scalars, *inner, out),
-        ScalarNode::BooleanConnective {
-            left,
-            op: crate::common::BooleanOp::And,
-            right,
-            ..
-        } => {
-            collect_strict_column_equalities_inner(scalars, *left, out);
-            collect_strict_column_equalities_inner(scalars, *right, out);
-        }
-        _ => {}
-    }
 }
 
 pub(crate) fn make_column_ref_expr(

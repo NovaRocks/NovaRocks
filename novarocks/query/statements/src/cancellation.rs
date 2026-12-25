@@ -20,6 +20,7 @@
 use std::sync::{Arc, OnceLock};
 
 mod decision;
+mod planning;
 pub use decision::{
     FirstFailure, PublicationOperation, StatementCut, StatementDecision, StatementFailure,
 };
@@ -46,6 +47,10 @@ pub enum QueryCancellationReason {
     ClientDisconnected,
     DeadlineExceeded {
         timeout_ms: u64,
+    },
+    /// One planning segment reached the statement's planning limit.
+    PlanningTimeExceeded {
+        limit: novarocks_workload_control::PlanningTimeLimit,
     },
     /// The bounded FE-local drain deadline expired before the attempt
     /// completed. This remains distinct from an ordinary statement deadline.
@@ -281,6 +286,9 @@ fn governed_reason(
             QueryCancellationReason::DeadlineExceeded {
                 timeout_ms: timeout_ms.unwrap_or(0),
             }
+        }
+        novarocks_workload_control::CancellationReason::PlanningTimeExceeded { limit } => {
+            QueryCancellationReason::PlanningTimeExceeded { limit }
         }
         novarocks_workload_control::CancellationReason::CoordinatorDrainDeadlineExceeded => {
             QueryCancellationReason::CoordinatorDrainDeadlineExceeded {

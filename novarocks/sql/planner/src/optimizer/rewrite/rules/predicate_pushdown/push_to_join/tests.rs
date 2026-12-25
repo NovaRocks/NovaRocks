@@ -127,7 +127,16 @@ fn make_ctx(arena: ScalarArena) -> RewriteContext<'static> {
 fn predicate_debug(ctx: &RewriteContext, predicate: ScalarId) -> String {
     let arena_rc = ctx.scalar_arena();
     let arena = arena_rc.borrow();
-    format!("{:?}", materialize(&arena, predicate).kind)
+    format!(
+        "{:?}",
+        materialize(
+            &arena,
+            predicate,
+            crate::optimizer::test_optimizer_control()
+        )
+        .unwrap()
+        .kind
+    )
 }
 
 fn extract_filter_predicate(expr: &OptExpr) -> ScalarId {

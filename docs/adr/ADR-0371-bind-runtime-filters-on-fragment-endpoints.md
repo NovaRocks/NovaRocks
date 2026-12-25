@@ -6,9 +6,9 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
-  - id: ADR-0389
+  - id: ADR-0391
     scope: "Rule 1 coverage and progress checks, and the reduction, lifecycle and equality witnesses in rule 3. Central numbering, local endpoints and independent local validation remain active."
-    link: "ADR-0389-derive-runtime-filter-completion-from-join-distribution.md"
+    link: "ADR-0391-derive-runtime-filter-completion-from-join-distribution.md"
 partially-supersedes:
   - id: ADR-0353
     scope: "Rule 4 only for runtime-filter cuts. The FE checks cross-fragment relationships and each package carries only local endpoints, binding IDs and local witnesses. Independent local validation, ordered export and the other construction rules remain active."

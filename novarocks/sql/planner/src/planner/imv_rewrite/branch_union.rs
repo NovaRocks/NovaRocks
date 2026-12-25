@@ -51,7 +51,9 @@ impl LogicalRewriteRule for RewriteBranchUnionRule {
     }
 
     fn matches(&self, expr: &OptExpr, ctx: &RewriteContext) -> bool {
-        let plan = opt_expr_to_plan(expr.clone(), ctx);
+        let Ok(plan) = opt_expr_to_plan(expr.clone(), ctx) else {
+            return true;
+        };
         let LogicalPlanKind::ImvDelta(delta) = &plan.kind else {
             return false;
         };
@@ -353,6 +355,7 @@ mod tests {
     use crate::optimizer::rewrite::result::RewriteResult;
     use crate::optimizer::rewrite::rule::LogicalRewriteRule;
     use crate::optimizer::scalar::ScalarArena;
+    use crate::planner::imv_rewrite::action_propagation::expr_contains_function;
     use crate::planner::imv_rewrite::annotation::{ImvExtension, ImvPlanAnnotation};
     use crate::planner::logical::{
         LogicalAggregateNode, LogicalJoinNode, LogicalPlanKind, LogicalPlanNode, LogicalUnionNode,
@@ -390,7 +393,9 @@ mod tests {
         let rewritten = crate::planner::optimizer_bridge::logical::to_logical_plan(
             rewritten_expr,
             &arena.borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Union(_) = &rewritten.kind else {
             panic!("expected Changed(Union), got {rewritten:?}");
         };
@@ -428,7 +433,9 @@ mod tests {
         let rewritten = crate::planner::optimizer_bridge::logical::to_logical_plan(
             rewritten_expr,
             &arena.borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Union(_) = &rewritten.kind else {
             panic!("expected Changed(Union), got {rewritten:?}");
         };
@@ -536,8 +543,12 @@ mod tests {
             .rewrite(expr, &mut ctx)
             .expect("pipeline must succeed");
         let arena = ctx.scalar_arena();
-        let out =
-            crate::planner::optimizer_bridge::logical::to_logical_plan(out_expr, &arena.borrow());
+        let out = crate::planner::optimizer_bridge::logical::to_logical_plan(
+            out_expr,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
 
         // The root may be an apply-key Project above the branch Union. The
         // branch Union itself carries branch-scoped aggregate change-streams
@@ -731,71 +742,6 @@ mod tests {
             return false;
         };
         expr_contains_function(&filter.predicate, "state_all_zero")
-    }
-
-    fn expr_contains_function(expr: &TypedExpr, name: &str) -> bool {
-        match &expr.kind {
-            ExprKind::FunctionCall {
-                name: func, args, ..
-            }
-            | ExprKind::AggregateCall {
-                name: func, args, ..
-            } => {
-                func.eq_ignore_ascii_case(name)
-                    || args.iter().any(|arg| expr_contains_function(arg, name))
-            }
-            ExprKind::BooleanConnective { left, right, .. }
-            | ExprKind::Let {
-                initializer: left,
-                body: right,
-                ..
-            } => expr_contains_function(left, name) || expr_contains_function(right, name),
-            ExprKind::Cast { expr, .. } | ExprKind::IsNull { expr, .. } => {
-                expr_contains_function(expr, name)
-            }
-            ExprKind::Case {
-                operand,
-                when_then,
-                else_expr,
-                ..
-            } => {
-                operand
-                    .as_deref()
-                    .is_some_and(|expr| expr_contains_function(expr, name))
-                    || when_then.iter().any(|(when_expr, then_expr)| {
-                        expr_contains_function(when_expr, name)
-                            || expr_contains_function(then_expr, name)
-                    })
-                    || else_expr
-                        .as_deref()
-                        .is_some_and(|expr| expr_contains_function(expr, name))
-            }
-            ExprKind::LambdaFunction { body, .. } => expr_contains_function(body, name),
-            ExprKind::Nested(expr) | ExprKind::Lambda { body: expr, .. } => {
-                expr_contains_function(expr, name)
-            }
-            ExprKind::WindowCall {
-                args,
-                partition_by,
-                order_by,
-                ..
-            } => {
-                args.iter().any(|arg| expr_contains_function(arg, name))
-                    || partition_by
-                        .iter()
-                        .any(|expr| expr_contains_function(expr, name))
-                    || order_by
-                        .iter()
-                        .any(|item| expr_contains_function(&item.expr, name))
-            }
-            ExprKind::ColumnRef { .. }
-            | ExprKind::StaticMark
-            | ExprKind::LocalValue(_)
-            | ExprKind::LambdaParamRef { .. }
-            | ExprKind::Literal(_)
-            | ExprKind::Constant(_)
-            | ExprKind::SubqueryPlaceholder { .. } => false,
-        }
     }
 
     fn contains_target_state_scan(plan: &LogicalPlanNode) -> bool {
@@ -1067,8 +1013,12 @@ mod tests {
             .rewrite(expr, &mut ctx)
             .expect("aggregate over filtered join must compose");
         let arena = ctx.scalar_arena();
-        let out =
-            crate::planner::optimizer_bridge::logical::to_logical_plan(out_expr, &arena.borrow());
+        let out = crate::planner::optimizer_bridge::logical::to_logical_plan(
+            out_expr,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
 
         assert!(
             !plan_contains_imv_marker(&out),
@@ -1093,8 +1043,12 @@ mod tests {
             .rewrite(expr, &mut ctx)
             .expect("nested join aggregate must use aggregate change stream");
         let arena = ctx.scalar_arena();
-        let out =
-            crate::planner::optimizer_bridge::logical::to_logical_plan(out_expr, &arena.borrow());
+        let out = crate::planner::optimizer_bridge::logical::to_logical_plan(
+            out_expr,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
 
         assert!(
             !plan_contains_imv_marker(&out),
@@ -1135,8 +1089,12 @@ mod tests {
             .rewrite(expr, &mut ctx)
             .expect("branch union of Project-over-Aggregate must compose");
         let arena = ctx.scalar_arena();
-        let out =
-            crate::planner::optimizer_bridge::logical::to_logical_plan(out_expr, &arena.borrow());
+        let out = crate::planner::optimizer_bridge::logical::to_logical_plan(
+            out_expr,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         assert!(
             !plan_contains_imv_marker(&out),
             "no marker may survive: each Project-over-Aggregate branch must fully decompose"
@@ -1186,8 +1144,12 @@ mod tests {
             .rewrite(expr, &mut ctx)
             .expect("branch union of aggregate-over-join must compose");
         let arena = ctx.scalar_arena();
-        let out =
-            crate::planner::optimizer_bridge::logical::to_logical_plan(out_expr, &arena.borrow());
+        let out = crate::planner::optimizer_bridge::logical::to_logical_plan(
+            out_expr,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         assert!(
             !plan_contains_imv_marker(&out),
             "no marker may survive: the inner joins must be delta-expanded and bound"

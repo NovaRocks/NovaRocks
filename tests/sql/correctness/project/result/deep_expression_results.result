@@ -1,0 +1,39 @@
+-- query 2
+-- types	integer	integer
+id	r
+1	1005
+2	NULL
+3	993
+
+-- query 3
+-- types	integer	integer
+id	r
+1	5
+2	NULL
+3	7
+
+-- query 4
+-- types	integer	bigint
+id	r
+1	1001
+2	NULL
+3	1002
+
+-- query 5
+-- types	integer	integer
+id	r
+1	6
+2	-1
+3	-1
+
+-- query 6
+-- types	integer	integer
+id	r
+1	5
+2	NULL
+3	-14
+
+-- query 7
+-- types	integer	integer
+id	x
+3	-7

@@ -55,11 +55,23 @@ impl<C> OriginalBacking<C> {
         }
     }
 }
-/// Each custom buffer pins only its own immutable backing. Declaration order
-/// releases that backing before the last shared custody/grant is released.
+/// Each custom buffer pins only its own immutable backing. Drop releases that
+/// backing before the last shared custody/grant is released.
 struct BufferCustodian<C> {
-    _source: Buffer,
-    _owner: HostShared<OriginalBacking<C>>,
+    source: Option<Buffer>,
+    owner: Option<HostShared<OriginalBacking<C>>>,
+}
+impl<C> Drop for BufferCustodian<C> {
+    fn drop(&mut self) {
+        release_buffer(self.source.take(), self.owner.take());
+    }
+}
+/// A buffer can be wrapped once per expression level, and the last alias may
+/// exit on any thread. Check the stack before releasing the next layer.
+#[recursive::recursive]
+fn release_buffer<C>(source: Option<Buffer>, owner: Option<HostShared<OriginalBacking<C>>>) {
+    drop(source);
+    drop(owner);
 }
 // The shared block is immutable. Neither observation nor unwinding changes its
 // custody; its last-reference Drop destroys backing before releasing admission.
@@ -236,8 +248,8 @@ fn wrap_buffer<C: Send + Sync + 'static>(
     let offset = source.ptr_offset();
     let length = checked_add(offset, source.len())?;
     let allocation: Arc<dyn arrow_buffer::alloc::Allocation> = Arc::new(BufferCustodian {
-        _source: source.clone(),
-        _owner: owner.clone(),
+        source: Some(source.clone()),
+        owner: Some(owner.clone()),
     });
     // SAFETY: this custodian pins the SAME original immutable Buffer. Its
     // initialized prefix includes offset + len (the exact original Buffer
@@ -1265,6 +1277,41 @@ mod primitive_validity_custody_tests {
                 host.zero();
             }
         }
+    }
+
+    #[test]
+    fn arrow_result_custody_repeated_wraps_release_on_a_small_stack() {
+        const WRAPS: usize = 10_000;
+        let source_drops = Arc::new(AtomicUsize::new(0));
+        let owner_drops = Arc::new(AtomicUsize::new(0));
+        let host = Arc::new(Host::default());
+        let values = tracked_buffer(Buffer::from_vec(vec![7_i64, 11]), source_drops.clone());
+        let mut array: ArrayRef = Arc::new(Int64Array::new(ScalarBuffer::new(values, 0, 2), None));
+        for _ in 0..WRAPS {
+            // Each custody object is released here. Only the Buffer keeps it.
+            array = retain_source(
+                array,
+                host.clone(),
+                owner_drops.clone(),
+                &Control::default(),
+            )
+            .unwrap();
+        }
+        let last = array.to_data().buffers()[0].clone();
+        drop(array);
+        assert_eq!(last.typed_data::<i64>(), &[7, 11]);
+        assert_eq!(source_drops.load(Ordering::SeqCst), 0);
+        assert_eq!(owner_drops.load(Ordering::SeqCst), 0);
+        assert!(host.opaque_bytes() > 0);
+        std::thread::Builder::new()
+            .stack_size(512 * 1024)
+            .spawn(move || drop(last))
+            .unwrap()
+            .join()
+            .unwrap();
+        assert_eq!(source_drops.load(Ordering::SeqCst), 1);
+        assert_eq!(owner_drops.load(Ordering::SeqCst), WRAPS);
+        host.zero();
     }
 
     #[test]

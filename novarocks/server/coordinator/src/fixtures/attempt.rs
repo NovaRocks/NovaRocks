@@ -59,6 +59,8 @@ pub(super) struct Script {
     pub streams: BTreeMap<novarocks_execution_types::NodeExecutionRef, StreamKey>,
     pub ports: Vec<Output>,
     pub effects: Vec<novarocks_attempt::effect::AttemptEffect>,
+    /// Leave updates and cancellations to a test that sends them for real.
+    pub manual_updates: bool,
     scans: BTreeMap<TaskIdentity, Vec<PlanNodeId>>,
 }
 
@@ -94,6 +96,11 @@ impl Script {
             )
             .unwrap()
             .0;
+        Self::with_headers(start, payload)
+    }
+
+    /// Give each participating Worker one creation header, then start.
+    pub fn with_headers(mut start: AttemptStart, mut payload: NonZeroU64) -> Self {
         start.plan.headers.clear();
         for task in start.plan.graph.tasks.values() {
             start
@@ -145,6 +152,7 @@ impl Script {
             streams: BTreeMap::new(),
             ports: Vec::new(),
             effects: Vec::new(),
+            manual_updates: false,
             scans,
         };
         script.apply(AttemptInput::StartProtocol);
@@ -298,8 +306,8 @@ impl Script {
                                 op,
                                 OperationIntent::CreationHeader { .. }
                                     | OperationIntent::CreateTask { .. }
-                                    | OperationIntent::UpdateTask { .. }
-                            )
+                            ) || (!self.manual_updates
+                                && matches!(op, OperationIntent::UpdateTask { .. }))
                         }) =>
                     {
                         self.fact(ExecutorFact::SendStarted {

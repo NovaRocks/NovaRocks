@@ -92,13 +92,7 @@ fn original_request_sources(
         builder
             .unit(NodeId::new(0))
             .unwrap()
-            .definition_control(
-                definition,
-                DefinitionControl {
-                    shape: owner.shape,
-                    temporal_sources: None,
-                },
-            )
+            .definition_control(definition, DefinitionControl { shape: owner.shape })
             .unwrap();
         let arguments = original
             .arguments
@@ -645,9 +639,6 @@ enum FlowError {
 }
 struct Definitions<'a>(&'a [ExprNode]);
 impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId> for Definitions<'_> {
-    fn definition_count(&self) -> usize {
-        self.0.len()
-    }
     fn contains_definition(&self, id: ExprId) -> bool {
         self.0
             .get(id.get() as usize)
@@ -799,9 +790,6 @@ fn uses(fixture: &Fixture, claim: FlowClaim) -> Result<BoundExprSet, FlowError> 
             unit.claims().clone(),
             unit.requests().clone(),
         ),
-        UnitLimits {
-            expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
-        },
         &mut work,
     )
     .map_err(FlowError::Unit)
@@ -1283,7 +1271,6 @@ fn seal_units(
             claims.insert(
                 id,
                 ExpressionCallClaim {
-                    temporal_source: None,
                     context: invocation.context,
                     effects: token.call_contract().effects().clone(),
                     decimal_overflow_policy: DecimalOverflowPolicy::ReportError,

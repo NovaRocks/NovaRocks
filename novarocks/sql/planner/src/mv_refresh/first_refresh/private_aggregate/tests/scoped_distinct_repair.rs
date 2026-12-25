@@ -143,8 +143,11 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
         .unwrap()
         .into_optimized_output()
         .unwrap();
-        let mut physical =
-            crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+        let mut physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized.optimized_tree,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         scope.prepare_singleton(&mut physical, &control).unwrap();
         let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
             functions: Some(optimized.function_catalog.as_ref()),
@@ -280,8 +283,11 @@ fn private_distinct_join_repair_replays_two_independent_aliased_to_reads() {
             )
             .unwrap();
         let optimized = optimize(analyzed);
-        let mut physical =
-            crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+        let mut physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized.optimized_tree,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         scope.prepare_singleton(&mut physical, &control).unwrap();
         let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
             functions: Some(optimized.function_catalog.as_ref()),

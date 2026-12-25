@@ -118,7 +118,6 @@ fn original_request_sources(
                 *definition,
                 DefinitionControl {
                     shape: ControlShape::If,
-                    temporal_sources: None,
                 },
             )
             .unwrap();
@@ -771,7 +770,6 @@ fn seal_units(
         claims.insert(
             context.use_id,
             ExpressionCallClaim {
-                temporal_source: None,
                 context,
                 effects: token.call_contract().effects().clone(),
                 decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,

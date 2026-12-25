@@ -185,9 +185,44 @@ fn source_token_lookup_does_not_author_generated_nested_fields_or_empty_roots() 
 }
 
 #[test]
+fn consecutive_value_roots_are_found_without_visiting_the_earlier_ones() {
+    let ty = FunctionValueType::new(DataType::Int64, true);
+    let values: Vec<_> = (7..327).map(|id| (id, ty.clone())).collect();
+    let token = encode_type_table_sources(&values, &[], limits(), &Control::default()).unwrap();
+    for (position, (id, value)) in values.iter().enumerate() {
+        let control = Control::default();
+        let (carrier, source) = finish_lookup(&control, |work| {
+            token.root_value_binding_observed(*id, work)
+        })
+        .unwrap();
+        assert_eq!(
+            Some(carrier),
+            token.as_wire().value_types[position].carrier_type_id
+        );
+        assert!(std::ptr::eq(source, value));
+        assert_eq!(
+            *control.trace.lock().unwrap(),
+            vec![(CompilePhase::Encode, 0), (CompilePhase::Encode, 1)]
+        );
+    }
+    for absent in [0, 6, 327, u32::MAX] {
+        assert!(
+            finish_lookup(&Control::default(), |work| {
+                token.root_value_binding_observed(absent, work)
+            })
+            .is_err()
+        );
+    }
+}
+
+#[test]
 fn source_token_every_actual_lookup_boundary_preserves_three_causes_and_ordinary_tail() {
+    // The first root breaks the numbering, so the lookups visit every root.
     let values: Vec<_> = (0..320)
-        .map(|id| (id, FunctionValueType::new(DataType::Int64, true)))
+        .map(|id| {
+            let id = if id == 0 { 1_000 } else { id };
+            (id, FunctionValueType::new(DataType::Int64, true))
+        })
         .collect();
     let fields: Vec<_> = (0..320)
         .map(|id| {

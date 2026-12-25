@@ -80,11 +80,11 @@ fn call(args: Vec<NormExpr>) -> NormExpr {
         name: "ordered-test".into(),
         value_type: FunctionValueType::new(DataType::Int64, false),
         distinct: false,
-        args,
+        args: args.into(),
         binding: None,
         decimal_overflow_policy: None,
         cast_mode: None,
-        order_by: vec![],
+        order_by: AstVec::new(),
         argument_order: NormArgumentOrder::Ordered,
     }
 }

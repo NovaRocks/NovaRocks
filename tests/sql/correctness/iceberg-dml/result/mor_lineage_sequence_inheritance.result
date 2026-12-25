@@ -12,7 +12,12 @@ id	v	sequence_number
 2	bb	2
 3	c	1
 
--- query 6
+-- query 5
+-- types	bigint
+id
+2
+
+-- query 7
 -- types	bigint	varchar	bigint
 id	v	sequence_number
 1	a	1
@@ -20,12 +25,23 @@ id	v	sequence_number
 3	c	1
 4	d	3
 
--- query 7
+-- query 8
+-- types	bigint
+id
+2
+4
+
+-- query 9
+-- types	bigint
+id
+4
+
+-- query 10
 -- types	bigint	bigint
 original_rows	preserved_row_ids
 3	3
 
--- query 8
+-- query 11
 -- types	bigint	bigint
 total_rows	distinct_row_ids
 4	4

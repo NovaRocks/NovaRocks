@@ -54,7 +54,9 @@ impl LogicalRewriteRule for RewriteUnionAggregateDeltaRule {
     }
 
     fn matches(&self, expr: &OptExpr, ctx: &RewriteContext) -> bool {
-        let plan = opt_expr_to_plan(expr.clone(), ctx);
+        let Ok(plan) = opt_expr_to_plan(expr.clone(), ctx) else {
+            return true;
+        };
         let LogicalPlanKind::ImvDelta(delta) = &plan.kind else {
             return false;
         };
@@ -253,7 +255,9 @@ impl LogicalRewriteRule for RewriteTopLevelUnionDeltaRule {
     }
 
     fn matches(&self, expr: &OptExpr, ctx: &RewriteContext) -> bool {
-        let plan = opt_expr_to_plan(expr.clone(), ctx);
+        let Ok(plan) = opt_expr_to_plan(expr.clone(), ctx) else {
+            return true;
+        };
         let LogicalPlanKind::ImvDelta(_) = &plan.kind else {
             return false;
         };
@@ -478,7 +482,9 @@ mod tests {
         let rewritten = crate::planner::optimizer_bridge::logical::to_logical_plan(
             rewritten_expr,
             &arena_ref.borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::ImvDelta(root_delta) = &rewritten.kind else {
             panic!("expected Changed(ImvDelta), got {rewritten:?}");
         };
@@ -544,7 +550,9 @@ mod tests {
         let rewritten = crate::planner::optimizer_bridge::logical::to_logical_plan(
             rewritten_expr,
             &arena_ref.borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Union(union) = &rewritten.kind else {
             panic!("expected Changed(Union), got {rewritten:?}");
         };
@@ -603,7 +611,9 @@ mod tests {
         let rewritten = crate::planner::optimizer_bridge::logical::to_logical_plan(
             rewritten_expr,
             &arena_ref.borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Union(union) = &rewritten.kind else {
             panic!("expected Changed(Union), got {rewritten:?}");
         };

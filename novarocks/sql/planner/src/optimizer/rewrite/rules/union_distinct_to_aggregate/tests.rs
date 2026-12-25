@@ -137,7 +137,12 @@ fn rewrites_union_distinct_to_aggregate_over_union_all() {
         .group_by
         .iter()
         .map(|group_expr| {
-            let expr = materialize(&arena, *group_expr);
+            let expr = materialize(
+                &arena,
+                *group_expr,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             let ExprKind::ColumnRef { column, .. } = expr.kind else {
                 panic!("expected materialized aggregate group key to be ColumnRef");
             };

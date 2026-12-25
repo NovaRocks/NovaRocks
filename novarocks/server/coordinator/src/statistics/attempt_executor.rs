@@ -427,6 +427,7 @@ impl StatisticsState {
                         self.plan.clone(),
                         self.connector.clone(),
                         self.ports.clone(),
+                        self.execution.cancellation().clone(),
                         execution,
                         context,
                         identity,
@@ -839,10 +840,15 @@ async fn begin_session(
     }
     Ok(())
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the statement times planning while the stage execution runs it"
+)]
 async fn prepare_plan(
     slot: Arc<tokio::sync::Mutex<PlanSlot>>,
     connector: Arc<CoordinatorCompletionCustody>,
     ports: StatisticsAttemptExecutorPorts,
+    statement: QueryCancellationView,
     execution: QueryExecutionContext,
     context: ConnectorRequestContext,
     identity: crate::query_execution::statistics::StatisticsRelationIdentity,
@@ -858,30 +864,34 @@ async fn prepare_plan(
         outcome,
         ..
     } = &mut *original;
-    let result = prepare_statistics_computation_in(
-        StatisticsComputationPlanningServices {
-            completion: ports.completion,
-            blocking: &ports.execution_runtime.0,
-            functions: ports.function_catalog,
-            sealed_functions: ports.sealed_functions,
-            constant_policy: ports.constant_policy,
-            static_plan_carrier: ports.static_plan_carrier,
-            wake,
-        },
-        &execution,
-        context,
-        &identity,
-        program,
-        planning,
-        &stage,
-        &connector,
-        StatisticsPreparationCells {
-            custody,
-            job,
-            outcome,
-        },
-    )
-    .await;
+    let result = statement
+        .within_planning_limit(
+            prepare_statistics_computation_in(
+                StatisticsComputationPlanningServices {
+                    completion: ports.completion,
+                    blocking: &ports.execution_runtime.0,
+                    functions: ports.function_catalog,
+                    sealed_functions: ports.sealed_functions,
+                    constant_policy: ports.constant_policy,
+                    static_plan_carrier: ports.static_plan_carrier,
+                    wake,
+                },
+                &execution,
+                context,
+                &identity,
+                program,
+                planning,
+                &stage,
+                &connector,
+                StatisticsPreparationCells {
+                    custody,
+                    job,
+                    outcome,
+                },
+            ),
+            crate::query_execution::contract::DistributedQueryError::from_compile,
+        )
+        .await;
     match result {
         Ok(()) => Ok(()),
         Err(error) => {

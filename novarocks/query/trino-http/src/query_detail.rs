@@ -632,7 +632,6 @@ fn standard_stage_state(state: StatementStageState) -> Option<&'static str> {
         | StatementStageState::Aborted
         | StatementStageState::Failed => Some(state.as_str()),
         StatementStageState::Pending
-        | StatementStageState::Flushing
         | StatementStageState::Canceled
         | StatementStageState::Aborting => None,
     }
@@ -983,7 +982,6 @@ mod tests {
             standard_stage_state(StatementStageState::Finished),
             Some("FINISHED")
         );
-        assert_eq!(standard_stage_state(StatementStageState::Flushing), None);
         assert_eq!(standard_stage_state(StatementStageState::Pending), None);
     }
 

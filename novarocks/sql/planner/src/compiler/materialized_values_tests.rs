@@ -1057,25 +1057,24 @@ fn order_key_loans_keep_their_exact_owner_field_ordinal_and_null_rules() {
             Some(&source),
         )
         .unwrap();
-        let sort = if let Some(sort) = resolved.order_by.first() {
-            sort
+        let (key, direction) = if let Some(sort) = resolved.order_by.first() {
+            (resolved.sort_key_expr(sort), (sort.asc, sort.nulls_first))
         } else {
             let crate::analysis::QueryBody::Select(select) = &resolved.body else {
                 panic!("select");
             };
             match &select.projection[0].expr.kind {
                 crate::analysis::ExprKind::AggregateCall { order_by, .. }
-                | crate::analysis::ExprKind::WindowCall { order_by, .. } => &order_by[0],
+                | crate::analysis::ExprKind::WindowCall { order_by, .. } => (
+                    std::borrow::Cow::Borrowed(&order_by[0].expr),
+                    (order_by[0].asc, order_by[0].nulls_first),
+                ),
                 _ => panic!("ordered call"),
             }
         };
-        assert_eq!(
-            (sort.asc, sort.nulls_first),
-            (ascending, nulls_first),
-            "{sql}"
-        );
-        assert_eq!(sort.expr.value_type, ty);
-        let crate::analysis::ExprKind::Constant(actual) = &sort.expr.kind else {
+        assert_eq!(direction, (ascending, nulls_first), "{sql}");
+        assert_eq!(key.value_type, ty);
+        let crate::analysis::ExprKind::Constant(actual) = &key.kind else {
             panic!("original key constant");
         };
         assert_eq!(actual.ordinal(), 1);
@@ -1805,7 +1804,7 @@ fn values_and_single_column_sites_keep_original_nonzero_full_field_sources() {
             crate::analysis::QueryBody::Values(values) => &values.rows[0][1],
             crate::analysis::QueryBody::Select(select) => {
                 assert_eq!(
-                    select.projection[1].field_name.as_deref(),
+                    resolved.output_columns[1].field_name.as_deref(),
                     Some("preserved_alias")
                 );
                 &select.projection[1].expr

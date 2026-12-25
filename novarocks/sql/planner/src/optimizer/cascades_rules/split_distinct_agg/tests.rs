@@ -302,10 +302,16 @@ fn phase_output_ids(op: &PhysicalHashAggregateOp) -> Vec<ColumnId> {
 }
 
 fn aggregate_call_output_ids(memo: &Memo, op: &PhysicalHashAggregateOp) -> Vec<ColumnId> {
-    materialize_aggregate_calls(&memo.scalars, &op.aggregates, &op.output_layout)
-        .iter()
-        .map(|call| call.output_column_id)
-        .collect()
+    materialize_aggregate_calls(
+        &memo.scalars,
+        &op.aggregates,
+        &op.output_layout,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap()
+    .iter()
+    .map(|call| call.output_column_id)
+    .collect()
 }
 
 fn assert_hash_aggregate_layout(memo: &Memo, op: &PhysicalHashAggregateOp) {
@@ -888,7 +894,12 @@ fn extracts_distinct_col_for_same_col_multi_distinct() {
         col_out.is_some(),
         "expected Some for same-column multi-DISTINCT"
     );
-    let col_out = materialize(&memo.scalars, col_out.unwrap());
+    let col_out = materialize(
+        &memo.scalars,
+        col_out.unwrap(),
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     let ExprKind::ColumnRef { column, .. } = &col_out.kind else {
         panic!("expected ColumnRef");
     };
@@ -2115,12 +2126,19 @@ fn four_phase_rebinds_distinct_update_args_to_phase_output_id() {
         .aggregates
         .iter()
         .filter(|call| call.distinct)
-        .map(
-            |call| match materialize(&memo.scalars, call.source.arguments()[0]).kind {
+        .map(|call| {
+            match materialize(
+                &memo.scalars,
+                call.source.arguments()[0],
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap()
+            .kind
+            {
                 ExprKind::ColumnRef { column_id, .. } => column_id,
                 other => panic!("expected ColumnRef arg, got {:?}", other),
-            },
-        )
+            }
+        })
         .collect::<Vec<_>>();
     assert_eq!(
         distinct_arg_ids,

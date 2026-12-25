@@ -39,5 +39,5 @@ SELECT
     MOD(k, 2) AS g,
     count_if(v > 15) AS c_gt_15
 FROM ${case_db}.t_agg_count_if_grouped
-GROUP BY g
+GROUP BY 1
 ORDER BY g;

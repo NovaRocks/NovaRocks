@@ -59,7 +59,7 @@ fn eq_pair(
 }
 
 fn assert_column_name(arena: &ScalarArena, expr: ScalarId, expected: &str) {
-    let expr = materialize(arena, expr);
+    let expr = materialize(arena, expr, crate::optimizer::test_optimizer_control()).unwrap();
     match &expr.kind {
         ExprKind::ColumnRef { column, .. } => assert_eq!(column, expected),
         _ => panic!("expected ColumnRef"),
@@ -67,7 +67,7 @@ fn assert_column_name(arena: &ScalarArena, expr: ScalarId, expected: &str) {
 }
 
 fn assert_column_id(arena: &ScalarArena, expr: ScalarId, expected: ColumnId) {
-    let expr = materialize(arena, expr);
+    let expr = materialize(arena, expr, crate::optimizer::test_optimizer_control()).unwrap();
     match &expr.kind {
         ExprKind::ColumnRef { column_id, .. } => assert_eq!(*column_id, expected),
         _ => panic!("expected ColumnRef"),

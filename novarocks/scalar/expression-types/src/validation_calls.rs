@@ -21,8 +21,8 @@ use crate::{ConstantReference, ExprKind, ExprNode, RootOrdinal, UnitError, UnitP
 use novarocks_function_types::FunctionArgument;
 use novarocks_function_types::json_path::JsonPathPolicy;
 use novarocks_scalar_types::{
-    CallProofScope, CompileCheckpoints, ControlShape, EffectContractError,
-    ExpressionControlFlowError, FunctionKind, MAX_CONTROL_DEPTH, OperatorFunction,
+    CallProofScope, CompileCheckpoints, ControlShape, EffectContractError, FunctionKind,
+    OperatorFunction,
 };
 use std::collections::BTreeSet;
 
@@ -37,9 +37,6 @@ pub(crate) fn validate_core<'a, H>(
             None,
             "root-use count differs from roots",
         ));
-    }
-    if parts.control.physical_use_depth() > MAX_CONTROL_DEPTH {
-        check_expanded_depth(parts, creation, work)?;
     }
     let mut roots = BTreeSet::new();
     for (ordinal, (root, &id)) in parts.roots.iter().zip(&parts.root_uses).enumerate() {
@@ -205,61 +202,9 @@ pub(crate) fn validate_core<'a, H>(
                 .validate_positions_observed::<ValidationFailure<'a, H>>(|| Ok(work.step()?))?;
             work.step()?;
             work.flush()?;
-            match (invocation.control, &claim.temporal_source) {
-                (ControlShape::TemporalSource(shape), Some(plan)) => {
-                    let actual = crate::temporal_source::temporal_source_definitions_for_unit(
-                        shape.kind(),
-                        &parts.definitions,
-                        args,
-                        creation,
-                        work,
-                    )?;
-                    if actual.facts.shape() != shape {
-                        return Err(ValidationFailure::invalid(
-                            Some(node.id),
-                            None,
-                            "temporal invocation shape differs from actual emitted source",
-                        ));
-                    }
-                    plan.validate(&actual).map_err(|_| {
-                        ValidationFailure::invalid(
-                            Some(node.id),
-                            None,
-                            "temporal source claim differs from actual definitions",
-                        )
-                    })?;
-                    creation.reserve(&mut expected, actual.definitions.len(), work)?;
-                    for &definition in &actual.definitions {
-                        expected.push(definition);
-                        work.step()?;
-                    }
-                    if plan.sources.len() != invocation.arguments.len() {
-                        return Err(ValidationFailure::invalid(
-                            Some(node.id),
-                            None,
-                            "temporal source use count differs from invocation",
-                        ));
-                    }
-                    for (source, &argument) in plan.sources.iter().zip(&invocation.arguments) {
-                        if source.use_id != argument {
-                            return Err(ValidationFailure::invalid(
-                                Some(node.id),
-                                None,
-                                "temporal source claims a foreign argument use",
-                            ));
-                        }
-                        work.step()?;
-                    }
-                }
-                (ControlShape::TemporalSource(_), None) | (_, Some(_)) => {
-                    return Err(ValidationFailure::invalid(
-                        Some(node.id),
-                        None,
-                        "temporal source claim does not match invocation control",
-                    ));
-                }
-                (ControlShape::TypeOnly | ControlShape::NoArguments, None) => {}
-                (_, None) => {
+            match invocation.control {
+                ControlShape::TypeOnly | ControlShape::NoArguments => {}
+                _ => {
                     creation.reserve(&mut expected, args.len(), work)?;
                     for &id in args {
                         expected.push(id);
@@ -479,45 +424,6 @@ pub(crate) fn validate_core<'a, H>(
             None,
             "original requests include a foreign or non-call definition",
         ));
-    }
-    Ok(())
-}
-
-fn check_expanded_depth<'a, H>(
-    parts: &'a UnitParts,
-    creation: &mut UnitValidationCreation<'_, H>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), ValidationFailure<'a, H>> {
-    if parts.expansions.records().is_empty() {
-        return Err(ExpressionControlFlowError::TooDeep.into());
-    }
-    let uses = parts.control.uses();
-    let mut stack = Vec::new();
-    creation.reserve(&mut stack, parts.control.physical_use_depth(), work)?;
-    for &root in &parts.root_uses {
-        let invocation = uses
-            .get(&root)
-            .ok_or(ExpressionControlFlowError::InvalidReference)?;
-        stack.push((invocation, 0usize, 1usize));
-        while let Some((parent, next, depth)) = stack.last_mut() {
-            work.step()?;
-            let Some(child) = parent.arguments.get(*next) else {
-                stack.pop();
-                continue;
-            };
-            *next += 1;
-            let child = &uses[child];
-            let advance = usize::from(
-                !parts
-                    .expansions
-                    .shares_source_position(parent.definition, child.definition),
-            );
-            let depth = *depth + advance;
-            if depth > MAX_CONTROL_DEPTH {
-                return Err(ExpressionControlFlowError::TooDeep.into());
-            }
-            stack.push((child, 0, depth));
-        }
     }
     Ok(())
 }

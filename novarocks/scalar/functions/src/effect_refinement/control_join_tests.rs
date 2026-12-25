@@ -31,9 +31,6 @@ impl PureCompileControl for Control {
 }
 struct Definitions;
 impl ExpressionDefinitionMembership<u32> for Definitions {
-    fn definition_count(&self) -> usize {
-        2
-    }
     fn contains_definition(&self, id: u32) -> bool {
         matches!(id, 77 | 99)
     }

@@ -1,0 +1,90 @@
+-- query 2
+-- types	integer
+a
+-4
+-3
+-2
+-1
+
+-- query 3
+-- types	integer
+b
+-2
+-4
+-3
+-1
+
+-- query 4
+-- types	integer
+b
+-4
+-3
+-2
+-1
+
+-- query 5
+-- types	integer
+b
+-1
+-2
+-3
+-4
+
+-- query 6
+-- types	integer	bigint
+k	s
+3	2
+2	4
+1	6
+
+-- query 8
+-- types	integer	bigint
+a	n
+1	4
+3	3
+4	2
+2	1
+
+-- query 9
+-- types	integer	bigint
+a	n
+-4	4
+-3	3
+-2	2
+-1	1
+
+-- query 10
+-- types	integer
+b
+5
+4
+3
+2
+
+-- query 11
+-- types	integer	integer
+k	p
+3	4
+2	3
+1	2
+
+-- query 14
+-- types	varchar
+s
+3
+2
+1
+
+-- query 15
+-- types	array(integer)
+l
+[4]
+[3]
+[2]
+
+-- query 16
+-- types	integer
+m
+4
+3
+2

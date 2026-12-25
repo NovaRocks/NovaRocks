@@ -46,7 +46,6 @@ fn decode_state(value: i32, path: FieldPath) -> Result<TaskState, ProtocolError>
     match novarocks::TaskState::try_from(value) {
         Ok(novarocks::TaskState::Planned) => Ok(TaskState::Planned),
         Ok(novarocks::TaskState::Running) => Ok(TaskState::Running),
-        Ok(novarocks::TaskState::Flushing) => Ok(TaskState::Flushing),
         Ok(novarocks::TaskState::Finished) => Ok(TaskState::Finished),
         Ok(novarocks::TaskState::Canceling) => Ok(TaskState::Canceling),
         Ok(novarocks::TaskState::Canceled) => Ok(TaskState::Canceled),
@@ -65,7 +64,6 @@ fn encode_state(value: TaskState) -> i32 {
     let encoded = match value {
         TaskState::Planned => novarocks::TaskState::Planned,
         TaskState::Running => novarocks::TaskState::Running,
-        TaskState::Flushing => novarocks::TaskState::Flushing,
         TaskState::Finished => novarocks::TaskState::Finished,
         TaskState::Canceling => novarocks::TaskState::Canceling,
         TaskState::Canceled => novarocks::TaskState::Canceled,

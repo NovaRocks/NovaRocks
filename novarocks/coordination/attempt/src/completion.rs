@@ -445,12 +445,12 @@ mod tests {
         );
 
         tracker.observe_status(&status(writer_one, 2, TaskState::Finished));
-        tracker.observe_status(&status(writer_two, 2, TaskState::Flushing));
+        tracker.observe_status(&status(writer_two, 2, TaskState::Running));
         assert_eq!(
             tracker.execution_verdict(false),
             WriteVerdict::TaskNotFinished {
                 task: writer_two,
-                state: TaskState::Flushing,
+                state: TaskState::Running,
                 summary_kind: None,
             }
         );
@@ -606,7 +606,6 @@ mod tests {
         for state in [
             TaskState::Planned,
             TaskState::Running,
-            TaskState::Flushing,
             TaskState::Canceling,
             TaskState::Aborting,
             TaskState::Failing,

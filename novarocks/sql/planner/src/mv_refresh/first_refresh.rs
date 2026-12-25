@@ -3530,7 +3530,11 @@ mod tests {
                 incremental_events(&producer),
                 vec![ConnectorRowMutationEffect::Insert]
             );
-            let physical = crate::planner::optimizer_bridge::to_physical_plan(&producer).unwrap();
+            let physical = crate::planner::optimizer_bridge::to_physical_plan(
+                &producer,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             fn check(plan: &crate::planner::physical::PhysicalPlanNode, sources: &mut usize) {
                 use crate::planner::physical::PhysicalPlanKind;
                 if let PhysicalPlanKind::Scan(scan) = &plan.kind {

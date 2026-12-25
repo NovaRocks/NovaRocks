@@ -313,6 +313,14 @@ impl SqlCompletionPureSteps {
     }
 }
 
+/// A statement whose names are bound and whose access has been checked. The
+/// next step is its logical planning.
+pub struct AuthorizedCompletion {
+    compilation: novarocks_sql::compiler::SqlCompilation,
+    facts: SqlFactBatch,
+    control: novarocks_sql::compiler::SqlCompileControl,
+}
+
 /// Drives one query's pure SQL completion protocol under its admitted scope.
 ///
 /// The driver carries no resource authority. It interrupts the pending role
@@ -346,6 +354,26 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
         if let Err(error) = scope.check() {
             return Ok(Err(governance_error(error)));
         }
+        match cpu.start(request).await? {
+            Ok(progress) => self.drive(progress, control, scope, taken, cpu).await,
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
+    /// Resolve names and check access, and stop before logical planning. The
+    /// request must require the relation access step, which ends this part even
+    /// when the statement reads no relation.
+    pub async fn bind(
+        &self,
+        request: SqlFinalPlanCompileRequest,
+        scope: &WorkScope,
+        taken: &ReadAccessSink<A>,
+        cpu: &dyn SqlCompletionCpuPort,
+    ) -> SqlCompletionCpuResult<AuthorizedCompletion> {
+        let control = request.control().clone();
+        if let Err(error) = scope.check() {
+            return Ok(Err(governance_error(error)));
+        }
         let cancellation = match scope.cancellation() {
             Ok(cancellation) => cancellation,
             Err(error) => return Ok(Err(governance_error(error))),
@@ -353,6 +381,73 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
         let mut progress = match cpu.start(request).await? {
             Ok(progress) => progress,
             Err(error) => return Ok(Err(error)),
+        };
+        loop {
+            if let Err(error) = scope.check() {
+                return Ok(Err(governance_error(error)));
+            }
+            let SqlCompileProgress::Incomplete(compilation) = progress else {
+                return Ok(Err(FinalPlanCompletionError::Compiler {
+                    message: Arc::from("planning completed without a relation access check"),
+                }));
+            };
+            let authorizes = matches!(compilation.needs(), SqlNeedBatch::RelationAccess { .. });
+            let facts = match self
+                .resolve(
+                    &cancellation,
+                    control.deadline(),
+                    compilation.needs(),
+                    taken,
+                )
+                .await
+            {
+                Ok(facts) => facts,
+                Err(error) => return Ok(Err(error)),
+            };
+            if authorizes {
+                return Ok(Ok(AuthorizedCompletion {
+                    compilation,
+                    facts,
+                    control,
+                }));
+            }
+            progress = match cpu.finish(compilation, facts, control.clone()).await? {
+                Ok(progress) => progress,
+                Err(error) => return Ok(Err(error)),
+            };
+        }
+    }
+
+    /// Plan an authorized statement from logical planning to its candidate.
+    pub async fn plan(
+        &self,
+        authorized: AuthorizedCompletion,
+        scope: &WorkScope,
+        taken: &ReadAccessSink<A>,
+        cpu: &dyn SqlCompletionCpuPort,
+    ) -> SqlCompletionCpuResult<CompletedPhysicalPlanCandidate> {
+        let AuthorizedCompletion {
+            compilation,
+            facts,
+            control,
+        } = authorized;
+        match cpu.finish(compilation, facts, control.clone()).await? {
+            Ok(progress) => self.drive(progress, control, scope, taken, cpu).await,
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
+    async fn drive(
+        &self,
+        mut progress: SqlCompileProgress,
+        control: novarocks_sql::compiler::SqlCompileControl,
+        scope: &WorkScope,
+        taken: &ReadAccessSink<A>,
+        cpu: &dyn SqlCompletionCpuPort,
+    ) -> SqlCompletionCpuResult<CompletedPhysicalPlanCandidate> {
+        let cancellation = match scope.cancellation() {
+            Ok(cancellation) => cancellation,
+            Err(error) => return Ok(Err(governance_error(error))),
         };
         loop {
             if let Err(error) = scope.check() {

@@ -187,8 +187,12 @@ fn verify(id: &str, receipts: &[Value], events: &[Value]) -> Result<()> {
         ensure!(applied >= accepted, "accepted frontier moved backwards");
         accepted = applied;
         if wanted == 0 {
+            // The coordinator releases the node without waiting for this ACK, so
+            // the Root can close between applying it and answering.
             ensure!(
-                event["outcome"] == "ack_only" && end == Some(consumed) && applied == consumed,
+                matches!(event["outcome"].as_str(), Some("ack_only" | "terminal"))
+                    && end == Some(consumed)
+                    && applied == consumed,
                 "bad optional ACK"
             );
             continue;

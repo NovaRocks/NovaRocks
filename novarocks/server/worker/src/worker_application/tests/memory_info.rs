@@ -259,7 +259,7 @@ async fn await_root_status(
 fn is_live(status: &protocol::TaskStatus) -> bool {
     matches!(
         status.state(),
-        protocol::TaskState::Planned | protocol::TaskState::Running | protocol::TaskState::Flushing
+        protocol::TaskState::Planned | protocol::TaskState::Running
     )
 }
 

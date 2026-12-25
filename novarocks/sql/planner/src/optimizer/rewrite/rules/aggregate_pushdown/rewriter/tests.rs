@@ -566,7 +566,12 @@ fn rewrites_sum_stays_sum() {
     };
     assert_eq!(top.aggregates[0].name, "sum");
     // The final SUM arg must be a ColumnRef into partial output.
-    let final_arg = materialize(&arena, top.aggregates[0].source.arguments()[0]);
+    let final_arg = materialize(
+        &arena,
+        top.aggregates[0].source.arguments()[0],
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     match &final_arg.kind {
         ExprKind::ColumnRef { column, .. } => {
             assert_eq!(column, "sum(v)");
@@ -945,9 +950,14 @@ fn rewrite_interns_extra_join_key_into_partial_groupby_output() {
     let partial_group_ids = partial_agg
         .group_by
         .iter()
-        .map(|id| match materialize(&arena, *id).kind {
-            ExprKind::ColumnRef { column_id, .. } => column_id,
-            other => panic!("expected ColumnRef partial group-by, got {:?}", other),
+        .map(|id| {
+            match materialize(&arena, *id, crate::optimizer::test_optimizer_control())
+                .unwrap()
+                .kind
+            {
+                ExprKind::ColumnRef { column_id, .. } => column_id,
+                other => panic!("expected ColumnRef partial group-by, got {:?}", other),
+            }
         })
         .collect::<Vec<_>>();
     assert_eq!(partial_group_ids, vec![call_center, sold_date]);
@@ -1181,8 +1191,13 @@ fn actual_pushdown_retains_partial_origin_and_authors_only_new_final_update() {
             final_call.source.arguments(),
             partial_call.source.arguments()
         );
-        let ExprKind::ColumnRef { column_id, .. } =
-            materialize(&arena, final_call.source.arguments()[0]).kind
+        let ExprKind::ColumnRef { column_id, .. } = materialize(
+            &arena,
+            final_call.source.arguments()[0],
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap()
+        .kind
         else {
             panic!("expected actual partial result reference");
         };

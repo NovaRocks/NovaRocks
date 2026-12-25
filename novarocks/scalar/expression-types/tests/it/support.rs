@@ -62,11 +62,6 @@ impl PureCompileControl for Control {
         Ok(())
     }
 }
-pub fn limits() -> UnitLimits {
-    UnitLimits {
-        expression_semantic_depth: MAX_CONTROL_DEPTH,
-    }
-}
 pub fn boolean(nullable: bool) -> ValueType {
     ValueType::new(DataType::Boolean, nullable)
 }
@@ -185,7 +180,6 @@ pub fn claim(context: ExpressionEffectContext, control: ArgumentControl) -> Expr
                     | ArgumentControl::Coalesce
                     | ArgumentControl::SimpleCase
                     | ArgumentControl::SearchedCase
-                    | ArgumentControl::TemporalSource(_)
                     | ArgumentControl::HigherOrder { .. }
             ) {
                 FunctionNullBehavior::ControlDefined
@@ -199,7 +193,6 @@ pub fn claim(context: ExpressionEffectContext, control: ArgumentControl) -> Expr
             proof_scope: CallProofScope::Region(context.region),
         },
         decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-        temporal_source: None,
     }
 }
 pub fn no_calls(
@@ -249,7 +242,7 @@ pub fn boolean_connective(
     middle: ValueType,
     result: ValueType,
 ) -> Result<BoundExprSet, UnitError> {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let values = [
         (ValueId::new(3), boolean(true)),
         (ValueId::new(100), middle),

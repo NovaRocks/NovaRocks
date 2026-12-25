@@ -22,7 +22,6 @@ use crate::query_execution::completion_facts::{
     CompletedReadCpuInput, CoordinatorCompletionPorts, CoordinatorPlanningCpuSource,
     ReadEncodingInput, ReadEncodingPurpose,
 };
-use novarocks_query::api::StatementBackendHealthFailure;
 use novarocks_sql::compiler::SqlStatementInput;
 
 pub(crate) enum ReadCompilerInput {
@@ -246,42 +245,51 @@ impl CoordinatorQueryCompiler {
             Arc::clone(&bindings),
             self.query.catalog_application().cloned(),
         );
-        connector_source
-            .complete_in(request, scope, planning_cpu.as_ref(), &bindings)
-            .await?;
-        if let Some(error) = connector_source.completed_error() {
-            return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
-        }
-        if let Err(error) = connector_source.handoff_completed_in(
-            planning_cpu,
-            &mut Some(CompletedReadCpuInput::Encoding(Box::new(
-                ReadEncodingInput {
-                    capacity: execution
-                        .result_capacity()
-                        .cloned()
-                        .expect("validated original statement capacity"),
-                    purpose: ReadEncodingPurpose::Read(purpose),
-                    version,
-                    options: query_options,
-                    family,
-                    carrier: self.query.static_plan_carrier().clone(),
-                    control: encoding_control,
-                    #[cfg(novarocks_dev_controls)]
-                    rewrite,
-                    #[cfg(novarocks_dev_controls)]
-                    statement_observation: execution.test_statement_nomination().cloned(),
-                },
-            ))),
-        ) {
-            return Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned())));
-        }
-        if let Err(error) = planning_cpu.prepare_read_in().await? {
-            return Ok(Err(error));
-        }
-        let mut operation = None;
-        match planning_cpu.take_read_in(&mut operation) {
-            Ok(()) => Ok(Ok(operation.expect("same original prepared Read"))),
-            Err(error) => Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned()))),
-        }
+        let Some(authorized) = connector_source
+            .bind_in(request, scope, planning_cpu.as_ref(), &bindings)
+            .await?
+        else {
+            return Ok(Err(bind_error(connector_source)));
+        };
+        plan_within_limit(execution.cancellation(), &encoding_control, async {
+            connector_source
+                .plan_in(authorized, scope, planning_cpu.as_ref(), &bindings)
+                .await?;
+            if let Some(error) = connector_source.completed_error() {
+                return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
+            }
+            if let Err(error) = connector_source.handoff_completed_in(
+                planning_cpu,
+                &mut Some(CompletedReadCpuInput::Encoding(Box::new(
+                    ReadEncodingInput {
+                        capacity: execution
+                            .result_capacity()
+                            .cloned()
+                            .expect("validated original statement capacity"),
+                        purpose: ReadEncodingPurpose::Read(purpose),
+                        version,
+                        options: query_options,
+                        family,
+                        carrier: self.query.static_plan_carrier().clone(),
+                        control: encoding_control.clone(),
+                        #[cfg(novarocks_dev_controls)]
+                        rewrite,
+                        #[cfg(novarocks_dev_controls)]
+                        statement_observation: execution.test_statement_nomination().cloned(),
+                    },
+                ))),
+            ) {
+                return Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned())));
+            }
+            if let Err(error) = planning_cpu.prepare_read_in().await? {
+                return Ok(Err(error));
+            }
+            let mut operation = None;
+            match planning_cpu.take_read_in(&mut operation) {
+                Ok(()) => Ok(Ok(operation.expect("same original prepared Read"))),
+                Err(error) => Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned()))),
+            }
+        })
+        .await
     }
 }

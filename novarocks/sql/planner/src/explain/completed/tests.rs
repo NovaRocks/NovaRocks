@@ -115,7 +115,13 @@ fn explicit_interval_literal_display_preserves_all_three_components() {
 fn request(sql: &str, intent: SqlCompileIntent, version_byte: u8) -> SqlFinalPlanCompileRequest {
     let installation = installation![Numeric, Value, Aggregate];
 
-    display_request(installation.clone(), sql, intent, version_byte)
+    display_request(
+        installation.clone(),
+        sql,
+        intent,
+        version_byte,
+        SqlCompileControl::unbounded(),
+    )
 }
 
 fn completed(intent: SqlCompileIntent, version_byte: u8) -> SqlCompletedPlan {

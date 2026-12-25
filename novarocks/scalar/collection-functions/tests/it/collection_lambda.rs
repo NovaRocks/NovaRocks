@@ -206,7 +206,6 @@ fn prepared_types(
                 ordinal,
                 body_context: inner,
                 body_effects: ScopedExpressionEffects::primitive(inner, effects),
-                capture_types: Box::default(),
             }
         })
         .collect();

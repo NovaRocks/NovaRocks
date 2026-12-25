@@ -136,17 +136,16 @@ fn bad_last_arrow_hint_is_not_a_fallback_and_skip_policy_ignores_all_hints() {
     let mut request = request;
     request.format = FileFormat::Parquet(ParquetInterpretationPolicy::SkipArrowHint);
     request.options.enable_parquet_reader_page_index = true;
-    request.predicates.push(novarocks_fs::ScanPredicate::new(
-        "value",
-        novarocks_fs::ScanPredicateDomain::Range {
-            op: novarocks_fs::MinMaxPredicateOp::Ge,
-            value: novarocks_fs::MinMaxPredicateValue::Int32(1),
-        },
-        novarocks_fs::ScanPredicateSource::Static,
-    ));
+    request.predicates = [crate::common::between(
+        0,
+        Some(novarocks_connector_types::ConnectorValue::Integer(2)),
+        None,
+    )]
+    .into();
     let mut reader = open_file_reader_with_parquet_inspection(request, Some(&inspection))
         .expect("same skip policy for decoder");
     let batches = crate::common::collect(reader.as_mut()).expect("read physical data");
+    assert!(reader.metrics_snapshot().page_index_attempts > 0);
     assert_eq!(
         batches
             .iter()

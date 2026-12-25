@@ -918,7 +918,12 @@ fn direct_rewrite_uses_layout_when_group_key_output_pruned() {
     };
     assert_eq!(project.items.len(), 1);
     assert_eq!(project.items[0].output_column_id, s.column_id);
-    let expr = materialize(&memo.scalars, project.items[0].expr);
+    let expr = materialize(
+        &memo.scalars,
+        project.items[0].expr,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     let ExprKind::ColumnRef { column, .. } = &expr.kind else {
         panic!("expected aggregate output column ref, got {:?}", expr.kind);
     };
@@ -1770,7 +1775,12 @@ fn scalar_count_rollup_and_coalesce_keep_original_decimal_policy() {
     };
     assert_eq!(p.items.len(), 1);
     assert_eq!(p.items[0].output_column_id, cnt.column_id);
-    let project_expr = materialize(&memo.scalars, p.items[0].expr);
+    let project_expr = materialize(
+        &memo.scalars,
+        p.items[0].expr,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     let ExprKind::FunctionCall {
         name,
         args,

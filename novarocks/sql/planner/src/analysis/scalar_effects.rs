@@ -361,7 +361,30 @@ impl ScalarEffectQuery<'_> {
                     .chain(order_by.iter().map(|key| &key.expr))
                     .chain(filter.as_deref()),
             )?,
-            ExprKind::WindowCall { .. } => ScalarEffects::UNKNOWN,
+            // A window reads its whole partition, so no rewrite may move or
+            // share it. Its function and inputs still decide whether the same
+            // rows give the same value.
+            ExprKind::WindowCall {
+                binding,
+                args,
+                function_order_by,
+                partition_by,
+                order_by,
+                ..
+            } => {
+                let own = ScalarEffects::primitive(ExpressionEffects {
+                    value_stability: binding.resolved().semantics.volatility,
+                    may_raise_row_error: true,
+                    may_raise_invocation_data: true,
+                    ..ExpressionEffects::PURE_VALUE
+                });
+                own.join(self.typed_children(super::window_group_inputs(
+                    args,
+                    function_order_by,
+                    partition_by,
+                    order_by,
+                ))?)
+            }
             ExprKind::IsNull { expr: input, .. }
             | ExprKind::Nested(input)
             | ExprKind::LambdaFunction { body: input, .. }

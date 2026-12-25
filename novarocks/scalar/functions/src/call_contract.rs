@@ -41,7 +41,6 @@ pub struct FunctionCallContract {
     selected: Arc<FunctionBindingSelection>,
     effects: CallEffects,
     parameters: SemanticParameters,
-    temporal_source: Option<crate::TemporalCallContract>,
 }
 impl FunctionCallContract {
     pub fn from_refined(
@@ -109,7 +108,7 @@ impl FunctionCallContract {
                 }
                 work.step().map_err(compile_failure)?;
             }
-            let parameters = input
+            input
                 .parameters
                 .project_observed(
                     receipt.facts().environment.iter().copied(),
@@ -121,11 +120,9 @@ impl FunctionCallContract {
                     SemanticParameterProjectionError::Parameter(_) => {
                         invalid("call environment is not frozen")
                     }
-                })?;
-            let temporal_source = crate::temporal_call::own_temporal_call(input, &mut work)?;
-            Ok((parameters, temporal_source))
+                })
         })();
-        let (parameters, temporal_source) = match result {
+        let parameters = match result {
             Err(error) if error.is_interruption() => return Err(error),
             result => {
                 work.finish().map_err(compile_failure)?;
@@ -141,11 +138,7 @@ impl FunctionCallContract {
             selected,
             effects: receipt.facts().clone(),
             parameters,
-            temporal_source,
         })
-    }
-    pub fn temporal_source(&self) -> Option<&crate::TemporalCallContract> {
-        self.temporal_source.as_ref()
     }
     pub const fn function_id(&self) -> &FunctionId {
         &self.function_id

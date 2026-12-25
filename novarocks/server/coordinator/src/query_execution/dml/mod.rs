@@ -3,11 +3,6 @@
 pub mod add_files;
 pub mod ctas;
 pub mod delete;
-#[allow(
-    dead_code,
-    reason = "Retained as the staged typed DELETE predicate port until its connector owner is wired."
-)]
-pub(crate) mod delete_predicate_translate;
 pub(crate) mod iceberg_ctas;
 pub(crate) mod iceberg_writer;
 pub mod insert;

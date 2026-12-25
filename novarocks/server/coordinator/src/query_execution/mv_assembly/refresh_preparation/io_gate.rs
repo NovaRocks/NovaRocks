@@ -320,6 +320,11 @@ impl MvRefreshPreparationIo {
         &self.services.view_owners
     }
 
+    /// The original statement that this preparation belongs to.
+    pub(crate) fn cancellation(&self) -> &novarocks_query::cancellation::QueryCancellationView {
+        &self.services.cancellation
+    }
+
     pub(crate) fn new(
         services: MvRefreshPreparationServices,
         original: ConnectorOriginalResultScope,

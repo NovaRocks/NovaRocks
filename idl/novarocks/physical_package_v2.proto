@@ -592,15 +592,8 @@ message ExpressionUnit {
   novarocks.physical_control_v2.ExpressionControl control = 4;
   novarocks.physical_semantics_v2.ExpressionClaims claims = 5;
   repeated novarocks.call_request.UnitCallRequest requests = 6;
-  repeated SourceControlExpansion control_expansions = 7;
-}
-// Authored control wrappers sharing one source position in the depth budget.
-message SourceControlExpansion {
-  optional uint32 root_expr_id = 1;
-  optional uint32 positive_expr_id = 2;
-  optional uint32 conjunction_expr_id = 3;
-  optional uint32 first_branch_expr_id = 4;
-  optional uint32 second_branch_expr_id = 5;
+  reserved 7;
+  reserved "control_expansions";
 }
 message ExpressionPort { repeated ExpressionInput values = 1; }
 message ExpressionInput {

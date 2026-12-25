@@ -2035,6 +2035,18 @@ mod map64_planning_worker_tests {
             .await
             .expect("original planning worker health")
             .expect("public SQL completion");
+        let SqlCompileProgress::Incomplete(bound) = progress else {
+            panic!("logical planning must wait for the access step");
+        };
+        let novarocks_sql::compiler::SqlNeedBatch::RelationAccess { id, .. } = bound.needs() else {
+            panic!("source-free derived maps must not request catalog observations");
+        };
+        let access = SqlFactBatch::RelationAccess(*id);
+        let progress = planning
+            .finish(bound, access, SqlCompileControl::unbounded())
+            .await
+            .expect("original planning worker health")
+            .expect("public SQL completion");
         let mut validation = ConnectorOperationJob::prepare_planning_round(
             &owners.dispatcher(),
             Some(progress),

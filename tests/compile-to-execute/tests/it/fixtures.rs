@@ -30,7 +30,7 @@ pub(super) fn compile_sql_package_roundtrip(
     use crate::compiler_results::{compile_options, validate_package};
     use novarocks_plan_codec::{
         physical_package_v2::{
-            decode_fragment_package, encode_fragment_package, testkit::decode_limits,
+            PackageDecodeLimits, decode_fragment_package, encode_fragment_package,
         },
         resource_preflight_v2::FragmentDecodeResourceModel,
     };
@@ -55,7 +55,8 @@ pub(super) fn compile_sql_package_roundtrip(
                 .unwrap()
                 .encode_to_vec();
             let decoded = Arc::new(
-                decode_fragment_package(&original, &model, &decode_limits(), &Control).unwrap(),
+                decode_fragment_package(&original, &model, &PackageDecodeLimits::FROZEN, &Control)
+                    .unwrap(),
             );
             assert_eq!(
                 encode_fragment_package(&decoded, &Control)

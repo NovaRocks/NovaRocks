@@ -43,8 +43,15 @@ pub(crate) fn intern_exprs(
         .collect::<Result<Vec<_>, crate::compiler::SqlCompileError>>()
 }
 
-pub(crate) fn materialize_exprs(arena: &ScalarArena, exprs: &[ScalarId]) -> Vec<TypedExpr> {
-    exprs.iter().map(|expr| materialize(arena, *expr)).collect()
+pub(crate) fn materialize_exprs(
+    arena: &ScalarArena,
+    exprs: &[ScalarId],
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<Vec<TypedExpr>, crate::compiler::SqlCompileError> {
+    exprs
+        .iter()
+        .map(|expr| materialize(arena, *expr, control))
+        .collect()
 }
 
 pub(crate) fn intern_sort_item(
@@ -71,19 +78,27 @@ pub(crate) fn intern_sort_items(
         .collect::<Result<Vec<_>, crate::compiler::SqlCompileError>>()
 }
 
-pub(crate) fn materialize_sort_key(arena: &ScalarArena, key: &SortKey) -> SortItem {
-    let mut expr = materialize(arena, key.expr);
+pub(crate) fn materialize_sort_key(
+    arena: &ScalarArena,
+    key: &SortKey,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<SortItem, crate::compiler::SqlCompileError> {
+    let mut expr = materialize(arena, key.expr, control)?;
     apply_column_display(&mut expr, key.display.as_ref());
-    SortItem {
+    Ok(SortItem {
         expr,
         asc: key.asc,
         nulls_first: key.nulls_first,
-    }
+    })
 }
 
-pub(crate) fn materialize_sort_keys(arena: &ScalarArena, keys: &[SortKey]) -> Vec<SortItem> {
+pub(crate) fn materialize_sort_keys(
+    arena: &ScalarArena,
+    keys: &[SortKey],
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<Vec<SortItem>, crate::compiler::SqlCompileError> {
     keys.iter()
-        .map(|key| materialize_sort_key(arena, key))
+        .map(|key| materialize_sort_key(arena, key, control))
         .collect()
 }
 
@@ -116,23 +131,25 @@ pub(crate) fn intern_project_items(
 pub(crate) fn materialize_project_item(
     arena: &ScalarArena,
     item: &ScalarProjectItem,
-) -> ProjectItem {
-    let mut expr = materialize(arena, item.expr);
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<ProjectItem, crate::compiler::SqlCompileError> {
+    let mut expr = materialize(arena, item.expr, control)?;
     apply_column_display(&mut expr, item.expr_display.as_ref());
-    ProjectItem {
+    Ok(ProjectItem {
         expr,
         output_name: item.output_name.clone(),
         output_column_id: item.output_column_id,
-    }
+    })
 }
 
 pub(crate) fn materialize_project_items(
     arena: &ScalarArena,
     items: &[ScalarProjectItem],
-) -> Vec<ProjectItem> {
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<Vec<ProjectItem>, crate::compiler::SqlCompileError> {
     items
         .iter()
-        .map(|item| materialize_project_item(arena, item))
+        .map(|item| materialize_project_item(arena, item, control))
         .collect()
 }
 
@@ -202,29 +219,28 @@ pub(crate) fn materialize_aggregate_call(
     arena: &ScalarArena,
     call: &ScalarAggregateSpec,
     output_layout: &AggregateOutputLayout,
-) -> AggregateCall {
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<AggregateCall, crate::compiler::SqlCompileError> {
     let output_column = aggregate_output_column(call, output_layout);
-    let source = match call.source.try_map_parts(
-        |arguments| Ok::<_, std::convert::Infallible>(materialize_exprs(arena, arguments)),
-        |order_by| Ok::<_, std::convert::Infallible>(materialize_sort_keys(arena, order_by)),
-    ) {
-        Ok(source) => source,
-        Err(never) => match never {},
-    };
-    AggregateCall {
+    let source = call.source.try_map_parts(
+        |arguments| materialize_exprs(arena, arguments, control),
+        |order_by| materialize_sort_keys(arena, order_by, control),
+    )?;
+    Ok(AggregateCall {
         name: call.name.clone(),
         source,
         distinct: call.distinct,
         result_type: output_column.value_type.clone(),
         output_column_id: call.output_column_id,
-    }
+    })
 }
 
 pub(crate) fn materialize_aggregate_calls(
     arena: &ScalarArena,
     calls: &[ScalarAggregateSpec],
     output_layout: &AggregateOutputLayout,
-) -> Vec<AggregateCall> {
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<Vec<AggregateCall>, crate::compiler::SqlCompileError> {
     let mut seen = std::collections::HashSet::new();
     calls
         .iter()
@@ -234,7 +250,7 @@ pub(crate) fn materialize_aggregate_calls(
                 "duplicate ScalarAggregateSpec output_column_id {}",
                 call.output_column_id.0
             );
-            materialize_aggregate_call(arena, call, output_layout)
+            materialize_aggregate_call(arena, call, output_layout, control)
         })
         .collect()
 }
@@ -305,30 +321,32 @@ pub(crate) fn materialize_window_expr(
     arena: &ScalarArena,
     expr: &ScalarWindowSpec,
     output_columns: &[OutputColumn],
-) -> WindowExpr {
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<WindowExpr, crate::compiler::SqlCompileError> {
     let output_column = window_output_column(expr, output_columns);
-    WindowExpr {
+    Ok(WindowExpr {
         name: expr.name.clone(),
-        args: materialize_exprs(arena, &expr.args),
+        args: materialize_exprs(arena, &expr.args, control)?,
         distinct: expr.distinct,
         binding: expr.binding.clone(),
-        function_order_by: materialize_sort_keys(arena, &expr.function_order_by),
+        function_order_by: materialize_sort_keys(arena, &expr.function_order_by, control)?,
         aggregate_binding: expr.aggregate_binding.clone(),
-        partition_by: materialize_exprs(arena, &expr.partition_by),
-        order_by: materialize_sort_keys(arena, &expr.order_by),
+        partition_by: materialize_exprs(arena, &expr.partition_by, control)?,
+        order_by: materialize_sort_keys(arena, &expr.order_by, control)?,
         window_frame: expr.window_frame.clone(),
         result_type: output_column.value_type.data_type().clone(),
         output_name: output_column.name.clone(),
         output_column_id: expr.output_column_id,
         ignore_nulls: expr.ignore_nulls,
-    }
+    })
 }
 
 pub(crate) fn materialize_window_exprs(
     arena: &ScalarArena,
     exprs: &[ScalarWindowSpec],
     output_columns: &[OutputColumn],
-) -> Vec<WindowExpr> {
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<Vec<WindowExpr>, crate::compiler::SqlCompileError> {
     let mut seen = HashSet::new();
     exprs
         .iter()
@@ -338,7 +356,7 @@ pub(crate) fn materialize_window_exprs(
                 "duplicate ScalarWindowSpec output_column_id {}",
                 expr.output_column_id.0
             );
-            materialize_window_expr(arena, expr, output_columns)
+            materialize_window_expr(arena, expr, output_columns, control)
         })
         .collect()
 }
@@ -533,7 +551,9 @@ mod tests {
                 aggregate_spec(id_count, "count"),
             ],
             &layout,
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
 
         assert_eq!(calls[0].output_column_id, id_sum);
         assert_eq!(calls[0].result_type.data_type().clone(), DataType::Int64);
@@ -591,7 +611,13 @@ mod tests {
                 is_internal: true,
             }],
         );
-        let materialized = materialize_aggregate_call(&arena, &spec, &layout);
+        let materialized = materialize_aggregate_call(
+            &arena,
+            &spec,
+            &layout,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         assert_eq!(materialized.output_column_id, output_id);
         assert_eq!(materialized.result_type, intermediate.clone());
         assert_eq!(
@@ -617,7 +643,13 @@ mod tests {
         let layout = AggregateOutputLayout::new(vec![], vec![]);
         let arena = ScalarArena::new();
 
-        let _ = materialize_aggregate_calls(&arena, &[aggregate_spec(missing_id, "sum")], &layout);
+        let _ = materialize_aggregate_calls(
+            &arena,
+            &[aggregate_spec(missing_id, "sum")],
+            &layout,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -633,8 +665,13 @@ mod tests {
         );
         let arena = ScalarArena::new();
 
-        let _ =
-            materialize_aggregate_calls(&arena, &[aggregate_spec(duplicate_id, "sum")], &layout);
+        let _ = materialize_aggregate_calls(
+            &arena,
+            &[aggregate_spec(duplicate_id, "sum")],
+            &layout,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -654,7 +691,9 @@ mod tests {
                 aggregate_spec(duplicate_id, "count"),
             ],
             &layout,
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -665,8 +704,13 @@ mod tests {
         let layout = AggregateOutputLayout::new(vec![], vec![]);
         let arena = ScalarArena::new();
 
-        let _ =
-            materialize_aggregate_calls(&arena, &[aggregate_spec(ColumnId::UNSET, "sum")], &layout);
+        let _ = materialize_aggregate_calls(
+            &arena,
+            &[aggregate_spec(ColumnId::UNSET, "sum")],
+            &layout,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -738,7 +782,9 @@ mod tests {
                     .data_type()
                     .clone(),
             )],
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
 
         assert_eq!(materialized.aggregate_binding, Some(aggregate_binding));
         assert_eq!(materialized.function_order_by.len(), 1);
@@ -778,7 +824,9 @@ mod tests {
                 window_spec(id_rank, "rank"),
             ],
             &output_columns,
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
 
         assert_eq!(exprs[0].output_column_id, id_rn);
         assert_eq!(exprs[0].output_name, "rn");
@@ -794,7 +842,13 @@ mod tests {
         let arena = ScalarArena::new();
         let missing_id = ColumnId::new_for_test(803);
 
-        let _ = materialize_window_exprs(&arena, &[window_spec(missing_id, "row_number")], &[]);
+        let _ = materialize_window_exprs(
+            &arena,
+            &[window_spec(missing_id, "row_number")],
+            &[],
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -811,7 +865,9 @@ mod tests {
             &arena,
             &[window_spec(duplicate_id, "row_number")],
             &output_columns,
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
     }
 
     #[test]
@@ -828,7 +884,9 @@ mod tests {
                 window_spec(duplicate_id, "rank"),
             ],
             &output_columns,
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
     }
 }
 
@@ -1044,7 +1102,12 @@ pub(crate) fn intern_typed(
 
 /// Rebuild an analyzer `TypedExpr` from an interned id.
 #[recursive::recursive]
-pub(crate) fn materialize(arena: &ScalarArena, id: ScalarId) -> TypedExpr {
+pub(crate) fn materialize(
+    arena: &ScalarArena,
+    id: ScalarId,
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<TypedExpr, crate::compiler::SqlCompileError> {
+    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
     let kind = match arena.node(id) {
         ScalarNode::ColumnRef(cid) => {
             let display = arena.column_display(*cid);
@@ -1062,8 +1125,12 @@ pub(crate) fn materialize(arena: &ScalarArena, id: ScalarId) -> TypedExpr {
             body,
         } => ExprKind::Let {
             binding: *binding,
-            initializer: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *initializer)),
-            body: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *body)),
+            initializer: novarocks_sql_parser::ast::AstBox::new(materialize(
+                arena,
+                *initializer,
+                control,
+            )?),
+            body: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *body, control)?),
         },
         ScalarNode::StaticMark => ExprKind::StaticMark,
         ScalarNode::LocalValue(binding) => ExprKind::LocalValue(*binding),
@@ -1074,9 +1141,9 @@ pub(crate) fn materialize(arena: &ScalarArena, id: ScalarId) -> TypedExpr {
         ScalarNode::Literal(HashableLiteral(v)) => ExprKind::Literal(v.clone()),
         ScalarNode::Constant(value) => ExprKind::Constant(value.clone()),
         ScalarNode::BooleanConnective { op, left, right } => ExprKind::BooleanConnective {
-            left: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *left)),
+            left: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *left, control)?),
             op: *op,
-            right: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *right)),
+            right: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *right, control)?),
         },
         ScalarNode::FunctionCall {
             name,
@@ -1086,14 +1153,17 @@ pub(crate) fn materialize(arena: &ScalarArena, id: ScalarId) -> TypedExpr {
             volatility,
         } => ExprKind::FunctionCall {
             name: name.clone(),
-            args: args.iter().map(|a| materialize(arena, *a)).collect(),
+            args: args
+                .iter()
+                .map(|a| materialize(arena, *a, control))
+                .collect::<Result<_, crate::compiler::SqlCompileError>>()?,
             distinct: *distinct,
             binding: binding.clone(),
             volatility: *volatility,
         },
         ScalarNode::LambdaFunction { params, body } => ExprKind::LambdaFunction {
             params: params.clone(),
-            body: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *body)),
+            body: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *body, control)?),
         },
         ScalarNode::AggregateCall {
             occurrence,
@@ -1107,14 +1177,21 @@ pub(crate) fn materialize(arena: &ScalarArena, id: ScalarId) -> TypedExpr {
             occurrence: occurrence
                 .clone()
                 .unwrap_or_else(crate::analysis::AggregateOccurrence::new),
-            filter: filter.map(|id| novarocks_sql_parser::ast::AstBox::new(materialize(arena, id))),
+            filter: filter
+                .map(|id| {
+                    materialize(arena, id, control).map(novarocks_sql_parser::ast::AstBox::new)
+                })
+                .transpose()?,
             name: name.clone(),
-            args: args.iter().map(|a| materialize(arena, *a)).collect(),
+            args: args
+                .iter()
+                .map(|a| materialize(arena, *a, control))
+                .collect::<Result<_, crate::compiler::SqlCompileError>>()?,
             distinct: *distinct,
             order_by: order_by
                 .iter()
-                .map(|key| materialize_sort_key(arena, key))
-                .collect(),
+                .map(|key| materialize_sort_key(arena, key, control))
+                .collect::<Result<_, crate::compiler::SqlCompileError>>()?,
             resolved: resolved.clone(),
         },
         ScalarNode::Cast {
@@ -1124,12 +1201,12 @@ pub(crate) fn materialize(arena: &ScalarArena, id: ScalarId) -> TypedExpr {
             decimal_overflow_policy,
         } => ExprKind::Cast {
             cast_mode: *cast_mode,
-            expr: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *child)),
+            expr: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *child, control)?),
             target: target.clone(),
             decimal_overflow_policy: *decimal_overflow_policy,
         },
         ScalarNode::IsNull { child, negated } => ExprKind::IsNull {
-            expr: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *child)),
+            expr: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *child, control)?),
             negated: *negated,
         },
         ScalarNode::Case {
@@ -1140,16 +1217,27 @@ pub(crate) fn materialize(arena: &ScalarArena, id: ScalarId) -> TypedExpr {
         } => ExprKind::Case {
             ieee_float_equality: *ieee_float_equality,
             operand: operand
-                .map(|item| novarocks_sql_parser::ast::AstBox::new(materialize(arena, item))),
+                .map(|item| {
+                    materialize(arena, item, control).map(novarocks_sql_parser::ast::AstBox::new)
+                })
+                .transpose()?,
             when_then: when_then
                 .iter()
-                .map(|(when, then)| (materialize(arena, *when), materialize(arena, *then)))
-                .collect(),
+                .map(|(when, then)| {
+                    Ok((
+                        materialize(arena, *when, control)?,
+                        materialize(arena, *then, control)?,
+                    ))
+                })
+                .collect::<Result<_, crate::compiler::SqlCompileError>>()?,
             else_expr: else_expr
-                .map(|item| novarocks_sql_parser::ast::AstBox::new(materialize(arena, item))),
+                .map(|item| {
+                    materialize(arena, item, control).map(novarocks_sql_parser::ast::AstBox::new)
+                })
+                .transpose()?,
         },
         ScalarNode::Nested(child) => ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(
-            materialize(arena, *child),
+            materialize(arena, *child, control)?,
         )),
         ScalarNode::WindowCall {
             name,
@@ -1164,34 +1252,37 @@ pub(crate) fn materialize(arena: &ScalarArena, id: ScalarId) -> TypedExpr {
             ignore_nulls,
         } => ExprKind::WindowCall {
             name: name.clone(),
-            args: args.iter().map(|a| materialize(arena, *a)).collect(),
+            args: args
+                .iter()
+                .map(|a| materialize(arena, *a, control))
+                .collect::<Result<_, crate::compiler::SqlCompileError>>()?,
             distinct: *distinct,
             binding: binding.clone(),
             function_order_by: function_order_by
                 .iter()
-                .map(|key| materialize_sort_key(arena, key))
-                .collect(),
+                .map(|key| materialize_sort_key(arena, key, control))
+                .collect::<Result<_, crate::compiler::SqlCompileError>>()?,
             aggregate_binding: aggregate_binding.clone(),
             partition_by: partition_by
                 .iter()
-                .map(|expr| materialize(arena, *expr))
-                .collect(),
+                .map(|expr| materialize(arena, *expr, control))
+                .collect::<Result<_, crate::compiler::SqlCompileError>>()?,
             order_by: order_by
                 .iter()
-                .map(|key| materialize_sort_key(arena, key))
-                .collect(),
+                .map(|key| materialize_sort_key(arena, key, control))
+                .collect::<Result<_, crate::compiler::SqlCompileError>>()?,
             window_frame: window_frame.clone(),
             ignore_nulls: *ignore_nulls,
         },
         ScalarNode::Lambda { params, body } => ExprKind::Lambda {
             params: params.clone(),
-            body: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *body)),
+            body: novarocks_sql_parser::ast::AstBox::new(materialize(arena, *body, control)?),
         },
     };
-    TypedExpr {
+    Ok(TypedExpr {
         kind,
         value_type: arena.value_type(id).clone(),
-    }
+    })
 }
 
 #[allow(

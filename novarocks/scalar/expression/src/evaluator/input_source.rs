@@ -282,9 +282,28 @@ enum ContinuationBacking {
     Array(novarocks_functions::SourceBackingOwner<ArrayRef>),
     InputStorage(novarocks_functions::SourceBackingOwner<FiniteSourceStorage>),
     ResultCreator(novarocks_functions::SourceBackingOwner<novarocks_functions::FunctionValueType>),
-    Pair(novarocks_functions::SourceBackingOwner<[ArrayContinuation; 2]>),
+    Pair(novarocks_functions::SourceBackingOwner<SourcePair>),
     Constant(novarocks_functions::ConstantValue),
-    Sources(novarocks_functions::SourceBackingOwner<Vec<ArrayContinuation>>),
+    Sources(novarocks_functions::SourceBackingOwner<SourceList>),
+}
+
+struct SourcePair(Option<[ArrayContinuation; 2]>);
+impl Drop for SourcePair {
+    fn drop(&mut self) {
+        release_sources(self.0.take());
+    }
+}
+struct SourceList(Vec<ArrayContinuation>);
+impl Drop for SourceList {
+    fn drop(&mut self) {
+        release_sources(std::mem::take(&mut self.0));
+    }
+}
+/// A combined source can hold another one for every expression level. The last
+/// alias may exit on any thread, so the release itself checks the stack.
+#[recursive::recursive]
+fn release_sources<S>(sources: S) {
+    drop(sources);
 }
 impl ArrayContinuation {
     /// Borrowing a checked Constant needs no new host request. Only an actual
@@ -340,7 +359,7 @@ impl ArrayContinuation {
         })?;
         let mut work = novarocks_functions::EvaluationCheckpoints::new(control);
         let backing = novarocks_functions::SourceBackingOwner::try_from_owned_direct(
-            sources,
+            SourceList(sources),
             host.clone(),
             &mut work,
         )?;
@@ -366,7 +385,7 @@ impl ArrayContinuation {
         })?;
         let mut work = novarocks_functions::EvaluationCheckpoints::new(control);
         let backing = novarocks_functions::SourceBackingOwner::try_from_owned_direct(
-            [previous, self],
+            SourcePair(Some([previous, self])),
             host.clone(),
             &mut work,
         )?;

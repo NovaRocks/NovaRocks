@@ -388,7 +388,7 @@ fn end_delivery(run: &mut Run, streams: &[SubscriptionRequest; 3], end: End) -> 
         return run.apply(step);
     }
     let (i, state) = match end {
-        End::Withdrawn => (1, TaskState::Flushing),
+        End::Withdrawn => (1, TaskState::Finished),
         End::Finished => (2, TaskState::Finished),
         End::Failed => (2, TaskState::Failed),
         End::Stop => unreachable!(),

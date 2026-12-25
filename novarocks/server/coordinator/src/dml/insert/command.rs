@@ -40,6 +40,7 @@ pub(super) fn validate_insert_source(
 }
 
 /// Classify literal projections by syntax, without evaluating values or CASTs.
+#[recursive::recursive]
 pub(crate) fn is_literal_expr(expr: &ast::Expr) -> bool {
     match expr {
         ast::Expr::Literal(_) => true,
@@ -139,6 +140,7 @@ enum LiteralShape {
     Other,
 }
 
+#[recursive::recursive]
 fn admission_literal_shape(expr: &ast::Expr) -> Option<LiteralShape> {
     use LiteralShape::{Float, Integer, Other, String};
     match expr {
@@ -304,6 +306,27 @@ mod tests {
         super::super::prepare_trino_insert_shape(insert, sql)
             .map(|(command, _)| command)
             .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn deep_insert_values_are_classified_on_a_small_stack() {
+        const DEPTH: usize = 5_000;
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                for (open, close) in [("", " + 1"), ("CAST(", " AS BIGINT)"), ("abs(", ")")] {
+                    let value = format!("{}1{}", open.repeat(DEPTH), close.repeat(DEPTH));
+                    let command = convert(&format!("INSERT INTO t VALUES ({value}), (2)")).unwrap();
+                    let ast::SetExpr::Values(values) = command.source.body.as_ref() else {
+                        panic!("VALUES");
+                    };
+                    let cells = ast::ValuesRowCells::new(&values.rows[0]);
+                    assert_eq!(is_literal_expr(cells.get(0).unwrap()), open != "abs(");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]

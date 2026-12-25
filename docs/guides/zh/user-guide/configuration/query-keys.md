@@ -59,6 +59,14 @@ under the License.
 
 `config.properties` · FE · 非负时长 · 默认值为 `100d`。示例为 `query.max-run-time=30m`。
 
+### `query.max-planning-time`
+
+<!-- doc:config config.properties -->
+
+单段规划的时限，不含排队、名称解析和执行。`EXPLAIN` 和 `ANALYZE` 同样受限。到期时报 `EXCEEDED_TIME_LIMIT`。核对会话 [query_max_planning_time](session-usage.md#query_max_planning_time) 和总时限 `query.max-run-time`，先到的那个生效。
+
+`config.properties` · FE · 非负时长 · 默认值为 `10m`。示例为 `query.max-planning-time=5m`。
+
 ### `query.client.timeout`
 
 <!-- doc:config config.properties -->

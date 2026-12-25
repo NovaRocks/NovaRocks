@@ -33,7 +33,7 @@ use novarocks_physical_plan::{
 };
 use sha2::{Digest, Sha256};
 
-use crate::common::negation::{is_negation, write_negation};
+use crate::common::negation::{NegatedOperand, is_negation, write_negation};
 use crate::compiler::{
     ConnectorFilterDisplays, SqlCompileError, SqlCompletedPlan, SqlDisplayAnnotation,
     SqlDisplayIntent,
@@ -1825,7 +1825,9 @@ impl fmt::Display for ExprDefinitionDisplay<'_> {
                     return Err(fmt::Error);
                 };
                 formatter.write_str("(")?;
-                write_negation(formatter, false, |out| write!(out, "{}", expr(*operand)))?;
+                write_negation(formatter, NegatedOperand::Leaf, |out| {
+                    write!(out, "{}", expr(*operand))
+                })?;
                 formatter.write_str(")")
             }
             ExprKind::FunctionCall { function, args }

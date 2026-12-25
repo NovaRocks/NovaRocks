@@ -269,8 +269,7 @@ impl FunctionSemantics {
             | ArgumentControl::HigherOrder { .. }
             | ArgumentControl::Aggregate
             | ArgumentControl::Window
-            | ArgumentControl::Table
-            | ArgumentControl::TemporalSource(_) => FunctionArgumentEvaluation::Eager,
+            | ArgumentControl::Table => FunctionArgumentEvaluation::Eager,
         };
         Self {
             volatility: effects.value_stability,

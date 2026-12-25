@@ -208,11 +208,7 @@ impl Fixture {
         edit(&mut parts);
         let control = Control::default();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate)?;
-        let result = novarocks_expression_types::BoundExprSet::try_from_parts_in(
-            parts,
-            unit_limits(),
-            &mut work,
-        );
+        let result = novarocks_expression_types::BoundExprSet::try_from_parts_in(parts, &mut work);
         if matches!(
             result,
             Err(novarocks_expression_types::UnitError::Control(_))
@@ -234,18 +230,10 @@ impl Fixture {
             .with_calls_observed(calls, &Control::default())
     }
 }
-pub fn unit_limits() -> novarocks_expression_types::UnitLimits {
-    novarocks_expression_types::UnitLimits {
-        expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
-    }
-}
 // A borrowed membership view for already-authored dense local definitions.
 // It is not an arena, identity mint, source store or global adapter.
 pub struct FixtureDefinitions<'a>(pub(crate) &'a [novarocks_expression_types::ExprNode]);
 impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId> for FixtureDefinitions<'_> {
-    fn definition_count(&self) -> usize {
-        self.0.len()
-    }
     fn contains_definition(&self, id: ExprId) -> bool {
         self.0
             .get(id.get() as usize)
@@ -259,7 +247,6 @@ pub fn scalar_claim(
         context: current,
         effects: declared_effects(FunctionKind::Scalar, CallProofScope::Region(current.region)),
         decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        temporal_source: None,
     }
 }
 pub fn make_unit(
@@ -290,12 +277,8 @@ pub fn make_unit(
         requests,
     );
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let unit = novarocks_expression_types::BoundExprSet::try_from_parts_in(
-        parts,
-        unit_limits(),
-        &mut work,
-    )
-    .unwrap();
+    let unit =
+        novarocks_expression_types::BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     unit
 }

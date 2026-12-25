@@ -99,6 +99,7 @@ impl MvColumnMap {
     /// Rewrite a query-side expression so that every subtree matching an MV
     /// dimension becomes a ColumnRef to the MV scan column. Returns None if
     /// any base-table leaf remains unmapped.
+    #[recursive::recursive]
     pub(crate) fn rewrite(
         &self,
         arena: &mut ScalarArena,

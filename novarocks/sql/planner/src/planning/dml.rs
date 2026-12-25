@@ -787,7 +787,8 @@ pub fn begin_final_connector_write_plan(
     let compiled = crate::compiler::SqlCompiler::optimize(request)?
         .into_optimized_output()
         .map_err(|_| "connector write intent did not produce optimized SQL facts".to_string())?;
-    let physical = crate::planner::optimizer_bridge::to_physical_plan(&compiled.optimized_tree)?;
+    let physical =
+        crate::planner::optimizer_bridge::to_physical_plan(&compiled.optimized_tree, &control)?;
     let target_schema =
         crate::planner::distributed::write::sink::target_schema_from_sql_write_plan_input(
             &sink.0, &control,
@@ -908,7 +909,8 @@ pub fn compile_final_connector_write_plan(
     let compiled = crate::compiler::SqlCompiler::optimize(request)?
         .into_optimized_output()
         .map_err(|_| "connector write intent did not produce optimized SQL facts".to_string())?;
-    let physical = crate::planner::optimizer_bridge::to_physical_plan(&compiled.optimized_tree)?;
+    let physical =
+        crate::planner::optimizer_bridge::to_physical_plan(&compiled.optimized_tree, &control)?;
     let target_schema =
         crate::planner::distributed::write::sink::target_schema_from_sql_write_plan_input(
             &sink.0, &control,
@@ -1130,7 +1132,8 @@ pub fn begin_final_ctas_connector_write_plan(
     crate::compiler::SqlCompileError,
 > {
     bind_ctas_write_projection(source, &mut sink.0, control)?;
-    let mut physical = crate::planner::optimizer_bridge::to_physical_plan(&source.optimized)?;
+    let mut physical =
+        crate::planner::optimizer_bridge::to_physical_plan(&source.optimized, control)?;
     let target_schema =
         crate::planner::distributed::write::sink::target_schema_from_sql_write_plan_input(
             &sink.0, control,
@@ -1523,7 +1526,7 @@ pub(crate) fn begin_final_change_stream_producer_with_scope(
         control,
     )?;
     let dag = bind_route_layout(&producer.output_columns, routes, effect_output_ordinal)?;
-    let mut physical = crate::planner::optimizer_bridge::to_physical_plan(&producer)?;
+    let mut physical = crate::planner::optimizer_bridge::to_physical_plan(&producer, control)?;
     if let Some(scope) = &required_repair_scope {
         scope.prepare_singleton(&mut physical, control)?;
     }
@@ -1848,7 +1851,7 @@ pub(crate) fn seal_final_change_stream_producer_with_effect_ordinal(
             message_prefix: assertion.message_prefix,
         }
     });
-    let mut physical = crate::planner::optimizer_bridge::to_physical_plan(&producer)?;
+    let mut physical = crate::planner::optimizer_bridge::to_physical_plan(&producer, control)?;
     let settings = dml_change_stream_optimizer_settings();
     match context.shape {
         DmlWritePlanShape::Dataflow => {}

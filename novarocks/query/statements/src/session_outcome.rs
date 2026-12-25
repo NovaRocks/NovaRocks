@@ -29,7 +29,7 @@ use crate::session_control::GovernedStatementFinishOutcome;
 use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
 use crate::sql::session::SessionSqlState;
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-use novarocks_workload_control::CancellationReason as WorkCancellationReason;
+use novarocks_workload_control::{CancellationReason as WorkCancellationReason, PlanningTimeLimit};
 
 pub fn governed_query_deadline(
     state: &SessionSqlState,
@@ -78,6 +78,10 @@ pub fn cancellation_failure_input(reason: QueryCancellationReason) -> ExecutionF
             QueryFailureReason::DeadlineExceeded,
             format!("query timed out after {timeout_ms} ms"),
         ),
+        QueryCancellationReason::PlanningTimeExceeded { limit } => (
+            QueryFailureReason::DeadlineExceeded,
+            planning_time_message(&limit),
+        ),
         QueryCancellationReason::CoordinatorDrainDeadlineExceeded { timeout_ms } => (
             QueryFailureReason::DeadlineExceeded,
             format!(
@@ -107,6 +111,10 @@ pub fn cancellation_failure_input(reason: QueryCancellationReason) -> ExecutionF
         SafeDetail::truncating(&message),
         ExecutionFailureSite::Coordinator,
     )
+}
+
+fn planning_time_message(limit: &PlanningTimeLimit) -> String {
+    format!("Query exceeded the maximum planning time limit of {limit}")
 }
 
 pub fn governed_execution_error(
@@ -189,6 +197,10 @@ pub fn governed_cancellation_failure_input(
         WorkCancellationReason::DeadlineExceeded => (
             QueryFailureReason::DeadlineExceeded,
             "query deadline exceeded".to_string(),
+        ),
+        WorkCancellationReason::PlanningTimeExceeded { limit } => (
+            QueryFailureReason::DeadlineExceeded,
+            planning_time_message(&limit),
         ),
         WorkCancellationReason::CoordinatorDrainDeadlineExceeded => (
             QueryFailureReason::DeadlineExceeded,
@@ -394,6 +406,24 @@ mod tests {
             QueryServiceErrorKind::Timeout,
             "COORDINATOR_DRAIN_DEADLINE_EXCEEDED: coordinator drain deadline exceeded",
         );
+    }
+
+    #[test]
+    fn a_planning_timeout_shows_the_planning_limit_and_not_the_statement_timeout() {
+        let limit = PlanningTimeLimit::new(Duration::from_mins(10), "10.00m");
+        for error in [
+            cancellation_error(QueryCancellationReason::PlanningTimeExceeded {
+                limit: limit.clone(),
+            }),
+            governed_cancellation_error(WorkCancellationReason::PlanningTimeExceeded { limit }),
+        ] {
+            assert_canonical_cancellation(
+                error,
+                QueryFailureReason::DeadlineExceeded,
+                QueryServiceErrorKind::Timeout,
+                "Query exceeded the maximum planning time limit of 10.00m",
+            );
+        }
     }
 
     #[test]

@@ -73,6 +73,7 @@ fn reject_unimplemented_query_syntax(query: &Query) -> Result<(), AnalyzeError> 
             }
             novarocks_sql_parser::ast::walk_window_frame(self, frame);
         }
+        #[recursive::recursive]
         fn visit_expr(&mut self, expression: &Expr) {
             if self.0.is_some() {
                 return;

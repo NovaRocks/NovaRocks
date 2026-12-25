@@ -196,7 +196,6 @@ pub(super) fn package_with_case(
                 definition,
                 DefinitionControl {
                     shape: ControlShape::OrderedNull,
-                    temporal_sources: None,
                 },
             )
             .unwrap();
@@ -328,7 +327,6 @@ pub(super) fn package_with_case(
                     context,
                     effects,
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             );
         }

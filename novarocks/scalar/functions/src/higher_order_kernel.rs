@@ -32,9 +32,9 @@ use crate::kernel_input::{EvaluationCheckpoints, logical_is_null, validate_argum
 use crate::{
     AggregateStateAllocator, CallEffectInput, EvaluatedArgument, FunctionArgumentType,
     FunctionBindingError, FunctionBindingResolver, FunctionBindingSelection, FunctionEffectOwner,
-    FunctionSpecializationFailure, FunctionValueType, HigherOrderCallContract,
-    KernelEvaluationControl, KernelFailure, LambdaBodyContract, RequiredLambdaBodyError,
-    RowDataError, ScopedExpressionEffects, SelectedValues, Selection,
+    FunctionSpecializationFailure, HigherOrderCallContract, KernelEvaluationControl, KernelFailure,
+    LambdaBodyContract, RequiredLambdaBodyError, RowDataError, ScopedExpressionEffects,
+    SelectedValues, Selection,
 };
 #[cfg(test)]
 use crate::{
@@ -45,8 +45,8 @@ use crate::{
 mod steps;
 pub use steps::*;
 
-/// The compiler supplies the inner root context/captures and complete body
-/// effects. Ordinary child effects are supplied in the outer call context.
+/// The compiler supplies the inner root context and complete body effects.
+/// Ordinary child effects are supplied in the outer call context.
 /// Specialization always joins the body effects; a parent never-fails fact
 /// cannot discard them. Actual source/edge proofs remain compiler-owned.
 #[derive(Clone, Debug)]
@@ -61,7 +61,6 @@ pub struct LambdaBodyPreparation {
     pub ordinal: usize,
     pub body_context: ExpressionEffectContext,
     pub body_effects: ScopedExpressionEffects,
-    pub capture_types: Box<[FunctionValueType]>,
 }
 
 pub type CheckedHigherOrderPreparation<O> = for<'a, 'b> fn(
@@ -294,7 +293,6 @@ fn specialize_once_core<
                 options.ordinal,
                 options.body_context,
                 options.body_effects,
-                options.capture_types,
                 control,
             )
             .map(Arc::new)
@@ -320,14 +318,12 @@ fn specialize_once_core<
 }
 
 /// Ordinary arguments omit the lambda channel but retain their exact order.
-/// Captures belong to the expression host and its original lexical frames.
+/// Outer values belong to the expression host and its original lexical frames.
 #[derive(Clone, Copy, Debug)]
 pub struct HigherOrderCallInput<'contract, 'input> {
     contract: &'contract HigherOrderCallContract,
     selection: Selection<'input>,
     arguments: &'input [EvaluatedArgument<'input>],
-    #[cfg(test)]
-    captures: &'input [EvaluatedArgument<'input>],
 }
 impl<'contract, 'input> HigherOrderCallInput<'contract, 'input> {
     pub const fn contract(self) -> &'contract HigherOrderCallContract {
@@ -338,10 +334,6 @@ impl<'contract, 'input> HigherOrderCallInput<'contract, 'input> {
     }
     pub const fn arguments(self) -> &'input [EvaluatedArgument<'input>] {
         self.arguments
-    }
-    #[cfg(test)]
-    pub const fn captures(self) -> &'input [EvaluatedArgument<'input>] {
-        self.captures
     }
 }
 
@@ -399,7 +391,7 @@ pub trait HigherOrderKernelInstance: Send {
 /// An outer failure latches the executor even if private code catches it; the
 /// runtime wrapper propagates that failure. Row errors stay a child channel.
 ///
-/// Actual collection offsets, NULL handling, parameter/capture recipes and
+/// Actual collection offsets, NULL handling, parameter recipes and
 /// non-overlap across expansion frames remain the exact owner's responsibility.
 /// Expansion bytes and work are authorized by the host before invocation; this
 /// object does not issue MEM grants or expose a source-row fallback.
@@ -417,7 +409,6 @@ impl<'outer> LambdaBodyExecutor<'_, 'outer> {
         row_map: LambdaElementRowMap<'input>,
         selection: Selection<'input>,
         parameters: &'input [EvaluatedArgument<'input>],
-        captures: &'input [EvaluatedArgument<'input>],
         control: &dyn KernelEvaluationControl,
     ) -> Result<LambdaBodyOutput<'input>, KernelFailure> {
         if self.failure.is_some() {
@@ -433,14 +424,8 @@ impl<'outer> LambdaBodyExecutor<'_, 'outer> {
                 return Err(invalid("lambda expansion uses a different outer selection"));
             }
             work.finish()?;
-            let input = LambdaBodyInput::try_new(
-                &self.contract,
-                row_map,
-                selection,
-                parameters,
-                captures,
-                control,
-            )?;
+            let input =
+                LambdaBodyInput::try_new(&self.contract, row_map, selection, parameters, control)?;
             LambdaBodyInvocation::try_bind(self.evaluator, input)?.run(control)
         })();
         if let Err(failure) = &result {
@@ -518,14 +503,13 @@ impl HigherOrderEvaluationInstance {
         &mut self,
         selection: Selection<'input>,
         arguments: &'input [EvaluatedArgument<'input>],
-        captures: &'input [EvaluatedArgument<'input>],
         body: &mut dyn BoundLambdaBodyEvaluator,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'input>, KernelFailure> {
         if self.failed {
             return Err(KernelFailure::InstanceFailed);
         }
-        let result = self.evaluate_once(selection, arguments, captures, body, control);
+        let result = self.evaluate_once(selection, arguments, body, control);
         if result.is_err() {
             self.failed = true;
         }
@@ -536,7 +520,6 @@ impl HigherOrderEvaluationInstance {
         &mut self,
         selection: Selection<'input>,
         arguments: &'input [EvaluatedArgument<'input>],
-        captures: &'input [EvaluatedArgument<'input>],
         body: &mut dyn BoundLambdaBodyEvaluator,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'input>, KernelFailure> {
@@ -549,14 +532,6 @@ impl HigherOrderEvaluationInstance {
             ));
         }
         validate_ordinary_inputs(&self.contract, selection, arguments, control)?;
-        if captures.len() != self.body[0].capture_types().len() {
-            return Err(invalid(
-                "higher-order values differ from their exact input shape",
-            ));
-        }
-        for (argument, ty) in captures.iter().zip(self.body[0].capture_types()) {
-            validate_argument_observed(*argument, selection, ty, control)?;
-        }
         if selection.is_empty() {
             return SelectedValues::try_new(
                 selection,
@@ -576,7 +551,6 @@ impl HigherOrderEvaluationInstance {
             contract: &self.contract,
             selection,
             arguments,
-            captures,
         };
         let result = self.instance.evaluate(input, &mut executor, control);
         // A caught body failure is an originating failure, not a housekeeping

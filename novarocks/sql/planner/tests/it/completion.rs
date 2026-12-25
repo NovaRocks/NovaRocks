@@ -17,6 +17,7 @@
 
 //! Observe the public completion protocol before handing any external facts to SQL.
 
+mod output_names;
 mod packages;
 mod query_shapes;
 mod views;
@@ -25,7 +26,8 @@ use std::sync::Arc;
 
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SqlCancellationObservation, SqlCompileControl, SqlCompileIntent,
-    SqlCompileProgress, SqlCompiler, SqlDisplayIntent, SqlFinalPlanCompileRequest, SqlNeedBatch,
+    SqlCompileProgress, SqlCompiler, SqlDisplayIntent, SqlFactBatch, SqlFinalPlanCompileRequest,
+    SqlNeedBatch,
 };
 use novarocks_sql::testkit::completion::{driver_request, request};
 
@@ -77,12 +79,53 @@ fn query_observation_timing_reports_only_stages_the_original_compiler_enters() {
             sql,
             SqlCompileIntent::Query,
             false,
-            control,
+            control.clone(),
         )
         .try_into_completion();
         assert_eq!(result.is_ok(), expected.len() == 4, "{sql}");
+        if result.is_ok() {
+            control.observe_planning_finished();
+        }
         assert_eq!(observed.lock().unwrap().as_slice(), expected, "{sql}");
     }
+}
+
+#[test]
+fn a_query_without_relations_still_ends_binding_before_planning_starts() {
+    use novarocks_sql::compiler::SqlFinalPlanEvent::PlanningStarted;
+    use std::sync::Mutex;
+
+    let observed = Arc::new(Mutex::new(Vec::new()));
+    let events = Arc::clone(&observed);
+    let control = SqlCompileControl::unbounded().with_final_plan_observer(Arc::new(move |event| {
+        events.lock().unwrap().push(event);
+    }));
+    let seed = request_with_control(
+        crate::fixtures::without_builtins(),
+        "SELECT 1",
+        SqlCompileIntent::Query,
+        false,
+        control.clone(),
+    )
+    .require_relation_access()
+    .try_into_completion()
+    .unwrap();
+    let SqlCompileProgress::Incomplete(compilation) = SqlCompiler::start(seed, &control).unwrap()
+    else {
+        panic!("a required access step was skipped");
+    };
+    let SqlNeedBatch::RelationAccess { id, relations } = compilation.needs() else {
+        panic!("binding ended without the access step");
+    };
+    assert!(relations.is_empty());
+    assert!(!observed.lock().unwrap().contains(&PlanningStarted));
+
+    let facts = SqlFactBatch::RelationAccess(*id);
+    assert!(matches!(
+        SqlCompiler::finish(compilation, facts, &control).unwrap(),
+        SqlCompileProgress::Complete(_)
+    ));
+    assert!(observed.lock().unwrap().contains(&PlanningStarted));
 }
 
 struct NeverCancelled;

@@ -151,11 +151,6 @@ impl From<novarocks_expression_types::UnitError> for ClaimError {
         }
     }
 }
-fn unit_limits() -> novarocks_expression_types::UnitLimits {
-    novarocks_expression_types::UnitLimits {
-        expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
-    }
-}
 fn projection_limits() -> NodeProjectionLimits {
     NodeProjectionLimits {
         max_input_nodes: usize::MAX,
@@ -206,18 +201,14 @@ impl Fixture {
             .collect();
         let control = TestControl::default();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-        let result = novarocks_expression_types::BoundExprSet::try_from_parts_in(
-            parts,
-            unit_limits(),
-            &mut work,
-        )?;
+        let result = novarocks_expression_types::BoundExprSet::try_from_parts_in(parts, &mut work)?;
         work.finish().unwrap();
         Ok(result)
     }
 }
 fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
     use novarocks_expression_types::{BoundExprSetBuilder, DefinitionControl, RootScope};
-    let mut builder = BoundExprSetBuilder::new(unit_limits());
+    let mut builder = BoundExprSetBuilder::new();
     let definition = builder
         .add(
             None,
@@ -233,7 +224,6 @@ fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
             definition,
             DefinitionControl {
                 shape: ControlShape::Eager,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -269,7 +259,6 @@ fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
                         CallProofScope::Region(invocation.context.region),
                     ),
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )
         })
@@ -303,9 +292,6 @@ fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
         .collect();
     struct Membership(usize);
     impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId> for Membership {
-        fn definition_count(&self) -> usize {
-            self.0
-        }
         fn contains_definition(&self, id: ExprId) -> bool {
             (id.get() as usize) < self.0
         }
@@ -337,18 +323,13 @@ fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
                         CallProofScope::Region(invocation.context.region),
                     ),
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )
         })
         .collect();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let unit = novarocks_expression_types::BoundExprSet::try_from_parts_in(
-        parts,
-        unit_limits(),
-        &mut work,
-    )
-    .unwrap();
+    let unit =
+        novarocks_expression_types::BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     let calls = unit.claims().values().cloned().collect();
     Fixture { unit, calls }
@@ -391,9 +372,7 @@ fn decode_checked(
         .map_err(crate::host_projection_v2::ProjectionFailure::without_host)?;
         parts.claims = claims;
         Ok(novarocks_expression_types::BoundExprSet::try_from_parts_in(
-            parts,
-            unit_limits(),
-            &mut work,
+            parts, &mut work,
         )?)
     })();
     if matches!(&result, Err(ClaimError::Codec(E::Control(_)))) {
@@ -846,7 +825,7 @@ fn positional_fixture(arity: usize, positions: Box<[u32]>) -> Fixture {
     use novarocks_function_types::FunctionArgument;
     use novarocks_scalar_types::FunctionArgumentType;
 
-    let mut builder = BoundExprSetBuilder::new(unit_limits());
+    let mut builder = BoundExprSetBuilder::new();
     let column = ValueId::new(0);
     let input = builder
         .add(None, boolean(), ExprKind::input(column))
@@ -873,7 +852,6 @@ fn positional_fixture(arity: usize, positions: Box<[u32]>) -> Fixture {
             root,
             DefinitionControl {
                 shape: ControlShape::OrderedNull,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -913,7 +891,6 @@ fn positional_fixture(arity: usize, positions: Box<[u32]>) -> Fixture {
         context,
         effects: selected,
         decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-        temporal_source: None,
     };
     let unit = sealed.finish([(id, claim)].into(), &mut work).unwrap();
     work.finish().unwrap();
@@ -1527,5 +1504,4 @@ fn ordered_null_argument_effect_roundtrips_as_its_own_wire_variant() {
     assert_ne!(encoded, encode_argument_control(ArgumentControl::Eager));
 }
 
-mod temporal_source_codec;
 mod writer_projection_creator;

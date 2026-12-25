@@ -551,6 +551,15 @@ fn cancellations_preserve_the_original_requester_category() {
         ),
         (DeadlineExceeded { timeout_ms: 10 }, "EXCEEDED_TIME_LIMIT"),
         (
+            PlanningTimeExceeded {
+                limit: novarocks_workload_control::PlanningTimeLimit::new(
+                    std::time::Duration::from_millis(1),
+                    "1.00ms",
+                ),
+            },
+            "EXCEEDED_TIME_LIMIT",
+        ),
+        (
             CoordinatorDrainDeadlineExceeded { timeout_ms: 10 },
             "EXCEEDED_TIME_LIMIT",
         ),

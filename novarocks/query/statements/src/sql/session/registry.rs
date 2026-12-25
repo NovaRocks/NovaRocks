@@ -25,6 +25,7 @@ use super::{SessionSettingError, SessionSqlState};
 use crate::session_error::QueryServiceError;
 use novarocks_config_value::{DurationValue, parse_data_size, parse_duration};
 use novarocks_connector_types::ConnectorName;
+use novarocks_workload_control::PlanningTimeLimit;
 use std::{collections::BTreeMap, fmt, sync::Arc, time::Duration};
 
 mod catalog;
@@ -223,7 +224,10 @@ enum PropertyDecoder {
 #[derive(Clone, Copy, Debug)]
 enum PropertyDomainValue {
     Sql,
-    Duration(Duration),
+    Duration {
+        parsed: DurationValue,
+        rounded: Duration,
+    },
     DataSize(i64),
 }
 
@@ -232,10 +236,13 @@ impl PropertyDecoder {
         match (self, value) {
             (Self::Sql, _) => Ok(PropertyDomainValue::Sql),
             (Self::Duration, SessionPropertyValue::Varchar(text)) => {
-                let millis = parse_duration(text)
-                    .and_then(DurationValue::round_millis)
+                let (parsed, millis) = parse_duration(text)
+                    .and_then(|parsed| Ok((parsed, parsed.round_millis()?)))
                     .map_err(|_| "Expected an Airlift duration representable in milliseconds")?;
-                Ok(PropertyDomainValue::Duration(Duration::from_millis(millis)))
+                Ok(PropertyDomainValue::Duration {
+                    parsed,
+                    rounded: Duration::from_millis(millis),
+                })
             }
             (Self::DurationText, SessionPropertyValue::Varchar(text)) => {
                 parse_duration(text).map_err(|_| "Expected an Airlift duration")?;

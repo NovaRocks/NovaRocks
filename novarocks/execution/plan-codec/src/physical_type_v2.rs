@@ -844,11 +844,23 @@ impl<'source> ValueRootSources<'source> {
             Self::Borrowed(roots) => roots.len(),
         }
     }
+    fn get(self, index: usize) -> Option<(u32, &'source FunctionValueType)> {
+        match self {
+            Self::Owned(roots) => roots.get(index).map(|(id, value)| (*id, value)),
+            Self::Borrowed(roots) => roots.get(index).copied(),
+        }
+    }
     pub(super) fn iter(self) -> impl ExactSizeIterator<Item = (u32, &'source FunctionValueType)> {
         (0..self.len()).map(move |index| match self {
             Self::Owned(roots) => (roots[index].0, &roots[index].1),
             Self::Borrowed(roots) => roots[index],
         })
+    }
+    /// The position of `id` when the roots up to it are numbered consecutively.
+    fn consecutive_position(self, id: u32) -> Option<usize> {
+        let (first, _) = self.get(0)?;
+        let position = usize::try_from(id.checked_sub(first)?).ok()?;
+        (self.get(position)?.0 == id).then_some(position)
     }
     pub(super) fn payload_layout(self) -> Result<std::alloc::Layout, CompileControlError> {
         let layout = match self {
@@ -1139,7 +1151,14 @@ impl<'source> EncodedTypeTable<'source> {
     where
         E: From<TypeCodecError>,
     {
-        for (position, (candidate, value)) in self.values.iter().enumerate() {
+        // A package numbers its value roots consecutively, so the offset from
+        // the first root locates them. Every expression looks up its type, and
+        // a scan from the start would cost the square of the expression size.
+        let start = self.values.consecutive_position(id).unwrap_or(0);
+        for position in start..self.values.len() {
+            let Some((candidate, value)) = self.values.get(position) else {
+                break;
+            };
             let matches = candidate == id;
             if matches {
                 capture(value, work)?;

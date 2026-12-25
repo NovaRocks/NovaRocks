@@ -24,9 +24,7 @@ use super::{
 use crate::{CompiledExprSet, EvaluationEnvironment, ScopeLayouts};
 use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_constant_types::{ConstantPoolId, ConstantPools, ConstantValidation, ConstantValue};
-use novarocks_expression_types::{
-    BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
-};
+use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort, RootScope, ValueId};
 use novarocks_functions::{FunctionArgument, KernelEvaluationControl, KernelFailure};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ControlShape, DecimalOverflowPolicy, EvaluationDemand,
@@ -48,10 +46,6 @@ pub const POLICY: ConstantValidation = novarocks_constant_types::ConstantValidat
         max_library_validation_bytes: 1 << 20,
     },
 );
-
-pub const UNIT_LIMITS: UnitLimits = UnitLimits {
-    expression_semantic_depth: 256,
-};
 
 pub struct RuntimeControl;
 
@@ -218,7 +212,7 @@ pub fn rng_unit(
         &HarnessControl,
     )
     .with_decimal_policy(DecimalOverflowPolicy::OutputNull);
-    let mut draft = BoundExprSetBuilder::new(UNIT_LIMITS);
+    let mut draft = BoundExprSetBuilder::new();
     let argument = draft.add(None, bound_type.clone(), argument).unwrap();
     let mut authors = BTreeMap::new();
     let call = add_call(&mut draft, &mut authors, owner, vec![argument]);
@@ -274,7 +268,7 @@ pub(crate) fn source_unit() -> Arc<CompiledExprSet> {
     let mut constants = ConstantPools::empty();
     let mode = BoundMode::DirectConstant;
     let _bound_constant = mode.bound_constant(&mut constants);
-    let mut draft = BoundExprSetBuilder::new(UNIT_LIMITS);
+    let mut draft = BoundExprSetBuilder::new();
     let definitions = source_columns(mode, false, &mut constants)
         .into_iter()
         .map(|(_, ty, kind)| draft.add(None, ty, kind).unwrap())

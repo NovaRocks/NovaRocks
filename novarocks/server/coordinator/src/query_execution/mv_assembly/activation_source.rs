@@ -199,7 +199,20 @@ impl MvWritePreparationCustody {
         };
         self.bindings = Some(prepared.bindings);
         self.retire_transferred()?;
-        self.install_phase(MvWriteActivationRequest::Analyze(Some(prepared.analysis)));
+        let cancellation = self.execution.cancellation().clone();
+        cancellation
+            .within_planning_limit(self.plan_original(prepared.analysis), |error| {
+                F::Domain(MvApplicationError::from_compile(error))
+            })
+            .await
+    }
+    /// Plan the refresh from its first compiler phase to the write assembly.
+    async fn plan_original(
+        &mut self,
+        analysis: super::activation_cpu::MvWriteAnalysisInput,
+    ) -> Result<(), MvWritePreparationFailure> {
+        use MvWritePreparationFailure as F;
+        self.install_phase(MvWriteActivationRequest::Analyze(Some(analysis)));
         self.receive_phase().await?;
         self.analyzed = Some(
             match self

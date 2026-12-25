@@ -544,7 +544,7 @@ fn array_cast_modes_have_distinct_semantic_and_scalar_identity_and_survive_rebui
             value_type: target.clone(),
         };
         let id = intern_typed(&mut arena, &actual, &control).unwrap();
-        let rebuilt = materialize(&arena, id);
+        let rebuilt = materialize(&arena, id, crate::optimizer::test_optimizer_control()).unwrap();
         same_typed(&actual, &rebuilt, &control);
         assert_eq!(id, intern_typed(&mut arena, &rebuilt, &control).unwrap());
         let display =

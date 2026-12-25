@@ -19,6 +19,28 @@ use crate::analysis::*;
 use crate::planner::logical::*;
 use crate::planner::payload::*;
 
+pub(super) fn column_ref(column: &OutputColumn) -> TypedExpr {
+    TypedExpr {
+        kind: ExprKind::ColumnRef {
+            column_id: column.column_id,
+            qualifier: None,
+            column: column.name.clone(),
+        },
+        value_type: column.value_type.clone(),
+    }
+}
+
+pub(super) fn pass_through(columns: &[OutputColumn]) -> Vec<ProjectItem> {
+    columns
+        .iter()
+        .map(|column| ProjectItem {
+            expr: column_ref(column),
+            output_name: column.name.clone(),
+            output_column_id: column.column_id,
+        })
+        .collect()
+}
+
 pub(crate) fn plan_output_columns(plan: &LogicalPlanNode) -> Result<Vec<OutputColumn>, String> {
     match &plan.kind {
         LogicalPlanKind::Scan(node) => Ok(node.columns.clone()),
@@ -105,17 +127,15 @@ fn project_item_refs_internal_column(item: &ProjectItem, input_columns: &[Output
     expr_refs_internal_column(&item.expr, input_columns)
 }
 
-fn expr_refs_internal_column(expr: &TypedExpr, input_columns: &[OutputColumn]) -> bool {
-    match &expr.kind {
-        ExprKind::ColumnRef {
-            column_id, column, ..
-        } => input_columns.iter().any(|input| {
-            input.is_internal
-                && (input.column_id == *column_id || input.name.eq_ignore_ascii_case(column))
-        }),
-        ExprKind::Cast { expr, .. } => expr_refs_internal_column(expr, input_columns),
-        _ => false,
+fn expr_refs_internal_column(mut expr: &TypedExpr, input_columns: &[OutputColumn]) -> bool {
+    while let ExprKind::Cast { expr: inner, .. } = &expr.kind {
+        expr = inner;
     }
+    matches!(&expr.kind, ExprKind::ColumnRef { column_id, column, .. }
+    if input_columns.iter().any(|input| {
+        input.is_internal
+            && (input.column_id == *column_id || input.name.eq_ignore_ascii_case(column))
+    }))
 }
 
 pub(super) fn adapt_plan_output(

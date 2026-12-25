@@ -17,7 +17,7 @@
 
 //! Evaluate the authored batch and each applicable constant substitution.
 
-use super::{TextError, TypedText, compile, freeze, unit_limits};
+use super::{TextError, TypedText, compile, freeze};
 use crate::{
     CompiledExprSet, CompiledExpressionInstance, EvaluationEnvironment, EvaluationInput,
     testkit::{PassThroughCallHost, register_constant},
@@ -254,7 +254,7 @@ impl TypedText<'_> {
             .zip(replacements)
             .map(|((value, _), constant)| (*value, register_constant(&mut constants, &constant)))
             .collect();
-        let mut draft = BoundExprSetBuilder::new(unit_limits());
+        let mut draft = BoundExprSetBuilder::new();
         for definition in self.unit.definitions() {
             work.step()?;
             let kind = match &definition.kind {

@@ -1113,8 +1113,8 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
             .continue_catalog(facts.into_boxed_slice())
             .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
     }
-    let analyzed = connector_source
-        .analyze_dml_source(
+    let bound = connector_source
+        .bind_dml_source(
             preparation,
             DmlQueryExecutionKernel::function_catalog(state),
             Arc::clone(DmlQueryExecutionKernel::sealed_functions(state)),
@@ -1122,6 +1122,11 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
         )
         .await
         .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
+    execution
+        .cancellation()
+        .within_planning_limit(
+            async {
+                let analyzed = bound.plan().map_err(crate::dml::error::DmlExecutionError::from_compile)?;
     let statistics = crate::query_execution::planning::statistics::QueryStatisticsContext::from_statistics_resolver_with_bindings_async(
         state, Arc::clone(&table_bindings), connector_context,
     ).await?;
@@ -1181,6 +1186,10 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
         &compile_control,
         &capacity,
     )
+            },
+            crate::dml::error::DmlExecutionError::from_compile,
+        )
+        .await
 }
 
 /// One admitted write, planned and encoded, waiting to be submitted.

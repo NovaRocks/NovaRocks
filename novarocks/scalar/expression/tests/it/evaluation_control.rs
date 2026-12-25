@@ -35,8 +35,7 @@ use novarocks_expression::{
     },
 };
 use novarocks_expression_types::{
-    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits,
-    ValueAddress, ValueId,
+    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, ValueAddress, ValueId,
 };
 use novarocks_functions::KernelEvaluationControl;
 use novarocks_functions::KernelFailure;
@@ -90,9 +89,7 @@ where
         novarocks_expression_types::ExprId,
     ) -> ExprId,
 {
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let mut constants = ConstantPools::empty();
     let ty = FunctionValueType::new(source_type.clone(), true);
     let value = ValueId::new(0);
@@ -255,9 +252,7 @@ fn like_callback_root() -> (Arc<CompiledExprSet>, RootOrdinal) {
 // both root sites and their combined layout while exercising only the probe.
 fn join_probe_callback_root() -> (Arc<CompiledExprSet>, RootOrdinal) {
     let ty = FunctionValueType::new(DataType::Int64, true);
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let left_key = draft
         .add(None, ty.clone(), ExprKind::input(ValueId::new(0)))
         .unwrap();
@@ -568,6 +563,7 @@ fn join_probe_owned_root_frame_every_actual_callback_keeps_seven_causes_and_latc
 }
 
 mod callback_cases;
+mod deep_reentry;
 mod filter_conjunction;
 
 #[test]
@@ -671,6 +667,88 @@ fn dynamic_scalar_booleans_keep_ordered_errors_and_try_scope() {
             "{sql}",
         );
     }
+}
+
+#[test]
+fn coalesce_error_placeholders_skip_the_fallback_and_keep_each_row_first_error() {
+    use novarocks_expression::testkit::expression_text::{
+        TextColumn, TextContext, type_expression_text,
+    };
+    use novarocks_functions::DataFailureReason;
+    use novarocks_scalar_types::DecimalOverflowPolicy;
+
+    let columns = [
+        TextColumn {
+            name: "a".into(),
+            value: ValueId::new(1),
+            value_type: FunctionValueType::new(DataType::Int64, true),
+        },
+        TextColumn {
+            name: "b".into(),
+            value: ValueId::new(2),
+            value_type: FunctionValueType::new(DataType::Int64, false),
+        },
+    ];
+    let fields = columns
+        .iter()
+        .map(|column| column.value_type.try_to_field(&column.name).unwrap())
+        .collect::<Vec<_>>();
+    let input = RecordBatch::try_new(
+        Arc::new(Schema::new(fields)),
+        vec![
+            Arc::new(Int64Array::from(vec![
+                Some(0),
+                None,
+                None,
+                Some(5),
+                Some(0),
+            ])),
+            Arc::new(Int64Array::from(vec![i64::MAX, i64::MAX, 1, i64::MAX, 1])),
+        ],
+    )
+    .unwrap();
+    let parameters = SemanticParameters::default();
+    let functions = installed(&[&Numeric, &Value]);
+    let context = TextContext {
+        functions: &functions,
+        constant_policy: SQL_LITERAL_POLICY,
+        decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+        parameters: &parameters,
+    };
+    // Rows 0 and 4 hold a NULL placeholder for a division error. The fallback
+    // runs only for the real NULLs in rows 1 and 2 and fails only in row 1.
+    let output = type_expression_text(
+        "COALESCE(10 / a, 100 * b)",
+        &columns,
+        &context,
+        &HarnessControl,
+    )
+    .unwrap()
+    .check_rows(&input, &HarnessControl, &HarnessControl)
+    .unwrap()
+    .batch;
+    assert_eq!(
+        output
+            .values
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        [None, None, Some(100), Some(2), None],
+    );
+    assert_eq!(
+        output
+            .errors
+            .iter()
+            .map(|error| (error.selected_ordinal(), error.reason()))
+            .collect::<Vec<_>>(),
+        [
+            (0, DataFailureReason::DivisionByZero),
+            (1, DataFailureReason::NumericOutOfRange),
+            (4, DataFailureReason::DivisionByZero),
+        ],
+    );
 }
 
 #[test]
@@ -801,9 +879,7 @@ fn evaluate_sparse_composite_guard(
         &[FunctionValueType],
     ) -> ExprId,
 ) -> (ArrayRef, Box<[novarocks_functions::RowDataError]>) {
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let types = inputs
         .iter()
         .map(|(_, array)| FunctionValueType::new(array.data_type().clone(), false))
@@ -899,9 +975,7 @@ fn let_body_receives_successful_null_and_original_sparse_initializer_rows() {
     use novarocks_failure_types::kernel_reason::INVALID_CAST_ARGUMENT;
     use novarocks_functions::DataFailureReason;
 
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 16,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let source_id = ValueId::new(0);
     let source_type = FunctionValueType::new(DataType::Utf8, true);
     let initializer_type = FunctionValueType::new(DataType::Int64, true);

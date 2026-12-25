@@ -30,8 +30,8 @@ use novarocks_connector_types::ConnectorRangeScope;
 use novarocks_fs::{
     CacheOptions, DataCachePolicy, FileFormat, FileProjection, FileRangeScope, FileRangeService,
     FileReadContext, FileReadRange, FileReadRequest, FileReaderOptions,
-    ParquetInterpretationPolicy, PhysicalPruning, ReaderSizing, TokioFileIoRuntime,
-    TokioFileIoSpawner, inspect_parquet_metadata_async, open_file_reader_async,
+    ParquetInterpretationPolicy, ReaderSizing, TokioFileIoRuntime, TokioFileIoSpawner,
+    inspect_parquet_metadata_async, open_file_reader_async,
 };
 use novarocks_memory::attribution::future::TaskAttributedFuture;
 use sha2::{Digest, Sha256};
@@ -125,8 +125,8 @@ fn read_id(worker: &WorkerResources, path: &str, id: u64, scan: Scan) -> u64 {
         );
         assert_eq!(targets.load(Ordering::Relaxed), 0);
 
-        // Count physical bytes only after the footer. No predicate or page
-        // selection requests an index, so only the first id chunk can be read.
+        // Count physical bytes only after the footer. Without a predicate no
+        // index is requested, so only the first id chunk can be read.
         let physical = ConnectorIoBytes::default();
         let request = FileReadRequest {
             file: file
@@ -142,11 +142,8 @@ fn read_id(worker: &WorkerResources, path: &str, id: u64, scan: Scan) -> u64 {
                 max_read_rows: NonZeroUsize::new(1024).unwrap(),
                 max_read_bytes: 1 << 20,
             },
-            predicates: Vec::new(),
-            pruning: PhysicalPruning {
-                row_groups: Some(vec![0]),
-                pages: Vec::new(),
-            },
+            predicates: Arc::default(),
+            row_groups: Some(vec![0]),
             options: FileReaderOptions {
                 coalesce_reads: false,
                 ..Default::default()

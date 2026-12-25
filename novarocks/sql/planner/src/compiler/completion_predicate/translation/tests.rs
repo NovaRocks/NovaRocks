@@ -237,11 +237,7 @@ fn sql_or(a: Option<bool>, b: Option<bool>) -> Option<bool> {
 
 #[test]
 fn between_expansions_in_both_directions_keep_open_complements_and_unknowns() {
-    for op in [
-        BooleanOp::And,
-        BooleanOp::ExpandedConjunction,
-        BooleanOp::ExpandedNegatedConjunction,
-    ] {
+    for op in [BooleanOp::And, BooleanOp::ExpandedConjunction] {
         let expr = connective(
             op,
             comparison(BinOp::Le, integer(1), d()),

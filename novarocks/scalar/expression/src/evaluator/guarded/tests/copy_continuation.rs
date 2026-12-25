@@ -169,6 +169,7 @@ fn copy_chain(all_true: bool, finite: bool) {
             value: no,
         },
     ];
+    let mut returns_child = false;
     let selected = finish_if(
         &children,
         &[],
@@ -177,9 +178,11 @@ fn copy_chain(all_true: bool, finite: bool) {
         false,
         b.data_type(),
         actual,
+        &mut returns_child,
         &mut work,
     )
     .unwrap();
+    assert!(returns_child);
     let copied = project_owned(selected, &actual_rows, &demand_rows, 6, &mut work)
         .unwrap()
         .retaining_result_type(&b, host.as_ref(), &Control)
@@ -672,7 +675,7 @@ fn coalesce_releases_unused_sources_and_preserves_hit_backing_through_last_buffe
     // rows. Only the three nonempty rounds may own output sources.
     for (index, matches) in [&[][..], &[2], &[0], &[], &[1, 3]].into_iter().enumerate() {
         let ordinals = frame
-            .next_ordinals(ControlShape::Coalesce, 5, 8, &mut work)
+            .next_ordinals(ControlShape::Coalesce, 5, &mut work)
             .unwrap()
             .unwrap();
         frame.next += 1;

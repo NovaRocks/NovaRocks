@@ -24,7 +24,9 @@ use crate::planner::logical::*;
 use crate::planner::payload::*;
 use novarocks_scalar_types::PureCompileControl;
 
-use super::output::{adapt_plan_output, adapt_plan_output_with_qualifier, plan_output_columns};
+use super::output::{
+    adapt_plan_output, adapt_plan_output_with_qualifier, pass_through, plan_output_columns,
+};
 use super::query::plan_scoped_query;
 
 // ---------------------------------------------------------------------------
@@ -150,6 +152,7 @@ pub(super) fn plan_relation_scoped(
                 right,
                 join_type,
                 condition,
+                using,
             } = join_rel.into_inner();
             match right {
                 Relation::Unnest(unnest) => {
@@ -187,13 +190,34 @@ pub(super) fn plan_relation_scoped(
                 right => {
                     let left = plan_relation_scoped(left, cte_registry, factory, control)?;
                     let right = plan_relation_scoped(right, cte_registry, factory, control)?;
-                    Ok(LogicalPlanNode::new(
+                    let join = LogicalPlanNode::new(
                         LogicalPlanKind::Join(LogicalJoinNode {
                             naa_author: naa_author.map(Box::new),
                             join_type,
                             condition,
                         }),
                         vec![left, right],
+                        None,
+                    );
+                    let mut items: Vec<_> = using
+                        .into_iter()
+                        .filter(UsingColumn::is_computed)
+                        .map(|column| ProjectItem {
+                            expr: column.value,
+                            output_name: column.name,
+                            output_column_id: column.column_id,
+                        })
+                        .collect();
+                    if items.is_empty() {
+                        return Ok(join);
+                    }
+                    items.extend(pass_through(&plan_output_columns(&join)?));
+                    Ok(LogicalPlanNode::new(
+                        LogicalPlanKind::Project(PlanProjectNode {
+                            items,
+                            output_qualifier: None,
+                        }),
+                        vec![join],
                         None,
                     ))
                 }

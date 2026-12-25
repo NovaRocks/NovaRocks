@@ -17,14 +17,13 @@
 
 use super::support::*;
 use novarocks_expression_types::*;
-use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_scalar_types::*;
 use std::collections::BTreeMap;
 
 #[test]
 fn try_body_has_its_own_region_and_value_demand() {
     let ty = boolean(true);
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let leaf = builder
         .add(None, ty.clone(), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -50,7 +49,6 @@ fn try_body_has_its_own_region_and_value_demand() {
             root,
             DefinitionControl {
                 shape: ControlShape::Try,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -85,7 +83,7 @@ fn try_body_has_its_own_region_and_value_demand() {
 #[test]
 fn shared_if_retains_independent_value_truth_uses_and_hand_checked_guards() {
     let ty = boolean(true);
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let leaf = builder
         .add(None, ty.clone(), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -118,7 +116,6 @@ fn shared_if_retains_independent_value_truth_uses_and_hand_checked_guards() {
             call,
             DefinitionControl {
                 shape: ControlShape::If,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -163,7 +160,7 @@ fn shared_if_retains_independent_value_truth_uses_and_hand_checked_guards() {
 #[test]
 fn type_only_retains_hidden_function_request_without_inventing_its_control_or_use() {
     let ty = boolean(true);
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let inner = function("fixture/unit/hidden", vec![], ty.clone());
     let inner_request = request(&inner);
     let inner_id = b
@@ -198,7 +195,6 @@ fn type_only_retains_hidden_function_request_without_inventing_its_control_or_us
         id,
         DefinitionControl {
             shape: ControlShape::TypeOnly,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -242,9 +238,6 @@ fn type_only_retains_hidden_function_request_without_inventing_its_control_or_us
 }
 struct Definitions(Vec<ExprId>);
 impl ExpressionDefinitionMembership<ExprId> for Definitions {
-    fn definition_count(&self) -> usize {
-        self.0.len()
-    }
     fn contains_definition(&self, id: ExprId) -> bool {
         self.0.contains(&id)
     }
@@ -330,7 +323,7 @@ fn neutral_parts_preserve_sparse_non_dfs_use_ids_and_root_specific_port_bindings
         BTreeMap::new(),
         BTreeMap::new(),
     );
-    let unit = BoundExprSet::try_from_parts_in(parts, limits(), &mut work).unwrap();
+    let unit = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     assert_eq!(
         unit.root_use_ids(),
@@ -339,7 +332,7 @@ fn neutral_parts_preserve_sparse_non_dfs_use_ids_and_root_specific_port_bindings
     assert_eq!(unit.roots()[0].scope, RootScope::Port(1));
 }
 fn repeated_roots() -> BoundExprSetBuilder {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let id = b
         .add(None, boolean(false), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -379,7 +372,7 @@ fn actual_320_shared_roots_observe_real_quantums_and_each_control_cause_keeps_it
     }
 }
 fn dag(levels: usize) -> BoundExprSetBuilder {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let mut id = b
         .add(None, boolean(false), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -398,19 +391,59 @@ fn dag(levels: usize) -> BoundExprSetBuilder {
         .unwrap();
     b
 }
+fn boolean_port() -> Vec<ExprPort> {
+    vec![ExprPort {
+        values: Box::new([(ValueId::new(9), boolean(false))]),
+    }]
+}
 #[test]
-fn expanded_dag_charges_each_use_and_edge_against_the_original_reference_bound() {
-    let ports = || {
-        vec![ExprPort {
-            values: Box::new([(ValueId::new(9), boolean(false))]),
-        }]
-    };
-    let unit = no_calls(dag(14), ports(), &Control::good()).unwrap();
-    assert_eq!(unit.definitions().len(), 15);
-    assert_eq!(unit.control_flow().uses().len(), 32767);
-    assert_eq!(unit.control_flow().use_reference_count(), 65533);
-    let error = no_calls(dag(15), ports(), &Control::good()).unwrap_err();
-    assert_eq!(error.failure_fact().class(), FailureClass::Resource);
+fn expanded_dag_counts_each_use_and_edge() {
+    let unit = no_calls(dag(15), boolean_port(), &Control::good()).unwrap();
+    assert_eq!(unit.definitions().len(), 16);
+    assert_eq!(unit.control_flow().uses().len(), 65_535);
+    assert_eq!(unit.control_flow().use_reference_count(), 131_069);
+}
+#[test]
+fn one_wide_conjunction_seals_every_distinct_definition() {
+    let mut b = BoundExprSetBuilder::new();
+    let args = (0..262_144)
+        .map(|_| {
+            b.add(None, boolean(false), ExprKind::input(ValueId::new(9)))
+                .unwrap()
+        })
+        .collect::<Box<[_]>>();
+    let root = b
+        .add(None, boolean(false), ExprKind::Conjunction { args })
+        .unwrap();
+    b.root(root, EvaluationDemand::TruthOnly, RootScope::Port(0))
+        .unwrap();
+    let unit = no_calls(b, boolean_port(), &Control::good()).unwrap();
+    assert_eq!(unit.definitions().len(), 262_145);
+    assert_eq!(unit.control_flow().uses().len(), 262_145);
+}
+#[test]
+fn two_thousand_nested_definitions_seal_with_their_actual_depth() {
+    let mut b = BoundExprSetBuilder::new();
+    let mut id = b
+        .add(None, boolean(false), ExprKind::input(ValueId::new(9)))
+        .unwrap();
+    for _ in 0..2_000 {
+        id = b
+            .add(
+                None,
+                boolean(false),
+                ExprKind::IsNull {
+                    negated: true,
+                    expr: id,
+                },
+            )
+            .unwrap();
+    }
+    b.root(id, EvaluationDemand::Value, RootScope::Port(0))
+        .unwrap();
+    let unit = no_calls(b, boolean_port(), &Control::good()).unwrap();
+    assert_eq!(unit.definitions().len(), 2_001);
+    assert_eq!(unit.control_flow().physical_use_depth(), 2_001);
 }
 
 fn assert_guard(
@@ -429,7 +462,7 @@ fn assert_guard(
 }
 #[test]
 fn intrinsic_boolean_and_both_case_shapes_keep_ordered_hand_checked_guards() {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let ty = boolean(false);
     let a = b
         .add(None, ty.clone(), ExprKind::input(ValueId::new(9)))
@@ -557,7 +590,7 @@ fn intrinsic_boolean_and_both_case_shapes_keep_ordered_hand_checked_guards() {
 #[test]
 fn coalesce_keeps_its_guard_and_nested_eager_calls_keep_the_guarded_region() {
     let ty = integer(true);
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let leaf = b
         .add(None, ty.clone(), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -582,7 +615,6 @@ fn coalesce_keeps_its_guard_and_nested_eager_calls_keep_the_guarded_region() {
         eager,
         DefinitionControl {
             shape: ControlShape::Eager,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -607,7 +639,6 @@ fn coalesce_keeps_its_guard_and_nested_eager_calls_keep_the_guarded_region() {
         root,
         DefinitionControl {
             shape: ControlShape::Coalesce,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -672,7 +703,7 @@ fn coalesce_keeps_its_guard_and_nested_eager_calls_keep_the_guarded_region() {
 #[test]
 fn no_arguments_keeps_static_children_but_does_not_invent_runtime_uses() {
     let ty = integer(false);
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let leaf = b
         .add(None, ty.clone(), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -697,7 +728,6 @@ fn no_arguments_keeps_static_children_but_does_not_invent_runtime_uses() {
         root,
         DefinitionControl {
             shape: ControlShape::NoArguments,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -720,7 +750,7 @@ fn no_arguments_keeps_static_children_but_does_not_invent_runtime_uses() {
 }
 #[test]
 fn neutral_parts_cannot_bind_an_independent_root_inside_another_roots_guard() {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let leaf = b
         .add(None, boolean(true), ExprKind::input(ValueId::new(9)))
         .unwrap();
@@ -783,90 +813,6 @@ fn neutral_parts_cannot_bind_an_independent_root_inside_another_roots_guard() {
     )
     .unwrap();
     assert!(
-        matches!(BoundExprSet::try_from_parts_in(parts,limits(),&mut work),Err(UnitError::Invalid {root:Some(ordinal),message,..}) if ordinal.get()==1 && message.contains("guarded"))
-    );
-}
-#[test]
-fn neutral_parts_cannot_relabel_the_exact_temporal_source_shape() {
-    let ty = integer(false);
-    let mut b = BoundExprSetBuilder::new(limits());
-    let leaf = b
-        .add(None, ty.clone(), ExprKind::input(ValueId::new(9)))
-        .unwrap();
-    let f = function(
-        "fixture/unit/time_to_sec",
-        vec![FunctionArgumentType::Value(ty.clone())],
-        ty.clone(),
-    );
-    let req = request(&f);
-    let root = b
-        .add(
-            None,
-            ty.clone(),
-            ExprKind::FunctionCall {
-                function: f,
-                args: Box::new([leaf]),
-            },
-        )
-        .unwrap();
-    b.request(root, req).unwrap();
-    let sources = TemporalSourceDefinitions {
-        facts: TemporalSourceFacts::SecondsDirect {
-            cast_chain: Box::default(),
-        },
-        definitions: Box::new([leaf]),
-    };
-    b.definition_control(
-        root,
-        DefinitionControl {
-            shape: ControlShape::TemporalSource(TemporalSourceShape::SecondsDirect),
-            temporal_sources: Some(sources),
-        },
-    )
-    .unwrap();
-    b.root(root, EvaluationDemand::Value, RootScope::Port(0))
-        .unwrap();
-    let c = Control::good();
-    let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Validate).unwrap();
-    let sealed = b
-        .seal(
-            vec![ExprPort {
-                values: Box::new([(ValueId::new(9), ty)]),
-            }],
-            &mut work,
-        )
-        .unwrap();
-    let id = sealed.root_use_ids()[0];
-    let mut declaration = claim(
-        sealed.uses()[&id].context,
-        ArgumentControl::TemporalSource(TemporalSourceKind::TimeToSec),
-    );
-    declaration.temporal_source = Some(sealed.temporal_source(id).unwrap().clone());
-    let unit = sealed
-        .finish(BTreeMap::from([(id, declaration)]), &mut work)
-        .unwrap();
-    let mut parts = unit.into_parts();
-    let uses = parts
-        .control
-        .uses()
-        .values()
-        .cloned()
-        .map(|mut u| {
-            if u.context.use_id == id {
-                u.control = ControlShape::TemporalSource(TemporalSourceShape::SecondsRoundtrip);
-            }
-            u
-        })
-        .collect();
-    parts.control = ExpressionControlFlow::try_new_in(
-        parts.control.regions().values().copied().collect(),
-        uses,
-        &Definitions(parts.definitions.iter().map(|n| n.id).collect()),
-        &mut |_| Ok(()),
-        &mut work,
-    )
-    .unwrap();
-    assert!(
-        matches!(BoundExprSet::try_from_parts_in(parts,limits(),&mut work),Err(UnitError::Invalid {definition:Some(actual),message,..}) if actual==root && message.contains("temporal invocation shape"))
+        matches!(BoundExprSet::try_from_parts_in(parts,&mut work),Err(UnitError::Invalid {root:Some(ordinal),message,..}) if ordinal.get()==1 && message.contains("guarded"))
     );
 }

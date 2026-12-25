@@ -247,7 +247,8 @@ SQL client
   `novarocks/coordination/logical-execution/src/` 决定单次启动、失败、可见性、计算就绪与结论。
   `novarocks/coordination/attempt/src/` 推进 Task 与 NodeExecution 协议。`RemoteTask` 保管创建、更新、撤回与取消，
   `RemoteNodeExecution` 保管创建头与关闭操作。`remote_operation.rs` 分开记录在途发送和重试条件。
-  `core/turn.rs` 先传播本轮需求变化，再处理发送计时器。每次发送逐项回报一次，停发后仍收取在途回报。
+  `core/turn.rs` 先传播本轮需求变化，再处理发送计时器。上游是否还被需要只看边上的关闭记录，先于失联裁决和发送计时，
+  见 [ADR-0389](docs/adr/ADR-0389-derive-upstream-demand-from-edge-closures.md)。每次发送逐项回报一次，停发后仍收取在途回报。
   `execution/split.rs` 每批只向 Split 调度报告一个最终结果。见 [ADR-0379](docs/adr/ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md)。
   写入与统计的完整性、发布和最终确认仍由各自的领域负责。
   见 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 和
@@ -350,6 +351,8 @@ SQL client
   `novarocks/server/coordinator/src/query/command_task.rs` 从开始就独立运行一次命令。
   `query_reaper.rs` 接手原任务的等待、原来源或退出未决的原件。结算释放原语句许可，
   物理资源仍按真实退出归还。见 [ADR-0340](docs/adr/ADR-0340-query-failure-isolation-and-bounded-waits.md)。
+  `cancellation/planning.rs::within_planning_limit` 为每段规划计时，新增规划流程要从原语句的取消视图进入。
+  表达式不设层数和数量上限，递归处用 `recursive` 按需增长栈，见 [ADR-0390](docs/adr/ADR-0390-guard-deep-expressions-by-stack-growth-and-planning-time.md)。
 
 - `novarocks/query/statements/src/cpu/bounded_worker.rs` 管理真实线程和队列。普通 Full 可取消等待。
   `novarocks/coordination/attempt/src/core/sends.rs` 将共享创建头随首次普通 Apply 发出。
@@ -452,7 +455,7 @@ SQL client
   FE 在完整计划上核对 RF 端点与 Join 键，按 `RuntimeFilterBindingIndex` 统一编号，由 Join 分布推导
   等一个完整副本还是全部生产 Task。片段包只带本地端点和编号。Worker 核对原 Task 的实际部署，见
   [ADR-0371](docs/adr/ADR-0371-bind-runtime-filters-on-fragment-endpoints.md) 和
-  [ADR-0389](docs/adr/ADR-0389-derive-runtime-filter-completion-from-join-distribution.md)。
+  [ADR-0391](docs/adr/ADR-0391-derive-runtime-filter-completion-from-join-distribution.md)。
   `compiled_scan_binding.rs`、`compiled_writer_binding.rs` 和 `compiled_runtime_filter.rs`
   分别承接这些角色本地投影；`type_decode.rs` 是 RF 等消费者共用的类型解码 owner。
 
@@ -867,6 +870,9 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   `StorageAuthority` acquires and renews vended material for the consumer that
   signs the object request; attempt access still verifies exact scope. See
   ADR-0151 before changing credential ownership or renewal.
+  Parquet 的行组与页由 `novarocks/storage/fs/src/physical_reader/parquet/leaf_facts.rs` 按同一列条件判断，
+  `page_index.rs` 在选组后按列加载索引并逐列选页。叶序号由 Connector 的列绑定给出，见
+  [ADR-0389](docs/adr/ADR-0389-judge-parquet-row-groups-and-pages-on-connector-bound-leaves.md)。
 
 ---
 

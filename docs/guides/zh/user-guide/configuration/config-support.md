@@ -1166,7 +1166,7 @@
 | `query.max-memory-per-task` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
 | `query.max-output-data-size` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
 | `query.max-pending-splits-per-node` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | Retired key or legacy setter without an exact mapping |
-| `query.max-planning-time` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |
+| `query.max-planning-time` | `config.properties` | coordinator | supported |  | novarocks-server-application | Time one planning segment of a query may take before the query fails |
 | `query.max-queued-queries` | `config.properties` | coordinator | supported |  | novarocks-server-application | Maximum waiting statements in the default global resource group |
 | `query.max-run-time` | `config.properties` | coordinator | supported |  | novarocks-server-application | Total time of a query after its effective session is fixed |
 | `query.max-scan-physical-bytes` | `config.properties` | coordinator, worker | unsupported (delete explicit key) | unclassified | novarocks-server-application | This Trino setting has no declaration |

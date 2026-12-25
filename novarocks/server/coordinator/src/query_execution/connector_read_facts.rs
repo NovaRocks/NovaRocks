@@ -100,6 +100,7 @@ use novarocks_sql::compiler::{
 use novarocks_sql::planning::catalog::MetadataTableKind;
 
 use crate::catalog_application::query_bindings::{QueryFrozenReadInput, QueryTableBindingStore};
+use crate::connector::until_stopped;
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 
 /// Variable names offered to a connector for one read's projection.
@@ -465,7 +466,7 @@ impl CoordinatorConnectorReadFacts {
                 &self.session_properties,
                 &prepared.opening.planning_pin,
             )?;
-            prepare_observation(prepared, &session).await?;
+            until_stopped(&self.context, prepare_observation(prepared, &session)).await?;
             let responsibility = source.responsibility.as_ref().expect("same original child");
             let scope = responsibility.scope().map_err(ConnectorReadError::from)?;
             #[cfg(test)]
@@ -1218,8 +1219,7 @@ pub(crate) async fn probe_delete_filter(
         source: source.clone(),
     });
     let metadata = opening.request_control.metadata();
-    let prepared = metadata
-        .prepare_relation(session, &request)
+    let prepared = until_stopped(context, metadata.prepare_relation(session, &request))
         .await
         .map_err(|error| relation_open_error(need.relation(), &opening, error))?
         .ok_or_else(|| relation_open_missing(need.relation(), &opening))?;

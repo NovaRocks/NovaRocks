@@ -46,14 +46,13 @@ use novarocks_connector_api::connector::read_stack::{
     BoundsMatch, ColumnValueBounds, ConnectorPreparationControl, ConnectorPreparationProgress,
     ConnectorSplit, ConnectorTurn, PageSourceFileMetrics, PageSourceMetrics, SourcePage,
 };
-use novarocks_connector_types::{Bound, ConnectorValue, ConnectorValueType, Domain, TupleDomain};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, StorageAccessDomainId};
+use novarocks_connector_types::{ConnectorValue, ConnectorValueType, Domain, TupleDomain};
 use novarocks_fs::{
     FileIdentity, FileProjection, FileReadContext, FileReadRange, FileReadRequest,
-    FileReaderOptions, FsAccessHandle, MinMaxPredicateOp, MinMaxPredicateValue,
-    ParquetMetadataInspection, ParquetPhysicalType, ParquetStatisticsSortOrder,
-    ParquetStatisticsValue, PhysicalPruning, PreparedFileInput, ReaderSizing, ScanPredicate,
-    ScanPredicateDomain, ScanPredicateSource, inspect_parquet_metadata, plan_parquet_input_ranges,
+    FileReaderOptions, FsAccessHandle, ParquetLeafPredicate, ParquetMetadataInspection,
+    ParquetPhysicalType, ParquetStatisticsSortOrder, ParquetStatisticsValue, PreparedFileInput,
+    ReaderSizing, plan_parquet_input_ranges,
 };
 
 use crate::access_binding::IcebergReadBinding;
@@ -88,188 +87,6 @@ pub use stream::{
 pub(crate) use stream::{MaterializedPageStream, MaterializedPages};
 
 pub(super) type IcebergDynamicFilter = dyn DynamicFilter<IcebergColumnHandle>;
-
-/// Lower the exact, non-null part of the typed Iceberg predicate into the
-/// connector-neutral file predicate vocabulary.
-///
-/// This is an optional pruning optimization. The page source still evaluates
-/// the complete typed domain row by row, so any shape that cannot be expressed
-/// exactly here is deliberately omitted instead of being approximated. In
-/// particular, nullable domains and nested columns stay residual: pruning
-/// either with a physical min/max statistic could discard a matching NULL or
-/// bind an incomplete Parquet path.
-fn static_file_predicates(
-    predicate: &TupleDomain<IcebergColumnHandle>,
-    file_schema: Option<&ArrowSchema>,
-) -> Vec<ScanPredicate> {
-    let Some(domains) = predicate.domains() else {
-        return Vec::new();
-    };
-    let mut predicates = Vec::new();
-    for (column, domain) in domains {
-        if domain.null_allowed() || !column.is_base_column() {
-            continue;
-        }
-        if matches!(
-            domain.value_type(),
-            ConnectorValueType::TimeMicros
-                | ConnectorValueType::TimestampMicros
-                | ConnectorValueType::TimestampTzMicros
-                | ConnectorValueType::TimestampNanos
-                | ConnectorValueType::TimestampTzNanos
-        ) && !file_schema.is_some_and(|schema| {
-            file_has_temporal_unit(schema, column.base_field_id(), domain.value_type())
-        }) {
-            continue;
-        }
-        let values = domain.values();
-        if let Some(discrete) = values.discrete_values() {
-            let Some(values) = discrete
-                .into_iter()
-                .map(file_predicate_value)
-                .collect::<Option<Vec<_>>>()
-            else {
-                continue;
-            };
-            let (Some(min), Some(max)) = (values.first().cloned(), values.last().cloned()) else {
-                continue;
-            };
-            predicates.push(file_predicate(
-                column,
-                ScanPredicateDomain::DiscreteSet { values, min, max },
-            ));
-            continue;
-        }
-
-        let [range] = values.ranges() else {
-            // Multiple non-discrete ranges form a union, while multiple file
-            // predicates form a conjunction. Keep that shape residual.
-            continue;
-        };
-        if let Some(value) = range.single_value() {
-            let Some(value) = file_predicate_value(value) else {
-                continue;
-            };
-            predicates.push(file_predicate(
-                column,
-                ScanPredicateDomain::Range {
-                    op: MinMaxPredicateOp::Eq,
-                    value,
-                },
-            ));
-            continue;
-        }
-        let Some(low) = file_bound_predicate(range.low(), true) else {
-            continue;
-        };
-        let Some(high) = file_bound_predicate(range.high(), false) else {
-            continue;
-        };
-        for (op, value) in low.into_iter().chain(high) {
-            predicates.push(file_predicate(
-                column,
-                ScanPredicateDomain::Range { op, value },
-            ));
-        }
-    }
-    predicates
-}
-
-fn file_has_temporal_unit(
-    schema: &ArrowSchema,
-    source_id: i32,
-    value_type: ConnectorValueType,
-) -> bool {
-    use arrow::datatypes::{DataType, TimeUnit};
-    schema.fields().iter().any(|field| {
-        let field_id = field
-            .metadata()
-            .get(parquet::arrow::PARQUET_FIELD_ID_META_KEY)
-            .and_then(|id| id.parse::<i32>().ok());
-        field_id == Some(source_id)
-            && matches!(
-                (field.data_type(), value_type),
-                (
-                    DataType::Time64(TimeUnit::Microsecond),
-                    ConnectorValueType::TimeMicros
-                ) | (
-                    DataType::Timestamp(TimeUnit::Microsecond, None),
-                    ConnectorValueType::TimestampMicros
-                ) | (
-                    DataType::Timestamp(TimeUnit::Microsecond, Some(_)),
-                    ConnectorValueType::TimestampTzMicros
-                ) | (
-                    DataType::Timestamp(TimeUnit::Nanosecond, None),
-                    ConnectorValueType::TimestampNanos
-                ) | (
-                    DataType::Timestamp(TimeUnit::Nanosecond, Some(_)),
-                    ConnectorValueType::TimestampTzNanos
-                )
-            )
-    })
-}
-
-fn file_predicate(column: &IcebergColumnHandle, domain: ScanPredicateDomain) -> ScanPredicate {
-    ScanPredicate::new(
-        column.base_column_identity().name(),
-        domain,
-        ScanPredicateSource::Static,
-    )
-    .with_physical_field_id(column.base_field_id())
-}
-
-/// `None` means the bound's value has no exact physical min/max carrier;
-/// `Some(None)` means the bound is unbounded.
-fn file_bound_predicate(
-    bound: &Bound,
-    lower: bool,
-) -> Option<Option<(MinMaxPredicateOp, MinMaxPredicateValue)>> {
-    match bound {
-        Bound::Unbounded => Some(None),
-        Bound::Inclusive(value) => Some(Some((
-            if lower {
-                MinMaxPredicateOp::Ge
-            } else {
-                MinMaxPredicateOp::Le
-            },
-            file_predicate_value(value)?,
-        ))),
-        Bound::Exclusive(value) => Some(Some((
-            if lower {
-                MinMaxPredicateOp::Gt
-            } else {
-                MinMaxPredicateOp::Lt
-            },
-            file_predicate_value(value)?,
-        ))),
-    }
-}
-
-fn file_predicate_value(value: &ConnectorValue) -> Option<MinMaxPredicateValue> {
-    match value {
-        ConnectorValue::Boolean(value) => Some(MinMaxPredicateValue::Boolean(*value)),
-        ConnectorValue::Integer(value) => Some(MinMaxPredicateValue::Int32(*value)),
-        ConnectorValue::BigInt(value) => Some(MinMaxPredicateValue::Int64(*value)),
-        // Parquet exposes DATE statistics and page indexes as physical INT32.
-        ConnectorValue::Date(value) => Some(MinMaxPredicateValue::Int32(*value)),
-        ConnectorValue::TimeMicros(value)
-        | ConnectorValue::TimestampMicros(value)
-        | ConnectorValue::TimestampMillis(value)
-        | ConnectorValue::TimestampTzMicros(value)
-        | ConnectorValue::TimestampNanos(value)
-        | ConnectorValue::TimestampTzNanos(value) => Some(MinMaxPredicateValue::Int64(*value)),
-        ConnectorValue::TinyInt(value) => Some(MinMaxPredicateValue::Int32(i32::from(*value))),
-        ConnectorValue::SmallInt(value) => Some(MinMaxPredicateValue::Int32(i32::from(*value))),
-        ConnectorValue::Real(_)
-        | ConnectorValue::Double(_)
-        | ConnectorValue::Decimal { .. }
-        | ConnectorValue::Varchar(_)
-        | ConnectorValue::Varbinary(_)
-        | ConnectorValue::Uuid(_)
-        | ConnectorValue::Fixed(_)
-        | ConnectorValue::Temporal { .. } => None,
-    }
-}
 
 use super::runtime::IcebergReadProjection;
 use super::schema_binding::{
@@ -724,29 +541,10 @@ impl ParquetFooterCache {
     }
 
     /// Read one data file's footer, or hand back the copy this scan already has.
-    pub fn footer(
-        &self,
-        access: &FsAccessHandle,
-        context: &FileReadContext,
-        path: &str,
-        file_size: u64,
-        policy: novarocks_fs::ParquetInterpretationPolicy,
-    ) -> Result<ParquetMetadataInspection, ConnectorError> {
-        let file = access
-            .bind_location(path, FileIdentity::new(path, file_size, None))
-            .map_err(map_file_error)?;
-        context.check_active().map_err(map_file_error)?;
-        let key = (file.access_domain(), file.identity().clone(), policy);
-        if let Some(cached) = self.lock()?.get(&key) {
-            return Ok(cached.clone());
-        }
-        let inspection = inspect_parquet_metadata(file, None, context.clone(), policy)
-            .map_err(map_file_error)?;
-        self.lock()?.insert(key, inspection.clone());
-        Ok(inspection)
-    }
-
-    /// Awaited [`Self::footer`].
+    ///
+    /// Splits of one file may read it at the same time. All of them get the
+    /// copy that was stored first, because page indexes are loaded once per
+    /// copy.
     pub async fn footer_async(
         &self,
         access: &FsAccessHandle,
@@ -767,8 +565,7 @@ impl ParquetFooterCache {
             novarocks_fs::inspect_parquet_metadata_async(file, None, context.clone(), policy)
                 .await
                 .map_err(map_file_error)?;
-        self.lock()?.insert(key, inspection.clone());
-        Ok(inspection)
+        Ok(self.lock()?.entry(key).or_insert(inspection).clone())
     }
 
     /// Publish an identity-bound footer parsed from B-accounted preparation.
@@ -1335,11 +1132,98 @@ pub(super) struct PreparedInputRequest<'a> {
     pub(super) budget: ReaderSizing,
     pub(super) reader_options: FileReaderOptions,
     pub(super) parquet_policy: novarocks_fs::ParquetInterpretationPolicy,
-    pub(super) row_group_ordinal: Option<u32>,
 }
 
-/// Plan one conservative physical input range from an already prepared footer
-/// on the scan CPU. This path performs no metadata network request.
+/// What a split reads of its file, decided once when its columns are bound.
+///
+/// Every open of the split and its successor preparation share it, so none of
+/// them binds the columns or judges the static condition again.
+struct SplitReadPlan {
+    projection: FileProjection,
+    predicates: Arc<[ParquetLeafPredicate]>,
+    /// Row groups of the split's range that the static condition leaves.
+    candidates: Vec<u32>,
+}
+
+impl SplitReadPlan {
+    fn new(
+        binding: &IcebergSchemaBinding,
+        predicate: &TupleDomain<IcebergColumnHandle>,
+        footer: &ParquetMetadataInspection,
+        range: FileReadRange,
+    ) -> Result<Self, ConnectorError> {
+        let parquet = footer.raw_metadata().file_metadata().schema_descr();
+        let predicates = binding.leaf_predicates(predicate, parquet);
+        let candidates = footer
+            .candidate_row_groups(range, &predicates)
+            .map_err(map_file_error)?;
+        Ok(Self {
+            projection: FileProjection::RootIndices(binding.root_projection().to_vec()),
+            predicates: predicates.into(),
+            candidates,
+        })
+    }
+}
+
+/// How a split's file is reached and read, as input planning needs it.
+struct SplitInputPlanner {
+    access_binding: IcebergReadBinding,
+    path: Arc<str>,
+    file_size: u64,
+    range: FileReadRange,
+    cache: Option<novarocks_fs::DataCachePolicy>,
+    budget: ReaderSizing,
+    reader_options: FileReaderOptions,
+    parquet_policy: novarocks_fs::ParquetInterpretationPolicy,
+}
+
+impl SplitInputPlanner {
+    /// The first contiguous range a reader of `row_groups` fetches.
+    fn first_range(
+        &self,
+        footer: &ParquetMetadataInspection,
+        projection: &FileProjection,
+        row_groups: &[u32],
+        context: FileReadContext,
+    ) -> Result<Option<PlannedInput>, ConnectorError> {
+        // A small file is retained whole when its footer is read. A second
+        // speculative range would duplicate that work.
+        if row_groups.is_empty() || self.file_size <= novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES {
+            return Ok(None);
+        }
+        let file = self
+            .access_binding
+            .resolve_access(&self.path)?
+            .bind_location(
+                &*self.path,
+                FileIdentity::new(&*self.path, self.file_size, None),
+            )
+            .map_err(map_file_error)?;
+        // The live filter can still change what is read, so plan whole column
+        // ranges and leave exact pages to the reader that opens.
+        let request = FileReadRequest {
+            file: file.clone(),
+            format: novarocks_fs::FileFormat::Parquet(self.parquet_policy),
+            range: self.range,
+            projection: projection.clone(),
+            sizing: self.budget,
+            predicates: Arc::new([]),
+            row_groups: Some(row_groups.iter().map(|&ordinal| ordinal as usize).collect()),
+            options: self.reader_options,
+            cache: self.cache.clone(),
+            prepared_input: None,
+            context,
+        };
+        let ranges = plan_parquet_input_ranges(&request, footer).map_err(map_file_error)?;
+        Ok(ranges
+            .into_iter()
+            .next()
+            .map(|range| PlannedInput { file, range }))
+    }
+}
+
+/// Plan the first physical input range of a split from an already prepared
+/// footer on the scan CPU. This path performs no metadata network request.
 /// Delete closure classification determines projection only; it does not load
 /// delete artifacts. The live filter is intentionally rechecked at promotion.
 pub(super) fn plan_iceberg_prepared_input(
@@ -1356,9 +1240,8 @@ pub(super) fn plan_iceberg_prepared_input(
         context,
         cache,
         budget,
-        mut reader_options,
+        reader_options,
         parquet_policy,
-        row_group_ordinal,
     } = request;
     admit_file_format(split.file_format())?;
     reject_encryption_material(
@@ -1388,18 +1271,12 @@ pub(super) fn plan_iceberg_prepared_input(
     {
         return Ok(None);
     }
-    // The small-file path already retained its entire input while reading the
-    // footer. A second speculative physical range would duplicate that work.
     let file_size = u64::try_from(split.file_size()).map_err(|_| {
         corrupt(format!(
             "iceberg data file {} declares a negative size",
             split.path()
         ))
     })?;
-    if file_size <= novarocks_fs::SMALL_FILE_PROBE_MAX_BYTES {
-        return Ok(None);
-    }
-    let access = access_binding.resolve_access(split.path())?;
     let bound_handles = columns.iter().chain(hidden).cloned().collect::<Vec<_>>();
     let binding = bind_scan_columns(IcebergSchemaBindingRequest {
         table_schema: &relation.table_schema,
@@ -1409,39 +1286,19 @@ pub(super) fn plan_iceberg_prepared_input(
         partition_values: Some(&partition_values),
         columns: &bound_handles,
     })?;
-    let projection = FileProjection::RootIndices(binding.root_projection().to_vec());
     let range = parquet_file_read_range(split.start(), split.length(), split.is_whole_file())?;
-    let file = access
-        .bind_location(
-            split.path(),
-            FileIdentity::new(split.path(), file_size, None),
-        )
-        .map_err(map_file_error)?;
-    // An incomplete runtime filter can arrive after preparation. Page-index
-    // work here would embody an early predicate decision; use conservative
-    // column ranges, leaving exact pages to the active decoder.
-    reader_options.enable_parquet_reader_page_index = false;
-    let request = FileReadRequest {
-        file: file.clone(),
-        format: novarocks_fs::FileFormat::Parquet(parquet_policy),
+    let read = SplitReadPlan::new(&binding, &relation.effective_predicate, footer, range)?;
+    let planner = SplitInputPlanner {
+        access_binding: access_binding.clone(),
+        path: split.path().into(),
+        file_size,
         range,
-        projection,
-        sizing: budget,
-        predicates: Vec::new(),
-        pruning: PhysicalPruning {
-            row_groups: row_group_ordinal.map(|ordinal| vec![ordinal as usize]),
-            pages: Vec::new(),
-        },
-        options: reader_options,
         cache,
-        prepared_input: None,
-        context,
+        budget,
+        reader_options,
+        parquet_policy,
     };
-    let ranges = plan_parquet_input_ranges(&request, footer).map_err(map_file_error)?;
-    Ok(ranges
-        .into_iter()
-        .next()
-        .map(|range| PlannedInput { file, range }))
+    planner.first_range(footer, &read.projection, &read.candidates, context)
 }
 
 fn parquet_file_read_range(
@@ -1753,6 +1610,7 @@ enum ReaderState {
         /// groups are still being chosen.
         reader: Option<SplitReader>,
         plan: RowGroupPlan,
+        read: Arc<SplitReadPlan>,
         binding: Box<IcebergSchemaBinding>,
         page_schema: Arc<ArrowSchema>,
         output_targets: Vec<arrow::datatypes::DataType>,
@@ -1765,8 +1623,8 @@ enum ReaderState {
 
 /// Which row groups are still ahead of the reader, and how they may be chosen.
 ///
-/// A whole-file split owns every footer row group, so it can name each one and
-/// re-ask the filter before reading it. A byte-bounded split cannot: the reader
+/// A whole-file split owns every footer row group, so it can name each one the
+/// static condition leaves and re-ask the filter before reading it. A byte-bounded split cannot: the reader
 /// selects row groups by byte offset and the public footer facts carry no
 /// row-group offset, so the surviving set is chosen once and handed to the
 /// reader, which intersects it with the range.
@@ -1965,18 +1823,25 @@ impl IcebergParquetPageSource {
             self.output_projection.as_ref(),
         )?;
 
+        let read = Arc::new(SplitReadPlan::new(
+            &binding,
+            &self.effective_predicate,
+            &footer,
+            self.file.read_range()?,
+        )?);
+
         // A whole-file split owns every footer row group by ordinal, so it can
-        // re-ask the filter before each one it has not read. A byte-bounded
+        // re-ask the filter before each candidate it has not read. A byte-bounded
         // split cannot name its own row groups -- the reader selects them by
         // byte offset and the footer facts published here carry no offset --
         // so it consults once and hands the surviving set to the reader.
         let plan = if self.file.is_whole_file() {
+            if read.candidates.is_empty() {
+                // No reader will open to count what the condition excluded.
+                self.file_metrics.row_groups_pruned = footer.row_groups().len() as u64;
+            }
             RowGroupPlan::PerRowGroup {
-                remaining: footer
-                    .row_groups()
-                    .iter()
-                    .map(|layout| layout.ordinal)
-                    .collect(),
+                remaining: read.candidates.iter().copied().collect(),
                 first_pending: true,
             }
         } else {
@@ -1993,6 +1858,7 @@ impl IcebergParquetPageSource {
         self.state = ReaderState::Open {
             reader: None,
             plan,
+            read,
             binding: Box::new(binding),
             page_schema,
             output_targets,
@@ -2132,8 +1998,8 @@ impl IcebergParquetPageSource {
             let selected = row_groups
                 .as_ref()
                 .is_none_or(|groups| groups.contains(&ordinal));
-            if selected {
-                self.prepared_input = candidate.take_ready()?;
+            if selected && let Some(input) = candidate.take_ready()? {
+                self.prepared_input = Some(input);
             }
             drop(candidate);
         }
@@ -2213,12 +2079,12 @@ impl IcebergParquetPageSource {
         row_groups: Option<Vec<u32>>,
     ) -> Result<FileReadRequest, ConnectorError> {
         let file_size = self.file_size()?;
-        let ReaderState::Open { binding, .. } = &self.state else {
+        let ReaderState::Open { read, .. } = &self.state else {
             return Err(invalid(
                 "iceberg page source opened a reader before binding its columns",
             ));
         };
-        let projection = FileProjection::RootIndices(binding.root_projection().to_vec());
+        let (projection, predicates) = (read.projection.clone(), Arc::clone(&read.predicates));
         let range = self.file.read_range()?;
         let file = access
             .bind_location(
@@ -2232,24 +2098,27 @@ impl IcebergParquetPageSource {
             range,
             projection,
             sizing: self.budget,
-            predicates: static_file_predicates(
-                &self.effective_predicate,
-                self.footer.as_ref().map(|footer| footer.schema().as_ref()),
-            ),
-            pruning: PhysicalPruning {
-                row_groups: row_groups.map(|ordinals| {
-                    ordinals
-                        .into_iter()
-                        .map(|ordinal| ordinal as usize)
-                        .collect()
-                }),
-                pages: Vec::new(),
-            },
+            predicates,
+            row_groups: row_groups.map(|ordinals| {
+                ordinals
+                    .into_iter()
+                    .map(|ordinal| ordinal as usize)
+                    .collect()
+            }),
             options: self.reader_options,
             cache: self.cache.clone(),
-            prepared_input: self.prepared_input.take(),
+            prepared_input: self.input_for_next_open(file_size),
             context: self.context.clone(),
         })
+    }
+
+    /// The prepared bytes the next reader starts from. A small file is held
+    /// whole, and every later reader of the split reads from the same bytes.
+    fn input_for_next_open(&mut self, file_size: u64) -> Option<PreparedFileInput> {
+        match &self.prepared_input {
+            Some(input) if input.range() == (0..file_size) => Some(input.clone()),
+            _ => self.prepared_input.take(),
+        }
     }
 
     /// The row groups this split proved it need not read.
@@ -2299,18 +2168,21 @@ impl IcebergParquetPageSource {
         remaining_input_bytes: u64,
         remaining_candidates: usize,
     ) -> Result<ConnectorPreparationProgress, ConnectorError> {
-        let Some(snapshot) = self.snapshot.as_ref().filter(|_| !self.finished) else {
+        if self.snapshot.is_none() || self.finished {
             return Ok(ConnectorPreparationProgress::Deferred);
-        };
-        let next_ordinal = match &self.state {
+        }
+        let next = match &self.state {
             ReaderState::Open {
                 reader: Some(_),
                 plan: RowGroupPlan::PerRowGroup { remaining, .. },
+                read,
                 ..
-            } => remaining.front().copied(),
+            } => remaining
+                .front()
+                .map(|&ordinal| (ordinal, Arc::clone(read))),
             _ => None,
         };
-        let Some(next_ordinal) = next_ordinal else {
+        let Some((next_ordinal, read)) = next else {
             return Ok(ConnectorPreparationProgress::Deferred);
         };
         if self
@@ -2326,50 +2198,21 @@ impl IcebergParquetPageSource {
             if remaining_candidates == 0 {
                 return Ok(ConnectorPreparationProgress::Deferred);
             }
-            let relation = IcebergReadRelation {
-                read_projection: self.read_projection,
-                table_schema: Arc::clone(&self.table_schema),
-                partition_spec: self.partition_spec.clone(),
-                name_mapping: self.name_mapping.clone(),
-                effective_predicate: self.effective_predicate.clone(),
-                scalar_integer_domains: self.bound_handles[..self.prefix_len]
-                    .iter()
-                    .filter_map(|column| {
-                        column
-                            .scalar_integer_domain()
-                            .map(|domain| (column.base_field_id(), domain))
-                    })
-                    .collect(),
-                delete_domains: snapshot.domains.clone(),
-            };
-            let split = snapshot.split.clone();
-            let columns = self.bound_handles[..self.prefix_len].to_vec();
-            let hidden = self.bound_handles[self.prefix_len..].to_vec();
-            let delete_mode = snapshot.mode.clone();
             let Some(footer) = self.footer.clone() else {
                 return Ok(ConnectorPreparationProgress::Deferred);
             };
-            let binding = self.access_binding.clone();
-            let cache = self.cache.clone();
-            let budget = self.budget;
-            let options = self.reader_options;
-            let parquet_policy = self.parquet_policy;
+            let input = SplitInputPlanner {
+                access_binding: self.access_binding.clone(),
+                path: self.file.path().into(),
+                file_size: self.file_size()?,
+                range: self.file.read_range()?,
+                cache: self.cache.clone(),
+                budget: self.budget,
+                reader_options: self.reader_options,
+                parquet_policy: self.parquet_policy,
+            };
             let planner = Arc::new(move |context: FileReadContext| {
-                plan_iceberg_prepared_input(PreparedInputRequest {
-                    hidden: &hidden,
-                    relation: &relation,
-                    split: &split,
-                    columns: &columns,
-                    delete_mode: &delete_mode,
-                    footer: &footer,
-                    access_binding: &binding,
-                    context,
-                    cache: cache.clone(),
-                    budget,
-                    reader_options: options,
-                    parquet_policy,
-                    row_group_ordinal: Some(next_ordinal),
-                })
+                input.first_range(&footer, &read.projection, &[next_ordinal], context)
             });
             let Some(candidate) = PreparedRangeCandidate::new(self.context.clone(), planner) else {
                 return Ok(ConnectorPreparationProgress::Deferred);
@@ -2437,6 +2280,7 @@ impl IcebergParquetPageSource {
         } else {
             Ok(())
         };
+        self.prepared_input = None;
         self.prepared_retained_capacity = 0;
         self.pending_output = None;
         reader_result

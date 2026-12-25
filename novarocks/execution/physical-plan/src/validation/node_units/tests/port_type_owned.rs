@@ -21,7 +21,7 @@
 use super::super::*;
 use crate::*;
 use arrow_schema::{DataType, Field};
-use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort, UnitLimits};
+use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
 };
@@ -113,9 +113,7 @@ fn source(fields: usize) -> Fragment {
         declared_type.value_type().kind()
     ));
     let boolean = ValueType::new(DataType::Boolean, false);
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let definition = builder
         .add(None, boolean.clone(), ExprKind::input(predicate))
         .unwrap();

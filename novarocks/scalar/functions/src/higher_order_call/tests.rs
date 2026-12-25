@@ -23,10 +23,10 @@ use crate::{
 use arrow_array::{Array, ArrayRef, BooleanArray, Int32Array, Int64Array};
 use arrow_schema::DataType;
 use novarocks_scalar_types::{
-    CallEffects, CallProofScope, CompileControlError, DecimalOverflowPolicy, EvaluationDemand,
-    EvaluationRegionId, ExpressionEffects, FunctionEffectDeclaration, FunctionFailureBehavior,
-    FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility,
-    ObservableEffects, SemanticParameters,
+    CallEffects, CallProofScope, CompileCheckpoints, CompileControlError, DecimalOverflowPolicy,
+    EvaluationDemand, EvaluationRegionId, ExpressionEffects, FunctionEffectDeclaration,
+    FunctionFailureBehavior, FunctionInstanceState, FunctionIntrinsicRowError,
+    FunctionNullBehavior, FunctionVolatility, ObservableEffects, SemanticParameters,
 };
 use std::{
     sync::{
@@ -249,15 +249,7 @@ fn checked_body(call: Arc<HigherOrderCallContract>, may_raise: bool) -> Arc<Lamb
         },
     );
     Arc::new(
-        LambdaBodyContract::try_new(
-            call,
-            1,
-            context,
-            effects,
-            Box::from([i32_type(false), i64_type(false)]),
-            &CompileControl::default(),
-        )
-        .unwrap(),
+        LambdaBodyContract::try_new(call, 1, context, effects, &CompileControl::default()).unwrap(),
     )
 }
 #[derive(Default)]
@@ -270,7 +262,7 @@ enum Mode {
     Drift(Option<KernelFailure>),
     Failure(KernelFailure),
 }
-type Sample = (usize, usize, Vec<i64>, Vec<i64>);
+type Sample = (usize, usize, Vec<i64>);
 
 struct Evaluator {
     contract: Arc<LambdaBodyContract>,
@@ -338,22 +330,16 @@ impl BoundLambdaBodyEvaluator for Evaluator {
                 .iter()
                 .map(|argument| number(*argument, ordinal, row))
                 .collect::<Vec<_>>();
-            let captures = input
-                .captures()
-                .iter()
-                .map(|argument| number(*argument, ordinal, row))
-                .collect::<Vec<_>>();
             self.samples.push((
                 row,
                 input.row_map().parent_row(row).unwrap(),
                 parameters.clone(),
-                captures.clone(),
             ));
             if parameters[0] < 0 {
                 values.push(None);
                 errors.push(RowDataError::new(ordinal, "negative lambda element"));
             } else {
-                values.push(Some(parameters.iter().chain(&captures).sum::<i64>()));
+                values.push(Some(parameters.iter().sum::<i64>()));
             }
             work.step()?;
         }
@@ -386,12 +372,10 @@ impl BoundLambdaBodyEvaluator for Evaluator {
         .map_err(|_| internal("fixture malformed selected output"))
     }
 }
-fn carriers() -> [ArrayRef; 4] {
+fn carriers() -> [ArrayRef; 2] {
     [
         Arc::new(Int64Array::from(vec![99, -2, 77, 4, 88])),
         Arc::new(Int32Array::from(vec![0, 10, 0, 20, 0])),
-        Arc::new(Int32Array::from(vec![0, 100, 0, 200, 0])),
-        Arc::new(Int64Array::from(vec![7])),
     ]
 }
 fn operational() -> KernelFailure {
@@ -399,8 +383,7 @@ fn operational() -> KernelFailure {
 }
 
 #[test]
-fn parent_no_row_error_keeps_complete_child_element_errors_and_exact_sparse_parameter_capture_mapping()
- {
+fn parent_no_row_error_keeps_complete_child_element_errors_and_exact_sparse_parameter_mapping() {
     let owner = Owner::new(EvaluationDemand::Value);
     let call = owner.call();
     assert_eq!(
@@ -421,10 +404,6 @@ fn parent_no_row_error_keeps_complete_child_element_errors_and_exact_sparse_para
         EvaluatedArgument::Column(&columns[0]),
         EvaluatedArgument::Column(&columns[1]),
     ];
-    let captures = [
-        EvaluatedArgument::Column(&columns[2]),
-        EvaluatedArgument::Scalar(&columns[3]),
-    ];
     let outer_rows = [2, 6];
     let parents = [0, 0, 1, 1, 1];
     let rows = [1, 3];
@@ -436,9 +415,7 @@ fn parent_no_row_error_keeps_complete_child_element_errors_and_exact_sparse_para
     )
     .unwrap();
     let selection = Selection::try_sparse(5, &rows).unwrap();
-    let input =
-        LambdaBodyInput::try_new(&body, row_map, selection, &parameters, &captures, &runtime)
-            .unwrap();
+    let input = LambdaBodyInput::try_new(&body, row_map, selection, &parameters, &runtime).unwrap();
     let mut evaluator = Evaluator::new(body.clone());
     let mut invocation = LambdaBodyInvocation::try_bind(&mut evaluator, input).unwrap();
     let output = invocation.run(&runtime).unwrap();
@@ -452,7 +429,7 @@ fn parent_no_row_error_keeps_complete_child_element_errors_and_exact_sparse_para
             .downcast_ref::<Int64Array>()
             .unwrap()
             .value(1),
-        231
+        24
     );
     assert!(output.values().values().is_null(0));
     let required = output.required_parent_error(0).unwrap().unwrap();
@@ -478,10 +455,7 @@ fn parent_no_row_error_keeps_complete_child_element_errors_and_exact_sparse_para
     assert_eq!(evaluator.calls, 1);
     assert_eq!(
         evaluator.samples,
-        [
-            (1, 2, vec![-2, 10], vec![100, 7]),
-            (3, 6, vec![4, 20], vec![200, 7])
-        ]
+        [(1, 2, vec![-2, 10]), (3, 6, vec![4, 20])]
     );
     assert_eq!(owner.refines.load(Ordering::Relaxed), 1);
 }
@@ -491,19 +465,10 @@ fn body_input<'a>(
     selection: Selection<'a>,
     parents: &'a [usize],
     parameters: &'a [EvaluatedArgument<'a>],
-    captures: &'a [EvaluatedArgument<'a>],
 ) -> LambdaBodyInput<'a, 'a> {
     let map = LambdaElementRowMap::try_new(Selection::all(2), parents, &RuntimeControl::default())
         .unwrap();
-    LambdaBodyInput::try_new(
-        body,
-        map,
-        selection,
-        parameters,
-        captures,
-        &RuntimeControl::default(),
-    )
-    .unwrap()
+    LambdaBodyInput::try_new(body, map, selection, parameters, &RuntimeControl::default()).unwrap()
 }
 #[test]
 fn never_failing_body_error_and_successful_nonnull_null_are_internal_but_error_null_is_legal() {
@@ -511,10 +476,6 @@ fn never_failing_body_error_and_successful_nonnull_null_are_internal_but_error_n
     let parameters = [
         EvaluatedArgument::Column(&columns[0]),
         EvaluatedArgument::Column(&columns[1]),
-    ];
-    let captures = [
-        EvaluatedArgument::Column(&columns[2]),
-        EvaluatedArgument::Scalar(&columns[3]),
     ];
     let parents = [0, 0, 1, 1, 1];
     let rows = [1, 3];
@@ -528,7 +489,7 @@ fn never_failing_body_error_and_successful_nonnull_null_are_internal_but_error_n
     ] {
         let owner = Owner::new(EvaluationDemand::Value);
         let body = checked_body(owner.call(), may_raise);
-        let input = body_input(&body, selection, &parents, &parameters, &captures);
+        let input = body_input(&body, selection, &parents, &parameters);
         let mut evaluator = Evaluator::new(body.clone());
         evaluator.mode = mode;
         let mut invocation = LambdaBodyInvocation::try_bind(&mut evaluator, input).unwrap();
@@ -544,7 +505,7 @@ fn never_failing_body_error_and_successful_nonnull_null_are_internal_but_error_n
     }
     let owner = Owner::new(EvaluationDemand::Value);
     let body = checked_body(owner.call(), true);
-    let input = body_input(&body, selection, &parents, &parameters, &captures);
+    let input = body_input(&body, selection, &parents, &parameters);
     let mut evaluator = Evaluator::new(body.clone());
     let output = LambdaBodyInvocation::try_bind(&mut evaluator, input)
         .unwrap()
@@ -562,10 +523,6 @@ fn successful_nullable_null_mints_no_parent_error_and_truth_only_has_exact_boole
         EvaluatedArgument::Column(&columns[0]),
         EvaluatedArgument::Column(&columns[1]),
     ];
-    let captures = [
-        EvaluatedArgument::Column(&columns[2]),
-        EvaluatedArgument::Scalar(&columns[3]),
-    ];
     let parents = [0, 0, 1, 1, 1];
     let rows = [3];
     let selection = Selection::try_sparse(5, &rows).unwrap();
@@ -582,7 +539,7 @@ fn successful_nullable_null_mints_no_parent_error_and_truth_only_has_exact_boole
         argument_types.into_boxed_slice(),
     );
     let body = checked_body(owner.call(), true);
-    let input = body_input(&body, selection, &parents, &parameters, &captures);
+    let input = body_input(&body, selection, &parents, &parameters);
     let mut evaluator = Evaluator::new(body.clone());
     evaluator.mode = Mode::SuccessNull;
     let output = LambdaBodyInvocation::try_bind(&mut evaluator, input)
@@ -596,7 +553,7 @@ fn successful_nullable_null_mints_no_parent_error_and_truth_only_has_exact_boole
     let body = checked_body(owner.call(), true);
     assert_eq!(body.context().demand, EvaluationDemand::TruthOnly);
     assert_eq!(body.result_type().data_type().clone(), DataType::Boolean);
-    let input = body_input(&body, selection, &parents, &parameters, &captures);
+    let input = body_input(&body, selection, &parents, &parameters);
     let mut evaluator = Evaluator::new(body.clone());
     let output = LambdaBodyInvocation::try_bind(&mut evaluator, input)
         .unwrap()
@@ -622,10 +579,6 @@ fn equal_foreign_body_arc_cannot_bind_and_post_callback_contract_drift_is_checke
         EvaluatedArgument::Column(&columns[0]),
         EvaluatedArgument::Column(&columns[1]),
     ];
-    let captures = [
-        EvaluatedArgument::Column(&columns[2]),
-        EvaluatedArgument::Scalar(&columns[3]),
-    ];
     let parents = [0, 0, 1, 1, 1];
     let rows = [3];
     let input = body_input(
@@ -633,7 +586,6 @@ fn equal_foreign_body_arc_cannot_bind_and_post_callback_contract_drift_is_checke
         Selection::try_sparse(5, &rows).unwrap(),
         &parents,
         &parameters,
-        &captures,
     );
     let runtime = RuntimeControl::default();
     let foreign = Arc::new((*body).clone());
@@ -680,10 +632,6 @@ fn zero_selection_skips_callback_and_success_error_cancel_consume_each_frame_onc
         EvaluatedArgument::Column(&columns[0]),
         EvaluatedArgument::Column(&columns[1]),
     ];
-    let captures = [
-        EvaluatedArgument::Column(&columns[2]),
-        EvaluatedArgument::Scalar(&columns[3]),
-    ];
     let parents = [0, 0, 1, 1, 1];
     let runtime = RuntimeControl::default();
     let rows = [];
@@ -692,7 +640,6 @@ fn zero_selection_skips_callback_and_success_error_cancel_consume_each_frame_onc
         Selection::try_sparse(5, &rows).unwrap(),
         &parents,
         &parameters,
-        &captures,
     );
     let mut evaluator = Evaluator::new(body.clone());
     let mut invocation = LambdaBodyInvocation::try_bind(&mut evaluator, empty).unwrap();
@@ -708,7 +655,6 @@ fn zero_selection_skips_callback_and_success_error_cancel_consume_each_frame_onc
         Selection::try_sparse(5, &rows).unwrap(),
         &parents,
         &parameters,
-        &captures,
     );
     for failure in [
         KernelFailure::Cancelled,
@@ -756,40 +702,18 @@ fn invocation_shape_ordered_types_and_selected_nonnull_are_checked_before_callba
         EvaluatedArgument::Column(&columns[0]),
         EvaluatedArgument::Column(&columns[1]),
     ];
-    let captures = [
-        EvaluatedArgument::Column(&columns[2]),
-        EvaluatedArgument::Scalar(&columns[3]),
-    ];
     let parents = [0, 0, 1, 1, 1];
     let runtime = RuntimeControl::default();
     let map = LambdaElementRowMap::try_new(Selection::all(2), &parents, &runtime).unwrap();
     let rows = [1, 3];
     let selection = Selection::try_sparse(5, &rows).unwrap();
-    for (parameters, captures) in [
-        (&parameters[..1], &captures[..]),
-        (&parameters[..], &captures[..1]),
-        (&parameters[..], &[][..]),
-    ] {
-        assert!(matches!(
-            LambdaBodyInput::try_new(&body, map, selection, parameters, captures, &runtime),
-            Err(KernelFailure::InvalidProgram(_))
-        ));
-    }
-    let reversed_params = [parameters[1], parameters[0]];
-    let reversed_captures = [captures[1], captures[0]];
     assert!(matches!(
-        LambdaBodyInput::try_new(&body, map, selection, &reversed_params, &captures, &runtime),
+        LambdaBodyInput::try_new(&body, map, selection, &parameters[..1], &runtime),
         Err(KernelFailure::InvalidProgram(_))
     ));
+    let reversed_params = [parameters[1], parameters[0]];
     assert!(matches!(
-        LambdaBodyInput::try_new(
-            &body,
-            map,
-            selection,
-            &parameters,
-            &reversed_captures,
-            &runtime
-        ),
+        LambdaBodyInput::try_new(&body, map, selection, &reversed_params, &runtime),
         Err(KernelFailure::InvalidProgram(_))
     ));
     let null: ArrayRef = Arc::new(Int64Array::from(vec![
@@ -801,7 +725,7 @@ fn invocation_shape_ordered_types_and_selected_nonnull_are_checked_before_callba
     ]));
     let null_parameters = [EvaluatedArgument::Column(&null), parameters[1]];
     assert!(matches!(
-        LambdaBodyInput::try_new(&body, map, selection, &null_parameters, &captures, &runtime),
+        LambdaBodyInput::try_new(&body, map, selection, &null_parameters, &runtime),
         Err(KernelFailure::InvalidProgram(_))
     ));
     let rows = [3];
@@ -811,20 +735,12 @@ fn invocation_shape_ordered_types_and_selected_nonnull_are_checked_before_callba
             map,
             Selection::try_sparse(5, &rows).unwrap(),
             &null_parameters,
-            &captures,
             &runtime
         )
         .is_ok()
     );
     assert!(matches!(
-        LambdaBodyInput::try_new(
-            &body,
-            map,
-            Selection::all(6),
-            &parameters,
-            &captures,
-            &runtime
-        ),
+        LambdaBodyInput::try_new(&body, map, Selection::all(6), &parameters, &runtime),
         Err(KernelFailure::InvalidProgram(_))
     ));
 }
@@ -843,7 +759,7 @@ fn body_effects(context: ExpressionEffectContext) -> ScopedExpressionEffects {
 }
 
 #[test]
-fn body_context_capture_domain_and_compile_observation_are_exact() {
+fn body_context_and_compile_control_are_exact() {
     let owner = Owner::new(EvaluationDemand::Value);
     let call = owner.call();
     let exact = context(&call);
@@ -870,75 +786,34 @@ fn body_context_capture_domain_and_compile_observation_are_exact() {
                 1,
                 context,
                 effects,
-                Box::new([]),
                 &CompileControl::default()
             ),
             Err(KernelFailure::InvalidProgram(_))
         ));
     }
-    assert!(
-        FunctionValueType::try_with_logical_type(
-            DataType::Int64,
-            false,
-            novarocks_scalar_types::ValueLogicalType::LargeInt
-        )
-        .is_err()
-    );
-    let different_domain = FunctionValueType::try_with_logical_type(
-        DataType::FixedSizeBinary(16),
-        false,
-        novarocks_scalar_types::ValueLogicalType::LargeInt,
-    )
-    .unwrap();
-    let body = LambdaBodyContract::try_new(
+    LambdaBodyContract::try_new(
         call.clone(),
         1,
         exact,
         body_effects(exact),
-        Box::from([different_domain.clone()]),
         &CompileControl::default(),
     )
     .unwrap();
-    assert!(body.capture_types()[0].same_semantics(&different_domain));
-    let capture_count = 4097;
-    let wide_body = LambdaBodyContract::try_new(
-        call.clone(),
-        1,
-        exact,
-        body_effects(exact),
-        vec![i64_type(false); capture_count].into_boxed_slice(),
-        &CompileControl::default(),
-    )
-    .unwrap();
-    assert_eq!(wide_body.capture_types().len(), capture_count);
     for failure in [
         CompileControlError::Cancelled,
         CompileControlError::DeadlineExceeded,
         CompileControlError::ResourceExhausted,
     ] {
-        for positive_only in [false, true] {
-            let control = CompileControl {
-                failure: Some(failure.clone()),
-                positive_only,
-                work: Mutex::default(),
-            };
-            let error = LambdaBodyContract::try_new(
-                call.clone(),
-                1,
-                exact,
-                body_effects(exact),
-                vec![i64_type(false); 300].into_boxed_slice(),
-                &control,
-            )
-            .unwrap_err();
-            assert_eq!(error, compile_failure(failure.clone()));
-            let work = control.work.lock().unwrap();
-            if positive_only {
-                assert!(work.contains(&256));
-            } else {
-                assert_eq!(*work, [0]);
-            }
-        }
+        let control = CompileControl {
+            failure: Some(failure.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            LambdaBodyContract::try_new(call.clone(), 1, exact, body_effects(exact), &control)
+                .unwrap_err(),
+            compile_failure(failure)
+        );
+        assert_eq!(*control.work.lock().unwrap(), [0]);
     }
     assert_eq!(owner.refines.load(Ordering::Relaxed), 1);
 }
@@ -1020,19 +895,13 @@ fn higher_order_entry_control_precedes_wrong_kind_or_non_higher_order_rejection(
 fn full_selected_arguments_and_private_body_work_stop_at_positive_quantum_without_replay() {
     let owner = Owner::new(EvaluationDemand::Value);
     let body = checked_body(owner.call(), true);
-    let columns: [ArrayRef; 4] = [
+    let columns: [ArrayRef; 2] = [
         Arc::new(Int64Array::from(vec![1; 300])),
         Arc::new(Int32Array::from(vec![2; 300])),
-        Arc::new(Int32Array::from(vec![3; 300])),
-        Arc::new(Int64Array::from(vec![4])),
     ];
     let parameters = [
         EvaluatedArgument::Column(&columns[0]),
         EvaluatedArgument::Column(&columns[1]),
-    ];
-    let captures = [
-        EvaluatedArgument::Column(&columns[2]),
-        EvaluatedArgument::Scalar(&columns[3]),
     ];
     let parents = vec![0; 300];
     let map = LambdaElementRowMap::try_new(Selection::all(1), &parents, &RuntimeControl::default())
@@ -1049,8 +918,7 @@ fn full_selected_arguments_and_private_body_work_stop_at_positive_quantum_withou
             work: Mutex::default(),
         };
         assert_eq!(
-            LambdaBodyInput::try_new(&body, map, selection, &parameters, &captures, &control)
-                .unwrap_err(),
+            LambdaBodyInput::try_new(&body, map, selection, &parameters, &control).unwrap_err(),
             failure
         );
         assert!(control.work.lock().unwrap().contains(&256));
@@ -1060,7 +928,6 @@ fn full_selected_arguments_and_private_body_work_stop_at_positive_quantum_withou
             map,
             selection,
             &parameters,
-            &captures,
             &RuntimeControl::default(),
         )
         .unwrap();
@@ -1085,7 +952,6 @@ fn full_selected_arguments_and_private_body_work_stop_at_positive_quantum_withou
         map,
         selection,
         &parameters,
-        &captures,
         &RuntimeControl::default(),
     )
     .unwrap();
@@ -1099,26 +965,20 @@ fn full_selected_arguments_and_private_body_work_stop_at_positive_quantum_withou
         .downcast_ref::<Int64Array>()
         .unwrap();
     assert_eq!(values.len(), 300);
-    assert!(values.values().iter().all(|value| *value == 10));
+    assert!(values.values().iter().all(|value| *value == 3));
 }
 
 #[test]
 fn required_error_bridge_maps_nonzero_compact_element_and_parent_ordinals() {
     let owner = Owner::new(EvaluationDemand::Value);
     let body = checked_body(owner.call(), true);
-    let columns: [ArrayRef; 4] = [
+    let columns: [ArrayRef; 2] = [
         Arc::new(Int64Array::from(vec![99, 2, 99, -3])),
         Arc::new(Int32Array::from(vec![0, 10, 0, 20])),
-        Arc::new(Int32Array::from(vec![0, 100, 0, 200])),
-        Arc::new(Int64Array::from(vec![7])),
     ];
     let parameters = [
         EvaluatedArgument::Column(&columns[0]),
         EvaluatedArgument::Column(&columns[1]),
-    ];
-    let captures = [
-        EvaluatedArgument::Column(&columns[2]),
-        EvaluatedArgument::Scalar(&columns[3]),
     ];
     let outer_rows = [2, 7];
     let parents = [0, 0, 1, 1];
@@ -1127,8 +987,7 @@ fn required_error_bridge_maps_nonzero_compact_element_and_parent_ordinals() {
     let selection = Selection::try_sparse(4, &elements).unwrap();
     let runtime = RuntimeControl::default();
     let map = LambdaElementRowMap::try_new(outer, &parents, &runtime).unwrap();
-    let input =
-        LambdaBodyInput::try_new(&body, map, selection, &parameters, &captures, &runtime).unwrap();
+    let input = LambdaBodyInput::try_new(&body, map, selection, &parameters, &runtime).unwrap();
     let mut evaluator = Evaluator::new(body.clone());
     let mut frame = LambdaBodyInvocation::try_bind(&mut evaluator, input).unwrap();
     let output = frame.run(&runtime).unwrap();
@@ -1141,7 +1000,7 @@ fn required_error_bridge_maps_nonzero_compact_element_and_parent_ordinals() {
     assert_eq!(required.outer_selection(), outer);
     assert_eq!(required.error().message(), "negative lambda element");
     assert!(output.required_parent_error(1).unwrap().is_none());
-    assert_eq!(evaluator.samples[1], (3, 7, vec![-3, 20], vec![200, 7]));
+    assert_eq!(evaluator.samples[1], (3, 7, vec![-3, 20]));
 }
 
 // Only the returned outer borrow can escape this function. The expansion's
@@ -1154,27 +1013,20 @@ fn expanded_error_rebound_to_outer<'outer>(
 ) -> Result<RequiredLambdaBodyError<'outer>, KernelFailure> {
     let local_outer_rows = source_outer.iter().collect::<Vec<_>>();
     let local_outer = Selection::try_sparse(source_outer.batch_rows(), &local_outer_rows).unwrap();
-    let columns: [ArrayRef; 4] = [
+    let columns: [ArrayRef; 2] = [
         Arc::new(Int64Array::from(vec![2, -3])),
         Arc::new(Int32Array::from(vec![10, 20])),
-        Arc::new(Int32Array::from(vec![100, 200])),
-        Arc::new(Int64Array::from(vec![7])),
     ];
     let parameters = [
         EvaluatedArgument::Column(&columns[0]),
         EvaluatedArgument::Column(&columns[1]),
-    ];
-    let captures = [
-        EvaluatedArgument::Column(&columns[2]),
-        EvaluatedArgument::Scalar(&columns[3]),
     ];
     let parents = [0, source_outer.len() - 1];
     let elements = [0, 1];
     let selection = Selection::try_sparse(2, &elements).unwrap();
     let runtime = RuntimeControl::default();
     let map = LambdaElementRowMap::try_new(local_outer, &parents, &runtime).unwrap();
-    let input =
-        LambdaBodyInput::try_new(body, map, selection, &parameters, &captures, &runtime).unwrap();
+    let input = LambdaBodyInput::try_new(body, map, selection, &parameters, &runtime).unwrap();
     let mut evaluator = Evaluator::new(body.clone());
     let mut frame = LambdaBodyInvocation::try_bind(&mut evaluator, input).unwrap();
     let output = frame.run(&runtime).unwrap();

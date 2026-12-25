@@ -30,7 +30,13 @@ use std::sync::{Arc, LazyLock};
 fn request(sql: &str, intent: SqlCompileIntent, version_byte: u8) -> SqlFinalPlanCompileRequest {
     static INSTALLATION: LazyLock<Arc<novarocks_functions::PureEngineFunctionCatalog>> =
         LazyLock::new(|| installed![Numeric, Value, Aggregate]);
-    display_request(Arc::clone(&INSTALLATION), sql, intent, version_byte)
+    display_request(
+        Arc::clone(&INSTALLATION),
+        sql,
+        intent,
+        version_byte,
+        SqlCompileControl::unbounded(),
+    )
 }
 
 fn completed(intent: SqlCompileIntent, version_byte: u8) -> SqlCompletedPlan {

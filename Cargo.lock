@@ -3569,6 +3569,7 @@ dependencies = [
  "parquet",
  "prometheus",
  "prost 0.13.5",
+ "recursive",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3742,6 +3743,7 @@ dependencies = [
  "novarocks-system-functions",
  "novarocks-temporal-functions",
  "novarocks-value-functions",
+ "recursive",
 ]
 
 [[package]]
@@ -3754,6 +3756,7 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-function-types",
  "novarocks-scalar-types",
+ "recursive",
 ]
 
 [[package]]
@@ -3840,6 +3843,7 @@ dependencies = [
  "novarocks-value-arrays",
  "num-bigint 0.5.1",
  "num-traits",
+ "recursive",
  "regex",
  "ryu",
  "serde",
@@ -4205,6 +4209,7 @@ dependencies = [
  "novarocks-function-types",
  "novarocks-result-types",
  "novarocks-scalar-types",
+ "recursive",
 ]
 
 [[package]]

@@ -152,7 +152,7 @@ impl SqlAnalyzedQuery {
                 };
                 return work.finish_result(Ok(absorption), SqlCompileError::from);
             }
-            let expression = scalar::materialize(&arena, conjunct);
+            let expression = scalar::materialize(&arena, conjunct, control)?;
             if !is_true_literal(&arena, conjunct, control)? {
                 scan.predicates.push(expression);
             }

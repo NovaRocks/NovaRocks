@@ -49,8 +49,10 @@ use arrow::array::{Array, ArrayRef, RecordBatch, StructArray, UInt64Array, make_
 use arrow::buffer::NullBuffer;
 use arrow::compute::{CastOptions, cast, cast_with_options};
 use arrow::datatypes::{DataType, Field, FieldRef, Schema as ArrowSchema, SchemaRef, TimeUnit};
-use novarocks_connector_types::ConnectorError;
+use novarocks_connector_types::{ConnectorError, ConnectorValueType, TupleDomain};
+use novarocks_fs::ParquetLeafPredicate;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
+use parquet::schema::types::SchemaDescriptor;
 
 use crate::default_value::{
     ICEBERG_INITIAL_DEFAULT_META_KEY, literal_to_constant_array, materialize_initial_default,
@@ -344,6 +346,36 @@ struct BoundPhysicalRoot {
     adaptation: FieldAdaptation,
 }
 
+/// The leaf of a root that is itself a plain, non-repeated value.
+pub(crate) fn primitive_root_leaf(parquet: &SchemaDescriptor, root: usize) -> Option<usize> {
+    let field = parquet.root_schema().get_fields().get(root)?;
+    if !field.is_primitive() {
+        return None;
+    }
+    (0..parquet.num_columns()).find(|&leaf| {
+        parquet.get_column_root_idx(leaf) == root && parquet.column(leaf).max_rep_level() == 0
+    })
+}
+
+/// Types whose Parquet statistics bound their values in this engine's order.
+const fn has_ordered_statistics(value_type: ConnectorValueType) -> bool {
+    matches!(
+        value_type,
+        ConnectorValueType::Boolean
+            | ConnectorValueType::TinyInt
+            | ConnectorValueType::SmallInt
+            | ConnectorValueType::Integer
+            | ConnectorValueType::BigInt
+            | ConnectorValueType::Date
+            | ConnectorValueType::TimeMicros
+            | ConnectorValueType::TimestampMillis
+            | ConnectorValueType::TimestampMicros
+            | ConnectorValueType::TimestampTzMicros
+            | ConnectorValueType::TimestampNanos
+            | ConnectorValueType::TimestampTzNanos
+    )
+}
+
 impl IcebergSchemaBinding {
     pub fn columns(&self) -> &[IcebergBoundColumn] {
         &self.columns
@@ -388,6 +420,40 @@ impl IcebergSchemaBinding {
                 }
                 let slot = self.physical[base_field_id].slot;
                 Some(self.root_projection[slot])
+            })
+            .collect()
+    }
+
+    /// The conditions this file's own statistics can answer, by Parquet leaf.
+    ///
+    /// Only a column whose values are the stored ones qualifies. Partition
+    /// constants, defaults and typed nulls have no leaf here. A stored
+    /// row-lineage column has one, but a null in it reads as an inherited
+    /// value that its statistics do not describe. Whatever is left out stays
+    /// with the per-row check.
+    pub(super) fn leaf_predicates(
+        &self,
+        predicate: &TupleDomain<IcebergColumnHandle>,
+        parquet: &SchemaDescriptor,
+    ) -> Vec<ParquetLeafPredicate> {
+        let domains = predicate.domains().into_iter().flatten();
+        domains
+            .filter(|(_, domain)| has_ordered_statistics(domain.value_type()))
+            .filter_map(|(column, domain)| {
+                let bound = self.columns.iter().find(|bound| bound.handle == *column)?;
+                let IcebergColumnSource::Physical {
+                    base_field_id,
+                    dereference,
+                } = &bound.source
+                else {
+                    return None;
+                };
+                if !dereference.is_empty() {
+                    return None;
+                }
+                let root = self.root_projection[self.physical[base_field_id].slot];
+                let leaf = primitive_root_leaf(parquet, root)?;
+                Some(ParquetLeafPredicate::new(leaf, domain.clone()))
             })
             .collect()
     }
@@ -609,7 +675,20 @@ pub struct IcebergSchemaBindingRequest<'a> {
 pub fn bind_scan_columns(
     request: IcebergSchemaBindingRequest<'_>,
 ) -> Result<IcebergSchemaBinding, ConnectorError> {
+    #[cfg(test)]
+    SCAN_COLUMN_BINDINGS.with(|bindings| bindings.set(bindings.get() + 1));
     bind_columns(request, FieldAdaptation::bind)
+}
+
+#[cfg(test)]
+thread_local! {
+    static SCAN_COLUMN_BINDINGS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How often this thread bound a scan's columns since the last call.
+#[cfg(test)]
+pub(super) fn take_scan_column_bindings() -> usize {
+    SCAN_COLUMN_BINDINGS.take()
 }
 
 /// Bind the layout negotiated by an opened data reader.

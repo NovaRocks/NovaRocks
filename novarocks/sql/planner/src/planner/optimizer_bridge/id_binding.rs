@@ -17,8 +17,11 @@
 
 use std::collections::HashSet;
 
+use novarocks_scalar_types::PureCompileControl;
+
 use crate::analysis::{ExprKind, SortItem, TypedExpr};
 use crate::column_id::ColumnId;
+use crate::compiler::SqlCompileError;
 use crate::optimizer::operator::{
     ChangeEventExpandOp, GenerateSeriesOp, Operator, PhysicalDistributionOp,
     PhysicalHashAggregateOp, PhysicalHashJoinOp, PhysicalNestLoopJoinOp, ProjectOp, RepeatOp,
@@ -32,7 +35,10 @@ use crate::planner::optimizer_bridge::scalar::{
     materialize_sort_keys, materialize_window_exprs,
 };
 
-pub(crate) fn verify_optimized_tree_id_binding(plan: &OptimizedOperatorNode) -> Result<(), String> {
+pub(crate) fn verify_optimized_tree_id_binding(
+    plan: &OptimizedOperatorNode,
+    control: &dyn PureCompileControl,
+) -> Result<(), SqlCompileError> {
     let scalars = plan
         .execution_props
         .scalar_arena
@@ -41,17 +47,18 @@ pub(crate) fn verify_optimized_tree_id_binding(plan: &OptimizedOperatorNode) -> 
             "OptimizedOperatorNode missing scalar arena for optimizer id binding verification"
                 .to_string()
         })?;
-    verify_node(plan, scalars).map(|_| ())
+    verify_node(plan, scalars, control).map(|_| ())
 }
 
 fn verify_node(
     node: &OptimizedOperatorNode,
     scalars: &ScalarArena,
-) -> Result<HashSet<ColumnId>, String> {
+    control: &dyn PureCompileControl,
+) -> Result<HashSet<ColumnId>, SqlCompileError> {
     let child_outputs = node
         .children
         .iter()
-        .map(|child| verify_node(child, scalars))
+        .map(|child| verify_node(child, scalars, control))
         .collect::<Result<Vec<_>, _>>()?;
 
     let derived = match &node.op {
@@ -63,13 +70,13 @@ fn verify_node(
             let empty = HashSet::new();
             for row in &op.rows {
                 for expr in row {
-                    let expr = materialize(scalars, *expr);
+                    let expr = materialize(scalars, *expr, control)?;
                     verify_expr(&expr, &empty, "PhysicalValues row")?;
                 }
             }
             Ok(output_ids(op.columns.iter().map(|c| c.column_id)))
         }
-        Operator::PhysicalGenerateSeries(op) => verify_generate_series(op),
+        Operator::PhysicalGenerateSeries(op) => Ok(verify_generate_series(op)?),
         Operator::PhysicalCTEConsume(op) => {
             op.validate_mapping()?;
             for producer_id in &op.producer_column_ids {
@@ -80,15 +87,16 @@ fn verify_node(
 
         Operator::PhysicalFilter(op) => {
             let input = only_child(&child_outputs, "PhysicalFilter")?;
-            let predicate = materialize(scalars, op.predicate);
+            let predicate = materialize(scalars, op.predicate, control)?;
             verify_expr(&predicate, input, "PhysicalFilter predicate")?;
             Ok(input.clone())
         }
         Operator::PhysicalSort(op) => {
             let input = only_child(&child_outputs, "PhysicalSort")?;
-            let items = materialize_sort_keys(scalars, &op.items);
+            let items = materialize_sort_keys(scalars, &op.items, control)?;
             verify_sort_items(&items, input, "PhysicalSort item")?;
-            let analytic_partition_exprs = materialize_exprs(scalars, &op.analytic_partition_exprs);
+            let analytic_partition_exprs =
+                materialize_exprs(scalars, &op.analytic_partition_exprs, control)?;
             for expr in &analytic_partition_exprs {
                 verify_expr(expr, input, "PhysicalSort analytic partition")?;
             }
@@ -96,7 +104,7 @@ fn verify_node(
         }
         Operator::PhysicalTopN(op) => {
             let input = only_child(&child_outputs, "PhysicalTopN")?;
-            let items = materialize_sort_keys(scalars, &op.items);
+            let items = materialize_sort_keys(scalars, &op.items, control)?;
             verify_sort_items(&items, input, "PhysicalTopN item")?;
             Ok(input.clone())
         }
@@ -110,19 +118,29 @@ fn verify_node(
             Ok(input.clone())
         }
 
-        Operator::PhysicalProject(op) => verify_project(op, &child_outputs, scalars),
-        Operator::PhysicalHashAggregate(op) => verify_hash_aggregate(op, &child_outputs, scalars),
-        Operator::PhysicalWindow(op) => verify_window(op, &child_outputs, scalars),
-        Operator::PhysicalHashJoin(op) => verify_hash_join(op, &child_outputs, scalars),
-        Operator::PhysicalNestLoopJoin(op) => verify_nested_loop_join(op, &child_outputs, scalars),
-        Operator::PhysicalTableFunction(op) => verify_table_function(op, &child_outputs, scalars),
-        Operator::PhysicalRepeat(op) => verify_repeat(op, &child_outputs),
+        Operator::PhysicalProject(op) => verify_project(op, &child_outputs, scalars, control),
+        Operator::PhysicalHashAggregate(op) => {
+            verify_hash_aggregate(op, &child_outputs, scalars, control)
+        }
+        Operator::PhysicalWindow(op) => verify_window(op, &child_outputs, scalars, control),
+        Operator::PhysicalHashJoin(op) => verify_hash_join(op, &child_outputs, scalars, control),
+        Operator::PhysicalNestLoopJoin(op) => {
+            verify_nested_loop_join(op, &child_outputs, scalars, control)
+        }
+        Operator::PhysicalTableFunction(op) => {
+            verify_table_function(op, &child_outputs, scalars, control)
+        }
+        Operator::PhysicalRepeat(op) => Ok(verify_repeat(op, &child_outputs)?),
         Operator::PhysicalPersistentGroupingHash(op) => {
             let [child] = child_outputs.as_slice() else {
-                return Err("PersistentGroupingHash requires one input".to_string());
+                return Err("PersistentGroupingHash requires one input"
+                    .to_string()
+                    .into());
             };
             if op.key_columns.iter().any(|column| !child.contains(column)) {
-                return Err("PersistentGroupingHash input key is absent".to_string());
+                return Err("PersistentGroupingHash input key is absent"
+                    .to_string()
+                    .into());
             }
             for column in &op.output_columns {
                 verify_output_id(column.column_id, "PersistentGroupingHash output")?;
@@ -133,7 +151,9 @@ fn verify_node(
         }
         Operator::PhysicalContentApply(op) => {
             if child_outputs.len() != 2 {
-                return Err("PhysicalContentApply requires two inputs".to_string());
+                return Err("PhysicalContentApply requires two inputs"
+                    .to_string()
+                    .into());
             }
             let outputs = output_ids(op.output_columns.iter().map(|column| column.column_id));
             for column in &op.output_columns {
@@ -142,7 +162,7 @@ fn verify_node(
             Ok(outputs)
         }
         Operator::PhysicalChangeEventExpand(op) => {
-            verify_change_event_expand(op, &child_outputs, scalars)
+            verify_change_event_expand(op, &child_outputs, scalars, control)
         }
 
         Operator::PhysicalUnion(op) => {
@@ -169,7 +189,8 @@ fn verify_node(
                         "PhysicalCTEProduce output arity mismatch: child has {}, declared has {}",
                         child.output_columns.len(),
                         op.output_columns.len()
-                    ));
+                    )
+                    .into());
                 }
                 for (idx, (child_col, declared_col)) in child
                     .output_columns
@@ -181,7 +202,7 @@ fn verify_node(
                         return Err(format!(
                             "PhysicalCTEProduce output ColumnId mismatch at index {}: child={}, declared={}",
                             idx, child_col.column_id, declared_col.column_id
-                        ));
+                        ).into());
                     }
                 }
             }
@@ -196,14 +217,16 @@ fn verify_node(
                 return Err(format!(
                     "PhysicalCTEAnchor expected 2 children, got {}",
                     child_outputs.len()
-                ));
+                )
+                .into());
             }
             Ok(child_outputs[1].clone())
         }
         other => Err(format!(
             "non-physical operator reached optimizer id binding verifier: {:?}",
             other
-        )),
+        )
+        .into()),
     }?;
     let declared = if uses_declared_node_outputs(&node.op) {
         declared_node_output_ids(node)?
@@ -221,9 +244,10 @@ fn verify_project(
     op: &ProjectOp,
     child_outputs: &[HashSet<ColumnId>],
     scalars: &ScalarArena,
-) -> Result<HashSet<ColumnId>, String> {
+    control: &dyn PureCompileControl,
+) -> Result<HashSet<ColumnId>, SqlCompileError> {
     let input = only_child(child_outputs, "PhysicalProject")?;
-    let items = materialize_project_items(scalars, &op.items);
+    let items = materialize_project_items(scalars, &op.items, control)?;
     for item in &items {
         verify_expr(&item.expr, input, "PhysicalProject item")?;
         verify_output_id(item.output_column_id, "PhysicalProject output")?;
@@ -235,9 +259,10 @@ fn verify_hash_aggregate(
     op: &PhysicalHashAggregateOp,
     child_outputs: &[HashSet<ColumnId>],
     scalars: &ScalarArena,
-) -> Result<HashSet<ColumnId>, String> {
+    control: &dyn PureCompileControl,
+) -> Result<HashSet<ColumnId>, SqlCompileError> {
     let input = only_child(child_outputs, "PhysicalHashAggregate")?;
-    let group_by = materialize_exprs(scalars, &op.group_by);
+    let group_by = materialize_exprs(scalars, &op.group_by, control)?;
     for expr in &group_by {
         verify_expr(expr, input, "PhysicalHashAggregate group-by")?;
     }
@@ -247,7 +272,8 @@ fn verify_hash_aggregate(
     op.output_layout
         .validate_visible_outputs(&op.output_columns)
         .map_err(|err| format!("PhysicalHashAggregate visible outputs contract: {err}"))?;
-    let aggregates = materialize_aggregate_calls(scalars, &op.aggregates, &op.output_layout);
+    let aggregates =
+        materialize_aggregate_calls(scalars, &op.aggregates, &op.output_layout, control)?;
     for (idx, aggregate) in aggregates.iter().enumerate() {
         if let Some(state) = op.state_inputs[idx] {
             verify_input_id(state, input, "PhysicalHashAggregate state")?;
@@ -303,9 +329,11 @@ fn verify_window(
     op: &WindowOp,
     child_outputs: &[HashSet<ColumnId>],
     scalars: &ScalarArena,
-) -> Result<HashSet<ColumnId>, String> {
+    control: &dyn PureCompileControl,
+) -> Result<HashSet<ColumnId>, SqlCompileError> {
     let input = only_child(child_outputs, "PhysicalWindow")?;
-    let window_exprs = materialize_window_exprs(scalars, &op.window_exprs, &op.output_columns);
+    let window_exprs =
+        materialize_window_exprs(scalars, &op.window_exprs, &op.output_columns, control)?;
     for window in &window_exprs {
         for arg in &window.args {
             verify_expr(arg, input, "PhysicalWindow arg")?;
@@ -323,7 +351,8 @@ fn verify_hash_join(
     op: &PhysicalHashJoinOp,
     child_outputs: &[HashSet<ColumnId>],
     scalars: &ScalarArena,
-) -> Result<HashSet<ColumnId>, String> {
+    control: &dyn PureCompileControl,
+) -> Result<HashSet<ColumnId>, SqlCompileError> {
     let (left, right) = two_children(child_outputs, "PhysicalHashJoin")?;
     for eq in op
         .condition
@@ -331,42 +360,48 @@ fn verify_hash_join(
         .iter()
         .chain(op.condition.scope_keys().into_iter().flatten())
     {
-        let left_key = materialize(scalars, eq.left);
-        let right_key = materialize(scalars, eq.right);
+        let left_key = materialize(scalars, eq.left, control)?;
+        let right_key = materialize(scalars, eq.right, control)?;
         verify_expr(&left_key, left, "PhysicalHashJoin left key")?;
         verify_expr(&right_key, right, "PhysicalHashJoin right key")?;
     }
     if let Some(condition) = op.condition.residual() {
-        let condition = materialize(scalars, *condition);
+        let condition = materialize(scalars, *condition, control)?;
         verify_expr(
             &condition,
             &union_ids(left, right),
             "PhysicalHashJoin other condition",
         )?;
     }
-    verify_join_output(op.join_type, left, right, "PhysicalHashJoin mark output")
+    Ok(verify_join_output(
+        op.join_type,
+        left,
+        right,
+        "PhysicalHashJoin mark output",
+    )?)
 }
 
 fn verify_nested_loop_join(
     op: &PhysicalNestLoopJoinOp,
     child_outputs: &[HashSet<ColumnId>],
     scalars: &ScalarArena,
-) -> Result<HashSet<ColumnId>, String> {
+    control: &dyn PureCompileControl,
+) -> Result<HashSet<ColumnId>, SqlCompileError> {
     let (left, right) = two_children(child_outputs, "PhysicalNestLoopJoin")?;
     if let Some(condition) = &op.condition {
-        let condition = materialize(scalars, *condition);
+        let condition = materialize(scalars, *condition, control)?;
         verify_expr(
             &condition,
             &union_ids(left, right),
             "PhysicalNestLoopJoin condition",
         )?;
     }
-    verify_join_output(
+    Ok(verify_join_output(
         op.join_type,
         left,
         right,
         "PhysicalNestLoopJoin mark output",
-    )
+    )?)
 }
 
 fn verify_join_output(
@@ -391,9 +426,10 @@ fn verify_table_function(
     op: &TableFunctionOp,
     child_outputs: &[HashSet<ColumnId>],
     scalars: &ScalarArena,
-) -> Result<HashSet<ColumnId>, String> {
+    control: &dyn PureCompileControl,
+) -> Result<HashSet<ColumnId>, SqlCompileError> {
     let input = only_child(child_outputs, "PhysicalTableFunction")?;
-    let args = materialize_exprs(scalars, &op.args);
+    let args = materialize_exprs(scalars, &op.args, control)?;
     for arg in &args {
         verify_expr(arg, input, "PhysicalTableFunction arg")?;
     }
@@ -436,7 +472,8 @@ fn verify_change_event_expand(
     op: &ChangeEventExpandOp,
     child_outputs: &[HashSet<ColumnId>],
     scalars: &ScalarArena,
-) -> Result<HashSet<ColumnId>, String> {
+    control: &dyn PureCompileControl,
+) -> Result<HashSet<ColumnId>, SqlCompileError> {
     let input = only_child(child_outputs, "PhysicalChangeEventExpand")?;
     let outputs = output_ids(op.output_columns.iter().map(|c| c.column_id));
     verify_declared_output_id(
@@ -446,7 +483,7 @@ fn verify_change_event_expand(
     )?;
     for event in &op.events {
         if let Some(predicate) = event.predicate {
-            let predicate = materialize(scalars, predicate);
+            let predicate = materialize(scalars, predicate, control)?;
             verify_expr(&predicate, input, "PhysicalChangeEventExpand predicate")?;
         }
         for assignment in &event.assignments {
@@ -456,7 +493,7 @@ fn verify_change_event_expand(
                 "PhysicalChangeEventExpand assignment output",
             )?;
             if let Some(expr) = assignment.expr {
-                let expr = materialize(scalars, expr);
+                let expr = materialize(scalars, expr, control)?;
                 verify_expr(&expr, input, "PhysicalChangeEventExpand assignment")?;
             }
         }
@@ -481,6 +518,7 @@ fn verify_distribution(
     Ok(())
 }
 
+#[recursive::recursive]
 fn verify_expr(expr: &TypedExpr, input: &HashSet<ColumnId>, context: &str) -> Result<(), String> {
     match &expr.kind {
         ExprKind::ColumnRef {
@@ -880,9 +918,11 @@ mod tests {
             output_id,
         );
 
-        let err = verify_optimized_tree_id_binding(&plan).expect_err("missing ColumnId must fail");
+        let err =
+            verify_optimized_tree_id_binding(&plan, crate::optimizer::test_optimizer_control())
+                .expect_err("missing ColumnId must fail");
         assert!(
-            err.contains("not produced by child scope"),
+            err.to_string().contains("not produced by child scope"),
             "unexpected err={err}"
         );
     }
@@ -896,13 +936,18 @@ mod tests {
         });
         attach_scalar_arena(&mut plan, Arc::new(ScalarArena::new()));
 
-        let err = verify_optimized_tree_id_binding(&plan).expect_err("logical op must fail");
+        let err =
+            verify_optimized_tree_id_binding(&plan, crate::optimizer::test_optimizer_control())
+                .expect_err("logical op must fail");
         assert!(
-            err.contains("optimizer id binding verifier"),
+            err.to_string().contains("optimizer id binding verifier"),
             "unexpected err={err}"
         );
         let stale_label = ["codegen", "id", "verifier"].join(" ");
-        assert!(!err.contains(&stale_label), "unexpected err={err}");
+        assert!(
+            !err.to_string().contains(&stale_label),
+            "unexpected err={err}"
+        );
     }
 
     #[test]
@@ -922,7 +967,7 @@ mod tests {
             project_output_id,
         );
 
-        verify_optimized_tree_id_binding(&plan)
+        verify_optimized_tree_id_binding(&plan, crate::optimizer::test_optimizer_control())
             .expect("project should bind aggregate call output id");
     }
 
@@ -980,7 +1025,7 @@ mod tests {
             project_output_id,
         );
 
-        verify_optimized_tree_id_binding(&plan)
+        verify_optimized_tree_id_binding(&plan, crate::optimizer::test_optimizer_control())
             .expect("project should bind hidden group layout output id");
     }
 
@@ -999,7 +1044,7 @@ mod tests {
             project_output_id,
         );
 
-        verify_optimized_tree_id_binding(&plan)
+        verify_optimized_tree_id_binding(&plan, crate::optimizer::test_optimizer_control())
             .expect("project should bind Repeat grouping output id");
     }
 
@@ -1054,7 +1099,7 @@ mod tests {
         };
         attach_scalar_arena(&mut aggregate, Arc::new(scalars));
 
-        verify_optimized_tree_id_binding(&aggregate)
+        verify_optimized_tree_id_binding(&aggregate, crate::optimizer::test_optimizer_control())
             .expect("distribution must preserve Repeat grouping output id for aggregate grouping");
     }
 
@@ -1079,10 +1124,12 @@ mod tests {
         };
         attach_scalar_arena(&mut plan, Arc::new(ScalarArena::new()));
 
-        let err = verify_optimized_tree_id_binding(&plan)
-            .expect_err("CTEConsume arity mismatch must fail");
+        let err =
+            verify_optimized_tree_id_binding(&plan, crate::optimizer::test_optimizer_control())
+                .expect_err("CTEConsume arity mismatch must fail");
         assert!(
-            err.contains("CTEConsume output/producers arity mismatch for cte_id=9"),
+            err.to_string()
+                .contains("CTEConsume output/producers arity mismatch for cte_id=9"),
             "unexpected err={err}"
         );
     }

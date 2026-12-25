@@ -74,6 +74,7 @@ fn registration_work_error(error: WorkError) -> ConnectorError {
         }
         WorkError::Cancelled(
             CancellationReason::DeadlineExceeded
+            | CancellationReason::PlanningTimeExceeded { .. }
             | CancellationReason::CoordinatorDrainDeadlineExceeded,
         ) => ConnectorErrorKind::DeadlineExceeded,
         WorkError::Cancelled(_) | WorkError::Closed | WorkError::Released => {

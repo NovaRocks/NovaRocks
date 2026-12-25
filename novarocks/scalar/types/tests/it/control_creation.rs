@@ -26,9 +26,6 @@ use std::{
 
 struct Definitions(Vec<u32>);
 impl ExpressionDefinitionMembership<u32> for Definitions {
-    fn definition_count(&self) -> usize {
-        self.0.len()
-    }
     fn contains_definition(&self, definition: u32) -> bool {
         self.0.get(definition as usize) == Some(&definition)
     }
@@ -229,7 +226,7 @@ fn each_single_scope_request_preserves_the_original_host_refusal() {
     }
 }
 #[test]
-fn original_control_prefix_and_source_header_still_precede_creation() {
+fn original_control_prefix_still_precedes_creation() {
     let requests = Arc::new(Mutex::new(Vec::new()));
     let (mut scope, _) = Scope::new(requests.clone(), None);
     let control = Control::default();
@@ -253,23 +250,4 @@ fn original_control_prefix_and_source_header_still_precede_creation() {
             assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
         }
     }
-    let requests = Arc::new(Mutex::new(Vec::new()));
-    let (mut scope, _) = Scope::new(requests.clone(), Some(0));
-    let control = Control::default();
-    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
-    let (regions, uses, _) = inputs();
-    let definitions = Definitions((0..=MAX_CONTROL_DEFINITIONS as u32).collect());
-    assert!(matches!(
-        ExpressionControlFlow::try_new_with_single_creator_in(
-            regions,
-            uses,
-            &definitions,
-            &mut scope,
-            &mut work
-        ),
-        Err(ExpressionControlCreationFailure::Owner(
-            ExpressionControlFlowError::TooManyItems
-        ))
-    ));
-    assert!(requests.lock().unwrap().is_empty());
 }

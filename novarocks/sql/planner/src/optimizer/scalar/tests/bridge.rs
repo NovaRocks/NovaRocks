@@ -175,7 +175,7 @@ fn materialize_preserves_column_ref_display_metadata() {
     };
 
     let id = intern_typed(&mut a, &expr, crate::optimizer::test_optimizer_control()).unwrap();
-    let back = materialize(&a, id);
+    let back = materialize(&a, id, crate::optimizer::test_optimizer_control()).unwrap();
 
     let ExprKind::ColumnRef {
         column_id,
@@ -209,13 +209,20 @@ fn project_item_materialize_uses_item_display_before_output_alias() {
     let scalar_item =
         intern_project_item(&mut a, &item, crate::optimizer::test_optimizer_control()).unwrap();
 
-    let general = materialize(&a, scalar_item.expr);
+    let general = materialize(
+        &a,
+        scalar_item.expr,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     let ExprKind::ColumnRef { column, .. } = general.kind else {
         panic!("expected materialized ColumnRef");
     };
     assert_eq!(column, "alias_id");
 
-    let projected = materialize_project_item(&a, &scalar_item);
+    let projected =
+        materialize_project_item(&a, &scalar_item, crate::optimizer::test_optimizer_control())
+            .unwrap();
     let ExprKind::ColumnRef { column, .. } = projected.expr.kind else {
         panic!("expected materialized project ColumnRef");
     };
@@ -241,7 +248,12 @@ fn project_output_does_not_drop_existing_source_qualifier_for_same_name() {
 
     let scalar_item =
         intern_project_item(&mut a, &item, crate::optimizer::test_optimizer_control()).unwrap();
-    let general = materialize(&a, scalar_item.expr);
+    let general = materialize(
+        &a,
+        scalar_item.expr,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     let ExprKind::ColumnRef {
         qualifier, column, ..
     } = general.kind
@@ -270,7 +282,12 @@ fn project_output_real_alias_replaces_existing_source_display_for_same_id() {
 
     let scalar_item =
         intern_project_item(&mut a, &item, crate::optimizer::test_optimizer_control()).unwrap();
-    let general = materialize(&a, scalar_item.expr);
+    let general = materialize(
+        &a,
+        scalar_item.expr,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     let ExprKind::ColumnRef {
         qualifier, column, ..
     } = general.kind
@@ -299,7 +316,12 @@ fn project_output_source_display_name_does_not_replace_existing_source_display_f
 
     let scalar_item =
         intern_project_item(&mut a, &item, crate::optimizer::test_optimizer_control()).unwrap();
-    let general = materialize(&a, scalar_item.expr);
+    let general = materialize(
+        &a,
+        scalar_item.expr,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     let ExprKind::ColumnRef {
         qualifier, column, ..
     } = general.kind
@@ -309,7 +331,9 @@ fn project_output_source_display_name_does_not_replace_existing_source_display_f
     assert_eq!(qualifier.as_deref(), Some("a"));
     assert_eq!(column, "k");
 
-    let projected = materialize_project_item(&a, &scalar_item);
+    let projected =
+        materialize_project_item(&a, &scalar_item, crate::optimizer::test_optimizer_control())
+            .unwrap();
     assert_eq!(projected.output_name, "a.k");
 }
 
@@ -356,7 +380,12 @@ fn full_result_domain_distinguishes_same_carrier_and_round_trips() {
         )
         .unwrap();
         assert_eq!(arena.value_type(id), &value_type);
-        assert_eq!(materialize(&arena, id).value_type, value_type);
+        assert_eq!(
+            materialize(&arena, id, crate::optimizer::test_optimizer_control())
+                .unwrap()
+                .value_type,
+            value_type
+        );
         assert_eq!(
             intern_typed(
                 &mut arena,
@@ -428,7 +457,12 @@ fn nested_connector_field_identity_is_retained_in_key_and_bridge() {
             crate::optimizer::test_optimizer_control(),
         )
         .unwrap();
-        assert_eq!(materialize(&arena, id).value_type, value_type);
+        assert_eq!(
+            materialize(&arena, id, crate::optimizer::test_optimizer_control())
+                .unwrap()
+                .value_type,
+            value_type
+        );
         assert_eq!(
             intern_typed(
                 &mut arena,
@@ -501,7 +535,8 @@ fn function_arguments_borrow_complete_value_and_lambda_domains() {
     };
     assert_eq!(parameter_types.as_ref(), &[parameter]);
     assert_eq!(result_type, result);
-    let materialized = materialize(&arena, lambda);
+    let materialized =
+        materialize(&arena, lambda, crate::optimizer::test_optimizer_control()).unwrap();
     let ExprKind::LambdaFunction { params, body } = materialized.kind else {
         panic!("materialized lambda must retain its shape");
     };
@@ -519,7 +554,7 @@ fn materialize_round_trips_core_variants() {
         crate::optimizer::test_optimizer_control(),
     )
     .unwrap();
-    let back = materialize(&a, id);
+    let back = materialize(&a, id, crate::optimizer::test_optimizer_control()).unwrap();
     assert_eq!(
         format!("{:?}", back),
         format!("{:?}", original),
@@ -715,7 +750,7 @@ fn all_variants_round_trip_and_dedup() {
         true,
     );
     let id1 = intern_typed(&mut a, &e, crate::optimizer::test_optimizer_control()).unwrap();
-    let back = materialize(&a, id1);
+    let back = materialize(&a, id1, crate::optimizer::test_optimizer_control()).unwrap();
     assert_eq!(
         format!("{back:?}"),
         format!("{e:?}"),

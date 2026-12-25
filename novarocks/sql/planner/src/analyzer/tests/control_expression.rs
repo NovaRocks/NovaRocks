@@ -524,8 +524,8 @@ fn dedicated_controls_keep_original_bindings_display_and_direct_refusals() {
         let expected = ctx.analyze_expr(&ordinary, &scope).unwrap();
         same_typed(&actual, &expected, &control);
         assert_eq!(
-            super::super::helpers::expr_display_name(projection(&parsed)),
-            super::super::helpers::expr_display_name(&ordinary)
+            super::super::display_expr_for_test(projection(&parsed)),
+            super::super::display_expr_for_test(&ordinary)
         );
     }
     for (sql, kind) in [

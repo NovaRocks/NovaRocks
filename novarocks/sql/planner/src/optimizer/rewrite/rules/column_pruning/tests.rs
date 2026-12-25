@@ -119,7 +119,12 @@ fn run_pipeline(plan: LogicalPlanNode) -> LogicalPlanNode {
     ctx.set_scalar_arena(arena_rc.clone());
     let opt_result = pipeline.rewrite(opt_plan, &mut ctx).unwrap();
     let arena = arena_rc.borrow();
-    to_logical_plan(opt_result, &arena)
+    to_logical_plan(
+        opt_result,
+        &arena,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap()
 }
 
 fn extract_scan(plan: &LogicalPlanNode) -> &PlanScanNode {

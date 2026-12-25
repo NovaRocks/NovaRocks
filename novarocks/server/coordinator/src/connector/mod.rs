@@ -40,7 +40,8 @@ pub(crate) use application::{
     metadata_load_connector_table_with_planning_pin_typed, metadata_namespace_exists_async,
     metadata_read_reference_facts_with_planning_pin_async, query_connector_request_context,
     require_current_write_authority, sql_column_from_connector_binding,
-    sql_columns_from_connector_metadata, statement_request_context, validate_request_context_typed,
+    sql_columns_from_connector_metadata, statement_request_context, until_stopped,
+    validate_request_context_typed,
 };
 pub use unified_statistics::UnifiedStatisticsResolver;
 

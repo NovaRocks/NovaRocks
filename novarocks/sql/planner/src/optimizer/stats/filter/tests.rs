@@ -256,8 +256,8 @@ fn mixed_union_uses_original_members_in_both_orders() {
     let columns = HashMap::from([(t.column, stat)]);
     for (items, expected) in [([1, 4], 5. / 6.), ([1, 2], 7. / 12.)] {
         for reverse in [false, true] {
-            let mut x = Box::new(Term::Column(t, Rule::Set(set(&items))));
-            let mut y = Box::new(Term::Column(
+            let mut x = AstBox::new(Term::Column(t, Rule::Set(set(&items))));
+            let mut y = AstBox::new(Term::Column(
                 t,
                 Rule::Interval(Range {
                     low: Some(Bound {

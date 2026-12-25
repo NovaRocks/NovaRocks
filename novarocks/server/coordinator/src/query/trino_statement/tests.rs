@@ -8,6 +8,7 @@ use novarocks_access_control_testkit::{Call, TestPolicy};
 use novarocks_workload_control::WorkloadConfig;
 
 mod operation_access;
+mod planning_limit;
 
 fn policy() -> (Arc<TestPolicy>, StatementAccess) {
     let policy = Arc::new(TestPolicy::default());
@@ -49,6 +50,12 @@ pub(in crate::query) async fn execute(
         .into_parts();
     let result = match output {
         StatementResult::GovernedCompletion(result) => {
+            let (_, mut owner) = result.into_parts();
+            let _ = owner.seal_success_visibility();
+            let _ = owner.complete();
+            Ok(())
+        }
+        StatementResult::GovernedQuery(result) => {
             let (_, mut owner) = result.into_parts();
             let _ = owner.seal_success_visibility();
             let _ = owner.complete();

@@ -166,6 +166,7 @@ fn collect_scan_column_map_inner(
 /// A ColumnRef whose id is absent from `map` only matches another ColumnRef with
 /// the *same* `ColumnId`. Mirrors StarRocks `PredicateComparator.isIdentical`.
 #[allow(dead_code)]
+#[recursive::recursive]
 pub(super) fn expr_phys_eq(
     arena: &ScalarArena,
     a: ScalarId,

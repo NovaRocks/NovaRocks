@@ -23,7 +23,6 @@ use crate::query_execution::completion_facts::{
     CompletedReadCpuInput, CoordinatorPlanningCpuSource, LogicalFinishInput, ReadEncodingInput,
     ReadEncodingPurpose,
 };
-use novarocks_query::api::StatementBackendHealthFailure;
 
 pub(crate) struct ExplainPreparationPorts<'a> {
     pub(crate) connector:
@@ -90,7 +89,6 @@ impl CoordinatorQueryCompiler {
                     Some(query_options_for_explain_analyze(query_options)),
                     &connector_planning_context,
                     scope,
-                    std::time::Instant::now(),
                     ports,
                 )
                 .await;
@@ -116,7 +114,7 @@ impl CoordinatorQueryCompiler {
                         current_database: current_database.to_owned(),
                         optimizer_settings: execution.optimizer_settings().clone(),
                     },
-                    control,
+                    control.clone(),
                 )
                 .await?
             {
@@ -243,11 +241,14 @@ impl CoordinatorQueryCompiler {
             {
                 return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
             }
-            return Ok(planning_cpu
-                .logical_render(bound, level)
-                .await?
-                .map(PreparedAsyncExplain::Lines)
-                .map_err(CoordinatorQueryCompilerError::from_compile));
+            return plan_within_limit(execution.cancellation(), &control, async {
+                Ok(planning_cpu
+                    .logical_render(bound, level)
+                    .await?
+                    .map(PreparedAsyncExplain::Lines)
+                    .map_err(CoordinatorQueryCompilerError::from_compile))
+            })
+            .await;
         }
         self.complete_async_explain(
             &query,
@@ -353,26 +354,35 @@ impl CoordinatorQueryCompiler {
             Arc::clone(&bindings),
             self.query.catalog_application().cloned(),
         );
-        connector_source
-            .complete_in(request, scope, planning_cpu.as_ref(), &bindings)
-            .await?;
-        if let Some(error) = connector_source.completed_error() {
-            return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
-        }
-        if let Err(error) = connector_source.handoff_completed_in(
-            planning_cpu,
-            &mut Some(CompletedReadCpuInput::ExplainRender {
-                budget: novarocks_sql::compiler::ExplainRenderBudget::default(),
-                control,
-            }),
-        ) {
-            return Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned())));
-        }
-        Ok(planning_cpu
-            .explain_render()
+        let Some(authorized) = connector_source
+            .bind_in(request, scope, planning_cpu.as_ref(), &bindings)
             .await?
-            .map(PreparedAsyncExplain::Lines)
-            .map_err(|error| CoordinatorQueryCompilerError::from_completion(&error)))
+        else {
+            return Ok(Err(bind_error(connector_source)));
+        };
+        plan_within_limit(execution.cancellation(), &control, async {
+            connector_source
+                .plan_in(authorized, scope, planning_cpu.as_ref(), &bindings)
+                .await?;
+            if let Some(error) = connector_source.completed_error() {
+                return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
+            }
+            if let Err(error) = connector_source.handoff_completed_in(
+                planning_cpu,
+                &mut Some(CompletedReadCpuInput::ExplainRender {
+                    budget: novarocks_sql::compiler::ExplainRenderBudget::default(),
+                    control: control.clone(),
+                }),
+            ) {
+                return Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned())));
+            }
+            Ok(planning_cpu
+                .explain_render()
+                .await?
+                .map(PreparedAsyncExplain::Lines)
+                .map_err(|error| CoordinatorQueryCompilerError::from_completion(&error)))
+        })
+        .await
     }
 
     async fn complete_async_profile(
@@ -382,7 +392,6 @@ impl CoordinatorQueryCompiler {
         query_options: Option<QueryOptions>,
         connector_planning_context: &novarocks_connector_api::connector::ConnectorPlanningContext,
         scope: &novarocks_workload_control::WorkScope,
-        planning_started_at: std::time::Instant,
         ports: ExplainPreparationPorts<'_>,
     ) -> Result<
         Result<PreparedAsyncExplain, CoordinatorQueryCompilerError>,
@@ -474,44 +483,54 @@ impl CoordinatorQueryCompiler {
             Arc::clone(&bindings),
             self.query.catalog_application().cloned(),
         );
-        connector_source
-            .complete_in(request, scope, planning_cpu.as_ref(), &bindings)
-            .await?;
-        if let Some(error) = connector_source.completed_error() {
-            return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
-        }
-        if let Err(error) = connector_source.handoff_completed_in(
-            planning_cpu,
-            &mut Some(CompletedReadCpuInput::Encoding(Box::new(
-                ReadEncodingInput {
-                    capacity: execution
-                        .result_capacity()
-                        .cloned()
-                        .expect("validated original statement capacity"),
-                    purpose: ReadEncodingPurpose::Profile(planning_started_at),
-                    version,
-                    options: query_options,
-                    family,
-                    carrier: self.query.static_plan_carrier().clone(),
-                    control: encoding_control,
-                    #[cfg(novarocks_dev_controls)]
-                    rewrite: None,
-                    #[cfg(novarocks_dev_controls)]
-                    statement_observation: None,
-                },
-            ))),
-        ) {
-            return Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned())));
-        }
-        if let Err(error) = planning_cpu.prepare_profile_in().await? {
-            return Ok(Err(error));
-        }
-        let mut profile = None;
-        match planning_cpu.take_profile_in(&mut profile) {
-            Ok(()) => Ok(Ok(PreparedAsyncExplain::Profile(
-                profile.expect("same original Profile receiving output"),
-            ))),
-            Err(error) => Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned()))),
-        }
+        let Some(authorized) = connector_source
+            .bind_in(request, scope, planning_cpu.as_ref(), &bindings)
+            .await?
+        else {
+            return Ok(Err(bind_error(connector_source)));
+        };
+        let planning_started_at = std::time::Instant::now();
+        plan_within_limit(execution.cancellation(), &encoding_control, async {
+            connector_source
+                .plan_in(authorized, scope, planning_cpu.as_ref(), &bindings)
+                .await?;
+            if let Some(error) = connector_source.completed_error() {
+                return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
+            }
+            if let Err(error) = connector_source.handoff_completed_in(
+                planning_cpu,
+                &mut Some(CompletedReadCpuInput::Encoding(Box::new(
+                    ReadEncodingInput {
+                        capacity: execution
+                            .result_capacity()
+                            .cloned()
+                            .expect("validated original statement capacity"),
+                        purpose: ReadEncodingPurpose::Profile(planning_started_at),
+                        version,
+                        options: query_options,
+                        family,
+                        carrier: self.query.static_plan_carrier().clone(),
+                        control: encoding_control.clone(),
+                        #[cfg(novarocks_dev_controls)]
+                        rewrite: None,
+                        #[cfg(novarocks_dev_controls)]
+                        statement_observation: None,
+                    },
+                ))),
+            ) {
+                return Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned())));
+            }
+            if let Err(error) = planning_cpu.prepare_profile_in().await? {
+                return Ok(Err(error));
+            }
+            let mut profile = None;
+            match planning_cpu.take_profile_in(&mut profile) {
+                Ok(()) => Ok(Ok(PreparedAsyncExplain::Profile(
+                    profile.expect("same original Profile receiving output"),
+                ))),
+                Err(error) => Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned()))),
+            }
+        })
+        .await
     }
 }

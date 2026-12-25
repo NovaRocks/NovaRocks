@@ -278,7 +278,6 @@ fn value_form_marker_query_uses_scalar_aggregate_not_limit() {
             group_by: Vec::new(),
             having: None,
             projection: vec![ProjectItem {
-                field_name: Some("x".to_string()),
                 expr: TypedExpr {
                     kind: ExprKind::Literal(LiteralValue::Int(1)),
                     value_type: novarocks_scalar_types::FunctionValueType::new(
