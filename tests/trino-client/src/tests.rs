@@ -717,6 +717,18 @@ fn map_decoding_preserves_document_order_and_typed_keys() {
     );
 }
 #[test]
+fn hyperloglog_keeps_the_public_type_and_decodes_base64_only() {
+    let ty = sig(r#"{"rawType":"HyperLogLog","arguments":[]}"#);
+    assert_ne!(ty, TypeSignature::simple("varbinary"));
+    assert_eq!(
+        cell(&ty, r#""AgwAAA==""#),
+        TrinoValue::Binary(vec![2, 12, 0, 0])
+    );
+    assert_eq!(cell(&ty, r#""/w==""#), TrinoValue::Binary(vec![255]));
+    assert_eq!(cell(&ty, "null"), TrinoValue::Null);
+}
+
+#[test]
 fn arrays_rows_binary_text_and_variant_are_decoded_without_an_untyped_tree() {
     let row = sig(
         r#"{"rawType":"row","arguments":[{"kind":"NAMED_TYPE","value":{"fieldName":{"name":"a"},"typeSignature":{"rawType":"array","arguments":[{"kind":"TYPE","value":{"rawType":"boolean"}}]}}},{"kind":"NAMED_TYPE","value":{"fieldName":null,"typeSignature":{"rawType":"varbinary"}}}]}"#,

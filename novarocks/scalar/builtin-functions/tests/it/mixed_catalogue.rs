@@ -241,7 +241,7 @@ fn cardinality_dispatches_collections_and_hyperloglog_by_exact_identity() {
     use novarocks_scalar_types::ValueLogicalType;
     let catalogue = shared_installed_builtin_owner_catalogue();
     let mut map = MapBuilder::new(None, Int32Builder::new(), Int32Builder::new());
-    for _ in 0..2 {
+    for _ in 0..3 {
         for i in 0..3 {
             map.keys().append_value(i);
             map.values().append_null();
@@ -258,9 +258,13 @@ fn cardinality_dispatches_collections_and_hyperloglog_by_exact_identity() {
         None,
         Some(vec![Some(1), None]),
         None,
+        Some(vec![Some(1), None]),
+        None,
     ]));
     let map: ArrayRef = Arc::new(map.finish());
     let digest: ArrayRef = Arc::new(BinaryArray::from(vec![
+        Some(&[2u8, 12, 0, 0][..]),
+        None,
         Some(&[2u8, 12, 0, 0][..]),
         None,
         Some(&[2u8, 12, 0, 0][..]),
@@ -272,6 +276,14 @@ fn cardinality_dispatches_collections_and_hyperloglog_by_exact_identity() {
         ValueLogicalType::HyperLogLog,
     )
     .unwrap();
+    let expected = [
+        ExpectedRow::Value,
+        ExpectedRow::SqlNull,
+        ExpectedRow::Value,
+        ExpectedRow::SqlNull,
+        ExpectedRow::Value,
+        ExpectedRow::SqlNull,
+    ];
     let result_ty = FunctionValueType::new(DataType::Int64, true);
     let rows: Vec<_> = catalogue
         .public_function_overloads()
@@ -293,8 +305,7 @@ fn cardinality_dispatches_collections_and_hyperloglog_by_exact_identity() {
             constant: None,
         }];
         let runtime = [EvaluatedArgument::Column(&input)];
-        let result: ArrayRef =
-            Arc::new(Int64Array::from(vec![Some(count), None, Some(count), None]));
+        let result: ArrayRef = Arc::new(Int64Array::from([Some(count), None].repeat(3)));
         let public = rows
             .iter()
             .find(|row| row.argument_types == signature)
@@ -309,16 +320,11 @@ fn cardinality_dispatches_collections_and_hyperloglog_by_exact_identity() {
             let call = CallCase::scalar("cardinality", &catalogue, binding, &args);
             check_scalar(&ScalarCase::new(
                 call,
-                4,
+                expected.len(),
                 &runtime,
                 &result_ty,
                 Some(&result),
-                &[
-                    ExpectedRow::Value,
-                    ExpectedRow::SqlNull,
-                    ExpectedRow::Value,
-                    ExpectedRow::SqlNull,
-                ],
+                &expected,
             ))
             .unwrap();
         }
@@ -335,16 +341,11 @@ fn cardinality_dispatches_collections_and_hyperloglog_by_exact_identity() {
             assert!(
                 check_scalar(&ScalarCase::new(
                     call,
-                    4,
+                    expected.len(),
                     &runtime,
                     &result_ty,
                     Some(&result),
-                    &[
-                        ExpectedRow::Value,
-                        ExpectedRow::SqlNull,
-                        ExpectedRow::Value,
-                        ExpectedRow::SqlNull
-                    ]
+                    &expected
                 ))
                 .is_err()
             );
