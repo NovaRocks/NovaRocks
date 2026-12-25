@@ -83,9 +83,10 @@ impl KernelEvaluationControl for TimedControl {
 }
 
 fn hex(value: &str) -> Vec<u8> {
-    value
-        .as_bytes()
-        .chunks_exact(2)
+    let (pairs, rest) = value.as_bytes().as_chunks::<2>();
+    assert!(rest.is_empty());
+    pairs
+        .iter()
         .map(|byte| u8::from_str_radix(std::str::from_utf8(byte).unwrap(), 16).unwrap())
         .collect()
 }
@@ -291,7 +292,7 @@ fn qdigest_preserves_external_decay_and_checks_strict_alpha_after_public_epsilon
     };
     let first = decayed(0.01, 20);
     let second = decayed(0.01, 80);
-    let different = decayed(0.01_000_001, 80);
+    let different = decayed(0.010_000_01, 80);
     let mut slot = Some(PublicQDigest::from_bytes(&first, host.clone(), &Control).unwrap());
     assert_eq!(
         slot.as_ref()

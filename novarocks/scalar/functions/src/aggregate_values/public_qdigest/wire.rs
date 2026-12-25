@@ -90,7 +90,8 @@ impl PublicQDigest {
             &mut ScalarWork::new(Some(&mut work)),
         )?;
         let mut weighted_count = 0.0;
-        for mut entry in payload.chunks_exact(NODE_BYTES) {
+        for node_bytes in payload.as_chunks::<NODE_BYTES>().0 {
+            let mut entry = node_bytes.as_slice();
             work.step()?;
             let [structure] = take(&mut entry)?;
             let flags = structure & (LEFT | RIGHT);
