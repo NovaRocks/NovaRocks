@@ -2361,6 +2361,7 @@ impl<'a> super::AnalyzerContext<'a> {
                 | "approx_most_frequent"
                 | "approx_set"
                 | "qdigest_agg"
+                | "tdigest_agg"
         ) {
             args_typed = args_typed
                 .into_iter()
@@ -4448,7 +4449,7 @@ fn approximate_aggregate_target(
     if input.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical {
         return None;
     }
-    if matches!(name, "approx_set" | "qdigest_agg")
+    if matches!(name, "approx_set" | "qdigest_agg" | "tdigest_agg")
         && !matches!(
             input.value_type().kind(),
             novarocks_scalar_types::ValueKind::Scalar(_)
@@ -4487,7 +4488,7 @@ fn approximate_aggregate_target(
         {
             Some(DataType::Float32)
         }
-        ("qdigest_agg", 2, 3)
+        ("qdigest_agg", 2, 3) | ("tdigest_agg", 0..=1, 1..=2)
             if numeric_or_unknown(data_type) || matches!(data_type, DataType::Decimal256(..)) =>
         {
             Some(DataType::Float64)

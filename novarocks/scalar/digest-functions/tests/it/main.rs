@@ -17,3 +17,4 @@
 
 mod hyperloglog;
 mod qdigest;
+mod tdigest;
