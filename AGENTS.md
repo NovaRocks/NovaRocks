@@ -293,6 +293,8 @@ SQL client
   `join_graph.rs` 决定连接条件连通哪些输入、在哪一次连接执行。`rewrite/rules/eliminate_cross_joins.rs`
   与 `join_reorder.rs` 都从它取条件，后者在 Memo 中登记每个连通子集的全部切分并固定估算。
   两者由会话属性 `join_reordering_strategy` 选择，见 [ADR-0386](docs/adr/ADR-0386-enumerate-connected-join-splits-in-the-memo.md)。
+  两者都用 `join_projection.rs` 穿过内连接之间的投影，计算列放到所读的输入上。`region.rs` 为同一个根
+  另留一种以投影为边界的划分，见 [ADR-0393](docs/adr/ADR-0393-reorder-joins-through-projections-in-two-partitions.md)。
 
 - `novarocks/sql/planner/src/planner/**`
   Builds logical plans, materializes optimizer output into planner physical IR,
