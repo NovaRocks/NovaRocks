@@ -3985,6 +3985,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-java-pattern"
+version = "0.1.0"
+dependencies = [
+ "regex",
+]
+
+[[package]]
 name = "novarocks-json-functions"
 version = "0.1.0"
 dependencies = [
