@@ -1,5 +1,5 @@
 ---
-id: ADR-0398
+id: ADR-0404
 title: "Keep the default regression free of Spark"
 domain: [test-capabilities]
 status: active
