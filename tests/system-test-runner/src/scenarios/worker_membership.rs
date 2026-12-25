@@ -58,6 +58,7 @@ use std::{
 mod drain_and_replacement;
 mod node_names;
 mod remote_shutdown;
+mod required_workers;
 mod worker_drain;
 
 const REQUIRED_BACKENDS: usize = 3;
@@ -175,6 +176,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         }),
         Box::new(PreReadyReadWorkerReplaced::default()),
         Box::new(PreReadyDmlNoRecovery::default()),
+        Box::new(required_workers::RequiredWorkers::default()),
         Box::new(worker_drain::WorkerDrainShutdown::default()),
     ];
     scenarios.extend(remote_shutdown::scenarios());
@@ -820,18 +822,26 @@ fn no_available_backends(context: &mut ScenarioContext, actor: &TrinoClient) -> 
         "a BE remains eligible: {backends:?}"
     );
 
-    let remaining = actor.execute("SELECT * FROM system.runtime.nodes")?;
-    let end = remaining
-        .last()
-        .context("metadata SELECT omitted its terminal response")?
-        .json()?;
+    let remaining = actor.execute(
+        "WITH SESSION required_workers_max_wait_time = '0s' SELECT * FROM system.runtime.nodes",
+    )?;
+    let end = require_error(
+        remaining
+            .last()
+            .context("metadata SELECT omitted its terminal response")?,
+        (
+            131072,
+            "GENERIC_INSUFFICIENT_RESOURCES",
+            "INSUFFICIENT_RESOURCES",
+        ),
+    )?;
     ensure!(
-        end.get("error").is_some()
-            && end.get("nextUri").is_none()
+        end["error"]["message"]
+            == "Insufficient active worker nodes. Waited 0.00s for at least 1 workers, but only 0 workers are active"
             && remaining
                 .iter()
                 .all(|page| page.json().is_ok_and(|body| body.get("data").is_none())),
-        "ordinary metadata SELECT did not preserve its BE admission requirement: {end}",
+        "metadata SELECT did not report its missing worker: {end}",
     );
 
     let post = actor.submit("SELECT BIGINT '234'")?;
