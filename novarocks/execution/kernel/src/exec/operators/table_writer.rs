@@ -827,7 +827,7 @@ impl TransformKernel for TableWriterOperator {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        self.input = Some(input.into_uncovered_chunk()?);
+        self.input = Some(input.into_chunk());
         self.drive(ctx)
     }
     fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {

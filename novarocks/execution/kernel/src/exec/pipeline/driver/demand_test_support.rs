@@ -181,7 +181,7 @@ impl SinkKernel for Collector {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let column = chunk.columns()[0]
             .as_any()
             .downcast_ref::<Int32Array>()

@@ -76,7 +76,7 @@ use crate::compiled_writer_binding::{CompiledWriteTaskFacts, bind_compiled_write
 #[cfg(novarocks_dev_controls)]
 use crate::execution_fault as fault;
 use crate::query_resources::QueryResources;
-use crate::root_result_session::{RootProducerPool, RpcRootResultSession};
+use crate::root_result_writer::RootSegmentWriter;
 use crate::task_instance::project_task_instance;
 use crate::task_submission::compiled_task_sink_assignment;
 #[cfg(novarocks_dev_controls)]
@@ -231,6 +231,7 @@ struct PreparationInputs {
     view: novarocks_worker::TaskPreparationView,
     control: Arc<novarocks_execution::runtime::task_control::TaskExecutionControl>,
     scan_sources: novarocks_worker::TaskScanSourceIssuer,
+    #[cfg(novarocks_dev_controls)]
     readiness: std::task::Waker,
     statistics: novarocks_worker::TaskStatisticsProducer,
     dynamic_filters: novarocks_worker::TaskDynamicFilterProducer,
@@ -248,7 +249,6 @@ pub struct WorkerTaskExecutionHost {
     node_execution_facts: Arc<dyn TaskNodeExecutionFacts>,
     capabilities: Arc<TaskInboundCapabilities>,
     exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
-    root_producer_pool: Arc<RootProducerPool>,
     exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
     execution_runtime: Arc<ExecutionRuntime>,
     scan_stream_host: novarocks_worker::ScanStreamHost,
@@ -335,11 +335,8 @@ struct TaskRuntime {
     #[cfg(test)]
     split_observer: std::sync::OnceLock<Arc<dyn Fn(u32) + Send + Sync>>,
     sink_kind: FragmentSinkKind,
-    /// Only retained output survives task execution. A Session here would
-    /// keep its metadata live while node execution release waits for that same exit.
+    /// Only retained output survives task execution.
     root_channel: Option<Arc<novarocks_worker::root_result_channel::RootResultChannel>>,
-    #[cfg(test)]
-    root_session_observation: Option<std::sync::Weak<RpcRootResultSession>>,
     /// The original registered preparation owner survives receiver removal and
     /// submit refusal until explicit runtime handoff or actual stopped drain.
     preparation: Arc<PreparedResources>,
@@ -739,7 +736,6 @@ impl WorkerTaskExecutionHost {
         node_execution_facts: Arc<dyn TaskNodeExecutionFacts>,
         capabilities: Arc<TaskInboundCapabilities>,
         exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
-        root_producer_pool: Arc<RootProducerPool>,
         exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
         execution_runtime: Arc<ExecutionRuntime>,
         scan_stream_host: novarocks_worker::ScanStreamHost,
@@ -749,7 +745,6 @@ impl WorkerTaskExecutionHost {
             node_execution_facts,
             capabilities,
             exchange_transmitter,
-            root_producer_pool,
             exchange_receiver_port,
             execution_runtime,
             scan_stream_host,
@@ -891,69 +886,42 @@ impl WorkerTaskExecutionHost {
         Ok(prepared.installation)
     }
 
-    fn open_root_result_session(
+    /// The channel retains output for the node. The writer fills it from the
+    /// Root driver.
+    fn open_root_output(
         &self,
         identity: TaskIdentity,
         sink: Option<&novarocks_local_program::StaticSinkProgram>,
-        preparation: &PreparationInputs,
-        preparation_child: &Arc<PreparedResources>,
         memory: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
-    ) -> Result<Option<Arc<RpcRootResultSession>>, HostRejection> {
-        let root_session = match sink {
-            Some(novarocks_local_program::StaticSinkProgram::RootResult(contract)) => {
-                let channel =
-                    novarocks_worker::root_result_channel::RootResultChannel::try_open_with_memory(
-                        novarocks_execution::runtime::task::io::RootResultWriteSpec {
-                            task: identity,
-                            contract: Arc::clone(contract),
-                        },
-                        self.execution_runtime.sink_buffer_watermark(),
-                        self.execution_runtime.execution_health(),
-                        Some(memory),
-                    );
-                let channel = match channel {
-                    Ok(channel) => channel,
-                    Err(error) => {
-                        return Err(execution_rejection(error.into_execution()));
-                    }
-                };
-                preparation_child
-                    .record_root_birth(&channel)
-                    .map_err(host_failure)?;
-                // The channel is already registered for rollback. A real
-                // metadata overage must retain this attempt's original cause.
-                if let Err(error) = channel.check_memory_limit() {
-                    channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionAborted);
-                    return Err(execution_rejection(error.into_execution()));
-                }
-                match RpcRootResultSession::open_for_task(
-                    channel.clone(),
-                    &self.root_producer_pool,
-                    preparation.control.clone(),
-                    preparation.readiness.clone(),
-                    preparation_child,
-                    memory.observation(),
-                    Arc::clone(self.execution_runtime.node_memory()),
-                ) {
-                    Ok(session) => {
-                        if let Err(error) = channel.check_memory_limit() {
-                            channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionAborted);
-                            return Err(execution_rejection(error.into_execution()));
-                        }
-                        Some(session)
-                    }
-                    Err(error) => {
-                        // A session refusal after channel birth still owes an
-                        // actual sealed output. This is physical host cleanup,
-                        // never an inference from a missing child or Weak.
-                        channel.close(novarocks_execution_types::root_lifetime::RootRetentionClose::NodeExecutionAborted);
-                        return Err(host_failure(error));
-                    }
-                }
-            }
-            _ => None,
+    ) -> Result<
+        Option<(
+            Arc<novarocks_worker::root_result_channel::RootResultChannel>,
+            RootSegmentWriter,
+        )>,
+        HostRejection,
+    > {
+        let Some(novarocks_local_program::StaticSinkProgram::RootResult(contract)) = sink else {
+            return Ok(None);
         };
-        Ok(root_session)
+        let channel =
+            novarocks_worker::root_result_channel::RootResultChannel::try_open_with_memory(
+                novarocks_execution::runtime::task::io::RootResultWriteSpec {
+                    task: identity,
+                    contract: Arc::clone(contract),
+                },
+                self.execution_runtime.sink_buffer_watermark(),
+                Some(memory),
+            )
+            .map_err(|error| execution_rejection(error.into_execution()))?;
+        // A real metadata overage keeps this attempt's original cause.
+        channel
+            .check_memory_limit()
+            .map_err(|error| execution_rejection(error.into_execution()))?;
+        let writer = RootSegmentWriter::new(
+            Arc::clone(&channel),
+            Arc::clone(self.execution_runtime.node_memory()),
+        );
+        Ok(Some((channel, writer)))
     }
 
     /// Receives, connector-validates and compiles the task's package into a
@@ -1214,24 +1182,15 @@ impl WorkerTaskExecutionHost {
             instance_input.pipeline_dop,
         );
         let kernel_control = Arc::clone(&task_control);
-        let root_session = self.open_root_result_session(
-            identity,
-            program.graph().sink(),
-            &preparation_scope,
-            &preparation_child,
-            memory.binding(),
-        )?;
+        let (root_channel, root_writer) = self
+            .open_root_output(identity, program.graph().sink(), memory.binding())?
+            .unzip();
         let PreparationInputs {
             statistics,
             dynamic_filters,
             final_statistics,
             ..
         } = preparation_scope;
-        let root_channel = root_session
-            .as_ref()
-            .map(|session| Arc::clone(session.channel()));
-        #[cfg(test)]
-        let root_session_observation = root_session.as_ref().map(Arc::downgrade);
         let root_display_id = i32::try_from(program.graph().root().index()).map_err(|source| {
             internal_failure(BackendPreparationIndexError {
                 index: program.graph().root().index(),
@@ -1410,6 +1369,8 @@ impl WorkerTaskExecutionHost {
                 .with_exchange_receiver_port(Arc::new(receiver));
         }
         #[cfg(novarocks_dev_controls)]
+        let mut root_writer = root_writer;
+        #[cfg(novarocks_dev_controls)]
         if let Some(observations) = self.queries.observation_controls()
             && let Some(observer) = observations
                 .observation_for(
@@ -1423,35 +1384,13 @@ impl WorkerTaskExecutionHost {
                     ))
                 })?
         {
-            if let Some(root) = &root_session {
-                let hold = self
-                    .test_controls
-                    .as_ref()
-                    .map(|controls| {
-                        controls.claim_task(
-                            novarocks_dev_controls::QueryLifecycleFaultKind::RootStagePending,
-                            identity,
-                            false,
-                        )
-                    })
-                    .transpose()
-                    .map_err(|detail| {
-                        internal_failure(BackendPreparationContractFailure::new(
-                            BackendPreparationReason::TestControl,
-                            detail,
-                        ))
-                    })?
-                    .flatten();
-                root.bind_task_protocol_observer(
-                    Arc::clone(&observer),
-                    self.root_producer_pool.thread_count(),
-                    hold,
-                );
+            if let Some(writer) = &mut root_writer {
+                writer.observe_completion(Arc::clone(&observer));
             }
             context = context.with_task_protocol_test_observer(observer);
         }
-        if let Some(session) = root_session {
-            context = context.with_root_result_session(session);
+        if let Some(writer) = root_writer {
+            context = context.with_root_result_writer(Box::new(writer));
         }
         let prepared = match compiled.rpc_metadata_loan() {
             Some(source) => {
@@ -1598,8 +1537,6 @@ impl WorkerTaskExecutionHost {
                 execution_counter_sink,
                 dynamic_filters,
                 root_channel,
-                #[cfg(test)]
-                root_session_observation,
             }),
             splits: lease,
             stop: stop_guard,
@@ -2308,7 +2245,7 @@ impl novarocks_execution_types::failure::FailureProjection for ReceiverConstruct
 struct RootHandoffMissing;
 impl fmt::Display for RootHandoffMissing {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("root stopped without completed node execution handoff")
+        f.write_str("root stopped without publishing its End")
     }
 }
 impl std::error::Error for RootHandoffMissing {}
@@ -2595,11 +2532,12 @@ pub(crate) mod tests {
     pub(super) mod parallel_preparation;
     pub(in crate::worker_task_execution) mod receiver_probe;
     mod result;
+    mod root_output;
     use super::{
         BackendPreparationContractFailure, BackendPreparationReason, CompositeTaskEventSink,
         EstablishedQueryOptions, PreparationStopGuard, ReceiverConstructionAborted,
-        RootProducerPool, TaskNodeExecutionFacts, WorkerTaskExecutionHost, internal_failure,
-        rpc_inbound_close_facts, validate_rpc_strict_inputs,
+        TaskNodeExecutionFacts, WorkerTaskExecutionHost, internal_failure, rpc_inbound_close_facts,
+        validate_rpc_strict_inputs,
     };
     use crate::established_query_options::query_options_fingerprint;
     use crate::worker_task_execution::CompiledPackageError;
@@ -2930,7 +2868,6 @@ pub(crate) mod tests {
         crate::worker_task_execution::tests::node_fixture::inspect_install(
             host.clone(),
             factory,
-            host.execution_runtime.execution_health(),
             descriptor,
             input,
             foreign_descriptor,
@@ -3302,14 +3239,6 @@ pub(crate) mod tests {
     fn host(facts: Arc<StubNodeExecutionFacts>) -> WorkerTaskExecutionHost {
         let memory = facts.local_memory.clone();
         let runtime = test_execution_runtime(memory.clone());
-        let pool = RootProducerPool::try_new(
-            NonZeroUsize::new(1).unwrap(),
-            NonZeroUsize::new(64).unwrap(),
-            1024 * 1024,
-            runtime.execution_health(),
-        )
-        .expect("finite test producer pool");
-
         let inbound_capabilities = TaskInboundCapabilities::new();
         WorkerTaskExecutionHost::new(
             Arc::new(compiled_package_host::interpreter()),
@@ -3317,7 +3246,6 @@ pub(crate) mod tests {
             facts,
             Arc::clone(&inbound_capabilities),
             Arc::new(crate::execution_test_support::UnusedTransport),
-            pool,
             Arc::new(UnavailableExchangeReceiverPort),
             Arc::clone(&runtime),
             novarocks_worker::ScanStreamHost::new(
@@ -4862,12 +4790,11 @@ pub(crate) mod tests {
                 facts: host.inner.node_execution_facts.clone(),
             })),
             host.clone(),
-            host.inner.execution_runtime.execution_health(),
             1,
         );
         node.establish(node_execution);
         let (started, reached_retirement) = std::sync::mpsc::sync_channel(1);
-        let gate = Arc::new(PausedRootWorker {
+        let gate = Arc::new(CallbackGate {
             open: Mutex::new(false),
             changed: std::sync::Condvar::new(),
             started: Mutex::new(Some(started)),
@@ -4881,7 +4808,7 @@ pub(crate) mod tests {
         }
         let (activation_started, activation_entered) = std::sync::mpsc::sync_channel(1);
         let commit_gate = matches!(stop, ReceiverStop::DuringActivationCallback).then(|| {
-            let gate = Arc::new(PausedRootWorker {
+            let gate = Arc::new(CallbackGate {
                 open: Mutex::new(false),
                 changed: std::sync::Condvar::new(),
                 started: Mutex::new(Some(activation_started)),
@@ -5199,16 +5126,9 @@ pub(crate) mod tests {
                 matches!(delivered, Ok(Ok(true))),
                 "an already-claimed delivery must still see the original stop during retirement"
             );
-            let health = host.inner.execution_runtime.execution_health();
-            assert!(
-                health.is_healthy(),
-                "the admitted delivery's stop report must preserve health: {:?}",
-                health.failure()
-            );
         }
         drop(runtime_alias);
         drop(node);
-        host.inner.root_producer_pool.shutdown().unwrap();
     }
 
     // -------------------------------------------------- operator statistics
@@ -5339,9 +5259,9 @@ pub(crate) mod tests {
             >,
         >,
         reject_submit: AtomicBool,
-        commit_pause: Mutex<Option<Arc<PausedRootWorker>>>,
-        retire_pause: Mutex<Option<Arc<PausedRootWorker>>>,
-        remove_pause: Mutex<Option<Arc<PausedRootWorker>>>,
+        commit_pause: Mutex<Option<Arc<CallbackGate>>>,
+        retire_pause: Mutex<Option<Arc<CallbackGate>>>,
+        remove_pause: Mutex<Option<Arc<CallbackGate>>>,
         retired_mode: Mutex<Option<novarocks_worker::TaskIngressRetirement>>,
         node_execution_abort_returned: AtomicBool,
     }
@@ -5364,7 +5284,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn wait_callback_gate(gate: &PausedRootWorker) {
+    fn wait_callback_gate(gate: &CallbackGate) {
         if let Some(sender) = gate.started.lock().unwrap().take() {
             let _ = sender.send(());
         }
@@ -5374,7 +5294,7 @@ pub(crate) mod tests {
         }
     }
     struct GatedRollback {
-        gate: Option<Arc<PausedRootWorker>>,
+        gate: Option<Arc<CallbackGate>>,
         inner: Box<dyn novarocks_worker::PreparationRollback>,
     }
     impl novarocks_worker::PreparationRollback for GatedRollback {
@@ -5548,7 +5468,6 @@ pub(crate) mod tests {
                 },
             )),
             host.clone(),
-            host.inner.execution_runtime.execution_health(),
             1,
         );
         node.establish(node_execution);
@@ -5648,7 +5567,6 @@ pub(crate) mod tests {
                     },
                 )),
                 counting.clone(),
-                counting.inner.execution_runtime.execution_health(),
                 1,
                 super::super::tests::node_fixture::observation_projection(),
             );
@@ -5993,584 +5911,16 @@ pub(crate) mod tests {
         );
     }
 
-    struct PausedRootWorker {
+    struct CallbackGate {
         open: Mutex<bool>,
         changed: std::sync::Condvar,
         started: Mutex<Option<std::sync::mpsc::SyncSender<()>>>,
     }
-    impl crate::root_producer_pool::RootProducerJob for PausedRootWorker {
-        fn turn(&self) -> crate::root_producer_pool::RootProducerTurn {
-            if let Some(sender) = self.started.lock().unwrap().take() {
-                sender.send(()).unwrap();
-            }
-            let mut open = self.open.lock().unwrap();
-            while !*open {
-                open = self.changed.wait(open).unwrap();
-            }
-            crate::root_producer_pool::RootProducerTurn::Complete
-        }
-        fn cancel(&self) {
-            *self.open.lock().unwrap() = true;
-            self.changed.notify_all();
-        }
-        fn cleanup_step(
-            &self,
-            _phase: u16,
-            _predecessors: crate::root_producer_pool::RootCleanupPredecessors,
-            _completion: crate::root_producer_pool::RootCleanupCompletion,
-        ) -> crate::root_producer_pool::RootCleanupProgress {
-            crate::root_producer_pool::RootCleanupProgress::Exited
-        }
-    }
-    struct RootWorkerPause {
-        job: Arc<dyn crate::root_producer_pool::RootProducerJob>,
-        _registration: crate::root_producer_pool::RootProducerRegistration,
-    }
-    impl RootWorkerPause {
-        fn new(pool: &Arc<RootProducerPool>) -> Self {
-            let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-            let job: Arc<dyn crate::root_producer_pool::RootProducerJob> =
-                Arc::new(PausedRootWorker {
-                    open: Mutex::new(false),
-                    changed: std::sync::Condvar::new(),
-                    started: Mutex::new(Some(sender)),
-                });
-            let registration = pool
-                .reserve_for_test(crate::root_producer_pool::RootCleanupPlan::new(&[]))
-                .unwrap()
-                .commit(job.clone())
-                .unwrap_or_else(|refusal| panic!("fixture work refused: {}", refusal.cause));
-            let pause = Self {
-                job,
-                _registration: registration,
-            };
-            pause._registration.wake().unwrap();
-            receiver.recv_timeout(Duration::from_secs(5)).unwrap();
-            pause
-        }
-        fn open(&self) {
-            self.job.cancel();
-        }
-    }
-    impl Drop for RootWorkerPause {
-        fn drop(&mut self) {
-            self.open();
-        }
-    }
-    struct CallbackPause(Arc<PausedRootWorker>);
+    struct CallbackPause(Arc<CallbackGate>);
     impl Drop for CallbackPause {
         fn drop(&mut self) {
             *self.0.open.lock().unwrap() = true;
             self.0.changed.notify_all();
-        }
-    }
-
-    #[test]
-    fn preparation_rollback_waits_for_the_real_rpc_root_cleanup_job() {
-        rollback_waits_for_the_root_job(91_210, |fixture| {
-            fixture.host.reject_submit.store(true, Ordering::Release)
-        });
-    }
-
-    #[test]
-    fn a_preparation_refused_before_its_batch_exists_waits_for_its_root_job() {
-        rollback_waits_for_the_root_job(91_211, |fixture| {
-            fixture
-                .facts
-                .refuse_filter_session
-                .store(true, Ordering::Release)
-        });
-    }
-
-    fn rollback_waits_for_the_root_job(query: i64, refuse: impl FnOnce(&OwnerFixture)) {
-        let fixture = OwnerFixture::new(query);
-        let pause = RootWorkerPause::new(&fixture.host.inner.root_producer_pool);
-        refuse(&fixture);
-        let root = fixture.identity(1);
-        let descriptor = consistent_descriptor(root);
-        let receipt = fixture.create(
-            &descriptor,
-            &Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[]),
-        );
-        assert_eq!(receipt.outcome(), OperationOutcome::Accepted);
-        let by = std::time::Instant::now() + Duration::from_secs(5);
-        let reporter = loop {
-            if let Some(original) = fixture.host.submit_refusal.lock().unwrap().take() {
-                break original;
-            }
-            assert!(
-                std::time::Instant::now() < by,
-                "actual backend submit was not reached"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        };
-        let until = std::time::Instant::now() + Duration::from_secs(5);
-        while !reporter.current().unwrap().state().is_failure() {
-            assert!(
-                std::time::Instant::now() < until,
-                "the original preparation refusal did not publish"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        let before_exit = reporter
-            .convergence()
-            .expect("the original read binding is still live");
-        // The actual Root job is queued behind the original CPU worker. Open
-        // it and join before assertions, so an oracle failure cannot strand it.
-        pause.open();
-        fixture.host.inner.root_producer_pool.shutdown().unwrap();
-        assert!(
-            !before_exit.actual_stopped(),
-            "a queued Cleanup still owns preparation"
-        );
-        assert!(
-            !before_exit.resources_converged(),
-            "actual child exit is independent of source acceptance"
-        );
-        let status = fixture.node.wait_status(
-            fixture.node_execution,
-            root,
-            Duration::from_secs(5),
-            |status| status.is_terminal(),
-        );
-        assert_eq!(status.state(), TaskState::Failed);
-        assert!(!status.installed());
-        let original_manager = fixture.manager.clone();
-        drop(pause);
-        drop(fixture);
-        assert_eq!(
-            original_manager
-                .rpc_execution_resource_snapshot()
-                .active_fragments,
-            0
-        );
-    }
-
-    #[test]
-    fn prepared_rollback_after_driver_shutdown_releases_its_original_registration() {
-        let facts = Arc::new(StubNodeExecutionFacts::default());
-        let manager = facts.query_manager.clone();
-        let host = Arc::new(host(facts.clone()));
-        let pause = RootWorkerPause::new(&host.root_producer_pool);
-        let root = identity(91_232, 1, 1);
-        let descriptor = consistent_descriptor(root);
-        let actual = host.clone();
-        let callback_host = host.clone();
-        let (prepared, prepared_rx) = std::sync::mpsc::sync_channel(1);
-        let (done, done_rx) = std::sync::mpsc::sync_channel(1);
-        let inspector = std::thread::spawn(move || {
-            inspect_rpc_receiver(
-                &actual,
-                facts,
-                descriptor.clone(),
-                Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[])
-                    .input(),
-                None,
-                move |result| {
-                    result
-                        .as_ref()
-                        .expect("the actual prepared kernel exists before driver shutdown");
-                    callback_host
-                        .execution_runtime
-                        .shutdown_driver_execution()
-                        .unwrap();
-                    prepared.send(()).unwrap();
-                },
-            );
-            done.send(()).unwrap();
-        });
-        prepared_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the original preparation shut down its actual driver executor");
-        assert_eq!(
-            manager.rpc_execution_resource_snapshot().active_fragments,
-            1,
-            "the original registration remains owned while its Root cleanup cannot run"
-        );
-        pause.open();
-        done_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("actual Node rollback must exit after the original Root CPU owner releases");
-        inspector.join().unwrap();
-        host.root_producer_pool.shutdown().unwrap();
-        assert_eq!(
-            manager.rpc_execution_resource_snapshot().active_fragments,
-            0
-        );
-        assert!(host.execution_runtime.execution_health().is_healthy());
-    }
-
-    #[test]
-    fn write_commit_root_origin_handoff_precedes_cleanup_and_acceptance_precedes_stop_observer() {
-        use novarocks_execution_types::task_execution::status::TerminationDetail;
-        let fixture = OwnerFixture::new(91_208);
-        let pause = RootWorkerPause::new(&fixture.host.inner.root_producer_pool);
-        let root = fixture.identity(1);
-        let descriptor = consistent_descriptor(root);
-        let receipt = fixture.create(
-            &descriptor,
-            &Body::bounded_root(
-                novarocks_result_types::FrozenRootOutput::InternalFacts(
-                    novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
-                ),
-                &[1, 2],
-            ),
-        );
-        assert_eq!(receipt.outcome(), OperationOutcome::Accepted);
-        let source = fixture.reporter(root);
-        let (channel, original_session) = {
-            let runtime = fixture.host.inner.task_runtime(root).unwrap();
-            (
-                runtime.root_channel.clone().unwrap(),
-                runtime.root_session_observation.clone().unwrap(),
-            )
-        };
-        let original_control = fixture
-            .host
-            .controls
-            .lock()
-            .unwrap()
-            .get(&root)
-            .cloned()
-            .unwrap();
-        let cleanup_entered = Arc::new(AtomicBool::new(false));
-        let (stopped, stopped_rx) = std::sync::mpsc::sync_channel(1);
-        let notifications = Arc::new(AtomicUsize::new(0));
-        let observed = notifications.clone();
-        let source_for_stop = original_control.clone();
-        let status_for_stop = source.clone();
-        let session_at_cleanup = original_session.clone();
-        let actual_cleanup_entered = cleanup_entered.clone();
-        let stop_observer = original_control
-            .stop_observable()
-            .subscribe(Arc::new(move || {
-                // The exact original pool cleanup callback holds its real
-                // phase after channel close and before input disposal.
-                let deadline = std::time::Instant::now() + Duration::from_secs(5);
-                while !actual_cleanup_entered.load(Ordering::Acquire) {
-                    assert!(
-                        std::time::Instant::now() < deadline,
-                        "the original producer must enter its existing cleanup gate"
-                    );
-                    std::thread::yield_now();
-                }
-                let session = original_session
-                    .upgrade()
-                    .expect("the actual adopted Root Session remains alive at its cleanup gate");
-                let accepted = source_for_stop.accepted().expect(
-                    "the actual Core published the original Root failure before its stop callback",
-                );
-                session.assert_write_commit_origin_stop_reentry(
-                    accepted
-                        .originating_failure()
-                        .expect("the accepted conclusion owns its original cause"),
-                );
-                let published = status_for_stop.current().unwrap();
-                assert_eq!(
-                    published.state(),
-                    TaskState::Failing,
-                    "the original failure snapshot is published before its stop observer"
-                );
-                observed.fetch_add(1, Ordering::Release);
-                stopped.send((accepted, published)).unwrap();
-            }));
-        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-        let gate = Arc::new(PausedRootWorker {
-            open: Mutex::new(false),
-            changed: std::sync::Condvar::new(),
-            started: Mutex::new(None),
-        });
-        let cleanup_pause = CallbackPause(gate.clone());
-        let cleanup_session = session_at_cleanup
-            .upgrade()
-            .expect("the original adopted Session is still owned before opening its CPU gate");
-        cleanup_session.observe_cleanup_close_for_test(Box::new(move || {
-            // This callback belongs to the actual original pool cleanup phase1.
-            // Generic writable notifications neither nominate nor block it.
-            let session = session_at_cleanup
-                .upgrade()
-                .expect("the original Session remains alive in its actual cleanup callback");
-            let transferred = session.assert_write_commit_origin_handoff_at_cleanup();
-            cleanup_entered.store(true, Ordering::Release);
-            sender.send(transferred).unwrap();
-            let mut open = gate.open.lock().unwrap();
-            while !*open {
-                open = gate.changed.wait(open).unwrap();
-            }
-        }));
-        drop(cleanup_session);
-        pause.open();
-        let transferred_at_cleanup = receiver.recv_timeout(Duration::from_secs(5)).unwrap();
-        assert!(
-            channel.is_closed(),
-            "the original cleanup channel close really returned"
-        );
-        let (accepted_at_stop, published_at_stop) = stopped_rx
-            .recv_timeout(Duration::from_secs(5))
-            .expect("the actual adopted runtime cut must notify its original Root observer");
-        let accepted_at_cleanup = original_control
-            .accepted()
-            .expect("the same original accepted source remains owned during cleanup");
-        assert!(
-            Arc::ptr_eq(&accepted_at_stop, &accepted_at_cleanup),
-            "the callback and real cleanup observe the same original accepted source"
-        );
-        assert_eq!(notifications.load(Ordering::Acquire), 1);
-        use novarocks_execution_types::failure::FailureProjection;
-        assert_eq!(
-            accepted_at_stop
-                .originating_failure()
-                .expect("the original accepted write_commit failure")
-                .failure_fact(),
-            transferred_at_cleanup,
-            "the local handoff and later Core acceptance retain the same original failure fact"
-        );
-        // All source/reentry/one-notification assertions belong to this real
-        // still-live Root cleanup window. Retiring the Task later also wakes
-        // stop observers; that different lifetime is not this subscription.
-        drop(stop_observer);
-        drop(accepted_at_stop);
-        drop(accepted_at_cleanup);
-        // Release real work and observe its actual terminal before assertions;
-        // an intended RED must not strand the producer or its retained input.
-        drop(cleanup_pause);
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        let terminal = loop {
-            let status = source.current().unwrap();
-            if status.is_terminal() || std::time::Instant::now() >= deadline {
-                break status;
-            }
-            std::thread::sleep(Duration::from_millis(1));
-        };
-        assert_eq!(
-            terminal.state(),
-            TaskState::Failed,
-            "actual codec failure must finish after cleanup"
-        );
-        let Some(TerminationDetail::Failed(failure)) = published_at_stop.termination() else {
-            panic!("actual originating failure required");
-        };
-        assert_eq!(failure.category(), TaskFailureCategory::Internal);
-        assert_eq!(
-            published_at_stop.termination(),
-            terminal.termination(),
-            "cleanup/stop observations cannot replace the accepted origin"
-        );
-    }
-
-    #[test]
-    fn bounded_root_seal_preserves_worker_abort_before_stop_notification_fanout() {
-        use novarocks_execution::runtime::task::io::RootWorkExitProgress;
-        use novarocks_execution_types::task_execution::status::TerminationDetail;
-        for (query, cause) in [
-            (91_205, AbortCause::QueryFailed),
-            (91_206, AbortCause::PeerTaskFailed),
-            (91_207, AbortCause::Abandoned),
-        ] {
-            let fixture = OwnerFixture::new(query);
-            let pause = RootWorkerPause::new(&fixture.host.inner.root_producer_pool);
-            let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-            let fanout_gate = Arc::new(PausedRootWorker {
-                open: Mutex::new(false),
-                changed: std::sync::Condvar::new(),
-                started: Mutex::new(None),
-            });
-            let fanout_pause = CallbackPause(fanout_gate.clone());
-            let root = fixture.identity(1);
-            let descriptor = consistent_descriptor(root);
-            let receipt = fixture.create(
-                &descriptor,
-                &Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[1]),
-            );
-            assert_eq!(receipt.outcome(), OperationOutcome::Accepted, "{receipt:?}");
-            let source = fixture.reporter(root);
-            // Accepted and the host's receiver map precede Worker installation.
-            // The original five-second observation budget covers installation
-            // and the actual stop-notification gate; it is never restarted.
-            let abort_deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let installed = loop {
-                let current = source.current().unwrap();
-                if current.installed() && current.state() == TaskState::Running {
-                    break Some(current);
-                }
-                if current.is_terminal() || std::time::Instant::now() >= abort_deadline {
-                    break None;
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            };
-            if installed.is_none() {
-                pause.open();
-                drop(fanout_pause);
-                let pool_exit = fixture.host.inner.root_producer_pool.shutdown();
-                assert!(pool_exit.is_ok(), "{pool_exit:?}");
-                panic!(
-                    "the real root was not Installed and Running: {:?}",
-                    source.current()
-                );
-            }
-            let (channel, connector, original_session) = {
-                let runtime = fixture.host.inner.task_runtime(root).unwrap();
-                (
-                    runtime.root_channel.clone().unwrap(),
-                    runtime.stop.view(),
-                    // Observe the actual Session before opening the producer gate.
-                    // Its receiver can retire independently of the Stop callback.
-                    runtime
-                        .root_session_observation
-                        .as_ref()
-                        .unwrap()
-                        .upgrade()
-                        .expect("original paused Root producer"),
-                )
-            };
-            let original_control = fixture
-                .host
-                .controls
-                .lock()
-                .unwrap()
-                .get(&root)
-                .cloned()
-                .expect("the original installed runtime control");
-            let notice_control = original_control.clone();
-            let notice_source = source.clone();
-            let notice_channel = Arc::downgrade(&channel);
-            let notification_exited = Arc::new(AtomicBool::new(false));
-            let callback_exited = notification_exited.clone();
-            let first_notification = AtomicBool::new(true);
-            let stop_observer = original_control
-                .stop_observable()
-                .subscribe(Arc::new(move || {
-                    if !first_notification.swap(false, Ordering::AcqRel) {
-                        return;
-                    }
-                    // Sample at the actual execution notification entry. A later
-                    // external read cannot stand in for seal/publication order.
-                    let sealed = notice_channel
-                        .upgrade()
-                        .is_some_and(|root| root.is_closed());
-                    let published = notice_source.current().unwrap();
-                    let accepted = notice_control.accepted();
-                    let stopped = notice_control.is_stopped();
-                    sender.send((sealed, published, accepted, stopped)).unwrap();
-                    let mut open = fanout_gate.open.lock().unwrap();
-                    while !*open {
-                        open = fanout_gate.changed.wait(open).unwrap();
-                    }
-                    callback_exited.store(true, Ordering::Release);
-                }));
-            let control = fixture.node.control.clone();
-            let original_deadline = fixture.node.deadline();
-            let node_execution = fixture.node_execution;
-            let abort = std::thread::spawn(move || {
-                super::super::tests::node_fixture::await_original(control.abort(
-                    novarocks_execution_types::AbortNodeExecution::new(
-                        novarocks_execution_types::testkit::task_operation_id(),
-                        node_execution,
-                        cause,
-                    ),
-                    original_deadline,
-                ))
-                .expect("the original Abort delivery")
-            });
-            let reached_fanout = receiver
-                .recv_timeout(abort_deadline.saturating_duration_since(std::time::Instant::now()));
-            let connector_stopped = connector.is_stopped();
-            // The callback retains its entry sample while the original
-            // physical Stop notification body remains held in the gate.
-            pause.open();
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
-            let producer_exited = loop {
-                let actual = original_session.producer_exit_progress();
-                if actual != RootWorkExitProgress::Pending || std::time::Instant::now() >= deadline
-                {
-                    break actual;
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            };
-            drop(original_session);
-            let charged_before_stop_exit = fixture.node.control.metrics_snapshot().active_tasks;
-            // Every final assertion follows actual fan-out exit and completion
-            // cleanup, even when the intended observation would be RED.
-            // End this internal metadata loan while the original Stop body
-            // still keeps Task/NodeExecution retirement behind its actual exit.
-            let notification_still_running = !notification_exited.load(Ordering::Acquire);
-            drop(stop_observer);
-            drop(channel);
-            drop(fanout_pause);
-            // The callback uses a separate executor. Wait for the original
-            // terminal observation on the same deadline as producer exit.
-            let terminal = loop {
-                let current = source.current().unwrap();
-                if current.is_terminal() || std::time::Instant::now() >= deadline {
-                    break current;
-                }
-                std::thread::sleep(Duration::from_millis(1));
-            };
-            let abort_result = abort.join().map(|original| {
-                let novarocks_worker::WorkerCloseDelivery::Hosted(original) = original else {
-                    panic!("original host retained")
-                };
-                let accepted = matches!(
-                    original.body(),
-                    novarocks_worker::WorkerNodeExecutionReplyBody::NodeExecution(ack)
-                        if ack.outcome == OperationOutcome::Accepted
-                );
-                // The same real R delivery must exit before Node's true join.
-                drop(original);
-                accepted
-            });
-            let pool_exit = fixture.host.inner.root_producer_pool.shutdown();
-            // The Node owns the actual Stop call, report and capture joins.
-            // A terminal snapshot alone does not prove any of those exits.
-            drop(fixture);
-            let (root_sealed, at_seal, accepted, stopped) = reached_fanout.unwrap_or_else(|error| {
-                panic!("real stop-notification gate was not reached: {error:?}; pool exit={pool_exit:?}")
-            });
-            assert!(
-                root_sealed,
-                "Worker must seal the real root before stop-notification fanout"
-            );
-            assert!(stopped, "the original stop flag precedes its notification");
-            assert!(
-                connector_stopped,
-                "the original connector must see Task stop while the Root producer is still held"
-            );
-            let accepted = accepted.expect("the original conclusion precedes stop notification");
-            assert_eq!(
-                accepted.neutral().conclusion(),
-                &novarocks_execution_types::TaskConclusion::Terminated(TerminationDetail::Aborted(
-                    cause
-                )),
-            );
-            assert_eq!(
-                producer_exited,
-                RootWorkExitProgress::Exited,
-                "the original Root producer exits independently of the held stop-notification tail"
-            );
-            assert_eq!(
-                charged_before_stop_exit, 1,
-                "the same Task capacity remains owned by its still-live Stop call"
-            );
-            assert!(
-                notification_still_running && notification_exited.load(Ordering::Acquire),
-                "Root CPU exit does not stand in for the real Stop notification exit"
-            );
-            assert!(abort_result.unwrap(), "the original Abort was accepted");
-            assert_eq!(at_seal.state(), TaskState::Aborting);
-            assert_eq!(
-                at_seal.termination(),
-                Some(&TerminationDetail::Aborted(cause))
-            );
-            assert_eq!(
-                terminal.state(),
-                TaskState::Aborted,
-                "the real Task must finish after its stop-notification tail exits: {terminal:?}"
-            );
-            assert_eq!(
-                terminal.termination(),
-                Some(&TerminationDetail::Aborted(cause))
-            );
-            assert!(pool_exit.is_ok(), "{pool_exit:?}");
         }
     }
 
@@ -6691,32 +6041,22 @@ pub(crate) mod tests {
             }
         });
 
-        let sealed_by = std::time::Instant::now() + Duration::from_secs(5);
-        loop {
-            if fixture
-                .node
-                .control
-                .try_root_ownership_snapshot()
-                .is_some_and(|actual| actual.sealed == 1)
-            {
-                break;
-            }
-            assert!(
-                std::time::Instant::now() < sealed_by,
-                "original Release did not seal Root"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
         let released = received
             .recv_timeout(Duration::from_secs(5))
             .expect("logical release does not wait for the held End");
-        assert!(
-            fixture
-                .manager
-                .node_execution(fixture.node_execution.query_execution_id())
-                .is_some(),
-            "held End keeps actual resources live"
-        );
+        let node_released_by = std::time::Instant::now() + Duration::from_secs(5);
+        while fixture
+            .manager
+            .node_execution(fixture.node_execution.query_execution_id())
+            .is_some()
+        {
+            assert!(
+                std::time::Instant::now() < node_released_by,
+                "the held End must not delay the node resources"
+            );
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(replay.reply(), &reply, "the held End outlives its node");
         let refused = fixture
             .begin_read(&read)
             .err()
@@ -6737,7 +6077,6 @@ pub(crate) mod tests {
         ));
         drop(released);
         release.join().unwrap();
-        fixture.host.inner.root_producer_pool.shutdown().unwrap();
     }
 
     #[test]
@@ -6765,7 +6104,6 @@ pub(crate) mod tests {
         );
         drop(delivery);
         fixture.abort();
-        fixture.host.inner.root_producer_pool.shutdown().unwrap();
     }
 
     #[test]
@@ -6822,7 +6160,6 @@ pub(crate) mod tests {
         assert_single_row_end_without_ack(&fixture, root, data, &runtime);
         drop(delivery);
         fixture.abort();
-        fixture.host.inner.root_producer_pool.shutdown().unwrap();
     }
 
     #[test]
@@ -6856,52 +6193,6 @@ pub(crate) mod tests {
         assert_single_row_end_without_ack(&fixture, root, data, &runtime);
         drop(delivery);
         fixture.abort();
-        fixture.host.inner.root_producer_pool.shutdown().unwrap();
-    }
-
-    #[test]
-    fn bounded_root_provisional_install_rolls_back_actual_session_metadata() {
-        let facts = Arc::new(StubNodeExecutionFacts::default());
-        let host = Arc::new(host(facts.clone()));
-        let root = identity(91_003, 1, 1);
-        let descriptor = consistent_descriptor(root);
-        let body = Body::bounded_root(novarocks_result_types::FrozenRootOutput::CountOnly, &[1]);
-        let prepared_host = host.clone();
-        inspect_rpc_receiver(
-            &host,
-            facts.clone(),
-            descriptor.clone(),
-            body.input(),
-            None,
-            move |result| {
-                assert_eq!(
-                    result
-                        .as_ref()
-                        .expect("actual bounded Root installs")
-                        .facts()
-                        .sink_kind(),
-                    FragmentSinkKind::Result
-                );
-                let runtime = prepared_host
-                    .task_runtime(root)
-                    .expect("the actual provisional receiver");
-                let channel = runtime.root_channel.as_ref().expect("the same actual Root");
-                assert_eq!(channel.spec().task, root);
-                assert!(
-                    !channel.physical_idle(),
-                    "prepared drivers retain covered Session metadata"
-                );
-            },
-        );
-        assert!(host.task_runtime(root).is_none());
-        assert_eq!(
-            facts
-                .query_manager
-                .rpc_execution_resource_snapshot()
-                .active_fragments,
-            0
-        );
-        host.root_producer_pool.shutdown().unwrap();
     }
 
     #[test]
@@ -6957,7 +6248,6 @@ pub(crate) mod tests {
             },
         );
         assert!(host.task_runtime(root).is_none());
-        host.root_producer_pool.shutdown().unwrap();
     }
     #[test]
     fn bounded_root_installed_statistics_domain_admits_its_typed_producer() {
@@ -6985,7 +6275,6 @@ pub(crate) mod tests {
             host.task_runtime(root).is_none(),
             "actual Node drain retires the prepared kernel"
         );
-        host.root_producer_pool.shutdown().unwrap();
     }
 
     /// Hosts composed with the compiled-package interpreter: the static
@@ -7765,7 +7054,6 @@ pub(crate) mod tests {
                     );
                 },
             );
-            host.root_producer_pool.shutdown().unwrap();
             assert!(host.task_runtime(identity).is_none());
         }
 
@@ -7783,7 +7071,6 @@ pub(crate) mod tests {
                     facts: facts.clone(),
                 }),
                 host.clone(),
-                host.execution_runtime.execution_health(),
                 descriptor,
                 TaskCreationInput::new(package_carrier(&package)),
             );
@@ -7792,7 +7079,6 @@ pub(crate) mod tests {
                 vec![BTreeSet::new()]
             );
             assert!(host.task_runtime(task).is_none());
-            host.root_producer_pool.shutdown().unwrap();
         }
 
         // Exactly one interpreter per process: neither host reads the other
@@ -8349,14 +7635,6 @@ pub(crate) mod tests {
         fn scan_host(facts: Arc<ScanNodeExecutionFacts>) -> WorkerTaskExecutionHost {
             let memory = facts.0.local_memory.clone();
             let runtime = test_execution_runtime(memory.clone());
-            let pool = RootProducerPool::try_new(
-                NonZeroUsize::new(1).unwrap(),
-                NonZeroUsize::new(64).unwrap(),
-                1024 * 1024,
-                runtime.execution_health(),
-            )
-            .expect("finite test producer pool");
-
             let inbound_capabilities = TaskInboundCapabilities::new();
             WorkerTaskExecutionHost::new(
                 Arc::new(interpreter()),
@@ -8364,7 +7642,6 @@ pub(crate) mod tests {
                 facts,
                 Arc::clone(&inbound_capabilities),
                 Arc::new(crate::execution_test_support::UnusedTransport),
-                pool,
                 Arc::new(UnavailableExchangeReceiverPort),
                 Arc::clone(&runtime),
                 novarocks_worker::ScanStreamHost::new(
@@ -8440,7 +7717,6 @@ pub(crate) mod tests {
             drop(updated);
             drop(node);
             assert!(host.inner.task_runtime(identity).is_none());
-            host.inner.root_producer_pool.shutdown().unwrap();
         }
 
         // A compiled scan package is compiled, its scan bound to the
@@ -8458,7 +7734,7 @@ pub(crate) mod tests {
             let descriptor = producer_descriptor(identity, receiver, ordinal);
             let (node, node_execution) = original_node_for(&host, &descriptor);
             let (started, reached) = std::sync::mpsc::sync_channel(1);
-            let gate = Arc::new(PausedRootWorker {
+            let gate = Arc::new(CallbackGate {
                 open: Mutex::new(false),
                 changed: std::sync::Condvar::new(),
                 started: Mutex::new(Some(started)),
@@ -8605,7 +7881,6 @@ pub(crate) mod tests {
             drop(retirement);
             drop(node);
             assert!(host.inner.task_runtime(identity).is_none());
-            host.inner.root_producer_pool.shutdown().unwrap();
         }
 
         #[test]
@@ -8717,7 +7992,6 @@ pub(crate) mod tests {
                 "the original opened page stream actually closes once"
             );
             assert!(host.inner.task_runtime(identity).is_none());
-            host.inner.root_producer_pool.shutdown().unwrap();
         }
 
         /// A node execution that leases the test write catalog with a recording
@@ -8839,14 +8113,6 @@ pub(crate) mod tests {
         fn writer_host(facts: Arc<WriteNodeExecutionFacts>) -> WorkerTaskExecutionHost {
             let memory = facts.stub.local_memory.clone();
             let runtime = test_execution_runtime(memory.clone());
-            let pool = RootProducerPool::try_new(
-                NonZeroUsize::new(1).unwrap(),
-                NonZeroUsize::new(64).unwrap(),
-                1024 * 1024,
-                runtime.execution_health(),
-            )
-            .expect("finite test producer pool");
-
             let inbound_capabilities = TaskInboundCapabilities::new();
             WorkerTaskExecutionHost::new(
                 Arc::new(interpreter()),
@@ -8854,7 +8120,6 @@ pub(crate) mod tests {
                 facts,
                 Arc::clone(&inbound_capabilities),
                 Arc::new(crate::execution_test_support::UnusedTransport),
-                pool,
                 Arc::new(UnavailableExchangeReceiverPort),
                 Arc::clone(&runtime),
                 novarocks_worker::ScanStreamHost::new(

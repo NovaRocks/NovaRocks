@@ -358,7 +358,7 @@ pub(crate) fn with_open_nested_mark_probe(inspect: impl FnOnce(&mut dyn Operator
     let mut step = DriverStep::new(&error, &mut turn, &mut conversions);
     let InputResult::Accepted(admission) = probe.try_push(
         &mut step,
-        RawInput::new(input(&program, &construction, true, &LEFT_ROWS[..1]), None),
+        RawInput::new(input(&program, &construction, true, &LEFT_ROWS[..1])),
     ) else {
         panic!("expected an accepted probe while build pages are held");
     };
@@ -610,7 +610,7 @@ fn b3_b0_retains_receiver_owned_throwing_probe_key_and_original_required_error()
     assert!(matches!(
         q.try_push(
             &mut ctx,
-            RawInput::new(input(&program, &construction, true, &LEFT_ROWS[..1]), None)
+            RawInput::new(input(&program, &construction, true, &LEFT_ROWS[..1]))
         ),
         InputResult::Accepted(_)
     ));

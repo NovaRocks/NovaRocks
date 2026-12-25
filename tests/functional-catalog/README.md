@@ -287,6 +287,7 @@ Array construction, indexing, ordering, coercion, and value comparison
 - `sql-case:complex-type/complex_test_array_sortby`
 - `sql-case:complex-type/complex_test_arrays_overlap`
 - `sql-case:complex-type/complex_test_arrays_zip`
+- `sql-case:complex-type/single_expression_depth63_map`
 - `sql-case:function/concat_array_family`
 
 ### `collection.lambda`
@@ -502,6 +503,7 @@ Predicate evaluation, coercion, and SQL three-valued filtering
 - `sql-case:filter/filter_region_group_by_threshold`
 - `sql-case:filter/test_clone_expr`
 - `sql-case:filter/test_scan_predicate_expr_reuse`
+- `sql-case:filter/wide_predicate_terms`
 
 ### `iceberg.ddl`
 
@@ -580,6 +582,7 @@ Applying already-published delete records during scans belongs to iceberg.delete
 - `sql-case:iceberg-dml/dv_delete_distributed`
 - `sql-case:iceberg-dml/equality_delete_schema_evolution`
 - `sql-case:iceberg-dml/iceberg_rest_distributed_delete`
+- `sql-case:iceberg-dml/metadata_delete_writer_partitions`
 - `sql-case:iceberg-dml/partition_evolution_delete`
 - `sql-case:iceberg-dml/partition_evolution_v3_delete`
 - `sql-case:iceberg-dml/rwm18_delete_without_where`
@@ -1534,6 +1537,8 @@ Output expression binding, naming, and row projection
 
 **SQL primary**
 
+- `sql-case:project/deep_expression_results`
+- `sql-case:project/output_alias_scope`
 - `sql-case:project/project_arithmetic_cast`
 - `sql-case:project/project_projection_and_limit_counts`
 - `sql-case:project/trino_output_column_naming`
@@ -1541,6 +1546,10 @@ Output expression binding, naming, and row projection
 ### `query.admission`
 
 Query concurrency, capacity, and Work admission
+
+**SQL primary**
+
+- `sql-case:session/required_workers`
 
 **System primary**
 
@@ -1555,6 +1564,7 @@ Query concurrency, capacity, and Work admission
 **System secondary**
 
 - `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:membership/required-workers` · [definition](../system-test-runner/src/scenarios/worker_membership/required_workers.rs)
 
 ### `query.cancel`
 
@@ -1679,6 +1689,7 @@ Query deadlines, timeout reporting, and cleanup
 
 **SQL primary**
 
+- `sql-case:query-lifecycle/planning-timeout`
 - `sql-case:query-lifecycle/profile-timeout-cleanup`
 - `sql-case:query-lifecycle/timeout-cleanup`
 
@@ -1860,6 +1871,7 @@ Scalar function binding, admission, and general evaluation
 
 **SQL primary**
 
+- `sql-case:function/deep_reentry_results`
 - `sql-case:function/function_binary_functions`
 - `sql-case:function/function_binary_type`
 - `sql-case:function/function_call_visibility`
@@ -1979,6 +1991,8 @@ Ordering and ordered Top-N selection, including tie and null behavior
 **SQL primary**
 
 - `sql-case:sort/filter_project_sort_limit_combo`
+- `sql-case:sort/order_by_output_columns`
+- `sql-case:sort/order_by_window_and_distinct`
 - `sql-case:sort/sort_case_non_finite_float_null_semantics`
 - `sql-case:sort/sort_case_non_finite_math_null_semantics`
 - `sql-case:sort/sort_expression_distance`
@@ -2045,6 +2059,7 @@ SQL session configuration and property semantics
 **SQL secondary**
 
 - `sql-case:session/query_memory_per_node`
+- `sql-case:session/required_workers`
 - `sql-case:sql-reject/iceberg_object_lookup`
 
 **System primary**
@@ -2239,7 +2254,6 @@ Native Task creation, progress, retry, and closure
 - `system-scenario:task-lifecycle/distributed-baseline` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:task-status/data-outage-recovers` · [definition](../system-test-runner/src/scenarios/query_lifecycle/data_outage.rs)
 - `system-scenario:task-status/foreign-process` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
-- `system-scenario:work-termination/root-stage-pending` · [definition](../system-test-runner/src/scenarios/root_stage_pending.rs)
 
 **System secondary**
 
@@ -2405,6 +2419,7 @@ Backend registration, placement eligibility, and process replacement
 - `system-scenario:membership/remote-shutdown` · [definition](../system-test-runner/src/scenarios/worker_membership/remote_shutdown.rs)
 - `system-scenario:membership/remote-shutdown-identity` · [definition](../system-test-runner/src/scenarios/worker_membership/remote_shutdown.rs)
 - `system-scenario:membership/remote-shutdown-signal` · [definition](../system-test-runner/src/scenarios/worker_membership/remote_shutdown.rs)
+- `system-scenario:membership/required-workers` · [definition](../system-test-runner/src/scenarios/worker_membership/required_workers.rs)
 - `system-scenario:membership/self-registration` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
 - `system-scenario:membership/worker-drain-shutdown` · [definition](../system-test-runner/src/scenarios/worker_membership/worker_drain.rs)
 - `system-scenario:work-termination/worker-shutdown-pending-cleanup` · [definition](../system-test-runner/src/scenarios/work_termination.rs)

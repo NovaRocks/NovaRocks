@@ -997,7 +997,7 @@ impl TransformKernel for ProjectOperator {
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
         chunk: crate::exec::pipeline::input::PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = chunk.into_uncovered_chunk()?;
+        let chunk = chunk.into_chunk();
         use super::project_processor::{
             ProjectEncodingSource, materialize_project_output_owned, project_reserve,
         };
@@ -1413,7 +1413,7 @@ impl TransformKernel for FilterOperator {
         ctx: &mut DriverStep<'_>,
         chunk: crate::exec::pipeline::input::PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let input = chunk.into_uncovered_chunk()?;
+        let input = chunk.into_chunk();
         let truth = self
             .body
             .evaluate(chunk_evaluation_input(&input, &self.control), &self.control)?;

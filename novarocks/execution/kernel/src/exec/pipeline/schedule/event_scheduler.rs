@@ -1153,9 +1153,7 @@ impl EventScheduler {
     }
 
     fn add_observer(&self, observable: Arc<Observable>, observer: Arc<PipelineObserver>) {
-        observable
-            .try_add_observer(Arc::new(move || observer.readiness_trigger()))
-            .expect("observable registration capacity");
+        observable.add_observer(Arc::new(move || observer.readiness_trigger()));
     }
 
     fn notify_dispatcher(&self) {

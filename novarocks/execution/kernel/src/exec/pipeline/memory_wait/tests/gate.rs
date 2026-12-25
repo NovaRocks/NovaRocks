@@ -112,7 +112,7 @@ impl StepOperator for RetainingSink {
                 }));
             }
         }
-        Ok(UpstreamPull::Uncovered)
+        Ok(UpstreamPull::Pull)
     }
 
     fn try_push(&mut self, _ctx: &mut DriverStep<'_>, input: RawInput) -> InputResult {

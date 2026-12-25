@@ -93,10 +93,9 @@ impl<R: FanoutRouter> InputPreparation<R> for FanoutPreparation {
     fn admission(
         &mut self,
         _: &mut DriverStep<'_>,
-        input: &RawInput,
+        _: &RawInput,
         _: &R,
     ) -> ExecutionResult<Option<AdmissionNext>> {
-        HydrateInput::validate_uncovered(input)?;
         Ok(None)
     }
     fn accept(&mut self, input: RawInput) -> AcceptedInput {
@@ -870,7 +869,7 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
         Ok(match self.parent_admission()? {
             Some(AdmissionNext::Wait(wait)) => UpstreamPull::Wait(wait),
             Some(AdmissionNext::ResumeExisting) => UpstreamPull::Busy,
-            None => UpstreamPull::Uncovered,
+            None => UpstreamPull::Pull,
         })
     }
     fn try_push(&mut self, ctx: &mut DriverStep<'_>, input: RawInput) -> InputResult {
@@ -1112,7 +1111,7 @@ pub(crate) mod test_support {
             _: &dyn InputConstructionFactory,
             _: &mut DriverStep<'_>,
         ) -> ExecutionResult<Self::Cursor> {
-            Ok((input.into_uncovered_chunk()?, 0))
+            Ok((input.into_chunk(), 0))
         }
         fn advance(
             &mut self,
@@ -1154,7 +1153,7 @@ pub(crate) mod test_support {
         pub(crate) fn with_slot(ready: bool, value_slot: SlotId) -> Arc<Self> {
             Arc::new(Self {
                 ready: AtomicBool::new(ready),
-                event: Arc::new(Observable::try_bounded(1).unwrap()),
+                event: Arc::new(Observable::new()),
                 tries: AtomicUsize::new(0),
                 drives: AtomicUsize::new(0),
                 finishes: AtomicUsize::new(0),
@@ -1526,8 +1525,8 @@ pub(crate) mod test_support {
         assert_eq!(first.finishes.load(Ordering::Acquire), 1);
         assert_eq!(second.finishes.load(Ordering::Acquire), 1);
         drop(fanout);
-        assert!(first.event.try_subscribe(Arc::new(|| {})).is_ok());
-        assert!(second.event.try_subscribe(Arc::new(|| {})).is_ok());
+        assert_eq!(first.event.live_registrations(), 0);
+        assert_eq!(second.event.live_registrations(), 0);
         assert_eq!(tracker.current(), 0);
     }
     #[test]

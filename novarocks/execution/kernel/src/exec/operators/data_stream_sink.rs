@@ -3688,7 +3688,7 @@ impl SinkKernel for DataStreamSinkOperator {
     ) -> ExecutionResult<SinkStep> {
         let generation = self.send_observable.generation();
         let rows = chunk.chunk().len() as u64;
-        let chunk = chunk.into_uncovered_chunk()?;
+        let chunk = chunk.into_chunk();
         if !self.prepared {
             return Err(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner.into());
         }

@@ -17,7 +17,7 @@
 
 use super::node_support::*;
 use novarocks_execution_types::TaskFailurePhase;
-use novarocks_worker_decisions::{node_execution::RootDrainVerdict, proposal_summary::Diagnostic};
+use novarocks_worker_decisions::proposal_summary::Diagnostic;
 
 fn failure(n: u64) -> Proposal {
     let mut proposal = completion_failure(n);
@@ -259,64 +259,10 @@ fn success_requires_stopped_drivers_and_positive_production_facts() {
     let mut input = outcome(true);
     if let Input::ExecutionOutcome { outcome, .. } = &mut input {
         outcome.intent = TerminalIntent::SuccessfulProduction {
-            completed_output: Some(TaskOutputFacts::new(false)),
+            completed_output: TaskOutputFacts::new(false),
         };
     }
     m.reject(input);
-}
-
-fn pending_root() -> Model {
-    let mut m = Model::running();
-    m.send(Input::DriversStopped { task: task(1) });
-    let mut input = outcome(true);
-    if let Input::ExecutionOutcome { outcome, .. } = &mut input {
-        outcome.output_released = false;
-        outcome.intent = TerminalIntent::SuccessfulProduction {
-            completed_output: None,
-        };
-    }
-    assert!(retirement(&m.send(input)).is_none());
-    assert_eq!(m.state(1), TaskState::Running);
-    m
-}
-
-#[test]
-fn root_handoff_seals_success_without_a_client_ack_and_late_ack_is_read_only() {
-    let mut m = pending_root();
-    let effects = m.send(Input::RootTransferred { task: task(1) });
-    assert_eq!(
-        retirement(&effects),
-        Some(TaskIngressRetirement::PreserveNormalClose)
-    );
-    let published = m.core.status(task(1)).unwrap().clone();
-    assert_eq!(published.state(), TaskState::Finished);
-    m.send(exited(1));
-    let snapshot = m.core.decided_task(task(1)).unwrap().convergence();
-    assert!(snapshot.output_transferred() && !snapshot.output_released());
-    m.now = at(90);
-    let late = m.send(Input::RootEndAcknowledged { task: task(1) });
-    assert!(matches!(
-        late.as_slice(),
-        [Effect::RootAcknowledged {
-            verdict: RootDrainVerdict::AlreadyTerminal(TaskState::Finished),
-            ..
-        }]
-    ));
-    assert_eq!(m.core.status(task(1)), Some(&published));
-}
-
-#[test]
-fn root_ack_does_not_grant_success_or_block_a_later_cancel() {
-    let mut m = pending_root();
-    m.send(Input::RootEndAcknowledged { task: task(1) });
-    assert_eq!(m.state(1), TaskState::Running);
-    let effects = m.command(cancel());
-    assert_eq!(m.state(1), TaskState::Canceled);
-    assert!(retirement(&effects).is_some());
-    m.send(exited(1));
-    assert!(m.core.decided_task(task(1)).is_none());
-    m.send(Input::RootReleased { task: task(1) });
-    assert!(m.core.decided_task(task(1)).is_some());
 }
 
 #[test]

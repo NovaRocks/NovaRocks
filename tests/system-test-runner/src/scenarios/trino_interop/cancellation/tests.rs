@@ -70,12 +70,12 @@ fn an_early_original_client_exit_releases_the_observer_with_a_failure() {
 
 #[test]
 fn backend_evidence_requires_live_work_and_observations_for_all_three_backends() {
-    let backend = |available, tasks, producers, positions| {
+    let backend = |available, tasks, positions| {
         json!({"execution_quiescence_available":available, "execution_quiescence":{
-            "active_tasks":tasks,"root_producers_running":producers,"root_data_positions":positions
+            "active_tasks":tasks,"root_data_positions":positions
         }})
     };
-    let idle = backend(1, 0, 0, 0);
+    let idle = backend(1, 0, 0);
     let sample = |work| {
         json!({
             "coordinator_active":{"statement":2,"background":0},
@@ -84,11 +84,12 @@ fn backend_evidence_requires_live_work_and_observations_for_all_three_backends()
         })
     };
     assert!(!original_be_work(&sample(idle.clone()), false));
-    assert!(original_be_work(&sample(backend(1, 1, 0, 0)), false));
-    assert!(!original_be_work(&sample(backend(1, 1, 0, 3)), true));
-    assert!(original_be_work(&sample(backend(1, 1, 1, 3)), true));
-    assert!(!original_be_work(&sample(backend(0, 1, 1, 3)), true));
-    let mut competing = sample(backend(1, 1, 1, 3));
+    assert!(original_be_work(&sample(backend(1, 1, 0)), false));
+    assert!(!original_be_work(&sample(backend(1, 1, 0)), true));
+    assert!(!original_be_work(&sample(backend(1, 0, 3)), true));
+    assert!(original_be_work(&sample(backend(1, 1, 3)), true));
+    assert!(!original_be_work(&sample(backend(0, 1, 3)), true));
+    let mut competing = sample(backend(1, 1, 3));
     competing["coordinator_governance"]["admitted_queries"] = json!(2);
     assert!(!original_be_work(&competing, true));
     competing["coordinator_governance"]["admitted_queries"] = json!(1);

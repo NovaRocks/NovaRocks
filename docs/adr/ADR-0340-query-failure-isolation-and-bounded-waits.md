@@ -5,9 +5,10 @@ domain: [distributed-query-lifecycle, runtime-role]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0387]
+partially-superseded-by: [ADR-0387, ADR-0393]
 partially-superseded-by-scope:
   ADR-0387: "Unresolved exits of operator work. Root producer cleanup, query isolation and bounded statement waits remain."
+  ADR-0393: "Rule 5, the Root producer row of rule 4 and the Root worker thread panic in rule 1. Root results are encoded on the driver."
 partially-supersedes:
   - id: ADR-0237
     scope: "Allow the coordinator to transfer the original cleanup or unresolved custody before physical exit. Preserve pure decisions and original work credentials."
@@ -37,8 +38,6 @@ code-anchors:
   - "novarocks/connector/iceberg/src/rest_protocol/http.rs (send_once)"
   - "novarocks/connector/iceberg/src/catalog_control/orphan_files.rs (delete_candidates)"
   - "novarocks/worker/src/local_activity.rs (WorkerLocalActivity)"
-  - "novarocks/native-adapter/src/root_producer_pool.rs (RootProducerJob)"
-  - "novarocks/native-adapter/src/root_producer_pool/cleanup.rs (RootCleanupCompletion)"
   - "novarocks/execution/kernel/src/runtime/termination.rs (Termination)"
   - "novarocks-server/library/src/supervisor/final_stop.rs (ProcessOwner)"
 ---

@@ -32,7 +32,6 @@ use tokio::sync::Notify;
 enum Owner {
     NodeExecution(NodeExecutionRef),
     Task(TaskIdentity),
-    Root(TaskIdentity, usize, u64),
 }
 
 impl Owner {
@@ -40,13 +39,12 @@ impl Owner {
         match self {
             Self::NodeExecution(_) => WorkKind::NodeExecution,
             Self::Task(_) => WorkKind::Task,
-            Self::Root(..) => WorkKind::RootProducer,
         }
     }
     fn execution(self) -> novarocks_execution_types::QueryExecutionId {
         match self {
             Self::NodeExecution(id) => id.query_execution_id(),
-            Self::Task(id) | Self::Root(id, ..) => id.query_execution_id(),
+            Self::Task(id) => id.query_execution_id(),
         }
     }
 }
@@ -76,13 +74,13 @@ struct Role {
     changed: Notify,
 }
 
-/// The BE's single observation timeline, shared by the Node and Root pool.
+/// The BE's single observation timeline of node executions and Tasks.
 /// Only neutral observations are indexed here. The original slots retain
 /// all execution work, cleanup rights and physical receipts.
 #[derive(Clone)]
 pub struct WorkerLocalActivity(Arc<Role>);
 
-/// A handle to the observation in one original host or Root slot. Cloning or
+/// A handle to the observation of one original owner. Cloning or
 /// dropping this handle cannot end the observation. Only a real exit may do so.
 #[derive(Clone)]
 pub struct WorkerLocalWork {
@@ -119,7 +117,7 @@ impl WorkerLocalActivity {
 
     /// The scheduler indexes are role metadata. Their tree nodes can outlive
     /// the first caller to report a failure, even when the index is empty.
-    /// Neither an issuing Task nor a Root producer owns that storage.
+    /// The issuing Task does not own that storage.
     pub fn bind_schedule_observation(&self, service: &novarocks_memory::LaneShards) {
         assert!(
             self.0.service.set(service.clone()).is_ok(),
@@ -192,15 +190,6 @@ impl WorkerLocalActivity {
         }
     }
 
-    pub fn root_producer(
-        &self,
-        task: TaskIdentity,
-        index: usize,
-        generation: u64,
-    ) -> WorkerLocalWork {
-        self.register(Owner::Root(task, index, generation))
-    }
-
     pub(crate) fn task(&self, task: TaskIdentity) -> WorkerLocalWork {
         self.register(Owner::Task(task))
     }
@@ -218,7 +207,6 @@ impl WorkerLocalActivity {
             return Some(deadline);
         }
         schedule.due.remove(&(deadline, owner));
-        let root_pending = schedule.waiting_on_root(owner);
         let observation = schedule.live[&owner].clone();
         let next = schedule.due.first().map(|entry| entry.0);
         drop(schedule);
@@ -228,7 +216,6 @@ impl WorkerLocalActivity {
         if !row.finished
             && row.own
             && row.detached.is_none()
-            && !root_pending
             && row
                 .after_child
                 .is_none_or(|start| self.deadline(start) <= now)
@@ -264,9 +251,6 @@ impl WorkerLocalActivity {
         let now = self.now();
         let schedule = self.0.schedule.lock().expect("local activity schedule");
         for (&owner, observation) in &schedule.live {
-            if schedule.waiting_on_root(owner) {
-                continue;
-            }
             let mut row = observation
                 .lock()
                 .expect("original termination observation");
@@ -308,8 +292,8 @@ impl WorkerLocalActivity {
         let schedule = self.0.schedule.lock().expect("local activity schedule");
         schedule
             .live
-            .iter()
-            .any(|(&owner, state)| schedule.is_active(owner, state))
+            .values()
+            .any(|state| schedule.is_active(state))
     }
 
     /// A diagnostic count under the same rule as `has_active_local_work`.
@@ -319,7 +303,7 @@ impl WorkerLocalActivity {
             .live
             .iter()
             .filter(|&(&owner, state)| {
-                matches!(owner, Owner::NodeExecution(_)) && schedule.is_active(owner, state)
+                matches!(owner, Owner::NodeExecution(_)) && schedule.is_active(state)
             })
             .count()
     }
@@ -338,26 +322,9 @@ impl WorkerLocalActivity {
 }
 
 impl Schedule {
-    fn is_active(&self, owner: Owner, state: &Mutex<Observation>) -> bool {
+    fn is_active(&self, state: &Mutex<Observation>) -> bool {
         let row = state.lock().expect("original termination observation");
-        row.own
-            && row.detached.is_none()
-            && row.after_child.is_none()
-            && !self.waiting_on_root(owner)
-    }
-
-    fn waiting_on_root(&self, owner: Owner) -> bool {
-        let Owner::Task(task) = owner else {
-            return false;
-        };
-        self.live
-            .range(Owner::Root(task, 0, 0)..=Owner::Root(task, usize::MAX, u64::MAX))
-            .any(|(_, root)| {
-                root.lock()
-                    .expect("original Root termination")
-                    .first
-                    .is_some()
-            })
+        row.own && row.detached.is_none() && row.after_child.is_none()
     }
 }
 
@@ -408,7 +375,7 @@ impl WorkerLocalWork {
             .is_some()
     }
 
-    /// A NodeExecution waiting only for original Task/Root exits keeps the
+    /// A NodeExecution waiting only for original Task exits keeps the
     /// initial timestamp but does not count the children's work again.
     pub(crate) fn set_own_activity(&self, active: bool, unblocked_by_child: bool) {
         let mut schedule = self
@@ -472,19 +439,6 @@ impl WorkerLocalWork {
         let detached = row.detached.take();
         assert!(schedule.live.remove(&self.owner).is_some());
         drop(row);
-        // The Task can resume its own cleanup after a late Root exit.
-        // A deadline suppressed by the Root must keep its original start.
-        if let Owner::Root(task, ..) = self.owner {
-            let owner = Owner::Task(task);
-            let first = schedule.live.get(&owner).and_then(|task| {
-                let row = task.lock().expect("original Task observation");
-                row.first.filter(|_| row.own && row.detached.is_none())
-            });
-            if let Some(first) = first {
-                self.role
-                    .arm(&mut schedule, (self.role.deadline(first), owner));
-            }
-        }
         drop(schedule);
         if let Some(detached) = detached {
             detached.exited("physical_exit");

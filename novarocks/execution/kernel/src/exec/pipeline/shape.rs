@@ -101,8 +101,7 @@ pub trait StepOperator: Send {
     fn upstream_wait(&self) -> ExecutionResult<Option<super::step::WaitFact>> {
         Ok(None)
     }
-    /// Recheck live output capacity before the producer pulls. A Root
-    /// receiver also acquires its single input position here.
+    /// Recheck live output capacity before the producer pulls.
     fn reserve_upstream(
         &mut self,
         _ctx: &mut DriverStep<'_>,
@@ -110,7 +109,7 @@ pub trait StepOperator: Send {
         use super::step::UpstreamPull;
         Ok(match self.upstream_wait()? {
             Some(wait) => UpstreamPull::Wait(wait),
-            None => UpstreamPull::Uncovered,
+            None => UpstreamPull::Pull,
         })
     }
     /// Explicit initial dataflow state, before the first work call.
@@ -272,31 +271,9 @@ impl<P> ReceiverSlot<P> {
     pub fn is_occupied(&self) -> bool {
         self.accepted.is_some()
     }
-    /// Transfer the original accepted carrier into its owner's exit
-    /// continuation without invoking a Chunk or permit destructor here.
-    pub(crate) fn take_accepted_for_exit(&mut self) -> Option<AcceptedInput> {
-        self.admission_next = None;
-        self.accepted.take()
-    }
     pub fn discard(&mut self) {
-        drop(self.take_accepted_for_exit());
-    }
-}
-
-impl ReceiverSlot<RootInputPreparation> {
-    /// Root preparation is a pure ownership move, with no hydration or foreign
-    /// destructor. Exit must retain its accepted original in the Root Sink's
-    /// explicit input continuation, not discard RawInput and its permit together.
-    pub(crate) fn take_original_for_exit(
-        &mut self,
-    ) -> Option<crate::runtime::task::io::RootResultInput> {
-        self.take_accepted_for_exit().map(|input| {
-            let (chunk, permit) = input.into_exit_parts();
-            crate::runtime::task::io::RootResultInput::new(
-                chunk,
-                permit.expect("accepted Root input retains its original permit"),
-            )
-        })
+        self.admission_next = None;
+        self.accepted = None;
     }
 }
 
@@ -517,7 +494,7 @@ impl<K: TransformKernel, P: InputPreparation<K>> StepOperator for Transform<K, P
             return InputResult::Rejected {
                 input,
                 failure: crate::runtime::task::ExecutionFailure::from_domain(
-                    hydration::ReceiverContractFailure::InputAfterFinish,
+                    hydration::InputAfterFinish,
                 ),
             };
         }
@@ -599,7 +576,6 @@ pub(crate) mod fanout;
 #[path = "shape/hydration.rs"]
 mod hydration;
 pub use hydration::HydrateInput;
-pub(crate) use hydration::{RootInputPreparation, RootInputTarget};
 #[path = "shape/transform.rs"]
 mod transform;
 
@@ -709,9 +685,11 @@ mod tests {
             input: PreparedInput,
         ) -> ExecutionResult<StepResult> {
             self.counts.applied.fetch_add(1, Ordering::SeqCst);
-            let (chunk, permit) = input.into_parts();
-            assert!(permit.is_none());
-            Ok(StepResult::new(Some(chunk), NextStep::NeedInput, 2))
+            Ok(StepResult::new(
+                Some(input.into_chunk()),
+                NextStep::NeedInput,
+                2,
+            ))
         }
         fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
             Ok(StepResult::new(None, NextStep::Finished, 0))
@@ -759,7 +737,7 @@ mod tests {
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
         let original = chunk();
         let address = original.columns()[0].as_ref() as *const _;
-        let mut input = RawInput::new(original, None);
+        let mut input = RawInput::new(original);
         for _ in 0..3 {
             let InputResult::Deferred {
                 input: returned, ..
@@ -786,7 +764,7 @@ mod tests {
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
         assert!(matches!(
-            operator.try_push(&mut ctx, RawInput::new(chunk(), None)),
+            operator.try_push(&mut ctx, RawInput::new(chunk())),
             InputResult::Accepted(Ok(_))
         ));
         assert!(matches!(
@@ -794,7 +772,7 @@ mod tests {
             NextStep::Runnable
         ));
         assert!(matches!(
-            operator.try_push(&mut ctx, RawInput::new(chunk(), None)),
+            operator.try_push(&mut ctx, RawInput::new(chunk())),
             InputResult::Deferred {
                 next: AdmissionNext::ResumeExisting,
                 ..
@@ -829,7 +807,7 @@ mod tests {
         let tracker = crate::runtime::layout_probe::LayoutProbe::new("receiver");
         let mut input = chunk();
         input.attach_test_source(&tracker);
-        let raw = RawInput::new(input, None);
+        let raw = RawInput::new(input);
         let source = tracker.current();
         let accepted = raw.accept();
         let held = tracker.current();
@@ -854,7 +832,7 @@ mod tests {
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
         assert!(matches!(
-            operator.try_push(&mut ctx, RawInput::new(chunk(), None)),
+            operator.try_push(&mut ctx, RawInput::new(chunk())),
             InputResult::Accepted(_)
         ));
         let first = operator.drive(&mut ctx).unwrap_err();
@@ -866,7 +844,7 @@ mod tests {
         let InputResult::Rejected {
             input: returned,
             failure,
-        } = operator.try_push(&mut ctx, RawInput::new(second, None))
+        } = operator.try_push(&mut ctx, RawInput::new(second))
         else {
             panic!("a failed receiver cannot accept or defer more input");
         };
@@ -925,7 +903,7 @@ mod tests {
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
         assert!(matches!(
-            operator.try_push(&mut ctx, RawInput::new(chunk(), None)),
+            operator.try_push(&mut ctx, RawInput::new(chunk())),
             InputResult::Accepted(Ok(_))
         ));
         assert_eq!(operator.drive(&mut ctx).unwrap_err(), original);
@@ -936,7 +914,7 @@ mod tests {
         let InputResult::Rejected {
             input: returned,
             failure,
-        } = operator.try_push(&mut ctx, RawInput::new(input, None))
+        } = operator.try_push(&mut ctx, RawInput::new(input))
         else {
             panic!("the failed work scope must refuse another raw input");
         };
@@ -959,7 +937,7 @@ mod tests {
         ) -> ExecutionResult<StepResult> {
             self.counts.applied.fetch_add(1, Ordering::SeqCst);
             Ok(StepResult::new(
-                Some(input.into_uncovered_chunk()?),
+                Some(input.into_chunk()),
                 NextStep::Wait(super::super::step::WaitFact {
                     reason: super::super::step::WaitReason::Dependency,
                     observed_generation: self.event.generation(),
@@ -1000,7 +978,7 @@ mod tests {
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut turn, &mut value_conversions);
         assert!(matches!(
-            operator.try_push(&mut ctx, RawInput::new(chunk(), None)),
+            operator.try_push(&mut ctx, RawInput::new(chunk())),
             InputResult::Accepted(Ok(_))
         ));
         let first = operator.drive(&mut ctx).unwrap();
@@ -1042,7 +1020,7 @@ mod tests {
         ) -> ExecutionResult<StepResult> {
             self.counts.applied.fetch_add(1, Ordering::SeqCst);
             Ok(StepResult::new(
-                Some(input.into_uncovered_chunk()?),
+                Some(input.into_chunk()),
                 NextStep::NeedInput,
                 2,
             ))
@@ -1077,7 +1055,7 @@ mod tests {
             novarocks_value_arrays::decode::ValueConversionContext::default();
         let mut ctx = DriverStep::new(&control, &mut turn, &mut value_conversions);
         assert!(matches!(
-            operator.try_push(&mut ctx, RawInput::new(chunk(), None)),
+            operator.try_push(&mut ctx, RawInput::new(chunk())),
             InputResult::Accepted(Ok(_))
         ));
         operator.finish(&mut ctx).unwrap();
@@ -1201,7 +1179,7 @@ mod tests {
         let mut ctx = DriverStep::new(&control, &mut turn, &mut conversions);
         operator.poll_control(&mut ctx).unwrap();
         assert!(matches!(
-            operator.try_push(&mut ctx, RawInput::new(chunk(), None)),
+            operator.try_push(&mut ctx, RawInput::new(chunk())),
             InputResult::Accepted(_)
         ));
         operator.poll_control(&mut ctx).unwrap();

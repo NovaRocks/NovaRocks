@@ -19,7 +19,7 @@ code-anchors:
   - "novarocks/scalar/functions/src/opaque_memory.rs (reconcile_opaque_retained)"
   - "novarocks/scalar/functions/src/arrow_result_custody.rs (retain_copy_backing_with_source_transfer)"
   - "novarocks/scalar/constant-types/src/lib.rs (ConstantValidation)"
-  - "novarocks/worker/src/root_result_channel.rs (RootSegmentBuilder)"
+  - "novarocks/worker/src/root_result_channel.rs (RootResultChannel)"
   - "novarocks/worker/src/guarded_bytes.rs (bytes_with_exit_guard)"
 ---
 

@@ -267,13 +267,12 @@ pub(super) fn outcome(success: bool) -> Input {
         outcome: Box::new(ExecutionOutcome {
             intent: if success {
                 TerminalIntent::SuccessfulProduction {
-                    completed_output: Some(TaskOutputFacts::new(true)),
+                    completed_output: TaskOutputFacts::new(true),
                 }
             } else {
                 TerminalIntent::FinishExistingTermination { output: None }
             },
             normal_close_validated: true,
-            output_released: true,
             final_statistics: None,
             final_split_progress: Default::default(),
             final_memory: None,

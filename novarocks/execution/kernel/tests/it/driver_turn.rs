@@ -143,7 +143,7 @@ impl SinkKernel for Receiver {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         assert!(Arc::ptr_eq(
             &self.original.upgrade().expect("original backing"),
             &chunk.columns()[0]

@@ -30,7 +30,7 @@ pub(crate) enum WorkerFailureReason {
     ScanStreamReclaimed = 8,
     // 9 is retired and must not be reused (SinkCommitAlreadyRegistered).
     RootOutputRowCount = 10,
-    RootProducerExitedWithoutEnd = 11,
+    // 11 retired with the Root encoder pool and must not be reused.
     RuntimeFilterInvalidContract = 12,
     RuntimeFilterParticipantMismatch = 13,
     ScanMissingExecutionSource = 14,
@@ -38,11 +38,10 @@ pub(crate) enum WorkerFailureReason {
     RootCapacity = 30,
     RootBackingReservation = 38,
     // 39 retired with the Root metadata grant.
-    RootProducerContract = 41,
+    // 41 retired with the Root encoder pool and must not be reused.
     RootPayloadContract = 42,
     RootReadIdentity = 43,
-    RootForeignBuilder = 44,
-    // 45 is retired and must not be reused.
+    // 44 and 45 are retired and must not be reused.
     RootChannelClosed = 46,
     UnownedStopReport = 47,
     PreparedRootSink = 48,
@@ -78,8 +77,7 @@ pub(crate) enum WorkerFailureReason {
     PreparationOwnerUnavailable = 145,
     // 146 is retired and must not be reused (PreparationWorkerStart).
     // 147 and 149-162 are retired.
-    RootMetadataNotification = 163,
-    RootMetadataNotificationInvariant = 164,
+    // 163 and 164 are retired.
     RootReadUnknown = 165,
     // 166 and 167 are retired.
     ProtocolOwnerFailed = 168,

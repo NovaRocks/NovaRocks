@@ -519,7 +519,7 @@ fn dictionary_publication_keeps_computed_rows_only_on_an_optional_decline() {
             _: &mut DriverStep<'_>,
             input: PreparedInput,
         ) -> ExecutionResult<SinkStep> {
-            self.0.lock().unwrap().push(input.into_uncovered_chunk()?);
+            self.0.lock().unwrap().push(input.into_chunk());
             Ok(SinkStep::new(NextStep::NeedInput, 2))
         }
     }

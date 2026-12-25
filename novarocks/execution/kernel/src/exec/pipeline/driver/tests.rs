@@ -160,7 +160,7 @@ fn retained_driver_outputs_follow_the_task_scope_until_final_release() {
             ctx: &mut DriverStep<'_>,
             input: PreparedInput,
         ) -> ExecutionResult<SinkStep> {
-            let chunk = input.into_uncovered_chunk()?;
+            let chunk = input.into_chunk();
             ctx.check_publication()?;
             self.0.lock().unwrap().push(chunk);
             Ok(SinkStep::new(NextStep::NeedInput, ROWS as u64))
@@ -446,7 +446,7 @@ impl SinkKernel for ConversionSink {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let output = input.into_uncovered_chunk()?;
+        let output = input.into_chunk();
         let rows = output.len() as u64;
         self.observations
             .lock()
@@ -896,6 +896,7 @@ mod demand;
 mod exit;
 mod fanout_exit;
 mod frontier;
+mod pull_edge;
 
 #[test]
 fn query_memory_step_tracks_only_its_task_and_keeps_the_original_owner_across_wait() {

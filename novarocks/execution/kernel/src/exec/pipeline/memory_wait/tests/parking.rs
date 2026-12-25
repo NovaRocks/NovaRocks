@@ -70,8 +70,7 @@ fn sole_memory_publication_between_freeze_and_park_is_delivered() {
             .is_ready()
     );
     assert_eq!(source.polls.load(Ordering::Acquire), 2);
-    assert_eq!(source.event.num_observers(), 0);
-    let _released = source.event.try_subscribe(Arc::new(|| {})).unwrap();
+    assert_eq!(source.event.live_registrations(), 0);
     assert!(dispatcher.close_and_drain().is_empty());
 }
 
@@ -158,8 +157,7 @@ fn memory_park_releases_worker_and_accepts_control_or_owner_wakeup() {
         assert_eq!(profile.counter_value("DriverBlockedTime"), Some(blocked));
         assert_eq!(profile.counter_value("DriverInputEmptyTime"), Some(0));
         assert_eq!(profile.counter_value("DriverOutputFullTime"), Some(0));
-        assert_eq!(source.event.num_observers(), 0);
-        let _released = source.event.try_subscribe(Arc::new(|| {})).unwrap();
+        assert_eq!(source.event.live_registrations(), 0);
     }
     executor.shutdown().unwrap();
 }

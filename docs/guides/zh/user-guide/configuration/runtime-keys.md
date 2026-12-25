@@ -478,28 +478,4 @@ FE 在生成 Connector 初始分片时等待动态过滤器的上限。0 不增�
 
 ## 结果保留
 
-每个 Root 按未确认数据段的实际容量与 `sink.max-buffer-size` 比较。生产线程和作业位置独立配置。结合[结果保留](../administration/resources.md#root-保留与大快照)检查慢客户端、快照和真实释放时间。
-
-### `novarocks.runtime.root-result-producer-positions`
-
-<!-- doc:config novarocks.properties -->
-
-结果生产者可注册的位置数。容量需要容纳活跃与交叠的注册，不能当作线程数。
-
-`novarocks.properties` · BE · 正整数 · 运行时默认值为 `648`。示例为 `novarocks.runtime.root-result-producer-positions=648`。
-
-### `novarocks.runtime.root-result-producer-stack-bytes`
-
-<!-- doc:config novarocks.properties -->
-
-每个结果生产线程的栈大小，低于 1 MiB 会被拒绝。增大时一起核对线程数量和进程上界。
-
-`novarocks.properties` · BE · 正整数字节 · 运行时默认值为 `1048576`。示例为 `novarocks.runtime.root-result-producer-stack-bytes=1048576`。
-
-### `novarocks.runtime.root-result-producer-threads`
-
-<!-- doc:config novarocks.properties -->
-
-结果生产者线程数。检查生产位置是否足够和下游是否拉取，避免误判为扫描并行度不足。
-
-`novarocks.properties` · BE · 正整数，线程数 · 运行时默认值为 `1`。示例为 `novarocks.runtime.root-result-producer-threads=1`。
+每个 Root 按未确认数据段的实际容量与 `sink.max-buffer-size` 比较。结合[结果保留](../administration/resources.md#root-保留与大快照)检查慢客户端、快照和真实释放时间。

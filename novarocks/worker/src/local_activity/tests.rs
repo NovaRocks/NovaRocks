@@ -100,41 +100,26 @@ fn node_execution_count_follows_start_detachment_and_exit() {
 }
 
 #[tokio::test]
-async fn only_the_root_is_counted_when_both_ancestors_wait_for_its_original_return() {
+async fn a_waiter_for_local_exit_resumes_when_the_only_blocking_child_detaches() {
     let (clock, role, id, task) = fixture();
     let node_execution = role.node_execution(id);
-    let host = role.task(task);
-    let root = role.root_producer(task, 1, 1);
-    clock.advance(TIMEOUT * 2);
-    assert_eq!(role.advance(role.now()), None);
+    let child = role.task(task);
     node_execution.begin_cleanup();
     node_execution.set_own_activity(false, false);
-    host.begin_cleanup();
-    root.begin_cleanup();
-    assert_eq!(role.waiting_deadlines(), 2);
+    child.begin_cleanup();
     let drained = role.wait_for_local_work_exit();
     tokio::pin!(drained);
     assert!(futures::poll!(drained.as_mut()).is_pending());
     clock.advance(TIMEOUT);
-    assert_eq!(role.advance(role.now()), Some(role.now()));
-    assert!(role.has_active_local_work());
+    assert!(futures::poll!(drained.as_mut()).is_pending());
+
     role.observe_deadline();
     drained.await;
-    role.wait_for_local_work_exit().await;
-    role.detach_for_shutdown();
+    assert_eq!(role.detached_count(WorkKind::Task), 1);
     assert_eq!(role.detached_count(WorkKind::NodeExecution), 0);
+    child.exited();
     assert_eq!(role.detached_count(WorkKind::Task), 0);
-    assert_eq!(role.detached_count(WorkKind::RootProducer), 1);
-    root.exited();
-    assert!(role.has_active_local_work());
-    assert_eq!(role.detached_count(WorkKind::RootProducer), 0);
-    assert_eq!(role.waiting_deadlines(), 1);
-    // A real child exit can unblock this Task while independent original
-    // NodeExecution callbacks remain. Keep their initial close time.
-    host.exited();
     node_execution.set_own_activity(true, false);
-    role.observe_deadline();
-    assert_eq!(role.detached_count(WorkKind::NodeExecution), 1);
     node_execution.exited();
     assert!(!role.has_active_local_work());
 }
@@ -198,7 +183,7 @@ fn a_timely_child_cannot_postpone_the_original_node_execution_deadline() {
 }
 
 #[test]
-fn late_producer_stop_can_unblock_sealing_before_task_disposal_exits() {
+fn a_late_task_stop_can_unblock_sealing_before_task_disposal_exits() {
     let (clock, role, id, task) = fixture();
     let node_execution = role.node_execution(id);
     let child = role.task(task);

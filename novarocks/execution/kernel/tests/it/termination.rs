@@ -76,7 +76,7 @@ fn only_real_exit_decrements_the_role_gauge_and_labels_stay_bounded() {
     Termination::coordinator(Termination::DEFAULT_TIMEOUT)
         .register(&fe)
         .unwrap();
-    for (registry, kinds) in [(registry, 3), (fe, 7)] {
+    for (registry, kinds) in [(registry, 2), (fe, 7)] {
         let families = registry.gather();
         assert_eq!(families.len(), 2);
         for family in families {

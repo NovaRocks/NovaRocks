@@ -49,7 +49,6 @@ use novarocks_rpc_transport::rpc_transport_admission::{RpcTransportAdmission, Tr
 use novarocks_worker::{
     ShutdownAnnouncement, WorkerNodeRuntime, WorkerShutdownHandle, WorkerTaskControl,
 };
-use novarocks_worker_execution::root_result_session::{RootProducerLimits, RootProducerPool};
 use novarocks_worker_execution::runtime_filter_envelope::WorkerRuntimeFilterEnvelopeIngress;
 use novarocks_worker_execution::runtime_filter_ingress::rpc_runtime_filter_envelope_ingress;
 use novarocks_worker_execution::runtime_filter_participant::WorkerRuntimeFilterParticipantFactory;
@@ -98,9 +97,6 @@ pub struct WorkerServerConfig {
     pub wait_caps: novarocks_execution_types::OperationWaitCaps,
     pub task_client_timeout: Duration,
     pub task_info_max_age: Duration,
-    /// Independent finite CPU/installation/stack resources for root encoding.
-    pub root_producer_limits: RootProducerLimits,
-
     pub preparation_limits: novarocks_worker::TaskPreparationLimits,
     pub execution_runtime_config: ExecutionRuntimeConfig,
     /// Server-validated structural limits for the exchange protocol.
@@ -235,7 +231,6 @@ pub struct WorkerApplicationHost {
     control_grpc_server: RpcListener,
     execution_runtime: Arc<ExecutionRuntime>,
     memory_pump: Option<PoolNotificationPump>,
-    root_producer_pool: Arc<RootProducerPool>,
     worker_node: WorkerNodeRuntime,
     metrics_http_server: novarocks_node_management::management_http::PrimaryHttpServers,
     process_descriptor: WorkerProcessDescriptor,
@@ -266,7 +261,7 @@ struct WorkerApplicationServices {
     worker_process_id: WorkerProcessId,
     execution_runtime: Arc<ExecutionRuntime>,
     memory_pump: Option<PoolNotificationPump>,
-    root_producer_pool: Arc<RootProducerPool>,
+    termination: novarocks_execution::runtime::termination::Termination,
     exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
     worker_node: WorkerNodeRuntime,
     task_control: WorkerTaskControl,
@@ -322,8 +317,6 @@ fn compose_worker_application_services(
     wait_caps: novarocks_execution_types::OperationWaitCaps,
     task_client_timeout: Duration,
     task_info_max_age: Duration,
-    root_producer_limits: RootProducerLimits,
-
     preparation_limits: novarocks_worker::TaskPreparationLimits,
     scan_stream_host: novarocks_worker::ScanStreamHost,
     catalog_manager_config: CatalogManagerConfig,
@@ -476,30 +469,15 @@ fn compose_worker_application_services(
         };
     let rpc_node_execution_host = Arc::new(rpc_node_execution_host);
     let inbound_capabilities = novarocks_worker::TaskInboundCapabilities::new();
-    let root_producer_service = local_memory.create_service_observation();
     let termination =
         novarocks_execution::runtime::termination::Termination::worker(termination_timeout);
     let execution_ports = worker_task_execution_ports(
-        termination,
-        execution_runtime.execution_health(),
+        termination.clone(),
         #[cfg(novarocks_dev_controls)]
         test_session.and_then(|session| session.observation.clone()),
         #[cfg(novarocks_dev_controls)]
         test_session.and_then(|session| session.node_execution_observer()),
     );
-    let root_producer_pool = RootProducerPool::start(
-        execution_ports.local_activity(),
-        data_runtime.handle().clone(),
-        root_producer_limits,
-        &root_producer_service,
-        execution_runtime.execution_health(),
-    )
-    .map_err(|error| {
-        WorkerApplicationError::new(
-            WorkerApplicationErrorKind::Configuration,
-            format!("compose bounded root producer pool: {error}"),
-        )
-    })?;
     tracing::info!(
         static_plan_interpreter = "compiled_package",
         "composed the backend static plan interpreter"
@@ -528,7 +506,6 @@ fn compose_worker_application_services(
                     }
                 }),
             ),
-            Arc::clone(&root_producer_pool),
             Arc::clone(&exchange_receiver_port),
             Arc::clone(&execution_runtime),
             scan_stream_host,
@@ -590,7 +567,7 @@ fn compose_worker_application_services(
         worker_process_id,
         execution_runtime,
         memory_pump: Some(memory_pump),
-        root_producer_pool,
+        termination,
         exchange_receiver_port,
         worker_node,
         task_control,
@@ -851,12 +828,7 @@ impl WorkerApplicationHost {
                 std::process::id()
             );
         }
-        let node_result = shutdown_worker(
-            self.worker_node,
-            &self.root_producer_pool,
-            &self.execution_runtime,
-            deadline,
-        );
+        let node_result = shutdown_worker(self.worker_node, &self.execution_runtime, deadline);
         #[cfg(novarocks_dev_controls)]
         let node_result = combine_shutdown_results(controls_result, node_result);
         #[cfg(novarocks_dev_controls)]
@@ -910,8 +882,6 @@ impl WorkerApplicationHost {
             wait_caps,
             task_client_timeout,
             task_info_max_age,
-            root_producer_limits,
-
             preparation_limits,
             execution_runtime_config,
             exchange_flow_limits,
@@ -1014,7 +984,6 @@ impl WorkerApplicationHost {
             wait_caps,
             task_client_timeout,
             task_info_max_age,
-            root_producer_limits,
             preparation_limits,
             scan_stream_host,
             catalog_manager_config,
@@ -1077,9 +1046,7 @@ impl WorkerApplicationHost {
             // exact exit guards before this immutable descriptor can be announced.
             let metrics_registry = Arc::new(
                 WorkerMetricsRegistry::new()
-                    .and_then(|registry| {
-                        registry.with_termination(services.root_producer_pool.termination())
-                    })
+                    .and_then(|registry| registry.with_termination(&services.termination))
                     .and_then(|registry| registry.with_process_memory(process_memory))
                     .and_then(|registry| {
                         registry
@@ -1338,12 +1305,8 @@ impl WorkerApplicationHost {
                 let listeners =
                     close_rpc_ingress(grpc_server.as_mut(), control_grpc_server.as_mut());
                 require_worker_drain(admission, &listeners);
-                let workers = shutdown_worker(
-                    services.worker_node,
-                    &services.root_producer_pool,
-                    &services.execution_runtime,
-                    None,
-                );
+                let workers =
+                    shutdown_worker(services.worker_node, &services.execution_runtime, None);
                 #[cfg(novarocks_dev_controls)]
                 let workers = combine_shutdown_results(
                     workers,
@@ -1382,7 +1345,6 @@ impl WorkerApplicationHost {
             control_grpc_server,
             execution_runtime: services.execution_runtime,
             memory_pump: services.memory_pump,
-            root_producer_pool: services.root_producer_pool,
             worker_node: services.worker_node,
             metrics_http_server,
             process_descriptor,
@@ -1436,7 +1398,6 @@ fn require_worker_drain<E: fmt::Display>(admission: Result<(), E>, ingress: &Res
 
 fn shutdown_worker(
     worker_node: WorkerNodeRuntime,
-    root_producers: &RootProducerPool,
     execution: &ExecutionRuntime,
     deadline: Option<std::time::Instant>,
 ) -> Result<(), String> {
@@ -1449,7 +1410,7 @@ fn shutdown_worker(
                 &format!("Worker Node refused actual RPC ingress closure: {error}"),
             );
         });
-    // Retiring Tasks still call the original Root, Driver and Sink owners.
+    // Retiring Tasks still call the original Driver and Sink owners.
     let nodes = match deadline {
         Some(at) => worker_node.drain_until(at),
         None => worker_node.drain_and_join(),
@@ -1461,8 +1422,6 @@ fn shutdown_worker(
     if nodes.is_ok() {
         observe_shutdown("worker_node_joined");
     }
-    let producers = root_producers.shutdown();
-    observe_shutdown("root_producers_joined");
     let drivers = execution
         .shutdown_driver_execution()
         .map_err(|cause| cause.safe_detail().to_string());
@@ -1471,10 +1430,7 @@ fn shutdown_worker(
         .shutdown_sink_io()
         .map_err(|cause| cause.safe_detail().to_string());
     observe_shutdown("sink_io_joined");
-    combine_shutdown_results(
-        combine_shutdown_results(nodes, producers),
-        combine_shutdown_results(drivers, sink),
-    )
+    combine_shutdown_results(nodes, combine_shutdown_results(drivers, sink))
 }
 
 #[cfg(test)]

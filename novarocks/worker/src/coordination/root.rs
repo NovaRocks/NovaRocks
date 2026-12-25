@@ -15,35 +15,27 @@
 // specific language governing permissions and limitations
 // under the License.
 //! A node execution owns installed Root channels independently of their Tasks.
-//! Reading takes a position in the original channel. Only an actual end ACK
-//! enters the writer queue, and its observation outlives the read future.
-use super::{
-    message::{NodeMessage, Sender},
-    reply::{ReplySlot, ReplyWait},
-};
+//! Reading takes a position in the original channel, which alone decides
+//! acknowledgements. Nothing here enters the node writer's queue.
 use crate::{
-    TaskRootDrainCapability, TaskRootDrainFuture, TaskRootDrainOutcome, TaskRootDrainPermit,
     failure_reason::WorkerFailureReason,
     root_result_channel::{
-        RootChannelError, RootChannelRead, RootDeliveryAttachment, RootDeliveryOwner,
-        RootEndAcknowledged, RootOwnershipSnapshot, RootResultChannel, RootResultDelivery,
+        RootChannelError, RootChannelRead, RootDeliveries, RootOwnershipSnapshot,
+        RootResultChannel, RootResultDelivery, SealedSegments,
     },
 };
 use novarocks_execution_types::{
-    TaskIdentity, TaskStatus, TaskStatusVersion,
+    TaskIdentity, TaskStatus,
     failure::{FailureClass, FailureFact, FailureProjection, ResourceFacts},
     root_lifetime::RootRetentionClose,
-    root_result::{RootReadDeferral, RootResultRead, RootResultReply},
+    root_result::{RootReadDeferral, RootResultRead},
 };
 use novarocks_result_types::{RootOutputKind, RootProfileId};
-use novarocks_worker_decisions::node_execution::RootDrainVerdict;
 use std::{
     collections::BTreeMap,
     fmt,
     sync::{Arc, Mutex},
-    task::Wake,
 };
-use tokio::sync::Notify;
 
 #[derive(Default)]
 pub(crate) struct RootCustody(Mutex<Roots>);
@@ -91,34 +83,23 @@ impl RootCustody {
             .collect()
     }
 
-    /// Called by the release job after all Task jobs have exited. Bind once
-    /// before testing the predicate. Notify keeps a wake racing the check.
-    pub async fn wait_for_exit(&self) {
-        let channels: Vec<_> = self
-            .0
-            .lock()
-            .expect("node Root channels")
-            .channels
-            .values()
-            .cloned()
-            .collect();
-        for root in channels {
-            let ready = Arc::new(ExitWake(Notify::new()));
-            root.bind_exit_waker(ready.clone().into())
-                .expect("one release job per Root");
-            while !root.try_join_physical() {
-                ready.0.notified().await;
-            }
-            let spec = root.spec();
-            let closed = (
-                spec.contract.profile(),
-                spec.contract.kind(),
-                root.snapshot().consumed_through,
-            );
+    /// Unlink the sealed channels after every Task job has exited. A response
+    /// still being written keeps its own bytes and its place in the Worker
+    /// total, so releasing the node never waits for a client.
+    pub fn retire(&self) {
+        let channels = {
             let mut roots = self.0.lock().expect("node Root channels");
-            roots.closed.insert(spec.task, closed);
-            roots.channels.remove(&spec.task);
-        }
+            let channels = std::mem::take(&mut roots.channels);
+            for (&task, root) in &channels {
+                let contract = &root.spec().contract;
+                let consumed = root.snapshot().consumed_through;
+                roots
+                    .closed
+                    .insert(task, (contract.profile(), contract.kind(), consumed));
+            }
+            channels
+        };
+        drop(channels);
     }
 
     pub fn try_snapshot(
@@ -139,7 +120,7 @@ impl RootCustody {
         &self,
         request: &RootResultRead,
         status: Option<&TaskStatus>,
-        sender: &Arc<Sender>,
+        deliveries: &RootDeliveries,
     ) -> Result<WorkerRootRead, WorkerRootReadError> {
         let task = request.root_task();
         let roots = self.0.lock().expect("node Root channels");
@@ -158,8 +139,8 @@ impl RootCustody {
                 Some(_) => WorkerRootReadError::NoRoot,
             });
         };
-        let mut read = match root.begin_read(request) {
-            Ok(read) => read,
+        match root.begin_read(request, deliveries) {
+            Ok(read) => Ok(WorkerRootRead(read)),
             Err(RootChannelError::Closed) => {
                 if let Some(accepted) = root
                     .closed_read_frontier(request)
@@ -167,99 +148,33 @@ impl RootCustody {
                 {
                     return Err(WorkerRootReadError::Closed(accepted));
                 }
-                return Err(WorkerRootReadError::Channel(RootChannelError::Closed));
+                Err(WorkerRootReadError::Channel(RootChannelError::Closed))
             }
             Err(RootChannelError::Capacity(cause)) => {
-                return Err(WorkerRootReadError::Busy(cause.resource_facts()));
+                Err(WorkerRootReadError::Busy(cause.resource_facts()))
             }
-            Err(error) => return Err(WorkerRootReadError::Channel(error)),
-        };
-        drop(roots);
-        let ack = Arc::new(Acknowledgement {
-            task,
-            sender: sender.clone(),
-            wait: Mutex::new(None),
-        });
-        assert!(
-            read.attach_delivery_lifetime(ack.clone()).is_ok(),
-            "fresh Root read position"
-        );
-        Ok(WorkerRootRead { read, ack })
+            Err(error) => Err(WorkerRootReadError::Channel(error)),
+        }
     }
 }
 
-struct ExitWake(Notify);
-impl Wake for ExitWake {
-    fn wake(self: Arc<Self>) {
-        self.0.notify_one()
-    }
+/// One channel whose reads are sealed and whose segments await destruction.
+pub(crate) struct RootSeal {
+    channel: Arc<RootResultChannel>,
+    segments: SealedSegments,
 }
-
-pub(crate) struct RootSeal(Arc<RootResultChannel>);
 impl RootSeal {
     fn begin(channel: &Arc<RootResultChannel>, reason: RootRetentionClose) -> Self {
-        channel.seal_reads(reason);
-        Self(channel.clone())
+        Self {
+            segments: channel.seal_reads(reason),
+            channel: channel.clone(),
+        }
     }
     pub fn task(&self) -> TaskIdentity {
-        self.0.spec().task
+        self.channel.spec().task
     }
     pub fn finish(self) {
-        self.0.finish_seal()
-    }
-}
-
-struct Acknowledgement {
-    task: TaskIdentity,
-    sender: Arc<Sender>,
-    wait: Mutex<Option<ReplyWait<RootDrainVerdict>>>,
-}
-impl RootDeliveryAttachment for Acknowledgement {
-    fn end_acknowledged(&self, _fact: RootEndAcknowledged) {
-        let (reply, wait) = ReplySlot::pair();
-        {
-            let mut slot = self.wait.lock().expect("Root end acknowledgement");
-            if slot.is_some() {
-                return;
-            }
-            *slot = Some(wait);
-        }
-        if let Err(NodeMessage::RootEndAcknowledged { reply, .. }) =
-            self.sender.send(NodeMessage::RootEndAcknowledged {
-                task: self.task,
-                reply,
-            })
-        {
-            let _ = reply.commit(RootDrainVerdict::Illegal);
-        }
-    }
-}
-
-struct Drain(ReplyWait<RootDrainVerdict>);
-
-impl TaskRootDrainCapability for Drain {
-    fn submit(self: Box<Self>) -> TaskRootDrainFuture {
-        Box::pin(async move {
-            match self.0.await {
-                RootDrainVerdict::AlreadyTerminal(state) => {
-                    TaskRootDrainOutcome::AlreadyTerminal { state }
-                }
-                RootDrainVerdict::Published(version) => TaskStatusVersion::new(version)
-                    .map(|version| TaskRootDrainOutcome::EndPublished { version })
-                    .unwrap_or_else(|_| owner_failed()),
-                RootDrainVerdict::Illegal | RootDrainVerdict::VersionExhausted => owner_failed(),
-            }
-        })
-    }
-    fn revoke_unused(self: Box<Self>) {}
-}
-
-fn owner_failed() -> TaskRootDrainOutcome {
-    TaskRootDrainOutcome::OwnerFailed {
-        fact: FailureFact::new(
-            FailureClass::Invariant,
-            WorkerFailureReason::ProtocolOwnerFailed.reason(),
-        ),
+        self.channel.finish_seal(self.segments)
     }
 }
 
@@ -317,9 +232,6 @@ impl WorkerRootReadError {
         match self {
             Self::Preparing => Some(RootReadDeferral::Preparing),
             Self::Busy(facts) => Some(RootReadDeferral::ReadHoldersBusy(*facts)),
-            Self::Channel(RootChannelError::Capacity(cause)) => {
-                Some(RootReadDeferral::SendMetadataBusy(cause.resource_facts()))
-            }
             _ => None,
         }
     }
@@ -354,56 +266,18 @@ impl FailureProjection for WorkerRootReadError {
 }
 
 #[must_use = "A Root read owns an admitted channel position"]
-pub struct WorkerRootRead {
-    read: RootChannelRead,
-    ack: Arc<Acknowledgement>,
-}
+pub struct WorkerRootRead(RootChannelRead);
 impl WorkerRootRead {
     pub fn apply_consumed(&self) -> Result<u64, RootChannelError> {
-        self.read.apply_consumed()
+        self.0.apply_consumed()
     }
     pub fn accepted_consumed(&self) -> u64 {
-        self.read.accepted_consumed()
+        self.0.accepted_consumed()
     }
-    pub async fn read(self) -> Result<WorkerRootDelivery, WorkerRootReadError> {
-        let delivery = self
-            .read
-            .read()
-            .await
-            .map_err(WorkerRootReadError::Channel)?;
-        let drain = self
-            .ack
-            .wait
-            .lock()
-            .expect("Root end acknowledgement")
-            .take()
-            .map(|wait| {
-                TaskRootDrainPermit::from_admitted_capability(self.ack.task, Box::new(Drain(wait)))
-            });
-        Ok(WorkerRootDelivery { delivery, drain })
+    pub async fn read(self) -> Result<RootResultDelivery, WorkerRootReadError> {
+        self.0.read().await.map_err(WorkerRootReadError::Channel)
     }
 }
 
-#[must_use = "Keep the Root position until the last send or backing alias exits"]
-pub struct WorkerRootDelivery {
-    delivery: RootResultDelivery,
-    drain: Option<TaskRootDrainPermit>,
-}
-impl WorkerRootDelivery {
-    pub fn reply(&self) -> &RootResultReply {
-        self.delivery.reply()
-    }
-    pub fn take_drain_permit(&mut self) -> Option<TaskRootDrainPermit> {
-        self.drain.take()
-    }
-    pub fn into_parts(
-        self,
-    ) -> (
-        RootResultReply,
-        RootDeliveryOwner,
-        Option<TaskRootDrainPermit>,
-    ) {
-        let (reply, owner) = self.delivery.into_parts();
-        (reply, owner, self.drain)
-    }
-}
+#[cfg(test)]
+mod tests;

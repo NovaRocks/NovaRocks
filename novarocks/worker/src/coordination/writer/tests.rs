@@ -27,7 +27,6 @@ use crate::{
 };
 use novarocks_cluster_types::testkit::{coordinator_process_id, worker_process_id};
 use novarocks_execution::runtime::{
-    execution_health::{ExecutionExitOrigin, ExecutionExitStage, ExecutionHealth},
     task::{ExecutionFailure, io::RootResultWriteSpec},
     task_control::TaskExecutionPort,
     termination::Termination,
@@ -40,10 +39,7 @@ use novarocks_execution_types::{
     FragmentNodeId, FrozenBytes, NodeExecutionCreationHeader, NodeExecutionRef, OperationIdentity,
     PlanNodeId, QueryExecutionId, QueryId, RuntimeEndpoint, SplitOffer, SplitSequence, StageId,
     TaskConclusionPort, TaskCreationInput, TaskDescriptor, TaskId, TaskState, TerminationDetail,
-    UpdateTask,
-    operation::SplitAssignmentIntent,
-    root_result::{RootReadOutcome, RootResultRead},
-    testkit::task_operation_id,
+    UpdateTask, operation::SplitAssignmentIntent, testkit::task_operation_id,
 };
 use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
 use novarocks_worker_decisions::node_execution::RequestResult;
@@ -155,7 +151,7 @@ pub(crate) struct Fixture {
 }
 impl Fixture {
     fn pending(root: bool) -> (Self, ReplyWait<RequestReply>) {
-        let root = root.then(|| {
+        Self::pending_with(root.then(|| {
             RootResultChannel::try_open(
                 RootResultWriteSpec {
                     task: task(1),
@@ -165,10 +161,11 @@ impl Fixture {
                     )),
                 },
                 32 << 20,
-                Arc::default(),
             )
             .unwrap()
-        });
+        }))
+    }
+    fn pending_with(root: Option<Arc<RootResultChannel>>) -> (Self, ReplyWait<RequestReply>) {
         let host = Arc::new(Host {
             root,
             ..Default::default()
@@ -178,7 +175,6 @@ impl Fixture {
             Termination::worker(Duration::from_secs(5)),
             host.clone(),
             host.clone(),
-            Arc::new(ExecutionHealth::for_worker()),
         ));
         let now = clock.clone();
         ports.local_activity().bind_node(move || now.now(), || {});
@@ -234,7 +230,12 @@ impl Fixture {
         (result, reply)
     }
     pub async fn active(root: bool) -> Self {
-        let (mut result, reply) = Self::pending(root);
+        Self::activate(Self::pending(root)).await
+    }
+    pub async fn active_with(root: Arc<RootResultChannel>) -> Self {
+        Self::activate(Self::pending_with(Some(root))).await
+    }
+    async fn activate((mut result, reply): (Self, ReplyWait<RequestReply>)) -> Self {
         result.writer.turn().unwrap();
         result.until(|w| w.business.is_empty()).await;
         assert!(
@@ -504,77 +505,6 @@ async fn blocked_split_allows_withdrawal_cancellation_and_close() {
     f.shutdown().await;
 }
 
-#[tokio::test(start_paused = true)]
-async fn root_success_precedes_end_fetch_and_acknowledgement() {
-    let mut f = Fixture::active(true).await;
-    f.running().await;
-    let root = f.host.root.clone().unwrap();
-    let producer = root.start_producer().unwrap();
-    root.request_finish().unwrap();
-    root.publish_end().unwrap();
-    assert!(producer.finish_encoder().is_none());
-    f.host.finish();
-    f.until(|w| w.business.is_empty()).await;
-    let published = f
-        .writer
-        .route
-        .published
-        .binding(task(1))
-        .unwrap()
-        .snapshot()
-        .unwrap();
-    assert_eq!(published.status.state(), TaskState::Finished);
-    assert!(published.convergence.actual_stopped());
-    let read = |wanted, consumed| {
-        let request = RootResultRead::try_new(
-            task(1),
-            root.spec().contract.profile(),
-            root.spec().contract.kind(),
-            wanted,
-            consumed,
-            Duration::from_secs(1),
-        )
-        .unwrap();
-        f.writer
-            .route
-            .published
-            .roots
-            .begin(&request, Some(&published.status), &f.writer.inbox.sender)
-            .unwrap()
-    };
-    let end = read(Some(NonZeroU64::MIN), 0).read().await.unwrap();
-    assert!(matches!(end.reply().outcome, RootReadOutcome::End(_)));
-    drop(end);
-    let ack = read(None, 1);
-    assert_eq!(ack.apply_consumed().unwrap(), 1);
-    let mut delivery = ack.read().await.unwrap();
-    let result = delivery.take_drain_permit().unwrap().submit();
-    f.writer.turn().unwrap();
-    assert!(matches!(
-        result.await,
-        crate::TaskRootDrainOutcome::AlreadyTerminal {
-            state: TaskState::Finished
-        }
-    ));
-    drop(delivery);
-    let late = f.cancel();
-    f.writer.turn().unwrap();
-    assert!(late.await.is_ok());
-    assert_eq!(
-        f.writer
-            .route
-            .published
-            .binding(task(1))
-            .unwrap()
-            .snapshot()
-            .unwrap()
-            .status
-            .state(),
-        TaskState::Finished
-    );
-    f.shutdown().await;
-}
-
 struct Crossing {
     calls: std::sync::atomic::AtomicUsize,
     resume: Mutex<Option<(Arc<crate::coordination::message::Sender>, NodeMessage)>>,
@@ -776,47 +706,6 @@ async fn a_cleanup_error_decides_only_when_it_arrives_before_every_conclusion() 
             assert_eq!(cleanup, 1);
         }
         assert!(snapshot.convergence.actual_stopped());
-        f.shutdown().await;
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn a_root_turn_panic_replaces_a_peer_abort_and_a_root_cleanup_panic_does_not() {
-    for (stage, state) in [
-        (ExecutionExitStage::Execution, TaskState::Failed),
-        (ExecutionExitStage::Cleanup, TaskState::Aborted),
-    ] {
-        let mut f = Fixture::active(false).await;
-        f.running().await;
-        let control = f.writer.tasks[&task(1)].execution.control.clone();
-        control.submit(TaskConclusionProposal::Aborted(AbortCause::PeerTaskFailed));
-        f.writer
-            .services
-            .execution
-            .ports
-            .execution_health()
-            .report_unresolved(
-                ExecutionExitOrigin::TaskWithoutPhase(task(1)),
-                stage,
-                ExecutionFault("root producer panicked").failure_fact(),
-            );
-        f.host.finish();
-        f.until(|w| w.business.is_empty()).await;
-        let snapshot = f
-            .writer
-            .route
-            .published
-            .binding(task(1))
-            .unwrap()
-            .snapshot()
-            .unwrap();
-        assert_eq!(snapshot.status.state(), state);
-        let cleanup = snapshot
-            .diagnostics
-            .entries()
-            .filter(|entry| entry.kind() == crate::TaskDiagnosticKind::Cleanup)
-            .count();
-        assert_eq!(cleanup, usize::from(stage == ExecutionExitStage::Cleanup));
         f.shutdown().await;
     }
 }

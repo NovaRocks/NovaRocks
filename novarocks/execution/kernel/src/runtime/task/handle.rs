@@ -58,7 +58,7 @@ pub struct LocalTaskPrepareContext {
     #[cfg(novarocks_dev_controls)]
     pub(super) content_apply_insert_control:
         Option<crate::runtime::runtime_state::ContentApplyInsertControl>,
-    root_result_session: Option<Arc<dyn crate::runtime::task::io::RootResultSession>>,
+    root_result_writer: Option<Box<dyn crate::runtime::task::io::RootResultWriter>>,
     event_sink: Arc<dyn TaskEventSink>,
     result_identity: Option<novarocks_execution_types::TaskIdentity>,
     task_control: Option<Arc<crate::runtime::task_control::TaskExecutionControl>>,
@@ -117,7 +117,7 @@ impl Default for LocalTaskPrepareContext {
             content_apply_insert_control: None,
             edge_gates: None,
             event_sink: Arc::new(NoopTaskEventSink),
-            root_result_session: None,
+            root_result_writer: None,
             result_identity: None,
             task_control: None,
             root_sink_dop: None,
@@ -164,7 +164,7 @@ impl LocalTaskPrepareContext {
             content_apply_insert_control: None,
             event_sink,
             edge_gates: None,
-            root_result_session: None,
+            root_result_writer: None,
             result_identity: Some(identity),
             task_control: Some(control),
             root_sink_dop: None,
@@ -293,12 +293,12 @@ impl LocalTaskPrepareContext {
         self
     }
 
-    /// The host supplies the Root session for this Task and frozen contract.
-    pub fn with_root_result_session(
+    /// The host supplies the writer for this Task's frozen Root contract.
+    pub fn with_root_result_writer(
         mut self,
-        session: Arc<dyn crate::runtime::task::io::RootResultSession>,
+        writer: Box<dyn crate::runtime::task::io::RootResultWriter>,
     ) -> Self {
-        self.root_result_session = Some(session);
+        self.root_result_writer = Some(writer);
         self
     }
 
@@ -385,7 +385,6 @@ impl LocalTaskPrepareContext {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum PrepareFailurePoint {
-    AfterResult,
     AfterExchange,
 }
 
@@ -396,7 +395,6 @@ enum PrepareFailurePoint {
 impl PrepareFailurePoint {
     const fn detail(self) -> &'static str {
         match self {
-            Self::AfterResult => "injected failure after result registration",
             Self::AfterExchange => "injected failure after exchange registration",
         }
     }
@@ -568,10 +566,6 @@ impl JobTaskExecution {
         self.pipeline.poll_unstarted(cx)
     }
 
-    pub fn interrupt(&mut self, reason: &str) {
-        self.resources.interrupt(reason);
-    }
-
     /// After a failed preparation the group was never installed.
     /// Its resource disposition is rollback even if the writer has not
     /// processed the failure proposal yet.
@@ -645,13 +639,11 @@ fn outcome_from_result(
     }
 }
 
+#[path = "compiled_prepare.rs"]
+pub(super) mod compiled_prepare;
 #[cfg(test)]
 #[path = "../local_completion.rs"]
 mod local_completion;
-#[cfg(test)]
-use local_completion::TestExecution;
-#[path = "compiled_prepare.rs"]
-pub(super) mod compiled_prepare;
 pub use compiled_prepare::{
     CompiledTaskSubmission, CompiledWriterBindings, compiled_sink_kind, prepare_compiled_task,
     prepare_compiled_task_with_metadata_host,
@@ -659,16 +651,16 @@ pub use compiled_prepare::{
 
 #[cfg(test)]
 fn compiled_root_result_context_fixture() -> LocalTaskPrepareContext {
-    let mut context = tests::BoundedRootSession::new().context();
+    let mut context = tests::RootHost::new().context();
     context.root_sink_dop = Some(1);
     context
 }
 
 #[cfg(test)]
-pub(crate) fn scan_root_session_for_test(
+pub(crate) fn root_writer_for_test(
     task: novarocks_execution_types::TaskIdentity,
-) -> Arc<dyn crate::runtime::task::io::RootResultSession> {
-    tests::BoundedRootSession::for_task(task, true, None)
+) -> Box<dyn crate::runtime::task::io::RootResultWriter> {
+    tests::RootHost::for_task(task).writer()
 }
 
 #[cfg(test)]

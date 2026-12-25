@@ -414,9 +414,6 @@ fn worker_prepares_compute_and_scan_settings() {
             "novarocks.runtime.prefetch-pause-release-ms=200\n",
             "novarocks.runtime.prefetch-rearm-ms=300\n",
             "novarocks.runtime.prefetch-progress-bucket-ms=100\n",
-            "novarocks.runtime.root-result-producer-threads=3\n",
-            "novarocks.runtime.root-result-producer-positions=128\n",
-            "novarocks.runtime.root-result-producer-stack-bytes=2097152\n",
         ),
     );
     let ResolvedServerLaunch::Be(worker) = fixture.prepare("be").unwrap() else {
@@ -435,9 +432,6 @@ fn worker_prepares_compute_and_scan_settings() {
     assert_eq!(runtime.prefetch_pause_release_ms, 200);
     assert_eq!(runtime.prefetch_rearm_ms, 300);
     assert_eq!(runtime.prefetch_progress_bucket_ms, 100);
-    assert_eq!(runtime.root_result_producer_threads, 3);
-    assert_eq!(runtime.root_result_producer_positions, 128);
-    assert_eq!(runtime.root_result_producer_stack_bytes, 2_097_152);
 }
 
 #[test]

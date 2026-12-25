@@ -175,9 +175,6 @@ pub fn decode_response(
                 Some(Reason::ReadHoldersBusy(r)) => RootReadDeferral::ReadHoldersBusy(
                     decode_resource_facts(&r, p.field("read_holders_busy"))?,
                 ),
-                Some(Reason::SendMetadataBusy(r)) => RootReadDeferral::SendMetadataBusy(
-                    decode_resource_facts(&r, p.field("send_metadata_busy"))?,
-                ),
                 _ => return Err(invalid(p, "deferred root read requires a closed reason")),
             };
             return Ok(RootReadResponse::Deferred(RootReadDeferred::for_request(
@@ -292,9 +289,6 @@ pub fn encode_response(
                 RootReadDeferral::Preparing => Reason::Preparing(true),
                 RootReadDeferral::ReadHoldersBusy(r) => {
                     Reason::ReadHoldersBusy(encode_resource_facts(r))
-                }
-                RootReadDeferral::SendMetadataBusy(r) => {
-                    Reason::SendMetadataBusy(encode_resource_facts(r))
                 }
             };
             WireResult::Deferred(wire::RootReadDeferred {
@@ -606,7 +600,6 @@ mod tests {
         for reason in [
             RootReadDeferral::Preparing,
             RootReadDeferral::ReadHoldersBusy(facts),
-            RootReadDeferral::SendMetadataBusy(facts),
         ] {
             results.push(RootReadResponse::Deferred(RootReadDeferred::for_request(
                 &request, reason,

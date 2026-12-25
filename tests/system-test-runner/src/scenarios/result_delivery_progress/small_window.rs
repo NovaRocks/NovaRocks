@@ -170,6 +170,12 @@ fn verify(id: &str, receipts: &[Value], events: &[Value]) -> Result<()> {
             if event["event"] == "published" {
                 ensure!(used >= WATERMARK, "segment did not reach watermark");
                 published.push(sequence);
+            } else if event["event"] == "extended" {
+                // The rest of the same input can still fill the unread tail.
+                ensure!(
+                    used >= WATERMARK && published.contains(&sequence),
+                    "extension does not belong to a published segment"
+                );
             } else {
                 ensure!(
                     matches!(event["event"].as_str(), Some("fetch_ack" | "ack_only"))

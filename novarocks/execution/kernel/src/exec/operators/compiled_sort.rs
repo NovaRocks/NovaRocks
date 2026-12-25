@@ -639,7 +639,7 @@ impl TransformKernel for SortOperator {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         self.prepared_output()?;
         let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
         if chunk.is_empty() {

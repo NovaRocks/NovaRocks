@@ -246,3 +246,62 @@ fn logical_byte_overflow_leaves_the_suffix_unchanged() {
     assert_eq!(s.acknowledge(1).unwrap().retired_payload_bytes, usize::MAX);
     assert_eq!(s.publish_data(1, true).unwrap().end_sequence, Some(3));
 }
+
+#[test]
+fn an_unoffered_tail_grows_and_takes_end_without_a_new_sequence() {
+    let mut s = OrderedRetainedStream::new();
+    s.publish_data(3, false).unwrap();
+    s.publish_data(5, false).unwrap();
+    s.offer(1).unwrap();
+    // Offering an earlier item does not freeze the newest one.
+    let grown = s.extend_tail(7, false).unwrap();
+    assert_eq!((grown.data_sequence, grown.end_sequence), (Some(2), None));
+    let live = s.snapshot();
+    assert_eq!((live.data_positions, live.payload_bytes), (2, 15));
+    assert_eq!((live.produced_through, live.end_sequence), (2, None));
+    // End can join without more bytes and takes the next sequence.
+    let ended = s.extend_tail(0, true).unwrap();
+    assert_eq!(
+        (ended.data_sequence, ended.end_sequence),
+        (Some(2), Some(3))
+    );
+    assert_eq!(s.snapshot().produced_through, 3);
+    assert_eq!(s.extend_tail(1, false), Err(StreamError::ProducerEnded));
+    let OfferOutcome::Ready { item, end, replay } = s.offer(2).unwrap() else {
+        panic!("extended tail is readable")
+    };
+    assert_eq!(
+        item.kind,
+        RetainedItemKind::Data {
+            payload_bytes: 12,
+            end_after_data: true
+        }
+    );
+    assert_eq!(end.map(|end| end.sequence), Some(3));
+    assert!(!replay);
+    assert_eq!(s.acknowledge(3).unwrap().retired_payload_bytes, 15);
+    assert_eq!(s.snapshot().payload_bytes, 0);
+}
+
+#[test]
+fn a_tail_that_was_offered_retired_or_sealed_cannot_be_extended() {
+    let mut s = OrderedRetainedStream::new();
+    assert_eq!(
+        s.extend_tail(1, false),
+        Err(StreamError::PublicationChanged)
+    );
+    s.publish_data(3, false).unwrap();
+    s.offer(1).unwrap();
+    let offered = s.snapshot();
+    assert_eq!(s.extend_tail(1, true), Err(StreamError::PublicationChanged));
+    assert_eq!(s.snapshot(), offered);
+    s.acknowledge(1).unwrap();
+    assert_eq!(
+        s.extend_tail(1, false),
+        Err(StreamError::PublicationChanged)
+    );
+    // A refused extension leaves the ordinary next sequence available.
+    assert_eq!(s.publish_data(1, false).unwrap().data_sequence, Some(2));
+    s.seal();
+    assert_eq!(s.extend_tail(1, false), Err(StreamError::Sealed));
+}

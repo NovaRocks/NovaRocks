@@ -706,10 +706,11 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 
 - `novarocks/execution/kernel/src/runtime/task/io/buffer_pressure.rs` 负责字节水位和原 Task 的输入等待。
   本地交换与汇聚按队列共享水位，远端发送按输出组累计留存，每个 Root 单独计算未确认容量。
-  `novarocks/execution/worker/src/root_result_session.rs` 只在接手新输入时检查池限制。
-  `novarocks/worker/src/root_result_channel.rs` 先取得真实发送位置，再按累计确认退队。
+  Root Sink 所在的 Driver 用 `novarocks/execution/worker/src/root_result_writer.rs` 逐步编码，只在接手新输入时检查池限制。
+  `novarocks/worker/src/root_result_channel.rs` 先取得真实发送位置，再按累计确认退队，未提供过的队尾段可以续写。
   `novarocks/query/statements/src/coordination/executor/relay.rs` 根据交付回执推进预取确认。
-  见 [ADR-0365](docs/adr/ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md)。
+  见 [ADR-0365](docs/adr/ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md) 和
+  [ADR-0393](docs/adr/ADR-0393-encode-root-results-on-the-driver-and-decide-reads-in-the-channel.md)。
 
 - `novarocks/execution/kernel/src/runtime/{exchange.rs,exchange/unit_ingress.rs,exchange_slots.rs}`
   接收实例保存准确 roster 和累计信用，窗口独立推进。每个 Unit 具有独立对齐 backing，
@@ -740,9 +741,7 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   分别观测实际 custody 准备与活跃的消费解码，观察用 Weak 保留原实例可见性。
   接收与发送分别采样，不可相加为原子退出或内存上界。窗口、输出缓冲留存与重放见 [ADR-0311](docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)。
 
-- `novarocks/worker/src/local_activity.rs` 在本地观察 Task、参与和 Root 作业。
-  `novarocks/execution/worker/src/root_producer_pool.rs` 与 `root_producer_pool/cleanup.rs` 按槽位、代次和阶段
-  接收一次清理结果。`Pending` 等原回传，`Unresolved` 保留未证明退出的原件。超期不生成退休回执。
+- `novarocks/worker/src/local_activity.rs` 在本地观察 Task 和节点执行。超期只结束等待，不生成退休回执。
   `novarocks/execution/kernel/src/runtime/termination.rs` 定义两端的分离指标与迟到退出记录。
 
 - `novarocks/worker/src/result_buffer.rs`

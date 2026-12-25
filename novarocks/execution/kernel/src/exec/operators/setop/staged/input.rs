@@ -297,7 +297,7 @@ impl SinkKernel for SetOpInputOperator {
     ) -> ExecutionResult<SinkStep> {
         let result = (|| {
             ctx.checkpoint()?;
-            let chunk = input.into_uncovered_chunk()?;
+            let chunk = input.into_chunk();
             let prep = self.ports.prepared()?;
             let expected = prep.schema.slots();
             let actual = chunk.chunk_schema().slots();

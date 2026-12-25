@@ -61,7 +61,7 @@ pub use coordination::{
     dynamic_filters::{DynamicFilterSubmission, TaskDynamicFilterCommittedNotice},
     metrics::*,
     process_memory::*,
-    root::{WorkerRootDelivery, WorkerRootRead, WorkerRootReadError, WorkerRootReadErrorKind},
+    root::{WorkerRootRead, WorkerRootReadError, WorkerRootReadErrorKind},
     statistics::StatisticsSubmission,
     subscription::{
         ObservationProjection, ObservationProjectionError, WorkerObservationError,
@@ -95,7 +95,6 @@ mod task_diagnostics;
 mod task_domain_execution;
 pub use local_activity::{WorkerLocalActivity, WorkerLocalWork};
 mod task_execution_ports;
-mod task_lifecycle;
 
 mod task_preparation_limits;
 mod task_protocol_event;
@@ -150,9 +149,8 @@ pub use inbound_capability::{
 };
 pub use lifecycle::{
     LatchOutcome, NodeExecutionEvent, NodeExecutionOperationKind, NodeExecutionTransition,
-    OperationAdmission, RootDrainAction, TaskTransition, TerminationLatch,
-    classify_node_execution_transition, classify_operation_admission, classify_root_drain,
-    classify_task_transition,
+    OperationAdmission, TaskTransition, TerminationLatch, classify_node_execution_transition,
+    classify_operation_admission, classify_task_transition,
 };
 pub use novarocks_worker_decisions::node_execution::{
     TerminalIntent as TaskTerminalIntent, TerminalStatistics as TaskTerminalStatistics,
@@ -178,9 +176,6 @@ pub use task_diagnostics::{
 };
 pub use task_execution_ports::{
     NodeExecutionLifecycleObserver, TaskExecutionMetrics, TaskExecutionPorts, TaskProtocolObserver,
-};
-pub use task_lifecycle::{
-    TaskRootDrainCapability, TaskRootDrainFuture, TaskRootDrainOutcome, TaskRootDrainPermit,
 };
 pub use task_protocol_event::{
     NodeExecutionLifecycleEvent, NodeExecutionLifecycleFact, RuntimeFilterSealObservation,

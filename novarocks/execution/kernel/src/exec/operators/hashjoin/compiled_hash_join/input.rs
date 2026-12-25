@@ -470,7 +470,7 @@ impl SinkKernel for JoinInputSinkOperator {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let rows = u64::try_from(chunk.len())
             .map_err(|_| build_contract("join input row count exceeds its original u64 counter"))?;
         let frame = Arc::clone(self.frame()?);

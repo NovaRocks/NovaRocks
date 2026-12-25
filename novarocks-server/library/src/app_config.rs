@@ -171,7 +171,6 @@ fn validate_runtime_configuration(runtime: &RuntimeConfig) -> Result<()> {
     }
     validate_query_control_config(runtime)?;
     validate_task_execution_config(runtime)?;
-    validate_root_producer_config(runtime)?;
     validate_scan_io_config(runtime)?;
     #[cfg(not(debug_assertions))]
     reject_fault_injection_environment()?;
@@ -324,12 +323,6 @@ pub struct RuntimeConfig {
     pub io_coalesce_read_max_buffer_size: u64,
     pub io_coalesce_read_max_distance_size: u64,
     pub pipeline_exec_thread_pool_thread_num: usize,
-    /// Fixed CPU workers for bounded BE root result production.
-    pub root_result_producer_threads: usize,
-    /// Finite root registrations, including dormant and active producers.
-    pub root_result_producer_positions: usize,
-    /// Requested stack bytes for each root CPU worker; zero is rejected.
-    pub root_result_producer_stack_bytes: usize,
     /// Already resolved separately for each role, including automatic sizing.
     pub coordination_runtime_worker_threads: std::num::NonZeroUsize,
     pub data_runtime_worker_threads: usize,
@@ -687,17 +680,6 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
     Ok(())
 }
 
-fn validate_root_producer_config(runtime: &RuntimeConfig) -> Result<()> {
-    novarocks_worker_execution::root_result_session::RootProducerLimits::try_new(
-        runtime.root_result_producer_threads,
-        runtime.root_result_producer_positions,
-        runtime.root_result_producer_stack_bytes,
-    )
-    .map_err(anyhow::Error::msg)
-    .context("validate runtime root result producer limits")?;
-    Ok(())
-}
-
 fn validate_query_control_config(runtime: &RuntimeConfig) -> Result<()> {
     let interval =
         std::time::Duration::from_millis(runtime.mv_rewrite_index_reconciliation_interval_ms);
@@ -794,19 +776,6 @@ fn default_local_exchange_buffer_bytes() -> usize {
 
 fn default_pipeline_exec_thread_pool_thread_num() -> usize {
     0 // 0 means use CPU cores
-}
-
-fn default_root_result_producer_threads() -> usize {
-    1
-}
-
-fn default_root_result_producer_positions() -> usize {
-    // Both active and overlapping registrations for 320 client and 4 internal roots.
-    648
-}
-
-fn default_root_result_producer_stack_bytes() -> usize {
-    1024 * 1024
 }
 
 fn default_data_runtime_worker_threads() -> usize {
@@ -976,9 +945,6 @@ impl Default for RuntimeConfig {
             io_coalesce_read_max_buffer_size: default_io_coalesce_read_max_buffer_size(),
             io_coalesce_read_max_distance_size: default_io_coalesce_read_max_distance_size(),
             pipeline_exec_thread_pool_thread_num: default_pipeline_exec_thread_pool_thread_num(),
-            root_result_producer_threads: default_root_result_producer_threads(),
-            root_result_producer_positions: default_root_result_producer_positions(),
-            root_result_producer_stack_bytes: default_root_result_producer_stack_bytes(),
             coordination_runtime_worker_threads: std::thread::available_parallelism()
                 .unwrap_or(std::num::NonZeroUsize::MIN),
             data_runtime_worker_threads: default_data_runtime_worker_threads(),

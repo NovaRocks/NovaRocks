@@ -90,7 +90,7 @@ impl SinkKernel for NoopSinkOperator {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
         drop(chunk);
         Ok(SinkStep::new(NextStep::NeedInput, rows))

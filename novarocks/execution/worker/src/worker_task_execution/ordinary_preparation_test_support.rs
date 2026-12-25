@@ -199,28 +199,9 @@ pub fn observe_original_worker_preparation(
     topology: ExchangeTopology,
 ) -> WorkerPreparationMemoryObservation {
     let queries = crate::query_resources::QueryResources::new(memory.clone());
-    let pool_service = memory.create_service_observation();
     let context =
         Arc::new(NodeExecutionResources::try_new(binding.execution(), binding.clone()).unwrap());
     let facts = Arc::new(ClosedPreparationFacts(context));
-    let health = runtime.execution_health();
-    let producer_limits = crate::root_producer_pool::RootProducerLimits::try_new(1, 1, 1024 * 1024)
-        .expect("fixture producer limits");
-
-    let pool = RootProducerPool::start(
-        novarocks_worker::WorkerLocalActivity::with_clock(
-            novarocks_execution::runtime::termination::Termination::worker(
-                novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
-            ),
-            Arc::new(novarocks_worker::ProcessMonotonicClock::new()),
-        ),
-        crate::execution_test_support::test_worker_runtime(),
-        producer_limits,
-        &pool_service,
-        health.clone(),
-    )
-    .unwrap();
-
     let capabilities = TaskInboundCapabilities::new();
     let mut host = WorkerTaskExecutionHost::new(
         compiler,
@@ -228,7 +209,6 @@ pub fn observe_original_worker_preparation(
         facts.clone(),
         capabilities.clone(),
         Arc::new(crate::execution_test_support::UnusedTransport),
-        pool,
         Arc::new(UnavailableExchangeReceiverPort),
         Arc::clone(&runtime),
         novarocks_worker::ScanStreamHost::new(
@@ -260,7 +240,6 @@ pub fn observe_original_worker_preparation(
     inspect_install(
         host,
         factory_from_host(facts),
-        health,
         descriptor,
         TaskCreationInput::new(carrier),
         None,

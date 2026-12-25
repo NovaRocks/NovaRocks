@@ -685,7 +685,7 @@ impl SinkKernel for ControlledTerminalSink {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         Ok(SinkStep::new(NextStep::NeedInput, chunk.len() as u64))
     }
 }
@@ -1087,7 +1087,7 @@ impl crate::exec::pipeline::shape::SinkKernel for CountingSink {
         _: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
         input: crate::exec::pipeline::input::PreparedInput,
     ) -> ExecutionResult<crate::exec::pipeline::shape::SinkStep> {
-        let rows = input.into_uncovered_chunk()?.len();
+        let rows = input.into_chunk().len();
         self.rows.fetch_add(rows, Ordering::AcqRel);
         Ok(crate::exec::pipeline::shape::SinkStep::new(
             crate::exec::pipeline::step::NextStep::NeedInput,
@@ -1237,7 +1237,7 @@ impl SinkKernel for FlushingLimitSink {
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let rows = self.rows.fetch_add(chunk.len(), Ordering::AcqRel) + chunk.len();
         Ok(SinkStep::new(
             if rows >= self.limit {
@@ -1364,8 +1364,8 @@ fn notification_delivery_is_deduplicated_state_blind_and_aba_safe() {
     let source_ready = Arc::new(AtomicBool::new(false));
     let poll_forbidden = Arc::new(AtomicBool::new(false));
     let use_second_observable = Arc::new(AtomicBool::new(false));
-    let first_observable = Arc::new(Observable::try_bounded(1).unwrap());
-    let second_observable = Arc::new(Observable::try_bounded(1).unwrap());
+    let first_observable = Arc::new(Observable::new());
+    let second_observable = Arc::new(Observable::new());
     let terminal_ready = Arc::new(AtomicBool::new(true));
     let terminal_observable = Arc::new(Observable::new());
     let runtime_state = Arc::new(RuntimeState::default());
@@ -1416,11 +1416,11 @@ fn notification_delivery_is_deduplicated_state_blind_and_aba_safe() {
         "frozen source observable is registrable"
     );
     assert!(
-        first_observable.try_subscribe(Arc::new(|| {})).is_err(),
-        "the active source owns the bounded subscription slot"
+        first_observable.live_registrations() == 1,
+        "the active source owns the only subscription"
     );
     assert!(
-        second_observable.try_subscribe(Arc::new(|| {})).is_ok(),
+        second_observable.live_registrations() == 0,
         "an inactive source has no subscription"
     );
     assert!(
@@ -1501,11 +1501,11 @@ fn notification_delivery_is_deduplicated_state_blind_and_aba_safe() {
     let (driver_event, consumed_generation, _) = task.blocked_observable_snapshot().unwrap();
     assert!(scheduler.add_blocked(task, reason).is_ok());
     assert!(
-        first_observable.try_subscribe(Arc::new(|| {})).is_ok(),
-        "switching source releases the old bounded slot"
+        first_observable.live_registrations() == 0,
+        "switching source releases the old subscription"
     );
     assert!(
-        second_observable.try_subscribe(Arc::new(|| {})).is_err(),
+        second_observable.live_registrations() == 1,
         "the current source has exactly one scoped subscription"
     );
 

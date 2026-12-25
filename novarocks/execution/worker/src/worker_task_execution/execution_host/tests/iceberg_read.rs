@@ -365,7 +365,6 @@ fn run_installed(
         },
     );
     assert!(host.task_runtime(task).is_none());
-    host.root_producer_pool.shutdown().unwrap();
     if let Err(failure) = receiver.recv().unwrap() {
         std::panic::resume_unwind(failure);
     }

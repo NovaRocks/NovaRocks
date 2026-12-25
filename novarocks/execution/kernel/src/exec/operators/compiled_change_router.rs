@@ -164,7 +164,7 @@ impl FanoutRouter for ChangeRouter {
         _: &dyn InputConstructionFactory,
         ctx: &mut DriverStep<'_>,
     ) -> ExecutionResult<ChangeCursor> {
-        let input = input.into_uncovered_chunk()?;
+        let input = input.into_chunk();
         let ordinal = *input
             .slot_id_to_index()
             .get(&self.effect)

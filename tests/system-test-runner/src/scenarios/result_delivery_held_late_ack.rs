@@ -73,11 +73,9 @@ const SAMPLES: usize = 51;
 const RECEIPT_BYTES: usize = 131_072;
 const WHOLE: Duration = Duration::from_secs(20);
 const PROTOCOL: Duration = Duration::from_secs(5);
-const ROOT_FIELDS: [&str; 15] = [
+const ROOT_FIELDS: [&str; 13] = [
     "channels",
     "terminal_task_records",
-    "producers_running",
-    "producers_exited",
     "ends_published",
     "ends_acknowledged",
     "sealed",
@@ -210,7 +208,7 @@ struct Facts {
     root: Option<TaskIdentity>,
     target_source: Option<Value>,
     root_backend: Option<usize>,
-    late_work_completion: Option<work_witness::Completion>,
+    output_completion: Option<work_witness::Completion>,
     work_retirement_at_scope_exit: Option<work_witness::Retirement>,
     memory_baseline: Vec<super::result_delivery_support::ProcessMemory>,
     memory_held_open: Option<super::result_delivery_support::ProcessMemory>,
@@ -411,31 +409,27 @@ fn roots_match(
         return Ok(false);
     }
     let root = &roots[backend];
-    let common = root["channels"] == 1
+    // Seal retires the node without waiting for the response. Its channel and
+    // both segments are gone while the held send still owns a delivery position.
+    if sealed {
+        return Ok(root.iter().all(|(name, value)| {
+            if name == "deliveries" {
+                (*value > 0) == positive_holder
+            } else {
+                *value == 0
+            }
+        }));
+    }
+    let open = root["channels"] == 1
         && root["terminal_task_records"] == 1
-        && root["producers_running"] == 0
-        && root["producers_exited"] == 1
         && root["ends_published"] == 1
         && root["ends_acknowledged"] == 0
-        && root["sealed"] == u64::from(sealed);
-    if !common
+        && root["sealed"] == 0;
+    if !open
         || root["watermark_bytes"] == 0
         || root["output_blocked"] != 0
         || root["pool_blocked"] != 0
-    {
-        return Ok(false);
-    }
-    // The completed unary encode owns its transport backing, so seal retires
-    // both Worker segments even while the held send holds its delivery position.
-    if sealed {
-        if root["data_positions"] != 0
-            || root["payload_bytes"] != 0
-            || root["queued_bytes"] != 0
-            || root["segments"] != 0
-        {
-            return Ok(false);
-        }
-    } else if root["data_positions"] != 2
+        || root["data_positions"] != 2
         || root["payload_bytes"] != S + 8
         || root["segments"] != 2
         || root["queued_bytes"] < S + 8
@@ -706,7 +700,7 @@ fn run_owned(
             false,
             "W2_repeat",
         )?;
-        facts.late_work_completion = Some(work_witness::observe_completion(
+        facts.output_completion = Some(work_witness::observe_completion(
             context,
             target.root_backend_index,
             target.root,
@@ -954,7 +948,7 @@ fn run_owned(
             Ok(memory) => facts.memory_after_exit = Some(memory),
             Err(error) => retain_secondary(&mut errors[5], error),
         }
-        if let (Some(root), Some(completion)) = (facts.root, &facts.late_work_completion) {
+        if let (Some(root), Some(completion)) = (facts.root, &facts.output_completion) {
             match work_witness::observe_retirement(context, index, root, completion, deadline) {
                 Ok(retirement) => facts.work_retirement_at_scope_exit = retirement,
                 Err(error) => retain_secondary(&mut errors[5], error),
@@ -991,12 +985,12 @@ fn run_owned(
         "expected_server_error_actual_source_retained":facts.expected_server_err_retained,"expected_connection_joinerror_retained":facts.expected_connection_cancel_retained,
         "root_samples":facts.samples,"original_trino_terminal":facts.trino_terminal,"original_trino_pages":facts.trino_pages,
         "ordinary_trino_health":facts.health,"proxy_before_shutdown":proxy_before.as_ref().ok(),"proxy_after_shutdown":proxy,
-        "async_root_completion":facts.late_work_completion,
+        "root_output_completion":facts.output_completion,
         "work_retirement_at_scope_exit":facts.work_retirement_at_scope_exit,
         "selected_worker_process_memory":{"before":facts.root_backend.and_then(|index|facts.memory_baseline.get(index)),"held_open":facts.memory_held_open,"sealed_held":facts.memory_sealed_held,"after_original_exits":facts.memory_after_exit},
         "failed_source_slots":errors.each_ref().map(Option::is_some),
         "failure_facts":errors.each_ref().map(|error|error.as_ref().map(error_fact)),"raw_error_formatter_invoked":false,
-        "scope":"Context-owned unique Root encoded replay delivery and metadata holders after producer exit; proxy copy is separate; excludes allocator deallocation, final Arc alias and full Closing pool"});
+        "scope":"Context-owned unique Root encoded replay delivery that outlives its retired node execution; proxy copy is separate; excludes allocator deallocation, final Arc alias and full Closing pool"});
     if let Err(error) = proxy_before {
         retain_secondary(&mut errors[11], error.into());
     }

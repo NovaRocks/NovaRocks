@@ -198,7 +198,7 @@ impl TransformKernel for NestedPass {
             observe(&mut outer, &self.observed, "outer.reborrow_returned");
         }
         observe(ctx, &self.observed, "first.after");
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let rows = chunk.len() as u64;
         Ok(StepResult::new(Some(chunk), NextStep::NeedInput, rows))
     }
@@ -240,7 +240,7 @@ impl DeferredPass {
             .input
             .take()
             .expect("continue the original prepared input")
-            .into_uncovered_chunk()?;
+            .into_chunk();
         let rows = chunk.len() as u64;
         Ok(StepResult::new(Some(chunk), NextStep::NeedInput, rows))
     }
@@ -309,7 +309,7 @@ impl SinkKernel for Collect {
         self.observed.receivers[2]
             .apply
             .fetch_add(1, Ordering::SeqCst);
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let values = chunk.column_by_slot_id(SlotId::new(1)).unwrap();
         self.observed.output.lock().unwrap().extend_from_slice(
             values

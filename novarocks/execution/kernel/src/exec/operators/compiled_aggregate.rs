@@ -1529,7 +1529,7 @@ impl TransformKernel for AggregationOperator {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         if let Some(error) = &self.failed {
             return Err(error.clone());
         }

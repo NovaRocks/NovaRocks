@@ -23,8 +23,4 @@ pub use exchange_receiver::{
     ExchangeReceiverKey, ExchangeReceiverPort, ExchangeReceiverRegistration,
     ExecutionRuntimeExchangeReceiverPort, UnavailableExchangeReceiverPort,
 };
-pub use result::{
-    ResultAbort, RootFailureObservation, RootInputAdmission, RootInputAuthority, RootInputPermit,
-    RootInputReadinessNotifier, RootProducerState, RootResultInput, RootResultSession,
-    RootResultWriteSpec, RootResultWriter, RootWorkExitProgress,
-};
+pub use result::{RootInputGate, RootResultWriteSpec, RootResultWriter, RootWriterStep};

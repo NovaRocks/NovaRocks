@@ -891,7 +891,7 @@ impl TransformKernel for AssertNumRowsOperator {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
         self.observe_keyed(&chunk, ctx)?;
         let output = (!matches!(self.mode, RuntimeAssertNumRowsMode::RecursionProbe { .. }))

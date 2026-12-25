@@ -23,13 +23,7 @@ use super::super::{
 use super::{ExecutionFault, Stage};
 use crate::{WorkerLocalWork, task_conclusion::PreparedTaskConclusion};
 use novarocks_execution::runtime::{
-    execution_health::{
-        ExecutionExitFault, ExecutionExitNotice, ExecutionExitRegistration, ExecutionExitStage,
-        ExecutionHealth,
-    },
-    observable::Observable,
-    task::ExecutionFailure,
-    task_control::TaskExecutionPort,
+    observable::Observable, task::ExecutionFailure, task_control::TaskExecutionPort,
     task_measurements::TaskExecutionMeasurements,
 };
 use novarocks_execution_types::{
@@ -45,7 +39,7 @@ use std::{
     collections::BTreeMap,
     num::NonZeroU64,
     sync::{
-        Arc, Condvar, Mutex, OnceLock, Weak,
+        Arc, Condvar, Mutex, Weak,
         atomic::{AtomicU64, Ordering},
     },
     time::Duration,
@@ -67,19 +61,17 @@ pub(crate) struct Control {
     observable: Arc<Observable>,
     changed: Condvar,
     wait: Mutex<bool>,
-    registration: OnceLock<ExecutionExitRegistration>,
 }
 
 impl Control {
     pub fn new(
         task: TaskIdentity,
         local: WorkerLocalWork,
-        health: Arc<ExecutionHealth>,
         sender: &Arc<Sender>,
         queue: Arc<Queue>,
         ids: Arc<AtomicU64>,
     ) -> Arc<Self> {
-        let result = Arc::new(Self {
+        Arc::new(Self {
             task,
             local,
             queue,
@@ -93,14 +85,7 @@ impl Control {
             observable: Arc::new(Observable::new()),
             wait: Mutex::new(false),
             changed: Condvar::new(),
-            registration: OnceLock::new(),
-        });
-        let notice: Arc<dyn ExecutionExitNotice> = result.clone();
-        let registration = health
-            .register_task(task, Arc::downgrade(&notice))
-            .expect("unique Task execution");
-        assert!(result.registration.set(registration).is_ok());
-        result
+        })
     }
     pub fn enter(&self, stage: Stage) {
         *self.stage.lock().expect("task stage") = stage;
@@ -196,18 +181,6 @@ impl Control {
             cause: ExecutionFailure::from_domain(fault),
             phase,
         });
-    }
-}
-impl ExecutionExitNotice for Control {
-    fn unresolved(&self, fault: ExecutionExitFault) {
-        let phase = TaskFailurePhase::Execution;
-        let cause = ExecutionFailure::from_domain(fault);
-        match fault.stage() {
-            ExecutionExitStage::Execution => {
-                self.submit(TaskConclusionProposal::Failed { cause, phase });
-            }
-            ExecutionExitStage::Cleanup => self.report_cleanup(&cause, phase),
-        }
     }
 }
 impl TaskConclusionPort<ExecutionFailure> for Control {

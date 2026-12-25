@@ -240,13 +240,12 @@ impl PreparedTask for ReaderTask {
         ExecutionOutcome {
             intent: if self.0.success.load(Ordering::Acquire) {
                 TaskTerminalIntent::SuccessfulProduction {
-                    completed_output: Some(TaskOutputFacts::new(true)),
+                    completed_output: TaskOutputFacts::new(true),
                 }
             } else {
                 TaskTerminalIntent::FinishExistingTermination { output: None }
             },
             normal_close_validated: false,
-            output_released: true,
             final_memory: None,
             final_split_progress: Default::default(),
             final_statistics: None,
@@ -350,15 +349,12 @@ impl Fixture {
                 .unwrap(),
             )
         };
-        let health =
-            Arc::new(novarocks_execution::runtime::execution_health::ExecutionHealth::default());
         let root = RootResultChannel::try_open_with_memory(
             RootResultWriteSpec {
                 task: identity,
                 contract: Arc::new(RootOutputContract::new(RootProfileId::V1, output)),
             },
             32 << 20,
-            Arc::clone(&health),
             None,
         )
         .unwrap();
@@ -378,7 +374,6 @@ impl Fixture {
             backend,
             clock.clone(),
             host.clone(),
-            health,
             worker_runtime.handle().clone(),
         );
         let control = node.task_control();
@@ -468,19 +463,11 @@ impl Fixture {
         self.finish_with_client_frame(b"\x03\0\0\0[1]");
     }
     fn finish_with_client_frame(&self, frame: &[u8]) {
-        let producer = self.root.start_producer().unwrap();
-        self.root.note_rows(1).unwrap();
-        self.root.request_finish().unwrap();
         if self.root.spec().contract.kind() == RootOutputKind::CountOnly {
-            self.root.publish_end().unwrap();
+            self.publish(b"", Some(1));
         } else {
-            let mut builder = self.root.try_segment().unwrap().unwrap();
-            builder.output_at(0).unwrap()[..frame.len()].copy_from_slice(frame);
-            self.root
-                .publish_segment(builder, frame.len(), true)
-                .unwrap();
+            self.publish(frame, Some(1));
         }
-        assert!(producer.finish_encoder().is_none());
         self.host.complete(true);
         wait_until(|| {
             self.control
@@ -488,6 +475,9 @@ impl Fixture {
                 .is_some_and(|status| status.is_terminal())
                 && self.control.metrics_snapshot().active_tasks == 0
         });
+    }
+    fn publish(&self, segment: &[u8], end: Option<u64>) {
+        self.root.publish(&mut segment.to_vec(), end).unwrap();
     }
     fn seal(&self) {
         let control = self.control.clone();
@@ -590,7 +580,6 @@ fn start_node(
     backend: WorkerProcessId,
     clock: Arc<ManualClock>,
     execution: Arc<Host>,
-    health: Arc<novarocks_execution::runtime::execution_health::ExecutionHealth>,
     data: tokio::runtime::Handle,
 ) -> WorkerNodeRuntime {
     let config = WorkerNodeConfig {
@@ -605,7 +594,6 @@ fn start_node(
             ),
             Arc::new(Noop),
             Arc::new(Noop),
-            health,
         ),
         node_execution: NodeExecutionConfig {
             client_timeout: Duration::from_secs(30),
@@ -821,8 +809,7 @@ mod root_observation_tests {
         assert!(matches!(reply.reply().outcome, RootReadOutcome::End(end) if end.output_rows == 1));
         session.assert_observed_once();
         drop(reply);
-        wait_until(|| fixture.root.physical_idle());
-        assert!(fixture.root.physical_idle());
+        wait_until(|| fixture.root.deliveries() == 0);
     }
 
     #[tokio::test]
@@ -863,8 +850,7 @@ mod root_observation_tests {
         assert_eq!(refusal.fact(), root_refusal_fact(43));
         assert!(session.observer.is_active());
         assert!(session.role.scope().observations().is_empty());
-        wait_until(|| fixture.root.physical_idle());
-        assert!(fixture.root.physical_idle());
+        wait_until(|| fixture.root.deliveries() == 0);
     }
 
     #[tokio::test]
@@ -883,7 +869,8 @@ mod root_observation_tests {
         let mut read = Box::pin(reader.read(&request));
         pending(read.as_mut()).await;
         fixture.seal();
-        // Replay the original close while the first delivery still owns its read.
+        // Replay the original close while the first delivery still owns its
+        // read. The release does not wait for that read, so it can be over.
         let replay = await_original(fixture.control.release(
             ReleaseNodeExecution::new(
                 novarocks_execution_types::testkit::task_operation_id(),
@@ -896,7 +883,7 @@ mod root_observation_tests {
             panic!("expected a hosted close")
         };
         assert!(
-            matches!(replay.body(),WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none() && ack.receipt.node_execution()==fixture.node_execution)
+            matches!(replay.body(),WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::NodeExecutionTerminalReceipt) && matches!(ack.receipt.state(),NodeExecutionState::Releasing | NodeExecutionState::TerminalRetained) && ack.receipt.termination_cause().is_none() && ack.receipt.node_execution()==fixture.node_execution)
         );
         drop(replay);
         let reply = owned(
@@ -921,8 +908,7 @@ mod root_observation_tests {
         // Join the same Release request. Its original Core terminal receipt
         // follows actual Root/R retirement, rather than a manual global scan.
         fixture.released();
-        wait_until(|| fixture.root.physical_idle());
-        assert!(fixture.root.physical_idle());
+        wait_until(|| fixture.root.deliveries() == 0);
     }
 
     #[tokio::test]
@@ -938,8 +924,7 @@ mod root_observation_tests {
         drop(reply);
         assert!(session.observer.is_active());
         assert!(session.role.scope().observations().is_empty());
-        wait_until(|| fixture.root.physical_idle());
-        assert!(fixture.root.physical_idle());
+        wait_until(|| fixture.root.deliveries() == 0);
     }
 
     #[tokio::test]
@@ -988,50 +973,6 @@ async fn pending<F: Future>(future: std::pin::Pin<&mut F>) {
 }
 
 #[tokio::test]
-async fn node_execution_read_survives_task_retirement_and_horizon() {
-    let fixture = Fixture::new(false);
-    fixture.finish();
-    // A covered status subscription keeps this node execution live beyond H.
-    let mut stream = fixture
-        .control
-        .begin_status_subscription(
-            fixture.node_execution,
-            novarocks_execution_types::testkit::task_operation_id(),
-            deadline(&fixture.control),
-            1,
-            0,
-        )
-        .unwrap();
-    let frame = stream.next().await.expect("the original task has a status");
-    frame
-        .delivered()
-        .unwrap_or_else(|_| panic!("status delivery failed"));
-    fixture.clock.advance(INFO_MAX_AGE * 2);
-    fixture
-        .node
-        .lock()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .notify_clock_changed();
-    let request = fixture.request(Some(1), 0, 1);
-    for _ in 0..2 {
-        let reply = owned(fixture.reader.read(&request).await);
-        let RootReadOutcome::Data(data) = &reply.reply().outcome else {
-            panic!("expected Data")
-        };
-        assert_eq!(data.body().as_ref(), b"\x03\0\0\0[1]");
-        assert_eq!(data.end_after_data().unwrap().output_rows, 1);
-        assert_eq!(reply.reply().accepted_consumed, 0);
-    }
-    drop(stream);
-    wait_until(|| fixture.control.metrics_snapshot().requests == 0);
-    let ack = owned(fixture.reader.read(&fixture.request(None, 2, 1)).await);
-    assert_eq!(ack.reply().accepted_consumed, 2);
-    assert_eq!(ack.reply().outcome, RootReadOutcome::AckOnly);
-}
-
-#[tokio::test]
 async fn count_only_end_and_ack_only_use_typed_reply() {
     let fixture = Fixture::new(true);
     fixture.finish();
@@ -1050,9 +991,9 @@ async fn long_poll_cancellation_releases_original_admission_and_pregrants() {
     let request = fixture.request(Some(1), 0, 1000);
     let mut read = Box::pin(fixture.reader.read(&request));
     pending(read.as_mut()).await;
-    assert!(!fixture.root.physical_idle());
+    assert_ne!(fixture.root.deliveries(), 0);
     drop(read);
-    assert!(fixture.root.physical_idle());
+    assert_eq!(fixture.root.deliveries(), 0);
 }
 
 #[tokio::test]
@@ -1074,7 +1015,7 @@ async fn two_send_positions_follow_last_exported_owner() {
     let third = owned(fixture.reader.read(&request).await);
     drop(second);
     drop(third);
-    assert!(fixture.root.physical_idle());
+    assert_eq!(fixture.root.deliveries(), 0);
 }
 
 #[tokio::test]
@@ -1087,9 +1028,9 @@ async fn root_delivery_stays_until_actual_owner_drop() {
 
     let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
     assert_eq!(held.deliveries, 1);
-    assert!(!fixture.root.physical_idle());
+    assert_ne!(fixture.root.deliveries(), 0);
     drop(owner);
-    assert!(fixture.root.physical_idle());
+    assert_eq!(fixture.root.deliveries(), 0);
     assert_eq!(
         fixture.root.try_ownership_snapshot().unwrap().unwrap(),
         baseline
@@ -1143,7 +1084,7 @@ async fn two_ack_only_sends_hold_distinct_positions() {
     let replacement = owned(fixture.reader.read(&request).await);
     assert_eq!(replacement.reply().accepted_consumed, request.consumed());
     drop((replacement, second));
-    assert!(fixture.root.physical_idle());
+    assert_eq!(fixture.root.deliveries(), 0);
 }
 
 #[tokio::test]
@@ -1182,133 +1123,12 @@ async fn acknowledged_original_alias_keeps_its_own_backing_until_exit() {
             .unwrap()
             .unwrap()
             .segments,
-        1
+        0
     );
+    assert_eq!(alias.as_ref(), b"\x03\0\0\0[1]");
 
     drop(alias);
     drop(end);
-}
-
-#[tokio::test(flavor = "current_thread")]
-async fn final_node_execution_snapshot_and_release_do_not_wait_for_the_original_root_delivery() {
-    let fixture = Fixture::new(false);
-    fixture.finish();
-    let reply = owned(fixture.reader.read(&fixture.request(Some(1), 0, 1)).await);
-    let short_read = || {
-        fixture.control.get_final_node_execution_info(
-            fixture.node_execution,
-            Instant::now() + Duration::from_secs(5),
-        )
-    };
-    let mut early = Box::pin(short_read());
-    pending(early.as_mut()).await;
-    fixture.seal();
-    fixture.released();
-    assert!(early.await.unwrap().runtime_filter().is_none());
-    assert!(short_read().await.unwrap().runtime_filter().is_none());
-    assert!(
-        !fixture.root.physical_idle(),
-        "the outstanding Root delivery has not exited"
-    );
-    drop(reply);
-    wait_until(|| fixture.root.physical_idle());
-}
-
-#[tokio::test]
-async fn release_wakes_admitted_long_poll_and_late_route_uses_real_ack() {
-    let fixture = Fixture::new(false);
-    fixture.finish();
-    drop(owned(
-        fixture.reader.read(&fixture.request(Some(1), 0, 1)).await,
-    ));
-    drop(owned(
-        fixture.reader.read(&fixture.request(None, 1, 1)).await,
-    ));
-    wait_until(|| fixture.control.metrics_snapshot().requests == 0);
-    let request = fixture.request(Some(3), 1, 1000);
-    let mut read = Box::pin(fixture.reader.read(&request));
-    pending(read.as_mut()).await;
-    fixture.seal();
-    assert!(
-        fixture.root.is_closed(),
-        "the original release sealed reads"
-    );
-    let reply = owned(
-        tokio::time::timeout(Duration::from_millis(100), read)
-            .await
-            .unwrap(),
-    );
-    assert_eq!(reply.reply().outcome, RootReadOutcome::AwaitTerminalControl);
-    assert_eq!(reply.reply().accepted_consumed, 1);
-    assert!(matches!(
-        fixture.reader.read(&fixture.request(Some(3), 2, 1)).await,
-        RpcRootReadResponse::AwaitTerminalControl {
-            accepted_consumed: 1
-        }
-    ));
-    assert_eq!(fixture.root.snapshot().consumed_through, 1);
-    drop(reply);
-    fixture.released();
-    assert!(fixture.root.physical_idle());
-}
-
-#[tokio::test]
-async fn ack_retirement_callback_seals_before_read_and_returns_actual_frontier() {
-    let fixture = Fixture::new(false);
-    fixture.finish();
-    drop(owned(
-        fixture.reader.read(&fixture.request(Some(1), 0, 1)).await,
-    ));
-    let fired = Arc::new(AtomicBool::new(false));
-    let once = Arc::clone(&fired);
-    let control = fixture.control.clone();
-    let node_execution = fixture.node_execution;
-    let release = Arc::new(Mutex::new(None));
-    let callback_release = release.clone();
-    let root = Arc::downgrade(&fixture.root);
-    let subscription = fixture
-        .root
-        .writable_observable()
-        .try_subscribe(Arc::new(move || {
-            if once.swap(true, Ordering::AcqRel) {
-                return;
-            }
-            // Close admission inside the callback while the original read still owns its delivery.
-            let control = control.clone();
-            *callback_release.lock().unwrap() = Some(std::thread::spawn(move || {
-                let result = await_original(control.release(
-                    ReleaseNodeExecution::new(
-                        novarocks_execution_types::testkit::task_operation_id(),
-                        node_execution,
-                    ),
-                    deadline(&control),
-                ))
-                .unwrap();
-let novarocks_worker::WorkerCloseDelivery::Hosted(result)=result else{panic!("expected a hosted close")};
-                assert!(matches!(
-                    result.body(),
-                    WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none()
-                ));
-            }));
-            wait_until(|| root.upgrade().unwrap().is_closed());
-        }))
-        .unwrap();
-    let reply = owned(fixture.reader.read(&fixture.request(Some(2), 1, 1)).await);
-    assert_eq!(reply.reply().outcome, RootReadOutcome::AwaitTerminalControl);
-    assert_eq!(reply.reply().accepted_consumed, 1);
-    assert!(!fixture.root.physical_idle());
-    drop(reply);
-    assert!(fired.load(Ordering::Acquire));
-    assert_eq!(fixture.root.snapshot().consumed_through, 1);
-    drop(subscription);
-    // Closing reads precedes the actual seal and notification work. The
-    // original Release establishes that both can retire after the reply exits.
-    release.lock().unwrap().take().unwrap().join().unwrap();
-    wait_until(|| fixture.root.physical_idle());
-    assert!(
-        fixture.root.physical_idle(),
-        "original admission and metadata rolled back"
-    );
 }
 
 #[tokio::test]
@@ -1345,7 +1165,7 @@ async fn identity_and_output_mismatch_are_typed_without_fallback() {
     let refusal = refused(fixture.reader.read(&request).await, &request);
     assert_eq!(refusal.fact(), root_refusal_fact(43));
     assert!(refusal.detail().as_str().len() <= 512);
-    assert!(fixture.root.physical_idle());
+    assert_eq!(fixture.root.deliveries(), 0);
 }
 
 #[tokio::test]
@@ -1360,7 +1180,7 @@ async fn installation_in_progress_is_preparing_without_new_read_holder() {
         deferred(fixture.reader.read(&request).await, &request),
         RootReadDeferral::Preparing,
     );
-    assert!(fixture.root.physical_idle());
+    assert_eq!(fixture.root.deliveries(), 0);
     let mut body = root_result_unary(&fixture.reader, unary_request(&request))
         .await
         .into_body();
@@ -1374,7 +1194,7 @@ async fn installation_in_progress_is_preparing_without_new_read_holder() {
             )
         ),
     );
-    assert!(fixture.root.physical_idle());
+    assert_eq!(fixture.root.deliveries(), 0);
     drop(data);
     drop(body);
     gate.open();
@@ -1412,17 +1232,9 @@ impl std::ops::Deref for UnaryFixture {
     }
 }
 impl UnaryFixture {
-    fn wait_for_sealed_delivery(&self) {
-        // Encoding already dropped its original segment alias. The read fence
-        // closes before the queued segment is released outside that fence.
-        let mut sealed = None;
-        wait_until(|| {
-            sealed = self.root.try_ownership_snapshot().unwrap();
-            sealed
-                .as_ref()
-                .is_some_and(|snapshot| snapshot.segments == 0)
-        });
-        let sealed = sealed.expect("observed actual retired segment exit");
+    fn assert_only_the_response_is_held(&self) {
+        // The seal detached the queue. Only the response is still held.
+        let sealed = self.root.try_ownership_snapshot().unwrap().unwrap();
         assert_eq!((sealed.segments, sealed.deliveries), (0, 1));
     }
 
@@ -1805,13 +1617,13 @@ async fn unary_last_data_slice_outlives_body_and_node_execution_seal() {
     drop(data);
     fixture.seal();
     drop(body);
-    fixture.wait_for_sealed_delivery();
+    fixture.assert_only_the_response_is_held();
     assert!(!SEND_FREED.with(Cell::get));
-    assert!(!fixture.root.physical_idle());
+    assert_ne!(fixture.root.deliveries(), 0);
 
     drop(tail);
     assert!(SEND_FREED.with(Cell::get));
-    assert!(fixture.root.physical_idle());
+    assert_eq!(fixture.root.deliveries(), 0);
 }
 
 #[tokio::test]
@@ -1841,9 +1653,9 @@ async fn unary_ack_only_encodes_after_data_retirement() {
     let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
     assert_eq!((held.segments, held.deliveries), (0, 1));
     drop(body);
-    assert!(!fixture.root.physical_idle());
+    assert_ne!(fixture.root.deliveries(), 0);
     drop(data);
-    assert!(fixture.root.physical_idle());
+    assert_eq!(fixture.root.deliveries(), 0);
 }
 
 #[tokio::test]
@@ -1852,10 +1664,10 @@ async fn unary_cancellation_of_admitted_long_poll_exits_all_original_grants() {
     let request = unary_request(&fixture.request(Some(1), 0, 300));
     let mut future = Box::pin(root_result_unary(&fixture.reader, request));
     pending(future.as_mut()).await;
-    assert!(!fixture.root.physical_idle());
+    assert_ne!(fixture.root.deliveries(), 0);
 
     drop(future);
-    assert!(fixture.root.physical_idle());
+    assert_eq!(fixture.root.deliveries(), 0);
 }
 
 #[tokio::test]
@@ -1876,21 +1688,7 @@ async fn unary_closed_route_preserves_actual_ack_without_new_root_holder() {
         fixture.root.is_closed(),
         "the original release sealed reads"
     );
-    // Sealing closes read admission before the cleanup worker has
-    // necessarily dropped the original segment outside the channel lock.
-    wait_until(|| {
-        fixture
-            .root
-            .try_ownership_snapshot()
-            .unwrap()
-            .is_some_and(|s| {
-                s.segments == 0
-                    && s.data_positions == 0
-                    && s.payload_bytes == 0
-                    && s.deliveries == 1
-                    && s.producers_exited == 1
-            })
-    });
+    fixture.assert_only_the_response_is_held();
     for _ in 0..2 {
         let mut body =
             root_result_unary(&fixture.reader, unary_request(&fixture.request(None, 1, 1)))
@@ -1911,8 +1709,9 @@ async fn unary_closed_route_preserves_actual_ack_without_new_root_holder() {
         assert_eq!(sealed.payload_bytes, 0);
     }
     drop(last);
-    assert!(
-        fixture.root.physical_idle(),
+    assert_eq!(
+        fixture.root.deliveries(),
+        0,
         "closed route never reopens root resources"
     );
 }
@@ -1946,26 +1745,16 @@ async fn unary_two_bodies_hold_two_read_positions_before_first_poll() {
     drop(replacement);
     fixture.seal();
     fixture.released();
-    // Releasing acknowledges closure, while the original segment and
-    // notification holders can still be exiting on the cleanup worker.
-    wait_until(|| fixture.root.physical_idle());
-    assert!(fixture.root.physical_idle());
+    wait_until(|| fixture.root.deliveries() == 0);
 }
 
 #[tokio::test]
 async fn unary_maximum_segment_is_one_copy_without_buffer_growth() {
     let fixture = UnaryFixture::new(false);
-    let producer = fixture.root.start_producer().unwrap();
-    fixture.root.note_rows(1).unwrap();
-    fixture.root.request_finish().unwrap();
-    let mut builder = fixture.root.try_segment().unwrap().unwrap();
     let count = RootProfileV1::SEGMENT_BYTES;
-    for offset in (0..count).step_by(RootProfileV1::EMIT_BYTES_PER_TURN) {
-        builder.output_at(offset).unwrap().fill(b'x');
-    }
-    builder.output_at(0).unwrap()[..4].copy_from_slice(&((count - 4) as u32).to_le_bytes());
-    fixture.root.publish_segment(builder, count, true).unwrap();
-    assert!(producer.finish_encoder().is_none());
+    let mut segment = vec![b'x'; count];
+    segment[..4].copy_from_slice(&((count - 4) as u32).to_le_bytes());
+    fixture.root.publish(&mut segment, Some(1)).unwrap();
     let read = fixture.request(Some(1), 0, 1);
     let framed_bytes = framed_data_reply_len(&read, Bytes::from(vec![0; count]));
     let request = unary_request(&read);
@@ -2054,7 +1843,7 @@ async fn unary_oversized_request_is_rejected_before_root_admission() {
         .unwrap();
     let response = root_result_unary(&fixture.reader, request).await;
     assert_eq!(response.headers()["grpc-status"], "11");
-    assert!(fixture.root.physical_idle());
+    assert_eq!(fixture.root.deliveries(), 0);
     assert_eq!(fixture.root.snapshot().consumed_through, 0);
 }
 
@@ -2095,7 +1884,7 @@ async fn unary_count_only_end_uses_the_same_frozen_codec_without_row_payload() {
     };
     assert_eq!(end.output_rows, 1);
     drop(body);
-    assert!(fixture.root.physical_idle());
+    assert_eq!(fixture.root.deliveries(), 0);
 }
 
 #[tokio::test]
@@ -2149,13 +1938,13 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
     drop(data);
     fixture.seal();
     drop(body);
-    fixture.wait_for_sealed_delivery();
+    fixture.assert_only_the_response_is_held();
     for alias in [clone, short] {
         drop(alias);
         let state = send_snapshot();
         assert!(!state.invalid);
         assert!(!state.records[allocation].dealloc_returned);
-        assert!(!fixture.root.physical_idle());
+        assert_ne!(fixture.root.deliveries(), 0);
         let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
         assert_eq!((held.segments, held.deliveries), (0, 1));
     }
@@ -2165,7 +1954,7 @@ async fn unary_exact_data_backing_survives_all_nonfinal_clone_and_short_slice_dr
     assert!(!after.invalid);
     assert!(after.records[allocation].dealloc_returned);
     assert!(after.all_deallocated());
-    assert!(fixture.root.physical_idle());
+    assert_eq!(fixture.root.deliveries(), 0);
     let exited = fixture.root.try_ownership_snapshot().unwrap().unwrap();
     assert_eq!((exited.segments, exited.deliveries), (0, 0));
 }
@@ -2205,14 +1994,14 @@ async fn unary_ack_exact_frame_backing_follows_last_data_alias() {
     drop(clone);
     let middle = send_snapshot();
     assert!(!middle.records[send_id].dealloc_returned);
-    assert!(!fixture.root.physical_idle());
+    assert_ne!(fixture.root.deliveries(), 0);
     let held = fixture.root.try_ownership_snapshot().unwrap().unwrap();
     assert_eq!(held.deliveries, 1);
     drop(last);
     let after = send_snapshot();
     assert!(!after.invalid);
     assert!(after.records[send_id].dealloc_returned);
-    assert!(fixture.root.physical_idle());
+    assert_eq!(fixture.root.deliveries(), 0);
 }
 
 #[tokio::test]
@@ -2243,8 +2032,9 @@ async fn unary_ack_and_end_advance_while_the_original_segment_alias_is_live() {
             .unwrap()
             .unwrap()
             .segments,
-        1
+        0
     );
+    assert_eq!(alias.as_ref(), b"\x03\0\0\0[1]");
 
     drop(raw);
     drop(body);
@@ -2254,7 +2044,7 @@ async fn unary_ack_and_end_advance_while_the_original_segment_alias_is_live() {
     assert_eq!(replay.reply().accepted_consumed, 1);
     assert!(matches!(replay.reply().outcome, RootReadOutcome::End(_)));
     drop(replay);
-    assert!(fixture.root.physical_idle());
+    assert_eq!(fixture.root.deliveries(), 0);
 }
 
 #[tokio::test]
@@ -2290,8 +2080,9 @@ async fn unary_unknown_root_refusal_carries_original_domain_fact_without_ack() {
     assert_eq!(refusal.fact(), root_refusal_fact(165));
     assert!(refusal.detail().as_str().len() <= 512);
     assert_eq!(fixture.root.snapshot().consumed_through, 0);
-    assert!(
-        fixture.root.physical_idle(),
+    assert_eq!(
+        fixture.root.deliveries(),
+        0,
         "no Root read position was minted for the unknown task"
     );
     drop(data);
@@ -2402,17 +2193,14 @@ mod end_observation {
         assert_eq!(session.hits(), 0);
         fixture.reader = RpcRootResultReader::new(fixture.control.clone())
             .with_observation_controls(Some(Arc::clone(&session.controls)));
-        let producer = fixture.root.start_producer().unwrap();
-        fixture.root.request_finish().unwrap();
-        fixture.root.publish_end().unwrap();
-        assert!(producer.finish_encoder().is_none());
+        fixture.publish(b"", Some(0));
         let reply = owned(fixture.reader.read(&fixture.request(Some(1), 0, 1)).await);
         assert!(
             matches!(reply.reply().outcome, RootReadOutcome::End(end) if end.sequence.get() == 1 && end.output_rows == 0)
         );
         assert_eq!(session.hits(), 1);
         drop(reply);
-        assert!(fixture.root.physical_idle());
+        assert_eq!(fixture.root.deliveries(), 0);
     }
 
     #[tokio::test]
@@ -2492,15 +2280,11 @@ mod end_observation {
             .with_observation_controls(Some(Arc::clone(&session.controls)));
         assert_eq!(session.hits(), 0);
         assert!(observer.is_active());
-        let producer = fixture.root.start_producer().unwrap();
         for sequence in 1..=2 {
             // Each serial Data/ACK pair starts after the preceding pair's
             // original request responsibilities actually retired.
             wait_until(|| fixture.control.metrics_snapshot().requests == 0);
-            fixture.root.note_rows(1).unwrap();
-            let mut builder = fixture.root.try_segment().unwrap().unwrap();
-            builder.output_at(0).unwrap()[..7].copy_from_slice(b"\x03\0\0\0[1]");
-            fixture.root.publish_segment(builder, 7, false).unwrap();
+            fixture.publish(b"\x03\0\0\0[1]", None);
             let reply = owned(
                 fixture
                     .reader
@@ -2526,12 +2310,7 @@ mod end_observation {
             assert!(observer.is_active());
         }
         wait_until(|| fixture.control.metrics_snapshot().requests == 0);
-        fixture.root.note_rows(1).unwrap();
-        fixture.root.request_finish().unwrap();
-        let mut builder = fixture.root.try_segment().unwrap().unwrap();
-        builder.output_at(0).unwrap()[..7].copy_from_slice(b"\x03\0\0\0[1]");
-        fixture.root.publish_segment(builder, 7, true).unwrap();
-        assert!(producer.finish_encoder().is_none());
+        fixture.publish(b"\x03\0\0\0[1]", Some(3));
         let data = owned(fixture.reader.read(&fixture.request(Some(3), 2, 1)).await);
         assert!(
             matches!(&data.reply().outcome, RootReadOutcome::Data(data) if data.sequence().get() == 3 && data.body().len() == 7 && data.end_after_data().is_some_and(|end| end.sequence.get() == 4 && end.output_rows == 3))
@@ -2544,6 +2323,6 @@ mod end_observation {
         let ack = owned(fixture.reader.read(&fixture.request(None, 4, 1)).await);
         assert_eq!(ack.reply().outcome, RootReadOutcome::AckOnly);
         drop(ack);
-        assert!(fixture.root.physical_idle());
+        assert_eq!(fixture.root.deliveries(), 0);
     }
 }

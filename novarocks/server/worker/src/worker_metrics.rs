@@ -1565,7 +1565,7 @@ fn inbound_retention_values(
 /// Pure scalar projection; the original owner supplied every field.
 fn execution_quiescence_values(
     sample: novarocks_worker::WorkerExecutionQuiescenceSnapshot,
-) -> [(&'static str, u64); 16] {
+) -> [(&'static str, u64); 15] {
     [
         ("active_tasks", sample.active_tasks),
         ("preparing_tasks", sample.preparing_tasks),
@@ -1575,7 +1575,6 @@ fn execution_quiescence_values(
             "node_executions_with_execution_custody",
             sample.node_executions_with_execution_custody,
         ),
-        ("root_producers_running", sample.root_producers_running),
         ("root_data_positions", sample.root_data_positions),
         ("root_payload_bytes", sample.root_payload_bytes),
         ("root_segments", sample.root_segments),
@@ -1592,12 +1591,10 @@ fn execution_quiescence_values(
 /// Fixed scalar projection only; no Root/Task source, alias or callback escapes.
 fn root_ownership_values(
     snapshot: novarocks_worker::root_result_channel::RootOwnershipSnapshot,
-) -> [(&'static str, usize); 15] {
+) -> [(&'static str, usize); 13] {
     [
         ("channels", snapshot.channels),
         ("terminal_task_records", snapshot.terminal_task_records),
-        ("producers_running", snapshot.producers_running),
-        ("producers_exited", snapshot.producers_exited),
         ("ends_published", snapshot.ends_published),
         ("ends_acknowledged", snapshot.ends_acknowledged),
         ("sealed", snapshot.sealed),

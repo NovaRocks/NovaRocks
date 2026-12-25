@@ -27,7 +27,7 @@ use arrow::array::{Int32Array, Int64Array};
 use novarocks_cluster_types::UniqueId;
 use novarocks_execution_types::QueryId;
 
-use super::super::tests::{BoundedRootSession, count_sink};
+use super::super::tests::{RootHost, count_sink};
 use super::*;
 use crate::exec::chunk::Chunk;
 use crate::exec::expr::fixtures::{RandArgument, program};
@@ -408,7 +408,7 @@ fn compiled_receiver_after_exchange_failure_preserves_primary_cleanup_and_contro
         novarocks_execution_types::TaskId::new(1).unwrap(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let session = BoundedRootSession::for_task(identity, true, None);
+    let session = RootHost::for_task(identity);
     let binding = crate::runtime::query_memory::test_query_memory_binding(
         execution,
         runtime.memory_manager().clone(),
@@ -469,9 +469,9 @@ fn incomplete_or_foreign_task_capabilities_are_refused_before_host_acquisition()
     for scenario in 0..3 {
         let owner = Owner::new();
         let foreign = Owner::new();
-        let root = BoundedRootSession::collecting();
+        let root = RootHost::new();
         let control = Arc::new(owner.view(TaskFailurePhase::Execution));
-        let mut context = LocalTaskPrepareContext::default().with_root_result_session(root.clone());
+        let mut context = LocalTaskPrepareContext::default().with_root_result_writer(root.writer());
         context = match scenario {
             0 => context.with_result_identity(owner.identity()),
             1 => context
@@ -501,16 +501,16 @@ fn incomplete_or_foreign_task_capabilities_are_refused_before_host_acquisition()
             LocalTaskLaunchErrorKind::Binding,
             "scenario {scenario}"
         );
-        assert!(root.aborts.lock().unwrap().is_empty());
+        assert!(root.chunks.lock().unwrap().is_empty());
         assert!(error.cleanup_diagnostics().is_empty());
     }
 }
 
 // The Task-facing entry prepares a compiled program into the ordinary dormant
-// handle: its result rows reach the opened result session, computed only by
+// handle: its result rows reach the installed result writer, computed only by
 // compiled roots.
 #[test]
-fn compiled_submission_prepares_and_runs_into_the_result_session() {
+fn compiled_submission_prepares_and_runs_into_the_result_writer() {
     let program = program(RandArgument::Input, false);
     let submission = CompiledTaskSubmission::try_new(
         program,
@@ -523,7 +523,7 @@ fn compiled_submission_prepares_and_runs_into_the_result_session() {
     )
     .expect("compiled submission");
     assert_eq!(submission.sink_kind(), FragmentSinkKind::Result);
-    let session = BoundedRootSession::collecting();
+    let session = RootHost::new();
     let context = session.context();
     let handle = prepare_compiled_task(submission, context).expect("compiled prepare");
     assert!(matches!(
@@ -579,10 +579,7 @@ fn compiled_submission_refuses_a_foreign_dop_and_unaddressed_inputs() {
         instance(UniqueId::new(205, 206), 1, stray),
     )
     .expect("submission facts are consistent");
-    let error = refused(prepare_compiled_task(
-        submission,
-        BoundedRootSession::collecting().context(),
-    ));
+    let error = refused(prepare_compiled_task(submission, RootHost::new().context()));
     assert!(
         error
             .to_string()
@@ -677,7 +674,7 @@ fn a_compiled_scan_submission_binds_its_task_source_and_runs_into_the_result_ses
         TaskId::new(1).unwrap(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let session = BoundedRootSession::for_task(identity, true, None);
+    let session = RootHost::for_task(identity);
     let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     let binding = crate::runtime::query_memory::test_query_memory_binding(
         execution,
@@ -793,7 +790,7 @@ fn project_metadata_borrow_reaches_nested_projects_before_running() {
         ),
     )
     .unwrap();
-    let session = BoundedRootSession::collecting();
+    let session = RootHost::new();
     let context = session.context();
     let mut host = RecordingProjectSchemaHost {
         program: &program,
@@ -890,7 +887,7 @@ fn project_metadata_refusal_keeps_nominal_cause_through_the_original_prepare_cha
                 ),
             )
             .unwrap();
-            let session = BoundedRootSession::collecting();
+            let session = RootHost::new();
             let context = session.context();
             let mut host = RecordingProjectSchemaHost {
                 program: &program,

@@ -19,7 +19,7 @@ code-anchors:
   - "novarocks/resource/memory/src/query_pool/limit.rs (AttemptMemoryLimit)"
   - "novarocks/resource/memory/src/lane/store.rs (RecordRegion)"
   - "novarocks/execution/kernel/src/runtime/query_memory.rs (OperatorMemoryContext)"
-  - "novarocks/worker/src/root_result_channel.rs (RootProducerHolder, RootSegmentBuilder)"
+  - "novarocks/worker/src/root_result_channel.rs (RootResultChannel)"
 ---
 
 ## 问题
