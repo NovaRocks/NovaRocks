@@ -1130,6 +1130,7 @@ fn diagnostic(
         source: source.clone(),
         kind,
         basis,
+        content: None,
         defaulted_coordinator: false,
     }
 }

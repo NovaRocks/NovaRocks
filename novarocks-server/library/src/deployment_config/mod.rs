@@ -54,9 +54,9 @@ pub use declarations::{
 };
 pub(crate) use report::LauncherOverride;
 pub use report::{
-    DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose, Impact, PluginReport,
-    PluginState, PropertiesFailure, PropertyDefault, PropertyReport, PropertyStatus, ReferenceUse,
-    RuntimeState, Source,
+    ContentOrigin, DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose, Impact,
+    PluginReport, PluginState, PropertiesFailure, PropertyDefault, PropertyReport, PropertyStatus,
+    ReferenceUse, RuntimeState, Source,
 };
 pub use resource::{
     CapacityBasis, ConstraintKind, ProtectionConstraint, ProtectionKey, ProtectionMetric,
