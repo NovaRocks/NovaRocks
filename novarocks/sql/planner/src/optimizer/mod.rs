@@ -94,6 +94,7 @@ const OPTIMIZE_TIMEOUT: Duration = Duration::from_secs(30);
 /// argument.
 pub(crate) struct OptimizerEnvironment<'a> {
     settings: &'a options::SessionOptimizerSettings,
+    workers: options::OptimizerWorkerCount,
     control: &'a dyn PureCompileControl,
 
     function_catalog: Arc<dyn crate::compiler::SqlFunctionCatalog>,
@@ -106,7 +107,7 @@ pub(crate) struct OptimizerEnvironment<'a> {
 impl<'a> OptimizerEnvironment<'a> {
     pub(crate) fn new(
         settings: &'a options::SessionOptimizerSettings,
-
+        workers: options::OptimizerWorkerCount,
         function_catalog: Arc<dyn crate::compiler::SqlFunctionCatalog>,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
         decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
@@ -114,7 +115,7 @@ impl<'a> OptimizerEnvironment<'a> {
     ) -> Self {
         Self {
             settings,
-
+            workers,
             function_catalog,
             sealed_functions,
             decimal_overflow_policy,
@@ -226,6 +227,7 @@ pub(crate) fn optimize_with_test_table_statistics(
         PhysicalPropertySet::gather(),
         OptimizerEnvironment::new(
             &settings,
+            options::OptimizerWorkerCount::UNKNOWN,
             std::sync::Arc::new(installation.metadata().clone()),
             installation.clone(),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
@@ -262,6 +264,7 @@ pub(crate) fn optimize_with_root_distribution_and_test_table_statistics(
         root_required,
         OptimizerEnvironment::new(
             &settings,
+            options::OptimizerWorkerCount::UNKNOWN,
             std::sync::Arc::new(installation.metadata().clone()),
             installation.clone(),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
@@ -282,7 +285,7 @@ fn optimize_with_root_property(
 ) -> Result<OptimizedOperatorNode, SqlCompileError> {
     let OptimizerEnvironment {
         settings: session_settings,
-
+        workers,
         function_catalog,
         sealed_functions,
         decimal_overflow_policy,
@@ -307,7 +310,7 @@ fn optimize_with_root_property(
     // 1. Query logical rewrite pipeline. The ordered stages preserve the
     //    legacy-safe sequence: pushdown → join reorder → pushdown →
     //    aggregate pushdown → column pruning.
-    let options = options::OptimizerOptions::from_session(session_settings);
+    let options = options::OptimizerOptions::from_session(session_settings, workers);
     let mut rewrite_ctx = rewrite::context::RewriteContext::for_query_with_settings(
         session_settings.clone(),
         decimal_overflow_policy,

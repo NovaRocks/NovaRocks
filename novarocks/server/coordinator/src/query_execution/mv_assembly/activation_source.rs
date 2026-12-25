@@ -258,6 +258,7 @@ impl MvWritePreparationCustody {
         self.install_phase(MvWriteActivationRequest::Optimize {
             analysis,
             statistics,
+            workers: crate::query_execution::planning::optimizer_worker_count(&self.execution),
             control: control.clone(),
         });
         self.receive_phase().await?;

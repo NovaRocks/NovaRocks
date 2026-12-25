@@ -80,6 +80,7 @@ fn private_scoped_bigint_average_replays_required_to_with_optional_filters_off()
         let optimized = SqlCompiler::optimize(SqlOptimizeRequest::new(
             analyzed,
             &evidence,
+            OptimizerWorkerCount::UNKNOWN,
             control.clone(),
         ))
         .unwrap()

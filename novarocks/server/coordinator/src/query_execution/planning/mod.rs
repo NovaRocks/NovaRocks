@@ -51,6 +51,14 @@ pub fn sql_cancellation_observation(
     Arc::new(QueryCancellationObservation::new(view))
 }
 
+/// The worker count a statement is costed for, from the topology it holds.
+pub(crate) fn optimizer_worker_count(
+    execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
+) -> novarocks_sql::compiler::OptimizerWorkerCount {
+    let workers = u32::try_from(execution.topology().targets().len()).unwrap_or(u32::MAX);
+    novarocks_sql::compiler::OptimizerWorkerCount::new(std::num::NonZeroU32::new(workers))
+}
+
 /// Borrow the original statement's control and path fold allocation authority.
 pub(crate) fn sql_compile_control_from_execution(
     execution: &novarocks_query::admitted_query_context::QueryExecutionContext,

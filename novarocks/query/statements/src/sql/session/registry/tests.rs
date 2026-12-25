@@ -112,7 +112,6 @@ fn metadata_never_materializes_fixed_or_dynamic_defaults_into_inputs() {
     inputs.project_into(&mut state).unwrap();
     assert_eq!(state.execution_settings.query_mem_limit_bytes(), None);
     assert_eq!(state.execution_settings.pipeline_dop(), None);
-    assert_eq!(state.optimizer_settings.effective_backend_count, None);
 }
 
 #[test]

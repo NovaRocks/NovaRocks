@@ -12,11 +12,12 @@ use novarocks_physical_plan::{NodeKind, PipelineDopDomain, PlanVersionId};
 use novarocks_scalar_types::{CompileControlError, DecimalOverflowPolicy, PureCompileControl};
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{
-    DEFAULT_COMPLETION_LIMITS, RootDistributionRequirement, SessionOptimizerSettings,
-    SqlAnalyzeRequest, SqlAuthoredPhysicalPlan, SqlCancellationObservation, SqlCompileControl,
-    SqlCompileError, SqlCompileIntent, SqlCompileProgress, SqlCompileProgressError, SqlCompiler,
-    SqlFinalPlanCompileRequest, SqlFoldDependencyObserver, SqlOptimizeRequest,
-    SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
+    DEFAULT_COMPLETION_LIMITS, OptimizerWorkerCount, RootDistributionRequirement,
+    SessionOptimizerSettings, SqlAnalyzeRequest, SqlAuthoredPhysicalPlan,
+    SqlCancellationObservation, SqlCompileControl, SqlCompileError, SqlCompileIntent,
+    SqlCompileProgress, SqlCompileProgressError, SqlCompiler, SqlFinalPlanCompileRequest,
+    SqlFoldDependencyObserver, SqlOptimizeRequest, SqlPlannerTableSnapshot, SqlPlanningEnvironment,
+    SqlSessionContext, SqlStatementInput,
 };
 use novarocks_sql::planning::catalog::PlannerMemoryCatalog;
 use novarocks_sql::planning::dml::{
@@ -185,7 +186,12 @@ fn dml(sql: &str, control: SqlCompileControl) -> Result<SqlAuthoredPhysicalPlan,
     );
     let statistics = DmlStatisticsSnapshot::empty();
     compile_final_connector_write_plan(
-        SqlOptimizeRequest::new(analyzed, &statistics, control),
+        SqlOptimizeRequest::new(
+            analyzed,
+            &statistics,
+            OptimizerWorkerCount::UNKNOWN,
+            control,
+        ),
         sink,
         ordinal,
         &[],

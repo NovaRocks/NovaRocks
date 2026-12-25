@@ -655,12 +655,9 @@ impl QueryExecutionContext {
         topology: WorkerTopologySnapshot,
         deadline: Option<Instant>,
         cancellation: QueryCancellationView,
-        mut optimizer_settings: SessionOptimizerSettings,
+        optimizer_settings: SessionOptimizerSettings,
         sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     ) -> Self {
-        if optimizer_settings.effective_backend_count.is_none() && !topology.targets().is_empty() {
-            optimizer_settings.effective_backend_count = Some(topology.targets().len() as f64);
-        }
         Self {
             #[cfg(novarocks_dev_controls)]
             test_statement_nomination: None,
@@ -790,9 +787,6 @@ impl QueryExecutionContext {
         }
         if let Some(capacity) = &self.result_capacity {
             capacity.scope().check()?;
-        }
-        if self.optimizer_settings.effective_backend_count.is_none() {
-            self.optimizer_settings.effective_backend_count = Some(topology.targets().len() as f64);
         }
         self.topology = topology;
         Ok(self)
@@ -1320,10 +1314,6 @@ mod tests {
             admitted.optimizer_settings().cost_estimation_worker_count,
             Some(16)
         );
-        assert_eq!(
-            admitted.optimizer_settings().effective_backend_count,
-            Some(3.0)
-        );
         assert!(
             admitted
                 .result_capacity()
@@ -1344,169 +1334,6 @@ mod tests {
         root.owner.complete();
         root.business.release();
         drop(window);
-    }
-
-    /// Topology changes after admission cannot alter broadcast feasibility
-    /// or the session properties that shaped the statement.
-    #[test]
-    fn statement_admission_freezes_backend_count_across_topology_changes() {
-        let first = RequestContext::admit(RequestAdmission::new(
-            None,
-            "db1".to_string(),
-            ClusterRole::Coordinator,
-            topology(7, 3),
-            None,
-            QueryCancellationSource::new().view(),
-            SessionOptimizerSettings::default(),
-            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: true,
-                    number: true,
-                },
-            )),
-        ));
-        let statement = StatementAdmissionContext::new(
-            None,
-            "db1".to_string(),
-            first.execution().role(),
-            first.execution().deadline(),
-            first.execution().cancellation().clone(),
-            first.execution().optimizer_settings().clone(),
-            first.execution().sql_semantics().clone(),
-            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: true,
-                    number: true,
-                },
-            )),
-        );
-        let replacement = statement.for_topology(topology(8, 1));
-        assert_eq!(
-            first.session().presentation(),
-            replacement.session().presentation()
-        );
-
-        assert_eq!(
-            first
-                .execution()
-                .optimizer_settings()
-                .effective_backend_count,
-            Some(3.0)
-        );
-        assert_eq!(
-            replacement
-                .execution()
-                .optimizer_settings()
-                .effective_backend_count,
-            Some(3.0)
-        );
-        assert_eq!(
-            first.execution().optimizer_settings(),
-            replacement.execution().optimizer_settings()
-        );
-    }
-
-    #[test]
-    fn admission_preserves_both_cost_override_and_real_worker_count() {
-        let first = RequestContext::admit(RequestAdmission::new(
-            None,
-            "db1".to_string(),
-            ClusterRole::Coordinator,
-            topology(7, 3),
-            None,
-            QueryCancellationSource::new().view(),
-            SessionOptimizerSettings {
-                cost_estimation_worker_count: Some(11),
-                ..SessionOptimizerSettings::default()
-            },
-            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: true,
-                    number: false,
-                },
-            )),
-        ));
-        let statement = StatementAdmissionContext::new(
-            None,
-            "db1".to_string(),
-            first.execution().role(),
-            first.execution().deadline(),
-            first.execution().cancellation().clone(),
-            first.execution().optimizer_settings().clone(),
-            first.execution().sql_semantics().clone(),
-            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: true,
-                    number: false,
-                },
-            )),
-        );
-        let replacement = statement.for_topology(topology(8, 1));
-
-        for context in [&first, &replacement] {
-            assert_eq!(
-                context
-                    .execution()
-                    .optimizer_settings()
-                    .cost_estimation_worker_count,
-                Some(11)
-            );
-            assert_eq!(
-                context
-                    .execution()
-                    .optimizer_settings()
-                    .effective_backend_count,
-                Some(3.0)
-            );
-        }
-    }
-
-    #[test]
-    fn existing_effective_backend_count_is_not_replaced_at_admission() {
-        let context = RequestContext::admit(RequestAdmission::new(
-            None,
-            "db1".to_string(),
-            ClusterRole::Coordinator,
-            topology(7, 3),
-            None,
-            QueryCancellationSource::new().view(),
-            SessionOptimizerSettings {
-                effective_backend_count: Some(5.0),
-                ..SessionOptimizerSettings::default()
-            },
-            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: true,
-                    number: false,
-                },
-            )),
-        ));
-
-        assert_eq!(
-            context
-                .execution()
-                .optimizer_settings()
-                .effective_backend_count,
-            Some(5.0)
-        );
     }
 
     #[test]

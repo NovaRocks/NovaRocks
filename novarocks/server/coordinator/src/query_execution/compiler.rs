@@ -1133,6 +1133,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
     let optimize_request = novarocks_sql::compiler::SqlOptimizeRequest::new(
         analyzed,
         &statistics,
+        crate::query_execution::planning::optimizer_worker_count(execution),
         compile_control.clone(),
     );
     let ordinal = write_session.sole_target()?.ordinal();

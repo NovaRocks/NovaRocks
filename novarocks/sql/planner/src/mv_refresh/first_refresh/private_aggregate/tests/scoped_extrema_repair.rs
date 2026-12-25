@@ -94,6 +94,7 @@ fn private_scoped_extrema_replays_signed_apply_and_the_required_to_probe() {
         let optimized = SqlCompiler::optimize(SqlOptimizeRequest::new(
             analyzed,
             &evidence,
+            OptimizerWorkerCount::UNKNOWN,
             control.clone(),
         ))
         .unwrap()

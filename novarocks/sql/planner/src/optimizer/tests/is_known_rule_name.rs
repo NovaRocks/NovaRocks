@@ -931,6 +931,7 @@ fn optimizer_selects_cheaper_exact_or_mv_candidate() {
             &without_constant_folding(
                 crate::optimizer::options::SessionOptimizerSettings::default(),
             ),
+            crate::optimizer::options::OptimizerWorkerCount::UNKNOWN,
             std::sync::Arc::new(installation.metadata().clone()),
             installation.clone(),
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,

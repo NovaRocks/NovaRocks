@@ -566,6 +566,8 @@ mod stored {
                 }
                 SqlNeedBatch::RelationAccess { id, relations } => {
                     verify_access(relations, repeated);
+                    // Its event scans are ordinary table scans.
+                    assert!(compilation.bound_query().unwrap().reads_ordinary_table());
                     let original = relations.clone();
                     let allowed = SqlFactBatch::RelationAccess(*id);
                     let SqlCompileProgress::Incomplete(reads) =

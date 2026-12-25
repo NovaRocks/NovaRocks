@@ -132,6 +132,7 @@ impl Fixture {
             };
             Box::new(MvExplainPreparationInput {
                 optimizer_settings: Default::default(),
+                workers: novarocks_sql::compiler::OptimizerWorkerCount::UNKNOWN,
                 query_memory_budget_bytes: 2 * 1024 * 1024 * 1024,
                 session_properties: None,
                 ports,

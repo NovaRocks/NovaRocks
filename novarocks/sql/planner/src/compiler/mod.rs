@@ -35,7 +35,7 @@ pub use crate::analyzer::access_columns::{
 pub use crate::explain::ExplainLevel;
 pub use crate::optimizer::is_known_rule_name;
 pub use crate::optimizer::options::{
-    JoinDistributionType, JoinReorderingStrategy, SessionOptimizerSettings,
+    JoinDistributionType, JoinReorderingStrategy, OptimizerWorkerCount, SessionOptimizerSettings,
 };
 mod prepared_description;
 pub(crate) use prepared_description::DescriptionAnalysis;
@@ -1784,6 +1784,7 @@ impl SqlAnalyzeOutput {
 pub struct SqlOptimizeRequest<'a> {
     analyzed: SqlAnalyzedQuery,
     statistics: &'a crate::planning::dml::DmlStatisticsSnapshot,
+    workers: OptimizerWorkerCount,
     control: SqlCompileControl,
 }
 
@@ -1811,11 +1812,13 @@ impl<'a> SqlOptimizeRequest<'a> {
     pub fn new(
         analyzed: SqlAnalyzedQuery,
         statistics: &'a crate::planning::dml::DmlStatisticsSnapshot,
+        workers: OptimizerWorkerCount,
         control: SqlCompileControl,
     ) -> Self {
         Self {
             analyzed,
             statistics,
+            workers,
             control,
         }
     }
@@ -2294,6 +2297,7 @@ pub struct SqlBoundQuery {
     control: SqlCompileControl,
     consumer_requires_semantic_snapshot: bool,
     decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
+    reads_ordinary_table: bool,
 }
 
 enum BoundBody {
@@ -2315,6 +2319,13 @@ enum BoundBody {
 impl SqlBoundQuery {
     pub fn take_relation_access(&mut self) -> Vec<AccessRecord> {
         self.factory.access.take()
+    }
+
+    /// Whether binding met a table scan that workers execute, directly or
+    /// inside a view, a CTE or a subquery. System and metadata relations alone
+    /// answer `false`.
+    pub fn reads_ordinary_table(&self) -> bool {
+        self.reads_ordinary_table
     }
 
     pub fn plan(self) -> Result<SqlAnalyzedQuery, SqlCompileError> {
@@ -2444,6 +2455,7 @@ impl SqlCompiler {
         request.check_control()?;
 
         Ok(Some(SqlBoundQuery {
+            reads_ordinary_table: factory.access.reads_ordinary_table(),
             body,
             factory,
             intent: request.intent,
@@ -2656,6 +2668,7 @@ impl SqlCompiler {
             sealed_functions,
             constant_policy,
         } = request.analyzed;
+        let workers = request.workers;
         let control = request.control;
         control.check()?;
         let mut scalar_arena =
@@ -2719,6 +2732,7 @@ impl SqlCompiler {
                 root_distribution,
                 crate::optimizer::OptimizerEnvironment::new(
                     &settings,
+                    workers,
                     Arc::clone(&function_catalog),
                     Arc::clone(&sealed_functions),
                     decimal_overflow_policy,
@@ -2734,6 +2748,7 @@ impl SqlCompiler {
                 mv_candidates,
                 crate::optimizer::OptimizerEnvironment::new(
                     &settings,
+                    workers,
                     Arc::clone(&function_catalog),
                     Arc::clone(&sealed_functions),
                     decimal_overflow_policy,
@@ -3258,7 +3273,12 @@ mod tests {
     ) -> Result<SqlCompileOutput, SqlCompileError> {
         let control = request.control.clone();
         let analyzed = SqlCompiler::analyze(request)?.into_pending()?;
-        SqlCompiler::optimize(SqlOptimizeRequest::new(analyzed, &STATISTICS, control))
+        SqlCompiler::optimize(SqlOptimizeRequest::new(
+            analyzed,
+            &STATISTICS,
+            OptimizerWorkerCount::UNKNOWN,
+            control,
+        ))
     }
 
     fn table_request<'a>(
@@ -3389,6 +3409,7 @@ mod tests {
         let output = SqlCompiler::optimize(SqlOptimizeRequest::new(
             analyzed,
             &statistics,
+            OptimizerWorkerCount::UNKNOWN,
             SqlCompileControl::unbounded(),
         ))
         .expect("typed Missing is conservative, not fatal");
@@ -3430,6 +3451,7 @@ mod tests {
         let error = match SqlCompiler::optimize(SqlOptimizeRequest::new(
             analyzed,
             &crate::planning::dml::DmlStatisticsSnapshot::empty(),
+            OptimizerWorkerCount::UNKNOWN,
             SqlCompileControl::unbounded(),
         )) {
             Ok(_) => panic!("an omitted binding token must be fatal"),
@@ -3471,6 +3493,7 @@ mod tests {
             let error = match SqlCompiler::optimize(SqlOptimizeRequest::new(
                 analyzed,
                 &statistics,
+                OptimizerWorkerCount::UNKNOWN,
                 SqlCompileControl::unbounded(),
             )) {
                 Ok(_) => panic!("fatal statistics evidence must fail compilation: {failure:?}"),
@@ -3498,6 +3521,7 @@ mod tests {
             SqlCompiler::optimize(SqlOptimizeRequest::new(
                 analyzed,
                 &STATISTICS,
+                OptimizerWorkerCount::UNKNOWN,
                 control(None, &cancellation),
             )),
             Err(SqlCompileError::Cancelled)
@@ -3522,6 +3546,7 @@ mod tests {
             SqlCompiler::optimize(SqlOptimizeRequest::new(
                 analyzed,
                 &STATISTICS,
+                OptimizerWorkerCount::UNKNOWN,
                 control(Some(deadline), &cancellation),
             )),
             Err(SqlCompileError::DeadlineExceeded)
@@ -3619,6 +3644,7 @@ mod tests {
                 let output = SqlCompiler::optimize(SqlOptimizeRequest::new(
                     analyzed,
                     &missing_table_statistics(),
+                    OptimizerWorkerCount::UNKNOWN,
                     SqlCompileControl::unbounded(),
                 ))
                 .unwrap()
@@ -4343,8 +4369,12 @@ mod tests {
             let analyzed = SqlCompiler::analyze(input).unwrap().into_pending().unwrap();
             assert_eq!(analyzed.decimal_overflow_policy(), expected);
             let statistics = crate::planning::dml::DmlStatisticsSnapshot::default();
-            let optimize =
-                SqlOptimizeRequest::new(analyzed, &statistics, control(None, &cancellation));
+            let optimize = SqlOptimizeRequest::new(
+                analyzed,
+                &statistics,
+                OptimizerWorkerCount::UNKNOWN,
+                control(None, &cancellation),
+            );
             assert_eq!(optimize.decimal_overflow_policy(), expected);
         }
     }
@@ -4390,6 +4420,7 @@ mod tests {
         SqlCompiler::optimize(SqlOptimizeRequest::new(
             analyzed,
             &STATISTICS,
+            OptimizerWorkerCount::UNKNOWN,
             request_control,
         ))
         .unwrap()
@@ -4424,6 +4455,7 @@ mod tests {
             let optimized = SqlCompiler::optimize(SqlOptimizeRequest::new(
                 pending,
                 &STATISTICS,
+                OptimizerWorkerCount::UNKNOWN,
                 request_control,
             ))
             .unwrap()

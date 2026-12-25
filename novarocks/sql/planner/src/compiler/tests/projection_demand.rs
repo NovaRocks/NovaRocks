@@ -95,10 +95,15 @@ fn compile_with_id_type(sql: &str, id_type: DataType) -> SqlOptimizedOutput {
     .unwrap()
     .into_pending()
     .unwrap();
-    SqlCompiler::optimize(SqlOptimizeRequest::new(analyzed, &statistics, control))
-        .unwrap()
-        .into_optimized_output()
-        .unwrap()
+    SqlCompiler::optimize(SqlOptimizeRequest::new(
+        analyzed,
+        &statistics,
+        OptimizerWorkerCount::UNKNOWN,
+        control,
+    ))
+    .unwrap()
+    .into_optimized_output()
+    .unwrap()
 }
 
 fn json_row_error_project(node: &OptimizedOperatorNode) -> bool {

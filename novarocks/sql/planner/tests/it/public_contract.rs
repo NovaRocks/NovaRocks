@@ -17,9 +17,9 @@
 
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::compiler::{
-    SessionOptimizerSettings, SqlAnalyzeRequest, SqlAnalyzedQuery, SqlCatalogSnapshot,
-    SqlCompileControl, SqlCompileIntent, SqlCompiler, SqlOptimizeRequest, SqlPlanningEnvironment,
-    SqlSessionContext, SqlStatementInput,
+    OptimizerWorkerCount, SessionOptimizerSettings, SqlAnalyzeRequest, SqlAnalyzedQuery,
+    SqlCatalogSnapshot, SqlCompileControl, SqlCompileIntent, SqlCompiler, SqlOptimizeRequest,
+    SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
 };
 use novarocks_sql::planning::catalog::{PlannerTableProvider, ResolvedAnalyzerTable};
 use novarocks_sql::planning::dml::DmlStatisticsSnapshot;
@@ -146,6 +146,7 @@ fn external_sql_contract_analyzes_and_optimizes_query() {
     let _optimized = SqlCompiler::optimize(SqlOptimizeRequest::new(
         analyzed,
         &statistics,
+        OptimizerWorkerCount::UNKNOWN,
         SqlCompileControl::unbounded(),
     ))
     .expect("public optimize request consumes frozen statistics");

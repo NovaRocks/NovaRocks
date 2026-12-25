@@ -2548,6 +2548,29 @@ impl SqlCompilation {
     pub const fn limits(&self) -> CompletionLimits {
         self.tracking.limits
     }
+
+    /// The bound statement, while its relation access is still to be answered.
+    pub fn bound_query(&self) -> Option<&super::SqlBoundQuery> {
+        match &self.continuation {
+            CompilerContinuation::RelationAccess(state) => Some(state.bound_query()),
+            _ => None,
+        }
+    }
+
+    /// State the worker count the rest of this compilation is costed for. It is
+    /// accepted between binding and planning, where the bound query is known.
+    pub fn with_worker_count(
+        mut self,
+        workers: super::OptimizerWorkerCount,
+    ) -> Result<Self, SqlCompileError> {
+        let CompilerContinuation::RelationAccess(state) = &mut self.continuation else {
+            return Err(SqlCompileError::InvalidRequest(
+                "a worker count is stated between binding and planning".into(),
+            ));
+        };
+        state.set_worker_count(workers);
+        Ok(self)
+    }
 }
 
 pub enum SqlCompileProgress {

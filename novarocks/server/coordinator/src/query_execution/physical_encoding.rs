@@ -2627,8 +2627,8 @@ mod tests {
         use novarocks_query::preparation::CompletedPhysicalPlanCandidate;
         use novarocks_sql::binding::SqlTableBindingAllocator;
         use novarocks_sql::compiler::{
-            RootDistributionRequirement, SqlAnalyzeRequest, SqlCompiler, SqlOptimizeRequest,
-            SqlPlannerTableSnapshot,
+            OptimizerWorkerCount, RootDistributionRequirement, SqlAnalyzeRequest, SqlCompiler,
+            SqlOptimizeRequest, SqlPlannerTableSnapshot,
         };
         use novarocks_sql::planning::catalog::PlannerMemoryCatalog;
         use novarocks_sql::planning::dml::{
@@ -2700,7 +2700,12 @@ mod tests {
         // The original failing seed disables collect-on-write, so there are
         // no auxiliary statistics requirements, exactly as in this fixture.
         let owner = compile_final_connector_write_plan(
-            SqlOptimizeRequest::new(analyzed, &statistics, control.clone()),
+            SqlOptimizeRequest::new(
+                analyzed,
+                &statistics,
+                OptimizerWorkerCount::UNKNOWN,
+                control.clone(),
+            ),
             sink,
             ordinal,
             &[],

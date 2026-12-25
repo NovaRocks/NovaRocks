@@ -321,6 +321,17 @@ pub struct AuthorizedCompletion {
     control: novarocks_sql::compiler::SqlCompileControl,
 }
 
+impl AuthorizedCompletion {
+    /// Whether the statement reads a table that workers scan. System and
+    /// metadata relations alone answer `false`.
+    pub fn reads_ordinary_table(&self) -> bool {
+        self.compilation
+            .bound_query()
+            .expect("an authorized completion holds its bound statement")
+            .reads_ordinary_table()
+    }
+}
+
 /// Drives one query's pure SQL completion protocol under its admitted scope.
 ///
 /// The driver carries no resource authority. It interrupts the pending role
@@ -418,10 +429,12 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
         }
     }
 
-    /// Plan an authorized statement from logical planning to its candidate.
+    /// Plan an authorized statement from logical planning to its candidate,
+    /// costed for `workers`.
     pub async fn plan(
         &self,
         authorized: AuthorizedCompletion,
+        workers: novarocks_sql::compiler::OptimizerWorkerCount,
         scope: &WorkScope,
         taken: &ReadAccessSink<A>,
         cpu: &dyn SqlCompletionCpuPort,
@@ -431,6 +444,10 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
             facts,
             control,
         } = authorized;
+        let compilation = match compilation.with_worker_count(workers) {
+            Ok(compilation) => compilation,
+            Err(error) => return Ok(Err(compiler_error(error))),
+        };
         match cpu.finish(compilation, facts, control.clone()).await? {
             Ok(progress) => self.drive(progress, control, scope, taken, cpu).await,
             Err(error) => Ok(Err(error)),

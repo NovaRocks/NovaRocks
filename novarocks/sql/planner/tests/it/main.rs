@@ -23,6 +23,7 @@ macro_rules! installed {
 mod analyze_error;
 mod analyzer_diagnostics;
 mod binding;
+mod bound_relations;
 mod call_dependency_loans;
 mod call_sources;
 mod compile_control;

@@ -2019,8 +2019,9 @@ fn ctas_keeps_constant_policy_across_move_handoffs() {
     let installation = installation![Value];
 
     use crate::compiler::{
-        SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler, SqlOptimizeRequest,
-        SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
+        OptimizerWorkerCount, SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler,
+        SqlOptimizeRequest, SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext,
+        SqlStatementInput,
     };
     let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
     let catalog = SqlPlannerTableSnapshot::new(&catalog);
@@ -2073,7 +2074,12 @@ fn ctas_keeps_constant_policy_across_move_handoffs() {
             .unwrap()
             .into_pending()
             .unwrap();
-            SqlOptimizeRequest::new(analyzed, &statistics, SqlCompileControl::unbounded())
+            SqlOptimizeRequest::new(
+                analyzed,
+                &statistics,
+                OptimizerWorkerCount::UNKNOWN,
+                SqlCompileControl::unbounded(),
+            )
         };
         let source = super::compile_ctas_source(request(SqlCompileIntent::Query)).unwrap();
         assert_eq!(source.constant_policy, constant_policy);
@@ -2110,6 +2116,7 @@ fn ctas_definition_uses_original_names_and_ordinal_error_priority() {
         super::compile_ctas_source(SqlOptimizeRequest::new(
             analyzed,
             &DmlStatisticsSnapshot::empty(),
+            OptimizerWorkerCount::UNKNOWN,
             SqlCompileControl::unbounded(),
         ))
     }
@@ -2141,8 +2148,9 @@ fn ctas_capture_fingerprint_ignores_retired_legacy_mode() {
     let installation = installation![Identity];
 
     use crate::compiler::{
-        SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler, SqlOptimizeRequest,
-        SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
+        OptimizerWorkerCount, SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler,
+        SqlOptimizeRequest, SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext,
+        SqlStatementInput,
     };
     let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
     let catalog = SqlPlannerTableSnapshot::new(&catalog);
@@ -2172,6 +2180,7 @@ fn ctas_capture_fingerprint_ignores_retired_legacy_mode() {
         super::compile_ctas_source(SqlOptimizeRequest::new(
             analyzed,
             &statistics,
+            OptimizerWorkerCount::UNKNOWN,
             SqlCompileControl::unbounded(),
         ))
         .unwrap()
@@ -2236,6 +2245,7 @@ fn m07_ctas_source_keeps_exact_producer_domains_until_target_admission() {
         let source = super::compile_ctas_source(SqlOptimizeRequest::new(
             analyzed,
             &DmlStatisticsSnapshot::empty(),
+            OptimizerWorkerCount::UNKNOWN,
             control,
         ))
         .unwrap();
@@ -2328,6 +2338,7 @@ fn m07_ctas_complete_private_declaration_survives_unmarked_multi_column_source()
                 label: "test_catalog.test_db.test_table".into(),
                 reason: "fixture has no published statistics".into(),
             }]),
+            OptimizerWorkerCount::UNKNOWN,
             control,
         ))
         .unwrap();

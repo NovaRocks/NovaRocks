@@ -33,7 +33,7 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     };
     use novarocks_scalar_types::{CompilePhase, FunctionValueType};
     use novarocks_sql::compiler::{
-        SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler,
+        OptimizerWorkerCount, SqlAnalyzeRequest, SqlCompileControl, SqlCompileIntent, SqlCompiler,
         SqlConstantExpressionSite, SqlConstantQueryStep, SqlExpressionConstant, SqlOptimizeRequest,
         SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlRelationStep, SqlSessionContext,
         SqlStatementInput,
@@ -200,7 +200,12 @@ fn mor_merge_completion_freezes_original_routes_and_exact_summary_sources() {
     let statistics = DmlStatisticsSnapshot::empty();
     let (completion, needs) = novarocks_sql::planning::dml::begin_final_dml_change_stream(
         DmlChangeStreamCompileRequest {
-            optimize_request: SqlOptimizeRequest::new(analyzed, &statistics, control.clone()),
+            optimize_request: SqlOptimizeRequest::new(
+                analyzed,
+                &statistics,
+                OptimizerWorkerCount::UNKNOWN,
+                control.clone(),
+            ),
             kind: DmlChangeStreamKind::Merge {
                 file_metadata: None,
                 target_columns: columns,

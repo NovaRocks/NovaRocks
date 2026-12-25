@@ -19,6 +19,10 @@
 
 use super::*;
 
+fn workers(count: u32) -> OptimizerWorkerCount {
+    OptimizerWorkerCount::new(NonZeroU32::new(count))
+}
+
 #[test]
 fn default_enables_all_rules() {
     let opts = OptimizerOptions::default_settings();
@@ -47,7 +51,7 @@ fn from_session_copies_disabled_rules() {
         disabled_rules: vec!["JoinCommutativity".to_string(), "FooRule".to_string()],
         ..Default::default()
     };
-    let opts = OptimizerOptions::from_session(&settings);
+    let opts = OptimizerOptions::from_session(&settings, OptimizerWorkerCount::UNKNOWN);
     assert!(!opts.is_enabled("JoinCommutativity"));
     assert!(!opts.is_enabled("FooRule"));
     assert!(opts.is_enabled("UnrelatedRule"));
@@ -56,7 +60,7 @@ fn from_session_copies_disabled_rules() {
 #[test]
 fn from_session_empty_disabled_rules_enables_everything() {
     let settings = SessionOptimizerSettings::default();
-    let opts = OptimizerOptions::from_session(&settings);
+    let opts = OptimizerOptions::from_session(&settings, OptimizerWorkerCount::UNKNOWN);
     assert!(opts.is_enabled("JoinCommutativity"));
     assert!(opts.is_enabled("AnyRuleAtAll"));
 }
@@ -67,20 +71,23 @@ fn disabling_cse_via_session_disables_rule() {
         enable_common_subexpr_reuse: Some(false),
         ..Default::default()
     };
-    let opts = OptimizerOptions::from_session(&settings);
+    let opts = OptimizerOptions::from_session(&settings, OptimizerWorkerCount::UNKNOWN);
     assert!(!opts.is_enabled(crate::optimizer::cse_pass::CSE_RULE));
 }
 
 #[test]
 fn cse_session_default_and_true_enable_rule() {
-    let default_opts = OptimizerOptions::from_session(&SessionOptimizerSettings::default());
+    let default_opts = OptimizerOptions::from_session(
+        &SessionOptimizerSettings::default(),
+        OptimizerWorkerCount::UNKNOWN,
+    );
     assert!(default_opts.is_enabled(crate::optimizer::cse_pass::CSE_RULE));
 
     let settings = SessionOptimizerSettings {
         enable_common_subexpr_reuse: Some(true),
         ..Default::default()
     };
-    let opts = OptimizerOptions::from_session(&settings);
+    let opts = OptimizerOptions::from_session(&settings, OptimizerWorkerCount::UNKNOWN);
     assert!(opts.is_enabled(crate::optimizer::cse_pass::CSE_RULE));
 }
 
@@ -125,51 +132,49 @@ fn from_session_overrides_rf_thresholds() {
         rf_probe_min_selectivity: Some(0.9),
         ..Default::default()
     };
-    let o = OptimizerOptions::from_session(&s);
+    let o = OptimizerOptions::from_session(&s, OptimizerWorkerCount::UNKNOWN);
     assert_eq!(o.rf_build_max_bytes, 1);
     assert!((o.rf_probe_min_selectivity - 0.9).abs() < 1e-9);
 }
 
 #[test]
 fn from_session_default_keeps_ci_baseline_profile() {
-    let opts = OptimizerOptions::from_session(&SessionOptimizerSettings::default());
+    let opts = OptimizerOptions::from_session(
+        &SessionOptimizerSettings::default(),
+        OptimizerWorkerCount::UNKNOWN,
+    );
     assert_eq!(opts.cost_options.profile.effective_backend_count, 3.0);
     assert_eq!(opts.cost_options.backend_factor, 3.0);
 }
 
 #[test]
-#[expect(
-    clippy::field_reassign_with_default,
-    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
-)]
-fn from_session_uses_admission_snapshot_when_set_unset() {
-    let mut settings = SessionOptimizerSettings::default();
-    settings.cost_estimation_worker_count = None;
-    settings.effective_backend_count = Some(11.0);
-    let opts = OptimizerOptions::from_session(&settings);
+fn from_session_uses_the_observed_worker_count_when_set_unset() {
+    let settings = SessionOptimizerSettings {
+        cost_estimation_worker_count: None,
+        ..Default::default()
+    };
+    let opts = OptimizerOptions::from_session(&settings, workers(11));
     assert_eq!(opts.cost_options.profile.effective_backend_count, 11.0);
     assert_eq!(opts.cost_options.backend_factor, 11.0);
 }
 
 #[test]
-#[expect(
-    clippy::field_reassign_with_default,
-    reason = "The fixture assigns optimizer facts progressively so each test input remains explicit."
-)]
-fn from_session_explicit_set_overrides_admission_snapshot() {
-    // SET takes precedence over the admission-frozen estimate.
-    let mut settings = SessionOptimizerSettings::default();
-    settings.cost_estimation_worker_count = Some(7);
-    settings.effective_backend_count = Some(3.0);
-    let opts = OptimizerOptions::from_session(&settings);
-    assert_eq!(opts.cost_options.profile.effective_backend_count, 7.0);
-    assert_eq!(settings.effective_backend_count, Some(3.0));
+fn from_session_explicit_set_overrides_the_observed_worker_count() {
+    let settings = SessionOptimizerSettings {
+        cost_estimation_worker_count: Some(7),
+        ..Default::default()
+    };
+    for observed in [workers(3), OptimizerWorkerCount::UNKNOWN] {
+        let opts = OptimizerOptions::from_session(&settings, observed);
+        assert_eq!(opts.cost_options.profile.effective_backend_count, 7.0);
+        assert_eq!(opts.cost_options.backend_factor, 7.0);
+    }
 }
 
 #[test]
 fn join_preferences_reach_the_optimizer_and_separate_compilation_digests() {
     let settings = SessionOptimizerSettings::declaration_defaults();
-    let defaults = OptimizerOptions::from_session(&settings);
+    let defaults = OptimizerOptions::from_session(&settings, OptimizerWorkerCount::UNKNOWN);
     assert_eq!(
         defaults.cost_options.join_distribution_type,
         JoinDistributionType::Automatic
@@ -202,7 +207,8 @@ fn join_preferences_reach_the_optimizer_and_separate_compilation_digests() {
         },
     ] {
         assert_ne!(override_settings.stable_digest_material(), digest);
-        let opts = OptimizerOptions::from_session(&override_settings);
+        let opts =
+            OptimizerOptions::from_session(&override_settings, OptimizerWorkerCount::UNKNOWN);
         assert_eq!(
             Some(opts.cost_options.join_distribution_type),
             override_settings.join_distribution_type
@@ -224,7 +230,10 @@ fn join_preferences_reach_the_optimizer_and_separate_compilation_digests() {
 
 #[test]
 fn join_reordering_defaults_apply_without_session_overrides() {
-    let opts = OptimizerOptions::from_session(&SessionOptimizerSettings::default());
+    let opts = OptimizerOptions::from_session(
+        &SessionOptimizerSettings::default(),
+        OptimizerWorkerCount::UNKNOWN,
+    );
     assert_eq!(
         opts.join_reordering_strategy,
         JoinReorderingStrategy::Automatic
@@ -234,10 +243,13 @@ fn join_reordering_defaults_apply_without_session_overrides() {
 
 #[test]
 fn sqlx2_optimizer_uses_admission_frozen_query_mem_limit() {
-    let opts = OptimizerOptions::from_session(&SessionOptimizerSettings {
-        optimizer_query_mem_limit_bytes: Some(512.0 * 1024.0 * 1024.0),
-        ..Default::default()
-    });
+    let opts = OptimizerOptions::from_session(
+        &SessionOptimizerSettings {
+            optimizer_query_mem_limit_bytes: Some(512.0 * 1024.0 * 1024.0),
+            ..Default::default()
+        },
+        OptimizerWorkerCount::UNKNOWN,
+    );
 
     assert_eq!(
         opts.cost_options.profile.query_mem_limit_bytes,
@@ -248,11 +260,11 @@ fn sqlx2_optimizer_uses_admission_frozen_query_mem_limit() {
 #[test]
 fn session_can_disable_cross_exchange_rf() {
     let mut settings = SessionOptimizerSettings::default();
-    let opts = OptimizerOptions::from_session(&settings);
+    let opts = OptimizerOptions::from_session(&settings, OptimizerWorkerCount::UNKNOWN);
     assert!(opts.allow_cross_exchange_rf);
 
     settings.allow_cross_exchange_rf = Some(false);
-    let opts = OptimizerOptions::from_session(&settings);
+    let opts = OptimizerOptions::from_session(&settings, OptimizerWorkerCount::UNKNOWN);
     assert!(!opts.allow_cross_exchange_rf);
 }
 

@@ -257,6 +257,7 @@ impl StepSource {
         let preparation_input = Arc::new(MvRefreshPreparationInput {
             query_memory_budget_bytes: input.services.query_memory_budget_bytes,
             optimizer_settings: execution.optimizer_settings().clone(),
+            workers: crate::query_execution::planning::optimizer_worker_count(&execution),
             source: input.ports.clone(),
             session_properties,
             current_catalog: target_catalog,

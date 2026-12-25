@@ -39,6 +39,7 @@ use novarocks_sql::column_value_type::ColumnValueType;
 pub(crate) struct MvRefreshPreparationInput {
     pub(crate) query_memory_budget_bytes: u64,
     pub(crate) optimizer_settings: novarocks_sql::compiler::SessionOptimizerSettings,
+    pub(crate) workers: novarocks_sql::compiler::OptimizerWorkerCount,
     pub(crate) source: IcebergMvCorePorts,
     pub(crate) session_properties:
         Option<Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>>,
@@ -1792,6 +1793,7 @@ pub(crate) async fn choose_content_strategy(
     can_incrementally_refresh: bool,
     budget: u64,
     optimizer_settings: &novarocks_sql::compiler::SessionOptimizerSettings,
+    workers: novarocks_sql::compiler::OptimizerWorkerCount,
 ) -> Result<
     (
         RefreshStrategyDecision,
@@ -1868,6 +1870,7 @@ pub(crate) async fn choose_content_strategy(
                 target,
                 context,
                 optimizer_settings,
+                workers,
                 &strategy,
                 scoped,
             )
@@ -2095,6 +2098,7 @@ async fn prepare_coordinator_incremental_write(
         can_incrementally_refresh,
         input.query_memory_budget_bytes,
         &input.optimizer_settings,
+        input.workers,
     );
     let target = IcebergMvTarget {
         catalog: contract.target.catalog.clone().ok_or_else(|| {
@@ -2249,6 +2253,7 @@ async fn prepare_coordinator_incremental_write(
             nonaggregate_admission.0,
             nonaggregate_admission.1,
             nonaggregate_admission.2,
+            nonaggregate_admission.3,
         )
         .await?;
         let strategy = decision.strategy.clone();

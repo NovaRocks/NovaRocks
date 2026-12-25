@@ -380,6 +380,11 @@ pub(crate) async fn compile_routed_mutation_write(
         state.catalog_application().map(Arc::as_ref),
     )
     .map_err(DmlError::from_compile)?;
+    // Mutation change streams fix every other optimizer setting.
+    let optimizer_settings = novarocks_sql::compiler::SessionOptimizerSettings {
+        cost_estimation_worker_count: execution.optimizer_settings().cost_estimation_worker_count,
+        ..dml_change_stream_optimizer_settings()
+    };
     let mut preparation =
         novarocks_sql::compiler::SqlDmlCatalogPreparation::try_new_for_intent_with_qualifications(
             execution.sql_statement_input(Box::new(query.clone()), false),
@@ -389,7 +394,7 @@ pub(crate) async fn compile_routed_mutation_write(
                 // for unqualified mutation sources; freeze that same fact here.
                 current_catalog: Some(target.catalog.clone()),
                 current_database: target.namespace.clone(),
-                optimizer_settings: dml_change_stream_optimizer_settings(),
+                optimizer_settings,
             },
             control.clone(),
             novarocks_sql::compiler::SqlCompileIntent::ChangeStreamWrite,
@@ -431,8 +436,12 @@ pub(crate) async fn compile_routed_mutation_write(
     bindings
         .row_mutation_match_binding()?
         .ok_or("row mutation lost its original target binding")?;
-    let optimize_request =
-        novarocks_sql::compiler::SqlOptimizeRequest::new(analyzed, &statistics, control.clone());
+    let optimize_request = novarocks_sql::compiler::SqlOptimizeRequest::new(
+        analyzed,
+        &statistics,
+        crate::query_execution::planning::optimizer_worker_count(execution),
+        control.clone(),
+    );
     let decimal_overflow_policy = optimize_request.decimal_overflow_policy();
     let (completion, needs) = novarocks_sql::planning::dml::begin_final_dml_change_stream(
         DmlChangeStreamCompileRequest {

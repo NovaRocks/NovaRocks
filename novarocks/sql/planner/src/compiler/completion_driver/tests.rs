@@ -2559,15 +2559,11 @@ fn missing_and_source_free_statistics_are_never_fabricated() {
 
 #[test]
 fn final_broadcast_annotation_uses_the_same_frozen_cardinality_and_byte_formula() {
-    let mut compile_request = request(
+    let compile_request = request(
         installed![Value],
         "select lhs.order_key from orders lhs join orders rhs on lhs.order_key = rhs.order_key",
         SqlCompileIntent::Query,
     );
-    compile_request
-        .session
-        .optimizer_settings
-        .effective_backend_count = Some(3.0);
     let catalog = incomplete(
         SqlCompiler::start(
             compile_request.try_into_completion().expect("seed"),
@@ -2612,7 +2608,7 @@ fn final_broadcast_annotation_uses_the_same_frozen_cardinality_and_byte_formula(
 #[test]
 fn final_broadcast_uses_fixed_carrier_size_and_keeps_exact_row_provenance() {
     for supplied_width in [None, Some(20.25), Some(42.5)] {
-        let mut compile_request = request(
+        let compile_request = request(
             installed![Value],
             "select lhs.order_key from orders lhs join orders rhs on lhs.order_key = rhs.order_key",
             SqlCompileIntent::Explain {
@@ -2620,10 +2616,6 @@ fn final_broadcast_uses_fixed_carrier_size_and_keeps_exact_row_provenance() {
                 analyze: false,
             },
         );
-        compile_request
-            .session
-            .optimizer_settings
-            .effective_backend_count = Some(3.0);
         let catalog = incomplete(
             SqlCompiler::start(
                 compile_request.try_into_completion().expect("seed"),
@@ -2707,10 +2699,6 @@ fn source_free_ctes_do_not_fabricate_base_statistics_or_known_zero_rows() {
         // commutativity may legally broadcast the smaller probe relation.
         compile_request.session.optimizer_settings.disabled_rules =
             vec!["JoinCommutativity".to_string()];
-        compile_request
-            .session
-            .optimizer_settings
-            .effective_backend_count = Some(3.0);
         let completed = SqlCompiler::start(
             compile_request.try_into_completion().expect("seed"),
             &crate::compiler::SqlCompileControl::unbounded(),
