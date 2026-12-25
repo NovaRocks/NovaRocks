@@ -923,6 +923,24 @@ fn selected_authentication_plugins_report_invalid_sources_without_reading_orphan
             DiagnosticKind::InvalidValue,
             Some("http-server.authentication.insecure.user-mapping.pattern"),
         );
+        fixture.write(
+            "mapping.json",
+            r#"{"rules":[{"pattern":"(.+)@corp"},{"pattern":"(hidden|.*)*"}]}"#,
+        );
+        fixture.config(
+            role,
+            "http-server.authentication.insecure.user-mapping.file=etc/mapping.json\n",
+        );
+        let refusal = fixture.refuses(
+            role,
+            DiagnosticKind::InvalidValue,
+            Some("http-server.authentication.insecure.user-mapping.file"),
+        );
+        let content = refusal.content.as_ref().unwrap();
+        assert_eq!(content.path.as_deref(), Some("rules[1].pattern"));
+        assert!(content.reason.contains("empty string"), "{refusal}");
+        assert!(refusal.to_string().contains("rules[1].pattern"));
+        assert!(!format!("{refusal:?}").contains("hidden"));
         fixture.config(role, "");
         fixture.write(
             "group-provider.properties",

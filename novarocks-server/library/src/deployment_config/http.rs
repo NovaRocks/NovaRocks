@@ -23,7 +23,7 @@ use novarocks_cluster_types::{ClusterRole, ReferenceHost};
 use novarocks_config_value::{parse_boolean, parse_duration, parse_list};
 use novarocks_http_access::{ForwardedPolicy, Method};
 use novarocks_http_security::{
-    AuthenticationSource, PreparedAuthentication,
+    AuthenticationSource, MappingError, PreparedAuthentication,
     config::{AuthenticationConfig, JwtConfig, JwtKeySource, Mapping},
     tls::{HttpTls, PEM_REQUIREMENTS},
     transport::DEFAULT_MAX_IDLE_TIME,
@@ -32,8 +32,8 @@ use novarocks_rpc_trust::{AutomaticTlsMaterial, DeploymentId, ValidatedSharedSec
 use novarocks_secret::SecretValue;
 
 use super::{
-    DefaultSource, Diagnostic, DiagnosticKind, FilePurpose, Impact, RoleDirectory, RuntimeState,
-    Source, plugins::security_plugins, public_declaration,
+    ContentOrigin, DefaultSource, Diagnostic, DiagnosticKind, FilePurpose, Impact, RoleDirectory,
+    RuntimeState, Source, plugins::security_plugins, public_declaration,
 };
 use crate::app_config::role_settings::{
     invalid, public_bool, public_default, public_record, scalar,
@@ -473,14 +473,29 @@ fn authentication(
         passwords: plugins.passwords,
         groups: plugins.groups,
     }).map_err(|(failure, _)| {
+        let mapping_error = |source: &Option<Source>, basis, error: MappingError| {
+            input.content_error(
+                source.as_ref().unwrap_or(&methods_source),
+                DiagnosticKind::InvalidValue,
+                Some(basis),
+                ContentOrigin {
+                    // The property already identifies the mapping file.
+                    file: None,
+                    path: error.path,
+                    line: error.line,
+                    column: error.column,
+                    reason: error.reason,
+                },
+            )
+        };
         let (source, reason) = match failure {
             AuthenticationSource::Methods => (None, "Invalid authentication method list"),
             AuthenticationSource::Password(index) => (plugins.password_sources.get(index), "Cannot load the password file. Check readability, unique users and supported password hashes"),
             AuthenticationSource::JwtKey => (jwt_source.as_ref(), "Cannot prepare JWT verification keys or TLS roots"),
-            AuthenticationSource::JwtMapping => (jwt_mapping_source.as_ref(), "Invalid or unreadable JWT user mapping"),
+            AuthenticationSource::JwtMapping(error) => return mapping_error(&jwt_mapping_source, "JWT user mapping", error),
             AuthenticationSource::Groups => (plugins.group_source.as_ref(), "Cannot load the group file. Check readability and group records"),
-            AuthenticationSource::InsecureMapping => (insecure_source.as_ref(), "Invalid or unreadable INSECURE user mapping"),
-            AuthenticationSource::PasswordMapping => (password_source.as_ref(), "Invalid or unreadable PASSWORD user mapping"),
+            AuthenticationSource::InsecureMapping(error) => return mapping_error(&insecure_source, "INSECURE user mapping", error),
+            AuthenticationSource::PasswordMapping(error) => return mapping_error(&password_source, "PASSWORD user mapping", error),
         };
         input.error(source.unwrap_or(&methods_source), DiagnosticKind::InvalidValue, Some(reason))
     })

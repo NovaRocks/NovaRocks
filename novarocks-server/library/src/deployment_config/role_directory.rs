@@ -36,9 +36,9 @@ use super::references::{EnvNamespaces, ReferenceShape, References, WholeReferenc
 use super::report::property_report;
 use super::value::ResolvedText;
 use super::{
-    DeclarationRegistry, DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose,
-    Policy, PropertyDeclaration, PropertyStatus, ReferenceUse, Roles, RuntimeState, Source,
-    node_properties, public_declaration, roles_include,
+    ContentOrigin, DeclarationRegistry, DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport,
+    FilePurpose, Policy, PropertyDeclaration, PropertyStatus, ReferenceUse, Roles, RuntimeState,
+    Source, node_properties, public_declaration, roles_include,
 };
 
 pub(crate) const DEFAULT_COORDINATOR_HINT: &str =
@@ -529,6 +529,20 @@ impl RoleDirectory {
         failure.node.clone_from(&self.report.node);
         failure.defaulted_coordinator = self.defaulted_coordinator;
         failure
+    }
+
+    /// Report an error inside the file or expression that `source` selects.
+    pub(crate) fn content_error(
+        &self,
+        source: &Source,
+        kind: DiagnosticKind,
+        basis: Option<&'static str>,
+        content: ContentOrigin,
+    ) -> Diagnostic {
+        Diagnostic {
+            content: Some(content),
+            ..self.error(source, kind, basis)
+        }
     }
 
     pub(crate) fn loader_path(&self, value: &str) -> PathBuf {
