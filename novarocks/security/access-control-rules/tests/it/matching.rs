@@ -595,6 +595,17 @@ async fn malformed_conditions_unknown_fields_and_unsupported_expressions_never_l
         r#"{"tables":[{"privileges":[],"user":"(?=a).*"}]}"#,
         r#"{"tables":[{"privileges":[],"user":"a++"}]}"#,
         r#"{"tables":[{"privileges":[],"user":"(a)\\1"}]}"#,
+        r#"{"tables":[{"privileges":[],"user":"(a$)\\n"}]}"#,
+        r#"{"tables":[{"privileges":[],"user":"a{ 2}"}]}"#,
+        r#"{"tables":[{"privileges":[],"user":"(.*)*"}]}"#,
+        r#"{"tables":[{"privileges":[],"schema":"({user})*("}]}"#,
+        r#"{"principals":[{"principal":"([a-z])+","principal_to_user":"$1"}]}"#,
+        r#"{"principals":[{"principal":"(.+)","principal_to_user":"${user}"}]}"#,
+        r#"{"impersonation":[{"original_user":"([a-z])+","new_user":"$1.*"}]}"#,
+        r#"{"impersonation":[{"original_user":"(.+)","new_user":"$1("}]}"#,
+        // Trino reads new_user as an expression before it fills in the groups.
+        r#"{"impersonation":[{"original_user":"(?<team>.+)","new_user":"${team}"}]}"#,
+        r#"{"impersonation":[{"original_user":"(.+)","new_user":"$1\\y"}]}"#,
         r#"{"unknown":[]}"#,
     ] {
         assert!(
@@ -674,6 +685,83 @@ async fn principal_replacement_search_starts_again_after_a_full_match() {
                 )
                 .await,
             allowed,
+        );
+    }
+}
+
+#[tokio::test]
+async fn leading_flags_apply_to_rules_in_order() {
+    let policy = system(
+        r#"{"impersonation":[
+        {"new_user":"(?i)[a-c]lice","allow":false},
+        {"new_user":"(?is)team.+","allow":true},
+        {"new_user":"(?s)(?i)night.+","allow":true},
+        {"new_user":"[A-Z].*","allow":true}]}"#,
+    )
+    .await;
+    for (name, allowed) in [
+        ("Alice", false),
+        ("BLICE", false),
+        ("Dlice", true),
+        ("TEAM\nx", true),
+        ("Night\nx", true),
+        ("other", false),
+        // Java folds only ASCII letters, so the Kelvin sign is no letter k.
+        ("nigh\u{212a}", false),
+    ] {
+        outcome(
+            policy
+                .check_system(&alice(), &Impersonate(name.into()))
+                .await,
+            allowed,
+        );
+    }
+}
+
+#[tokio::test]
+async fn captures_fill_principal_and_impersonation_templates() {
+    let policy = system(
+        r#"{"principals":[{"principal":"(?<user>[^@]+)@(?<realm>.+)","principal_to_user":"${user}","allow":true}],
+        "impersonation":[{"original_user":"(?<team>ali|bo)(?:ce|b)","new_user":"$1_.*"}]}"#,
+    )
+    .await;
+    for (user, allowed) in [("alice", true), ("ORG", false)] {
+        let action = SetUser {
+            principal: "alice@ORG".into(),
+            user: user.into(),
+        };
+        outcome(policy.check_system(&alice(), &action).await, allowed);
+    }
+    for (user, allowed) in [("ali_etl", true), ("bo_etl", false), ("ali", false)] {
+        outcome(
+            policy
+                .check_system(&alice(), &Impersonate(user.into()))
+                .await,
+            allowed,
+        );
+    }
+}
+
+#[tokio::test]
+async fn user_placeholder_is_literal_text_with_the_flags_of_the_rule() {
+    let policy = system(
+        r#"{"catalogs":[
+        {"catalog":"home_{user}","allow":"all"},
+        {"catalog":"(?i)any_{user}","allow":"all"}]}"#,
+    )
+    .await;
+    for (name, granted, refused) in [
+        ("a.b", ["home_a.b", "ANY_A.B"], ["home_axb", "any_axb"]),
+        ("a+", ["home_a+", "any_A+"], ["home_aa", "home_A+"]),
+        ("a(b", ["home_a(b", "Any_A(B"], ["home_ab", "home_a(B"]),
+    ] {
+        let user = AccessSubject::new(name, vec![]).unwrap();
+        let mut all = names(&granted);
+        all.extend(names(&refused));
+        assert_eq!(
+            policy.filter_catalogs(&user, all).await.unwrap(),
+            names(&granted),
+            "{name}"
         );
     }
 }

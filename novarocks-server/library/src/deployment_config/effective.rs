@@ -30,8 +30,8 @@ use crate::launch::{
 
 use super::declarations::{DeclarationRegistry, SERVER};
 use super::report::{
-    DefaultSource, Diagnostic, DiagnosticKind, PluginState, PropertyReport, PropertyStatus,
-    ReferenceUse, RuntimeState,
+    ContentOrigin, DefaultSource, Diagnostic, DiagnosticKind, PluginState, PropertyReport,
+    PropertyStatus, ReferenceUse, RuntimeState,
 };
 use super::resource::{ProtectionConstraint, ProtectionStatus};
 use super::{FilePurpose, Impact};
@@ -503,7 +503,7 @@ pub(crate) fn print_config(args: LaunchArgs) -> Result<bool> {
                     if !failure.node.is_empty() {
                         document.node = Some(failure.node.clone());
                     }
-                    if needs_key_removal(failure.kind)
+                    if needs_key_removal(failure)
                         && let Some(key) = failure.source.key.as_deref()
                     {
                         let file = role_relative(&document.etc_dir, &failure.source.path);
@@ -529,22 +529,12 @@ pub(crate) fn print_config(args: LaunchArgs) -> Result<bool> {
                     .filter(|role| failure.source.path.starts_with(&role.etc_dir))
                     .max_by_key(|role| role.etc_dir.components().count())
                     .map_or(Path::new(""), |role| &role.etc_dir);
-                let declaration =
-                    registry.public_declaration(failure.source.key.as_deref().unwrap_or_default());
-                json!({
-                    "role": failure.role.map(role_name), "node": failure.role.map(|_| &failure.node),
-                    "file": role_relative(base, &failure.source.path),
-                    "key": failure.source.key, "line": failure.source.line,
-                    "kind": diagnostic_code(failure.kind), "message": format!("{error:#}"),
-                    "owner": declaration.map_or(SERVER.name, |declaration| declaration.owner.name),
-                    "recovery": declaration.and_then(|declaration| declaration.recovery).map(|recovery| recovery.0)
-                        .or(failure.basis),
-                })
+                failure_report(failure, base, registry, format!("{error:#}"))
             } else {
                 json!({
                     "role": null, "node": null, "file": null, "key": null, "line": null,
                     "kind": "preparation-error", "message": format!("{error:#}"),
-                    "owner": SERVER.name, "recovery": null,
+                    "owner": SERVER.name, "recovery": null, "content": null,
                 })
             };
             (Document::rejected(roles, diagnostic), false)
@@ -554,14 +544,52 @@ pub(crate) fn print_config(args: LaunchArgs) -> Result<bool> {
     Ok(success)
 }
 
-fn needs_key_removal(kind: DiagnosticKind) -> bool {
-    matches!(
-        kind,
-        DiagnosticKind::Unsupported(_)
-            | DiagnosticKind::UnfulfilledProtection
-            | DiagnosticKind::DefunctKey
-            | DiagnosticKind::UnsupportedLegacyConversion
-    )
+fn failure_report(
+    failure: &Diagnostic,
+    base: &Path,
+    registry: &DeclarationRegistry,
+    message: String,
+) -> Value {
+    let declaration =
+        registry.public_declaration(failure.source.key.as_deref().unwrap_or_default());
+    let recovery = failure
+        .content
+        .as_ref()
+        .map(ContentOrigin::location)
+        .filter(|location| !location.is_empty())
+        .map(|location| format!("Correct {location}"))
+        .or_else(|| {
+            declaration
+                .and_then(|declaration| declaration.recovery)
+                .map(|recovery| recovery.0)
+                .or(failure.basis)
+                .map(str::to_owned)
+        });
+    json!({
+        "role": failure.role.map(role_name), "node": failure.role.map(|_| &failure.node),
+        "file": role_relative(base, &failure.source.path),
+        "key": failure.source.key, "line": failure.source.line,
+        "kind": diagnostic_code(failure.kind), "message": message,
+        "owner": declaration.map_or(SERVER.name, |declaration| declaration.owner.name),
+        "recovery": recovery,
+        "content": failure.content.as_ref().map(|content| json!({
+            "file": content.file.as_deref().map(|file| role_relative(base, file)),
+            "path": content.path, "line": content.line, "column": content.column,
+            "reason": content.reason,
+        })),
+    })
+}
+
+fn needs_key_removal(failure: &Diagnostic) -> bool {
+    // The key only selects the content. Removing it would not correct the error.
+    failure.content.is_none()
+        && matches!(
+            failure.kind,
+            DiagnosticKind::Unsupported(_)
+                | DiagnosticKind::UnfulfilledProtection
+                | DiagnosticKind::DefunctKey
+                | DiagnosticKind::UnsupportedLegacyConversion
+        )
 }
 
 fn diagnostic_code(kind: DiagnosticKind) -> &'static str {
@@ -1043,3 +1071,6 @@ fn policy_impact(policy: super::Policy) -> Option<Impact> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -330,6 +330,190 @@ async fn insecure_mapping_preserves_original_header_and_rejects_unsupported_patt
     }
 }
 
+async fn login(mapping: Mapping, principal: &str) -> Option<String> {
+    let mut cfg = config();
+    cfg.insecure_mapping = mapping;
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .start(0)
+        .unwrap();
+    let headers = basic(principal.as_bytes());
+    let result = role.authenticate(&headers, false, Statement).await;
+    role.shutdown().await;
+    result.ok().map(|identity| identity.user)
+}
+
+fn mapping_file(dir: &tempfile::TempDir, rules: serde_json::Value) -> Mapping {
+    let path = dir.path().join("mapping.json");
+    write(&path, serde_json::json!({ "rules": rules }).to_string()).unwrap();
+    Mapping::File(path)
+}
+
+fn mapping_refusal(mapping: Mapping) -> novarocks_http_security::MappingError {
+    use novarocks_http_security::AuthenticationSource;
+    let mut cfg = config();
+    cfg.insecure_mapping = mapping;
+    match PreparedAuthentication::prepare_with_source(cfg) {
+        Err((AuthenticationSource::InsecureMapping(error), _)) => error,
+        Err((source, _)) => panic!("unexpected source {source:?}"),
+        Ok(_) => panic!("the mapping was accepted"),
+    }
+}
+
+#[tokio::test]
+async fn mapping_templates_replace_every_occurrence_like_trino() {
+    let dir = tempfile::tempdir().unwrap();
+    for (pattern, user, principal, expected) in [
+        ("(.*)@corp", None, "alice@corp", Some("alice")),
+        ("([^@]+)(?:@corp)?", None, "alice@corp", Some("alice")),
+        // `(.*)` also matches the empty text at the end.
+        ("(.*)", Some("$1_ops"), "alice", Some("alice_ops_ops")),
+        (".*", Some("guest"), "alice", Some("guestguest")),
+        ("(.+?).", None, "alice", Some("aie")),
+        ("(.+)", Some("$1_ops"), "alice", Some("alice_ops")),
+        ("^(.*)$", Some("$1_ops"), "alice", Some("alice_ops")),
+        ("([a-z])([a-z]*)", Some("$2$1"), "alice", Some("licea")),
+        ("(a)|(.+)", Some("[$1$2]"), "bob", Some("[bob]")),
+        ("(.+)", Some(" \t$1 "), "alice", Some("alice")),
+        ("(.*?)@.*", None, "@corp", None),
+        ("(.*?)@.*", Some("  "), "alice@corp", None),
+        ("(.+)@corp", None, "alice", None),
+    ] {
+        let rules = serde_json::json!([{ "pattern": pattern, "user": user }]);
+        assert_eq!(
+            login(mapping_file(&dir, rules), principal).await.as_deref(),
+            expected,
+            "{pattern} {user:?}"
+        );
+    }
+}
+
+/// Copied from `docs/src/main/sphinx/security/user-mapping.json` of Trino 484,
+/// commit e2d50bb733e193607c44be84ad80ce2430ba1d01, Apache License 2.0.
+const TRINO_MAPPING_EXAMPLE: &str = r#"{
+    "rules": [
+        {
+            "pattern": "test@example\\.com",
+            "allow": false
+        },
+        {
+            "pattern": "(.+)@example\\.com"
+        },
+        {
+            "pattern": "(?<user>.+)@(?<region>.+)\\.example\\.com",
+            "user": "${user}_${region}"
+        },
+        {
+            "pattern": "(.*)@uppercase.com",
+            "case": "upper"
+        }
+    ]
+}
+"#;
+
+#[tokio::test]
+async fn documented_trino_mapping_example_gives_the_documented_users() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("user-mapping.json");
+    write(&path, TRINO_MAPPING_EXAMPLE).unwrap();
+    for (principal, expected) in [
+        ("alice@example.com", Some("alice")),
+        ("bob@uk.example.com", Some("bob_uk")),
+        ("Eve@uppercase.com", Some("EVE")),
+        ("test@example.com", None),
+        ("alice@unknown.com", None),
+    ] {
+        assert_eq!(
+            login(Mapping::File(path.clone()), principal)
+                .await
+                .as_deref(),
+            expected,
+            "{principal}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mapping_case_names_ignore_case_and_unknown_names_are_located() {
+    let dir = tempfile::tempdir().unwrap();
+    for (case, expected) in [
+        (serde_json::json!(null), "Alice"),
+        (serde_json::json!("Keep"), "Alice"),
+        (serde_json::json!("lower"), "alice"),
+        (serde_json::json!("LOWER"), "alice"),
+        (serde_json::json!(" uPPer "), "ALICE"),
+    ] {
+        let rules = serde_json::json!([{ "pattern": "(.+)", "case": case }]);
+        assert_eq!(
+            login(mapping_file(&dir, rules), "Alice").await.as_deref(),
+            Some(expected),
+            "{case}"
+        );
+    }
+    for case in ["", "title"] {
+        let rules = serde_json::json!([{ "pattern": "(.+)" }, { "pattern": "(.+)", "case": case }]);
+        let error = mapping_refusal(mapping_file(&dir, rules));
+        assert_eq!(error.path.as_deref(), Some("rules[1].case"), "{case:?}");
+    }
+    let rules = serde_json::json!([{ "pattern": "(.+)", "case": 1 }]);
+    let error = mapping_refusal(mapping_file(&dir, rules));
+    assert!(error.line.is_some() && error.column.is_some(), "{error}");
+}
+
+#[test]
+fn refused_mappings_name_the_field_and_the_reason_without_the_expression() {
+    let dir = tempfile::tempdir().unwrap();
+    for (pattern, user, field, reason) in [
+        ("abc)|(?:def", None, "pattern", "near index 3"),
+        ("(a$)\\n", None, "pattern", "near index"),
+        ("(.*)*", None, "pattern", "empty string"),
+        ("([a-z])+", None, "pattern", "repetition"),
+        ("private", None, "user", "capturing group"),
+        ("(.+)", Some("${missing}"), "user", "Unknown group name"),
+        ("(.+)", Some("${1}"), "user", "Unknown group name"),
+        ("(.+)", Some("${"), "user", "Incomplete group reference"),
+        ("(.+)", Some("$2"), "user", "Unknown group number"),
+        ("(.+)", Some("$1\\"), "user", "Incomplete escape"),
+    ] {
+        let rules = serde_json::json!([{ "pattern": "(x)" }, { "pattern": pattern, "user": user }]);
+        let error = mapping_refusal(mapping_file(&dir, rules));
+        assert_eq!(
+            error.path.as_deref(),
+            Some(format!("rules[1].{field}").as_str()),
+            "{pattern}: {error}"
+        );
+        assert!(error.reason.contains(reason), "{pattern}: {error}");
+        assert!(!error.to_string().contains(pattern), "{error}");
+    }
+    let error = mapping_refusal(Mapping::Pattern("private[".into()));
+    assert_eq!((error.path.as_deref(), error.line), (None, None));
+    assert!(error.reason.contains("near index 7"), "{error}");
+    assert!(!error.to_string().contains("private"), "{error}");
+
+    let path = dir.path().join("broken.json");
+    write(&path, "{\"rules\": [\n  private]}").unwrap();
+    let error = mapping_refusal(Mapping::File(path.clone()));
+    assert_eq!((error.path.as_deref(), error.line), (None, Some(2)));
+    assert!(!error.to_string().contains("private"), "{error}");
+    write(&path, "{\"rules\": []}").unwrap();
+    let error = mapping_refusal(Mapping::File(path));
+    assert_eq!(error.path.as_deref(), Some("rules"));
+}
+
+#[tokio::test]
+async fn a_denying_rule_can_repeat_a_group_and_ignores_its_template() {
+    let dir = tempfile::tempdir().unwrap();
+    let mapping = mapping_file(
+        &dir,
+        serde_json::json!([
+            { "pattern": "(tmp|test)+", "user": "${missing}", "allow": false },
+            { "pattern": "(.+)" },
+        ]),
+    );
+    assert_eq!(login(mapping.clone(), "tmptest").await, None);
+    assert_eq!(login(mapping, "alice").await.as_deref(), Some("alice"));
+}
+
 fn jwt_config(path: &std::path::Path) -> (JwtConfig, HeaderMap) {
     use base64::engine::general_purpose::URL_SAFE_NO_PAD as url;
     use ring::hmac;
