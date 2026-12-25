@@ -277,7 +277,16 @@ impl Writer {
                 if let Publication::Counter(fact) = publication
                     && result.cause.is_none()
                 {
+                    #[cfg(test)]
+                    let stopped = matches!(
+                        fact,
+                        novarocks_coordination_types::CounterObservation::Stopped(_)
+                    );
                     self.collect(CollectorInput::Counter(fact));
+                    #[cfg(test)]
+                    if stopped {
+                        self.slot.probe.stop_at(Fault::StopCollected);
+                    }
                 }
                 self.published(result)?;
             }

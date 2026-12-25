@@ -355,6 +355,20 @@ impl Drop for SingleRootReleaseGuard {
     }
 }
 
+pub(crate) struct FinalInfoGuard(Arc<SingleRootIoGate>);
+
+impl FinalInfoGuard {
+    pub(crate) fn waiting(&self) -> bool {
+        self.0.waiters.load(std::sync::atomic::Ordering::Acquire) > 0
+    }
+}
+
+impl Drop for FinalInfoGuard {
+    fn drop(&mut self) {
+        self.0.release();
+    }
+}
+
 /// The default peer remains the original empty root. EncodedData is one
 /// caller-authored canonical segment; this peer never encodes domain values or
 /// derives a row count from an artifact, query, Task status or payload length.
@@ -386,6 +400,7 @@ struct SingleRootLifecycle {
     root_data_gate: Option<Arc<SingleRootIoGate>>,
     root_end_gate: Option<Arc<SingleRootIoGate>>,
     release_gate: Option<Arc<SingleRootIoGate>>,
+    final_info_gate: Option<Arc<SingleRootIoGate>>,
     /// The root finishes, but its Worker never reports the actual stop.
     stop_withheld: bool,
     root: TaskIdentity,
@@ -1479,6 +1494,16 @@ impl WorkerService for TaskWirePeer {
         &self,
         request: Request<proto::GetFinalTaskInfoRequest>,
     ) -> Result<Response<proto::GetFinalTaskInfoResponse>, Status> {
+        let gate = {
+            let state = self.state.lock().expect("peer state");
+            state
+                .single_root
+                .as_ref()
+                .and_then(|script| script.final_info_gate.clone())
+        };
+        if let Some(gate) = gate {
+            gate.wait().await;
+        }
         let mut state = self.state.lock().expect("peer state");
         if let Some(original) = state.node_execution_only.as_mut() {
             return original.final_info(request.into_inner());
@@ -1971,6 +1996,7 @@ impl Loopback {
             root_data_gate: None,
             root_end_gate: None,
             release_gate: None,
+            final_info_gate: None,
             stop_withheld: false,
             snapshot: None,
             scans: Arc::default(),
@@ -2104,6 +2130,15 @@ impl Loopback {
         let script = state.single_root.as_mut().expect("root is declared");
         assert!(!script.created);
         script.stop_withheld = true;
+    }
+
+    /// Hold every final Task read at the Worker until the guard is dropped.
+    pub(crate) fn hold_final_task_info(&self) -> FinalInfoGuard {
+        let mut state = self.peer.state.lock().expect("peer state");
+        let script = state.single_root.as_mut().expect("root is declared");
+        let gate = Arc::new(SingleRootIoGate::new());
+        assert!(script.final_info_gate.replace(gate.clone()).is_none());
+        FinalInfoGuard(gate)
     }
 
     /// Configure before Create. This withholds only terminal publications,

@@ -124,7 +124,11 @@ impl Writer {
                             ) => {
                                 let ready = ComputationReadyToken::from_runtime_cut(*cut);
                                 match self.active().publications.register_computation_cut(ready) {
-                                    Ok(()) => self.collect(CollectorInput::Ready(ready)),
+                                    Ok(()) => {
+                                        self.collect(CollectorInput::Ready(ready));
+                                        #[cfg(test)]
+                                        self.slot.probe.stop_at(Fault::ReadyCollected);
+                                    }
                                     Err(error) => {
                                         let input = error.preparation_input();
                                         fact = BackendFact::Failed {

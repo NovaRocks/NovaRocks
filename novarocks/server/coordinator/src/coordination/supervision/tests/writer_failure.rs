@@ -16,6 +16,9 @@
 // under the License.
 
 use super::*;
+use crate::task_execution::profile_diagnostics::{
+    ProfileDiagnosticClosure, ProfileDiagnosticMissing, ProfileTaskDiagnostic,
+};
 use novarocks_attempt::input::AttemptInput;
 use novarocks_coordination_types::MonotonicClock;
 
@@ -231,4 +234,69 @@ async fn failure_closes_each_dispatched_node_before_the_caller_collects_its_fail
         assert!(primary.settle().await);
         assert!(delayed.settle().await);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_writer_lost_before_the_collector_registers_leaves_no_pending_detail() {
+    // Each failure follows the registration of the Task in the query details.
+    for fault in [Fault::ActivateJob, Fault::Activated, Fault::Bootstrap] {
+        let mut rig = Rig::new().await;
+        let (mut c, details) = rig.start_observed(None, true).await;
+        let (root, snapshot) = (c.root(), c.snapshot());
+        assert_eq!(details.missing(root), StatementDetailMissingReason::Pending);
+        assert!(c.outcome(&[fault]).await.is_err());
+        rig.finish(c, Retired::BySupervisor).await;
+        assert_eq!(details.missing(root), StatementDetailMissingReason::Lost);
+        assert!(snapshot.published().is_none());
+        assert!(rig.peer.applied_requests().is_empty());
+        rig.drain(false).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_stop_handed_over_before_the_writer_fails_still_reaches_the_details() {
+    let mut rig = Rig::new().await;
+    let (mut c, details) = rig.start_observed(None, false).await;
+    let root = c.root();
+    rig.worker(&c);
+    rig.peer
+        .enable_original_final_task_info(root, Vec::new(), false)
+        .unwrap();
+    let slot = c.slot().slot.clone();
+    slot.probe.arm(&[Fault::StopCollected]);
+    c.launch();
+    // The stop can arrive on either side of the statement's own readiness.
+    let _ = rig.drive(c.response()).await;
+    rig.finish(c, Retired::BySupervisor).await;
+    assert_eq!(slot.probe.fired(), [Fault::StopCollected]);
+    assert_eq!(rig.peer.original_final_task_info_reads(), [root]);
+    assert_eq!(details.available(root).key().identity(), root);
+    rig.drain(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn a_writer_lost_after_readiness_freezes_the_snapshot_without_the_missing_stop() {
+    let mut rig = Rig::new().await;
+    let (mut c, details) = rig.start_observed(None, true).await;
+    let (root, snapshot) = (c.root(), c.snapshot());
+    rig.worker(&c);
+    rig.peer.withhold_single_root_stop();
+    let _ = c.outcome(&[Fault::ReadyCollected]).await;
+    // The exit arrives long before the cleanup deadline of this execution.
+    rig.finish(c, Retired::BySupervisor).await;
+    let published = snapshot.published().expect("ready computation");
+    assert_eq!(published.closure, ProfileDiagnosticClosure::FrontierSettled);
+    let [(task, row)] = published.tasks.as_ref() else {
+        panic!("one original Task")
+    };
+    assert_eq!(*task, root);
+    assert!(
+        matches!(
+            row,
+            ProfileTaskDiagnostic::Missing(ProfileDiagnosticMissing::TaskNotTerminal)
+        ),
+        "{row:?}"
+    );
+    assert_eq!(details.missing(root), StatementDetailMissingReason::Lost);
+    rig.drain(false).await;
 }

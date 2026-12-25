@@ -315,7 +315,8 @@ impl Rig {
             );
         }
         drop((logical, window, output));
-        tokio::time::timeout(WAIT, async {
+        // An unproven exit can still have to reach the cleanup deadline.
+        self.drive(async {
             loop {
                 #[cfg(novarocks_dev_controls)]
                 let registered = self
@@ -333,10 +334,16 @@ impl Rig {
                 tokio::task::yield_now().await;
             }
         })
-        .await
-        .expect("original entry retired before shutdown");
+        .await;
         if unproven {
-            assert!(self.process.reaper.retained_count() > 0);
+            // Cleanup that reached its deadline finishes in the reaper, which
+            // then keeps the original.
+            self.drive(async {
+                while self.process.reaper.retained_count() == 0 {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await;
             let exit = exit.as_mut().unwrap();
             assert!(futures::poll!(poll_fn(|cx| exit.poll_exit(cx))).is_pending());
         }
