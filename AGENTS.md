@@ -253,6 +253,7 @@ SQL client
   `core/turn.rs` 先传播本轮需求变化，再处理发送计时器。上游是否还被需要只看边上的关闭记录，先于失联裁决和发送计时，
   见 [ADR-0389](docs/adr/ADR-0389-derive-upstream-demand-from-edge-closures.md)。每次发送逐项回报一次，停发后仍收取在途回报。
   `execution/split.rs` 每批只向 Split 调度报告一个最终结果。见 [ADR-0379](docs/adr/ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md)。
+  `novarocks/coordination/types/src/retry.rs` 是状态订阅与 Root 读取共用的错误窗口。
   写入与统计的完整性、发布和最终确认仍由各自的领域负责。
   见 [ADR-0198](docs/adr/ADR-0198-one-logical-execution-owner-for-every-distributed-intent.md) 和
   [ADR-0237](docs/adr/ADR-0237-pure-logical-execution-and-original-host-custody.md) 的纯核心分工。
@@ -452,7 +453,7 @@ SQL client
   `CreateTaskRequest` 分开携带共享物理包与逐 Task 部署。接管与安装分别观察。
   `novarocks/execution/worker/src/worker_task_execution/catalog_authority.rs` 在 Provider I/O 前核对实际编译出的目录子集。
   `novarocks/server/coordinator/src/coordination/writer/splits.rs` 持有分配状态，每个源同时最多一个作业。
-  `novarocks/server/coordinator/src/query_execution/split_assignment/source.rs` 在作业里取批、量长度，关好源再交末批，见 [ADR-0396](docs/adr/ADR-0396-let-the-execution-writer-own-split-assignment.md)。
+  `novarocks/server/coordinator/src/query_execution/split_assignment/source.rs` 在作业里取批、量长度，关好源再交末批，见 [ADR-0398](docs/adr/ADR-0398-let-the-execution-writer-own-split-assignment.md)。
   同目录 `scheduler.rs` 按未取走的权重选址，各目标独立投递与封口，见 [ADR-0390](docs/adr/ADR-0390-place-splits-by-outstanding-weight-and-seal-targets-independently.md)。
   `novarocks/execution/kernel/src/connector/scan_queue.rs` 以入队前缀、封口和需求回答重放。
   `novarocks/coordination/attempt/src/port_projection.rs` 的 `worker_closure` 核对节点关闭回执。
@@ -720,23 +721,26 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   本地交换与汇聚按队列共享水位，远端发送按输出组累计留存，每个 Root 单独计算未确认容量。
   Root Sink 所在的 Driver 用 `novarocks/execution/worker/src/root_result_writer.rs` 逐步编码，只在接手新输入时检查池限制。
   `novarocks/worker/src/root_result_channel.rs` 先取得真实发送位置，再按累计确认退队，未提供过的队尾段可以续写。
-  `novarocks/query/statements/src/coordination/executor/relay.rs` 根据交付回执推进预取确认。
+  `novarocks/query/statements/src/coordination/executor/relay.rs` 根据交付回执推进预取确认，暂时的读取失败由
+  `relay/read_errors.rs` 在错误窗口内重取同一段。End 放进客户端队列后才记成功，见 [ADR-0396](docs/adr/ADR-0396-retry-root-reads-and-succeed-after-delivering-end.md)。
   见 [ADR-0365](docs/adr/ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md) 和
   [ADR-0393](docs/adr/ADR-0393-encode-root-results-on-the-driver-and-decide-reads-in-the-channel.md)。
 
-- `novarocks/execution/kernel/src/runtime/{exchange.rs,exchange/unit_ingress.rs,exchange_slots.rs}`
-  接收实例保存准确 roster 和累计信用，窗口独立推进。每个 Unit 具有独立对齐 backing，
-  消费领取归还线路窗口，最后一个 Arrow 别名退出才归还真实分配。无序输入逐项核对领取与实际移交；
-  位置分片按物理 cut 的 `OrderedPerStream` 逐流连续移交。严格 EOF 等待每个实际交付。
-  失败封闭仍沿 Worker 准确路由与 Task 首因。见
-  [ADR-0311](docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)。
+- `novarocks/execution/kernel/src/runtime/exchange/endpoint.rs` 与 `runtime/exchange_slots.rs`
+  一个 Task 的每个输入节点有一个接收端点，保存准确 roster、累计信用、队列和关闭状态。
+  端点只有开放、正常关闭和失败停止三种状态，由自己的锁裁决。`endpoint/factory.rs` 一次造好端点，
+  `novarocks/worker/src/coordination/endpoints.rs` 由节点写者登记、封闭和移除，见
+  [ADR-0397](docs/adr/ADR-0397-own-exchange-receive-endpoints-by-node-execution.md)。
+  每个 Unit 具有独立对齐 backing，消费领取归还线路窗口，最后一个 Arrow 别名退出才归还真实分配。
+  无序输入逐项核对领取与实际移交。位置分片按物理 cut 的 `OrderedPerStream` 逐流连续移交。
+  严格 EOF 等待每个实际交付，见 [ADR-0311](docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)。
 
 - `novarocks/execution/kernel/src/runtime/task/io/**`
   `exchange_edge.rs` 拥有 Installed/正常撤回门。逐流发送方以累计信用选完整 Unit 批次；
   `exchange_retained_payload.rs` 按原分配身份计量整个 Task 的待接管留存。原 Bytes 别名仍保管
   Work，直到实际退出。独立 End 经 Register，非空末批可附同一 End。
-  `ExchangeStreamSender::stop` 丢弃未接管的数据，最多通知对端一次，只等本机调用结束，见 ADR-0387。
-  `exchange_receiver.rs` 是应用接收 port，另有 `result.rs` 与 `commit.rs`。
+  `ExchangeStreamSender::stop` 丢弃未接管的数据，不通知对端，只等本机调用结束，见 ADR-0387 和 ADR-0397。
+  另有 `result.rs` 与 `commit.rs`。
 
 - `novarocks/execution/kernel/src/exec/operators/exchange_source.rs`
   Source operator for an exchange node: decodes retained wire Units under
@@ -744,7 +748,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
   publishes the exact per-stream handoff and the source verifies End.
 
 - `novarocks/rpc/worker/src/{exchange_data_plane.rs,exchange_transmitter.rs,exchange_grant_subscription.rs}`
-  三项 RPC 方法的线路投影与传输，准确路由由 Worker `with_claimed_stream` 准入。
+  三项 RPC 方法的线路投影与传输，经 Worker 的 `ExchangeEndpoints` 找到节点执行持有的端点，由端点回答。
+  每对进程一条授信订阅，只随连接重建，流的增减只改发送方的关注表。
   Register 和 Subscribe 建立使用控制位，Deliver 使用数据位。订阅响应仍按实际 stream 寿命结算。
 
 - `novarocks/server/worker/src/worker_metrics.rs`
@@ -918,17 +923,20 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
 3. 活动 Exchange 数据路径仅有 `DeliverExchangeUnit`、`RegisterExchangeDemand`、`SubscribeExchangeGrants`。
    入口对不可用方法统一返回 `unimplemented`。当前 IDL 中旧双向 `Exchange` 占位由 CPA-10 清理，
    已删除的消息字段继续预留编号和名称。
-   adapter 经 Worker 准确 claim 后接原接收 port：先拿唯一资格再运行原 decoder，重复只读累计事实；
-   解码失败即使原 RPC 应答未知也交原 Task owner。退休不提前回收仍在解码的 slot。
+   adapter 找到端点后交给它裁决。端点在锁外复制，再次取锁提交，重复投递只读累计事实。
+   解码在消费 driver 上进行，失败即使原 RPC 应答未知也交原 Task owner。
 4. The exchange source operator
    (`novarocks/execution/kernel/src/exec/operators/exchange_source.rs`) waits for every
    sender and authors Consumed only after the actual input consumes its final
    EOS; early withdrawal remains Withdrawn. MustDrain inputs cannot use ordinary
-   demand withdrawal to authorize success or normal retirement. Pre-success
-   validation, settled conclusion and the retirement re-read remain distinct.
-5. On cancellation, `exchange::cancel_task` / `cancel_exchange_key` clear
-   exchange keys and wake blocked waiters. A stopped sender waits only for its
-   own local calls. A lost peer cannot keep the Task running (ADR-0387).
+   demand withdrawal to authorize success. The Task checks them once, before it
+   succeeds.
+5. The execution job closes its Task's endpoints, and a node abort stops all of
+   them. A close wakes blocked waiters and never waits for a copy in progress.
+   A closed endpoint keeps only the final facts of each stream and answers
+   replays until its node execution leaves. A stopped sender sends no notice
+   and waits only for its own local calls. A lost peer cannot keep the Task
+   running (ADR-0387, ADR-0397).
 
 ### 5.3 Distributed Task Execution Path
 
@@ -1000,7 +1008,8 @@ F0–F2 只交付翻转、删旧与完整 R/D/U 失败交接，不代表能力�
    每个节点执行一条当前代次的覆盖流，沿已应用的源修订号续接。见 ADR-0315。
    Task 控制记录、观察事实、修订号索引与待发变更由 Worker 进程预留覆盖。执行数据和输出缓冲沿原归属记账。
    见 [ADR-0373](docs/adr/ADR-0373-cover-worker-task-control-metadata-with-process-headroom.md)。
-5. 逻辑执行核心通过 `BeginConvergence` 指定收尾模式和远端期限。attempt 核心独自判断各节点是否关闭。
+5. 逻辑执行核心通过 `BeginConvergence` 指定收尾模式和远端期限。失败和取消时立即发出，不等结果读取停下。
+   正常收尾要求中继已交出 End，且 Root 已成功结束。attempt 核心独自判断各节点是否关闭。
    创建头就绪只回传 `HeadersReady`，远端跟踪结束回传 `AllClosed` 或 `TrackingEnded`。逐节点结果交宿主统计和诊断。
    `task_execution/closing/record.rs` 按交入时间核对回执，严格早于有效期限才可确认。
    Release 和 Abort 在节点执行封闭时确认。最终计数由原 Task 实际停止后发布。
@@ -1089,7 +1098,8 @@ and [role deployment](docs/guides/zh/user-guide/getting-started/local-testing.md
   add TLS 1.3/h2 to RPC. See
   [RPC trust](docs/guides/zh/user-guide/security/internal-communication.md) and ADR-0110.
 - FE 的 `query.remote-task.max-error-duration` 默认 60 秒。业务操作从首次可发、节点清理从选定关闭、
-  状态订阅从首个可恢复失败分别计时。每次可恢复失败时检查，已满窗口且连续失败至少 3 次才放弃订阅。
+  状态订阅和 Root 读取从首个可恢复失败分别计时。每次可恢复失败时检查，已满窗口且连续失败至少 3 次才放弃。
+  Root 读取收到任何正常回复就重新计时。
   见[内部连接与文件描述符](docs/guides/zh/user-guide/administration/resources.md#内部连接与文件描述符)。
 - `task.termination-timeout` 在两端的 `config.properties` 中声明，默认 `1m`，最小 `1ms`。
   各自约束 FE 终止等待与 BE 本地观察，见[配置与关停窗口](docs/guides/zh/user-guide/administration/resources.md#本地终止期限)

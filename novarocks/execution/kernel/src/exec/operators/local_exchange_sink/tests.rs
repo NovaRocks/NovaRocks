@@ -617,7 +617,6 @@ fn last_consumer_close_finishes_producers_and_drops_the_queue() {
 fn local_exchange_limit_zero_wakes_source_blocked_remote_driver() {
     use crate::exec::operators::exchange_source::ExchangeOperatorFactory;
     use crate::exec::operators::limit_operator::LimitOperatorFactory;
-    use crate::exec::pipeline::binding::ExchangeBinding;
     use crate::exec::pipeline::driver::{Driver, DriverState};
     use crate::exec::pipeline::operator::BlockedReason;
     use crate::runtime::exchange::ExchangeKey;
@@ -633,10 +632,7 @@ fn local_exchange_limit_zero_wakes_source_blocked_remote_driver() {
         task: fixture.task(id),
         node_id: 97003,
     };
-    let receiver_key = key;
     let state = fixture.state(id);
-    let receiver_port = fixture.port.clone();
-    let creation_factory = fixture.creation(id);
     let layout = crate::exec::chunk::typed_fixture::layout(
         Arc::new(Schema::new(vec![Field::new("v", DataType::Int32, false)])),
         &[SlotId::new(1)],
@@ -645,31 +641,13 @@ fn local_exchange_limit_zero_wakes_source_blocked_remote_driver() {
             false,
         )],
     );
-    let schema = creation_factory
-        .create_compiled_chunk_schema(&layout)
-        .unwrap();
-    receiver_port
-        .register(crate::runtime::task::io::ExchangeReceiverRegistration {
-            key: receiver_key,
-            expected_senders: 1,
-            wire_chunk_schema: schema.clone(),
-            expected_chunk_schema: schema,
-            column_binding: crate::runtime::exchange::ExchangeColumnBinding::Positional,
-            creation_factory,
-        })
-        .expect("register remote receiver");
-    fixture.bind(
-        receiver_key,
+    let receiver = fixture.receiver(
+        key,
         &[novarocks_cluster_types::UniqueId::new(97000, 1)],
+        novarocks_execution_types::ExchangeInputOrder::Unordered,
+        &layout,
     );
-    let remote = ExchangeOperatorFactory::new_compiled(
-        key.node_id,
-        ExchangeBinding {
-            key,
-            expected_senders: 1,
-            receiver_port,
-        },
-    );
+    let remote = ExchangeOperatorFactory::new_compiled(key.node_id, receiver);
     let (mut source, source_observable) = remote.create_source(0);
     source.prepare().expect("prepare remote source");
     source

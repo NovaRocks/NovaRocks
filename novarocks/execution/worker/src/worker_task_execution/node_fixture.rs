@@ -450,13 +450,6 @@ struct PreparationGate {
 }
 struct MetadataExecution(BTreeMap<TaskIdentity, Arc<PreparationGate>>);
 impl TaskPreparer for MetadataExecution {
-    fn close_node_execution_admission(&self, _: NodeExecutionRef) {}
-
-    fn forget_node_execution_admission(&self, _: NodeExecutionRef) {}
-    fn abort_node_execution_admission(&self, _: NodeExecutionRef) {}
-    fn retains_normal_close(&self, _: NodeExecutionRef) -> bool {
-        false
-    }
     fn prepare(
         self: Arc<Self>,
         work: PreparationWork,
@@ -772,20 +765,6 @@ struct InspectInstall {
     foreign_descriptor: Option<TaskDescriptor>,
 }
 impl TaskPreparer for InspectInstall {
-    fn close_node_execution_admission(&self, node_execution: NodeExecutionRef) {
-        self.original.close_node_execution_admission(node_execution)
-    }
-    fn abort_node_execution_admission(&self, node_execution: NodeExecutionRef) {
-        self.original.abort_node_execution_admission(node_execution)
-    }
-
-    fn forget_node_execution_admission(&self, node_execution: NodeExecutionRef) {
-        self.original
-            .forget_node_execution_admission(node_execution)
-    }
-    fn retains_normal_close(&self, node_execution: NodeExecutionRef) -> bool {
-        self.original.retains_normal_close(node_execution)
-    }
     fn prepare(
         self: Arc<Self>,
         mut work: PreparationWork,

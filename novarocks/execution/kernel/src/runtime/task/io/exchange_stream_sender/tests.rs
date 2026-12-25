@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Observe original stream custody, retry timers and the single stop notice.
+//! Observe original stream custody, retry timers and what a stopped stream still sends.
 
 #[cfg(novarocks_dev_controls)]
 use super::super::exchange::ExchangeSendTestHold;
@@ -30,13 +30,14 @@ use crate::runtime::task::io::exchange_unit::{
 use crate::task_execution::domain::ExchangeEdgeId;
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
 use novarocks_execution_types::{ExchangeSource, FragmentNodeId, TaskFailurePhase, TaskIdentity};
+use novarocks_resource_api::stop::StopToken;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 type Retry = Box<dyn FnOnce() + Send + 'static>;
 struct Call {
     frame: ExchangeUnitFrame,
-    stop: CancellationToken,
+    stop: StopToken,
     activity: ExchangeCallActivity,
     done: ExchangeDeliveryCallback,
 }
@@ -64,13 +65,19 @@ struct Scripted {
     grant: AtomicBool,
     target_bytes: AtomicUsize,
     hold_controls: AtomicBool,
+    /// Push the full grant to the watch before the demand call returns.
+    push_grant_first: AtomicBool,
+    refuse_watch: AtomicBool,
+    /// A reconnect reported while the watch is being installed.
+    resynchronize_on_watch: AtomicBool,
     refuse_retry: AtomicBool,
     control_calls: Mutex<VecDeque<ControlCall>>,
     calls: Mutex<VecDeque<Call>>,
     demands: Mutex<Vec<ExchangeDemandEntry>>,
     watches: Mutex<HashMap<ExchangeStreamIdentity, ExchangeGrantWake>>,
     retries: Mutex<VecDeque<Retry>>,
-    stop_notices: Mutex<Vec<ExchangeStreamIdentity>>,
+    /// Every call that can reach the network: deliveries, demands and watches.
+    wire_requests: AtomicUsize,
     demand_replies: Mutex<VecDeque<ExchangeDemandCallOutcome>>,
     normal_closes: Mutex<Vec<ExchangeNormalCloseAccepted>>,
     normal_close_reentry: Mutex<Option<Weak<ExchangeStreamSender>>>,
@@ -97,6 +104,9 @@ impl Scripted {
     }
     fn queued(&self) -> usize {
         self.calls.lock().unwrap().len()
+    }
+    fn wire_requests(&self) -> usize {
+        self.wire_requests.load(Ordering::Acquire)
     }
     fn notice(&self, stream: ExchangeStreamIdentity, notice: ExchangeGrantNotice) {
         let wake = self
@@ -172,7 +182,11 @@ impl ExchangeFrameTransmitter for Scripted {
                 sender.state.try_lock().is_ok(),
                 "normal close observation runs outside the sender lock"
             );
-            assert!(sender.state.lock().unwrap().peer_stopped);
+            assert_ne!(
+                sender.snapshot().status,
+                ExchangeStreamSenderStatus::Open,
+                "the close is recorded before it is reported"
+            );
             assert_eq!(notice.stream, sender.config.stream);
             assert_eq!(notice.sender_count, sender.config.sender_count);
         }
@@ -181,10 +195,11 @@ impl ExchangeFrameTransmitter for Scripted {
     fn deliver_unit(
         &self,
         frame: ExchangeUnitFrame,
-        stop: CancellationToken,
+        stop: StopToken,
         activity: ExchangeCallActivity,
         done: ExchangeDeliveryCallback,
     ) {
+        self.wire_requests.fetch_add(1, Ordering::AcqRel);
         self.calls.lock().unwrap().push_back(Call {
             frame,
             stop,
@@ -196,11 +211,26 @@ impl ExchangeFrameTransmitter for Scripted {
         &self,
         _destination: RuntimeEndpoint,
         entries: Vec<ExchangeDemandEntry>,
-        _stop: CancellationToken,
+        _stop: StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: ExchangeDemandCallback,
     ) {
+        self.wire_requests.fetch_add(1, Ordering::AcqRel);
         self.demands.lock().unwrap().extend(entries.iter().cloned());
+        if self.push_grant_first.load(Ordering::Acquire) {
+            for entry in &entries {
+                if let ExchangeDemandOperation::Register(backlog) = &entry.operation {
+                    let ranges = backlog.checked_ranges().unwrap();
+                    self.notice(
+                        entry.stream,
+                        ExchangeGrantNotice::Facts(ExchangeStreamFacts {
+                            credit_end_offset: ranges.last().unwrap().end_offset().unwrap(),
+                            ..Default::default()
+                        }),
+                    );
+                }
+            }
+        }
         if self.hold_controls.load(Ordering::Acquire) {
             self.control_calls.lock().unwrap().push_back(ControlCall {
                 entries,
@@ -242,9 +272,6 @@ impl ExchangeFrameTransmitter for Scripted {
                         observed_end_sequence: Some(end.sequence),
                         ..Default::default()
                     },
-                    ExchangeDemandOperation::StopSender => {
-                        panic!("a stream sender only stops its peer through one notice")
-                    }
                 };
                 (entry.stream, Ok(facts))
             })
@@ -253,26 +280,20 @@ impl ExchangeFrameTransmitter for Scripted {
             .unwrap_or(std::num::NonZeroUsize::MAX);
         done(ExchangeDemandCallOutcome::Observed(target, facts));
     }
-    // The stream passes no callback, so a reply has no way back to it.
-    fn notify_sender_stopped(&self, _: &RuntimeEndpoint, stream: ExchangeStreamIdentity) {
-        assert!(
-            self.calls
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|call| call.frame.receiver.stream == stream)
-                .all(|call| call.stop.is_cancelled()),
-            "local calls are cancelled before the peer is told"
-        );
-        self.stop_notices.lock().unwrap().push(stream);
-    }
     fn watch_unit_facts(
         &self,
         _destination: RuntimeEndpoint,
         stream: ExchangeStreamIdentity,
         wake: ExchangeGrantWake,
     ) -> Result<(), FailureFact> {
+        self.wire_requests.fetch_add(1, Ordering::AcqRel);
+        if self.refuse_watch.load(Ordering::Acquire) {
+            return Err(contract_failure());
+        }
         self.watches.lock().unwrap().insert(stream, wake);
+        if self.resynchronize_on_watch.load(Ordering::Acquire) {
+            self.notice(stream, ExchangeGrantNotice::Resynchronize);
+        }
         Ok(())
     }
     fn forget_unit_facts(&self, stream: ExchangeStreamIdentity) {
@@ -302,7 +323,7 @@ struct ScriptedSendHold(Arc<Mutex<Option<Retry>>>);
 impl ExchangeSendTestHold for ScriptedSendHold {
     fn run(
         self: Box<Self>,
-        _: CancellationToken,
+        _: StopToken,
         activity: ExchangeCallActivity,
         release: Box<dyn FnOnce(Result<(), FailureFact>) + Send>,
     ) {
@@ -469,6 +490,106 @@ fn credit_before_target_sends_single_units_then_packs_the_unsent_suffix() {
     );
     suffix.complete(5);
     assert_eq!(transport.queued(), 0);
+}
+
+#[test]
+fn a_grant_pushed_before_the_first_demand_returns_is_used_without_a_reconnect() {
+    let transport = Arc::new(Scripted::default());
+    transport.push_grant_first.store(true, Ordering::Release);
+    transport.hold_controls.store(true, Ordering::Release);
+    let sender = sender(
+        transport.clone(),
+        scheduler(4),
+        1,
+        ExchangeDeliveryRequirement::DemandDriven,
+    );
+    publish(&sender, b"one", true);
+    assert_eq!(transport.control_calls.lock().unwrap().len(), 1);
+    let call = transport.take();
+    assert_eq!(call.frame.receiver.units.len(), 1);
+    call.complete(1);
+    let demand = transport.control_calls.lock().unwrap().pop_front().unwrap();
+    (demand.done)(ExchangeDemandCallOutcome::Observed(
+        std::num::NonZeroUsize::MAX,
+        vec![(
+            sender.config.stream,
+            Ok(ExchangeStreamFacts {
+                credit_end_offset: 3,
+                ..Default::default()
+            }),
+        )],
+    ));
+    drop(demand.activity);
+    let registrations = transport
+        .demands
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|entry| matches!(entry.operation, ExchangeDemandOperation::Register(_)))
+        .count();
+    assert_eq!(registrations, 1);
+    assert_eq!(sender.failure(), None);
+    sender.stop();
+}
+
+#[test]
+fn a_refused_watch_fails_the_stream_before_any_demand() {
+    let transport = Scripted::granting();
+    transport.refuse_watch.store(true, Ordering::Release);
+    let sender = sender(
+        transport.clone(),
+        scheduler(4),
+        1,
+        ExchangeDeliveryRequirement::DemandDriven,
+    );
+    let _ = sender.publish(&Bytes::from_static(b"one"), false);
+    assert_eq!(sender.failure(), Some(contract_failure()));
+    assert!(transport.demands.lock().unwrap().is_empty());
+    assert_eq!(transport.queued(), 0);
+    assert_eq!(sender.snapshot().active_control_calls, 0);
+    assert!(!sender.try_diagnostic_snapshot().unwrap().demand_active);
+}
+
+#[test]
+fn a_reconnect_around_the_first_demand_registers_again_and_sends_each_unit_once() {
+    // The connection can be rebuilt before the first demand or after it.
+    for reconnect_before_demand in [true, false] {
+        let transport = Arc::new(Scripted::default());
+        transport
+            .resynchronize_on_watch
+            .store(reconnect_before_demand, Ordering::Release);
+        let sender = sender(
+            transport.clone(),
+            scheduler(4),
+            1,
+            ExchangeDeliveryRequirement::DemandDriven,
+        );
+        let stream = sender.config.stream;
+        publish(&sender, b"one", false);
+        if !reconnect_before_demand {
+            transport.notice(stream, ExchangeGrantNotice::Resynchronize);
+        }
+        let demands = transport.demands.lock().unwrap().clone();
+        assert_eq!(demands.len(), if reconnect_before_demand { 1 } else { 2 });
+        assert!(demands.iter().all(|entry| *entry == demands[0]));
+        // Both answers carry the same grant, which is spent once.
+        for _ in 0..2 {
+            transport.notice(
+                stream,
+                ExchangeGrantNotice::Facts(ExchangeStreamFacts {
+                    credit_end_offset: 3,
+                    ..Default::default()
+                }),
+            );
+        }
+        let call = transport.take();
+        assert_eq!(call.frame.receiver.units.len(), 1);
+        assert_eq!(transport.queued(), 0);
+        call.complete(1);
+        assert_eq!(transport.queued(), 0);
+        assert_eq!(sender.failure(), None);
+        sender.stop();
+    }
 }
 
 #[test]
@@ -798,10 +919,6 @@ fn stop_preserves_actual_call_activity_until_its_real_exit() {
     drop(call.activity);
     assert_eq!(scheduler.snapshot().calls, 0);
     assert_eq!(sender.snapshot().active_calls, 0);
-    assert_eq!(
-        *transport.stop_notices.lock().unwrap(),
-        [sender.config.stream]
-    );
 }
 
 #[test]
@@ -1193,7 +1310,7 @@ fn demand_driven_probe_releases_a_real_sealed_backlog_in_one_batch() {
 }
 
 #[test]
-fn contract_failures_keep_prior_custody_and_send_one_stop_notice() {
+fn contract_failures_keep_prior_custody_and_are_never_retried() {
     for fail_demand in [false, true] {
         let transport = Scripted::granting();
         let sender = sender(
@@ -1225,10 +1342,6 @@ fn contract_failures_keep_prior_custody_and_send_one_stop_notice() {
         );
         assert!(transport.retries.lock().unwrap().is_empty());
         assert_eq!(transport.queued(), 0);
-        assert_eq!(
-            *transport.stop_notices.lock().unwrap(),
-            [sender.config.stream]
-        );
     }
 }
 
@@ -1304,10 +1417,6 @@ fn repeated_busy_on_distinct_granted_ranges_cannot_restart_stopped_data() {
     transport.retry();
     assert_eq!(transport.queued(), 0);
     assert!(transport.retries.lock().unwrap().is_empty());
-    assert_eq!(
-        *transport.stop_notices.lock().unwrap(),
-        [sender.config.stream]
-    );
 }
 
 #[test]
@@ -1529,7 +1638,7 @@ fn final_owner_exit_removes_watch_and_does_not_restart_queued_retries() {
         ExchangeDeliveryRequirement::DemandDriven,
     );
     let stream = sender.config.stream;
-    let data_stop = sender.cancellation.clone();
+    let data_stop = sender.stop.view();
     publish(&sender, b"one", false);
     assert!(transport.watches.lock().unwrap().contains_key(&stream));
     transport
@@ -1545,10 +1654,9 @@ fn final_owner_exit_removes_watch_and_does_not_restart_queued_retries() {
     drop(sender);
     assert!(weak.upgrade().is_none());
     assert!(transport.watches.lock().unwrap().is_empty());
-    assert!(data_stop.is_cancelled());
+    assert!(data_stop.is_stopped());
     transport.retry();
     assert_eq!(transport.demands.lock().unwrap().len(), sent);
-    assert!(transport.stop_notices.lock().unwrap().is_empty());
 }
 
 #[test]
@@ -1610,14 +1718,10 @@ fn peer_blocked_large_unit_does_not_block_a_healthy_peer() {
 }
 
 #[test]
-fn validated_remote_stop_proofs_suppress_the_notice_without_forging_activity_exit() {
+fn a_normal_close_reported_by_the_peer_never_forges_a_local_exit() {
     let proofs = [
         ExchangeStreamFacts {
             receiver_closed: Some(ExchangeUnitCloseDisposition::Withdrawn),
-            ..Default::default()
-        },
-        ExchangeStreamFacts {
-            sender_stopped: true,
             ..Default::default()
         },
         ExchangeStreamFacts {
@@ -1652,11 +1756,7 @@ fn validated_remote_stop_proofs_suppress_the_notice_without_forging_activity_exi
             verdict: ExchangeAdmissionVerdict::Idempotent,
             facts,
         }));
-        assert_eq!(
-            transport.normal_closes.lock().unwrap().len(),
-            usize::from(facts.receiver_closed.is_some()),
-            "a stop acknowledgement alone is not a receiver close"
-        );
+        assert_eq!(transport.normal_closes.lock().unwrap().len(), 1);
         assert_eq!(sender.snapshot().active_calls, 1);
         assert_eq!(scheduler.snapshot().bytes, 3);
         assert_eq!(
@@ -1670,9 +1770,7 @@ fn validated_remote_stop_proofs_suppress_the_notice_without_forging_activity_exi
                 0
             },
         );
-        // Later local cleanup must not repeat what the peer already reported.
         sender.stop();
-        assert!(transport.stop_notices.lock().unwrap().is_empty());
         assert!(transport.retries.lock().unwrap().is_empty());
         assert_eq!(sender.snapshot().active_calls, 1);
         drop(call.activity);
@@ -1681,7 +1779,7 @@ fn validated_remote_stop_proofs_suppress_the_notice_without_forging_activity_exi
     }
 }
 
-fn invalid_stop_proofs() -> [ExchangeStreamFacts; 3] {
+fn invalid_peer_facts() -> [ExchangeStreamFacts; 3] {
     [
         ExchangeStreamFacts {
             receiver_closed: Some(ExchangeUnitCloseDisposition::Withdrawn),
@@ -1698,15 +1796,14 @@ fn invalid_stop_proofs() -> [ExchangeStreamFacts; 3] {
         ExchangeStreamFacts {
             custody_through: 3,
             credit_end_offset: 30,
-            sender_stopped: true,
             ..Default::default()
         },
     ]
 }
 
 #[test]
-fn invalid_late_stop_proofs_fail_without_reviving_the_sealed_stream() {
-    for facts in invalid_stop_proofs() {
+fn invalid_late_peer_facts_fail_without_reviving_the_sealed_stream() {
+    for facts in invalid_peer_facts() {
         let transport = Scripted::granting();
         let scheduler = scheduler(16);
         let sender = sender(
@@ -1725,10 +1822,6 @@ fn invalid_late_stop_proofs_fail_without_reviving_the_sealed_stream() {
             facts,
         }));
         assert_eq!(sender.failure(), Some(contract_failure()));
-        assert_eq!(
-            *transport.stop_notices.lock().unwrap(),
-            [sender.config.stream]
-        );
         assert_eq!(sender.snapshot().retention, stopped.retention);
         assert_eq!(sender.snapshot().active_calls, 1);
         assert_eq!(scheduler.snapshot().bytes, 3);
@@ -1783,14 +1876,10 @@ fn a_correlated_route_failure_parks_strict_delivery_until_task_stop() {
     assert_eq!(sender.snapshot().active_calls, 0);
     assert_eq!(scheduler.snapshot().bytes, 0);
     assert!(transport.normal_closes.lock().unwrap().is_empty());
-    assert!(
-        transport.stop_notices.lock().unwrap().is_empty(),
-        "the peer reported its stop first"
-    );
 }
 
 #[test]
-fn a_route_failure_reply_to_a_demand_parks_the_stream_without_a_stop_notice() {
+fn a_route_failure_reply_to_a_demand_parks_the_stream_until_task_stop() {
     let transport = Scripted::granting();
     let sender = sender(
         transport.clone(),
@@ -1816,14 +1905,13 @@ fn a_route_failure_reply_to_a_demand_parks_the_stream_without_a_stop_notice() {
         sender.snapshot().status,
         ExchangeStreamSenderStatus::Stopped
     );
-    assert!(transport.stop_notices.lock().unwrap().is_empty());
     assert_eq!(sender.snapshot().retention.consumed_through, 0);
     assert!(sender.failure().is_none());
 }
 
 #[test]
-fn invalid_active_stop_proofs_do_not_suppress_the_notice() {
-    for facts in invalid_stop_proofs() {
+fn invalid_active_peer_facts_fail_the_stream_without_moving_custody() {
+    for facts in invalid_peer_facts() {
         let transport = Scripted::granting();
         let scheduler = scheduler(16);
         let sender = sender(
@@ -1840,11 +1928,6 @@ fn invalid_active_stop_proofs_do_not_suppress_the_notice() {
             facts,
         }));
         assert_eq!(sender.failure(), Some(contract_failure()));
-        assert_eq!(
-            *transport.stop_notices.lock().unwrap(),
-            [sender.config.stream],
-            "an invalid report does not count as the peer having stopped"
-        );
         assert_eq!(sender.snapshot().retention.consumed_through, 0);
         assert_eq!(sender.snapshot().retention.data_positions, 0);
         assert_eq!(sender.snapshot().active_calls, 1);
@@ -1855,36 +1938,18 @@ fn invalid_active_stop_proofs_do_not_suppress_the_notice() {
 }
 
 #[test]
-fn stopping_an_uncontacted_stream_sends_no_notice() {
-    let transport = Scripted::granting();
-    let sender = sender(
-        transport.clone(),
-        scheduler(16),
-        1,
-        ExchangeDeliveryRequirement::DemandDriven,
-    );
-    sender.stop();
-    sender.stop();
-    assert_eq!(
-        sender.snapshot().status,
-        ExchangeStreamSenderStatus::Stopped
-    );
-    assert!(transport.stop_notices.lock().unwrap().is_empty());
-    assert_eq!(sender.failure(), None);
-    assert_eq!(
-        sender.publish(&Bytes::from_static(b"late"), false),
-        Err(ExchangeUnitSenderError::Stopped)
-    );
-    assert_eq!(sender.finish(), Err(ExchangeUnitSenderError::Stopped));
-    assert!(transport.demands.lock().unwrap().is_empty());
-    assert!(transport.watches.lock().unwrap().is_empty());
-    assert!(transport.retries.lock().unwrap().is_empty());
-    assert_eq!(transport.queued(), 0);
-}
-
-#[test]
-fn reentrant_stop_after_local_publication_but_before_contact_sends_no_notice() {
-    for end_only in [false, true] {
+fn a_stream_stopped_before_its_first_contact_starts_no_wire_request() {
+    #[derive(Clone, Copy, Debug)]
+    enum Stop {
+        Idle,
+        WhilePublishingData,
+        WhilePublishingEnd,
+    }
+    for stop in [
+        Stop::Idle,
+        Stop::WhilePublishingData,
+        Stop::WhilePublishingEnd,
+    ] {
         let transport = Scripted::granting();
         let scheduler = scheduler(16);
         let sender = sender(
@@ -1896,35 +1961,42 @@ fn reentrant_stop_after_local_publication_but_before_contact_sends_no_notice() {
         let weak = Arc::downgrade(&sender);
         let stopped = Arc::new(AtomicBool::new(false));
         let stopped_in_callback = stopped.clone();
+        // Publication notifies before it contacts the peer.
         sender.observable().add_observer(Arc::new(move || {
             if !stopped_in_callback.swap(true, Ordering::AcqRel) {
                 weak.upgrade().expect("publication owner is live").stop();
             }
         }));
-        if end_only {
-            assert_eq!(sender.finish().unwrap().end_sequence, Some(1));
-        } else {
-            assert_eq!(publish(&sender, b"one", true).end_sequence, Some(2));
+        match stop {
+            Stop::Idle => sender.stop(),
+            Stop::WhilePublishingData => {
+                assert_eq!(publish(&sender, b"one", true).end_sequence, Some(2));
+            }
+            Stop::WhilePublishingEnd => {
+                assert_eq!(sender.finish().unwrap().end_sequence, Some(1));
+            }
         }
         assert!(stopped.load(Ordering::Acquire));
         let snapshot = sender.snapshot();
         assert_eq!(snapshot.status, ExchangeStreamSenderStatus::Stopped);
-        assert!(transport.stop_notices.lock().unwrap().is_empty());
         assert_eq!(snapshot.retention.offered_through, 0);
         assert_eq!(snapshot.retention.consumed_through, 0);
-        assert!(snapshot.retention.sealed);
         assert_eq!(snapshot.retention.payload_bytes, 0);
         assert_eq!(snapshot.active_calls, 0);
-        assert!(transport.demands.lock().unwrap().is_empty());
-        assert!(transport.watches.lock().unwrap().is_empty());
+        assert_eq!(sender.failure(), None);
+        assert_eq!(
+            sender.publish(&Bytes::from_static(b"late"), false),
+            Err(ExchangeUnitSenderError::Stopped)
+        );
+        assert_eq!(sender.finish(), Err(ExchangeUnitSenderError::Stopped));
+        assert_eq!(transport.wire_requests(), 0, "{stop:?}");
         assert!(transport.retries.lock().unwrap().is_empty());
-        assert_eq!(transport.queued(), 0);
         assert_eq!(scheduler.snapshot().calls, 0);
     }
 }
 
 #[test]
-fn unknown_demand_contact_sends_one_notice_and_cannot_reopen_the_stopped_stream() {
+fn an_unknown_demand_reply_cannot_reopen_a_stopped_stream() {
     let transport = Scripted::granting();
     let sender = sender(
         transport.clone(),
@@ -1943,15 +2015,9 @@ fn unknown_demand_contact_sends_one_notice_and_cannot_reopen_the_stopped_stream(
     assert_eq!(sender.snapshot().active_calls, 0);
     assert_eq!(sender.snapshot().retention.offered_through, 0);
     assert_eq!(transport.queued(), 0);
-    // The first demand may have been accepted, so the peer is told once.
     sender.stop();
-    assert_eq!(
-        *transport.stop_notices.lock().unwrap(),
-        [sender.config.stream]
-    );
     transport.retry();
     sender.stop();
-    assert_eq!(transport.stop_notices.lock().unwrap().len(), 1);
     assert_eq!(transport.demands.lock().unwrap().len(), 1);
     assert_eq!(sender.snapshot().active_control_calls, 0);
     assert!(transport.retries.lock().unwrap().is_empty());
@@ -1984,13 +2050,9 @@ fn control_callback_and_stop_preserve_the_actual_request_captures() {
     assert_eq!(sender.snapshot().active_control_calls, 2);
     sender.stop();
     assert_eq!(
-        *transport.stop_notices.lock().unwrap(),
-        [sender.config.stream]
-    );
-    assert_eq!(
         sender.snapshot().active_control_calls,
         2,
-        "the notice adds no local activity"
+        "stopping adds no local activity"
     );
     assert_eq!(scheduler.snapshot().calls, 0);
     assert_eq!(scheduler.snapshot().bytes, 0);
@@ -2079,6 +2141,40 @@ fn a_demand_retry_keeps_the_sender_group_live_until_the_timer_exits() {
 }
 
 #[test]
+fn a_stopped_stream_starts_no_wire_request_while_its_local_call_exits() {
+    for demand_in_flight in [true, false] {
+        let transport = Scripted::granting();
+        transport
+            .hold_controls
+            .store(demand_in_flight, Ordering::Release);
+        let stream = stream_in_query(1, 1);
+        let (group, _) = open_group(&[stream], transport.clone(), None);
+        group
+            .publish(stream, &ExchangeRetainedPayload::new(b"one".to_vec()))
+            .unwrap();
+        let started = transport.wire_requests();
+        assert!(started > 0, "the peer has been contacted");
+
+        group.cancel();
+        assert_eq!(transport.wire_requests(), started);
+        assert!(!group.is_idle(), "the original call has not exited");
+        if demand_in_flight {
+            let demand = transport.control_calls.lock().unwrap().pop_front().unwrap();
+            (demand.done)(ExchangeDemandCallOutcome::Unknown("cancelled".into()));
+            drop(demand.activity);
+        } else {
+            let call = transport.take();
+            (call.done)(ExchangeCallOutcome::Unknown("cancelled".into()));
+            drop(call.activity);
+        }
+        assert!(group.is_idle());
+        assert!(group.failure().is_none());
+        assert!(transport.retries.lock().unwrap().is_empty());
+        assert_eq!(transport.wire_requests(), started);
+    }
+}
+
+#[test]
 fn a_stopped_group_waits_only_for_its_local_call_whatever_the_peer_does() {
     use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 
@@ -2107,7 +2203,6 @@ fn a_stopped_group_waits_only_for_its_local_call_whatever_the_peer_does() {
 
         group.cancel();
         group.cancel();
-        assert_eq!(*transport.stop_notices.lock().unwrap(), [stream]);
         assert!(!group.is_idle(), "the original call has not exited");
         let call = transport.take();
         (call.done)(match peer {
@@ -2117,7 +2212,7 @@ fn a_stopped_group_waits_only_for_its_local_call_whatever_the_peer_does() {
                 request_range: call.frame.receiver.request_range().unwrap(),
                 verdict: ExchangeAdmissionVerdict::Idempotent,
                 facts: ExchangeStreamFacts {
-                    sender_stopped: true,
+                    receiver_closed: Some(ExchangeUnitCloseDisposition::Withdrawn),
                     ..Default::default()
                 },
             }),
@@ -2127,14 +2222,12 @@ fn a_stopped_group_waits_only_for_its_local_call_whatever_the_peer_does() {
         assert!(group.is_idle(), "{peer:?}");
         assert!(group.failure().is_none(), "{peer:?}");
         assert!(transport.retries.lock().unwrap().is_empty());
-        assert_eq!(*transport.stop_notices.lock().unwrap(), [stream]);
 
-        // The transport still keeps the unanswered notice here.
         drop((call.frame, group, gates, scope, query));
         assert_eq!(
             manager.live_queries(),
             0,
-            "the notice retains no Task memory context"
+            "an exited group retains no Task memory context"
         );
     }
 }
@@ -2162,7 +2255,15 @@ fn withdrawing_one_stream_lets_another_deliver_its_final_batch_and_end() {
     gates
         .close_destination_normally(destination_key(withdrawn))
         .unwrap();
-    assert_eq!(*transport.stop_notices.lock().unwrap(), [withdrawn]);
+    assert!(transport.calls.lock().unwrap()[0].stop.is_stopped());
+    let demands_of_withdrawn = |transport: &Scripted| {
+        let demands = transport.demands.lock().unwrap();
+        demands
+            .iter()
+            .filter(|entry| entry.stream == withdrawn)
+            .count()
+    };
+    assert_eq!(demands_of_withdrawn(&transport), 1);
 
     group
         .publish(healthy, &ExchangeRetainedPayload::new(b"last".to_vec()))
@@ -2188,7 +2289,7 @@ fn withdrawing_one_stream_lets_another_deliver_its_final_batch_and_end() {
     assert!(group.is_idle());
     assert!(group.failure().is_none());
     assert!(transport.retries.lock().unwrap().is_empty());
-    assert_eq!(*transport.stop_notices.lock().unwrap(), [withdrawn]);
+    assert_eq!(demands_of_withdrawn(&transport), 1);
 }
 
 #[test]

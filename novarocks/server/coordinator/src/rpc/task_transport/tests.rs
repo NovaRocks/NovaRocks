@@ -550,8 +550,18 @@ struct HeartbeatFixture {
     descriptor: proto::WorkerProcessDescriptor,
 }
 
+/// What the peer does with one Root read instead of answering it.
+pub(super) enum RootAnswer {
+    Reject(Status),
+    /// Accept the call and never answer, like a connection that went silent.
+    Stall,
+}
+
 #[derive(Default)]
 struct PeerState {
+    root_answers: VecDeque<RootAnswer>,
+    /// The connection each decoded Root read arrived on, in arrival order.
+    root_sockets: Vec<std::net::SocketAddr>,
     filter_error: Option<Status>,
     filter_reads: usize,
     original_root_socket: Option<std::net::SocketAddr>,
@@ -1386,11 +1396,9 @@ impl WorkerService for TaskWirePeer {
                 return Err(Status::new(code, "task wire test peer rejection"));
             }
             SubscribeAnswer::ForeignProcess(actual) => {
-                return Err(
-                    novarocks_rpc_transport::subscription::status_subscription_foreign_process(
-                        actual,
-                    ),
-                );
+                return Err(novarocks_rpc_transport::process_refusal::process_refusal(
+                    actual,
+                ));
             }
         };
         let (sender, receiver) = tokio::sync::mpsc::channel(16);
@@ -1550,6 +1558,16 @@ impl WorkerService for TaskWirePeer {
             FieldPath::root("single_root_read"),
         )
         .map_err(|_| Status::invalid_argument("single-root read did not decode"))?;
+        let answer = {
+            let mut state = self.state.lock().expect("peer state");
+            state.root_sockets.extend(original_root_socket);
+            state.root_answers.pop_front()
+        };
+        match answer {
+            Some(RootAnswer::Reject(status)) => return Err(status),
+            Some(RootAnswer::Stall) => return std::future::pending().await,
+            None => {}
+        }
         let result_gate = {
             let state = self.state.lock().expect("peer state");
             let script = state
@@ -1870,7 +1888,7 @@ impl Loopback {
     pub(crate) async fn start_with_original_root_connection_control() -> Self {
         let peer = TaskWirePeer::default();
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let connections = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let connections = original_root_connection::OriginalRootConnections::default();
         let (endpoint, data_shutdown, data_served) =
             original_root_connection::serve(peer.clone(), listener, connections.clone()).await;
         let mut control_peer = peer.clone();
@@ -2246,6 +2264,16 @@ impl Loopback {
         self.peer.expect_subscribe(SubscribeAnswer::Reject(code));
     }
 
+    pub(super) fn expect_root_answer(&self, answer: RootAnswer) {
+        let mut state = self.peer.state.lock().expect("peer state");
+        state.root_answers.push_back(answer);
+    }
+
+    pub(super) fn root_sockets(&self) -> Vec<std::net::SocketAddr> {
+        let state = self.peer.state.lock().expect("peer state");
+        state.root_sockets.clone()
+    }
+
     pub(crate) fn expect_covered_foreign_process(&self, actual: WorkerProcessId) {
         self.peer
             .expect_subscribe(SubscribeAnswer::ForeignProcess(actual));
@@ -2471,9 +2499,10 @@ impl Loopback {
             .expect_apply(ApplyAnswer::IdentityMismatchAfter(release));
     }
 
-    /// Shut down only the accepted TCP socket of the SAME held Root RPC.
-    /// Actual Tonic ConnectedInfo identifies it. Other Control connections and
-    /// this original server remain live; settle() consumes its SAME final Join.
+    /// Shut down the accepted TCP socket of the SAME held Root RPC and refuse
+    /// every later dial of that endpoint, so that the outage lasts. Actual
+    /// Tonic ConnectedInfo identifies the socket. Control connections and this
+    /// original server remain live; settle() consumes its SAME final Join.
     pub(crate) fn disconnect_original_root_connection(&self) {
         let remote = self
             .peer
@@ -2486,6 +2515,7 @@ impl Loopback {
             .root_connections
             .as_ref()
             .expect("controlled original Root peer")
+            .accepted
             .lock()
             .unwrap()
             .iter()
@@ -2493,6 +2523,11 @@ impl Loopback {
             .filter(|connection| connection.remote == remote)
             .collect::<Vec<_>>();
         assert_eq!(live.len(), 1, "one SAME actual accepted Root socket");
+        self.root_connections
+            .as_ref()
+            .expect("controlled original Root peer")
+            .refuse_dials
+            .notify_one();
         assert!(
             live[0]
                 .shutdown_original()

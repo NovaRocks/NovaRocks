@@ -24,7 +24,7 @@ use super::*;
 use crate::{
     coordination::jobs::SplitJob,
     fixtures::{
-        recipe::ReadCloseGate,
+        recipe::HoldGate,
         splits::{CloseResult, ScriptedSource, Splits, Turn},
     },
 };
@@ -42,7 +42,7 @@ enum Moment {
 async fn a_cancellation_joins_the_running_call_and_hands_nothing_over() {
     for moment in [Moment::Fetch, Moment::LastClose, Moment::IdleClose] {
         let splits = Splits::new(8);
-        let gate = Arc::new(ReadCloseGate::default());
+        let gate = Arc::new(HoldGate::default());
         let _release = gate.release_guard();
         let split = splits.split(100, 1);
         let mut source = ScriptedSource::new(match moment {

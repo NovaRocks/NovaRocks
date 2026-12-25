@@ -121,7 +121,7 @@ impl ExchangeFrameTransmitter for UnusedTransport {
     fn deliver_unit(
         &self,
         _: ExchangeUnitFrame,
-        _: tokio_util::sync::CancellationToken,
+        _: novarocks_resource_api::stop::StopToken,
         _: ExchangeCallActivity,
         _: ExchangeDeliveryCallback,
     ) {
@@ -131,14 +131,11 @@ impl ExchangeFrameTransmitter for UnusedTransport {
         &self,
         _: RuntimeEndpoint,
         _: Vec<ExchangeDemandEntry>,
-        _: tokio_util::sync::CancellationToken,
+        _: novarocks_resource_api::stop::StopToken,
         _: ExchangeCallActivity,
         _: ExchangeDemandCallback,
     ) {
         panic!("result-only fixture attempted demand registration")
-    }
-    fn notify_sender_stopped(&self, _: &RuntimeEndpoint, _: ExchangeStreamIdentity) {
-        panic!("result-only fixture attempted a stop notice")
     }
     fn watch_unit_facts(
         &self,

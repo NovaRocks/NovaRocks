@@ -27,10 +27,18 @@ use crate::{
 };
 use novarocks_cluster_types::testkit::{coordinator_process_id, worker_process_id};
 use novarocks_execution::runtime::{
-    task::{ExecutionFailure, io::RootResultWriteSpec},
+    exchange::{ExchangeReceiveEndpoint, ExchangeRefusal, TestEventObserver},
+    task::{
+        ExecutionFailure,
+        io::{
+            RootResultWriteSpec,
+            exchange_unit::{ExchangeDemandEntry, ExchangeUnitReceiverFrame},
+        },
+    },
     task_control::TaskExecutionPort,
     termination::Termination,
 };
+use novarocks_execution_testkit::exchange::endpoint;
 use novarocks_execution_types::failure::{FailureEvidence, FailureFact, FailureProjection};
 use novarocks_execution_types::{
     AbortCause, AbortNodeExecution, AttemptId, CancelReason, CancelTask, CodecOwnedContent,
@@ -783,5 +791,116 @@ async fn retired_task_rejects_late_updates_even_while_the_previous_payload_is_be
     turn.unwrap();
     expect(next, OperationOutcome::TerminalRejected).await;
     assert!(abort.await.is_ok());
+    f.shutdown().await;
+}
+
+/// One input for the next installed Task.
+pub(crate) fn exchange_input(host: &Host, id: u32) -> Arc<ExchangeReceiveEndpoint> {
+    let (endpoint, _) = endpoint(task(id), 3, 1, None);
+    host.exchange.lock().unwrap().push(endpoint.clone());
+    endpoint
+}
+fn held_input(f: &Fixture, id: u32) -> Option<Arc<ExchangeReceiveEndpoint>> {
+    let endpoints = &f.writer.route.published.endpoints;
+    endpoints.find(task(id), FragmentNodeId::new(3))
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_abort_stops_an_installed_input_after_publishing_why_its_task_ended() {
+    let mut f = Fixture::active(false).await;
+    let input = exchange_input(&f.host, 1);
+    f.running().await;
+    assert!(Arc::ptr_eq(&held_input(&f, 1).unwrap(), &input));
+    let control = f.writer.tasks[&task(1)].execution.control.clone();
+    let explained = Arc::new(OnceLock::new());
+    let seen = explained.clone();
+    input.observable().add_observer(Arc::new(move || {
+        let _ = seen.set(control.accepted().is_some());
+    }));
+    let abort = f.abort();
+    f.writer.turn().unwrap();
+    assert!(!input.is_open() && !input.is_normally_closed());
+    assert_eq!(explained.get(), Some(&true));
+    assert!(abort.await.is_ok());
+    f.shutdown().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn an_input_installed_after_the_node_closed_is_held_but_never_open() {
+    let mut f = Fixture::active(false).await;
+    let input = exchange_input(&f.host, 1);
+    let create = f.create(1, 200);
+    f.writer.turn().unwrap();
+    f.host.entered.notified().await;
+    // The close is already queued when the finished installation arrives.
+    let abort = f.abort();
+    f.host.prepare.release();
+    while f.writer.route.sender.snapshot().messages < 2 {
+        tokio::task::yield_now().await;
+    }
+    f.until(|w| w.route.published.closed.get().is_some() && w.business.is_empty())
+        .await;
+    assert!(Arc::ptr_eq(&held_input(&f, 1).unwrap(), &input));
+    assert!(!input.is_open() && !input.is_normally_closed());
+    assert!(create.await.is_ok() && abort.await.is_ok());
+    f.shutdown().await;
+}
+
+/// Holds a delivery at the moment its first unit was taken.
+#[derive(Default)]
+struct HeldDelivery {
+    reached: std::sync::atomic::AtomicBool,
+    gate: crate::coordination::execution_job::tests::Gate,
+}
+impl std::fmt::Debug for HeldDelivery {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HeldDelivery")
+    }
+}
+impl TestEventObserver for HeldDelivery {
+    fn is_active(&self) -> bool {
+        true
+    }
+    fn observe(&self, event: &str) {
+        if event.contains(novarocks_observation_markers::EXCHANGE_UNIT_APPLIED) {
+            self.reached.store(true, Ordering::Release);
+            self.gate.block();
+        }
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn the_writer_closes_a_node_without_waiting_for_a_delivery_in_progress() {
+    let mut f = Fixture::active(false).await;
+    let held = Arc::new(HeldDelivery::default());
+    let (input, streams) = endpoint(task(1), 3, 1, Some(held.clone()));
+    f.host.exchange.lock().unwrap().push(input.clone());
+    f.running().await;
+    let demand = ExchangeDemandEntry::test_backlog(streams[0], 1, 0, 4);
+    assert_eq!(input.register(demand).unwrap().facts.credit_end_offset, 4);
+    let unit = ExchangeUnitReceiverFrame::test_single_unit(
+        streams[0],
+        1,
+        1,
+        0,
+        bytes::Bytes::from_static(b"unit"),
+        false,
+    );
+    let receiver = input.clone();
+    let delivery = std::thread::spawn(move || receiver.deliver(unit));
+    while !held.reached.load(Ordering::Acquire) {
+        tokio::task::yield_now().await;
+    }
+    let abort = f.abort();
+    f.writer.turn().unwrap();
+    assert!(!input.is_open());
+    let next = f.cancel();
+    f.writer.turn().unwrap();
+    assert!(abort.await.is_ok() && next.await.is_ok());
+    held.gate.release();
+    assert!(matches!(
+        delivery.join().unwrap(),
+        Err(ExchangeRefusal::FailureStopped)
+    ));
     f.shutdown().await;
 }

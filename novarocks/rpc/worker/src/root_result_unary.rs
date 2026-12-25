@@ -201,6 +201,11 @@ impl<'a> UnaryService<wire::FetchRootResultRequest> for RootService<'a> {
                         .map_err(|_| Status::internal("invalid root deferral projection"))?;
                     (message, None)
                 }
+                RpcRootReadResponse::Absent { responder } => {
+                    return Err(novarocks_rpc_transport::process_refusal::process_refusal(
+                        responder,
+                    ));
+                }
                 RpcRootReadResponse::Refused(reason) => {
                     let message = encode_response(&RootReadResponse::Refused(reason))
                         .map_err(|_| Status::internal("invalid root refusal projection"))?;

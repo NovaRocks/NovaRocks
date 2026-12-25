@@ -24,6 +24,7 @@ use crate::{
         RootResultChannel, RootResultDelivery, SealedSegments,
     },
 };
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::{
     TaskIdentity, TaskStatus,
     failure::{FailureClass, FailureFact, FailureProjection, ResourceFacts},
@@ -192,8 +193,10 @@ pub enum WorkerRootReadErrorKind {
 
 #[derive(Debug)]
 pub enum WorkerRootReadError {
-    ForeignProcess,
-    UnknownNodeExecution,
+    /// The read names another process. Carries this one.
+    ForeignProcess(WorkerProcessId),
+    /// This process no longer has the node execution. Carries this process.
+    UnknownNodeExecution(WorkerProcessId),
     WrongOwner,
     UnknownTask,
     Preparing,
@@ -206,14 +209,22 @@ pub enum WorkerRootReadError {
 impl WorkerRootReadError {
     pub fn kind(&self) -> WorkerRootReadErrorKind {
         match self {
-            Self::ForeignProcess => WorkerRootReadErrorKind::ForeignProcess,
-            Self::UnknownNodeExecution => WorkerRootReadErrorKind::UnknownNodeExecution,
+            Self::ForeignProcess(_) => WorkerRootReadErrorKind::ForeignProcess,
+            Self::UnknownNodeExecution(_) => WorkerRootReadErrorKind::UnknownNodeExecution,
             Self::WrongOwner => WorkerRootReadErrorKind::WrongOwner,
             Self::UnknownTask => WorkerRootReadErrorKind::UnknownTask,
             Self::Preparing => WorkerRootReadErrorKind::TaskNotReady,
             Self::NoRoot => WorkerRootReadErrorKind::NoRoot,
             Self::Closed(_) | Self::Channel(_) => WorkerRootReadErrorKind::Channel,
             Self::Busy(_) => WorkerRootReadErrorKind::Capacity,
+        }
+    }
+    /// The answering process when the original execution is not in it. The
+    /// caller must report that process rather than a refused read.
+    pub fn absent_from(&self) -> Option<WorkerProcessId> {
+        match self {
+            Self::ForeignProcess(actual) | Self::UnknownNodeExecution(actual) => Some(*actual),
+            _ => None,
         }
     }
     pub fn closed_frontier(&self) -> Option<u64> {
@@ -246,9 +257,9 @@ impl FailureProjection for WorkerRootReadError {
     fn failure_fact(&self) -> FailureFact {
         use WorkerFailureReason as R;
         let (class, reason) = match self {
-            Self::ForeignProcess => (FailureClass::Data, R::RootReadIdentity),
-            Self::UnknownNodeExecution => (FailureClass::Data, R::NodeExecutionMissing),
-            Self::UnknownTask | Self::NoRoot => (FailureClass::Data, R::RootReadUnknown),
+            Self::ForeignProcess(_) => (FailureClass::Data, R::RootReadIdentity),
+            Self::UnknownNodeExecution(_) => (FailureClass::Data, R::NodeExecutionMissing),
+            Self::UnknownTask | Self::NoRoot => (FailureClass::Invariant, R::RootReadUnknown),
             Self::Preparing => (FailureClass::Control, R::RootControlReadAdmission),
             Self::WrongOwner => (FailureClass::Invariant, R::ProtocolOwnerFailed),
             Self::Closed(_) => return RootChannelError::Closed.failure_fact(),

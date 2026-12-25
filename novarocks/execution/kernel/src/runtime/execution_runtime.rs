@@ -6,7 +6,7 @@ use std::time::Duration;
 
 pub use crate::exec::pipeline::global_driver_executor::DriverActivitySnapshot;
 use crate::exec::pipeline::global_driver_executor::GlobalDriverExecutor;
-use crate::runtime::exchange::ExecutionExchangeRegistry;
+use crate::runtime::exchange::ExchangeEndpointFactory;
 use crate::runtime::execution_services::ExecutionServices;
 use crate::runtime::function_set::SealedExecutionFunctionSet;
 
@@ -142,7 +142,7 @@ pub struct ExecutionRuntime {
     test_pool_pump: Option<Arc<super::node_memory::PoolNotificationPump>>,
     services: Arc<ExecutionServices>,
 
-    exchange_registry: Arc<ExecutionExchangeRegistry>,
+    exchange_endpoints: ExchangeEndpointFactory,
     driver_executor: Arc<GlobalDriverExecutor>,
     exchange_unit_scheduler: Arc<ExchangeUnitSendScheduler>,
     exchange_send_buffer_total: Arc<AtomicUsize>,
@@ -210,7 +210,7 @@ impl ExecutionRuntime {
                 )
             })
             .map_err(|error| ExecutionRuntimeConfigError::runtime(error.to_string()))?;
-        let exchange_directory_observation = memory.create_service_observation();
+        let exchange_observation = memory.create_service_observation();
         Ok(Self {
             config,
             exchange_flow_limits,
@@ -223,10 +223,10 @@ impl ExecutionRuntime {
             // The execution runtime owns a named branch of the process
             // hierarchy, never a second root: a disconnected root makes every
             // charge under it invisible to the process memory boundary.
-            exchange_registry: Arc::new(ExecutionExchangeRegistry::with_directory_observation(
+            exchange_endpoints: ExchangeEndpointFactory::new(
                 exchange_flow_limits,
-                Some(exchange_directory_observation),
-            )),
+                Some(exchange_observation),
+            ),
             driver_executor,
             exchange_unit_scheduler,
             exchange_send_buffer_total: Arc::new(AtomicUsize::new(0)),
@@ -270,8 +270,9 @@ impl ExecutionRuntime {
         &self.node_memory
     }
 
-    pub fn exchange_registry(&self) -> Arc<ExecutionExchangeRegistry> {
-        Arc::clone(&self.exchange_registry)
+    /// Builds this process's receive endpoints. It never keeps one alive.
+    pub fn exchange_endpoint_factory(&self) -> &ExchangeEndpointFactory {
+        &self.exchange_endpoints
     }
 
     pub(crate) fn driver_executor(&self) -> Arc<GlobalDriverExecutor> {

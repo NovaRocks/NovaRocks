@@ -135,16 +135,6 @@ impl Core {
         self.execution.selected_task_failure()
     }
 
-    /// Observe the demand latch and its live recovery deadline in a fixture.
-    #[cfg(feature = "test-support")]
-    #[doc(hidden)]
-    pub fn terminal_control_state_for_test(&self) -> (bool, Option<Time>) {
-        (
-            self.execution.result_terminal_control_required(),
-            self.execution.result_terminal_control_recovery_deadline(),
-        )
-    }
-
     /// The latest time this core has decided at. No later input may precede it.
     pub const fn now(&self) -> Time {
         self.now

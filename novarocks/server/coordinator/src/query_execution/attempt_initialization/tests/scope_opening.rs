@@ -20,7 +20,7 @@
 use super::*;
 use crate::coordination::writer::tests::split_bench::{Bench, Layout};
 use crate::fixtures::events::Capture;
-use crate::fixtures::recipe::ReadCloseGate;
+use crate::fixtures::recipe::HoldGate;
 use crate::fixtures::splits::{
     FILTER, ScriptedSource, Splits, Turn, admit_empty_filter, awaited_channel, owned_source,
 };
@@ -358,7 +358,7 @@ async fn verify_opening(end: End, nodes: &[i32]) {
 
     let splits = Splits::new(8);
     // Its only read either ends before the report or spans the whole opening.
-    let read = Arc::new(ReadCloseGate::default());
+    let read = Arc::new(HoldGate::default());
     let _release = read.release_guard();
     let mut turns = vec![Turn::Last(Vec::new())];
     if end == End::Present {

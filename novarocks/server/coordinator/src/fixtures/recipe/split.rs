@@ -40,8 +40,8 @@ pub(crate) enum SplitWake {
 #[derive(Default)]
 pub(crate) struct OriginalSplitObservation {
     pub(crate) wake: std::sync::OnceLock<SplitWake>,
-    pub(crate) call: Arc<ReadCloseGate>,
-    pub(crate) close_call: Arc<ReadCloseGate>,
+    pub(crate) call: Arc<HoldGate>,
+    pub(crate) close_call: Arc<HoldGate>,
     pub(crate) closes: AtomicUsize,
     pub(crate) drops: AtomicUsize,
 }

@@ -34,23 +34,26 @@ use std::time::Duration;
 use bytes::Bytes;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution::runtime::endpoint::RuntimeEndpoint;
-use novarocks_execution::runtime::task::io::ExchangeReceiverPort;
+use novarocks_execution::runtime::exchange::ExchangeEndpointFactory;
 use novarocks_execution::runtime::task::io::exchange_unit::{
     ExchangeGrantNotice, ExchangeGrantWake, ExchangeStreamObservation, ExchangeUnitStateListener,
 };
 use novarocks_execution_types::ExchangeStreamIdentity;
-use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureReason, domain};
+use novarocks_execution_types::failure::{
+    FailureClass, FailureFact, FailureProjection, FailureReason, domain,
+};
 use novarocks_execution_types::ordered_retained_stream::exchange::{
     ExchangeStreamFacts, ExchangeUnitCloseDisposition,
 };
 use novarocks_memory::attribution::future::AttributedFuture;
 use novarocks_memory::lane::LaneShards;
 use novarocks_proto::novarocks as wire;
+use novarocks_resource_api::stop::StopSource;
 use novarocks_rpc_codec::FieldPath;
 use novarocks_rpc_codec::exchange_unit_codec::{self as codec, ExchangeProcessPair};
+use novarocks_worker::ExchangeEndpoints;
 use prost::Message;
 use tokio::sync::Notify;
-use tokio_util::sync::CancellationToken;
 use tonic::{Code, Status};
 
 use crate::WorkerDataRuntime;
@@ -91,7 +94,6 @@ fn merge_facts(
         custody_through: old.custody_through.max(new.custody_through),
         credit_end_offset: old.credit_end_offset.max(new.credit_end_offset),
         observed_end_sequence: old.observed_end_sequence.or(new.observed_end_sequence),
-        sender_stopped: old.sender_stopped || new.sender_stopped,
         receiver_closed: old.receiver_closed.or(new.receiver_closed),
     };
     if merged
@@ -174,7 +176,7 @@ struct PeerFeed {
 }
 
 pub(crate) struct ExchangeGrantPublisher {
-    port: Arc<dyn ExchangeReceiverPort>,
+    endpoints: Arc<dyn ExchangeEndpoints>,
     peers: Mutex<BTreeMap<WorkerProcessId, PeerFeed>>,
     observation: Option<LaneShards>,
 }
@@ -204,19 +206,22 @@ impl ExchangeUnitStateListener for PublisherListener {
 }
 
 impl ExchangeGrantPublisher {
-    /// Called only when unit observation is installed, never on the legacy
-    /// startup path. A missing receiver capability remains an exact refusal.
+    /// The factory's endpoints report every change from here on, so the first
+    /// page a subscription reads cannot miss one.
     pub(crate) fn install(
-        port: Arc<dyn ExchangeReceiverPort>,
+        endpoints: Arc<dyn ExchangeEndpoints>,
+        factory: &ExchangeEndpointFactory,
         observation: Option<&LaneShards>,
     ) -> Result<Arc<Self>, FailureFact> {
         let install = || {
             let publisher = Arc::new(Self {
-                port: Arc::clone(&port),
+                endpoints,
                 peers: Mutex::default(),
                 observation: observation.cloned(),
             });
-            port.set_unit_state_listener(Arc::new(PublisherListener(Arc::downgrade(&publisher))))?;
+            factory
+                .set_listener(Arc::new(PublisherListener(Arc::downgrade(&publisher))))
+                .map_err(|error| error.failure_fact())?;
             Ok(publisher)
         };
         match observation {
@@ -237,11 +242,7 @@ impl ExchangeGrantPublisher {
         for (sender, generation) in candidates {
             // Empty observation only retires unused publisher metadata. It
             // never concludes that a Task failed or that any flow was closed.
-            if !self
-                .port
-                .unit_sender_states(sender, None, 1)
-                .is_ok_and(|states| states.is_empty())
-            {
+            if !self.endpoints.open_streams(sender, None, 1).is_empty() {
                 continue;
             }
             let mut peers = self.peers.lock().expect("exchange grant publishers");
@@ -430,17 +431,11 @@ impl tokio_stream::Stream for ExchangeGrantStream {
                 return Poll::Ready(Some(Err(status)));
             }
             if !this.snapshot_done {
-                let page = match this.publisher.port.unit_sender_states(
+                let page = this.publisher.endpoints.open_streams(
                     this.subscription.pair.sender,
                     this.after,
                     PAGE,
-                ) {
-                    Ok(states) => states,
-                    Err(fact) => {
-                        this.finished = true;
-                        return Poll::Ready(Some(Err(failure_status(fact))));
-                    }
-                };
+                );
                 if page.len() > PAGE
                     || page.windows(2).any(|pair| pair[0].stream >= pair[1].stream)
                     || page
@@ -496,15 +491,13 @@ struct ClientPeer {
     destination: RuntimeEndpoint,
     pair: ExchangeProcessPair,
     watches: Mutex<ClientWatches>,
-    revision: AtomicU64,
     generation: AtomicU64,
-    changed: Notify,
-    stop: CancellationToken,
+    stop: StopSource,
 }
 
 impl ClientPeer {
     fn apply(&self, generation: NonZeroU64, states: Vec<codec::DecodedExchangeStreamState>) {
-        if self.stop.is_cancelled() || self.generation.load(Ordering::Acquire) != generation.get() {
+        if self.stop.is_stopped() || self.generation.load(Ordering::Acquire) != generation.get() {
             return;
         }
         let mut wakes = Vec::new();
@@ -532,8 +525,7 @@ impl ClientPeer {
             }
         }
         for (wake, notice) in wakes {
-            if self.stop.is_cancelled()
-                || self.generation.load(Ordering::Acquire) != generation.get()
+            if self.stop.is_stopped() || self.generation.load(Ordering::Acquire) != generation.get()
             {
                 break;
             }
@@ -556,8 +548,7 @@ impl ClientPeer {
             .map(|(_, watcher)| Arc::clone(&watcher.wake))
             .collect::<Vec<_>>();
         for wake in wakes {
-            if self.stop.is_cancelled()
-                || self.generation.load(Ordering::Acquire) != generation.get()
+            if self.stop.is_stopped() || self.generation.load(Ordering::Acquire) != generation.get()
             {
                 break;
             }
@@ -582,7 +573,7 @@ impl ClientPeer {
                 .collect::<Vec<_>>()
         };
         for wake in wakes {
-            if self.stop.is_cancelled() {
+            if self.stop.is_stopped() {
                 break;
             }
             wake(ExchangeGrantNotice::Refused(fact));
@@ -653,10 +644,8 @@ impl ExchangeGrantClients {
                     destination,
                     pair,
                     watches: Mutex::default(),
-                    revision: AtomicU64::new(0),
                     generation: AtomicU64::new(0),
-                    changed: Notify::new(),
-                    stop: CancellationToken::new(),
+                    stop: StopSource::new(),
                 });
                 peers.insert(pair.receiver, Arc::clone(&peer));
                 peer
@@ -681,11 +670,9 @@ impl ExchangeGrantClients {
                         refused: None,
                     },
                 );
-                peer.revision.fetch_add(1, Ordering::Release);
             }
         }
         drop(peers);
-        peer.changed.notify_one();
         if start {
             let runtime = self.runtime.clone();
             let timeout = self.timeout;
@@ -716,17 +703,13 @@ impl ExchangeGrantClients {
         };
         let empty = {
             let mut watches = peer.watches.lock().expect("exchange grant client watches");
-            if watches.entries.remove(&stream).is_some() {
-                peer.revision.fetch_add(1, Ordering::Release);
-            }
+            watches.entries.remove(&stream);
             watches.entries.is_empty()
         };
         if empty {
-            peer.stop.cancel();
+            peer.stop.request_stop();
             peers.remove(&receiver);
         }
-        drop(peers);
-        peer.changed.notify_one();
     }
 }
 
@@ -738,7 +721,7 @@ impl Drop for ExchangeGrantClients {
             .expect("exchange grant client peers")
             .values()
         {
-            peer.stop.cancel();
+            peer.stop.request_stop();
         }
     }
 }
@@ -746,18 +729,22 @@ impl Drop for ExchangeGrantClients {
 async fn reconnect_delay(peer: &ClientPeer) -> bool {
     tokio::select! {
         biased;
-        _ = peer.stop.cancelled() => false,
+        _ = peer.stop.view().stopped() => false,
         _ = tokio::time::sleep(RECONNECT_BACKOFF) => true,
     }
 }
 
+/// Keeps one subscription to one peer until its last watch is gone. A watch
+/// that joins or leaves only changes the table that incoming states are matched
+/// against, so it never interrupts another query's grants. Only a lost
+/// connection starts a new generation.
 async fn run_client(
     runtime: WorkerDataRuntime,
     timeout: Duration,
     generations: Arc<AtomicU64>,
     peer: Arc<ClientPeer>,
 ) {
-    while !peer.stop.is_cancelled() {
+    while !peer.stop.is_stopped() {
         crate::metrics::exchange_grant_event("rebuild");
         let generation = match generations.try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
             old.checked_add(1)
@@ -769,7 +756,6 @@ async fn run_client(
             }
         };
         peer.generation.store(generation.get(), Ordering::Release);
-        let revision = peer.revision.load(Ordering::Acquire);
         let subscription = codec::DecodedExchangeGrantSubscription {
             pair: peer.pair,
             generation,
@@ -781,7 +767,7 @@ async fn run_client(
         );
         let request = codec::encode_grant_subscription(subscription);
         let mut stream = match client
-            .subscribe_exchange_grants_async(request, timeout, peer.stop.clone())
+            .subscribe_exchange_grants_async(request, timeout, peer.stop.view())
             .await
         {
             Ok(stream) => stream,
@@ -799,13 +785,9 @@ async fn run_client(
         let mut snapshot = true;
         let mut seen = BTreeSet::new();
         loop {
-            if revision != peer.revision.load(Ordering::Acquire) {
-                break;
-            }
             let message = tokio::select! {
                 biased;
-                _ = peer.stop.cancelled() => return,
-                _ = peer.changed.notified() => { continue; }
+                _ = peer.stop.view().stopped() => return,
                 message = stream.message() => message,
             };
             let message = match message {

@@ -25,7 +25,7 @@ use crate::query_execution::{
 use crate::{
     coordination::writer::splits::SplitSupply,
     fixtures::{
-        recipe::ReadCloseGate,
+        recipe::HoldGate,
         splits::{ScriptedSource, Splits, owned_source},
     },
     query_execution::split_assignment::ScanNodeKey,
@@ -86,7 +86,7 @@ async fn dormant_owner_closes_opened_sources_after_activation_panics() {
 #[tokio::test]
 async fn release_awaits_dormant_split_before_dropping_captures_and_waits_for_node_settlement() {
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
-    let gate = Arc::<ReadCloseGate>::default();
+    let gate = Arc::<HoldGate>::default();
     let _release = gate.release_guard();
     let mut source = ScriptedSource::new([]);
     source.close_gate = Some(gate.clone());

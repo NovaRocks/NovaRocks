@@ -453,7 +453,6 @@ fn empty_build_in_drain_fragment_waits_for_probe_eos() {
 #[test]
 fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
     use crate::exec::operators::ExchangeOperatorFactory;
-    use crate::runtime::task::io::ExchangeReceiverKey;
     use novarocks_execution_types::{ExchangeCloseDisposition, ExchangeStreamClose};
 
     for spec in [
@@ -480,7 +479,6 @@ fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
                 (LEFT_SOURCE.get(), vec![LEFT_FINST]),
                 (RIGHT_SOURCE.get(), vec![RIGHT_FINST]),
             ]),
-            &fixture.port,
         );
         let transmitter = LoopbackTransmitter::new(fixture.transport.clone());
         let run_source = |source: &Arc<LocalProgram>, sender| {
@@ -506,7 +504,7 @@ fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
             tracker.clone(),
             runtime.error_state(),
         );
-        let drain_exchange = |source_fragment: FragmentId, sender| {
+        let drain_exchange = |source_fragment: FragmentId| {
             let input = program
                 .exchange_inputs()
                 .values()
@@ -520,17 +518,8 @@ fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
             let chunks = TestDriver::new(source.as_mut(), &runtime)
                 .collect_until_finished()
                 .unwrap();
-            let key = ExchangeReceiverKey {
-                task: fixture.task(instance),
-                node_id: node,
-            };
-            let stream = fixture.stream(sender, instance, node, 0);
             assert!(matches!(
-                fixture
-                    .port
-                    .stream_close_facts(key, &[stream])
-                    .unwrap()
-                    .as_slice(),
+                bindings.get(node).unwrap().stream_closes().as_slice(),
                 [ExchangeStreamClose {
                     disposition: ExchangeCloseDisposition::Consumed { .. },
                     ..
@@ -557,7 +546,7 @@ fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
         }
 
         run_source(&probe_source, LEFT_FINST);
-        assert!(drain_exchange(LEFT_SOURCE, LEFT_FINST).is_empty());
+        assert!(drain_exchange(LEFT_SOURCE).is_empty());
         let mut probe = TestDriver::new(probe.as_mut(), &runtime);
         probe.signal_eos().unwrap();
         let NextStep::Wait(wait) = probe.advance_to_boundary().unwrap().next else {
@@ -573,7 +562,7 @@ fn empty_probe_in_drain_fragment_keeps_the_build_exchange_live() {
         ));
 
         run_source(&build_source, RIGHT_FINST);
-        let chunks = drain_exchange(RIGHT_SOURCE, RIGHT_FINST);
+        let chunks = drain_exchange(RIGHT_SOURCE);
         assert_eq!(chunks.iter().map(|chunk| chunk.len()).sum::<usize>(), 1);
         let mut build = TestDriver::new(build.as_mut(), &runtime);
         for chunk in chunks {

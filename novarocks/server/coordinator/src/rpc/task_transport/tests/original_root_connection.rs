@@ -23,7 +23,14 @@ use std::sync::{Mutex, Weak};
 use std::task::{Context, Poll};
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
-pub(super) type OriginalRootConnections = Arc<Mutex<Vec<Weak<OriginalSocketClose>>>>;
+pub(super) type OriginalRootConnections = Arc<OriginalRootListener>;
+#[derive(Default)]
+pub(super) struct OriginalRootListener {
+    pub(super) accepted: Mutex<Vec<Weak<OriginalSocketClose>>>,
+    /// Closes the listening socket, so that every later dial is refused.
+    /// The server and the connections it already accepted stay alive.
+    pub(super) refuse_dials: tokio::sync::Notify,
+}
 pub(super) struct OriginalSocketClose {
     pub(super) remote: std::net::SocketAddr,
     duplicate: Mutex<Option<std::net::TcpStream>>,
@@ -105,8 +112,15 @@ pub(super) async fn serve(
     let address = listener.local_addr().expect("original Root address");
     let incoming =
         futures::stream::unfold((listener, connections), |(listener, connections)| async {
+            let accepted = tokio::select! {
+                accepted = listener.accept() => accepted,
+                () = connections.refuse_dials.notified() => {
+                    drop(listener);
+                    return std::future::pending().await;
+                }
+            };
             let item = async {
-                let (stream, _) = listener.accept().await?;
+                let (stream, _) = accepted?;
                 let remote = stream.peer_addr()?;
                 let original = stream.into_std()?;
                 let duplicate = original.try_clone()?;
@@ -115,7 +129,11 @@ pub(super) async fn serve(
                     remote,
                     duplicate: Mutex::new(Some(duplicate)),
                 });
-                connections.lock().unwrap().push(Arc::downgrade(&close));
+                connections
+                    .accepted
+                    .lock()
+                    .unwrap()
+                    .push(Arc::downgrade(&close));
                 Ok::<_, std::io::Error>(OriginalRootIo { stream, close })
             }
             .await;

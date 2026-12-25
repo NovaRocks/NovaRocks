@@ -129,40 +129,25 @@ impl LogicalExecutionCore {
         attempt.relay_stopping = true;
         self.queue(LogicalEffectBody::Relay(RelayEffect::Stop { activation }));
     }
-    fn drive_read_seal(&mut self) -> Result<(), CoreFault> {
-        use novarocks_execution_types::root_lifetime::RootReadConvergence;
-        let attempt = &mut self.attempt;
-        if !attempt.activated
-            || !attempt.read_owner
-            || attempt.read_seal_issued
-            || attempt.closing.is_none()
-        {
-            return Ok(());
-        }
-        let root = attempt.root.as_ref().ok_or(CoreFault::UnexpectedInput)?;
-        let mut read = RootReadConvergence::new(root.root());
-        let terminated = attempt.read_termination_authorized || self.logical_failure.is_some();
-        let sealed = if terminated {
-            read.seal_terminated()
-        } else {
-            let Some(summary) = self.visibility.end(attempt.activation) else {
-                return Ok(());
-            };
-            if !root.finished() || attempt.relay_end_handoff != Some(summary.end) {
-                return Ok(());
+    /// Whether the nodes can be closed now. A failure or cancellation closes
+    /// them at once. After a normal conclusion the result must first be read to
+    /// its End and the Root must have finished. A relay that failed after the
+    /// success will never read End, so it does not hold the nodes open either.
+    fn may_begin_closing(&self) -> bool {
+        let attempt = &self.attempt;
+        match attempt.closing {
+            None => false,
+            Some(AttemptConvergenceMode::Cleanup) => true,
+            Some(AttemptConvergenceMode::Normal) => {
+                self.start.policy.output == LogicalOutputMode::CompletionOnly
+                    || attempt.read_termination_authorized
+                    || (attempt.root.as_ref().is_some_and(RootControl::finished)
+                        && self
+                            .visibility
+                            .end(attempt.activation)
+                            .is_some_and(|end| attempt.relay_end_handoff == Some(end.end)))
             }
-            read.consume_end(summary.end)
-                .map_err(|_| CoreFault::UnexpectedInput)?;
-            read.observe_root_finished();
-            read.seal_normal().map_err(|_| CoreFault::UnexpectedInput)?
-        };
-        attempt.read_seal_issued = true;
-        let activation = attempt.activation;
-        self.queue(LogicalEffectBody::Backend(BackendEffect::SealRootRead {
-            activation,
-            sealed,
-        }));
-        Ok(())
+        }
     }
     fn notify_convergence(&mut self) {
         let cancelled = self.cancellation.map(cancellation_decision);
@@ -172,6 +157,7 @@ impl LogicalExecutionCore {
             .and_then(InternalReady::accepted)
             .map(|a| a.cut);
         let retain_diagnostics = self.start.policy.retain_diagnostics;
+        let may_begin = self.may_begin_closing();
         let attempt = &mut self.attempt;
         if !attempt.activated || attempt.closing.is_none() {
             return;
@@ -185,7 +171,7 @@ impl LogicalExecutionCore {
             } else {
                 None
             };
-        let begin = if !attempt.closing_notified && (!attempt.read_owner || attempt.read_sealed) {
+        let begin = if !attempt.closing_notified && may_begin {
             attempt.closing_notified = true;
             Some((attempt.closing.unwrap(), attempt.remote_deadline.unwrap()))
         } else {
@@ -294,8 +280,8 @@ impl LogicalExecutionCore {
             self.drive_root_control();
             return Ok(());
         }
-        // An issued activation can still return a live Root. Its original
-        // result decides whether to seal that reader or retire a dormant owner.
+        // An issued activation can still return a live attempt. Its original
+        // result decides whether to close its nodes or retire a dormant owner.
         if !attempt.activated
             && self.actions.values().any(|action| {
                 !action.result_received
@@ -310,9 +296,9 @@ impl LogicalExecutionCore {
                 tracking_complete: true,
             };
         }
-        self.drive_read_seal()?;
         self.notify_convergence();
-        if self.attempt.read_owner && !self.attempt.read_sealed {
+        // Without an activation there is no node to close and no notification.
+        if self.attempt.activated && !self.attempt.closing_notified {
             return Ok(());
         }
         let reserved = self.fresh_action();

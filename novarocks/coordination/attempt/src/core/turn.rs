@@ -18,7 +18,12 @@
 //! Input routing, ordered publications and the original execution decision.
 use super::*;
 
-use novarocks_coordination_types::LogicalToAttempt;
+use crate::{
+    failure::{AttemptFailureSite, ProtocolFailure},
+    root_control::{FailureReadiness, RootCompletion},
+};
+use novarocks_coordination_types::{LogicalToAttempt, QueryFailureReason};
+use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
 
 impl AttemptCore for Core {
     fn new(
@@ -39,9 +44,6 @@ impl AttemptCore for Core {
                 !self.convergence.reported || self.lifecycle_diagnostics || self.failure_counters
             }),
             self.terminal.next_deadline(),
-            self.execution
-                .result_terminal_control_recovery_deadline()
-                .filter(|_| !self.closed_business),
         ]
         .into_iter()
         .flatten()
@@ -542,6 +544,26 @@ impl Core {
         }
         Ok(())
     }
+    /// The Worker ended the result early. Its root Task normally names the
+    /// cause. A root that already finished without one never will, while a
+    /// derived failure still waits for the Task that really failed.
+    fn refuse_unexplained_result_end(&mut self) {
+        let facts = self.execution.root_seal_facts(false);
+        if !facts.terminal_control_required
+            || facts.root == RootCompletion::Pending
+            || facts.failure != FailureReadiness::Empty
+        {
+            return;
+        }
+        let root = self.execution.graph().root_identity();
+        self.fail(protocol(Error::Execution(ProtocolFailure {
+            fact: QueryFailureReason::ResultProtocol.failure_fact(),
+            detail: SafeDetail::truncating(
+                "the Worker released the query result before it was fully read",
+            ),
+            site: AttemptFailureSite::RootRead { root },
+        })));
+    }
     fn advance(&mut self, wake: TerminalWake) -> Result<(), Error> {
         if !self.closed_business {
             self.execution.propagate_demand()?;
@@ -551,25 +573,7 @@ impl Core {
         self.tick_sends()?;
         if !self.closed_business {
             self.execution.try_begin_normal_drain();
-            if self
-                .execution
-                .result_terminal_control_recovery_deadline()
-                .is_some_and(|end| end <= self.now)
-            {
-                let backend = self.execution.graph().root_identity().worker_process_id();
-                let loss = self
-                    .execution
-                    .graph()
-                    .node_execution_on_backend(backend)
-                    .and_then(|node| self.subscriptions.take_failure(node));
-                let cause = match loss {
-                    Some(state) => Error::NodeExecutionUnobservable { backend, state },
-                    None => schedule(
-                        "required root terminal control did not arrive before its original deadline",
-                    ),
-                };
-                self.fail(protocol(cause));
-            }
+            self.refuse_unexplained_result_end();
         }
         self.evaluate_root()?;
         if self.publish()? {

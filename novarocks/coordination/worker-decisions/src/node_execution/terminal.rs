@@ -29,9 +29,6 @@ pub struct TerminalStatistics {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ExecutionOutcome {
     pub intent: TerminalIntent,
-    /// The actual receiver author validated every frozen stream's close rule.
-    /// A terminal status alone does not establish stream closure.
-    pub normal_close_validated: bool,
     pub final_statistics: Option<TerminalStatistics>,
     pub final_split_progress: novarocks_execution_types::SplitProgressSnapshot,
     pub final_memory: Option<TaskResourceFacts>,

@@ -21,7 +21,7 @@ use super::split_bench::Bench;
 use super::*;
 use crate::fixtures::{
     events::Capture,
-    recipe::ReadCloseGate,
+    recipe::HoldGate,
     splits::{CloseResult, PRIVATE_TEXT, ScriptedSource, Splits, Turn, sent},
 };
 use novarocks_attempt::port_projection::project_failure;
@@ -42,7 +42,7 @@ fn reported(bench: &Bench) -> novarocks_coordination_types::ExecutionFailure {
 async fn the_last_batch_leaves_only_after_its_source_closed() {
     for count in [0, 2] {
         let splits = Splits::new(8);
-        let gate = Arc::new(ReadCloseGate::default());
+        let gate = Arc::new(HoldGate::default());
         let _release = gate.release_guard();
         let last = (1..=count).map(|id| splits.split(100, id)).collect();
         let mut held = ScriptedSource::new([Turn::Last(last)]);
@@ -108,7 +108,7 @@ async fn a_close_that_fails_after_the_last_batch_fails_the_query_without_that_ba
 async fn a_failed_fetch_is_reported_before_its_source_closes_and_stays_the_cause() {
     for close in [CloseResult::Closed, CloseResult::Fail] {
         let splits = Splits::new(8);
-        let gate = Arc::new(ReadCloseGate::default());
+        let gate = Arc::new(HoldGate::default());
         let _release = gate.release_guard();
         let mut source = ScriptedSource::new([Turn::Fail]);
         source.close = close;
@@ -183,7 +183,7 @@ async fn a_source_no_task_needs_closes_once_whatever_that_close_returns() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_fetch_error_for_a_scan_no_task_needs_leaves_the_query_alone() {
     let splits = Splits::new(8);
-    let gate = Arc::new(ReadCloseGate::default());
+    let gate = Arc::new(HoldGate::default());
     let _release = gate.release_guard();
     let source = ScriptedSource::new([Turn::Hold(gate.clone()), Turn::Fail]);
     let log = source.log();
@@ -254,7 +254,7 @@ async fn a_fetch_without_a_thread_fails_with_that_error_and_closes_its_source() 
 async fn a_stop_closes_every_source_before_the_counters_are_published() {
     for ran in [false, true] {
         let splits = Splits::new(8);
-        let gate = Arc::new(ReadCloseGate::default());
+        let gate = Arc::new(HoldGate::default());
         let _release = gate.release_guard();
         let mut held = ScriptedSource::new([Turn::NotReady(None)]);
         held.close_gate = Some(gate.clone());

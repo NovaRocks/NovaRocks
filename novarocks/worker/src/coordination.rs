@@ -19,6 +19,7 @@ pub(crate) mod access;
 pub(crate) mod api;
 pub(crate) mod directory;
 pub(crate) mod dynamic_filters;
+pub(crate) mod endpoints;
 pub(crate) mod execution_job;
 pub(crate) mod jobs;
 pub(crate) mod message;

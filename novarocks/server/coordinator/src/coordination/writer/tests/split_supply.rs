@@ -21,7 +21,7 @@ use super::split_bench::{Bench, Layout};
 use super::*;
 use crate::{
     fixtures::{
-        recipe::ReadCloseGate,
+        recipe::HoldGate,
         splits::{ScriptedSource, Splits, Turn},
     },
     query_execution::split_assignment::source::OwnedSource,
@@ -52,8 +52,8 @@ async fn cancelling_during_a_fetch_joins_it_and_then_closes_the_source_once() {
     let work =
         ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
             .unwrap();
-    let fetch = Arc::new(ReadCloseGate::default());
-    let close = Arc::new(ReadCloseGate::default());
+    let fetch = Arc::new(HoldGate::default());
+    let close = Arc::new(HoldGate::default());
     let _release = (fetch.release_guard(), close.release_guard());
     let mut source = ScriptedSource::new([
         Turn::Hold(fetch.clone()),

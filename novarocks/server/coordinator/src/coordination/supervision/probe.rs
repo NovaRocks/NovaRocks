@@ -17,6 +17,7 @@
 
 //! One-shot interruptions at ownership transfers. Each belongs to one execution.
 
+use novarocks_logical_execution::input::LogicalInput;
 use parking_lot::Mutex;
 use std::collections::VecDeque;
 
@@ -28,9 +29,10 @@ pub(crate) enum Fault {
     HeaderRegistered,
     ReleaseRegistered,
     BeforeRelease,
-    Seal,
     BeforeStatement,
     BeforeEnd,
+    /// The consumer already failed when End reaches it.
+    EndRefused,
     AfterEnd,
     EndJob,
     RootAckClaimed,
@@ -44,14 +46,25 @@ pub(crate) enum Fault {
     SplitWoken,
 }
 
+/// A writer step that a test input can directly follow.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum Step {
+    EndSlotReady,
+    EndHandedOff,
+}
+
 #[derive(Default)]
 pub(crate) struct Probe {
+    /// Applied right behind the named step, as later messages of its batch.
+    pub(crate) behind: Mutex<Vec<(Step, LogicalInput)>>,
     pub(crate) scans: std::sync::OnceLock<Box<[novarocks_execution_types::PlanNodeId]>>,
     pub(crate) applied: std::sync::OnceLock<
         tokio::sync::mpsc::UnboundedSender<novarocks_attempt::input::ObservationEvent>,
     >,
     pub(crate) statement_until: std::sync::OnceLock<std::time::Instant>,
     pub(crate) detached: tokio::sync::Notify,
+    /// The writer applied the reader's report that it consumed End.
+    pub(crate) end_consumed: tokio::sync::Notify,
     pub(crate) ack_joined: std::sync::OnceLock<()>,
     pending: Mutex<VecDeque<Fault>>,
     fired: Mutex<Vec<Fault>>,
@@ -68,6 +81,13 @@ impl Probe {
         pending.pop_front();
         self.fired.lock().push(fault);
         true
+    }
+    pub(crate) fn followers(&self, step: Step) -> Vec<LogicalInput> {
+        self.behind
+            .lock()
+            .extract_if(.., |(at, _)| *at == step)
+            .map(|(_, input)| input)
+            .collect()
     }
     pub(crate) fn stop_at(&self, fault: Fault) {
         if self.take(fault) {

@@ -21,7 +21,6 @@
 use super::prepared_owner::PreparedResources;
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
-use std::mem::ManuallyDrop;
 use std::sync::{Arc, Mutex};
 
 use novarocks_cluster_types::UniqueId;
@@ -34,18 +33,18 @@ use novarocks_execution::connector::{
     SplitOfferOutcome, SplitQueueConfig, SplitQueueError, SplitQueueErrorKind, SplitQueueKey,
     SplitQueueRegistry, SplitQueues,
 };
+use novarocks_execution::runtime::exchange::{EndpointClose, ExchangeReceiveEndpoint};
 use novarocks_execution::runtime::execution_runtime::ExecutionRuntime;
 use novarocks_execution::runtime::profile::fragment_root_profiler;
 #[cfg(test)]
 use novarocks_execution::runtime::task::ExecutionFailureCause;
 use novarocks_execution::runtime::task::io::{
-    ExchangeDestinationKey, ExchangeEdgeGates, ExchangeFrameTransmitter, ExchangeReceiverPort,
-    TaskEvent, TaskEventSink,
+    ExchangeDestinationKey, ExchangeEdgeGates, ExchangeFrameTransmitter, TaskEvent, TaskEventSink,
 };
 use novarocks_execution::runtime::task::scan::compiled_scan_nodes;
 use novarocks_execution::runtime::task::{
-    CompiledTaskSubmission, ExchangeReceiverRetirement, ExecutionFailure, LocalTaskLaunchError,
-    LocalTaskOutcome, LocalTaskTerminalFact, TaskInstanceSpec, TaskRuntimeOptions,
+    CompiledTaskSubmission, ExecutionFailure, LocalTaskLaunchError, LocalTaskOutcome,
+    LocalTaskTerminalFact, TaskExchangeEndpoints, TaskInstanceSpec, TaskRuntimeOptions,
     compiled_sink_kind, prepare_compiled_task,
 };
 use novarocks_execution::runtime_filter::RuntimeFilterSessionRef;
@@ -65,7 +64,6 @@ use novarocks_rpc_codec::connector_read::{
     ConnectorReadDecoder, SPLIT_QUEUE_WINDOW_BYTES, SplitAssignment,
 };
 use novarocks_rpc_codec::domain::stored_message;
-use novarocks_worker::TaskInboundCapabilities;
 use tracing::debug;
 
 use super::compiled_package::{
@@ -247,9 +245,7 @@ type PreparedPrograms = Arc<Mutex<HashMap<TaskIdentity, Arc<LocalProgram>>>>;
 pub struct WorkerTaskExecutionHost {
     queries: QueryResources,
     node_execution_facts: Arc<dyn TaskNodeExecutionFacts>,
-    capabilities: Arc<TaskInboundCapabilities>,
     exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
-    exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
     execution_runtime: Arc<ExecutionRuntime>,
     scan_stream_host: novarocks_worker::ScanStreamHost,
     /// Split delivery, keyed by execution and kernel key so a replaced attempt
@@ -281,9 +277,6 @@ impl fmt::Debug for WorkerTaskExecutionHost {
             .finish_non_exhaustive()
     }
 }
-
-type RpcInboundCloseFacts =
-    Arc<Mutex<Option<Box<[novarocks_execution_types::ExchangeStreamClose]>>>>;
 
 #[cfg(novarocks_dev_controls)]
 fn drop_content_apply_insert(
@@ -342,13 +335,8 @@ struct TaskRuntime {
     preparation: Arc<PreparedResources>,
     final_statistics: Mutex<Option<novarocks_worker::TaskStatisticsFinalizer>>,
 
-    /// Physical ingress survives actual driver stop until the original
-    /// capability owner closes its route. Taken synchronously on retirement.
-    exchange_retirement: Mutex<Option<ExchangeReceiverRetirement>>,
-    // Frozen receiver-authored facts survive removal from the live registry.
-    normal_close_facts: Mutex<Option<Vec<novarocks_execution_types::ExchangeStreamClose>>>,
-    /// Original source-authored facts captured by pre-success validation.
-    inbound_close_facts: RpcInboundCloseFacts,
+    /// The Task's receive endpoints, until its execution job closes them.
+    exchange: Mutex<Option<TaskExchangeEndpoints>>,
     edges: Arc<ExchangeEdgeGates>,
     splits: Arc<SplitQueues<ReceivedReadSplit>>,
     #[cfg(novarocks_dev_controls)]
@@ -426,214 +414,6 @@ struct PreparedRpcReceiver<'a> {
     installation: novarocks_worker::PreparedTaskInstallation,
     #[cfg(novarocks_dev_controls)]
     test_program: Option<Arc<LocalProgram>>,
-}
-
-/// The same original receiver captures, moved under the inbound writer fence.
-/// This is not Work admission or an exit receipt. The caller must retain it in
-/// the original, already admitted host cleanup Work and invoke its independent
-/// stages outside every dependency lock. Dropping an unconsumed capture keeps
-/// its original objects retained; it never silently releases a source, receiver
-/// or runtime. The production Service/Host trait connection remains separate.
-#[must_use = "the original supervised receiver cleanup Work must retain and dispose every capture"]
-pub struct RpcReceiverRetirement {
-    task: TaskIdentity,
-    runtime: ManuallyDrop<Option<Arc<TaskRuntime>>>,
-    retirement: ManuallyDrop<Option<ExchangeReceiverRetirement>>,
-    queues: ManuallyDrop<Option<Arc<SplitQueueRegistry<ReceivedReadSplit>>>>,
-}
-impl fmt::Debug for RpcReceiverRetirement {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("RpcReceiverRetirement")
-            .field("task", &self.task)
-            .finish_non_exhaustive()
-    }
-}
-impl RpcReceiverRetirement {
-    pub fn identity(&self) -> TaskIdentity {
-        self.task
-    }
-
-    /// Runs actual stop observers. Only the original supervised host lane may
-    /// call this; the writer-fenced capture operation never invokes it.
-    pub fn request_stop(&self) {
-        self.runtime
-            .as_ref()
-            .expect("original receiver runtime capture")
-            .stop
-            .request_stop();
-    }
-
-    /// Wakes/disposes the original split queues on that same host lane.
-    pub fn close_split_queues(&self) {
-        let runtime = self
-            .runtime
-            .as_ref()
-            .expect("original receiver runtime capture");
-        self.queues
-            .as_ref()
-            .expect("original receiver queue capture")
-            .close_attempt(runtime.attempt);
-    }
-
-    /// Irreversibly neutralize the live construction signal and move its same
-    /// rich source to the caller. No source destructor or registration hook is
-    /// run here, and absence is not a source/Work-exit observation.
-    pub fn take_source_after_ingress(&mut self) -> Option<ExecutionFailure> {
-        self.retirement
-            .as_mut()?
-            .take_construction_stop()?
-            .close_after_ingress()
-    }
-
-    /// Move the original registration and any still-attached source together.
-    /// The caller supervises their independent destruction. Even if source
-    /// extraction was not called separately, registration transfer first
-    /// closes the real signal and cannot leave a resurrectable rich cache.
-    pub fn take_registration_after_ingress(
-        &mut self,
-    ) -> (Option<ExecutionFailure>, Option<ExchangeReceiverRetirement>) {
-        let mut retirement = self.retirement.take();
-        let source = retirement
-            .as_mut()
-            .and_then(|retirement| retirement.take_construction_stop())
-            .and_then(|owner| owner.close_after_ingress());
-        (source, retirement)
-    }
-
-    /// Dispose only this original map's runtime capture on the actual host
-    /// lane. Other metadata aliases may remain; this supplies no whole-exit
-    /// fact. A moved registration still owes its own supervised exit.
-    pub fn dispose_runtime_capture(&mut self) {
-        assert!(
-            self.retirement.is_none(),
-            "move the original receiver registration before runtime disposal"
-        );
-        drop(self.runtime.take());
-    }
-
-    pub fn dispose_queue_capture(&mut self) {
-        drop(self.queues.take());
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum ReceiverCaptureLock {
-    Tasks,
-    Retirement,
-}
-impl fmt::Display for ReceiverCaptureLock {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(match self {
-            Self::Tasks => "receiver capture task inventory is poisoned",
-            Self::Retirement => "receiver capture retirement inventory is poisoned",
-        })
-    }
-}
-impl std::error::Error for ReceiverCaptureLock {}
-impl novarocks_execution_types::failure::FailureProjection for ReceiverCaptureLock {
-    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
-        use novarocks_execution_types::failure::*;
-        let reason = match self {
-            Self::Tasks => BackendPreparationReason::ReceiverTaskInventoryPoisoned,
-            Self::Retirement => BackendPreparationReason::ReceiverRetirementInventoryPoisoned,
-        };
-        FailureFact::new(
-            FailureClass::Invariant,
-            FailureReason::new(
-                domain::RPC,
-                std::num::NonZeroU16::new(reason as u16).unwrap(),
-            ),
-        )
-    }
-}
-
-fn record_receiver_terminal(
-    capabilities: &TaskInboundCapabilities,
-    runtime: &TaskRuntime,
-    descriptor: &TaskDescriptor,
-    fact: &LocalTaskTerminalFact,
-) -> Result<(), HostRejection> {
-    if matches!(fact.outcome(), LocalTaskOutcome::Failed(_)) {
-        capabilities.stop_failed_task(descriptor);
-    }
-    if let Some(retirement) = runtime
-        .exchange_retirement
-        .lock()
-        .expect(DORMANT_LOCK)
-        .as_mut()
-    {
-        retirement.record_terminal(fact);
-    }
-    let closes = receiver_close_facts(runtime, descriptor)?;
-    TaskInboundCapabilities::validate_normal_close_facts(descriptor, &closes)?;
-    *runtime
-        .normal_close_facts
-        .lock()
-        .expect("original receiver close facts") = Some(closes);
-    Ok(())
-}
-
-fn receiver_close_facts(
-    runtime: &TaskRuntime,
-    descriptor: &TaskDescriptor,
-) -> Result<Vec<novarocks_execution_types::ExchangeStreamClose>, HostRejection> {
-    if let Some(closes) = runtime
-        .inbound_close_facts
-        .lock()
-        .expect("original pre-success receiver facts")
-        .as_ref()
-    {
-        return Ok(closes.to_vec());
-    }
-    let retirement = runtime
-        .exchange_retirement
-        .lock()
-        .expect("original receiver author");
-    let mut closes = Vec::new();
-    for node in descriptor.topology().inbound() {
-        let expected = node
-            .sources()
-            .iter()
-            .map(|source| {
-                novarocks_execution_types::ExchangeStreamIdentity::try_new(
-                    *source,
-                    descriptor.identity(),
-                    node.node_id(),
-                )
-                .expect("original frozen inbound stream")
-            })
-            .collect::<Vec<_>>();
-        let author = retirement.as_ref().ok_or_else(|| {
-            internal_failure(BackendPreparationContractFailure::new(
-                BackendPreparationReason::ReceiverCloseFactsMissing,
-                "registered inbound input has no original receiver close observer",
-            ))
-        })?;
-        let key = novarocks_execution::runtime::task::io::ExchangeReceiverKey {
-            task: descriptor.identity(),
-            node_id: node.node_id().get(),
-        };
-        closes.extend(
-            author
-                .stream_close_facts(key, &expected)
-                .map_err(host_failure)?,
-        );
-    }
-    closes.sort_unstable_by_key(|close| close.stream);
-    Ok(closes)
-}
-
-fn dispose_receiver_capture(captured: Option<RpcReceiverRetirement>) {
-    if let Some(mut captured) = captured {
-        captured.request_stop();
-        captured.close_split_queues();
-        let (source, registration) = captured.take_registration_after_ingress();
-        // The original physical retirement body owns each foreign destructor.
-        drop(source);
-        drop(registration);
-        captured.dispose_runtime_capture();
-        captured.dispose_queue_capture();
-    }
 }
 
 /// A failed preparation must wake any connector work before resources roll
@@ -734,18 +514,14 @@ impl WorkerTaskExecutionHost {
         compiler: Arc<dyn CompiledPackageCompiler>,
         queries: QueryResources,
         node_execution_facts: Arc<dyn TaskNodeExecutionFacts>,
-        capabilities: Arc<TaskInboundCapabilities>,
         exchange_transmitter: Arc<dyn ExchangeFrameTransmitter>,
-        exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
         execution_runtime: Arc<ExecutionRuntime>,
         scan_stream_host: novarocks_worker::ScanStreamHost,
     ) -> Self {
         Self {
             queries,
             node_execution_facts,
-            capabilities,
             exchange_transmitter,
-            exchange_receiver_port,
             execution_runtime,
             scan_stream_host,
             split_queues: Arc::new(SplitQueueRegistry::new()),
@@ -861,12 +637,6 @@ impl WorkerTaskExecutionHost {
             .checkpoint()
             .map_err(|error| HostRejection::from_failure(failure_category(&error), error))?;
         binding.check_publication().map_err(execution_rejection)?;
-        *prepared
-            .runtime
-            .exchange_retirement
-            .lock()
-            .expect("exchange retirement lock") =
-            prepared.runtime.preparation.take_exchange_retirement();
         // Worker applies Create's initial split assignments to the dormant
         // receiver before submit_runnable. Publish the complete binding set
         // after the final preparation checks and before exposing the Task.
@@ -1115,7 +885,6 @@ impl WorkerTaskExecutionHost {
         let instance_input = project_task_instance(
             descriptor,
             established_query_options.runtime().as_ref().clone(),
-            sink_kind,
         );
         // Every compiled scan binds its connector source here, before anything is
         // published: a refusal rolls back this attempt's lease and local state.
@@ -1316,8 +1085,6 @@ impl WorkerTaskExecutionHost {
                 identity,
                 task_control,
             )
-            .with_exchange_receiver_port(Arc::clone(&self.exchange_receiver_port))
-            .with_registration_owned_exchange_receivers()
             .with_execution_runtime(Arc::clone(&self.execution_runtime))
             .with_edge_gates(Arc::clone(&edges));
         #[cfg(novarocks_dev_controls)]
@@ -1363,10 +1130,7 @@ impl WorkerTaskExecutionHost {
                     self.execution_runtime.node_memory().observation_origin(),
                 );
             }
-            let receiver = novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort::new(self.execution_runtime.clone()).with_test_observer(observer.clone());
-            context = context
-                .with_exchange_test_observer(Some(observer))
-                .with_exchange_receiver_port(Arc::new(receiver));
+            context = context.with_exchange_test_observer(Some(observer));
         }
         #[cfg(novarocks_dev_controls)]
         let mut root_writer = root_writer;
@@ -1408,72 +1172,24 @@ impl WorkerTaskExecutionHost {
             // any bounded-rpc author or preparation metadata admission.
             None => prepare_compiled_task(submission, context),
         };
-        // Bind the complete frozen stream roster and the same Task conclusion
-        // owner before Installed can authorize backend delivery. Decoding failures
-        // remain originating proposals even when their RPC reply has been lost.
-        let prepared = prepared.map_err(|error| preparation_failure_to_host(identity, &error))?;
-        // From here on, even an inbound binding failure must drain the
-        // original dormant batch through preparation rollback. Installing
-        // it in this private owner does not publish a Worker receiver.
-        let inbound_close_facts = Arc::new(Mutex::new(None));
-        let captured_facts = Arc::clone(&inbound_close_facts);
-        let receiver = Arc::clone(&self.exchange_receiver_port);
-        let inbound_descriptor = descriptor.clone();
-        let dormant = prepared.with_success_validator(move || {
-            let closes = rpc_inbound_close_facts(receiver.as_ref(), &inbound_descriptor)?;
-            validate_rpc_strict_inputs(&inbound_descriptor, &closes)?;
-            *captured_facts.lock().expect("backend inbound close facts") =
-                Some(closes.into_boxed_slice());
-            Ok(())
-        });
-        preparation_child.install(dormant, Arc::clone(&kernel_control));
-        for input in descriptor.topology().inbound() {
-            let order = compiled
-                .program()
-                .exchange_inputs()
-                .values()
-                .find(|binding| {
-                    i32::try_from(binding.receiver_node).ok() == Some(input.node_id().get())
-                })
-                .ok_or_else(|| {
-                    internal_failure(BackendPreparationContractFailure::new(
-                        BackendPreparationReason::MissingAssignment,
-                        "validated Exchange receiver is absent from the compiled program",
-                    ))
-                })?
-                .order;
-            let streams = input
-                .sources()
+        let mut prepared =
+            prepared.map_err(|error| preparation_failure_to_host(identity, &error))?;
+        let exchange = prepared.take_exchange_endpoints();
+        let strict = exchange.as_ref().map_or_else(Vec::new, |exchange| {
+            exchange
+                .endpoints()
                 .iter()
-                .map(|source| {
-                    novarocks_execution_types::ExchangeStreamIdentity::try_new(
-                        *source,
-                        identity,
-                        input.node_id(),
-                    )
-                    .map_err(|source| host_failure(RpcInboundCloseFailure::InvalidStream(source)))
+                .filter(|endpoint| {
+                    endpoint.delivery()
+                        == novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain
                 })
-                .collect::<Result<Vec<_>, _>>()?;
-            self.exchange_receiver_port
-                .bind_unit_receiver_with_memory(
-                    novarocks_execution::runtime::task::io::ExchangeReceiverKey {
-                        task: descriptor.identity(),
-                        node_id: input.node_id().get(),
-                    },
-                    streams,
-                    Arc::new(
-                        novarocks_execution::runtime::runtime_state::RuntimeErrorState::for_task(
-                            Arc::clone(&kernel_control),
-                        ),
-                    ),
-                    self.execution_runtime
-                        .exchange_flow_limits()
-                        .max_unit_payload_bytes() as u64,
-                    project_binding.clone(),
-                    order,
-                )
-                .map_err(host_failure)?;
-        }
+                .cloned()
+                .collect()
+        });
+        preparation_child.install(
+            prepared.with_success_validator(move || validate_strict_inputs(&strict)),
+            Arc::clone(&kernel_control),
+        );
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = self.test_controls.as_deref()
             && let Some(cause) = preparation_child
@@ -1504,7 +1220,13 @@ impl WorkerTaskExecutionHost {
             PreparedTaskFacts::new(sink_kind),
             root_channel.clone(),
         )?
-        .with_withdrawable_edges(withdrawable_edges);
+        .with_withdrawable_edges(withdrawable_edges)
+        .with_exchange_endpoints(
+            exchange
+                .as_ref()
+                .map(|exchange| exchange.endpoints().into())
+                .unwrap_or_default(),
+        );
         if let Some(channel) = &root_channel {
             #[cfg(novarocks_dev_controls)]
             crate::task_execution_observation::emit_prepared_client_root(
@@ -1526,9 +1248,7 @@ impl WorkerTaskExecutionHost {
 
                 final_statistics: Mutex::new(Some(final_statistics)),
 
-                exchange_retirement: Mutex::new(None),
-                normal_close_facts: Mutex::new(None),
-                inbound_close_facts,
+                exchange: Mutex::new(exchange),
                 edges,
                 splits,
                 #[cfg(novarocks_dev_controls)]
@@ -1553,90 +1273,23 @@ impl WorkerTaskExecutionHost {
         self.tasks.lock().expect(TASK_LOCK).get(&identity).cloned()
     }
 
-    /// Capture only the original receiver metadata while the caller's real
-    /// inbound writer fence is held. A poisoned inventory remains installed;
-    /// neither a lock failure nor an absent field supplies exit evidence.
-    fn take_receiver_retirement(
-        &self,
-        descriptor: &TaskDescriptor,
-    ) -> Result<Option<RpcReceiverRetirement>, ReceiverCaptureLock> {
-        let mut tasks = self.tasks.lock().map_err(|_| ReceiverCaptureLock::Tasks)?;
-        let Some(runtime) = tasks.get(&descriptor.identity()).cloned() else {
-            return Ok(None);
-        };
-        // Until the last fallible lock succeeds, the map retains its original
-        // strong runtime. The temporary metadata loan cannot destroy it even
-        // when a poisoned-lock error unwinds this short capture operation.
-        let retirement = runtime
-            .exchange_retirement
+    /// Withdraw the Task's runtime and close its receive endpoints. The source
+    /// operators have already left, so nothing else reads the inputs.
+    fn close_task_inputs(&self, descriptor: &TaskDescriptor, how: EndpointClose) {
+        let Some(runtime) = self
+            .tasks
             .lock()
-            .map_err(|_| ReceiverCaptureLock::Retirement)?
-            .take();
-        let captured = RpcReceiverRetirement {
-            task: descriptor.identity(),
-            runtime: ManuallyDrop::new(Some(runtime)),
-            retirement: ManuallyDrop::new(retirement),
-            queues: ManuallyDrop::new(Some(self.split_queues.clone())),
+            .expect(TASK_LOCK)
+            .remove(&descriptor.identity())
+        else {
+            return;
         };
-        // captured strongly owns the same runtime before the map's metadata
-        // reference is released. No last-reference Drop can run in this fence.
-        drop(tasks.remove(&descriptor.identity()));
-        Ok(Some(captured))
-    }
-
-    /// Withdraw ingress and move the same original captures under that exact
-    /// delivery writer fence. Execute their independent cleanup stages only
-    /// after this method returns, in the original admitted host cleanup Work.
-    /// This is not connected to the old synchronous Registry retirement path.
-    pub fn capture_receiver_after_removal(
-        &self,
-        descriptor: &TaskDescriptor,
-    ) -> Result<Option<RpcReceiverRetirement>, HostRejection> {
-        let mut captured = self
-            .capabilities
-            .remove_with_capture(descriptor, || self.take_receiver_retirement(descriptor))
-            .map_err(host_failure)?;
-        self.bind_failed_receiver_retirement(descriptor, &mut captured);
-        Ok(captured)
-    }
-
-    fn bind_failed_receiver_retirement(
-        &self,
-        descriptor: &TaskDescriptor,
-        captured: &mut Option<RpcReceiverRetirement>,
-    ) {
-        if let Some(captured) = captured
-            && let Some(retirement) = captured.retirement.as_mut()
-            && self.capabilities.task_route_failure_stopped(descriptor)
-        {
-            retirement.record_failure_stop();
+        runtime.stop.request_stop();
+        self.split_queues.close_attempt(runtime.attempt);
+        let exchange = runtime.exchange.lock().expect(DORMANT_LOCK).take();
+        if let Some(exchange) = exchange {
+            exchange.close(how);
         }
-    }
-
-    /// Close using the actual receiver author's exact facts, preserving strict
-    /// MustDrain validation and the original normal-close retained reservation.
-    /// Invalid facts transfer no captures. A valid closure only moves metadata
-    /// under its writer fence; no receiver hook or opaque destructor runs there.
-    /// The Service must bind returned captures to its original cleanup Work;
-    /// this method supplies no work/source exit or Task-retirement proof.
-    pub fn capture_receiver_after_normal_close(
-        &self,
-        descriptor: &TaskDescriptor,
-        closes: Vec<novarocks_execution_types::ExchangeStreamClose>,
-    ) -> Result<Option<RpcReceiverRetirement>, HostRejection> {
-        let mut captured = None;
-        self.capabilities
-            .close_normally_with_facts(descriptor, closes, || {
-                captured = Some(self.take_receiver_retirement(descriptor));
-            })?;
-        // The checked capability operation has returned, releasing both its
-        // writer fence and capability state lock. Only neutral error projection
-        // happens here; actual capture disposal remains the host's next phase.
-        let mut captured = captured
-            .expect("the checked normal close invoked its original capture once")
-            .map_err(host_failure)?;
-        self.bind_failed_receiver_retirement(descriptor, &mut captured);
-        Ok(captured)
     }
 
     /// Assembles the runtime inputs a connector scan needs.
@@ -1924,40 +1577,6 @@ impl WorkerTaskExecutionHost {
             })
     }
 
-    fn retire_task_receiver(
-        &self,
-        descriptor: &TaskDescriptor,
-        retirement: novarocks_worker::TaskIngressRetirement,
-    ) -> Result<(), HostRejection> {
-        if retirement != novarocks_worker::TaskIngressRetirement::PreserveNormalClose {
-            if retirement == novarocks_worker::TaskIngressRetirement::PreserveFailureStop {
-                self.capabilities.stop_failed_task(descriptor);
-            }
-            let captured = self.capture_receiver_after_removal(descriptor)?;
-            dispose_receiver_capture(captured);
-            return Ok(());
-        }
-        let runtime = self.task_runtime(descriptor.identity()).ok_or_else(|| {
-            host_failure(RpcInboundCloseFailure::MissingRuntime(
-                descriptor.identity(),
-            ))
-        })?;
-        let closes = runtime
-            .normal_close_facts
-            .lock()
-            .expect("original terminal receiver facts")
-            .take()
-            .ok_or_else(|| {
-                internal_failure(BackendPreparationContractFailure::new(
-                    BackendPreparationReason::ReceiverCloseFactsMissing,
-                    "checked normal retirement has no original terminal close facts",
-                ))
-            })?;
-        let captured = self.capture_receiver_after_normal_close(descriptor, closes)?;
-        dispose_receiver_capture(captured);
-        Ok(())
-    }
-
     fn apply_domain(
         &self,
         descriptor: &TaskDescriptor,
@@ -2086,129 +1705,39 @@ impl Drop for SplitQueueRegistration<'_> {
 }
 
 #[derive(Debug)]
-enum RpcInboundCloseFailure {
-    InvalidStream(novarocks_execution_types::ExchangeFlowContractError),
-    MissingRuntime(TaskIdentity),
-    InvalidFacts(TaskIdentity),
-    StrictWithdrawn(novarocks_execution_types::ExchangeStreamIdentity),
-}
-impl fmt::Display for RpcInboundCloseFailure {
+struct RequiredInputNotConsumed(novarocks_execution_types::ExchangeStreamIdentity);
+impl fmt::Display for RequiredInputNotConsumed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidStream(source) => write!(f, "invalid frozen inbound stream: {source}"),
-            Self::MissingRuntime(task) => {
-                write!(f, "normal inbound retirement has no runtime for {task}")
-            }
-            Self::InvalidFacts(task) => write!(
-                f,
-                "receiver close facts do not cover the frozen streams for {task}"
-            ),
-            Self::StrictWithdrawn(stream) => {
-                write!(f, "required inbound stream was not consumed: {stream:?}")
-            }
-        }
+        write!(f, "required inbound stream was not consumed: {:?}", self.0)
     }
 }
-impl std::error::Error for RpcInboundCloseFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            Self::InvalidStream(source) => Some(source),
-            _ => None,
-        }
-    }
-}
-impl novarocks_execution_types::failure::FailureProjection for RpcInboundCloseFailure {
+impl std::error::Error for RequiredInputNotConsumed {}
+impl novarocks_execution_types::failure::FailureProjection for RequiredInputNotConsumed {
     fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
         use novarocks_execution_types::failure::*;
         FailureFact::new(
             FailureClass::Invariant,
-            FailureReason::new(
-                domain::RPC,
-                std::num::NonZeroU16::new(match self {
-                    Self::InvalidStream(_) => 701,
-                    Self::MissingRuntime(_) => 702,
-                    Self::StrictWithdrawn(_) => 703,
-                    Self::InvalidFacts(_) => 704,
-                })
-                .unwrap(),
-            ),
+            FailureReason::new(domain::RPC, std::num::NonZeroU16::new(703).unwrap()),
         )
     }
 }
 
-fn rpc_inbound_close_facts(
-    receiver: &dyn ExchangeReceiverPort,
-    descriptor: &TaskDescriptor,
-) -> Result<Vec<novarocks_execution_types::ExchangeStreamClose>, ExecutionFailure> {
-    use novarocks_execution_types::ExchangeStreamIdentity;
-    let mut closes = Vec::new();
-    for input in descriptor.topology().inbound() {
-        let streams = input
-            .sources()
-            .iter()
-            .map(|source| {
-                ExchangeStreamIdentity::try_new(*source, descriptor.identity(), input.node_id())
-                    .map_err(|source| {
-                        ExecutionFailure::from_domain(RpcInboundCloseFailure::InvalidStream(source))
-                    })
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut actual = receiver
-            .stream_close_facts(
-                novarocks_execution::runtime::task::io::ExchangeReceiverKey {
-                    task: descriptor.identity(),
-                    node_id: input.node_id().get(),
-                },
-                &streams,
-            )
-            .map_err(|cause| cause.into_execution())?;
-        actual.sort_unstable_by_key(|close| close.stream);
-        let mut expected = streams;
-        expected.sort_unstable();
-        if actual.len() != expected.len()
-            || actual
-                .iter()
-                .zip(&expected)
-                .any(|(close, expected)| close.stream != *expected)
-        {
-            return Err(ExecutionFailure::from_domain(
-                RpcInboundCloseFailure::InvalidFacts(descriptor.identity()),
-            ));
-        }
-        closes.extend(actual);
-    }
-    // Stream identity orders sources before destination nodes, so independently
-    // ordered input groups do not form the Worker's canonical complete record.
-    closes.sort_unstable_by_key(|close| close.stream);
-    Ok(closes)
-}
-
-fn validate_rpc_strict_inputs(
-    descriptor: &TaskDescriptor,
-    closes: &[novarocks_execution_types::ExchangeStreamClose],
+/// A Task that promised to read all of an input succeeds only after its source
+/// read every stream to the End.
+fn validate_strict_inputs(
+    endpoints: &[Arc<ExchangeReceiveEndpoint>],
 ) -> Result<(), ExecutionFailure> {
-    use novarocks_execution_types::{ExchangeCloseDisposition, ExchangeDeliveryRequirement};
-    let strict_nodes = descriptor
-        .topology()
-        .inbound()
-        .iter()
-        .filter(|input| input.delivery() == ExchangeDeliveryRequirement::MustDrain)
-        .map(|input| input.node_id())
-        .collect::<BTreeSet<_>>();
-    for close in closes
-        .iter()
-        .filter(|close| strict_nodes.contains(&close.stream.destination_node()))
-    {
-        if !matches!(close.disposition, ExchangeCloseDisposition::Consumed { .. }) {
+    for endpoint in endpoints {
+        if let Some(close) = endpoint.unconsumed_required_stream() {
             tracing::warn!(
-                task = %descriptor.identity(),
+                task = %endpoint.key().task,
                 stream = ?close.stream,
                 disposition = ?close.disposition,
                 "required inbound exchange stream was not consumed"
             );
-            return Err(ExecutionFailure::from_domain(
-                RpcInboundCloseFailure::StrictWithdrawn(close.stream),
-            ));
+            return Err(ExecutionFailure::from_domain(RequiredInputNotConsumed(
+                close.stream,
+            )));
         }
     }
     Ok(())
@@ -2392,7 +1921,6 @@ where
 #[derive(Clone, Copy, Debug)]
 #[repr(u16)]
 enum BackendPreparationReason {
-    MissingAssignment = 9600,
     MissingSink = 9601,
     UnknownSplitRead = 9602,
     WrongSplitCarrier = 9603,
@@ -2405,9 +1933,6 @@ enum BackendPreparationReason {
     TestControl = 9620,
     RootIndex = 9621,
     PreparationTaskMismatch = 9622,
-    ReceiverTaskInventoryPoisoned = 9623,
-    ReceiverRetirementInventoryPoisoned = 9624,
-    ReceiverCloseFactsMissing = 9625,
 
     PreparationPanicked = 9627,
 }
@@ -2528,6 +2053,7 @@ pub(super) mod ordinary_preparation_test_support;
 #[cfg(test)]
 pub(crate) mod tests {
     mod compiled_aggregate;
+    mod exchange_endpoint;
     #[cfg(novarocks_dev_controls)]
     pub(super) mod parallel_preparation;
     pub(in crate::worker_task_execution) mod receiver_probe;
@@ -2536,11 +2062,13 @@ pub(crate) mod tests {
     use super::{
         BackendPreparationContractFailure, BackendPreparationReason, CompositeTaskEventSink,
         EstablishedQueryOptions, PreparationStopGuard, ReceiverConstructionAborted,
-        TaskNodeExecutionFacts, WorkerTaskExecutionHost, internal_failure, rpc_inbound_close_facts,
-        validate_rpc_strict_inputs,
+        TaskNodeExecutionFacts, WorkerTaskExecutionHost, internal_failure, validate_strict_inputs,
     };
     use crate::established_query_options::query_options_fingerprint;
     use crate::worker_task_execution::CompiledPackageError;
+    use exchange_endpoint::{
+        first_endpoint, int64_payload, live_endpoints, receiver_unit_frame, register_receiver_unit,
+    };
 
     use std::collections::{BTreeMap, BTreeSet};
     use std::num::{NonZeroU32, NonZeroU64, NonZeroUsize};
@@ -2563,7 +2091,6 @@ pub(crate) mod tests {
     use novarocks_execution::runtime::query_options::QueryOptions;
     use novarocks_execution::runtime::task::io::{
         ExchangeDestinationKey, NoopTaskEventSink, TaskEvent, TaskEventSink, TaskProgress,
-        UnavailableExchangeReceiverPort,
     };
     use novarocks_execution::runtime::task::{
         ExecutionFailure, LocalTaskExecutionError, LocalTaskExecutionErrorKind,
@@ -2593,7 +2120,6 @@ pub(crate) mod tests {
     use novarocks_proto::{connector_read as connector_dto, novarocks as proto};
     use novarocks_resource_api::stop::StopSource;
     use novarocks_rpc_codec::FieldPath;
-    use novarocks_worker::{InboundFrameClaim, TaskInboundCapabilities};
     use prost::Message;
 
     use crate::query_resources::QueryResources;
@@ -3239,14 +2765,11 @@ pub(crate) mod tests {
     fn host(facts: Arc<StubNodeExecutionFacts>) -> WorkerTaskExecutionHost {
         let memory = facts.local_memory.clone();
         let runtime = test_execution_runtime(memory.clone());
-        let inbound_capabilities = TaskInboundCapabilities::new();
         WorkerTaskExecutionHost::new(
             Arc::new(compiled_package_host::interpreter()),
             QueryResources::new(memory.clone()),
             facts,
-            Arc::clone(&inbound_capabilities),
             Arc::new(crate::execution_test_support::UnusedTransport),
-            Arc::new(UnavailableExchangeReceiverPort),
             Arc::clone(&runtime),
             novarocks_worker::ScanStreamHost::new(
                 novarocks_worker::ScanPreparationConfig::default(),
@@ -3300,9 +2823,10 @@ pub(crate) mod tests {
                 .all(BTreeSet::is_empty),
             "a refused fixture cannot borrow any undeclared filter binding"
         );
-        assert!(
-            host.capabilities.is_empty(),
-            "a refused install publishes no ingress capability"
+        assert_eq!(
+            live_endpoints(&host.execution_runtime),
+            0,
+            "a refused install leaves no receive endpoint"
         );
     }
 
@@ -4341,796 +3865,6 @@ pub(crate) mod tests {
         );
     }
 
-    /// Observes the real registry and optionally refuses a late input binding.
-    struct RetirementPort {
-        inner: Arc<dyn novarocks_execution::runtime::task::io::ExchangeReceiverPort>,
-        removed: AtomicUsize,
-        cancelled: AtomicUsize,
-        expected_schema: Mutex<Option<novarocks_execution::exec::chunk::ChunkSchemaRef>>,
-        task_scope: Option<Mutex<Option<novarocks_memory::MemoryTrackingContext>>>,
-        bind_attempts: Option<AtomicUsize>,
-    }
-
-    impl novarocks_execution::runtime::task::io::ExchangeReceiverPort for RetirementPort {
-        fn register_with_close_observer(
-            &self,
-            registration: novarocks_execution::runtime::task::io::ExchangeReceiverRegistration,
-        ) -> Result<
-            novarocks_execution::runtime::exchange::ExchangeReceiverCloseObserver,
-            novarocks_execution::runtime::exchange::ExchangeFailure,
-        > {
-            let schema = registration.expected_chunk_schema.clone();
-            let original = self.inner.register_with_close_observer(registration)?;
-            *self.expected_schema.lock().unwrap() = Some(schema);
-            Ok(original)
-        }
-        fn close_observer(
-            &self,
-            key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
-        ) -> Result<
-            novarocks_execution::runtime::exchange::ExchangeReceiverCloseObserver,
-            novarocks_execution::runtime::exchange::ExchangeFailure,
-        > {
-            self.inner.close_observer(key)
-        }
-
-        fn register(
-            &self,
-            registration: novarocks_execution::runtime::task::io::ExchangeReceiverRegistration,
-        ) -> Result<(), novarocks_execution::runtime::exchange::ExchangeFailure> {
-            let schema = registration.expected_chunk_schema.clone();
-            self.inner.register(registration)?;
-            *self.expected_schema.lock().unwrap() = Some(schema);
-            Ok(())
-        }
-        fn bind_unit_receiver(
-            &self,
-            key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
-            streams: Vec<novarocks_execution_types::ExchangeStreamIdentity>,
-            control: Arc<novarocks_execution::runtime::runtime_state::RuntimeErrorState>,
-            max_bytes: u64,
-            observation: Option<novarocks_memory::lane::LaneShards>,
-        ) -> Result<(), novarocks_execution::runtime::exchange::ExchangeFailure> {
-            self.inner
-                .bind_unit_receiver(key, streams, control, max_bytes, observation)
-        }
-        fn bind_unit_receiver_with_memory(
-            &self,
-            key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
-            streams: Vec<novarocks_execution_types::ExchangeStreamIdentity>,
-            control: Arc<novarocks_execution::runtime::runtime_state::RuntimeErrorState>,
-            max_bytes: u64,
-            memory: novarocks_execution::runtime::query_memory::QueryMemoryBinding,
-            order: novarocks_execution_types::ExchangeInputOrder,
-        ) -> Result<(), novarocks_execution::runtime::exchange::ExchangeFailure> {
-            if let Some(scope) = &self.task_scope {
-                *scope.lock().unwrap() = Some(memory.memory_context().clone());
-            }
-            if let Some(count) = &self.bind_attempts
-                && count.fetch_add(1, Ordering::SeqCst) == 1
-            {
-                return Err(
-                    novarocks_execution::runtime::exchange::ExchangeFailure::Execution(
-                        novarocks_functions::KernelFailure::ResourceExhausted.into(),
-                    ),
-                );
-            }
-            self.inner
-                .bind_unit_receiver_with_memory(key, streams, control, max_bytes, memory, order)
-        }
-        fn register_unit_demand(
-            &self,
-            key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
-            entry: novarocks_execution::runtime::task::io::exchange_unit::ExchangeDemandEntry,
-        ) -> Result<
-            novarocks_execution::runtime::task::io::exchange_unit::ExchangeStreamObservation,
-            novarocks_execution_types::failure::FailureFact,
-        > {
-            self.inner.register_unit_demand(key, entry)
-        }
-        fn receive_unit(
-            &self,
-            key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
-            frame: novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame,
-        ) -> Result<
-            novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceipt,
-            novarocks_execution_types::failure::FailureFact,
-        > {
-            self.inner.receive_unit(key, frame)
-        }
-        fn unit_sender_states(
-            &self,
-            sender: novarocks_cluster_types::WorkerProcessId,
-            after: Option<novarocks_execution_types::ExchangeStreamIdentity>,
-            limit: usize,
-        ) -> Result<
-            Vec<novarocks_execution::runtime::task::io::exchange_unit::ExchangeStreamObservation>,
-            novarocks_execution_types::failure::FailureFact,
-        > {
-            self.inner.unit_sender_states(sender, after, limit)
-        }
-        fn set_unit_state_listener(
-            &self,
-            listener:Arc<dyn novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitStateListener>,
-        ) -> Result<(), novarocks_execution_types::failure::FailureFact> {
-            self.inner.set_unit_state_listener(listener)
-        }
-
-        fn cancel(&self, key: novarocks_execution::runtime::task::io::ExchangeReceiverKey) {
-            self.cancelled.fetch_add(1, Ordering::SeqCst);
-            self.inner.cancel(key);
-        }
-        fn cancel_failed(&self, key: novarocks_execution::runtime::task::io::ExchangeReceiverKey) {
-            self.cancelled.fetch_add(1, Ordering::SeqCst);
-            self.inner.cancel_failed(key);
-        }
-        fn remove(&self, key: novarocks_execution::runtime::task::io::ExchangeReceiverKey) {
-            self.removed.fetch_add(1, Ordering::SeqCst);
-            self.inner.remove(key);
-        }
-        fn cancel_task(&self, id: novarocks_execution_types::TaskIdentity) {
-            self.inner.cancel_task(id);
-        }
-        fn receiver_pin(
-            &self,
-            key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
-            expected: usize,
-        ) -> Result<
-            novarocks_execution::runtime::exchange::ExchangeReceiverPin,
-            novarocks_execution::runtime::exchange::ExchangeFailure,
-        > {
-            self.inner.receiver_pin(key, expected)
-        }
-        fn stream_close_facts(
-            &self,
-            key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
-            expected: &[novarocks_execution_types::ExchangeStreamIdentity],
-        ) -> Result<
-            Vec<novarocks_execution_types::ExchangeStreamClose>,
-            novarocks_execution::runtime::exchange::ExchangeFailure,
-        > {
-            self.inner.stream_close_facts(key, expected)
-        }
-
-        fn snapshot(
-            &self,
-            key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
-        ) -> Option<novarocks_execution::runtime::exchange::ExchangeReceiverSnapshot> {
-            self.inner.snapshot(key)
-        }
-    }
-
-    #[derive(Clone, Copy)]
-    enum ReceiverStop {
-        Success,
-        Release,
-        ReleaseThenAbort,
-        DuringActivationCallback,
-        Abort,
-        Rollback,
-    }
-
-    fn receiver_data_payload(port: &RetirementPort) -> Vec<u8> {
-        use arrow::array::Int64Array;
-        use arrow::datatypes::DataType;
-        use novarocks_execution::exec::chunk::Chunk;
-        use novarocks_scalar_types::ValueKind;
-        let schema = port
-            .expected_schema
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("actual registered declaration");
-        assert_eq!(
-            schema.slots().len(),
-            1,
-            "the original single-column receiver declaration"
-        );
-        let binding = schema.slots()[0].typed_binding();
-        assert_eq!(
-            binding.value_type().kind(),
-            &ValueKind::Scalar(DataType::Int64)
-        );
-        assert_eq!(binding.layout().data_type(), &DataType::Int64);
-        // These are declared Int64 rows, not inferred execution types.
-        // The same original frozen schema validates the actual source chunk.
-        let chunk =
-            Chunk::try_new_with_columns(schema, vec![Arc::new(Int64Array::from(vec![1]))]).unwrap();
-        assert_eq!(chunk.len(), 1);
-        let payload = encode_declared_exchange_unit(&chunk);
-        assert!(
-            !payload.is_empty(),
-            "DATA must enter the original prepared unit decoder"
-        );
-        payload
-    }
-
-    fn receiver_unit_frame(
-        stream: novarocks_execution_types::ExchangeStreamIdentity,
-        payload: Vec<u8>,
-        end: bool,
-    ) -> novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame {
-        novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame::test_single_unit(
-            stream, 1, 1, 0, bytes::Bytes::from(payload), end,
-        )
-    }
-    fn register_receiver_unit(
-        port: &dyn novarocks_execution::runtime::task::io::ExchangeReceiverPort,
-        key: novarocks_execution::runtime::task::io::ExchangeReceiverKey,
-        frame: &novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame,
-    ) {
-        use novarocks_execution::runtime::task::io::exchange_unit::ExchangeDemandEntry;
-        let first = frame.units.first().expect("one Unit").range;
-        port.register_unit_demand(
-            key,
-            ExchangeDemandEntry::test_backlog(
-                frame.stream,
-                first.sequence.get(),
-                first.start_offset,
-                first.wire_bytes,
-            ),
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn rpc_strict_input_validation_reads_actual_data_and_empty_end_consumption() {
-        use novarocks_execution::runtime::task::io::{
-            ExchangeReceiverKey, ExchangeReceiverPort, ExchangeReceiverRegistration,
-        };
-        use novarocks_execution_types::{
-            ExchangeCloseDisposition, ExchangeDeliveryRequirement, ExchangeInbound, ExchangeSource,
-            ExchangeStreamIdentity,
-        };
-        struct Control;
-        impl novarocks_scalar_types::PureCompileControl for Control {
-            fn checkpoint(
-                &self,
-                _: novarocks_scalar_types::CompilePhase,
-                _: u32,
-            ) -> Result<(), novarocks_scalar_types::CompileControlError> {
-                Ok(())
-            }
-        }
-        for data in [false, true] {
-            let execution =
-                test_execution_runtime(crate::execution_test_support::test_local_memory());
-            let port = Arc::new(
-                novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort::new(
-                    execution,
-                ),
-            );
-            let task = identity(84090 + i64::from(data), 2, 1);
-
-            // Node order deliberately opposes source order. Per-node sorting
-            // alone cannot satisfy the Worker's complete-stream contract.
-            let inputs = [(73, 3), (74, 1)].map(|(node, stage)| {
-                (
-                    FragmentNodeId::new(node),
-                    ExchangeSource::new(identity(84090 + i64::from(data), stage, 1), 0),
-                )
-            });
-            let topology = ExchangeTopology::try_new(
-                Vec::new(),
-                inputs
-                    .iter()
-                    .map(|(node, source)| {
-                        ExchangeInbound::try_new(
-                            *node,
-                            vec![*source],
-                            ExchangeDeliveryRequirement::MustDrain,
-                        )
-                        .unwrap()
-                    })
-                    .collect(),
-            )
-            .unwrap();
-            let descriptor = descriptor_with(task, 1, topology);
-            let tracker = novarocks_execution::runtime::layout_probe::LayoutProbe::new(
-                "strict input close fixture",
-            );
-            let factory = novarocks_execution::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-                novarocks_execution::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-                tracker, Arc::new(novarocks_execution::runtime::runtime_state::RuntimeErrorState::default()),
-            ).unwrap();
-            let ty = novarocks_scalar_types::FunctionValueType::new(
-                arrow::datatypes::DataType::Int64,
-                false,
-            );
-            let declaration = novarocks_local_program::StaticLayout::try_new_typed_for_compile(
-                Arc::new(arrow::datatypes::Schema::new(vec![
-                    arrow::datatypes::Field::new("v", arrow::datatypes::DataType::Int64, false),
-                ])),
-                Arc::from([novarocks_local_program::SlotId::new(1)]),
-                vec![(ty.typed_binding().clone(), None)],
-                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-                |_| Ok(()),
-                &Control,
-            )
-            .unwrap();
-            let schema = factory.create_compiled_chunk_schema(&declaration).unwrap();
-            let preparation = super::super::tests::node_fixture::RpcNodePreparation::new(task);
-            let control = Arc::new(
-                novarocks_execution::runtime::runtime_state::RuntimeErrorState::for_task(
-                    preparation.execution_control(),
-                ),
-            );
-            for (node, source) in &inputs {
-                let key = ExchangeReceiverKey {
-                    task,
-                    node_id: node.get(),
-                };
-                port.register(ExchangeReceiverRegistration {
-                    key,
-                    expected_senders: 1,
-                    wire_chunk_schema: schema.clone(),
-                    expected_chunk_schema: schema.clone(),
-                    column_binding:
-                        novarocks_execution::runtime::exchange::ExchangeColumnBinding::Positional,
-                    creation_factory: factory.clone(),
-                })
-                .unwrap();
-                let stream = ExchangeStreamIdentity::try_new(*source, task, *node).unwrap();
-                let payload = if data {
-                    let chunk = novarocks_execution::exec::chunk::Chunk::try_new_with_columns(
-                        schema.clone(),
-                        vec![Arc::new(arrow::array::Int64Array::from(vec![7]))],
-                    )
-                    .unwrap();
-                    encode_declared_exchange_unit(&chunk)
-                } else {
-                    Vec::new()
-                };
-                port.bind_unit_receiver(
-                    key,
-                    vec![stream],
-                    Arc::clone(&control),
-                    novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
-                        as u64,
-                    None,
-                )
-                .unwrap();
-                if payload.is_empty() {
-                    port.register_unit_demand(key, novarocks_execution::runtime::task::io::exchange_unit::ExchangeDemandEntry::test_end(stream, 1, 0)).unwrap();
-                } else {
-                    let frame = receiver_unit_frame(stream, payload, true);
-                    register_receiver_unit(port.as_ref(), key, &frame);
-                    port.receive_unit(key, frame).unwrap();
-                }
-            }
-            for (node, _) in &inputs {
-                let key = ExchangeReceiverKey {
-                    task,
-                    node_id: node.get(),
-                };
-                let closes = rpc_inbound_close_facts(port.as_ref(), &descriptor).unwrap();
-                assert!(
-                    closes
-                        .iter()
-                        .any(|close| close.disposition == ExchangeCloseDisposition::Withdrawn)
-                );
-                assert!(validate_rpc_strict_inputs(&descriptor, &closes).is_err());
-                let receiver = port.receiver_pin(key, 1).unwrap();
-                assert!(receiver.has_output_or_finished(1));
-                assert!(
-                    validate_rpc_strict_inputs(
-                        &descriptor,
-                        &rpc_inbound_close_facts(port.as_ref(), &descriptor).unwrap()
-                    )
-                    .is_err(),
-                    "readiness cannot author consumption"
-                );
-                if data {
-                    assert!(
-                        receiver.complete_input_consumption(1).is_err(),
-                        "unread DATA+End cannot be consumed"
-                    );
-                    assert!(matches!(
-                        receiver.consume_unit_for_fixture(1).unwrap(),
-                        Some(novarocks_execution::runtime::exchange::ExchangePopResult::Chunk(_))
-                    ));
-                }
-                assert!(matches!(
-                    receiver.consume_unit_for_fixture(1).unwrap(),
-                    Some(novarocks_execution::runtime::exchange::ExchangePopResult::Finished(_))
-                ));
-                receiver.complete_input_consumption(1).unwrap();
-            }
-            let closes = rpc_inbound_close_facts(port.as_ref(), &descriptor).unwrap();
-            assert_eq!(closes.len(), inputs.len());
-            assert!(closes.iter().all(|close| matches!(
-                close.disposition,
-                ExchangeCloseDisposition::Consumed { .. }
-            )));
-            validate_rpc_strict_inputs(&descriptor, &closes).unwrap();
-            novarocks_worker::TaskInboundCapabilities::validate_normal_close_facts(
-                &descriptor,
-                &closes,
-            )
-            .expect("actual multi-input facts must satisfy the original Worker contract");
-            let key = ExchangeReceiverKey {
-                task,
-                node_id: inputs[0].0.get(),
-            };
-            port.remove(key);
-            assert!(
-                rpc_inbound_close_facts(port.as_ref(), &descriptor).is_err(),
-                "missing receiver cannot imply Consumed"
-            );
-        }
-    }
-
-    fn receiver_retirement_case(
-        mut rpc_host: WorkerTaskExecutionHost,
-        descriptor: TaskDescriptor,
-        input: TaskCreationInput,
-        stop: ReceiverStop,
-        nonempty_data: bool,
-    ) {
-        use super::super::tests::node_fixture::{
-            RpcNodeFixture, await_original, factory_from_host,
-        };
-        use novarocks_execution::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverPort};
-        let port = Arc::new(RetirementPort {
-            inner: Arc::new(novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort::new(rpc_host.execution_runtime.clone())),
-            removed: AtomicUsize::new(0), cancelled: AtomicUsize::new(0), expected_schema: Mutex::new(None),
-            task_scope: None,
-            bind_attempts: None,
-        });
-        rpc_host.exchange_receiver_port = port.clone();
-        let host = Arc::new(CountingHost::from_rpc_host(rpc_host));
-        let node_execution = descriptor.node_execution();
-        // A held activation callback occupies this NodeExecution's original
-        // serialized lifecycle group. Close must wait for its true return;
-        // another worker cannot bypass that same-group ordering.
-        let node = RpcNodeFixture::start(
-            node_execution.worker_process_id(),
-            factory_from_host(Arc::new(AcceptingNodeExecutionHost {
-                queries: host.inner.queries.clone(),
-                facts: host.inner.node_execution_facts.clone(),
-            })),
-            host.clone(),
-            1,
-        );
-        node.establish(node_execution);
-        let (started, reached_retirement) = std::sync::mpsc::sync_channel(1);
-        let gate = Arc::new(CallbackGate {
-            open: Mutex::new(false),
-            changed: std::sync::Condvar::new(),
-            started: Mutex::new(Some(started)),
-        });
-        let retirement_pause = CallbackPause(gate.clone());
-        if matches!(stop, ReceiverStop::Rollback) {
-            host.reject_submit.store(true, Ordering::Release);
-            *host.remove_pause.lock().unwrap() = Some(gate);
-        } else {
-            *host.retire_pause.lock().unwrap() = Some(gate);
-        }
-        let (activation_started, activation_entered) = std::sync::mpsc::sync_channel(1);
-        let commit_gate = matches!(stop, ReceiverStop::DuringActivationCallback).then(|| {
-            let gate = Arc::new(CallbackGate {
-                open: Mutex::new(false),
-                changed: std::sync::Condvar::new(),
-                started: Mutex::new(Some(activation_started)),
-            });
-            *host.commit_pause.lock().unwrap() = Some(gate.clone());
-            CallbackPause(gate)
-        });
-        let request = CreateTask::new(
-            novarocks_execution_types::testkit::task_operation_id(),
-            descriptor.clone(),
-        );
-        let accepted = node.create(request, input);
-        assert!(matches!(
-            accepted.reply(),
-            novarocks_worker::WorkerCreateReply::NodeExecution(
-                novarocks_worker::WorkerNodeExecutionReplyBody::Create {
-                    outcome: OperationOutcome::Accepted,
-                    ..
-                }
-            )
-        ));
-        drop(accepted);
-        let until = std::time::Instant::now() + Duration::from_secs(5);
-        let reporter = loop {
-            if let Some(view) = host
-                .reads
-                .lock()
-                .unwrap()
-                .get(&descriptor.identity())
-                .cloned()
-            {
-                break view;
-            }
-            assert!(
-                std::time::Instant::now() < until,
-                "original backend submit was not reached"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        };
-        if !matches!(stop, ReceiverStop::Rollback) {
-            while !reporter.current().unwrap().installed() {
-                assert!(
-                    std::time::Instant::now() < until,
-                    "original Installed publication did not commit"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-        if matches!(stop, ReceiverStop::DuringActivationCallback) {
-            activation_entered
-                .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
-                .expect("the original activation callback actually entered its gate");
-            assert_eq!(
-                reporter.current().unwrap().state(),
-                TaskState::Running,
-                "the writer commits Running before it permits activation"
-            );
-            assert!(
-                !reporter.convergence().unwrap().actual_stopped(),
-                "a dormant prepared kernel is not an actual stop receipt"
-            );
-        }
-        let runtime_alias = host
-            .inner
-            .task_runtime(descriptor.identity())
-            .expect("the original receiver runtime remains held before retirement");
-        let inbound = &descriptor.topology().inbound()[0];
-        let source = inbound.sources()[0];
-        let key = ExchangeReceiverKey {
-            task: descriptor.identity(),
-            node_id: inbound.node_id().get(),
-        };
-        assert!(port.snapshot(key).is_some());
-        let stream = novarocks_execution_types::ExchangeStreamIdentity::try_new(
-            source,
-            descriptor.identity(),
-            inbound.node_id(),
-        )
-        .unwrap();
-        let deliver = |unit: novarocks_execution::runtime::task::io::exchange_unit::ExchangeUnitReceiverFrame| {
-            register_receiver_unit(port.as_ref(), key, &unit);
-            host.inner.capabilities.with_claimed_stream(unit.stream, |_| {
-                host.inner.execution_runtime.exchange_registry().receive_unit(
-                    key,
-                    unit,
-                )
-            })
-        };
-        let payload = nonempty_data.then(|| receiver_data_payload(&port));
-        let held_delivery = if matches!(stop, ReceiverStop::Abort) && payload.is_some() {
-            let (entered, claimed) = std::sync::mpsc::sync_channel(1);
-            let (resume, wait_for_retirement) = std::sync::mpsc::sync_channel(1);
-            let execution_control = host.controls.lock().unwrap()[&descriptor.identity()]
-                .in_phase(novarocks_execution_types::TaskFailurePhase::Execution);
-            let capabilities = host.inner.capabilities.clone();
-            let delivery = std::thread::spawn(move || {
-                capabilities.with_claimed_stream(stream, |_| {
-                    entered.send(()).unwrap();
-                    wait_for_retirement.recv().unwrap();
-                    let saw_original_stop =
-                        execution_control.is_stopped() && execution_control.accepted().is_some();
-                    if saw_original_stop {
-                        execution_control.report_failure(ExecutionFailure::from_domain(
-                            ReceiverConstructionAborted(AbortCause::QueryFailed),
-                        ));
-                    }
-                    Ok::<_, ()>(saw_original_stop)
-                })
-            });
-            claimed
-                .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
-                .expect("the original delivery claimed the receiver before abort");
-            Some((resume, delivery))
-        } else {
-            None
-        };
-        let control = node.control.clone();
-        let deadline = node.deadline();
-        let (control_started, control_polled) = std::sync::mpsc::sync_channel(1);
-        let control_reply = if matches!(stop, ReceiverStop::Success) {
-            if let Some(payload) = &payload {
-                let delivered = deliver(receiver_unit_frame(stream, payload.clone(), false));
-                assert!(matches!(delivered, Ok(Ok(_))));
-            }
-            port.register_unit_demand(
-                key,
-                novarocks_execution::runtime::task::io::exchange_unit::ExchangeDemandEntry::test_end(
-                    stream,
-                    if payload.is_some() { 2 } else { 1 },
-                    payload.as_ref().map_or(0, |data| data.len() as u64),
-                ),
-            ).expect("actual exact sender End");
-            None
-        } else if matches!(stop, ReceiverStop::Rollback) {
-            None
-        } else {
-            Some(std::thread::spawn(move || {
-                let mut request = Box::pin(async move {
-                    match stop {
-                        ReceiverStop::Abort => control
-                            .abort(
-                                novarocks_execution_types::AbortNodeExecution::new(
-                                    novarocks_execution_types::testkit::task_operation_id(),
-                                    node_execution,
-                                    AbortCause::QueryFailed,
-                                ),
-                                deadline,
-                            )
-                            .await
-                            .map(drop),
-                        _ => control
-                            .release(
-                                ReleaseNodeExecution::new(
-                                    novarocks_execution_types::testkit::task_operation_id(),
-                                    node_execution,
-                                ),
-                                deadline,
-                            )
-                            .await
-                            .map(drop),
-                    }
-                });
-                let mut started = Some(control_started);
-                await_original(std::future::poll_fn(move |cx| {
-                    let result = std::future::Future::poll(request.as_mut(), cx);
-                    if let Some(started) = started.take() {
-                        let _ = started.send(());
-                    }
-                    result
-                }))
-            }))
-        };
-        if let Some(commit_gate) = commit_gate {
-            control_polled
-                .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
-                .expect("the original Release future was actually polled");
-            // Close shares the original group with this active callback. Its
-            // actual return must precede the cancellation publication.
-            drop(commit_gate);
-            while !reporter.current().unwrap().state().is_cancellation() {
-                assert!(
-                    std::time::Instant::now() < until,
-                    "original cancellation was not published after the activation callback returned"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
-        }
-        reached_retirement
-            .recv_timeout(until.saturating_duration_since(std::time::Instant::now()))
-            .expect("the original physical retirement callback");
-        assert_eq!(port.removed.load(Ordering::SeqCst), 0);
-        assert_eq!(port.cancelled.load(Ordering::SeqCst), 0);
-        assert!(
-            port.snapshot(key).is_some(),
-            "actual runtime stop does not retire ingress"
-        );
-        if matches!(stop, ReceiverStop::Release)
-            && let Some(payload) = &payload
-        {
-            let delivered = deliver(receiver_unit_frame(stream, payload.clone(), false));
-            assert!(
-                matches!(delivered, Ok(Ok(_))),
-                "DemandDriven normal withdrawal preserves the actual authorized DATA path until physical retirement: {delivered:?}"
-            );
-        }
-        let delivery_observation = held_delivery.map(|(resume, delivery)| {
-            // The checked retirement callback has started. The admitted
-            // delivery still holds its original receiver read gate here.
-            resume.send(()).unwrap();
-            delivery.join().unwrap()
-        });
-        drop(retirement_pause);
-        if let Some(reply) = control_reply {
-            reply
-                .join()
-                .expect("original control waiter")
-                .expect("original control delivery");
-        }
-        if matches!(stop, ReceiverStop::ReleaseThenAbort) {
-            while port.snapshot(key).is_some() {
-                assert!(
-                    std::time::Instant::now() < until,
-                    "normal receiver retirement must precede the subsequent Abort"
-                );
-                std::thread::sleep(Duration::from_millis(1));
-            }
-            let reply = await_original(node.control.abort(
-                novarocks_execution_types::AbortNodeExecution::new(
-                    novarocks_execution_types::testkit::task_operation_id(),
-                    node_execution,
-                    AbortCause::QueryFailed,
-                ),
-                node.deadline(),
-            ))
-            .unwrap();
-            let novarocks_worker::WorkerCloseDelivery::Hosted(delivery) = reply else {
-                panic!("original host retained")
-            };
-            assert!(
-                matches!(delivery.body(),novarocks_worker::WorkerNodeExecutionReplyBody::NodeExecution(ack) if ack.outcome==OperationOutcome::NodeExecutionTerminalReceipt && ack.receipt.termination_cause().is_none())
-            );
-            assert!(!host.node_execution_abort_returned.load(Ordering::Acquire));
-        }
-        let until = std::time::Instant::now() + Duration::from_secs(5);
-        while port.snapshot(key).is_some() {
-            assert!(
-                std::time::Instant::now() < until,
-                "original receiver was not physically removed"
-            );
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        assert!(
-            runtime_alias.exchange_retirement.lock().unwrap().is_none(),
-            "retirement must not wait for TaskRuntime's last Arc"
-        );
-        let normal = matches!(
-            stop,
-            ReceiverStop::Success
-                | ReceiverStop::Release
-                | ReceiverStop::ReleaseThenAbort
-                | ReceiverStop::DuringActivationCallback
-        );
-        if !matches!(stop, ReceiverStop::Rollback) {
-            assert_eq!(
-                *host.retired_mode.lock().unwrap(),
-                Some(if normal {
-                    novarocks_worker::TaskIngressRetirement::PreserveNormalClose
-                } else {
-                    novarocks_worker::TaskIngressRetirement::Remove
-                })
-            );
-        }
-        let claim = host.inner.capabilities.claim_stream(stream).unwrap_err();
-        if normal {
-            assert!(matches!(claim, InboundFrameClaim::NormallyClosed(_)));
-        } else if matches!(stop, ReceiverStop::Abort) {
-            assert_eq!(claim, InboundFrameClaim::FailureStopped { sender_count: 1 });
-        } else {
-            assert_eq!(claim, InboundFrameClaim::NotHeld);
-        }
-        if normal {
-            assert!(
-                matches!(
-                    host.inner
-                        .capabilities
-                        .claim_stream(
-                            novarocks_execution_types::ExchangeStreamIdentity::try_new(
-                                ExchangeSource::new(
-                                    TaskIdentity::new(
-                                        source.task().query_execution_id(),
-                                        source.task().stage_id(),
-                                        source.task().task_id(),
-                                        novarocks_cluster_types::testkit::worker_process_id()
-                                    ),
-                                    source.sender_ordinal()
-                                ),
-                                descriptor.identity(),
-                                inbound.node_id()
-                            )
-                            .unwrap()
-                        )
-                        .unwrap_err(),
-                    InboundFrameClaim::Refused(_)
-                ),
-                "normal retention never authorizes a foreign sender identity"
-            );
-        }
-        assert_eq!(
-            port.removed.load(Ordering::SeqCst) + port.cancelled.load(Ordering::SeqCst),
-            1,
-            "one original registration exits exactly once"
-        );
-        if let Some(delivered) = delivery_observation {
-            assert!(
-                matches!(delivered, Ok(Ok(true))),
-                "an already-claimed delivery must still see the original stop during retirement"
-            );
-        }
-        drop(runtime_alias);
-        drop(node);
-    }
-
     // -------------------------------------------------- operator statistics
 
     /// Records every event it is handed, so a fan-out can be observed.
@@ -5263,7 +3997,6 @@ pub(crate) mod tests {
         retire_pause: Mutex<Option<Arc<CallbackGate>>>,
         remove_pause: Mutex<Option<Arc<CallbackGate>>>,
         retired_mode: Mutex<Option<novarocks_worker::TaskIngressRetirement>>,
-        node_execution_abort_returned: AtomicBool,
     }
 
     impl CountingHost {
@@ -5279,7 +4012,6 @@ pub(crate) mod tests {
                 retire_pause: Mutex::new(None),
                 remove_pause: Mutex::new(None),
                 retired_mode: Mutex::new(None),
-                node_execution_abort_returned: AtomicBool::new(false),
             }
         }
     }
@@ -5343,35 +4075,16 @@ pub(crate) mod tests {
         ) -> novarocks_worker::ExecutionOutcome {
             self.inner.retire_execution(stopped)
         }
-        fn retire_receiver(
-            &self,
-            mode: novarocks_worker::TaskIngressRetirement,
-        ) -> Result<(), HostRejection> {
+        fn retire_receiver(&self, mode: novarocks_worker::TaskIngressRetirement) {
             *self.owner.retired_mode.lock().unwrap() = Some(mode);
             if let Some(gate) = self.owner.retire_pause.lock().unwrap().clone() {
                 wait_callback_gate(&gate);
             }
-            self.inner.retire_receiver(mode)
+            self.inner.retire_receiver(mode);
         }
     }
 
     impl TaskPreparer for CountingHost {
-        fn abort_node_execution_admission(&self, node_execution: NodeExecutionRef) {
-            self.inner.abort_node_execution_admission(node_execution);
-            self.node_execution_abort_returned
-                .store(true, Ordering::Release);
-        }
-        fn retains_normal_close(&self, node_execution: NodeExecutionRef) -> bool {
-            self.inner.retains_normal_close(node_execution)
-        }
-        fn close_node_execution_admission(&self, node_execution: NodeExecutionRef) {
-            self.inner.close_node_execution_admission(node_execution);
-        }
-
-        fn forget_node_execution_admission(&self, node_execution: NodeExecutionRef) {
-            self.inner.forget_node_execution_admission(node_execution);
-        }
-
         fn prepare(
             self: Arc<Self>,
             work: novarocks_worker::PreparationWork,
@@ -6363,7 +5076,7 @@ pub(crate) mod tests {
             interpreter_with_functions(crate::test_catalogue::row_number())
         }
 
-        fn compiled_host(facts: Arc<StubNodeExecutionFacts>) -> WorkerTaskExecutionHost {
+        pub(super) fn compiled_host(facts: Arc<StubNodeExecutionFacts>) -> WorkerTaskExecutionHost {
             host(facts).with_compiled_package_compiler(Arc::new(interpreter()))
         }
 
@@ -6756,7 +5469,7 @@ pub(crate) mod tests {
             sql_fragment(sql, window, false)
         }
 
-        fn sql_fragment(sql: &str, window: bool, receive: bool) -> (Vec<u8>, u32) {
+        pub(super) fn sql_fragment(sql: &str, window: bool, receive: bool) -> (Vec<u8>, u32) {
             let functions = if window {
                 crate::test_catalogue::row_number()
             } else {
@@ -6894,7 +5607,7 @@ pub(crate) mod tests {
             )
         }
 
-        fn package_carrier(package: &[u8]) -> FrozenBytes {
+        pub(super) fn package_carrier(package: &[u8]) -> FrozenBytes {
             FrozenBytes::freeze(bytes::Bytes::copy_from_slice(package))
         }
 
@@ -6936,84 +5649,6 @@ pub(crate) mod tests {
                 NonZeroUsize::new(1).expect("nonzero dop"),
                 topology,
             )
-        }
-
-        // Normative regression: a normal stop does not revoke a sender's
-        // already-authorized DATA path. The old empty-EOS coverage remains.
-        #[test]
-        fn compiled_receiver_nonempty_data_remains_authorized_after_normal_release() {
-            let (package, receiver) = sql_fragment("SELECT CAST(1 AS BIGINT)", false, true);
-            for (ordinal, stop) in [ReceiverStop::Success, ReceiverStop::Release]
-                .into_iter()
-                .enumerate()
-            {
-                let host = compiled_host(Arc::new(StubNodeExecutionFacts::default()));
-                let query = 83_300 + ordinal as i64;
-                let descriptor = TaskDescriptor::new(
-                    identity(query, 1, 1),
-                    novarocks_cluster_types::testkit::coordinator_process_id(),
-                    NonZeroUsize::new(1).unwrap(),
-                    inbound_topology(
-                        FragmentNodeId::new(receiver as i32),
-                        vec![ExchangeSource::new(identity(query, 2, 1), 0)],
-                    ),
-                );
-                let input = TaskCreationInput::new(package_carrier(&package));
-                receiver_retirement_case(host, descriptor, input, stop, true);
-            }
-        }
-
-        #[test]
-        fn compiled_receiver_nonempty_data_stops_on_true_abort() {
-            let (package, receiver) = sql_fragment("SELECT CAST(1 AS BIGINT)", false, true);
-            for (ordinal, stop) in [ReceiverStop::Abort, ReceiverStop::ReleaseThenAbort]
-                .into_iter()
-                .enumerate()
-            {
-                let host = compiled_host(Arc::new(StubNodeExecutionFacts::default()));
-                let query = 83_600 + ordinal as i64;
-                let descriptor = TaskDescriptor::new(
-                    identity(query, 1, 1),
-                    novarocks_cluster_types::testkit::coordinator_process_id(),
-                    NonZeroUsize::new(1).unwrap(),
-                    inbound_topology(
-                        FragmentNodeId::new(receiver as i32),
-                        vec![ExchangeSource::new(identity(query, 2, 1), 0)],
-                    ),
-                );
-                let input = TaskCreationInput::new(package_carrier(&package));
-                receiver_retirement_case(host, descriptor, input, stop, true);
-            }
-        }
-
-        #[test]
-        fn compiled_receiver_retirement_waits_for_the_original_inbound_gate() {
-            for (ordinal, stop) in [
-                ReceiverStop::Success,
-                ReceiverStop::Release,
-                ReceiverStop::DuringActivationCallback,
-                ReceiverStop::Abort,
-                ReceiverStop::Rollback,
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let (package, receiver) = sql_fragment("SELECT 1", false, true);
-                let facts = Arc::new(StubNodeExecutionFacts::default());
-                let host = compiled_host(facts);
-                let query = 83_200 + ordinal as i64;
-                let descriptor = TaskDescriptor::new(
-                    identity(query, 1, 1),
-                    novarocks_cluster_types::testkit::coordinator_process_id(),
-                    NonZeroUsize::new(1).unwrap(),
-                    inbound_topology(
-                        FragmentNodeId::new(receiver as i32),
-                        vec![ExchangeSource::new(identity(query, 2, 1), 0)],
-                    ),
-                );
-                let input = TaskCreationInput::new(package_carrier(&package));
-                receiver_retirement_case(host, descriptor, input, stop, false);
-            }
         }
 
         // The FE's own producer package is received, compiled and prepared
@@ -7635,14 +6270,11 @@ pub(crate) mod tests {
         fn scan_host(facts: Arc<ScanNodeExecutionFacts>) -> WorkerTaskExecutionHost {
             let memory = facts.0.local_memory.clone();
             let runtime = test_execution_runtime(memory.clone());
-            let inbound_capabilities = TaskInboundCapabilities::new();
             WorkerTaskExecutionHost::new(
                 Arc::new(interpreter()),
                 QueryResources::new(memory.clone()),
                 facts,
-                Arc::clone(&inbound_capabilities),
                 Arc::new(crate::execution_test_support::UnusedTransport),
-                Arc::new(UnavailableExchangeReceiverPort),
                 Arc::clone(&runtime),
                 novarocks_worker::ScanStreamHost::new(
                     novarocks_worker::ScanPreparationConfig::default(),
@@ -8113,14 +6745,11 @@ pub(crate) mod tests {
         fn writer_host(facts: Arc<WriteNodeExecutionFacts>) -> WorkerTaskExecutionHost {
             let memory = facts.stub.local_memory.clone();
             let runtime = test_execution_runtime(memory.clone());
-            let inbound_capabilities = TaskInboundCapabilities::new();
             WorkerTaskExecutionHost::new(
                 Arc::new(interpreter()),
                 QueryResources::new(memory.clone()),
                 facts,
-                Arc::clone(&inbound_capabilities),
                 Arc::new(crate::execution_test_support::UnusedTransport),
-                Arc::new(UnavailableExchangeReceiverPort),
                 Arc::clone(&runtime),
                 novarocks_worker::ScanStreamHost::new(
                     novarocks_worker::ScanPreparationConfig::default(),

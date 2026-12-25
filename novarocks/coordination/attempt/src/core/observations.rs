@@ -75,10 +75,8 @@ impl Core {
         let root = self.execution.root_seal_facts(false);
         for ex in losses {
             let p = ex.node_execution;
-            let needs_control = self
-                .execution
-                .result_terminal_control_recovery_deadline()
-                .is_some()
+            let needs_control = root.terminal_control_required
+                && root.failure != FailureReadiness::Authoritative
                 && p.worker_process_id()
                     == self.execution.graph().root_identity().worker_process_id();
             if !needs_control

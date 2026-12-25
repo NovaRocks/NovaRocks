@@ -21,7 +21,7 @@ use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures};
 use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
-use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureReason, domain};
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_proto::{novarocks as proto, result as result_proto};
 use prost::Message;
 use serde::Deserialize;
@@ -44,25 +44,12 @@ struct RefusalManifest {
     path: String,
     cases: Vec<RefusalCase>,
     health: HealthQuery,
-    identity_refusal: IdentityRefusalFreeze,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct IdentityRefusalFreeze {
-    class: String,
-    domain: u16,
-    reason: u16,
-    evidence: String,
-    safe_detail: String,
-    ack_receipt: bool,
-    resource_facts: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, serde::Serialize, Eq, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 enum RefusalResponseContract {
-    TypedIdentityRefusal,
+    AnsweringProcessStatus,
     MalformedNoBody,
 }
 
@@ -135,10 +122,10 @@ fn refusal_request(
 }
 
 // This independent response oracle does not call the Root response decoder.
-// Transport status alone cannot prove the owning channel's typed refusal.
+// The status code alone cannot show which process answered.
 fn assert_root_refusal_response(
     case: &RefusalCase,
-    request: &proto::FetchRootResultRequest,
+    answering: WorkerProcessId,
     response: &super::rpc_trust::GrpcProbe,
 ) -> Result<()> {
     ensure!(
@@ -160,51 +147,19 @@ fn assert_root_refusal_response(
                 "malformed request must return grpc3 without a business response"
             );
         }
-        RefusalResponseContract::TypedIdentityRefusal => {
+        RefusalResponseContract::AnsweringProcessStatus => {
             ensure!(
-                case.grpc_status == 0,
-                "a legal request uses its typed owner refusal"
+                case.grpc_status == 9 && body.is_empty(),
+                "a read for another process must return grpc9 without a business response"
             );
+            let details = response
+                .grpc_details
+                .as_deref()
+                .context("the refusal does not name the answering process")?;
+            let named = proto::WorkerProcessId::decode(details)?;
             ensure!(
-                body.len() >= 5 && body[0] == 0,
-                "root refusal requires one complete uncompressed gRPC frame"
-            );
-            let length = u32::from_be_bytes(body[1..5].try_into()?) as usize;
-            ensure!(
-                body[5..].len() == length,
-                "root refusal has a truncated or additional frame"
-            );
-            let decoded = proto::FetchRootResultResponse::decode(&body[5..])?;
-            ensure!(
-                decoded.root_task == request.root_task
-                    && decoded.profile_id == request.profile_id
-                    && decoded.output_kind == request.output_kind,
-                "typed refusal changed the original exact root/profile/purpose binding"
-            );
-            let Some(proto::fetch_root_result_response::Result::Refused(refused)) = decoded.result
-            else {
-                anyhow::bail!(
-                    "legal foreign-root request must return Refused, without a reply/ACK or deferral"
-                );
-            };
-            let fact = novarocks_rpc_codec::status::decode_failure_fact(
-                refused
-                    .fact
-                    .as_ref()
-                    .context("typed root refusal omitted its domain fact")?,
-                novarocks_rpc_codec::FieldPath::root("independent_root_refusal").field("fact"),
-            )?;
-            let expected = FailureFact::new(
-                FailureClass::Data,
-                FailureReason::new(domain::WORKER, std::num::NonZeroU16::new(43).unwrap()),
-            );
-            ensure!(
-                fact == expected,
-                "owning channel identity refusal lost its exact originating fact or invented resources: {fact:?}"
-            );
-            ensure!(
-                refused.safe_detail == "root read was refused by its owning channel",
-                "owning channel refusal changed its fixed safe description"
+                named.value == answering.to_bytes(),
+                "the refusal names another process than the one that answered"
             );
         }
     }
@@ -236,10 +191,10 @@ impl Scenario for RootReadRefusal {
             "root refusal requires 1FE+3BE"
         );
         let manifest: RefusalManifest = serde_json::from_str(include_str!(
-            "../../fixtures/trc-3/root-read-refusal-v3.json"
+            "../../fixtures/trc-3/root-read-refusal-v4.json"
         ))?;
         ensure!(
-            manifest.schema_version == 3
+            manifest.schema_version == 4
                 && manifest.health.expected_value == 5050
                 && manifest.topology == "1FE+3BE"
                 && !manifest.scope.is_empty()
@@ -248,23 +203,17 @@ impl Scenario for RootReadRefusal {
                     .cases
                     .iter()
                     .filter(|case| case.response_contract
-                        == RefusalResponseContract::TypedIdentityRefusal)
+                        == RefusalResponseContract::AnsweringProcessStatus)
                     .count()
                     == 1
-                && manifest.identity_refusal.class == "Data"
-                && manifest.identity_refusal.domain == domain::WORKER.get()
-                && manifest.identity_refusal.reason == 43
-                && manifest.identity_refusal.evidence == "Originating"
-                && manifest.identity_refusal.safe_detail
-                    == "root read was refused by its owning channel"
-                && !manifest.identity_refusal.ack_receipt
-                && !manifest.identity_refusal.resource_facts
                 && manifest.path == "/novarocks.WorkerService/FetchRootResult",
             "unsupported root refusal manifest"
         );
         let epoch = Instant::now();
         await_idle(context, "root-refusal", "before", epoch)?;
         let root_task = foreign_root_task();
+        // The probe below always addresses the first worker.
+        let answering = context.handle().worker_process_id(0)?;
         let mut observations = Vec::new();
         for case in &manifest.cases {
             let request = refusal_request(case, &root_task)?;
@@ -274,7 +223,7 @@ impl Scenario for RootReadRefusal {
             frame.extend_from_slice(&payload);
             let response =
                 super::rpc_trust::bounded_authenticated_probe(context, &manifest.path, &frame)?;
-            let checked = assert_root_refusal_response(case, &request, &response);
+            let checked = assert_root_refusal_response(case, answering, &response);
             observations.push(serde_json::json!({"expected":case,"response":response,"request_bytes":frame.len()}));
             std::fs::write(
                 context
@@ -412,136 +361,71 @@ mod census_tests {
     }
 }
 #[cfg(test)]
-mod root_refusal_v3_tests {
+mod root_refusal_v4_tests {
+    use super::super::rpc_trust::GrpcProbe;
     use super::*;
 
     fn freeze() -> RefusalManifest {
         serde_json::from_str(include_str!(
-            "../../fixtures/trc-3/root-read-refusal-v3.json"
+            "../../fixtures/trc-3/root-read-refusal-v4.json"
         ))
         .unwrap()
     }
-    fn captured(message: proto::FetchRootResultResponse) -> super::super::rpc_trust::GrpcProbe {
-        let payload = message.encode_to_vec();
-        let mut frame = vec![0];
-        frame.extend_from_slice(&u32::try_from(payload.len()).unwrap().to_be_bytes());
-        frame.extend_from_slice(&payload);
-        super::super::rpc_trust::GrpcProbe {
+    fn probe(status: u16, details: Option<Vec<u8>>, body: Vec<u8>) -> GrpcProbe {
+        GrpcProbe {
             http_status: 200,
-            grpc_status: Some(0),
+            grpc_status: Some(status),
             grpc_message: None,
-            response_body: Some(frame),
+            grpc_details: details,
+            response_body: Some(body),
         }
     }
-    fn refused(request: &proto::FetchRootResultRequest) -> proto::FetchRootResultResponse {
-        proto::FetchRootResultResponse {
-            root_task: request.root_task.clone(),
-            profile_id: request.profile_id,
-            output_kind: request.output_kind,
-            result: Some(proto::fetch_root_result_response::Result::Refused(
-                proto::RootReadRefusal {
-                    fact: Some(novarocks_rpc_codec::status::encode_failure_fact(
-                        FailureFact::new(
-                            FailureClass::Data,
-                            FailureReason::new(
-                                domain::WORKER,
-                                std::num::NonZeroU16::new(43).unwrap(),
-                            ),
-                        ),
-                    )),
-                    safe_detail: "root read was refused by its owning channel".into(),
-                },
-            )),
-        }
+    fn process() -> WorkerProcessId {
+        WorkerProcessId::try_from_uuid(uuid::Uuid::now_v7()).unwrap()
+    }
+    fn named(process: WorkerProcessId) -> Option<Vec<u8>> {
+        Some(
+            proto::WorkerProcessId {
+                value: process.to_bytes().to_vec(),
+            }
+            .encode_to_vec(),
+        )
     }
     #[test]
-    fn legal_foreign_root_requires_complete_original_typed_identity_refusal() {
+    fn a_read_for_another_process_must_name_the_answering_process() {
         let freeze = freeze();
-        assert_eq!(freeze.schema_version, 3);
+        assert_eq!(freeze.schema_version, 4);
         let case = &freeze.cases[0];
         assert_eq!(
             case.response_contract,
-            RefusalResponseContract::TypedIdentityRefusal
+            RefusalResponseContract::AnsweringProcessStatus
         );
-        let request = refusal_request(case, &foreign_root_task()).unwrap();
-        let original = refused(&request);
-        assert!(assert_root_refusal_response(case, &request, &captured(original.clone())).is_ok());
-        for mode in 0..6 {
-            let mut changed = original.clone();
-            match mode {
-                0 => {
-                    changed.profile_id = (1..=u32::MAX)
-                        .rev()
-                        .find(|id| {
-                            novarocks_result_types::RootProfileId::try_from_wire(*id).is_err()
-                        })
-                        .expect("unsupported Root profile")
-                }
-                1 => changed.root_task.as_mut().unwrap().task_id += 1,
-                2 => changed.result = None,
-                3 => {
-                    let Some(proto::fetch_root_result_response::Result::Refused(value)) =
-                        changed.result.as_mut()
-                    else {
-                        unreachable!()
-                    };
-                    value.fact = None;
-                }
-                4 => {
-                    let Some(proto::fetch_root_result_response::Result::Refused(value)) =
-                        changed.result.as_mut()
-                    else {
-                        unreachable!()
-                    };
-                    value.fact.as_mut().unwrap().reason.as_mut().unwrap().code = 44;
-                }
-                _ => {
-                    let Some(proto::fetch_root_result_response::Result::Refused(value)) =
-                        changed.result.as_mut()
-                    else {
-                        unreachable!()
-                    };
-                    value.safe_detail = "foreign Display is not the safe owner summary".into();
-                }
-            }
-            assert!(
-                assert_root_refusal_response(case, &request, &captured(changed)).is_err(),
-                "accepted mutation {mode}"
-            );
+        let answering = process();
+        let check = |response| assert_root_refusal_response(case, answering, &response);
+        assert!(check(probe(9, named(answering), Vec::new())).is_ok());
+        for wrong in [
+            probe(0, named(answering), Vec::new()),
+            probe(9, None, Vec::new()),
+            probe(9, named(process()), Vec::new()),
+            probe(9, named(answering), vec![0; 5]),
+        ] {
+            assert!(check(wrong).is_err());
         }
-        let mut unknown = captured(original.clone());
-        unknown.response_body = None;
-        assert!(assert_root_refusal_response(case, &request, &unknown).is_err());
-        let mut empty = captured(original.clone());
-        empty.response_body = Some(Vec::new());
-        assert!(assert_root_refusal_response(case, &request, &empty).is_err());
-        let mut suffix = captured(original);
-        suffix
-            .response_body
-            .as_mut()
-            .unwrap()
-            .extend_from_slice(&[0, 0, 0, 0, 0]);
-        assert!(assert_root_refusal_response(case, &request, &suffix).is_err());
+        let mut unobserved = probe(9, named(answering), Vec::new());
+        unobserved.response_body = None;
+        assert!(check(unobserved).is_err());
     }
     #[test]
     fn all_six_malformed_requests_keep_grpc3_and_no_business_body() {
-        let freeze = freeze();
-        for case in &freeze.cases[1..] {
+        for case in &freeze().cases[1..] {
             assert_eq!(
                 case.response_contract,
                 RefusalResponseContract::MalformedNoBody
             );
             assert_eq!(case.grpc_status, 3);
-            let request = refusal_request(case, &foreign_root_task()).unwrap();
-            let mut response = super::super::rpc_trust::GrpcProbe {
-                http_status: 200,
-                grpc_status: Some(3),
-                grpc_message: None,
-                response_body: Some(Vec::new()),
-            };
-            assert!(assert_root_refusal_response(case, &request, &response).is_ok());
-            response.response_body = captured(refused(&request)).response_body;
-            assert!(assert_root_refusal_response(case, &request, &response).is_err());
+            let check = |body| assert_root_refusal_response(case, process(), &probe(3, None, body));
+            assert!(check(Vec::new()).is_ok());
+            assert!(check(vec![0; 5]).is_err());
         }
     }
 }

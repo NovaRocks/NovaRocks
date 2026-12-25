@@ -22,11 +22,11 @@
 //! copied payload Buffer is also readable after that projection exits.
 use super::*;
 use crate::exec::operators::data_stream_sink::partition_chunk_by_hash_arrays_created;
-use crate::runtime::exchange::{ExchangeColumnBinding, ExchangePopResult, online_unit};
+use crate::runtime::exchange::ExchangeKey;
+use crate::runtime::exchange::{EndpointClose, ExchangePopResult, online_unit};
 #[cfg(test)]
 use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::io::exchange::test_support::Fixture;
-use crate::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverRegistration};
 use novarocks_cluster_types::UniqueId;
 
 pub(super) fn retain_received_buffer(
@@ -105,23 +105,17 @@ pub(super) fn retain_received_buffer(
         expected.slots()[1].typed_binding(),
         input.chunk_schema().slots()[1].typed_binding()
     );
-    let port = fixture.port.clone();
-    let key = ExchangeReceiverKey {
+    let key = ExchangeKey {
         task: fixture.task(UniqueId::new(0xc28, 2)),
         node_id: 7,
     };
-    port.register(ExchangeReceiverRegistration {
-        key,
-        expected_senders: 1,
-        wire_chunk_schema: expected.clone(),
-        expected_chunk_schema: expected,
-        column_binding: ExchangeColumnBinding::Positional,
-        creation_factory: factory.clone(),
-    })
-    .unwrap();
+    let input_endpoint = fixture.receiver_with(key, &[source], &receiver_layout, |input| {
+        input.wire_schema = expected.clone();
+        input.local_schema = expected;
+        input.creation_factory = factory.clone();
+    });
 
-    let receiver_pin = port.receiver_pin(key, 1).unwrap();
-    fixture.bind(key, &[source]);
+    let receiver_pin = input_endpoint.consumer().unwrap();
     let stream = fixture.stream(source, destination, key.node_id, 0);
     let mut actual = Vec::new();
     let mut retained = None;
@@ -134,26 +128,27 @@ pub(super) fn retain_received_buffer(
         let payload = online_unit::encode(&recipe, part, sender, control).unwrap();
         let sequence = u64::try_from(ordinal + 1).unwrap();
         let bytes = payload.len() as u64;
-        port.register_unit_demand(
-            key,
-            ExchangeDemandEntry::test_backlog(stream, sequence, start_offset, bytes),
-        )
-        .unwrap();
-        port.receive_unit(
-            key,
-            ExchangeUnitReceiverFrame::test_single_unit(
+        input_endpoint
+            .register(ExchangeDemandEntry::test_backlog(
+                stream,
+                sequence,
+                start_offset,
+                bytes,
+            ))
+            .unwrap();
+        input_endpoint
+            .deliver(ExchangeUnitReceiverFrame::test_single_unit(
                 stream,
                 1,
                 sequence,
                 start_offset,
                 bytes::Bytes::from(payload),
                 ordinal + 1 == parts.len(),
-            ),
-        )
-        .unwrap();
+            ))
+            .unwrap();
         start_offset += bytes;
         match receiver_pin
-            .consume_unit_for_fixture(1)
+            .consume_unit_for_fixture()
             .unwrap()
             .expect("synchronous delivered frame")
         {
@@ -192,7 +187,7 @@ pub(super) fn retain_received_buffer(
     }
     drop(parts);
     let ExchangePopResult::Finished(stats) = receiver_pin
-        .consume_unit_for_fixture(1)
+        .consume_unit_for_fixture()
         .unwrap()
         .expect("the final Unit carries the real End")
     else {
@@ -210,9 +205,9 @@ pub(super) fn retain_received_buffer(
     assert_eq!(actual, expected);
     let retained = retained.unwrap();
     let projection = projection.unwrap();
-    port.remove(key);
     drop(receiver_pin);
-    drop(port);
+    input_endpoint.shut(EndpointClose::Normal);
+    drop(input_endpoint);
     drop(fixture);
     drop(original);
     drop(factory);

@@ -35,9 +35,6 @@ use crate::{
     worker_readiness::check_worker_endpoints,
 };
 use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
-use novarocks_execution::runtime::task::io::{
-    ExchangeReceiverPort, ExecutionRuntimeExchangeReceiverPort,
-};
 #[cfg(test)]
 use novarocks_execution_types::task_execution::identity::NodeExecutionRef;
 use novarocks_http_access::{
@@ -262,15 +259,9 @@ struct WorkerApplicationServices {
     execution_runtime: Arc<ExecutionRuntime>,
     memory_pump: Option<PoolNotificationPump>,
     termination: novarocks_execution::runtime::termination::Termination,
-    exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
     worker_node: WorkerNodeRuntime,
     task_control: WorkerTaskControl,
     task_execution_ingress: Arc<dyn TaskExecutionIngress>,
-    /// The task substrate's exchange-destination authority. The RPC data
-    /// plane needs it directly: without it no created task can receive an
-    /// exchange frame, because the frozen descriptor is the only place a
-    /// task's inbound topology exists.
-    task_inbound_capabilities: Arc<novarocks_worker::TaskInboundCapabilities>,
     /// The task substrate's runtime-filter participant owner. The RPC ingress
     /// needs it directly, for the same reason: an `NodeExecutionCreationHeader`
     /// install is the only place a task-protocol query's participant exists.
@@ -360,9 +351,6 @@ fn compose_worker_application_services(
                 format!("attach Worker memory pool notification: {error}"),
             )
         })?;
-    let exchange_receiver_port: Arc<dyn ExchangeReceiverPort> = Arc::new(
-        ExecutionRuntimeExchangeReceiverPort::new(Arc::clone(&execution_runtime)),
-    );
     let execution_role_binding_factories = Arc::new(
         ConnectorExecutionRoleBindingFactorySet::try_new(
             execution_role_binding_factories.iter().cloned(),
@@ -468,7 +456,6 @@ fn compose_worker_application_services(
             None => rpc_node_execution_host,
         };
     let rpc_node_execution_host = Arc::new(rpc_node_execution_host);
-    let inbound_capabilities = novarocks_worker::TaskInboundCapabilities::new();
     let termination =
         novarocks_execution::runtime::termination::Termination::worker(termination_timeout);
     let execution_ports = worker_task_execution_ports(
@@ -494,7 +481,6 @@ fn compose_worker_application_services(
                 as Arc<
                     dyn novarocks_worker_execution::worker_task_execution::TaskNodeExecutionFacts,
                 >,
-            Arc::clone(&inbound_capabilities),
             novarocks_worker_rpc::exchange_transmitter::grpc_exchange_transmitter(
                 data_runtime.clone(),
                 execution_runtime.exchange_flow_limits().transport_timeout(),
@@ -506,7 +492,6 @@ fn compose_worker_application_services(
                     }
                 }),
             ),
-            Arc::clone(&exchange_receiver_port),
             Arc::clone(&execution_runtime),
             scan_stream_host,
         );
@@ -568,11 +553,9 @@ fn compose_worker_application_services(
         execution_runtime,
         memory_pump: Some(memory_pump),
         termination,
-        exchange_receiver_port,
         worker_node,
         task_control,
         task_execution_ingress,
-        task_inbound_capabilities: inbound_capabilities,
         node_execution_host: rpc_node_execution_host,
     })
 }
@@ -1063,8 +1046,7 @@ impl WorkerApplicationHost {
                         let host = Arc::clone(&services.node_execution_host);
                         Arc::new(move || host.query_resource_snapshot())
                     })
-                    .with_worker_node(services.task_control.clone())
-                    .with_inbound_retention(Arc::clone(&services.task_inbound_capabilities)),
+                    .with_worker_node(services.task_control.clone()),
             );
             let serving = services.worker_node.serving_observation();
             let node_info = NodeInfo::new(
@@ -1149,8 +1131,8 @@ impl WorkerApplicationHost {
                         dyn novarocks_worker_execution::worker_task_execution::CatalogReachabilityAuthority,
                     >,
                 runtime_filter_ingress,
-                Arc::clone(&services.exchange_receiver_port),
-                Arc::clone(&services.task_inbound_capabilities),
+                Arc::new(services.task_control.clone()),
+                services.execution_runtime.exchange_endpoint_factory().clone(),
                 WorkerHeartbeatResponder::new(
                     process_descriptor.clone(),
                     Arc::clone(&serving),

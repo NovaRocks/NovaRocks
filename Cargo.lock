@@ -3664,6 +3664,7 @@ dependencies = [
  "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-execution-testkit",
  "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",
@@ -3694,7 +3695,6 @@ dependencies = [
  "roaring 0.10.12",
  "sha2 0.10.9",
  "tokio",
- "tokio-util",
  "tracing",
  "uuid",
  "xxhash-rust",
@@ -3705,8 +3705,10 @@ name = "novarocks-execution-testkit"
 version = "0.1.0"
 dependencies = [
  "novarocks-execution",
+ "novarocks-execution-types",
  "novarocks-functions",
  "novarocks-numeric-functions",
+ "novarocks-scalar-types",
 ]
 
 [[package]]
@@ -4993,6 +4995,7 @@ dependencies = [
  "novarocks-connector-types",
  "novarocks-coordination-runtime",
  "novarocks-execution",
+ "novarocks-execution-testkit",
  "novarocks-execution-types",
  "novarocks-functions",
  "novarocks-local-program",
@@ -5068,7 +5071,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-stream",
- "tokio-util",
  "tracing",
  "uuid",
 ]
@@ -5099,6 +5101,7 @@ dependencies = [
  "novarocks-observation-markers",
  "novarocks-plan-codec",
  "novarocks-proto",
+ "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-rpc-codec",
  "novarocks-rpc-transport",
@@ -5116,7 +5119,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-stream",
- "tokio-util",
  "tonic",
  "tower 0.5.2",
  "tracing",

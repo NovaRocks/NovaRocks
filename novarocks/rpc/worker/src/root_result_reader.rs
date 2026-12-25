@@ -23,6 +23,7 @@
 
 use std::sync::Arc;
 
+use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::root_result::{
     RootReadDeferral, RootReadDeferred, RootReadRefusal, RootResultRead, RootResultReply,
 };
@@ -33,9 +34,15 @@ use novarocks_worker::{WorkerRootRead, WorkerRootReadError, WorkerTaskControl};
 /// Closed-route responses carry domain facts without admitting a new context read.
 pub enum RpcRootReadResponse {
     Owned(RpcRootResultReply),
-    AwaitTerminalControl { accepted_consumed: u64 },
+    AwaitTerminalControl {
+        accepted_consumed: u64,
+    },
     Deferred(RootReadDeferred),
     Refused(Box<RootReadRefusal>),
+    /// The original execution is not in this process.
+    Absent {
+        responder: WorkerProcessId,
+    },
 }
 
 /// The original delivery position follows the last send alias.
@@ -473,6 +480,16 @@ fn worker_refusal(
     if let Some(reason) = cause.deferral() {
         return deferred(request, reason);
     }
+    if let Some(responder) = cause.absent_from() {
+        tracing::info!(
+            phase,
+            task = ?request.root_task(),
+            responder = %responder,
+            kind = ?cause.kind(),
+            "Root read addresses an execution that is not in this process"
+        );
+        return RpcRootReadResponse::Absent { responder };
+    }
     let fact = cause.failure_fact();
     if fact.reason()
         == novarocks_execution_types::failure::memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
@@ -496,12 +513,7 @@ fn worker_refusal(
     RpcRootReadResponse::Refused(Box::new(RootReadRefusal::for_request(
         request,
         fact,
-        SafeDetail::truncating(match cause.kind() {
-            novarocks_worker::WorkerRootReadErrorKind::ForeignProcess => {
-                "root read was refused by its owning channel"
-            }
-            _ => "root read was refused by its original Worker owner",
-        }),
+        SafeDetail::truncating("root read was refused by its original Worker owner"),
     )))
 }
 fn deferred(request: &RootResultRead, reason: RootReadDeferral) -> RpcRootReadResponse {

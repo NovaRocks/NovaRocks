@@ -16,7 +16,6 @@
 // under the License.
 
 use super::*;
-use novarocks_execution::runtime::task::io::exchange_receiver::ExecutionRuntimeExchangeReceiverPort;
 
 fn aggregate_fixture(
     query: i64,
@@ -24,36 +23,22 @@ fn aggregate_fixture(
     profile: bool,
 ) -> (
     OwnerFixture,
-    Arc<RetirementPort>,
     novarocks_execution::runtime::node_memory::PoolNotificationPump,
 ) {
     let mut pump = None;
-    let mut port = None;
     let fixture = OwnerFixture::with_host(query, dop, profile, |host| {
         pump = host.test_pool_pump.take();
         host.compiler = Arc::new(crate::execution_fixture::interpreter_with_functions(
             count_catalog(),
         ));
-        let receiver = Arc::new(RetirementPort {
-            inner: Arc::new(ExecutionRuntimeExchangeReceiverPort::new(
-                host.execution_runtime.clone(),
-            )),
-            removed: AtomicUsize::new(0),
-            cancelled: AtomicUsize::new(0),
-            expected_schema: Mutex::new(None),
-            task_scope: Some(Mutex::new(None)),
-            bind_attempts: None,
-        });
-        host.exchange_receiver_port = receiver.clone();
-        port = Some(receiver);
     });
-    (fixture, port.unwrap(), pump.unwrap())
+    (fixture, pump.unwrap())
 }
 
 #[test]
 fn compiled_aggregate_host_creates_a_task_with_and_without_profiling() {
     for profile in [false, true] {
-        let (fixture, _, _pump) = aggregate_fixture(44, 1, profile);
+        let (fixture, _pump) = aggregate_fixture(44, 1, profile);
         let task = fixture.identity(1);
         let descriptor = consistent_descriptor(task);
         let reply = fixture.create(
@@ -357,7 +342,6 @@ fn grouped_body(with_count: bool) -> (Body, u64) {
 
 #[test]
 fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler_dependency() {
-    use novarocks_execution::runtime::task::io::{ExchangeReceiverKey, ExchangeReceiverPort};
     use novarocks_execution_types::root_result::RootReadOutcome;
     use novarocks_result_types::RootOutputKind;
     // The original high-cardinality input posts its key directory first.
@@ -387,7 +371,7 @@ fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler
         } else {
             2048
         };
-        let (fixture, port, pump) = aggregate_fixture(query, 2, profile);
+        let (fixture, pump) = aggregate_fixture(query, 2, profile);
         let task = fixture.identity(1);
         let node = FragmentNodeId::new(RECEIVER as i32);
         let source = ExchangeSource::new(identity(query, 2, 1), 0);
@@ -395,35 +379,18 @@ fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler
         let reply = fixture.create(&descriptor, &body);
         assert_eq!(reply.outcome(), OperationOutcome::Accepted, "{reply:?}");
         original_installed_read(&fixture.host, task);
-        let schema = port
-            .expected_schema
-            .lock()
-            .unwrap()
-            .clone()
-            .expect("installed receiver schema");
-        let values =
-            arrow::array::Int64Array::from_iter_values((0..groups as i64).chain(0..groups as i64));
-        let chunk = novarocks_execution::exec::chunk::Chunk::try_new_with_columns(
-            schema,
-            vec![Arc::new(values)],
-        )
-        .unwrap();
-        let key = ExchangeReceiverKey {
-            task: descriptor.identity(),
-            node_id: node.get(),
-        };
+        let runtime = fixture.host.inner.task_runtime(task).unwrap();
+        let endpoint = first_endpoint(&runtime);
+        let scope = runtime.memory.memory_context().clone();
+        drop(runtime);
         let stream =
             novarocks_execution_types::ExchangeStreamIdentity::try_new(source, task, node).unwrap();
-        let frame = receiver_unit_frame(stream, encode_declared_exchange_unit(&chunk), true);
-        register_receiver_unit(port.as_ref(), key, &frame);
-        let scope = port
-            .task_scope
-            .as_ref()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .take()
-            .expect("original exchange Task memory");
+        let frame = receiver_unit_frame(
+            stream,
+            int64_payload((0..groups as i64).chain(0..groups as i64)),
+            true,
+        );
+        register_receiver_unit(&endpoint, &frame);
         let pool = fixture.facts.local_memory.pool().unwrap();
         assert!(std::ptr::eq(scope.query().pool(), pool));
         let capacity = pool.capacity_bytes();
@@ -439,7 +406,8 @@ fn compiled_aggregate_operator_stats_keep_the_two_real_stages_without_a_profiler
             pool.publish_capacity_bytes(target as u64);
             assert!(!scope.is_task_restricted());
         }
-        port.receive_unit(key, frame).unwrap();
+        endpoint.deliver(frame).unwrap();
+        drop(endpoint);
         if let Some(wait) = park {
             let node = fixture.host.inner.execution_runtime.node_memory();
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);

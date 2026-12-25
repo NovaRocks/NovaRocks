@@ -87,7 +87,7 @@ impl Drop for Rig {
     }
 }
 impl Rig {
-    async fn new() -> Self {
+    pub(in crate::coordination) async fn new() -> Self {
         let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
         let peer = Loopback::start().await;
         Self::from_parts(data, peer)
@@ -137,6 +137,18 @@ impl Rig {
         class: ResultWindowClass,
     ) -> Case {
         self.configured_case(split, diagnostics, class, None).await
+    }
+
+    /// A client query whose worker serves an empty result.
+    pub(in crate::coordination) async fn client_query(&mut self) -> Case {
+        let case = self
+            .start_with(None, false, ResultWindowClass::Client)
+            .await;
+        self.peer.enable_single_root_lifecycle(
+            case.root(),
+            novarocks_result_types::RootOutputKind::ClientRows,
+        );
+        case
     }
 
     pub(in crate::coordination) async fn status_query(
@@ -317,25 +329,13 @@ impl Rig {
 
 impl Rig {
     async fn client_interruption(mut self, fault: Fault) {
-        use novarocks_query::api::{ExecutionOutput, ResultDelivery};
-        let mut c = self
-            .start_with(None, false, ResultWindowClass::Client)
-            .await;
-        let root = c.logical.probe.root.lock().unwrap().unwrap();
-        self.peer
-            .enable_single_root_lifecycle(root, novarocks_result_types::RootOutputKind::ClientRows);
+        use novarocks_query::api::ResultDelivery;
+        let mut c = self.client_query().await;
         let slot = c.slot().slot.clone();
         slot.probe.arm(&[fault]);
+        c.launch();
+        let (mut rows, handle) = c.client_rows().await;
         let exit = c.logical.exit.as_mut().unwrap();
-        c.logical.probe.release_activation();
-        let mut handle = tokio::time::timeout(WAIT, c.logical.ready.take().unwrap())
-            .await
-            .unwrap()
-            .unwrap();
-        let Some(ExecutionOutput::Rows(mut rows)) = handle.take_output() else {
-            panic!("expected a client stream")
-        };
-        rows.begin_schema().unwrap().complete();
         let cause = tokio::time::timeout(
             WAIT,
             poll_fn(|cx| match exit.poll_owner_failure(cx) {
@@ -374,6 +374,24 @@ impl Case {
     }
     pub(in crate::coordination) fn root(&self) -> novarocks_execution_types::TaskIdentity {
         self.logical.probe.root.lock().unwrap().unwrap()
+    }
+    /// The client's own stream, with its schema already accepted.
+    pub(in crate::coordination) async fn client_rows(
+        &mut self,
+    ) -> (
+        novarocks_query::api::QueryResultStream,
+        novarocks_query::api::ExecutionOutputObligation,
+    ) {
+        let mut handle = tokio::time::timeout(WAIT, self.logical.ready.take().unwrap())
+            .await
+            .unwrap()
+            .unwrap();
+        let Some(novarocks_query::api::ExecutionOutput::Rows(mut rows)) = handle.take_output()
+        else {
+            panic!("expected a client stream")
+        };
+        rows.begin_schema().unwrap().complete();
+        (rows, handle)
     }
     pub(in crate::coordination) fn launch(&self) {
         self.logical.probe.release_activation();

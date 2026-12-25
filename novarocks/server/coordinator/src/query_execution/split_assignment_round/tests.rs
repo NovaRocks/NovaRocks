@@ -29,7 +29,7 @@ use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 use super::*;
 
 use crate::fixtures::{
-    recipe::ReadCloseGate,
+    recipe::HoldGate,
     splits::{CloseResult, PRIVATE_TEXT, ScriptedSource, SourceLog, Splits},
 };
 use crate::task_execution::blocking_io::ConnectorBlockingIoResponsibility;
@@ -53,8 +53,8 @@ fn round_source(
 }
 
 /// Its close call stays inside the connector until the gate opens.
-fn held_source() -> (ScriptedSource, Arc<SourceLog>, Arc<ReadCloseGate>) {
-    let gate = Arc::<ReadCloseGate>::default();
+fn held_source() -> (ScriptedSource, Arc<SourceLog>, Arc<HoldGate>) {
+    let gate = Arc::<HoldGate>::default();
     let mut source = ScriptedSource::new([]);
     source.close_gate = Some(Arc::clone(&gate));
     let log = source.log();

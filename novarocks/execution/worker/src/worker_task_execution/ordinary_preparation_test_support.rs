@@ -23,10 +23,8 @@ use crate::worker_task_execution::node_test_support::{factory_from_host, inspect
 use novarocks_connector_api::connector::{ResolvedVendedS3Access, StorageAccessRequest};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_execution::runtime::{
-    node_execution_resources::NodeExecutionResources,
-    query_memory::QueryMemoryBinding,
-    query_options::QueryOptions,
-    task::io::{NoopTaskEventSink, UnavailableExchangeReceiverPort},
+    node_execution_resources::NodeExecutionResources, query_memory::QueryMemoryBinding,
+    query_options::QueryOptions, task::io::NoopTaskEventSink,
 };
 use novarocks_execution_types::{
     ExchangeTopology, FrozenBytes, NodeExecutionDomainUpdate, StageId, TaskId,
@@ -202,14 +200,11 @@ pub fn observe_original_worker_preparation(
     let context =
         Arc::new(NodeExecutionResources::try_new(binding.execution(), binding.clone()).unwrap());
     let facts = Arc::new(ClosedPreparationFacts(context));
-    let capabilities = TaskInboundCapabilities::new();
     let mut host = WorkerTaskExecutionHost::new(
         compiler,
         queries,
         facts.clone(),
-        capabilities.clone(),
         Arc::new(crate::execution_test_support::UnusedTransport),
-        Arc::new(UnavailableExchangeReceiverPort),
         Arc::clone(&runtime),
         novarocks_worker::ScanStreamHost::new(
             novarocks_worker::ScanPreparationConfig::default(),

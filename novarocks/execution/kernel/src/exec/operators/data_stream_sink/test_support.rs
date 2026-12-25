@@ -23,8 +23,8 @@ use crate::runtime::execution_runtime::ExecutionRuntime;
 use crate::runtime::task::io::exchange_unit::*;
 use novarocks_execution_types::{ExchangeStreamIdentity, TaskFailurePhase, TaskIdentity};
 use novarocks_failure_types::FailureFact;
+use novarocks_resource_api::stop::StopToken;
 use std::collections::{BTreeMap, BTreeSet};
-use tokio_util::sync::CancellationToken;
 
 /// Each test owns this exact Task, runtime and scripted transport. No runner
 /// isolation or thread reuse can substitute another test's terminal state.
@@ -304,7 +304,7 @@ impl ExchangeFrameTransmitter for UnitTransport {
     fn deliver_unit(
         &self,
         frame: ExchangeUnitFrame,
-        _stop: CancellationToken,
+        _stop: StopToken,
         activity: ExchangeCallActivity,
         done: ExchangeDeliveryCallback,
     ) {
@@ -314,7 +314,7 @@ impl ExchangeFrameTransmitter for UnitTransport {
         &self,
         _destination: RuntimeEndpoint,
         entries: Vec<ExchangeDemandEntry>,
-        _stop: CancellationToken,
+        _stop: StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: ExchangeDemandCallback,
     ) {
@@ -340,7 +340,6 @@ impl ExchangeFrameTransmitter for UnitTransport {
                         }
                         ExchangeDemandOperation::Register(_) => {}
                         ExchangeDemandOperation::TerminalEnd(end) => Self::observe_end(facts, end),
-                        ExchangeDemandOperation::StopSender => facts.sender_stopped = true,
                     }
                     (entry.stream, Ok(*facts))
                 })
@@ -351,10 +350,6 @@ impl ExchangeFrameTransmitter for UnitTransport {
             facts,
         ));
         drop(activity);
-    }
-    fn notify_sender_stopped(&self, _: &RuntimeEndpoint, stream: ExchangeStreamIdentity) {
-        let mut state = self.state.lock().unwrap();
-        state.facts.entry(stream).or_default().sender_stopped = true;
     }
     fn watch_unit_facts(
         &self,
@@ -402,7 +397,7 @@ impl ExchangeFrameTransmitter for BlockingEosTransmitter {
     fn deliver_unit(
         &self,
         _: ExchangeUnitFrame,
-        _: CancellationToken,
+        _: StopToken,
         _: ExchangeCallActivity,
         _: ExchangeDeliveryCallback,
     ) {
@@ -412,7 +407,7 @@ impl ExchangeFrameTransmitter for BlockingEosTransmitter {
         &self,
         destination: RuntimeEndpoint,
         entries: Vec<ExchangeDemandEntry>,
-        stop: CancellationToken,
+        stop: StopToken,
         activity: ExchangeCallActivity,
         done: ExchangeDemandCallback,
     ) {
@@ -436,9 +431,6 @@ impl ExchangeFrameTransmitter for BlockingEosTransmitter {
             let _ = release.lock().unwrap().recv();
             transport.register_unit_demands(destination, entries, stop, activity, done);
         });
-    }
-    fn notify_sender_stopped(&self, destination: &RuntimeEndpoint, stream: ExchangeStreamIdentity) {
-        self.transport.notify_sender_stopped(destination, stream);
     }
     fn watch_unit_facts(
         &self,

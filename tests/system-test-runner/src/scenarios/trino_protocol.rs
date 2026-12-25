@@ -247,6 +247,16 @@ impl Scenario for TrinoProtocol {
             Case::QueryHistory => query_observation::apply_history_overrides(overlay),
             Case::Delete => {
                 super::execution_failure_streaming::keep_visible_prefix_producer_live(overlay);
+                // The lost worker is replaced only after the query has failed.
+                // A failure within the 30 s registration lifetime lets the
+                // coordinator prove that replacement instead of waiting out
+                // the whole window again for the close.
+                overlay.set(
+                    RoleTarget::Fe,
+                    RoleFile::Config,
+                    "query.remote-task.max-error-duration",
+                    "10s",
+                );
                 launch.fault_proxies.backend_retained_byte_limits =
                     (0..WORKERS).map(|index| (index, 64 * 1024)).collect();
             }
@@ -2193,8 +2203,9 @@ fn lose_running_backend(
                 continue;
             }
             ensure!(
-                body["error"].is_object() && body["stats"].get("totalSplits").is_none(),
-                "lost Task was treated as fully measured or successful: {body}"
+                body["error"]["errorName"] == "REMOTE_HOST_GONE"
+                    && body["stats"].get("totalSplits").is_none(),
+                "lost Task was treated as fully measured, successful or another failure: {body}"
             );
             ensure!(
                 actor.get(uri)?.body == page.body,

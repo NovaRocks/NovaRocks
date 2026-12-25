@@ -53,10 +53,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use super::{
-    BoundedPayloadWriter, ExchangeFailure, ExchangeKey, ExchangePopResult, ExchangeWireMeta,
-    ExecutionExchangeRegistry, cancel_exchange_key, decode_chunks, decode_chunks_for_sender,
-    decode_root_result_chunks, encode_chunks, encode_chunks_bounded,
-    encode_exchange_payload_envelope, register_expected_chunk_schema,
+    BoundedPayloadWriter, EndpointClose, ExchangeEndpointFactory, ExchangeEndpointInput,
+    ExchangeFailure, ExchangePopResult, ExchangeReceiveEndpoint, ExchangeRefusal, ExchangeWireMeta,
+    decode_chunks, decode_root_result_chunks, encode_chunks, encode_chunks_bounded,
+    encode_exchange_payload_envelope, endpoint::fixture,
 };
 use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef, ChunkSlotSchema};
 use novarocks_local_program::SlotId;
@@ -64,16 +64,13 @@ use std::io::Write as _;
 
 use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::io::exchange_unit::{
-    ExchangeAdmissionVerdict, ExchangeDemandEntry, ExchangeStreamFacts, ExchangeUnitReceiverFrame,
+    ExchangeAdmissionVerdict, ExchangeDemandEntry, ExchangeStreamFacts, ExchangeUnitReceipt,
+    ExchangeUnitReceiverFrame,
 };
 use crate::runtime::task_control::test_support::Owner;
 use bytes::Bytes;
 use novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitSequence;
-use novarocks_execution_types::{
-    ExchangeSource, ExchangeStreamIdentity, FragmentNodeId, TaskConclusionPort, TaskFailurePhase,
-    TaskIdentity,
-};
-use novarocks_execution_types::{StageId, TaskId};
+use novarocks_execution_types::{ExchangeStreamIdentity, TaskConclusionPort, TaskFailurePhase};
 
 /// Explicit fixture declarations author these values; production never learns
 /// semantics from a first payload or Arrow annotations.
@@ -111,6 +108,13 @@ pub(super) fn online_unit(chunks: &[Chunk], _: bool) -> Result<Vec<u8>, super::E
         plain_declaration(chunks[0].chunk_schema())
     };
     Ok(online_unit_as(&chunks[0], &schema))
+}
+
+/// Decode one Unit under a receiver's frozen declaration.
+fn decode_unit(expected: &ChunkSchemaRef, bytes: &[u8]) -> Result<Vec<Chunk>, ExchangeFailure> {
+    let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
+    let recipe = super::online_unit::prepare_recipe(expected, &[], factory.as_ref())?;
+    super::online_unit::decode(&recipe, bytes, expected, factory.as_ref())
 }
 
 #[test]
@@ -569,16 +573,11 @@ fn required_wire_schema(nullable: bool) -> ChunkSchemaRef {
 fn receiver_uses_required_wire_recipe_and_nullable_local_schema() {
     let wire = required_wire_schema(false);
     let local = required_wire_schema(true);
-    let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
-    let registry = Arc::new(ExecutionExchangeRegistry::default());
-    let key = ExchangeKey {
-        task: crate::runtime::exchange::test_task(),
-        node_id: 3,
-    };
-    registry
-        .try_register_expected_chunk_schema(key, 1, wire.clone(), local.clone(), factory)
-        .unwrap();
-    let fixture = UnitFixture::bind_registered(registry.clone(), key, 1);
+    let fixture = UnitFixture::build(1, |input| {
+        input.wire_schema = wire.clone();
+        input.local_schema = local.clone();
+    })
+    .unwrap();
     let source =
         Chunk::try_new_with_columns(wire.clone(), vec![Arc::new(Int32Array::from(vec![7, 19]))])
             .unwrap();
@@ -587,7 +586,7 @@ fn receiver_uses_required_wire_recipe_and_nullable_local_schema() {
     fixture.receive(frame).unwrap();
     let decoded = fixture
         .receiver_pin()
-        .consume_unit_for_fixture(1)
+        .consume_unit_for_fixture()
         .unwrap()
         .unwrap();
     let ExchangePopResult::Chunk(decoded) = decoded else {
@@ -606,39 +605,22 @@ fn receiver_uses_required_wire_recipe_and_nullable_local_schema() {
 }
 
 #[test]
-fn receiver_rejects_narrowing_before_registration_and_changed_duplicate_wire() {
-    let required = required_wire_schema(false);
-    let nullable = required_wire_schema(true);
-    let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
-    let registry = ExecutionExchangeRegistry::default();
-    let key = ExchangeKey {
-        task: crate::runtime::exchange::test_task(),
-        node_id: 3,
-    };
-    let error = registry
-        .try_register_expected_chunk_schema(
-            key,
-            1,
-            nullable.clone(),
-            required.clone(),
-            factory.clone(),
-        )
-        .unwrap_err();
+fn an_endpoint_rejects_narrowing_nullability_and_a_missing_roster() {
+    let error = UnitFixture::build(1, |input| {
+        input.wire_schema = required_wire_schema(true);
+        input.local_schema = required_wire_schema(false);
+    })
+    .err()
+    .unwrap();
     assert!(
         error
             .to_string()
             .contains("beyond root nullability widening")
     );
-    assert!(registry.snapshot_receiver_state(key).is_none());
-    registry
-        .register_expected_chunk_schema(key, 1, required, nullable.clone(), factory.clone())
+    let error = UnitFixture::build(1, |input| input.key.node_id += 1)
+        .err()
         .unwrap();
-    let error = registry
-        .register_expected_chunk_schema(key, 1, nullable.clone(), nullable, factory)
-        .unwrap_err();
-    assert!(error.to_string().contains("wire recipe mismatch"));
-    assert!(registry.snapshot_receiver_state(key).is_some());
-    registry.cancel_exchange_key(key);
+    assert!(error.to_string().contains("no frozen source roster"));
 }
 
 struct RecipeRefusalFactory {
@@ -683,7 +665,7 @@ impl crate::exec::pipeline::operator::InputConstructionFactory for RecipeRefusal
 }
 
 #[test]
-fn first_and_later_recipe_construction_refusals_leave_no_receiver() {
+fn first_and_later_recipe_construction_refusals_leave_no_endpoint() {
     use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
     for refuse_at in [1, 2] {
         let tracker = crate::runtime::layout_probe::LayoutProbe::new("wire recipe refusal");
@@ -700,20 +682,14 @@ fn first_and_later_recipe_construction_refusals_leave_no_receiver() {
             begins: std::sync::atomic::AtomicUsize::new(0),
             refuse_at,
         });
-        let registry = ExecutionExchangeRegistry::default();
-        let key = ExchangeKey {
-            task: crate::runtime::exchange::test_task(),
-            node_id: 3,
-        };
-        let error = registry
-            .try_register_expected_chunk_schema(
-                key,
-                1,
-                required_wire_schema(false),
-                required_wire_schema(true),
-                factory.clone(),
-            )
-            .unwrap_err();
+        let endpoints = Arc::new(ExchangeEndpointFactory::default());
+        let error = UnitFixture::build_with(&endpoints, 1, |input| {
+            input.wire_schema = required_wire_schema(false);
+            input.local_schema = required_wire_schema(true);
+            input.creation_factory = factory.clone();
+        })
+        .err()
+        .unwrap();
         assert_eq!(
             novarocks_failure_types::FailureProjection::failure_fact(&error).class(),
             novarocks_failure_types::FailureClass::Resource,
@@ -722,62 +698,32 @@ fn first_and_later_recipe_construction_refusals_leave_no_receiver() {
             factory.begins.load(std::sync::atomic::Ordering::SeqCst),
             refuse_at
         );
-        assert!(registry.snapshot_receiver_state(key).is_none());
-        assert_eq!(tracker.current(), baseline);
-        registry.cancel_exchange_key(key);
-        let stopped = registry
-            .try_register_expected_chunk_schema(
-                key,
-                0,
-                required_wire_schema(false),
-                required_wire_schema(true),
-                factory.clone(),
-            )
-            .unwrap_err();
-        let fact = novarocks_failure_types::FailureProjection::failure_fact(&stopped);
-        assert_eq!(fact.class(), novarocks_failure_types::FailureClass::Control);
-        assert_eq!(fact.reason().code(), 102);
-        assert_eq!(
-            factory.begins.load(std::sync::atomic::Ordering::SeqCst),
-            refuse_at,
-        );
-        assert!(registry.snapshot_receiver_state(key).is_none());
+        assert_eq!(endpoints.try_flow_snapshot().unwrap().live_instances, 0);
         assert_eq!(tracker.current(), baseline);
         drop(factory);
         assert_eq!(tracker.current(), 0);
     }
 }
 
-/// One explicit receiver instance: no global registry, inferred stream or raw
-/// queue publication. Every data item goes through its demand and decode lease.
+/// One complete endpoint with its own Task and its senders' byte ranges.
 struct UnitFixture {
-    registry: Arc<ExecutionExchangeRegistry>,
-    key: ExchangeKey,
+    endpoint: Arc<ExchangeReceiveEndpoint>,
     streams: Vec<ExchangeStreamIdentity>,
     task: Arc<Owner>,
     ranges: Mutex<HashMap<(usize, u64), u64>>,
 }
 impl UnitFixture {
     fn new(schema: ChunkSchemaRef, senders: usize) -> Self {
-        Self::with_factory(
-            schema,
-            senders,
-            crate::runtime::task::exchange::test_receiver_creation_factory(),
-        )
+        Self::build(senders, |input| {
+            input.wire_schema = schema.clone();
+            input.local_schema = schema;
+        })
+        .unwrap()
     }
-    fn with_factory(
-        schema: ChunkSchemaRef,
+    fn build(
         senders: usize,
-        factory: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
-    ) -> Self {
-        let (registry, key) = Self::register_queue(schema, senders, factory);
-        Self::bind_registered(registry, key, senders)
-    }
-    fn register_queue(
-        schema: ChunkSchemaRef,
-        senders: usize,
-        factory: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
-    ) -> (Arc<ExecutionExchangeRegistry>, ExchangeKey) {
+        change: impl FnOnce(&mut ExchangeEndpointInput),
+    ) -> Result<Self, ExchangeFailure> {
         let limits = crate::runtime::execution_runtime::ExchangeFlowLimits::try_new(
             32 * 1024 * 1024,
             std::time::Duration::from_secs(30),
@@ -787,71 +733,29 @@ impl UnitFixture {
             .expect("unit bound"),
         )
         .unwrap();
-        let registry = Arc::new(ExecutionExchangeRegistry::with_flow_limits(limits));
-        let key = ExchangeKey {
-            task: crate::runtime::exchange::test_task(),
-            node_id: 3,
-        };
-        registry
-            .try_register_expected_chunk_schema_with_binding(
-                key,
-                senders,
-                (schema).clone(),
-                schema,
-                super::ExchangeColumnBinding::Positional,
-                factory,
-            )
-            .unwrap();
-        (registry, key)
+        Self::build_with(
+            &Arc::new(ExchangeEndpointFactory::new(limits, None)),
+            senders,
+            change,
+        )
     }
-    fn bind_registered(
-        registry: Arc<ExecutionExchangeRegistry>,
-        key: ExchangeKey,
+    fn build_with(
+        endpoints: &Arc<ExchangeEndpointFactory>,
         senders: usize,
-    ) -> Self {
-        let task = Owner::measured_for(key.task);
-        let streams = Self::streams_for(key, senders, task.identity());
-        registry
-            .bind_unit_receiver(
-                key,
-                streams.clone(),
-                Arc::new(RuntimeErrorState::for_task(Arc::new(
-                    task.view(TaskFailurePhase::Execution),
-                ))),
-                novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
-                    as u64,
-                None,
-            )
-            .unwrap();
-        Self {
-            registry,
-            key,
+        change: impl FnOnce(&mut ExchangeEndpointInput),
+    ) -> Result<Self, ExchangeFailure> {
+        let task = Owner::measured_for(super::test_task());
+        let (mut input, streams) = fixture::input(task.identity(), 3, senders as u32);
+        input.control = Arc::new(RuntimeErrorState::for_task(Arc::new(
+            task.view(TaskFailurePhase::Execution),
+        )));
+        change(&mut input);
+        Ok(Self {
+            endpoint: endpoints.create(input)?,
             streams,
             task,
             ranges: Mutex::default(),
-        }
-    }
-    fn streams_for(
-        key: ExchangeKey,
-        senders: usize,
-        destination: TaskIdentity,
-    ) -> Vec<ExchangeStreamIdentity> {
-        (0..senders)
-            .map(|ordinal| {
-                let source = TaskIdentity::new(
-                    destination.query_execution_id(),
-                    StageId::new(2).unwrap(),
-                    TaskId::new(ordinal as u32 + 1).unwrap(),
-                    destination.worker_process_id(),
-                );
-                ExchangeStreamIdentity::try_new(
-                    ExchangeSource::new(source, ordinal as u32),
-                    destination,
-                    FragmentNodeId::new(key.node_id),
-                )
-                .unwrap()
-            })
-            .collect()
+        })
     }
     fn frame(
         &self,
@@ -884,52 +788,50 @@ impl UnitFixture {
     fn announce(
         &self,
         frame: &ExchangeUnitReceiverFrame,
-    ) -> Result<ExchangeStreamFacts, ExchangeFailure> {
+    ) -> Result<ExchangeStreamFacts, ExchangeRefusal> {
         let range = frame.units[0].range;
-        self.registry
-            .register_unit_demand(
-                self.key,
-                ExchangeDemandEntry::test_backlog(
-                    frame.stream,
-                    range.sequence.get(),
-                    range.start_offset,
-                    range.wire_bytes,
-                ),
-            )
+        self.endpoint
+            .register(ExchangeDemandEntry::test_backlog(
+                frame.stream,
+                range.sequence.get(),
+                range.start_offset,
+                range.wire_bytes,
+            ))
             .map(|observation| observation.facts)
     }
     fn register(&self, frame: &ExchangeUnitReceiverFrame) {
         self.announce(frame).unwrap();
     }
     fn send_end(&self, entry: ExchangeDemandEntry) -> ExchangeStreamFacts {
-        self.registry
-            .register_unit_demand(self.key, entry)
-            .unwrap()
-            .facts
+        self.endpoint.register(entry).unwrap().facts
     }
     fn receive(
         &self,
         frame: ExchangeUnitReceiverFrame,
-    ) -> Result<crate::runtime::task::io::exchange_unit::ExchangeUnitReceipt, super::ExchangeFailure>
-    {
-        self.registry.receive_unit(self.key, frame)
+    ) -> Result<ExchangeUnitReceipt, ExchangeRefusal> {
+        self.endpoint.deliver(frame)
     }
     fn receiver_pin(&self) -> super::ExchangeReceiverPin {
-        self.registry
-            .get_receiver_pin(self.key, self.streams.len())
-            .unwrap()
+        self.endpoint.consumer().unwrap()
     }
-    fn slots(&self) -> crate::runtime::exchange_slots::ExchangeSlotInstance {
-        self.registry.receivers.lock().unwrap()[&self.key]
-            .unit_owner()
-            .unwrap()
-            .slots
+    fn facts(&self, stream: ExchangeStreamIdentity) -> ExchangeStreamFacts {
+        let mut facts = None;
+        self.endpoint.visit_open_streams(
+            stream.source().task().worker_process_id(),
+            None,
+            |seen| {
+                if seen.stream == stream {
+                    facts = Some(seen.facts);
+                }
+            },
+        );
+        facts.expect("an open stream")
     }
-}
-
-impl Drop for UnitFixture {
-    fn drop(&mut self) {
-        self.registry.remove_exchange_key(self.key);
+    fn applied_requests(&self) -> u128 {
+        self.endpoint.state().stats.request_received
+    }
+    fn close_disposition(&self) -> novarocks_execution_types::ExchangeCloseDisposition {
+        self.endpoint.stream_closes()[0].disposition
     }
 }
 
@@ -1371,18 +1273,7 @@ fn m07_root_ipc_preserves_large_string_dictionary_without_changing_exchange_admi
         decoded[0].record_batch().schema().field(0).data_type(),
         decoded[0].columns()[0].data_type()
     );
-    let key = ExchangeKey {
-        task: crate::runtime::exchange::test_task(),
-        node_id: 78,
-    };
-    register_expected_chunk_schema(
-        key,
-        1,
-        (logical_status_schema(SlotId::new(72))).clone(),
-        logical_status_schema(SlotId::new(72)),
-    )
-    .unwrap();
-    let error = decode_chunks_for_sender(key, &bytes).unwrap_err();
+    let error = decode_unit(&plain_declaration(&expected), &bytes).unwrap_err();
     assert!(
         error
             .to_string()
@@ -1393,25 +1284,14 @@ fn m07_root_ipc_preserves_large_string_dictionary_without_changing_exchange_admi
 
 #[test]
 fn decode_chunks_for_sender_preserves_dictionary_carrier_with_logical_expected_schema() {
-    let key = ExchangeKey {
-        task: crate::runtime::exchange::test_task(),
-        node_id: 77,
-    };
+    let expected = plain_declaration(&logical_status_schema(SlotId::new(72)));
     let chunk = dictionary_status_chunk(
         SlotId::new(72),
         vec![Some(0), Some(1), Some(0)],
         vec!["SHIPPED", "PAID"],
     );
-    register_expected_chunk_schema(
-        key,
-        1,
-        (logical_status_schema(SlotId::new(72))).clone(),
-        logical_status_schema(SlotId::new(72)),
-    )
-    .expect("register schema");
-
     let payload = online_unit(&[chunk], true).expect("encode dictionary payload");
-    let decoded = decode_chunks_for_sender(key, &payload).expect("decode sender payload");
+    let decoded = decode_unit(&expected, &payload).expect("decode sender payload");
 
     assert_eq!(decoded.len(), 1);
     assert!(matches!(
@@ -1426,8 +1306,6 @@ fn decode_chunks_for_sender_preserves_dictionary_carrier_with_logical_expected_s
             Some("SHIPPED".to_string()),
         ]
     );
-
-    cancel_exchange_key(key);
 }
 
 fn assert_value_dictionary_refusal(error: &super::ExchangeFailure) {
@@ -1503,19 +1381,7 @@ fn encode_chunks_round_trip_zero_column_row_count() {
 
 #[test]
 fn encode_chunks_normalizes_runtime_nullable_widening() {
-    let key = ExchangeKey {
-        task: crate::runtime::exchange::test_task(),
-        node_id: 27,
-    };
-    let expected_chunk_schema = exchange_test_chunk("_cse_0").chunk_schema_ref();
-    register_expected_chunk_schema(
-        key,
-        1,
-        (expected_chunk_schema).clone(),
-        expected_chunk_schema,
-    )
-    .expect("register schema");
-
+    let expected = plain_declaration(exchange_test_chunk("_cse_0").chunk_schema());
     let strict = exchange_test_chunk("_cse_0");
     let schema = Arc::new(Schema::new(vec![
         Field::new("v1", DataType::Int32, true),
@@ -1543,8 +1409,7 @@ fn encode_chunks_normalizes_runtime_nullable_widening() {
     let prepared = plain_declaration(strict.chunk_schema());
     for source in [strict, widened] {
         let bytes = online_unit_as(&source, &prepared);
-        let decoded =
-            decode_chunks_for_sender(key, &bytes).expect("decode independent widened unit");
+        let decoded = decode_unit(&expected, &bytes).expect("decode independent widened unit");
         assert_eq!(decoded.len(), 1);
         assert_eq!(decoded[0].len(), 1);
         for (ordinal, value) in [(0, 1), (1, 2), (2, 3)] {
@@ -1566,8 +1431,6 @@ fn encode_chunks_normalizes_runtime_nullable_widening() {
             "x"
         );
     }
-
-    cancel_exchange_key(key);
 }
 
 #[test]
@@ -1623,12 +1486,8 @@ fn decode_root_result_chunks_rejects_decimal_precision_drift() {
 
 #[test]
 fn decode_chunks_for_sender_rejects_decimal_precision_drift() {
-    let key = ExchangeKey {
-        task: crate::runtime::exchange::test_task(),
-        node_id: 33,
-    };
-    let expected_schema = Arc::new(
-        ChunkSchema::try_new(vec![decimal_slot_schema(
+    let expected = plain_declaration(
+        &ChunkSchema::try_new(vec![decimal_slot_schema(
             SlotId::new(55),
             "price",
             true,
@@ -1638,20 +1497,16 @@ fn decode_chunks_for_sender_rejects_decimal_precision_drift() {
         )])
         .expect("expected chunk schema"),
     );
-    register_expected_chunk_schema(key, 1, (expected_schema).clone(), expected_schema)
-        .expect("register expected schema");
-
     let chunk = decimal128_chunk_with_over_precision_value(1234_i128);
     let payload = online_unit(&[chunk], true).expect("encode drifted decimal chunk");
 
-    let err = decode_chunks_for_sender(key, &payload)
+    let err = decode_unit(&expected, &payload)
         .expect_err("exchange decode must reject decimal precision drift");
 
     assert!(
         err.to_string().contains("recipe digest or version differs"),
         "err={err}"
     );
-    cancel_exchange_key(key);
 }
 
 #[test]
@@ -1843,22 +1698,8 @@ fn exchange_publication_retains_descriptor_metadata_ownership() {
         .is_err()
     );
     let payload = online_unit(&[original], true).unwrap();
-    let key = ExchangeKey {
-        task: crate::runtime::exchange::test_task(),
-        node_id: 73,
-    };
     let expected = plain_declaration(&expected);
-    let registry = ExecutionExchangeRegistry::default();
-    registry
-        .register_expected_chunk_schema(
-            key,
-            1,
-            (Arc::clone(&expected)).clone(),
-            Arc::clone(&expected),
-            crate::runtime::task::exchange::test_receiver_creation_factory(),
-        )
-        .unwrap();
-    let decoded = registry.decode_chunks_for_sender(key, &payload).unwrap();
+    let decoded = decode_unit(&expected, &payload).unwrap();
     assert_eq!(decoded[0].chunk_schema().slot_ids(), &[SlotId::new(73)]);
     assert_eq!(
         decoded[0]
@@ -2018,23 +1859,10 @@ fn encode_chunks_rejects_slot_id_mismatch() {
 
 #[test]
 fn decode_chunks_for_sender_uses_slot_id_map_without_field_metadata() {
-    let key = ExchangeKey {
-        task: crate::runtime::exchange::test_task(),
-        node_id: 7,
-    };
-
-    let expected_chunk_schema = exchange_test_chunk("_cse_0").chunk_schema_ref();
-    register_expected_chunk_schema(
-        key,
-        1,
-        (expected_chunk_schema).clone(),
-        expected_chunk_schema,
-    )
-    .expect("register schema");
-
+    let expected = plain_declaration(exchange_test_chunk("_cse_0").chunk_schema());
     let first = exchange_test_chunk_without_metadata("_cse_0");
     let first_bytes = online_unit(&[first], true).expect("encode first");
-    let first_decoded = decode_chunks_for_sender(key, &first_bytes).expect("decode first");
+    let first_decoded = decode_unit(&expected, &first_bytes).expect("decode first");
     assert_eq!(first_decoded.len(), 1);
     assert_eq!(
         first_decoded[0].chunk_schema().slots()[3].slot_id(),
@@ -2044,32 +1872,18 @@ fn decode_chunks_for_sender_uses_slot_id_map_without_field_metadata() {
 
     let second = exchange_test_chunk_without_metadata("_cse_2");
     let second_bytes = online_unit(&[second], false).expect("encode second");
-    let second_decoded = decode_chunks_for_sender(key, &second_bytes).expect("decode second");
+    let second_decoded = decode_unit(&expected, &second_bytes).expect("decode second");
     assert_eq!(second_decoded.len(), 1);
     assert_eq!(
         second_decoded[0].chunk_schema().slots()[3].slot_id(),
         SlotId::new(32)
     );
     assert_eq!(second_decoded[0].schema().field(3).name(), "_cse_0");
-
-    cancel_exchange_key(key);
 }
 
 #[test]
 fn decode_chunks_for_sender_rejects_partial_expected_schema_match() {
-    let key = ExchangeKey {
-        task: crate::runtime::exchange::test_task(),
-        node_id: 77,
-    };
-    let expected_chunk_schema = exchange_test_chunk("_cse_0").chunk_schema_ref();
-    register_expected_chunk_schema(
-        key,
-        1,
-        (expected_chunk_schema).clone(),
-        expected_chunk_schema,
-    )
-    .expect("register schema");
-
+    let expected = plain_declaration(exchange_test_chunk("_cse_0").chunk_schema());
     let schema = Arc::new(Schema::new(vec![Field::new("v1", DataType::Int32, true)]));
     let batch = RecordBatch::try_new(
         schema,
@@ -2084,31 +1898,17 @@ fn decode_chunks_for_sender_rejects_partial_expected_schema_match() {
     let payload =
         online_unit(&[Chunk::new_with_chunk_schema(batch, chunk_schema)], true).expect("encode");
 
-    let err = decode_chunks_for_sender(key, &payload)
+    let err = decode_unit(&expected, &payload)
         .expect_err("partial wire schema must not match registered expected schema");
     assert!(
         err.to_string().contains("recipe digest or version differs"),
         "err={err}"
     );
-
-    cancel_exchange_key(key);
 }
 
 #[test]
 fn decode_chunks_for_sender_accepts_runtime_nullable_widening() {
-    let key = ExchangeKey {
-        task: crate::runtime::exchange::test_task(),
-        node_id: 17,
-    };
-    let expected_chunk_schema = exchange_test_chunk("_cse_0").chunk_schema_ref();
-    register_expected_chunk_schema(
-        key,
-        1,
-        expected_chunk_schema.clone(),
-        expected_chunk_schema.clone(),
-    )
-    .expect("register schema");
-
+    let expected = plain_declaration(exchange_test_chunk("_cse_0").chunk_schema());
     let strict = exchange_test_chunk_without_metadata("_cse_0");
     let widened_schema = Arc::new(Schema::new(vec![
         Field::new("v1", DataType::Int32, true),
@@ -2133,8 +1933,8 @@ fn decode_chunks_for_sender_accepts_runtime_nullable_widening() {
     );
     let widened = Chunk::try_new_with_chunk_schema(widened, widened_chunk_schema).expect("chunk");
 
-    let payload = online_unit_as(&widened, &plain_declaration(&expected_chunk_schema));
-    let decoded = decode_chunks_for_sender(key, &payload).expect("decode widened chunk");
+    let payload = online_unit_as(&widened, &expected);
+    let decoded = decode_unit(&expected, &payload).expect("decode widened chunk");
 
     assert_eq!(decoded.len(), 1);
     assert_eq!(decoded[0].len(), widened.len());
@@ -2143,20 +1943,13 @@ fn decode_chunks_for_sender_accepts_runtime_nullable_widening() {
             .typed_binding()
             .value_type()
             .nullable(),
-        expected_chunk_schema.slots()[3].nullable()
+        expected.slots()[3].nullable()
     );
-
-    cancel_exchange_key(key);
 }
 
 #[test]
 fn decode_chunks_for_sender_rejects_numeric_for_opaque_descriptor() {
     use crate::exec::chunk::{ChunkSchema, ChunkSlotSchema};
-
-    let key = ExchangeKey {
-        task: crate::runtime::exchange::test_task(),
-        node_id: 31,
-    };
 
     let wire_schema = Arc::new(Schema::new(vec![Field::new(
         "__opaque_state",
@@ -2175,8 +1968,8 @@ fn decode_chunks_for_sender_rejects_numeric_for_opaque_descriptor() {
     .expect("wire chunk schema");
     let wire_chunk = Chunk::new_with_chunk_schema(wire_batch, wire_chunk_schema);
 
-    let expected_schema = Arc::new(
-        ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
+    let expected = plain_declaration(
+        &ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
             SlotId::new(41),
             Field::new("__opaque_state", DataType::Binary, true),
             None,
@@ -2184,39 +1977,13 @@ fn decode_chunks_for_sender_rejects_numeric_for_opaque_descriptor() {
         )])
         .expect("expected chunk schema"),
     );
-    register_expected_chunk_schema(key, 1, (expected_schema).clone(), expected_schema)
-        .expect("register expected schema");
-
     let payload = online_unit(&[wire_chunk], true).expect("encode drifted chunk");
-    let err = decode_chunks_for_sender(key, &payload)
+    let err = decode_unit(&expected, &payload)
         .expect_err("numeric payload must not pass as an opaque aggregate state");
     assert!(
         err.to_string().contains("recipe digest or version differs"),
         "err={err}"
     );
-
-    cancel_exchange_key(key);
-}
-
-#[test]
-fn decode_chunks_for_sender_decodes_with_wire_meta_before_schema_registration() {
-    let key = ExchangeKey {
-        task: crate::runtime::exchange::test_task(),
-        node_id: 19,
-    };
-    let payload = online_unit(&[exchange_test_chunk("_cse_0")], true).expect("encode");
-    assert!(decode_chunks_for_sender(key, &payload).is_err());
-    let expected = plain_declaration(exchange_test_chunk("_cse_0").chunk_schema());
-    register_expected_chunk_schema(key, 1, expected.clone(), expected).unwrap();
-    let decoded = decode_chunks_for_sender(key, &payload).expect("decode after registration");
-    assert_eq!(decoded.len(), 1);
-    assert_eq!(
-        decoded[0].chunk_schema().slots()[3].slot_id(),
-        SlotId::new(32)
-    );
-    assert_eq!(decoded[0].schema().field(3).name(), "_cse_0");
-
-    cancel_exchange_key(key);
 }
 
 #[test]
@@ -2238,12 +2005,12 @@ fn installed_expected_schema_retags_queued_wire_chunks() {
     f.register(&frame);
     f.receive(frame).unwrap();
     let Some(ExchangePopResult::Chunk(chunk)) =
-        f.receiver_pin().consume_unit_for_fixture(1).unwrap()
+        f.receiver_pin().consume_unit_for_fixture().unwrap()
     else {
         panic!("expected queued chunk")
     };
     assert_eq!(chunk.chunk_schema().slot_ids(), &expected_slots);
-    assert_eq!(f.slots().snapshot().held_units, 0);
+    assert_eq!(f.endpoint.custody_snapshot().held_units, 0);
 }
 
 #[test]
@@ -2255,13 +2022,13 @@ fn installed_expected_schema_preserves_queued_zero_column_row_count() {
     f.register(&frame);
     f.receive(frame).unwrap();
     let Some(ExchangePopResult::Chunk(chunk)) =
-        f.receiver_pin().consume_unit_for_fixture(1).unwrap()
+        f.receiver_pin().consume_unit_for_fixture().unwrap()
     else {
         panic!("expected queued zero-column chunk")
     };
     assert_eq!(chunk.len(), row_count);
     assert_eq!(chunk.record_batch().num_columns(), 0);
-    assert_eq!(f.slots().snapshot().held_units, 0);
+    assert_eq!(f.endpoint.custody_snapshot().held_units, 0);
 }
 
 #[test]
@@ -2269,25 +2036,13 @@ fn eos_completion_counts_unique_sender_instances() {
     let f = UnitFixture::new(plain_declaration(&ChunkSchema::empty()), 2);
     let first = f.end(0, 1);
     assert_eq!(f.send_end(first.clone()).custody_through, 1);
-    let snapshot = f.registry.snapshot_receiver_state(f.key).unwrap();
+    let snapshot = f.endpoint.snapshot();
     assert_eq!(snapshot.expected_senders, 2);
     assert_eq!(snapshot.finished_senders, 1);
     assert_eq!(f.send_end(first).custody_through, 1);
-    assert_eq!(
-        f.registry
-            .snapshot_receiver_state(f.key)
-            .unwrap()
-            .finished_senders,
-        1
-    );
+    assert_eq!(f.endpoint.snapshot().finished_senders, 1);
     f.send_end(f.end(1, 1));
-    assert_eq!(
-        f.registry
-            .snapshot_receiver_state(f.key)
-            .unwrap()
-            .finished_senders,
-        2
-    );
+    assert_eq!(f.endpoint.snapshot().finished_senders, 2);
 }
 
 #[test]
@@ -2318,8 +2073,8 @@ fn rpc_senders_keep_independent_wire_metadata_by_exact_identity() {
     f.receive(changed)
         .expect("local source slot IDs cannot change the frozen edge recipe");
     assert!(f.task.accepted().is_none());
-    assert_eq!(f.slots().facts(f.streams[0]).unwrap().custody_through, 2);
-    assert_eq!(f.slots().facts(f.streams[1]).unwrap().custody_through, 1);
+    assert_eq!(f.facts(f.streams[0]).custody_through, 2);
+    assert_eq!(f.facts(f.streams[1]).custody_through, 1);
 }
 
 // Compiled fragments allocate slot ids per fragment. The sender projects
@@ -2328,7 +2083,6 @@ fn rpc_senders_keep_independent_wire_metadata_by_exact_identity() {
 // type, so a slot-id binding silently swaps the two columns.
 #[test]
 fn positional_receiver_binds_a_reversed_slot_sender_by_wire_position() {
-    use super::ExchangeColumnBinding;
     use novarocks_scalar_types::{
         TypedValueBinding, ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime,
     };
@@ -2397,25 +2151,7 @@ fn positional_receiver_binds_a_reversed_slot_sender_by_wire_position() {
             .values()
             .to_vec()
     };
-    let registry = Arc::new(ExecutionExchangeRegistry::default());
-
-    let positional = ExchangeKey {
-        task: crate::runtime::exchange::test_task(),
-        node_id: 3,
-    };
-    registry
-        .try_register_expected_chunk_schema_with_binding(
-            positional,
-            1,
-            (Arc::clone(&expected)).clone(),
-            Arc::clone(&expected),
-            ExchangeColumnBinding::Positional,
-            crate::runtime::task::exchange::test_receiver_creation_factory(),
-        )
-        .expect("register positional receiver");
-    let decoded = registry
-        .decode_chunks_for_sender(positional, &payload)
-        .expect("positional decode");
+    let decoded = decode_unit(&expected, &payload).expect("positional decode");
     assert_eq!(decoded.len(), 1);
     assert!(decoded[0].chunk_schema().is_typed());
     assert!(Arc::ptr_eq(&decoded[0].chunk_schema_ref(), &expected));
@@ -2431,30 +2167,15 @@ fn positional_receiver_binds_a_reversed_slot_sender_by_wire_position() {
     assert_eq!(column(&decoded[0], 0), vec![10, 20]);
     assert_eq!(column(&decoded[0], 1), vec![1, 2]);
 
-    // Once the declaration is installed, real Unit admission and handoff
-    // retain the same positional retagging as the pure decoder.
-    let late = ExchangeKey {
-        node_id: 5,
-        ..positional
-    };
-    assert!(registry.decode_chunks_for_sender(late, &payload).is_err());
-    registry
-        .try_register_expected_chunk_schema_with_binding(
-            late,
-            1,
-            (Arc::clone(&expected)).clone(),
-            Arc::clone(&expected),
-            ExchangeColumnBinding::Positional,
-            crate::runtime::task::exchange::test_receiver_creation_factory(),
-        )
-        .expect("late positional registration");
-    let unit = UnitFixture::bind_registered(registry.clone(), late, 1);
+    // Real Unit admission and handoff retain the same positional retagging as
+    // the pure decoder.
+    let unit = UnitFixture::new(Arc::clone(&expected), 1);
     let frame = unit.frame(0, 1, payload.clone(), false);
     unit.register(&frame);
     unit.receive(frame).unwrap();
     let receiver_pin = unit.receiver_pin();
     let Some(ExchangePopResult::Chunk(retagged)) = receiver_pin
-        .consume_unit_for_fixture(1)
+        .consume_unit_for_fixture()
         .expect("pop queued chunk")
     else {
         panic!("expected the queued chunk");
@@ -2463,40 +2184,6 @@ fn positional_receiver_binds_a_reversed_slot_sender_by_wire_position() {
     assert_eq!(column(&retagged, 1), vec![1, 2]);
     assert!(retagged.chunk_schema().is_typed());
     assert!(Arc::ptr_eq(&retagged.chunk_schema_ref(), &expected));
-
-    // The default registration has the same frozen ordinal contract; local
-    // source IDs cannot swap equal-typed columns through another entrypoint.
-    let default_key = ExchangeKey {
-        node_id: 4,
-        ..positional
-    };
-    registry
-        .try_register_expected_chunk_schema(
-            default_key,
-            1,
-            expected.clone(),
-            expected.clone(),
-            crate::runtime::task::exchange::test_receiver_creation_factory(),
-        )
-        .unwrap();
-    let decoded = registry
-        .decode_chunks_for_sender(default_key, &payload)
-        .unwrap();
-    assert_eq!(column(&decoded[0], 0), vec![10, 20]);
-    assert_eq!(column(&decoded[0], 1), vec![1, 2]);
-    assert!(
-        registry
-            .try_register_expected_chunk_schema(
-                positional,
-                1,
-                (expected).clone(),
-                expected,
-                crate::runtime::task::exchange::test_receiver_creation_factory()
-            )
-            .unwrap_err()
-            .to_string()
-            .contains("already registered")
-    );
 }
 
 fn stream_fixture() -> (UnitFixture, ExchangeUnitReceiverFrame, Chunk) {
@@ -2527,7 +2214,7 @@ fn native_exchange_custody_is_irreversible_and_unit_replays_are_idempotent() {
     assert!(invalid_fixture.task.accepted().is_none());
     let error = invalid_fixture
         .receiver_pin()
-        .consume_unit_for_fixture(1)
+        .consume_unit_for_fixture()
         .err()
         .expect("invalid bytes fail in the consumer")
         .into_execution();
@@ -2539,34 +2226,16 @@ fn native_exchange_custody_is_irreversible_and_unit_replays_are_idempotent() {
             .same_occurrence(&error)
     );
     assert_eq!(
-        invalid_fixture
-            .slots()
-            .facts(frame.stream)
-            .unwrap()
-            .custody_through,
-        1
-    );
-    assert_eq!(
-        invalid_fixture
-            .slots()
-            .stream_snapshot(frame.stream)
-            .unwrap()
-            .handed_off_through,
-        0
-    );
-    assert_eq!(
-        invalid_fixture.receive(invalid).unwrap().verdict,
-        ExchangeAdmissionVerdict::Idempotent
-    );
-    assert_eq!(invalid_fixture.slots().snapshot().decoding, 0);
-    assert_eq!(
-        invalid_fixture.registry.receivers.lock().unwrap()[&invalid_fixture.key]
-            .mu
-            .lock()
-            .unwrap()
-            .recv_request_count,
+        invalid_fixture.facts(frame.stream).custody_through,
         1,
+        "the consumer's failure cannot undo custody"
     );
+    assert!(matches!(
+        invalid_fixture.receive(invalid),
+        Err(ExchangeRefusal::FailureStopped)
+    ));
+    assert_eq!(invalid_fixture.endpoint.custody_snapshot().decoding, 0);
+    assert_eq!(invalid_fixture.applied_requests(), 1,);
 
     let (gap, gap_frame, _) = stream_fixture();
     let ungranted_gap = gap.frame(0, 2, gap_frame.units[0].payload.to_vec(), false);
@@ -2575,10 +2244,7 @@ fn native_exchange_custody_is_irreversible_and_unit_replays_are_idempotent() {
         gap.receive(ungranted_gap).is_err(),
         "an ungranted gap cannot create custody"
     );
-    assert_eq!(
-        gap.slots().facts(gap_frame.stream).unwrap().custody_through,
-        0
-    );
+    assert_eq!(gap.facts(gap_frame.stream).custody_through, 0);
     let (f, frame, _) = stream_fixture();
     f.register(&frame);
     assert_eq!(
@@ -2599,22 +2265,12 @@ fn native_exchange_custody_is_irreversible_and_unit_replays_are_idempotent() {
         "data beyond End cannot acquire credit"
     );
     assert!(f.receive(after).is_err());
-    let received_requests = f.registry.receivers.lock().unwrap()[&f.key]
-        .mu
-        .lock()
-        .unwrap()
-        .recv_request_count;
+    let received_requests = f.applied_requests();
     assert_eq!(
         received_requests, 1,
         "independent End and replay add no data request"
     );
-    assert_eq!(
-        f.registry
-            .snapshot_receiver_state(f.key)
-            .unwrap()
-            .queued_units,
-        1
-    );
+    assert_eq!(f.endpoint.snapshot().queued_units, 1);
 
     // Granted units may arrive out of order, but neither custody nor the
     // Source queue can skip the missing prefix. This replaces the old wire
@@ -2627,25 +2283,18 @@ fn native_exchange_custody_is_irreversible_and_unit_replays_are_idempotent() {
     assert!(
         reordered
             .receiver_pin()
-            .consume_unit_for_fixture(1)
+            .consume_unit_for_fixture()
             .unwrap()
             .is_none()
     );
     assert!(
         reordered
             .receiver_pin()
-            .complete_input_consumption(1)
+            .complete_input_consumption()
             .is_err()
     );
     assert_eq!(reordered.receive(first).unwrap().facts.custody_through, 2);
-    assert_eq!(
-        reordered
-            .registry
-            .snapshot_receiver_state(reordered.key)
-            .unwrap()
-            .queued_units,
-        2
-    );
+    assert_eq!(reordered.endpoint.snapshot().queued_units, 2);
 }
 
 #[test]
@@ -2657,7 +2306,7 @@ fn native_exchange_invalid_schema_retains_its_task_failure_without_handoff() {
     assert_eq!(f.receive(invalid).unwrap().facts.custody_through, 1);
     let error = f
         .receiver_pin()
-        .consume_unit_for_fixture(1)
+        .consume_unit_for_fixture()
         .err()
         .expect("incompatible payload fails in the consumer")
         .into_execution();
@@ -2669,26 +2318,14 @@ fn native_exchange_invalid_schema_retains_its_task_failure_without_handoff() {
             .unwrap()
             .same_occurrence(&error)
     );
-    assert_eq!(f.slots().facts(frame.stream).unwrap().custody_through, 1);
-    assert_eq!(
-        f.slots()
-            .stream_snapshot(frame.stream)
-            .unwrap()
-            .handed_off_through,
-        0
-    );
-    assert_eq!(
-        f.registry
-            .snapshot_receiver_state(f.key)
-            .unwrap()
-            .queued_units,
-        0
-    );
+    assert_eq!(f.facts(frame.stream).custody_through, 1);
+    assert_eq!(f.endpoint.snapshot().queued_units, 0);
 }
 
 #[test]
 fn exchange_consumed_requires_source_exhaustion_and_retains_final_data_end_sequence() {
-    use super::{ExchangeCloseDisposition, SourcedExchangePopResult};
+    use super::SourcedExchangePopResult;
+    use novarocks_execution_types::ExchangeCloseDisposition;
     let (f, mut frame, chunk) = stream_fixture();
     let range = frame.units[0].range;
     frame.terminal_end = Some(crate::runtime::task::io::exchange_unit::ExchangeEnd {
@@ -2699,30 +2336,24 @@ fn exchange_consumed_requires_source_exhaustion_and_retains_final_data_end_seque
     f.register(&frame);
     f.receive(frame).unwrap();
     let receiver_pin = f.receiver_pin();
-    assert!(receiver_pin.has_output_or_finished(1));
-    assert_eq!(
-        f.registry.stream_close_facts(f.key, &[stream]).unwrap()[0].disposition,
-        ExchangeCloseDisposition::Withdrawn
-    );
-    assert!(receiver_pin.complete_input_consumption(1).is_err());
+    assert!(receiver_pin.has_output_or_finished());
+    assert_eq!(f.close_disposition(), ExchangeCloseDisposition::Withdrawn);
+    assert!(receiver_pin.complete_input_consumption().is_err());
     let Some(SourcedExchangePopResult::Chunk(data)) =
-        receiver_pin.consume_sourced_unit_for_fixture(1).unwrap()
+        receiver_pin.consume_sourced_unit_for_fixture().unwrap()
     else {
         panic!("source data is retained")
     };
     assert_eq!(data.source(), Some(stream.source()));
     assert_eq!(data.len(), chunk.len());
     assert!(matches!(
-        receiver_pin.consume_sourced_unit_for_fixture(1).unwrap(),
+        receiver_pin.consume_sourced_unit_for_fixture().unwrap(),
         Some(SourcedExchangePopResult::Finished(_))
     ));
+    assert_eq!(f.close_disposition(), ExchangeCloseDisposition::Withdrawn);
+    receiver_pin.complete_input_consumption().unwrap();
     assert_eq!(
-        f.registry.stream_close_facts(f.key, &[stream]).unwrap()[0].disposition,
-        ExchangeCloseDisposition::Withdrawn
-    );
-    receiver_pin.complete_input_consumption(1).unwrap();
-    assert_eq!(
-        f.registry.stream_close_facts(f.key, &[stream]).unwrap()[0].disposition,
+        f.close_disposition(),
         ExchangeCloseDisposition::Consumed {
             final_sequence: ExchangeUnitSequence::try_new(2).unwrap()
         }
@@ -2731,24 +2362,20 @@ fn exchange_consumed_requires_source_exhaustion_and_retains_final_data_end_seque
 
 #[test]
 fn exchange_empty_end_is_consumed_only_at_input_exhaustion() {
-    use super::ExchangeCloseDisposition;
+    use novarocks_execution_types::ExchangeCloseDisposition;
     let (f, _, _) = stream_fixture();
     let frame = f.end(0, 1);
-    let stream = frame.stream;
     f.send_end(frame);
-    assert_eq!(
-        f.registry.stream_close_facts(f.key, &[stream]).unwrap()[0].disposition,
-        ExchangeCloseDisposition::Withdrawn
-    );
+    assert_eq!(f.close_disposition(), ExchangeCloseDisposition::Withdrawn);
     let pin = f.receiver_pin();
     assert!(matches!(
-        pin.consume_unit_for_fixture(1).unwrap(),
+        pin.consume_unit_for_fixture().unwrap(),
         Some(ExchangePopResult::Finished(_))
     ));
-    pin.complete_input_consumption(1).unwrap();
+    pin.complete_input_consumption().unwrap();
     assert_eq!(received_rows(&f), 0);
     assert_eq!(
-        f.registry.stream_close_facts(f.key, &[stream]).unwrap()[0].disposition,
+        f.close_disposition(),
         ExchangeCloseDisposition::Consumed {
             final_sequence: ExchangeUnitSequence::FIRST
         }
@@ -2762,13 +2389,12 @@ fn exchange_concurrent_same_sequence_has_one_admission() {
     let barrier = Arc::new(std::sync::Barrier::new(3));
     let handles = (0..2)
         .map(|_| {
-            let registry = f.registry.clone();
-            let key = f.key;
+            let endpoint = f.endpoint.clone();
             let barrier = barrier.clone();
             let frame = frame.clone();
             std::thread::spawn(move || {
                 barrier.wait();
-                registry.receive_unit(key, frame).unwrap().verdict
+                endpoint.deliver(frame).unwrap().verdict
             })
         })
         .collect::<Vec<_>>();
@@ -2791,21 +2417,8 @@ fn exchange_concurrent_same_sequence_has_one_admission() {
             .count(),
         1
     );
-    assert_eq!(
-        f.registry.receivers.lock().unwrap()[&f.key]
-            .mu
-            .lock()
-            .unwrap()
-            .recv_request_count,
-        1
-    );
-    assert_eq!(
-        f.registry
-            .snapshot_receiver_state(f.key)
-            .unwrap()
-            .queued_units,
-        1
-    );
+    assert_eq!(f.applied_requests(), 1);
+    assert_eq!(f.endpoint.snapshot().queued_units, 1);
 }
 
 // Instrument only the first real Arrow construction after metadata is cached.
@@ -2872,11 +2485,13 @@ fn paused_decoder_fixture(
         release: std::sync::Mutex::new(released),
     });
     let chunk = exchange_test_chunk("k2");
-    let f = UnitFixture::with_factory(
-        plain_declaration(chunk.chunk_schema()),
-        senders,
-        factory.clone(),
-    );
+    let schema = plain_declaration(chunk.chunk_schema());
+    let f = UnitFixture::build(senders, |input| {
+        input.wire_schema = schema.clone();
+        input.local_schema = schema;
+        input.creation_factory = factory.clone();
+    })
+    .unwrap();
     let frame = f.frame(0, 1, online_unit(&[chunk], false).unwrap(), false);
     f.register(&frame);
     factory
@@ -2891,17 +2506,17 @@ fn exchange_one_stream_decoder_does_not_serialize_other_sources() {
     f.register(&second);
     f.receive(first).unwrap();
     let receiver = f.receiver_pin();
-    let worker = std::thread::spawn(move || receiver.consume_unit_for_fixture(2));
+    let worker = std::thread::spawn(move || receiver.consume_unit_for_fixture());
     entered
         .recv_timeout(std::time::Duration::from_secs(2))
         .expect("first actual decoder entered");
-    assert_eq!(f.slots().snapshot().decoding, 1);
-    assert_eq!(f.slots().snapshot().preparing, 0);
+    assert_eq!(f.endpoint.custody_snapshot().decoding, 1);
+    assert_eq!(f.endpoint.custody_snapshot().preparing, 0);
     f.receive(second).unwrap();
     let (sent, received) = std::sync::mpsc::channel();
     let second_receiver = f.receiver_pin();
     let other = std::thread::spawn(move || {
-        sent.send(second_receiver.consume_unit_for_fixture(2))
+        sent.send(second_receiver.consume_unit_for_fixture())
             .unwrap()
     });
     let result = received.recv_timeout(std::time::Duration::from_secs(2));
@@ -2917,13 +2532,7 @@ fn exchange_one_stream_decoder_does_not_serialize_other_sources() {
             .unwrap(),
         Some(ExchangePopResult::Chunk(_))
     ));
-    assert_eq!(
-        f.registry
-            .snapshot_receiver_state(f.key)
-            .unwrap()
-            .queued_units,
-        0
-    );
+    assert_eq!(f.endpoint.snapshot().queued_units, 0);
 }
 
 #[test]
@@ -2931,22 +2540,21 @@ fn native_exchange_cancel_observes_the_actual_decoder_after_its_slot_is_released
     let (f, frame, entered, release) = paused_decoder_fixture(1);
     f.receive(frame).unwrap();
     let receiver = f.receiver_pin();
-    let worker = std::thread::spawn(move || receiver.consume_unit_for_fixture(1));
+    let worker = std::thread::spawn(move || receiver.consume_unit_for_fixture());
     entered
         .recv_timeout(std::time::Duration::from_secs(2))
         .expect("actual decoder entered");
-    let slots = f.slots();
-    f.registry.cancel_exchange_key(f.key);
-    assert_eq!(slots.snapshot().decoding, 1);
-    assert_eq!(slots.snapshot().held_units, 0);
+    f.endpoint.shut(EndpointClose::Normal);
+    assert_eq!(f.endpoint.custody_snapshot().decoding, 1);
+    assert_eq!(f.endpoint.custody_snapshot().held_units, 0);
     assert_eq!(
-        slots.facts(f.streams[0]).unwrap().receiver_closed,
-        Some(super::ExchangeCloseDisposition::Withdrawn)
+        f.close_disposition(),
+        novarocks_execution_types::ExchangeCloseDisposition::Withdrawn
     );
     release.send(()).unwrap();
     assert!(worker.join().unwrap().is_err());
-    assert_eq!(slots.snapshot().decoding, 0);
-    assert_eq!(slots.snapshot().held_units, 0);
+    assert_eq!(f.endpoint.custody_snapshot().decoding, 0);
+    assert_eq!(f.endpoint.custody_snapshot().held_units, 0);
     assert_eq!(
         received_rows(&f),
         0,
@@ -2967,15 +2575,15 @@ fn later_uncredited_unit_keeps_the_custodied_batch_prefix_and_original_failure()
     batch.units.extend(second.units);
     let task = fixture.task.view(TaskFailurePhase::Execution);
     let measurements = task.execution_measurements().unwrap();
-    let failure = fixture.receive(batch).unwrap_err().into_execution();
+    let ExchangeRefusal::Failed(failure) = fixture.receive(batch).unwrap_err() else {
+        panic!("the request that breaks the contract learns why");
+    };
+    let failure = failure.into_execution();
     assert_eq!(
         measurements.snapshot().internal_network_input_bytes,
         Some(first.units[0].range.wire_bytes)
     );
-    assert_eq!(
-        fixture.slots().facts(first.stream).unwrap().custody_through,
-        1
-    );
+    assert_eq!(fixture.facts(first.stream).custody_through, 1);
     assert!(
         fixture
             .task
@@ -2985,18 +2593,11 @@ fn later_uncredited_unit_keeps_the_custodied_batch_prefix_and_original_failure()
             .unwrap()
             .same_occurrence(&failure)
     );
-    assert_eq!(
-        fixture.receive(first).unwrap().verdict,
-        ExchangeAdmissionVerdict::Idempotent
-    );
-    assert_eq!(
-        fixture
-            .registry
-            .snapshot_receiver_state(fixture.key)
-            .unwrap()
-            .queued_units,
-        1
-    );
+    assert!(matches!(
+        fixture.receive(first),
+        Err(ExchangeRefusal::FailureStopped)
+    ));
+    assert_eq!(fixture.endpoint.snapshot().queued_units, 1);
 }
 
 #[test]
@@ -3048,18 +2649,11 @@ fn receiver_memory_failure_stops_ingress_and_retains_its_task_origin() {
 fn receiver_memory_refusal_stops_the_route_before_task_publication() {
     use crate::runtime::query_memory::QueryMemoryBinding;
     use crate::runtime::task::io::exchange_unit::EXCHANGE_ROUTE_FAILURE_STOP;
-    use novarocks_execution_types::ExchangeInputOrder;
     use novarocks_execution_types::failure::FailureProjection;
     use novarocks_execution_types::local_memory::LocalMemoryLimitFacts;
     use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 
-    let chunk = exchange_test_chunk("k2");
-    let (registry, key) = UnitFixture::register_queue(
-        plain_declaration(chunk.chunk_schema()),
-        1,
-        crate::runtime::task::exchange::test_receiver_creation_factory(),
-    );
-    let owner = crate::runtime::task_control::test_support::deferred_owner_for(key.task);
+    let owner = crate::runtime::task_control::test_support::deferred_owner_for(super::test_task());
     let identity = owner.identity();
     let execution = identity.query_execution_id();
     let id = execution.query_id();
@@ -3075,26 +2669,24 @@ fn receiver_memory_refusal_stops_the_route_before_task_publication() {
         .unwrap();
     let memory =
         QueryMemoryBinding::for_worker_context(execution, &manager, scope.clone()).unwrap();
-    let streams = UnitFixture::streams_for(key, 1, identity);
+    let limits = crate::runtime::execution_runtime::ExchangeFlowLimits::try_new(
+        32 * 1024 * 1024,
+        std::time::Duration::from_secs(30),
+        std::num::NonZeroUsize::new(wire_bytes as usize).unwrap(),
+    )
+    .unwrap();
+    let (mut input, streams) = fixture::input(identity, 3, 1);
     let stream = streams[0];
-    registry
-        .bind_unit_receiver_with_memory(
-            key,
-            streams,
-            Arc::new(RuntimeErrorState::for_task(Arc::new(
-                owner.view(TaskFailurePhase::Execution),
-            ))),
-            wire_bytes,
-            memory,
-            ExchangeInputOrder::Unordered,
-        )
+    input.control = Arc::new(RuntimeErrorState::for_task(Arc::new(
+        owner.view(TaskFailurePhase::Execution),
+    )));
+    input.memory = Some(memory);
+    let endpoint = ExchangeEndpointFactory::new(limits, None)
+        .create(input)
         .unwrap();
 
-    let grant = registry
-        .register_unit_demand(
-            key,
-            ExchangeDemandEntry::test_backlog(stream, 1, 0, wire_bytes),
-        )
+    let grant = endpoint
+        .register(ExchangeDemandEntry::test_backlog(stream, 1, 0, wire_bytes))
         .unwrap();
     assert_eq!(grant.facts.credit_end_offset, wire_bytes);
     assert_eq!(owner.pending_len(), 0);
@@ -3115,7 +2707,7 @@ fn receiver_memory_refusal_stops_the_route_before_task_publication() {
     // SAFETY: the nonempty allocation has exactly one matching release below.
     let block = scope.run(|| unsafe { allocator.alloc(layout) }).unwrap();
     assert!(!block.is_null());
-    let rejection = registry.receive_unit(key, frame).unwrap_err();
+    let rejection = endpoint.deliver(frame).unwrap_err();
     // SAFETY: the block is live and retains its original layout.
     unsafe { allocator.dealloc(block, layout) };
     assert_eq!(query.accounted_bytes(), 0);
@@ -3131,7 +2723,6 @@ fn receiver_memory_refusal_stops_the_route_before_task_publication() {
         .expect("the receiving Task retains the original memory facts");
     assert_eq!(memory.limit_bytes, limit);
     assert!(memory.delta_bytes >= wire_bytes);
-    registry.remove_exchange_key(key);
 }
 
 #[test]
@@ -3168,16 +2759,16 @@ fn data_batch_replay_keeps_end_and_returns_only_one_row_copy_per_unit() {
     let pin = fixture.receiver_pin();
     for _ in 0..2 {
         assert!(matches!(
-            pin.consume_unit_for_fixture(1).unwrap(),
+            pin.consume_unit_for_fixture().unwrap(),
             Some(ExchangePopResult::Chunk(_))
         ));
     }
-    let Some(ExchangePopResult::Finished(stats)) = pin.consume_unit_for_fixture(1).unwrap() else {
+    let Some(ExchangePopResult::Finished(stats)) = pin.consume_unit_for_fixture().unwrap() else {
         panic!("the receiver must finish after both Units");
     };
     assert_eq!(stats.bytes_received, u128::from(expected_bytes));
     assert_eq!(received_rows(&fixture), (2 * chunk.len()) as i64);
-    pin.complete_input_consumption(1).unwrap();
+    pin.complete_input_consumption().unwrap();
 }
 
 fn received_rows(fixture: &UnitFixture) -> i64 {
@@ -3188,7 +2779,7 @@ fn received_rows(fixture: &UnitFixture) -> i64 {
         .operator_snapshot();
     assert!(!truncated);
     assert_eq!(operators.len(), 1);
-    assert_eq!(operators[0].plan_node_id(), fixture.key.node_id);
+    assert_eq!(operators[0].plan_node_id(), fixture.endpoint.key().node_id);
     assert_eq!(operators[0].operator().as_str(), "remoteSource");
     let counter = &operators[0].counters()[0];
     assert_eq!(counter.name().as_str(), "receivedRows");
@@ -3210,19 +2801,18 @@ fn exchange_progress_stamps_real_credit_and_first_custody_once() {
         }
     }
     let chunk = exchange_test_zero_column_chunk(3);
-    let (registry, key) = UnitFixture::register_queue(
-        plain_declaration(chunk.chunk_schema()),
-        1,
-        crate::runtime::task::exchange::test_receiver_creation_factory(),
-    );
     let observer = Arc::new(Capture::default());
     let origin = std::time::Instant::now();
-    registry
-        .close_observer(key)
-        .unwrap()
-        .install_test_observer(origin, observer.clone())
-        .unwrap();
-    let f = UnitFixture::bind_registered(registry, key, 1);
+    let schema = plain_declaration(chunk.chunk_schema());
+    let f = UnitFixture::build(1, |input| {
+        input.wire_schema = schema.clone();
+        input.local_schema = schema;
+        input.observer = Some(super::ExchangeEndpointObserver {
+            observer: observer.clone(),
+            origin,
+        });
+    })
+    .unwrap();
     let payload = online_unit(&[chunk], true).unwrap();
     let first = f.frame(0, 1, payload.clone(), false);
     let mark = origin.elapsed().as_nanos();

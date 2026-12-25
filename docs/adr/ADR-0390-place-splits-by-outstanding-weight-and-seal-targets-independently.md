@@ -11,7 +11,7 @@ partially-supersedes:
     link: "ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"
 related:
   - "ADR-0379-own-remote-operations-and-node-closure-in-the-attempt.md"
-  - "ADR-0396-let-the-execution-writer-own-split-assignment.md"
+  - "ADR-0398-let-the-execution-writer-own-split-assignment.md"
 date: 2026-12-25
 provenance:
   - "discussion: 2026-12-24 split placement, queue window size and independent target sealing"

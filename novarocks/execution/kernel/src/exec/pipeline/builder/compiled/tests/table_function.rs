@@ -1254,9 +1254,8 @@ fn unnest_at_four_drivers_keeps_every_row_and_each_parent_in_order() {
     assert_eq!(consumer.graph().profile().pipeline_dop().get(), DOP);
 
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
     let transmitter = LoopbackTransmitter::new(fixture.transport.clone());
-    let bindings = register(&fixture, &consumer, CONSUMER_FINST, &[SOURCE_FINST], &port);
+    let bindings = register(&fixture, &consumer, CONSUMER_FINST, &[SOURCE_FINST]);
     let sink = stream_sink(
         &fixture,
         &source,

@@ -112,5 +112,5 @@ fn receiver_rollback_retires_a_complete_dormant_batch_when_the_second_binding_fa
             ..Default::default()
         },
     );
-    receiver_probe::check_refused_binding(&body, nodes);
+    receiver_probe::check_refused_binding(&body, nodes[0]);
 }

@@ -18,7 +18,7 @@
 //!
 //! A source has exactly one owner. The writer keeps it while it is idle and
 //! hands it to a job for one call at a time.
-// Design: ADR-0396 (docs/adr/ADR-0396-let-the-execution-writer-own-split-assignment.md)
+// Design: ADR-0398 (docs/adr/ADR-0398-let-the-execution-writer-own-split-assignment.md)
 
 use std::{
     fmt,

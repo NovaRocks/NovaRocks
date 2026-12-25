@@ -22,7 +22,7 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use crate::fixtures::recipe::ReadCloseGate;
+use crate::fixtures::recipe::HoldGate;
 use crate::query_execution::connector_domain::{MeasuredSplit, SplitUpdateSource};
 use crate::query_execution::split_assignment::{ScanNodeKey, source::OwnedSource};
 use crate::runtime_filter::{
@@ -241,10 +241,10 @@ pub(crate) enum Turn {
     Last(Vec<read::ConnectorReadSplit>),
     /// Keeps the waker and has nothing yet. With a gate, the connector has the
     /// waker long before the call returns.
-    NotReady(Option<Arc<ReadCloseGate>>),
+    NotReady(Option<Arc<HoldGate>>),
     Fail,
     /// Does the next turn once the gate opens.
-    Hold(Arc<ReadCloseGate>),
+    Hold(Arc<HoldGate>),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -289,7 +289,7 @@ pub(crate) struct ScriptedSource {
     pub(crate) first_wait: Duration,
     pub(crate) close: CloseResult,
     /// Holds the close call open.
-    pub(crate) close_gate: Option<Arc<ReadCloseGate>>,
+    pub(crate) close_gate: Option<Arc<HoldGate>>,
     pub(crate) profile: read::SplitSourceProfile,
     pub(crate) profile_panics: bool,
 }

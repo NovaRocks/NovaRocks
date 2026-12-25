@@ -285,7 +285,7 @@ Control 响应最大字节数。集群内存报告过大可能导致整份缺测
 
 ## 任务请求和停机期限
 
-重试的初始退避必须小于或等于最大退避。任务更新和状态订阅的错误窗口由 FE 的 `query.remote-task.max-error-duration` 设置。
+重试的初始退避必须小于或等于最大退避。任务更新、状态订阅和结果读取的错误窗口由 FE 的 `query.remote-task.max-error-duration` 设置。
 升级前请从角色目录移除[已删除的键](../administration/queries.md)。任务操作的等待不得超出协议能表示的范围。时长还需能在本机单调时钟上表示。启动和关闭用同一套角色目录核查。
 
 ### `novarocks.runtime.query-control-pre-start-timeout-ms`

@@ -21,7 +21,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use novarocks_execution::runtime::task::io::ExchangeReceiverPort;
+use novarocks_execution::runtime::exchange::ExchangeEndpointFactory;
 use novarocks_execution_types::CatalogManifest;
 use novarocks_proto::{catalog, filter, novarocks as proto};
 
@@ -35,7 +35,7 @@ use crate::{
     worker_heartbeat::WorkerHeartbeatResponder,
 };
 use novarocks_rpc_transport::generated::worker_service_server::WorkerService;
-use novarocks_worker::TaskInboundCapabilities;
+use novarocks_worker::ExchangeEndpoints;
 use novarocks_worker_execution::{
     runtime_filter_envelope::WorkerRuntimeFilterEnvelopeIngress,
     worker_task_execution::CatalogReachabilityAuthority,
@@ -63,16 +63,16 @@ impl WorkerRpcService {
         task_execution_ingress: Arc<dyn TaskExecutionIngress>,
         catalog_reachability: Arc<dyn CatalogReachabilityAuthority>,
         runtime_filter_ingress: Arc<dyn WorkerRuntimeFilterEnvelopeIngress>,
-        exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
-        task_inbound_capabilities: Arc<TaskInboundCapabilities>,
+        exchange_endpoints: Arc<dyn ExchangeEndpoints>,
+        exchange_endpoint_factory: ExchangeEndpointFactory,
         heartbeat: WorkerHeartbeatResponder,
     ) -> Self {
         Self::new_observed(
             task_execution_ingress,
             catalog_reachability,
             runtime_filter_ingress,
-            exchange_receiver_port,
-            task_inbound_capabilities,
+            exchange_endpoints,
+            exchange_endpoint_factory,
             heartbeat,
             None,
         )
@@ -82,8 +82,8 @@ impl WorkerRpcService {
         task_execution_ingress: Arc<dyn TaskExecutionIngress>,
         catalog_reachability: Arc<dyn CatalogReachabilityAuthority>,
         runtime_filter_ingress: Arc<dyn WorkerRuntimeFilterEnvelopeIngress>,
-        exchange_receiver_port: Arc<dyn ExchangeReceiverPort>,
-        task_inbound_capabilities: Arc<TaskInboundCapabilities>,
+        exchange_endpoints: Arc<dyn ExchangeEndpoints>,
+        exchange_endpoint_factory: ExchangeEndpointFactory,
         heartbeat: WorkerHeartbeatResponder,
         observation: Option<novarocks_memory::LaneShards>,
     ) -> Self {
@@ -96,8 +96,8 @@ impl WorkerRpcService {
             local_memory: None,
             exchange_demand_runtime: None,
             exchange_data_plane: RpcExchangeDataPlane::new_with_observation(
-                exchange_receiver_port,
-                task_inbound_capabilities,
+                exchange_endpoints,
+                exchange_endpoint_factory,
                 unit_backend,
                 observation.clone(),
             ),
@@ -619,4 +619,4 @@ impl WorkerService for WorkerRpcService {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

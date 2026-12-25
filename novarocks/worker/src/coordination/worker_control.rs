@@ -294,10 +294,6 @@ impl Worker {
                     .failed
                     .store(true, Ordering::Release),
                 Effect::Remove(instance) => {
-                    self.services
-                        .execution
-                        .preparer
-                        .forget_node_execution_admission(instance.node);
                     let route = self
                         .directory
                         .remove(instance.node, instance.id)

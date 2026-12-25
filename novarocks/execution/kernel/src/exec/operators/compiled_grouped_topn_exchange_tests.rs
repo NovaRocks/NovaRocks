@@ -532,7 +532,6 @@ fn execute(staged: bool, limit: usize) -> Vec<Output> {
     let inner = compile(packages.remove(&INNER).unwrap(), &catalog, 2, !staged);
     let outer = staged.then(|| compile(packages.remove(&OUTER).unwrap(), &catalog, 2, true));
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
     let transmitter = LoopbackTransmitter::new(fixture.transport.clone());
     let instances = if staged {
         &INNER_INSTANCES[..]
@@ -544,12 +543,12 @@ fn execute(staged: bool, limit: usize) -> Vec<Output> {
     }
     let bindings = instances
         .iter()
-        .map(|instance| register(&fixture, &inner, *instance, &[SOURCE_INSTANCE], &port))
+        .map(|instance| register(&fixture, &inner, *instance, &[SOURCE_INSTANCE]))
         .collect::<Vec<_>>();
     geometry(&inner, bindings[0].clone(), Some(2));
     let outer_bindings = outer
         .as_ref()
-        .map(|program| register(&fixture, program, OUTER_INSTANCE, instances, &port));
+        .map(|program| register(&fixture, program, OUTER_INSTANCE, instances));
     if let Some(program) = &outer {
         geometry(program, outer_bindings.as_ref().unwrap().clone(), None);
     }
@@ -607,7 +606,6 @@ fn execute(staged: bool, limit: usize) -> Vec<Output> {
     let rows = read_final_rows(output.take_chunks());
     drop(source);
     drop(inner);
-    drop(port);
     drop(transmitter);
     assert!(tracker.peak() > 0);
     assert_eq!(

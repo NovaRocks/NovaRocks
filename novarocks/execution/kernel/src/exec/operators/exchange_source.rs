@@ -32,13 +32,12 @@ use crate::exec::chunk::{
     output_batch::{OutputBatchBuilder, OutputBatchRows},
 };
 use crate::exec::node::table_writer::PositionShardWriterSources;
-use crate::exec::pipeline::binding::ExchangeBinding;
 use crate::exec::pipeline::operator::{InputConstructionFactory, Operator};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::schedule::observer::Observable;
 use crate::exec::pipeline::shape::{Source, SourceDrain, SourceKernel};
 use crate::exec::pipeline::step::{NextStep, StepResult, WaitFact, WaitReason};
-use crate::runtime::exchange::{self, ExchangeUnitPoll};
+use crate::runtime::exchange::{self, ExchangeReceiveEndpoint, ExchangeUnitPoll};
 use crate::runtime::profile::{OperatorProfiles, RuntimeProfile};
 #[cfg(novarocks_dev_controls)]
 use crate::runtime::runtime_state::RuntimeState;
@@ -151,7 +150,7 @@ impl ExchangeReceiverProgress {
 pub struct ExchangeOperatorFactory {
     name: String,
     node: ExchangeSourceIdentity,
-    binding: ExchangeBinding,
+    endpoint: Arc<ExchangeReceiveEndpoint>,
     receiver_progress: Arc<ExchangeReceiverProgress>,
     position_shards: Option<Arc<PositionShardWriterSources>>,
     output_policy: ScanOutputPolicy,
@@ -159,7 +158,7 @@ pub struct ExchangeOperatorFactory {
     observed_edge: Option<(u32, u32)>,
 }
 
-/// The receiver registry owns the exact schema and retains immutable Units.
+/// The receive endpoint owns the exact schema and retains immutable Units.
 /// Each source driver uses that schema to decode the Units it claims.
 #[derive(Clone, Copy)]
 struct ExchangeSourceIdentity {
@@ -169,13 +168,13 @@ struct ExchangeSourceIdentity {
 impl ExchangeOperatorFactory {
     /// Build the source for a compiled ExchangeSource (local-compiler
     /// output). Its builder validates the frozen local node's supported shape.
-    /// The receiver registry supplies the frozen decode contract; the driver
+    /// The receive endpoint supplies the frozen decode contract; the driver
     /// constructs neither an expression arena nor a second expected schema.
-    pub(crate) fn new_compiled(node_id: i32, binding: ExchangeBinding) -> Self {
+    pub(crate) fn new_compiled(node_id: i32, endpoint: Arc<ExchangeReceiveEndpoint>) -> Self {
         Self {
             name: format!("EXCHANGE_SOURCE (id={node_id})"),
             node: ExchangeSourceIdentity { node_id },
-            binding,
+            endpoint,
             receiver_progress: Arc::new(ExchangeReceiverProgress::new()),
             position_shards: None,
             output_policy: ENGINE_OUTPUT_POLICY,
@@ -212,7 +211,7 @@ impl ExchangeOperatorFactory {
         let operator: Box<dyn Operator> = Box::new(Source::new(ExchangeOperator {
             name: self.name.clone(),
             node: self.node,
-            binding: self.binding.clone(),
+            endpoint: Arc::clone(&self.endpoint),
             driver_id,
             position_shards: self.position_shards.clone(),
             receiver: None,
@@ -264,7 +263,7 @@ impl OperatorFactory for ExchangeOperatorFactory {
 struct ExchangeOperator {
     name: String,
     node: ExchangeSourceIdentity,
-    binding: ExchangeBinding,
+    endpoint: Arc<ExchangeReceiveEndpoint>,
     driver_id: i32,
     position_shards: Option<Arc<PositionShardWriterSources>>,
     receiver: Option<exchange::ExchangeReceiverPin>,
@@ -357,17 +356,16 @@ impl OperatorLifecycle for ExchangeOperator {
         if self.receiver.is_some() {
             return Ok(());
         }
-        let receiver = self
-            .binding
-            .receiver_port
-            .receiver_pin(self.binding.key, self.binding.expected_senders)?;
+        let receiver = self.endpoint.consumer()?;
         self.receiver_progress
             .attach_receiver(&receiver.observable());
         self.construction = Some(receiver.construction_factory()?);
         self.receiver = Some(receiver);
         debug!(
             "ExchangeSource prepared: task_key={} node_id={} expected_senders={}",
-            self.binding.key.task, self.node.node_id, self.binding.expected_senders
+            self.endpoint.key().task,
+            self.node.node_id,
+            self.endpoint.expected_senders()
         );
         Ok(())
     }
@@ -393,21 +391,19 @@ impl SourceKernel for ExchangeOperator {
             return Ok(SourceDrain::Ready);
         }
         let observed_generation = self.source_observable.generation();
-        Ok(
-            match receiver.observe_input_drain(self.binding.expected_senders)? {
-                exchange::InputDrain::Intake => SourceDrain::Intake,
-                exchange::InputDrain::Finished => SourceDrain::Settle,
-                exchange::InputDrain::Pending => SourceDrain::Wait {
-                    fact: WaitFact {
-                        reason: WaitReason::Input,
-                        observable: self.source_observable.clone(),
-                        observed_generation,
-                        deadline: None,
-                    },
-                    retained_work: false,
+        Ok(match receiver.observe_input_drain()? {
+            exchange::InputDrain::Intake => SourceDrain::Intake,
+            exchange::InputDrain::Finished => SourceDrain::Settle,
+            exchange::InputDrain::Pending => SourceDrain::Wait {
+                fact: WaitFact {
+                    reason: WaitReason::Input,
+                    observable: self.source_observable.clone(),
+                    observed_generation,
+                    deadline: None,
                 },
+                retained_work: false,
             },
-        )
+        })
     }
 
     fn poll_output(
@@ -453,7 +449,7 @@ impl SourceKernel for ExchangeOperator {
                         .receiver
                         .as_ref()
                         .expect("prepared receiver")
-                        .handoff(vec![(empty.stream, empty.sequence)])?;
+                        .handoff(vec![(empty.stream, empty.sequence)]);
                     return Ok(StepResult::new(None, NextStep::Runnable, 0)
                         .with_exchange_handoff(obligation));
                 }
@@ -492,9 +488,7 @@ impl SourceKernel for ExchangeOperator {
                     return self.flush_candidate(ctx, factory.as_ref());
                 }
                 let receiver = self.receiver.as_ref().expect("prepared receiver");
-                return match receiver
-                    .poll_drained_unit_eof(self.binding.expected_senders, &ctx.kernel_control())?
-                {
+                return match receiver.poll_drained_unit_eof(&ctx.kernel_control())? {
                     Some(stats) => self.finish_source(stats),
                     // The drain frontier owns its wait. The receiver can
                     // already have data that becomes eligible when intake opens.
@@ -513,7 +507,6 @@ impl SourceKernel for ExchangeOperator {
             }
             let receiver = self.receiver.as_ref().expect("prepared receiver");
             let (poll, refill_ended_step) = receiver.poll_data_step_unit(
-                self.binding.expected_senders,
                 if self.builder.is_empty() {
                     None
                 } else {
@@ -637,7 +630,7 @@ impl ExchangeOperator {
             .receiver
             .as_ref()
             .expect("prepared receiver")
-            .handoff(completed)?;
+            .handoff(completed);
         #[cfg(novarocks_dev_controls)]
         let obligation = {
             let details = self.builder.take_flush_observation();
@@ -672,7 +665,7 @@ impl ExchangeOperator {
         let observer = Arc::clone(observer);
         let witnessed = Arc::clone(&self.witnessed_data_sources);
         let driver_id = self.driver_id;
-        let key = self.binding.key;
+        let key = self.endpoint.key();
         let rows: usize = sources.iter().map(|(_, rows)| rows).sum();
         obligation.with_observation(move || {
             if let Some((units, batch)) = batch {
@@ -713,7 +706,7 @@ impl ExchangeOperator {
         self.receiver
             .as_ref()
             .expect("prepared receiver")
-            .complete_input_consumption(self.binding.expected_senders)?;
+            .complete_input_consumption()?;
         self.receiver_progress
             .project_received_bytes(stats.bytes_received);
         #[cfg(novarocks_dev_controls)]
@@ -722,14 +715,14 @@ impl ExchangeOperator {
             .as_ref()
             .filter(|observer| observer.is_active())
         {
-            let snapshot = self.binding.receiver_port.snapshot(self.binding.key);
+            let snapshot = self.endpoint.snapshot();
             exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
                 format!(
                     "event=source_finished task_key={} node_id={} driver_id={} expected_senders={} snapshot={:?} source_generation={} empty_polls={}",
-                    self.binding.key.task,
+                    self.endpoint.key().task,
                     self.node.node_id,
                     self.driver_id,
-                    self.binding.expected_senders,
+                    self.endpoint.expected_senders(),
                     snapshot,
                     self.source_observable.generation(),
                     self.empty_polls,
@@ -738,7 +731,7 @@ impl ExchangeOperator {
         }
         debug!(
             "ExchangeSource finished: task_key={} node_id={} driver_id={} request_received={} bytes_received={} deserialize_ns={} chunks_received={} rows_received={}",
-            self.binding.key.task,
+            self.endpoint.key().task,
             self.node.node_id,
             self.driver_id,
             stats.request_received,
@@ -762,33 +755,32 @@ impl ExchangeOperator {
             .filter(|observer| observer.is_active())
         {
             self.empty_polls = self.empty_polls.saturating_add(1);
-            let snapshot = self.binding.receiver_port.snapshot(self.binding.key);
+            let snapshot = self.endpoint.snapshot();
             if first_none {
                 let first_snapshot = snapshot.clone();
                 exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
                     format!(
                         "event=source_first_block task_key={} node_id={} driver_id={} expected_senders={} snapshot={:?} source_generation={}",
-                        self.binding.key.task,
+                        self.endpoint.key().task,
                         self.node.node_id,
                         self.driver_id,
-                        self.binding.expected_senders,
+                        self.endpoint.expected_senders(),
                         first_snapshot,
                         self.source_observable.generation(),
                     )
                 });
             }
-            if let Some(snapshot) = snapshot
-                && snapshot.finished_senders > self.last_partial_eos_marker_count
-                && snapshot.finished_senders < self.binding.expected_senders
+            if snapshot.finished_senders > self.last_partial_eos_marker_count
+                && snapshot.finished_senders < snapshot.expected_senders
             {
                 self.last_partial_eos_marker_count = snapshot.finished_senders;
                 exchange::emit_exchange_snapshot_marker(Some(observer.as_ref()), || {
                     format!(
                         "event=source_partial_eos_block task_key={} node_id={} driver_id={} expected_senders={} snapshot={:?} source_generation={}",
-                        self.binding.key.task,
+                        self.endpoint.key().task,
                         self.node.node_id,
                         self.driver_id,
-                        self.binding.expected_senders,
+                        self.endpoint.expected_senders(),
                         snapshot,
                         self.source_observable.generation(),
                     )

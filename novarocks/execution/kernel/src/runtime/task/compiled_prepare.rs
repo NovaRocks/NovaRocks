@@ -34,10 +34,12 @@ use crate::exec::fragment::error::{
 use crate::exec::fragment::program::FragmentSinkKind;
 use crate::exec::node::table_finish::TableFinishRuntimeBinding;
 use crate::exec::node::table_writer::TableWriterRuntimeBinding;
+use crate::exec::pipeline::binding::ExchangeBindings;
 use crate::exec::pipeline::executor::prepare_compiled_program_with_sink_materializer;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
-use crate::runtime::task::exchange::materialize_compiled_exchange_receivers;
+use crate::runtime::task::exchange::build_compiled_exchange_endpoints;
 use crate::runtime::task::instance::TaskInstanceSpec;
+use crate::runtime::task::resources::TaskExchangeEndpoints;
 use crate::runtime::task::scan::{
     CompiledScanSources, materialize_compiled_scan_bindings, validate_compiled_scan_sources,
 };
@@ -484,10 +486,7 @@ fn prepare_compiled_task_in(
             ).into(),
         ));
     }
-    let mut resources = LocalTaskResources::new(
-        Arc::clone(&context.exchange_receiver_port),
-        context.cleanup_faults(),
-    );
+    let mut resources = LocalTaskResources::new(context.cleanup_faults());
     resources.hold_query_task(context.query_task.take());
     let prepare_result = (|| {
         let root_writer = match (program.graph().sink(), context.root_result_writer.take()) {
@@ -559,41 +558,30 @@ fn prepare_compiled_task_in(
             }
             state
         };
-        // Both receiver lifetimes use the same tracker, model and creation
-        // author. explicitly retains its stop owner through retirement.
-        let (receiver_creation, receiver_construction_stop) =
-            if program.exchange_inputs().is_empty() {
-                (None, None)
-            } else {
-                let (factory, stop) =
-                    context
-                        .receiver_construction(&runtime_state)
-                        .map_err(|cause| {
-                            LocalTaskLaunchError::from_failure(
-                                LocalTaskLaunchStage::Register,
-                                LocalTaskLaunchErrorKind::ResourceUnavailable,
-                                cause.into(),
-                            )
-                        })?;
-                (Some(factory), stop)
-            };
-        let receivers = materialize_compiled_exchange_receivers(
-            program,
-            context.result_identity,
-            instance.exchange_inputs(),
-            Arc::clone(&context.exchange_receiver_port),
-            receiver_creation.as_ref(),
-        )
-        .map_err(|cause| {
-            let kind = match &cause {
-                crate::exec::pipeline::operator::ConstructionFailure::InvalidSource(_) => {
-                    LocalTaskLaunchErrorKind::Binding
-                }
-                _ => LocalTaskLaunchErrorKind::ResourceUnavailable,
-            };
-            LocalTaskLaunchError::from_failure(LocalTaskLaunchStage::Register, kind, cause.into())
-        })?;
-        resources.acquire_compiled_exchange(receivers.registrations, receiver_construction_stop)?;
+        let mut exchange_bindings = ExchangeBindings::default();
+        if !program.exchange_inputs().is_empty()
+            || !instance.exchange_inputs().inbound().nodes().is_empty()
+        {
+            let (creation, construction_stop) = context
+                .receiver_construction(&runtime_state)
+                .map_err(exchange_launch_error)?;
+            let endpoints = build_compiled_exchange_endpoints(
+                program,
+                context.result_identity,
+                instance.exchange_inputs(),
+                context.execution_runtime.as_deref(),
+                &creation,
+                runtime_state.error_state(),
+                context.query_memory.as_ref(),
+                #[cfg(novarocks_dev_controls)]
+                context.exchange_test_observer.as_ref(),
+            )
+            .map_err(exchange_launch_error)?;
+            for endpoint in &endpoints {
+                exchange_bindings.insert(endpoint.key().node_id, Arc::clone(endpoint));
+            }
+            resources.hold_exchange(TaskExchangeEndpoints::new(endpoints, construction_stop));
+        }
         context.fail_if_injected(PrepareFailurePoint::AfterExchange)?;
 
         let result_sink = match root_writer {
@@ -642,7 +630,7 @@ fn prepare_compiled_task_in(
                     authors,
                 )
             },
-            receivers.bindings,
+            exchange_bindings,
             scan_bindings,
             writers,
             Some((instance_task_key.high(), instance_task_key.low())),
@@ -677,6 +665,18 @@ fn root_binding(kind: FragmentBindingErrorKind, detail: &'static str) -> LocalTa
         LocalTaskLaunchErrorKind::ResourceUnavailable,
         FragmentBindingError::new(FragmentBindingTarget::Sink, kind, detail).into(),
     )
+}
+
+fn exchange_launch_error(
+    cause: crate::exec::pipeline::operator::ConstructionFailure,
+) -> LocalTaskLaunchError {
+    let kind = match &cause {
+        crate::exec::pipeline::operator::ConstructionFailure::InvalidSource(_) => {
+            LocalTaskLaunchErrorKind::Binding
+        }
+        _ => LocalTaskLaunchErrorKind::ResourceUnavailable,
+    };
+    LocalTaskLaunchError::from_failure(LocalTaskLaunchStage::Register, kind, cause.into())
 }
 
 #[cfg(test)]

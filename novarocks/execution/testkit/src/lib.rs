@@ -18,6 +18,8 @@
 //! Shared function installation for Worker execution, RPC and server tests.
 #![cfg(novarocks_dev_controls)]
 
+pub mod exchange;
+
 use novarocks_execution::runtime::function_set::{
     ExecutionFunctionSetBuilder, SealedExecutionFunctionSet,
 };

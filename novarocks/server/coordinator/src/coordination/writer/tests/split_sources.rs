@@ -21,7 +21,7 @@ use super::split_bench::{Bench, Layout, StageLayout};
 use super::*;
 use crate::{
     fixtures::{
-        recipe::ReadCloseGate,
+        recipe::HoldGate,
         splits::{
             ScriptedSource, Splits, Turn, admit_empty_filter, awaited_feedback, filtered_source,
         },
@@ -43,7 +43,7 @@ async fn a_held_fetch_keeps_its_source_to_one_job_and_no_other_source_waits() {
         [(&[(2, &[7, 8])], (0, 8)), (&[(1, &[7]), (1, &[8])], (1, 8))];
     for (stages, (stage, node)) in layouts {
         let splits = Splits::new(8);
-        let gate = Arc::new(ReadCloseGate::default());
+        let gate = Arc::new(HoldGate::default());
         let _release = gate.release_guard();
         let held = ScriptedSource::new([Turn::Hold(gate.clone()), Turn::Last(Vec::new())]);
         let free = ScriptedSource::new([
@@ -78,7 +78,7 @@ async fn a_held_fetch_keeps_its_source_to_one_job_and_no_other_source_waits() {
 async fn a_source_that_was_not_ready_is_asked_again_once_it_woke() {
     for wakes_early in [false, true] {
         let splits = Splits::new(8);
-        let gate = Arc::new(ReadCloseGate::default());
+        let gate = Arc::new(HoldGate::default());
         let _release = gate.release_guard();
         let quiet = ScriptedSource::new([
             Turn::NotReady(Some(gate.clone())),
@@ -181,7 +181,7 @@ async fn the_first_fetch_waits_for_its_filter_or_the_deadline_and_never_polls() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_failure_being_decided_stops_the_supply_and_keeps_its_cause() {
     let splits = Splits::new(8);
-    let gate = Arc::new(ReadCloseGate::default());
+    let gate = Arc::new(HoldGate::default());
     let _release = gate.release_guard();
     let busy = ScriptedSource::new([Turn::Hold(gate.clone()), Turn::Fail]);
     let quiet = ScriptedSource::new([Turn::NotReady(None)]);

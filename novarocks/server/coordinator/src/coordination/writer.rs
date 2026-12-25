@@ -313,4 +313,4 @@ impl Writer {
 pub(crate) mod tests;
 
 #[cfg(test)]
-use super::supervision::probe::Fault;
+use super::supervision::probe::{Fault, Step};

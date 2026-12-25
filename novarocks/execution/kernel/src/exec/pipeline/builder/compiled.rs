@@ -189,12 +189,12 @@ fn validate_compiled_exchange_bindings(
                 format!("missing exchange binding for compiled receiver node {receiver}"),
             )
         })?;
-        if binding.key.node_id != receiver {
+        if binding.key().node_id != receiver {
             return Err(program_failure(
                 FragmentBindingErrorKind::InvalidAssignment,
                 format!(
                     "exchange binding for compiled receiver node {receiver} is keyed to node {}",
-                    binding.key.node_id
+                    binding.key().node_id
                 ),
             ));
         }
@@ -869,24 +869,20 @@ fn build_recursive_node(
                 };
                 use novarocks_result_types::SummaryKind;
                 let kind = SummaryKind::DeleteVerification;
-                let sources = ctx
-                    .exchange_bindings
-                    .summary_roster(receiver)
-                    .filter(|sources| sources.len() == binding.expected_senders)
-                    .ok_or_else(|| {
-                        program_failure(
-                            FragmentBindingErrorKind::MissingAssignment,
-                            "delete verification root has no exact summary source roster",
-                        )
-                    })?;
-                let handle = binding
-                    .receiver_port
-                    .receiver_pin(binding.key, binding.expected_senders)
-                    .map_err(|cause| cause.into_execution())?;
+                if !matches!(
+                    program.exchange_inputs()[&id].role,
+                    novarocks_local_program::ProgramOutputRole::Summary(_)
+                ) {
+                    return Err(program_failure(
+                        FragmentBindingErrorKind::MissingAssignment,
+                        "delete verification root has no exact summary source roster",
+                    ));
+                }
+                let handle = binding.consumer().map_err(|cause| cause.into_execution())?;
                 let input = SourceBoundSummaryInput::new(
                     kind,
                     handle,
-                    sources,
+                    Arc::from(binding.sources()),
                     node.output_layout().clone(),
                 )?;
                 // The Task's verification root is not a profiled exchange operator.
@@ -908,7 +904,7 @@ fn build_recursive_node(
                     if !matches!(
                         program.graph().nodes()[root.index()].kind(),
                         ProgramNodeKind::TableWriter { input, .. } if *input == id
-                    ) || binding.key.node_id != receiver
+                    ) || binding.key().node_id != receiver
                     {
                         return Err(program_failure(
                             FragmentBindingErrorKind::InvalidAssignment,
@@ -920,7 +916,11 @@ fn build_recursive_node(
                             .writer(root)
                             .and_then(|writer| writer.position_shards.as_ref())
                             .filter(|sources| {
-                                sources.matches_receiver(receiver, group, binding.expected_senders)
+                                sources.matches_receiver(
+                                    receiver,
+                                    group,
+                                    binding.expected_senders(),
+                                )
                             })
                             .cloned()
                             .ok_or_else(|| {
