@@ -20,7 +20,7 @@ related:
   - "ADR-0378-run-worker-node-executions-with-one-writer.md"
 date: 2026-12-25
 provenance:
-  - "https://github.com/NovaRocks/NovaRocks/pull/1603"
+  - "PR: https://github.com/NovaRocks/NovaRocks/pull/1603"
   - "discussion: 2026-12-24 one owner for Exchange admission, credit, custody and closure"
   - "reference: Trino 2162c006a7, SqlTaskManager.getTaskResults, ClientBuffer.destroy and HttpPageBufferClient.close"
   - "reference: Databend 38d782fa13, exchange_manager.rs"
