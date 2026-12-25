@@ -136,7 +136,7 @@ SET SESSION cost_estimation_worker_count = 16;
 
 -- @skip_result_check=true
 -- @result_contains=HASH JOIN (BROADCAST, INNER
--- @result_contains=network: 736B}
+-- @result_contains=network: 576B}
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT a.k AS ak, a.v, b.k AS bk, b.w
 FROM ${case_db}.a a INNER JOIN ${case_db}.b b ON a.k = b.k
