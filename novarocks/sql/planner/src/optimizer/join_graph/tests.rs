@@ -46,13 +46,30 @@ fn input(
     position: usize,
     guaranteed: &[(u32, u32)],
 ) -> Vec<ScalarId> {
+    leveled_input(arena, graph, position, guaranteed, |_| 0)
+}
+
+fn leveled_input(
+    arena: &mut ScalarArena,
+    graph: &mut JoinGraph,
+    position: usize,
+    guaranteed: &[(u32, u32)],
+    level: impl Fn(ColumnId) -> usize,
+) -> Vec<ScalarId> {
     let mut classes = EquivalenceClasses::default();
     for &(a, b) in guaranteed {
         classes.merge_pair(id(a), id(b));
     }
     let control = crate::optimizer::test_optimizer_control();
     graph
-        .input_conditions(catalog().as_ref(), arena, position, &classes, control)
+        .input_conditions(
+            catalog().as_ref(),
+            arena,
+            position,
+            &classes,
+            level,
+            control,
+        )
         .unwrap()
 }
 
@@ -88,6 +105,22 @@ fn a_column_equality_is_transitive_and_checked_once_per_split() {
         let expected = equal(&mut arena, pair.0, pair.1);
         assert_eq!(split(&mut arena, &mut graph, left, right), [expected]);
     }
+}
+
+#[test]
+fn an_input_equality_waits_for_as_few_projections_as_possible() {
+    let mut arena = ScalarArena::new();
+    // Columns 2 and 3 belong to the input itself, 1 is computed above them.
+    let terms = [equal(&mut arena, 2, 3), equal(&mut arena, 1, 2)];
+    let mut graph = graph(&arena, &[&[1, 2, 3], &[4]], &terms);
+    let mut conditions = |level: usize| {
+        leveled_input(&mut arena, &mut graph, 0, &[], |column| {
+            if column == id(1) { level } else { 0 }
+        })
+    };
+    let (flat, computed) = (conditions(0), conditions(1));
+    assert_eq!(flat, [equal(&mut arena, 1, 2), equal(&mut arena, 1, 3)]);
+    assert_eq!(computed, [equal(&mut arena, 2, 3), equal(&mut arena, 1, 2)]);
 }
 
 #[test]

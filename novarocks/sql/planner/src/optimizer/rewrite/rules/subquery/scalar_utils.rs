@@ -30,7 +30,7 @@ use crate::optimizer::operator::{
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode, SortKey};
 
-pub(super) fn opt_output_columns(
+pub(crate) fn opt_output_columns(
     expr: &OptExpr,
     arena: &ScalarArena,
 ) -> Result<Vec<OutputColumn>, String> {
@@ -158,7 +158,7 @@ pub(super) fn column_ref(
     )
 }
 
-pub(super) fn project_item_for_column(
+pub(crate) fn project_item_for_column(
     arena: &mut ScalarArena,
     column: &OutputColumn,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -365,7 +365,7 @@ where
         control,
     )
 }
-fn rewrite_scalar_children<F>(
+pub(crate) fn rewrite_scalar_children<F>(
     arena: &mut ScalarArena,
     expr: ScalarId,
     rewrite: &mut F,
@@ -672,7 +672,7 @@ pub(super) fn coalesce_count_zero(
     )
 }
 
-pub(super) fn assert_true(
+pub(crate) fn assert_true(
     function_catalog: &dyn crate::compiler::SqlFunctionCatalog,
     arena: &mut ScalarArena,
     condition: ScalarId,
